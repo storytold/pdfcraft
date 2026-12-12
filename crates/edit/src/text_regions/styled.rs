@@ -1,10 +1,11 @@
 use super::super::interp::TextState;
 use super::grouping::{across, is_centred, row_rect};
+use super::lists::{LIST_REFUSED, LineIndent, keeps_list_items, list_indents};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
-    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, item_delimiters,
+    japanese_glyph_from, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes,
+    source_family, source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -763,9 +764,13 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
     break_before
 }
 
+/// `indents`, when the paragraph has list items, says how far in each line of the draft starts and
+/// how far in the rows it wraps onto: such a row has that much less room. An item's marker stays on
+/// the row of the word after it.
 fn wrap_styled_rows(
     chars: &[StyledChar],
     width: f64,
+    indents: Option<&[LineIndent]>,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
@@ -789,6 +794,10 @@ fn wrap_styled_rows(
     let mut row = Vec::new();
     let mut row_width = 0.0;
     let mut at = 0;
+    // Where the draft's current line starts, in `chars`.
+    let mut line_start = 0;
+    // Whether a word past the line's marker and its space (`LineIndent::glued`) has joined the line's first row.
+    let mut word_after_marker = false;
     while at < chars.len() {
         let Some(item) = chars.get(at) else { break };
         if item.0 == '\r' {
@@ -808,6 +817,8 @@ fn wrap_styled_rows(
             row_width = 0.0;
             at += 1;
             row_start = at;
+            line_start = at;
+            word_after_marker = false;
             continue;
         }
         let mut end = at + 1;
@@ -819,7 +830,13 @@ fn wrap_styled_rows(
         }
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
-        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width + 0.5 {
+        let listed = indents.and_then(|lines| lines.get(draft_line));
+        let indent = listed.map_or(0.0, |line| line.of(next_soft));
+        // The marker, its space and any further white space stay with the first word after them, as `wrap_hanging`
+        // keeps them; on a list paragraph's other lines, a row of white space alone does not wrap before its first word.
+        let glued_end = line_start.saturating_add(listed.map_or(0, |line| line.glued));
+        let marker_alone = !next_soft && listed.is_some() && !word_after_marker;
+        if !row.is_empty() && !item.0.is_whitespace() && !marker_alone && row_width + word_width > (width - indent).max(1.0) + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -838,6 +855,7 @@ fn wrap_styled_rows(
         }
         row.extend_from_slice(word);
         row_width += word_width;
+        word_after_marker |= !item.0.is_whitespace() && end > glued_end;
         at = end;
     }
     if !row.is_empty() {
@@ -1350,6 +1368,9 @@ struct RowSpacing<'a> {
     follow_source: bool,
     /// The baseline the row above was drawn on.
     previous: Option<f64>,
+    /// Rows that open a new item of a list: with no spacing set, a new item follows the item above
+    /// it at the row step, as the items the page has follow one another, not half a size apart.
+    tight: Vec<bool>,
 }
 
 impl<'a> RowSpacing<'a> {
@@ -1381,6 +1402,7 @@ impl<'a> RowSpacing<'a> {
             explicit,
             follow_source: style.line_spacing.is_none() && style.size.is_none(),
             previous: None,
+            tight: Vec::new(),
         })
     }
 
@@ -1400,7 +1422,8 @@ impl<'a> RowSpacing<'a> {
         let existing = source_row.map_or(0.0, |j| existing_gap(self.block, self.lines, self.row_step, j));
         let starts_paragraph =
             row_index > 0 && self.explicit.get(row_index).copied().unwrap_or(false) && (anchor.is_none() || (self.set && existing > 0.5));
-        let paragraph = starts_paragraph.then_some(self.gap);
+        let tight = !self.set && self.tight.get(row_index).copied().unwrap_or(false);
+        let paragraph = starts_paragraph.then_some(if tight { 0.0 } else { self.gap });
         if self.follow_source {
             match (anchor, above, self.previous) {
                 // The source's step down from the row above, kept from where that row was drawn;
@@ -1631,6 +1654,7 @@ fn rewrite_anchor<'a>(
     let origin = &lead.origin;
     let mut drop = coincident_ops(lines, &members);
     drop.extend(members.iter().flat_map(|line| line.ops.iter().copied()));
+    drop.extend(item_delimiters(ops, &members));
     let start = lead.ops.first().copied().unwrap_or(origin.bt_op);
     let split = ops
         .get(origin.bt_op..start)
@@ -1805,6 +1829,21 @@ fn push_whole_paragraph_marker(block_ops: &mut Vec<Op>, marked: bool, op: &str) 
     block_ops.push(Op::new(op, operands));
 }
 
+/// The markers between rows ([`push_row_break_marker`]): the rows' own wraps, and a line that
+/// continues a list item as a wrap the page has, which is written as a wrap again (`/PCSoft`)
+/// though it is laid out as a line of its own. `row_lines` names each row's line of the draft.
+fn row_break_marks(row_soft: &[bool], row_gap: &[usize], row_lines: &[usize], indents: Option<&[LineIndent]>) -> (Vec<bool>, Vec<usize>) {
+    let (mut soft, mut gaps) = (row_soft.to_vec(), row_gap.to_vec());
+    for row in 1..row_lines.len() {
+        let line = row_lines.get(row).copied();
+        let continues = line.filter(|l| row_lines.get(row - 1) != Some(l)).and_then(|l| indents?.get(l)?.wrap);
+        if let (Some(gap), Some(soft), Some(at)) = (continues, soft.get_mut(row), gaps.get_mut(row)) {
+            (*soft, *at) = (true, gap);
+        }
+    }
+    (soft, gaps)
+}
+
 /// An empty marker between two rows of one rewrite. `/PCHard` is a newline that was already in
 /// the text. `/PCSoft` is a wrap and rejoins when the box widens, with `/N` the exact number of
 /// separator characters it consumed (0 for a Chinese, Japanese or Thai word split), so a rejoin restores
@@ -1917,6 +1956,19 @@ pub(crate) fn rewrite_styled_block(
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let crop = p.crop(doc);
+    // A paragraph that keeps its list items is a list, however its wrapped rows happen to line up.
+    let keeps_items = keeps_list_items(block, lines, draft);
+    let centered = !keeps_items && is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // List items wrap onto a hanging indent (see `lists.rs`), in text that starts at the left edge.
+    // Asked for where they can't be set, they are refused before anything is written; so is an
+    // alignment that would drop the items a paragraph keeps, and right-to-left text.
+    let unlistable_align = matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
+    let rtl = crate::bidi::rtl_base(draft);
+    let listable = !centered && !rtl && !unlistable_align;
+    if (style.sets_list() && !listable) || (keeps_items && (unlistable_align || rtl)) {
+        return Err(EditError::Invalid(LIST_REFUSED.into()));
+    }
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2002,7 +2054,24 @@ pub(crate) fn rewrite_styled_block(
         }
         Ok(width)
     };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, measure)?;
+    let layout = if listable {
+        // The rows are counted in the prepared characters, where every row break is a `\n`.
+        let listed: String = chars.iter().map(|c| c.0).collect();
+        list_indents(block, lines, &listed, &style.list, |marker| measure(chars.get(marker).unwrap_or_default()))?
+    } else {
+        None
+    };
+    let indents = layout.as_ref().map(|layout| layout.lines.as_slice());
+    // Markers the list buttons add take room the rows did not have: the box grows by it.
+    let width = width + layout.as_ref().filter(|_| style.width.is_none()).map_or(0.0, |layout| layout.grow);
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, indents, measure)?;
+    let (marked_soft, marked_gap) = row_break_marks(&row_soft, &row_gap, &row_lines, indents);
+    // Where a row of a paragraph with list items starts, and whether it opens an item set here.
+    let listed_row = |row: usize| {
+        let line = indents?.get(*row_lines.get(row)?)?;
+        let wrapped = row_soft.get(row).copied().unwrap_or(false);
+        Some((block.rect[0] + line.of(wrapped), line.item && !wrapped))
+    };
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2021,6 +2090,17 @@ pub(crate) fn rewrite_styled_block(
     } else {
         vec![false; rows.len()]
     };
+    // A row this app wrote as an item is written again: kept, it keeps the `/PCItem` that opens
+    // its sequence but not the `EMC` that closes it, and the rows written after it would read as
+    // that item. Any other row of a list stays only where the list puts it, as the kind of row it
+    // was.
+    for (r, keep) in kept.iter_mut().enumerate().filter(|(_, keep)| **keep) {
+        let source = block.rows.get(r);
+        let was_item = source.and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|line| line.list_item.is_some());
+        *keep = !was_item
+            && listed_row(r)
+                .is_none_or(|(x, item)| !item && source.and_then(|row| row_rect(row, lines)).is_some_and(|rect| (rect[0] - x).abs() < 0.05));
+    }
     let kept_lines: std::collections::HashSet<usize> =
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
@@ -2051,8 +2131,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let crop = p.crop(doc);
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
         .windows(2)
@@ -2064,6 +2142,16 @@ pub(crate) fn rewrite_styled_block(
         .rfind(|v| *v > 0.0)
         .unwrap_or(first.size * 1.5);
     let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
+    if let Some(indents) = indents {
+        // A row that opens an item right under another row of the list.
+        spacing.tight = (0..rows.len())
+            .map(|row| {
+                let line = row_lines.get(row).copied().unwrap_or(0);
+                let listed = |l: usize| indents.get(l).is_some_and(|line| line.listed);
+                !row_soft.get(row).copied().unwrap_or(false) && listed(line) && line.checked_sub(1).is_some_and(listed)
+            })
+            .collect();
+    }
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let largest =
@@ -2087,7 +2175,7 @@ pub(crate) fn rewrite_styled_block(
             continue;
         }
         if !row.is_empty() && row_index > 0 {
-            push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
+            push_row_break_marker(&mut block_ops, &marked_soft, &marked_gap, row_index);
         }
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
@@ -2096,12 +2184,22 @@ pub(crate) fn rewrite_styled_block(
         let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
-        let mut x = left
-            + match align {
-                crate::added::Align::Center => (available - w) / 2.0,
-                crate::added::Align::Right => available - w,
-                _ => 0.0,
-            };
+        let listed = listed_row(row_index);
+        let mut x = match listed {
+            Some((x, _)) => x,
+            None => {
+                left + match align {
+                    crate::added::Align::Center => (available - w) / 2.0,
+                    crate::added::Align::Right => available - w,
+                    _ => 0.0,
+                }
+            }
+        };
+        // The row an item opens with says so, for the next edit and for grouping (`lists.rs`).
+        let item_row = listed.is_some_and(|(_, item)| item);
+        if item_row {
+            block_ops.push(Op::new("BMC", vec![Object::name("PCItem")]));
+        }
         let mut pos = 0;
         while pos < row.len() {
             let Some(item) = row.get(pos) else { break };
@@ -2185,6 +2283,9 @@ pub(crate) fn rewrite_styled_block(
             block_ops.push(Op::new("Q", vec![]));
             x += segment_width;
             pos = end;
+        }
+        if item_row {
+            block_ops.push(Op::new("EMC", vec![]));
         }
         baseline -= row_step(style, anchor.size, source_leading);
     }

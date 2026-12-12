@@ -1,4 +1,4 @@
-use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap};
+use super::blocks::{BlockStyle, TextBlock, paragraph_separator, row_break, wrap_hanging};
 use super::fallback::{
     Encoder, MAX_TYPE3_GLYPHS, Type3Fallback, Type3Run, drop_unused_fallback_fonts, is_variation_selector, needs_type3, no_japanese_font,
     source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs, source_show, source_space,
@@ -10,8 +10,9 @@ use super::lines::{
     text_lines,
 };
 use super::{
-    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    Dict, Document, EditError, HashMap, HashSet, LIST_REFUSED, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame,
+    existing_gap, group_blocks, has_list_items, is_centred, keeps_list_items, list_indents, parse, rewrite_changed_words, rewrite_styled_block,
+    row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -240,6 +241,13 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     Ok(LineEdit { substituted })
 }
 
+/// The delimiters of the `/PCItem` sequences `rewritten` lines are in (`text_regions/lists.rs`).
+/// A row a list item opens with is alone in its sequence, so the delimiters go with the row: the
+/// rewrite is written where the row was, and would be read as inside the sequence it left behind.
+pub(crate) fn item_delimiters<'a>(ops: &'a [Op], rewritten: &'a [&TextLine]) -> impl Iterator<Item = usize> + 'a {
+    rewritten.iter().filter_map(|line| line.list_item).flat_map(|open| matching_emc(ops, open).map(|close| [open, close])).flatten()
+}
+
 /// The `EMC` that closes the marked-content sequence `BMC`/`BDC` operator `open` begins.
 fn matching_emc(ops: &[Op], open: usize) -> Option<usize> {
     let mut depth = 0usize;
@@ -365,7 +373,10 @@ fn choose_rewrite_path(
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
     let source_requires_styled_path =
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
-    let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
+    // A list too: a marker the paragraph's font lacks is then substituted alone, and the words
+    // keep their font. A family or weight chosen with it draws all of it, marker included.
+    let explicit_styled_text =
+        !style.ranges.is_empty() || style.resource.is_some() || (style.sets_list() && style.family.is_none() && style.bold.is_none());
     Ok(RewriteDispatch {
         upright,
         use_styled_path: upright
@@ -393,12 +404,20 @@ fn paragraph_text(text: &str) -> String {
 /// The wrapped lines, and for each the paragraph it starts (see [`wrap_paragraphs`]).
 type Wrapped = (Vec<(String, bool, usize)>, Vec<Option<usize>>);
 
+/// [`Wrapped`], borrowed: the wrapped lines and which paragraph each paragraph's first line opens.
+type WrappedRows<'a> = (&'a [(String, bool, usize)], &'a [Option<usize>]);
+
 /// Every paragraph (text between line breaks) wrapped on its own, with, per line, the number of
-/// the paragraph it starts when it is a paragraph's first line after the first paragraph.
-fn wrap_paragraphs(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Wrapped {
+/// the paragraph it starts when it is a paragraph's first line after the first paragraph. `indent`
+/// says how far in a paragraph's first row starts, how far in the rows it wraps onto (a list
+/// item's hanging indent), which have that much less room, and how many of its first characters
+/// stay with the word after them (the item's marker).
+fn wrap_paragraphs(text: &str, width: f64, indent: impl Fn(usize) -> (f64, f64, usize), advance: impl Fn(&str) -> f64) -> Wrapped {
     let (mut wrapped, mut starts) = (Vec::new(), Vec::new());
     for (paragraph, text) in text.split('\n').enumerate() {
-        for (line, wrapped_line) in wrap(text, width, &advance).into_iter().enumerate() {
+        let (first, rest, glued) = indent(paragraph);
+        let room = ((width - first).max(1.0), (width - rest).max(1.0));
+        for (line, wrapped_line) in wrap_hanging(text, room, glued, &advance).into_iter().enumerate() {
             wrapped.push(wrapped_line);
             starts.push((paragraph > 0 && line == 0).then_some(paragraph));
         }
@@ -415,12 +434,16 @@ fn wrap_paragraphs(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Wra
 /// half the size, and one the page already had keeps the space it had above it, so choosing a
 /// family or applying the draft again moves no source row. Which paragraph is which comes from
 /// aligning the draft to the source's rows ([`row_sources`]).
+///
+/// `tight` names the paragraphs that open a new item of a list right under another row of it:
+/// unset, such an item follows at the row step, as the items the page has follow one another.
 fn paragraph_gaps(
     (b, lines): (&TextBlock, &[TextLine]),
     text: &str,
     starts: &[Option<usize>],
     style: &BlockStyle,
     (k, size): (f64, f64),
+    tight: &[bool],
 ) -> Result<Vec<f64>, EditError> {
     match style.paragraph_spacing {
         Some(p) if p.is_finite() => {
@@ -446,6 +469,7 @@ fn paragraph_gaps(
         .iter()
         .map(|s| match s.and_then(|paragraph| sources.get(paragraph)) {
             Some(Some(source)) => existing_gap(b, lines, row_step, *source) / k,
+            Some(None) if s.and_then(|paragraph| tight.get(paragraph)).copied().unwrap_or(false) => 0.0,
             Some(None) => size / 2.0,
             None => 0.0,
         })
@@ -755,6 +779,11 @@ struct LineRow {
     /// The gap before the line, beyond the line step: set only on a paragraph's first line after
     /// the first (see [`paragraph_gaps`]).
     gap: f64,
+    /// How far right of the paragraph's first row the line starts, in user space: a row of a list
+    /// item, at its hanging indent.
+    indent: f64,
+    /// The line is the row a list item opens with: written inside `/PCItem`.
+    item: bool,
 }
 
 /// What carries over from one line to the next.
@@ -776,10 +805,12 @@ impl LineWriter<'_> {
     /// before #4199: word spacing would reach the spaces before its first word and after its
     /// last, so they are left out. Nothing to stretch over, or a paragraph drawn at `0 Tz`, isn't
     /// justified.
-    fn stretch(&self, body: &str, last: bool, justify: bool) -> f64 {
+    fn stretch(&self, body: &str, pos: LineRow, justify: bool) -> f64 {
         let interior = body.matches(' ').count();
-        if justify && !last && interior > 0 && self.scale.abs() > 1e-6 {
-            Some((self.width - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64).filter(|tw| tw.is_finite()).unwrap_or(0.0)
+        if justify && !pos.last && interior > 0 && self.scale.abs() > 1e-6 {
+            Some((self.width - pos.indent - self.advance.of(body)).max(0.0) / self.k / self.scale / interior as f64)
+                .filter(|tw| tw.is_finite())
+                .unwrap_or(0.0)
         } else {
             0.0
         }
@@ -816,9 +847,9 @@ impl LineWriter<'_> {
         let line_align = self.align_of(row);
         let body = line.trim_matches(' ');
         let interior = body.matches(' ').count();
-        let tw = self.stretch(body, pos.last, line_align == Some(crate::added::Align::Justify));
+        let tw = self.stretch(body, pos, line_align == Some(crate::added::Align::Justify));
         let (shown, visible) = self.shown(line, body, tw);
-        let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) };
+        let dx = if tw > 0.0 { 0.0 } else { self.alignment.offset(visible, line_align) } + pos.indent / self.k;
         // The line step, plus the gap before a paragraph's first line.
         let step = if index > 0 { self.lead + pos.gap } else { 0.0 };
         if index > 0 {
@@ -850,6 +881,10 @@ impl LineWriter<'_> {
             ops.push(Op::new("Tw", vec![n(tw)]));
             cursor.tw_set = tw;
         }
+        // The row an item opens with says so, for the next edit and for grouping (`lists.rs`).
+        if pos.item {
+            ops.push(Op::new("BMC", vec![Object::name("PCItem")]));
+        }
         // Each wrapped line in typing order; drawn left to right (right-to-left runs reversed).
         let visual = crate::bidi::to_visual(shown);
         // Partial reuse must reach show_piece: its missing spaces and glyphs belong to the fallback.
@@ -865,6 +900,9 @@ impl LineWriter<'_> {
                     ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * stretch / self.size)])]));
                 }
             }
+        }
+        if pos.item {
+            ops.push(Op::new("EMC", vec![]));
         }
         let tw = tw + stretch;
         // Underlined to the line's last word, over its stretched gaps.
@@ -904,11 +942,16 @@ impl LineWriter<'_> {
         Ok(())
     }
 
-    /// Writes every wrapped line, returning their underlines.
+    /// Writes every wrapped line, returning their underlines. `starts` names the paragraph of the
+    /// text each paragraph's first line (but the first's) opens ([`wrap_paragraphs`]): a line the
+    /// list writes as a wrap is still a paragraph of the text. `listed` says, for a paragraph of
+    /// the text and whether the row is one it wrapped onto, how far in the row starts and whether
+    /// it opens a list item.
     fn write_all(
         &self,
-        wrapped: &[(String, bool, usize)],
+        (wrapped, starts): WrappedRows<'_>,
         gaps: &[f64],
+        listed: &dyn Fn(usize, bool) -> (f64, bool),
         cursor: &mut LineCursor,
         ops: &mut Vec<Op>,
     ) -> Result<Vec<(f64, f64, f64)>, EditError> {
@@ -917,13 +960,16 @@ impl LineWriter<'_> {
             .iter()
             .enumerate()
             .map(|(i, (line, soft, gap))| {
-                if i > 0 && !soft {
-                    row = row.saturating_add(1);
+                if let Some(paragraph) = starts.get(i).copied().flatten() {
+                    row = paragraph;
                 }
                 // Every line but the last is justified: a line break in the draft separates the rows
                 // of one paragraph, as the paragraph editor sends them, not paragraphs.
                 let last = i + 1 >= wrapped.len();
-                let pos = LineRow { last, gap: gaps.get(i).copied().unwrap_or(0.0) };
+                // The first row of a paragraph the list writes as a wrap is laid out as its first.
+                let first_row = starts.get(i).copied().flatten().is_some();
+                let (indent, item) = listed(row, *soft && !first_row);
+                let pos = LineRow { last, gap: gaps.get(i).copied().unwrap_or(0.0), indent, item };
                 self.write_line(i, line, (row, *soft, *gap), pos, cursor, ops)
             })
             .collect()
@@ -948,8 +994,9 @@ struct BlockPlan<'a> {
 fn block_ops(
     plan: &BlockPlan<'_>,
     writer: &LineWriter<'_>,
-    wrapped: &[(String, bool, usize)],
+    wrapped: WrappedRows<'_>,
     gaps: &[f64],
+    listed: &dyn Fn(usize, bool) -> (f64, bool),
     show_font: String,
 ) -> Result<Vec<Op>, EditError> {
     let n = pdfcraft_content::num;
@@ -974,7 +1021,7 @@ fn block_ops(
     }
     ops.extend(state.ops());
     ops.push(Op::new("Tm", plan.tm.iter().map(|v| n(*v)).collect()));
-    let underlines = writer.write_all(wrapped, gaps, &mut cursor, &mut ops)?;
+    let underlines = writer.write_all(wrapped, gaps, listed, &mut cursor, &mut ops)?;
     ops.push(Op::new("ET", vec![]));
     if plan.underline {
         ops.extend(underline_ops(&state.fill, &plan.tm, plan.size, &underlines));
@@ -1099,7 +1146,10 @@ pub(crate) fn rewrite_block_from(
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let text = paragraph_text(text.unwrap_or(&b.text));
+    dropped.extend(item_delimiters(&ops, &members));
+    // With no new text the paragraph keeps its own. A list keeps its rows, so its items stay
+    // apart; any other paragraph's rows run together, as they did.
+    let text = paragraph_text(text.unwrap_or(if has_list_items(&b, &lines) { &b.editor_text } else { &b.text }));
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");
     let o = &first.origin;
@@ -1151,10 +1201,26 @@ pub(crate) fn rewrite_block_from(
     // grows or wraps, rather than being grown to the right up to the page's margin (#2581).
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
-    let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // A paragraph that keeps its list items is a list, however its wrapped rows happen to line up.
+    let keeps_items = keeps_list_items(&b, &lines, &text);
+    let centred = upright
+        && !rtl
+        && style.width.is_none()
+        && style.align.is_none()
+        && !keeps_items
+        && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
     let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
+    // List items wrap onto a hanging indent (see `text_regions/lists.rs`). Asked for where they
+    // can't be set, they are refused before anything is written; so is an alignment that would
+    // drop the items a paragraph keeps, and right-to-left or turned text, which a list can't take
+    // either.
+    let listable = upright && !rtl && !centred && !matches!(align, Some(crate::added::Align::Center | crate::added::Align::Right));
+    let unlistable_align = matches!(style.align, Some(crate::added::Align::Center | crate::added::Align::Right));
+    if (style.sets_list() && !listable) || (keeps_items && (unlistable_align || rtl || !upright)) {
+        return Err(EditError::Invalid(LIST_REFUSED.into()));
+    }
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
@@ -1186,8 +1252,31 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
+    let layout = if listable {
+        list_indents(&b, &lines, &text, &style.list, |marker| {
+            Ok(advance.of(&text.chars().skip(marker.start).take(marker.len()).collect::<String>()))
+        })?
+    } else {
+        None
+    };
+    let indents = layout.as_ref().map(|layout| layout.lines.as_slice());
+    // Markers the list buttons add take room the rows did not have: the box grows by it.
+    let width = width + layout.as_ref().filter(|_| style.width.is_none()).map_or(0.0, |layout| layout.grow);
+    // Every row is written from where the paragraph's first row starts; a paragraph that is no
+    // part of a list starts there too, as it does without one.
+    let base = indents.and_then(|lines| lines.first()).map_or(0.0, |line| line.first);
+    let listed_line = |paragraph: usize| indents.and_then(|lines| lines.get(paragraph)).filter(|line| line.listed);
+    let listed =
+        |paragraph: usize, wrapped: bool| listed_line(paragraph).map_or((0.0, false), |line| (line.of(wrapped) - base, line.item && !wrapped));
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
-    let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, |s| advance.of(s));
+    let room = |paragraph: usize| (listed(paragraph, false).0, listed(paragraph, true).0, listed_line(paragraph).map_or(0, |line| line.glued));
+    let (mut wrapped, starts) = wrap_paragraphs(&text, width + 0.5, room, |s| advance.of(s));
+    // A line that continues an item as a wrap the page has is written as a wrap again (`/PCSoft`).
+    for (row, start) in wrapped.iter_mut().zip(&starts) {
+        if let Some(gap) = start.and_then(|paragraph| indents?.get(paragraph)?.wrap) {
+            (row.1, row.2) = (true, gap);
+        }
+    }
     let font = choose_font(
         &FontInputs {
             source: source_metrics,
@@ -1203,7 +1292,11 @@ pub(crate) fn rewrite_block_from(
         &mut fonts_res,
     )?;
     let lead = line_lead(&b, &lines, style, &LeadScale { k, size, old_size, leading: o_state.leading });
-    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size))?;
+    // A paragraph that opens an item right under another row of its list.
+    let tight: Vec<bool> = indents.map_or_else(Vec::new, |lines| {
+        (0..lines.len()).map(|i| i > 0 && lines.get(i).is_some_and(|l| l.listed) && lines.get(i - 1).is_some_and(|l| l.listed)).collect()
+    });
+    let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, (k, size), &tight)?;
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
     let split = shows_before_paragraph(&ops, emit.bt_op, start, &dropped);
     // What the text after the paragraph expects, and what is in force where the paragraph is
@@ -1252,7 +1345,7 @@ pub(crate) fn rewrite_block_from(
         size,
         underline: style.underline == Some(true),
     };
-    let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
+    let mut block_ops = block_ops(&plan, &writer, (&wrapped, &starts), &gaps, &listed, font.show_font.clone())?;
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {

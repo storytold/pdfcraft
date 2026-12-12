@@ -2,7 +2,7 @@
 //! subscript; line and paragraph spacing; horizontal scale and character spacing. One framework
 //! `FormatText` panel serves a paragraph being edited (with the fonts already on its page and the
 //! spacing controls) and added text (the page's fonts, installed/loaded fonts, standard families,
-//! size, colour, style, alignment and character spacing). What PdfCraft can't apply yet (lists, or
+//! size, colour, style, alignment and character spacing). What PdfCraft can't apply yet (lists,
 //! line and paragraph spacing and scale for added text) is shown disabled and says so
 //! ([`unsupported`]).
 //!
@@ -17,13 +17,14 @@ use craft::font_manager::picker::{HostFontGroup, HostFontRow};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::text::ui::character::FontPickerSource;
 use craft::text::ui::character::{
-    BaselinePosition, CharacterChange, CharacterValues, FormatControl, FormatText, FormatTextChange, FormatTextOutput, LineSpacing, ParagraphChange,
-    ParagraphValues, TextAlign as PanelAlign,
+    BaselinePosition, CharacterChange, CharacterValues, FormatControl, FormatText, FormatTextChange, FormatTextOutput, LineSpacing,
+    ListKind as PanelList, ParagraphChange, ParagraphValues, TextAlign as PanelAlign,
 };
 use craft::theme::Rgba;
 use craft::ui::contract::ShowContainer as _;
 use craft::ui::runtime::env::Label;
 use craft::ui::sections::Section;
+use pdfcraft_engine::text_list::ListKind;
 use pdfcraft_engine::text_script::Script;
 use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
 
@@ -355,13 +356,16 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
     Values { character, paragraph, line_spacing, font }
 }
 
-/// The controls `target` can't apply, each with why: the two list buttons always; underline, line
-/// and paragraph spacing and scale for added text; bold and italic when added text uses an
+/// The controls `target` can't apply, each with why: the two list buttons for added text; underline,
+/// line and paragraph spacing and scale for added text; bold and italic when added text uses an
 /// explicit document font; superscript and subscript for text that is not open for typing;
 /// alignment while a paragraph selection is not tidy.
 pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
     let planned = || Label::from(tl!("Planned").to_string());
-    let mut out = vec![(FormatControl::BulletedList, planned()), (FormatControl::NumberedList, planned())];
+    let mut out = Vec::new();
+    if !matches!(target, Target::Paragraph(_)) {
+        out.extend([(FormatControl::BulletedList, planned()), (FormatControl::NumberedList, planned())]);
+    }
     let paragraphs = target.paragraphs();
     if target.extras().is_none() {
         out.extend([
@@ -532,6 +536,8 @@ fn show(
 enum Special {
     /// Superscript or Subscript, for the selected paragraphs' text.
     Script(Script),
+    /// A list button, for the paragraphs the selection touches in the paragraph being edited.
+    List(ListKind),
     /// A size to commit, within [`SIZE_RANGE`].
     Size(f64),
     /// A font picked in the font row.
@@ -625,6 +631,12 @@ fn step(look: &mut AddedText, extras: Option<&mut Extras>, paragraphs: Option<&P
             }
             None
         }
+        // Lists are set in a paragraph being edited only; added text shows the buttons disabled.
+        FormatTextChange::List(kind) => match kind {
+            PanelList::Bulleted => Some(Special::List(ListKind::Bulleted)),
+            PanelList::Numbered => Some(Special::List(ListKind::Numbered)),
+            _ => None,
+        },
         FormatTextChange::LineSpacing(spacing) => {
             if let Some(extras) = extras {
                 match spacing {
@@ -682,7 +694,7 @@ impl AddedFontAction {
             },
             Special::Family(name) => self.installed_family = Some(name),
             Special::Style(name) => self.installed_style = Some(name),
-            Special::Script(_) => {}
+            Special::Script(_) | Special::List(_) => {}
         }
     }
 
@@ -722,8 +734,22 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
     }
     match target {
         Target::Paragraph(mut ed) => {
+            let before = (ed.text.clone(), ed.selection);
             if apply_paragraph(ctx, app, &mut ed, &changes) {
+                let listed = ed.list.iter().any(|on| *on).then(|| (ed.text.clone(), ed.selection));
                 app.apply_line_format(ctx, view, *ed);
+                if let Some((text, selection)) = listed
+                    && let Some(open) = app.views.get_mut(view).and_then(|v| v.session.line_editor.as_mut())
+                {
+                    if open.list.iter().any(|on| *on) {
+                        // Refused (the failure is shown): the markers don't stay behind as typed text.
+                        (open.text, open.selection) = before;
+                        open.list.clear();
+                    } else if open.text == text {
+                        // Only the starts of lines changed: the caret stays in the text it was in.
+                        open.selection = selection;
+                    }
+                }
             }
         }
         Target::Draft(draft) => {
@@ -815,6 +841,7 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
                 changed = true;
             }
             Some(Special::Script(script)) => changed |= crate::edit_text_ui::toggle_script(&mut ed.text, &mut ed.selection, script),
+            Some(Special::List(kind)) => changed |= crate::edit_text_ui::toggle_list(ed, kind),
             Some(Special::Font(pick)) => match pick {
                 FontPick::KeepSource => {
                     ed.keep_source_font();
