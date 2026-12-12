@@ -69,3 +69,19 @@ fn the_flag_needs_a_script() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--report needs --script"));
 }
+
+/// A real helper reply remains part of the one JSON tool report even though both processes use stdout.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a disposable Windows print queue that reports its spooler job ID"]
+fn print_report_keeps_the_submission_message_and_native_queue_id() {
+    let queue = std::env::var("PDFCRAFT_TEST_RECEIPT_QUEUE").expect("private capture queue");
+    let steps = serde_json::json!([blank(), { "tool": "doc_print", "args": { "doc": 1, "printer": queue, "paper": "Letter" } }]);
+    let output = run_script("print-receipt", &steps, &["--report"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one tool report on stdout");
+    let result = &report["steps"][1]["result"][0];
+    assert_eq!(result["sheets"], 1, "{report}");
+    assert!(result["job"].as_str().is_some_and(|s| !s.is_empty()), "{report}");
+    assert!(result["queue_job_id"].as_u64().is_some_and(|id| id > 0), "{report}");
+}
