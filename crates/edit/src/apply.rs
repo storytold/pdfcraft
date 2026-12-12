@@ -5,8 +5,8 @@ use super::marks::{
     matrix_number, n, picture, read, rgb, shrink_matrix,
 };
 use super::place::{
-    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, isolation,
-    page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
+    END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, insert_at,
+    isolation, page_fonts, page_list, place, place_at, place_inside_wrapper, stream_tag, undrawable, wrapper_role,
 };
 use super::{Document, EditError, ObjRef, Object, added, backdrop, helvetica_width};
 
@@ -224,6 +224,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             u64::MAX
         )));
     }
+    let has_bates = hf.text.iter().any(|t| bates_start(t).is_some());
     // Shrinking needs room on every page: refuse before anything is drawn or replaced.
     let shrinks = pages
         .iter()
@@ -260,10 +261,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str))?;
     for (k, &i) in pages.iter().enumerate() {
         let page = &all[i];
-        let (w, h) = page.display_size(doc);
         let (number, bates) = (number_of(k)?, bates_of(k)?);
-        let size = hf.font_size;
-        let [top, bottom, left, right] = hf.margins;
         // The page resource the face is added under: the usual name, unless the page already
         // draws another font by it, which must not change under the header.
         let preferred = match hf.font {
@@ -273,14 +271,82 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         };
         let base = hf.font.base_font(false, false);
         let resource = free_font_name(doc, &page_fonts(doc, page), preferred, base);
-        let mut body: Vec<u8> = format!("BT\n/{resource} {} Tf\n{}\n", n(size), rgb(hf.color)).into_bytes();
+        // Bates slots get a stream of their own, so removing Bates numbers leaves the rest.
+        let draw = Slots { hf, size: page.display_size(doc), number, count, bates, cx, resource: &resource, thai: &thai };
+        let streams: Vec<(bool, Vec<u8>)> = [false, true]
+            .into_iter()
+            .filter_map(|b| draw.body(|t| bates_start(t).is_some() == b).map(|body| (b, body)))
+            .map(|(b, body)| {
+                let mut content = begin(MarkKind::HeaderFooter, "Header", page.view_matrix(doc)).into_bytes();
+                content.extend(body);
+                content.extend_from_slice(END.as_bytes());
+                (b, content)
+            })
+            .collect();
+        // A name already there is that very font (see `free_font_name`): left as it is.
+        if !page_fonts(doc, page).contains(resource.as_bytes()) {
+            add_page_resources(doc, page, None, &[(resource.into_bytes(), base)])?;
+        }
+        thai.add_to(doc, &page_list(doc)[i])?;
+        let page = &page_list(doc)[i];
+        let slot = match replacing {
+            Replacing::Only(old) => mark_slot(doc, &content_list(doc, page), old),
+            Replacing::Nothing | Replacing::OnThosePages => None,
+        };
+        for (j, (b, content)) in streams.into_iter().enumerate() {
+            let page = &page_list(doc)[i];
+            // In `old`'s place, the first stream takes its slot and the second goes right after.
+            let mark = match slot {
+                Some(at) if j == 0 => place_at(doc, page, at, MarkKind::HeaderFooter, content)?,
+                Some(at) => insert_at(doc, page, at.saturating_add(j), MarkKind::HeaderFooter, content)?,
+                None => place(doc, page, MarkKind::HeaderFooter, content, false)?,
+            };
+            doc.update_dict(mark, |d| mark_header_footer(d, &settings, b))?;
+        }
+        if let Some(Some(m)) = shrinks.get(k) {
+            let cm = format!("{} cm\n", m.map(matrix_number).join(" "));
+            let page = &page_list(doc)[i];
+            // The shrink goes with its header: it records the same settings, so Update takes it
+            // too, and it makes room for the Bates numbers when there are any, so it goes with them.
+            if let Some(shrink) = place_inside_wrapper(doc, page, MarkKind::HeaderFooter.tag(), cm.into_bytes())? {
+                doc.update_dict(shrink, |d| mark_header_footer(d, &settings, has_bates))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What one page's header and footer text is drawn with.
+struct Slots<'a> {
+    hf: &'a HeaderFooter,
+    /// The page's displayed width and height.
+    size: (f64, f64),
+    number: u32,
+    count: usize,
+    bates: u64,
+    cx: &'a Context,
+    resource: &'a str,
+    thai: &'a MarkText,
+}
+
+impl Slots<'_> {
+    /// The text of the slots whose template `pick` takes, inside `BT … ET`, with any underlines;
+    /// `None` when every such slot is empty.
+    fn body(&self, pick: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+        let hf = self.hf;
+        let (w, h) = self.size;
+        let size = hf.font_size;
+        let [top, bottom, left, right] = hf.margins;
+        let mut body: Vec<u8> = format!("BT\n/{} {} Tf\n{}\n", self.resource, n(size), rgb(hf.color)).into_bytes();
         let mut current = None;
         let mut underlines = String::new();
+        let mut any = false;
         for (slot, template) in hf.text.iter().enumerate() {
-            if template.trim().is_empty() {
+            if template.trim().is_empty() || !pick(template) {
                 continue;
             }
-            let lines: Vec<String> = expand(template, number, count, bates, cx).lines().map(str::to_owned).collect();
+            any = true;
+            let lines: Vec<String> = expand(template, self.number, self.count, self.bates, self.cx).lines().map(str::to_owned).collect();
             let header = slot < 3;
             let line_h = size * 1.2;
             for (li, line) in lines.iter().enumerate() {
@@ -294,44 +360,36 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
                 };
                 // Headers hang below the top margin; footers sit on the bottom margin.
                 let y = if header { h - top - size * 0.8 - li as f64 * line_h } else { bottom + (lines.len() - 1 - li) as f64 * line_h };
-                thai.show(&mut body, line, x, y, size, &resource, |s| face(s, size), &mut current);
+                self.thai.show(&mut body, line, x, y, size, self.resource, |s| face(s, size), &mut current);
                 if hf.underline {
                     underlines.push_str(&format!("{} {} {} {} re f\n", n(x), n(y - size * 0.15), n(tw), n((size * 0.06).max(0.4))));
                 }
             }
         }
+        if !any {
+            return None;
+        }
         body.extend_from_slice(b"ET\n");
         if !underlines.is_empty() {
             body.extend(format!("{}\n{underlines}", rgb(hf.color)).bytes());
         }
-        let mut content = begin(MarkKind::HeaderFooter, "Header", page.view_matrix(doc)).into_bytes();
-        content.extend(body);
-        content.extend_from_slice(END.as_bytes());
-        // A name already there is that very font (see `free_font_name`): left as it is.
-        if !page_fonts(doc, page).contains(resource.as_bytes()) {
-            add_page_resources(doc, page, None, &[(resource.into_bytes(), base)])?;
-        }
-        thai.add_to(doc, &page_list(doc)[i])?;
-        let page = &page_list(doc)[i];
-        let slot = match replacing {
-            Replacing::Only(old) => mark_slot(doc, &content_list(doc, page), old),
-            Replacing::Nothing | Replacing::OnThosePages => None,
-        };
-        let mark = match slot {
-            Some(at) => place_at(doc, page, at, MarkKind::HeaderFooter, content)?,
-            None => place(doc, page, MarkKind::HeaderFooter, content, false)?,
-        };
-        doc.update_dict(mark, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
-        if let Some(Some(m)) = shrinks.get(k) {
-            let cm = format!("{} cm\n", m.map(matrix_number).join(" "));
-            let page = &page_list(doc)[i];
-            // The shrink goes with its header: it records the same settings, so Update takes it too.
-            if let Some(shrink) = place_inside_wrapper(doc, page, MarkKind::HeaderFooter.tag(), cm.into_bytes())? {
-                doc.update_dict(shrink, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
-            }
-        }
+        Some(body)
     }
-    Ok(())
+}
+
+/// The stream-dictionary key that tells a header and footer drawing Bates numbers from any other.
+const BATES_KEY: &[u8] = b"PCBates";
+
+/// Record a header and footer stream's `settings`, and whether it draws Bates numbers.
+fn mark_header_footer(d: &mut super::Dict, settings: &Object, bates: bool) {
+    d.set(SETTINGS_KEY.to_vec(), settings.clone());
+    if bates {
+        d.set(BATES_KEY.to_vec(), Object::Bool(true));
+    }
+}
+
+pub(crate) fn is_bates(doc: &Document, o: &Object) -> bool {
+    doc.resolve(o).as_dict().is_some_and(|d| matches!(d.get(BATES_KEY), Some(Object::Bool(true))))
 }
 
 /// Add a text or picture watermark to `pages`. All selected pages, including mark replacement,
@@ -479,6 +537,99 @@ fn add_background_in_place(doc: &mut Document, pages: &[usize], bg: &Background,
 /// it isn't are [`backdrops_left_off`].
 pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Result<usize, EditError> {
     remove_matching(doc, pages, kind, |_, _| true, |_, _, _| None)
+}
+
+/// Remove the headers and footers that draw Bates numbers (see [`add_header_footer`]) from
+/// `pages`, leaving every other header, footer and mark; returns how many were removed. Wrappers
+/// go as in [`remove_marks`]. A header or footer without a Bates token, or one written before
+/// Bates numbers were told apart, is not one. Where the same call added other text, the streams
+/// left record settings without the Bates slots and the shrink, so Update doesn't bring them back.
+pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditError> {
+    let all = page_list(doc);
+    check(pages, all.len())?;
+    let mut had: Vec<(usize, HeaderFooter)> = Vec::new();
+    for &i in pages {
+        for o in all.get(i).map(|p| content_list(doc, p)).unwrap_or_default() {
+            if is_bates(doc, &o)
+                && let Some(s) = recorded_settings(doc, &o)
+                && !had.iter().any(|(p, h)| *p == i && *h == s)
+            {
+                had.push((i, s));
+            }
+        }
+    }
+    let removed = remove_matching(doc, pages, MarkKind::HeaderFooter, is_bates, |_, _, _| None)?;
+    // Read again: removal rewrote the pages' /Contents.
+    let all = page_list(doc);
+    // A stream also drawn by a page whose Bates stream of the same header wasn't removed (outside
+    // `pages`, or without one) keeps its settings there; the pages rewritten share one copy of it
+    // instead.
+    let drawn: Vec<Vec<ObjRef>> = all.iter().map(|p| content_list(doc, p).iter().filter_map(Object::as_ref).collect()).collect();
+    let mut groups = by_header(&had);
+    // Pages sharing a stream record the same settings in it, so a copy made for one fits all.
+    let mut copies: std::collections::HashMap<ObjRef, ObjRef> = std::collections::HashMap::new();
+    for (i, old) in had {
+        let Some((_, rewritten, elsewhere)) = groups.iter_mut().find(|(h, _, _)| *h == old) else { continue };
+        let elsewhere = elsewhere.get_or_insert_with(|| drawn_elsewhere(&drawn, rewritten));
+        let mut rest = old.clone();
+        for t in rest.text.iter_mut().filter(|t| bates_start(t).is_some()) {
+            t.clear();
+        }
+        rest.shrink = false;
+        let settings = rest.to_object();
+        let Some(page) = all.get(i) else { continue };
+        let mut list = content_list(doc, page);
+        let mut relinked = false;
+        for o in list.iter_mut() {
+            let Some(r) = o.as_ref() else { continue };
+            // Only a stream that records this header is stripped or relinked: one shared with a
+            // page whose other header is being stripped keeps its own settings.
+            if recorded_settings(doc, o).as_ref() != Some(&old) {
+                continue;
+            }
+            if let Some(&copy) = copies.get(&r) {
+                *o = Object::Ref(copy);
+                relinked = true;
+            } else {
+                let target = if elsewhere.contains(&r) {
+                    let copy = doc.add((*doc.get(r)).clone());
+                    copies.insert(r, copy);
+                    *o = Object::Ref(copy);
+                    relinked = true;
+                    copy
+                } else {
+                    r
+                };
+                doc.update_dict(target, |d| d.set(SETTINGS_KEY.to_vec(), settings.clone()))?;
+            }
+        }
+        if relinked {
+            doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+        }
+    }
+    Ok(removed)
+}
+
+/// The pages each distinct header in `had` is removed from, with room for the streams drawn
+/// elsewhere, built once per header when first needed.
+type HeaderPages = (HeaderFooter, std::collections::HashSet<usize>, Option<std::collections::HashSet<ObjRef>>);
+
+fn by_header(had: &[(usize, HeaderFooter)]) -> Vec<HeaderPages> {
+    let mut groups: Vec<HeaderPages> = Vec::new();
+    for (i, old) in had {
+        match groups.iter_mut().find(|(h, _, _)| h == old) {
+            Some((_, pages, _)) => {
+                pages.insert(*i);
+            }
+            None => groups.push((old.clone(), std::iter::once(*i).collect(), None)),
+        }
+    }
+    groups
+}
+
+/// Every stream drawn by a page (by index into `drawn`) outside `rewritten`.
+fn drawn_elsewhere(drawn: &[Vec<ObjRef>], rewritten: &std::collections::HashSet<usize>) -> std::collections::HashSet<ObjRef> {
+    drawn.iter().enumerate().filter(|(k, _)| !rewritten.contains(k)).flat_map(|(_, refs)| refs.iter().copied()).collect()
 }
 
 /// Remove the header and footer recorded with `old` from every page it is on, and no other

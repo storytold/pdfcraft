@@ -634,6 +634,15 @@ fn a_3d_model_needs_the_comments_permission_and_changes_the_comments() {
     assert_eq!(crate::history::scope_of(&edit), crate::history::Scope::Comments);
 }
 
+#[test]
+fn remove_bates_needs_modify_permission_and_re_inspects_content_only() {
+    let p = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Err(EditError::NotPermitted("changes to the document")));
+    let p = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Ok(()));
+    assert_eq!(crate::history::scope_of(&Edit::RemoveBates), crate::history::Scope::Content);
+}
+
 pub(crate) fn page_texts(s: &Session, id: DocId) -> Vec<String> {
     let doc = s.get(id).unwrap();
     let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };

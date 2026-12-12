@@ -604,6 +604,8 @@ pub enum Edit {
     RemoveMarks {
         kind: MarkKind,
     },
+    /// Remove every header and footer that draws Bates numbers from every page, leaving the rest.
+    RemoveBates,
     /// Edit a PDF ▸ Add content ▸ Text (`text.rect` in display space).
     AddText {
         page: usize,
