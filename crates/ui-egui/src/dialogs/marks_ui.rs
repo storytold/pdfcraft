@@ -773,7 +773,12 @@ fn boxes_row() -> Param {
                         let mut text = before.clone();
                         let r = ui
                             .push_id(("hf-box", k), |ui| {
-                                TextField::new(tl!(name), craft::ui::contract::Bind::bound(&mut text)).lines(2).show(ui).response
+                                let label = tl!(name);
+                                ui.vertical(|ui| {
+                                    Text::new(label).show(ui);
+                                    TextField::new(label, craft::ui::contract::Bind::bound(&mut text)).lines(2).show(ui).response
+                                })
+                                .inner
                             })
                             .inner;
                         // The field's focus stop is the component: egui's focus sits on its text part.

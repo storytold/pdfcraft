@@ -54,9 +54,9 @@ impl Layouter<'_> {
     }
 
     /// The size (width, height) of `node` within `avail_w`, uncached ([`Self::size_at`] caches it).
-    /// Without a width, a container, a text draw, a button, a check box or a text, numeric or date
-    /// field is as wide as its content (at most `avail_w`) and anything else takes `avail_w`;
-    /// without a height, it is as tall as its content.
+    /// Without a width, containers, text draws, check boxes and growing fields fit their content
+    /// within the available width. A button keeps its caption width even in a narrow cell.
+    /// Other fields take the available width; without a height, nodes are as tall as their content.
     /// `ctx` holds the SOM path of the instance measured: its repeating children count their
     /// instances under it, and a growing text field finds its value at it. `outer_para` is the
     /// paragraph around the node, which a field's caption takes.
@@ -64,9 +64,8 @@ impl Layouter<'_> {
         let c = node.common();
         let som = ctx.som.clone();
         // A container without a width is as wide as its content (a radio group beside its
-        // question, say), and so is a text label or a button (as wide as its caption), within
-        // what is available, and so are a check box (its box and caption) and a field its text
-        // sizes ([`Self::grown_field_width`]); any other field without one takes what is available.
+        // question, say), as are a text label, a check box (its box and caption), and a growing
+        // field ([`Self::grown_field_width`]). Buttons keep their full caption width.
         let w = match c.w {
             Some(w) => w,
             None => match node {
@@ -78,11 +77,14 @@ impl Layouter<'_> {
                     Value::Line { edge, .. } => (edge.thickness.clamp(0.1, 20.0) + c.margin.horizontal()).min(avail_w),
                     _ => self.natural_width(&d.value, &ctx.font, &ctx.para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w)),
                 },
+                // A button keeps its caption's width even where less is available (a table
+                // column narrower than the cell holding it), as other viewers draw it: squeezed,
+                // its caption would wrap letter by letter and the button run down the page (#5436).
                 Node::Field(f) if f.ui == Ui::Button => f
                     .caption
                     .as_ref()
                     .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)))
-                    .map_or(avail_w, |t| (t + c.margin.horizontal() + f.ui_margin.horizontal()).min(avail_w)),
+                    .map_or(avail_w, |t| t + c.margin.horizontal() + f.ui_margin.horizontal()),
                 Node::Field(f) if f.ui == Ui::CheckButton => (self.check_width(f, ctx) + c.margin.horizontal()).min(avail_w),
                 Node::Field(f) => {
                     let inner = (avail_w - c.margin.horizontal()).max(1.0);
@@ -538,6 +540,14 @@ impl Layouter<'_> {
                     let inner = (w - s.common.margin.horizontal()).max(1.0);
                     let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
                     clamp_opt(content + s.common.margin.vertical(), None, s.common.max_h)
+                }
+                // A button without a width is as wide as its caption (`measure`), but as a cell
+                // it is drawn at its column's width: it is as tall as its caption is there.
+                Node::Field(f) if f.ui == Ui::Button && f.common.w.is_none() && f.common.h.is_none() => {
+                    let own = ctx.with_som(&f.common, sibs.at(i));
+                    let inner = (w - f.common.margin.horizontal()).max(1.0);
+                    let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
+                    clamp_opt(content + f.common.margin.vertical(), f.common.min_h, f.common.max_h)
                 }
                 _ => ch,
             };
