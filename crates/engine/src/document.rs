@@ -14,6 +14,13 @@ use crate::{
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
 
+/// The edit generation and page some vector paths were read at, and the paths with their indexes
+/// ([`pdfcraft_edit::selectable_paths`]).
+pub(crate) type PathCache = (u64, usize, Arc<Vec<(usize, pdfcraft_edit::PagePath)>>);
+
+/// A path's geometry box and, when it is one straight line, its two ends, in user space.
+pub type PathShape = ([f64; 4], Option<[[f64; 2]; 2]>);
+
 pub struct Document {
     pub id: DocId,
     pub name: String,
@@ -38,6 +45,9 @@ pub struct Document {
     pub form: Arc<Vec<pdfcraft_forms::Field>>,
     pub(crate) marker_scan: OnceLock<pdfcraft_edit::MarkerScan>,
     pub(crate) links: OnceLock<Vec<pdfcraft_annot::links::LinkItem>>,
+    /// The vector paths of the page last hit-tested ([`Document::path_at`]), with the
+    /// [`edit_generation`](Document::edit_generation) and page they were read at.
+    pub(crate) path_cache: std::sync::Mutex<Option<PathCache>>,
     /// Signature fields, validated against the session's trust store (Signatures panel).
     pub signatures: Arc<Vec<SignatureInfo>>,
     pub(crate) trust: Arc<TrustStore>,
@@ -337,6 +347,54 @@ impl Document {
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
         pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())
+    }
+
+    /// The topmost vector path (its [`ObjectKind::Path`](crate::ObjectKind::Path) index) at
+    /// user-space `point`, on its stroke or inside its fill, within `tolerance` points. The
+    /// page's paths are read once per edit generation, so the pointer can ask as it moves.
+    pub fn path_at(&self, page: usize, point: [f64; 2], tolerance: f64) -> Option<usize> {
+        pdfcraft_edit::topmost_path_at(&self.page_paths_cached(page)?, point, tolerance)
+    }
+
+    /// The selectable paths of `page` with their indexes, read once per edit generation.
+    fn page_paths_cached(&self, page: usize) -> Option<Arc<Vec<(usize, pdfcraft_edit::PagePath)>>> {
+        let editor = self.editor.as_ref()?;
+        let generation = self.edit_generation();
+        let mut cache = self.path_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((g, p, paths)) = cache.as_ref()
+            && *g == generation
+            && *p == page
+        {
+            return Some(Arc::clone(paths));
+        }
+        // The streams of added content are that item's own drawing, not paths to pick.
+        let excluded = self.added().iter().filter(|a| a.page == page).map(|a| a.obj).collect();
+        let mut paths = pdfcraft_edit::selectable_paths(&editor.cos, page, &excluded).unwrap_or_default();
+        // A page whose objects together are more than the inventory holds keeps its text and
+        // pictures selectable and lists no path; a path it doesn't list can't be picked either.
+        if !paths.is_empty()
+            && !pdfcraft_edit::editable_objects(&editor.cos, page).is_ok_and(|o| o.iter().any(|o| o.target.kind == crate::ObjectKind::Path))
+        {
+            paths.clear();
+        }
+        let paths = Arc::new(paths);
+        *cache = Some((generation, page, Arc::clone(&paths)));
+        Some(paths)
+    }
+
+    /// Whether vector path `index` of `page` is painted after `image` (from [`Self::page_images`]),
+    /// so over it where they overlap.
+    pub fn path_painted_over(&self, page: usize, index: usize, image: &pdfcraft_edit::PageImage) -> bool {
+        self.page_paths_cached(page).is_some_and(|paths| paths.iter().any(|(i, p)| *i == index && p.paint_index() > image.paint_index()))
+    }
+
+    /// Vector path `index` of `page` (its [`ObjectKind::Path`](crate::ObjectKind::Path) index)
+    /// as Edit a PDF's handles need it: the box of its geometry, and its ends when it is one
+    /// straight line, in user space.
+    pub fn path_shape(&self, page: usize, index: usize) -> Option<PathShape> {
+        let paths = self.page_paths_cached(page)?;
+        let path = paths.iter().find(|(i, _)| *i == index).map(|(_, p)| p)?;
+        Some((path.bounds(), path.line()))
     }
 
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,

@@ -18036,3 +18036,198 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
+
+fn path_targets(doc: &Document) -> Vec<EditableObject> {
+    editable_objects(doc, 0).unwrap().into_iter().filter(|o| o.target.kind == ObjectKind::Path).collect()
+}
+
+#[test]
+fn vector_paths_are_listed_and_move_alone_without_adding_operators() {
+    let mut doc = text_page("2 w 100 100 m 300 100 l S 0 0 1 rg 50 400 100 50 re f BT /F1 12 Tf 72 700 Td (Label) Tj ET");
+    let paths = path_targets(&doc);
+    assert_eq!(paths.len(), 2, "the line and the filled rectangle");
+    assert!(close(paths[0].rect, [99.0, 99.0, 301.0, 101.0]), "half the 2 pt stroke on each side: {:?}", paths[0].rect);
+    assert!(close(paths[1].rect, [50.0, 400.0, 150.0, 450.0]));
+    let text_before = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Text).unwrap();
+    let ops_before = pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops.len();
+    move_objects(&mut doc, 0, &[paths[0].target], [25.0, -10.0]).unwrap();
+    move_objects(&mut doc, 0, &[paths[0].target], [5.0, 10.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = path_targets(&doc);
+    assert!(close(after[0].rect, [129.0, 99.0, 331.0, 101.0]), "{:?}", after[0].rect);
+    assert!(close(after[1].rect, paths[1].rect), "the other path stays put");
+    let text_after = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Text).unwrap();
+    assert!(close(text_after.rect, text_before.rect), "text stays put");
+    assert_eq!(pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops.len(), ops_before, "moves rewrite numbers, not structure");
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("0 0 1 rg"), "colour operators are kept");
+}
+
+#[test]
+fn vector_paths_move_by_user_space_offsets_under_transforms() {
+    // Scaled and turned a quarter: a user-space move must not come out scaled or turned.
+    let mut doc =
+        text_page("q 0 2 -2 0 300 300 cm 0 0 m 50 0 l 25 40 l h S Q q 0.5 0 0 0.5 0 0 cm 100 100 50 50 re 120 120 m 10 0 0 10 130 130 c f* Q");
+    let paths = path_targets(&doc);
+    assert_eq!(paths.len(), 2);
+    let targets: Vec<_> = paths.iter().map(|p| p.target).collect();
+    move_objects(&mut doc, 0, &targets, [12.5, 40.0]).unwrap();
+    let after = path_targets(&reopen(&doc));
+    for (old, new) in paths.iter().zip(&after) {
+        let r = old.rect;
+        assert!(close(new.rect, [r[0] + 12.5, r[1] + 40.0, r[2] + 12.5, r[3] + 40.0]), "{:?} -> {:?}", r, new.rect);
+    }
+}
+
+#[test]
+fn clips_invisible_and_unsafe_paths_are_not_listed() {
+    for content in [
+        "q 0 0 100 100 re W n BT /F1 12 Tf 10 10 Td (Clipped) Tj ET Q",
+        "10 10 m 90 90 l n",
+        "0 0 100 100 re W f",
+        "10 10 m 2 0 0 2 0 0 cm 50 50 l S",
+        "BT 10 10 m 50 50 l S ET",
+        "10 10 m 90 10 l f",
+        "l S h f",
+        "1e300 0 m 1 1 l S",
+    ] {
+        let doc = text_page(content);
+        assert!(paths::page_paths(&doc, 0).unwrap().is_empty(), "{content}");
+    }
+}
+
+#[test]
+fn path_hit_testing_follows_strokes_and_fills() {
+    let doc = text_page("1 w 100 100 200 200 re S 0 0 1 rg 400 400 50 50 re f");
+    let at = |x, y| paths::path_at(&doc, 0, [x, y], 2.0).unwrap();
+    assert_eq!(at(100.0, 150.0), Some(0), "on the stroked edge");
+    assert_eq!(at(102.0, 150.0), Some(0), "within the tolerance");
+    assert_eq!(at(200.0, 200.0), None, "the middle of a stroked-only box is empty");
+    assert_eq!(at(425.0, 425.0), Some(1), "inside the fill");
+    assert_eq!(at(f64::NAN, 425.0), None);
+}
+
+#[test]
+fn drawings_with_more_paths_than_listed_keep_text_selectable() {
+    let mut content = String::from("BT /F1 12 Tf 72 700 Td (Title) Tj ET\n");
+    for i in 0..=paths::MAX_PAGE_PATHS {
+        content.push_str(&format!("{} 10 m {} 20 l S\n", i % 500, i % 500));
+    }
+    let doc = text_page(&content);
+    assert!(paths::page_paths(&doc, 0).unwrap().is_empty());
+    let objects = editable_objects(&doc, 0).unwrap();
+    assert!(objects.iter().any(|o| o.target.kind == ObjectKind::Text));
+}
+
+#[test]
+fn a_stale_path_reference_is_refused_without_changes() {
+    let mut doc = text_page("100 100 m 300 100 l S");
+    let before = page_content_bytes(&doc, 0);
+    assert!(move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Path, index: 1 }], [5.0, 5.0]).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+#[test]
+fn a_stroke_stretched_one_way_is_found_across_its_whole_width() {
+    // A 1 pt vertical line under a 100x horizontal scale paints a band 100 pt wide.
+    let doc = text_page("q 100 0 0 1 200 0 cm 0 0 m 0 100 l S Q");
+    assert_eq!(paths::path_at(&doc, 0, [240.0, 50.0], 0.0).unwrap(), Some(0), "40 pt from the centre, inside the band");
+    assert_eq!(paths::path_at(&doc, 0, [320.0, 50.0], 0.0).unwrap(), None, "well past it");
+}
+
+#[test]
+fn deleting_a_path_removes_only_its_operators() {
+    let mut doc = text_page("2 w 100 100 m 300 100 l S 0 0 1 rg 50 400 100 50 re f BT /F1 12 Tf 72 700 Td (Label) Tj ET");
+    let text_before = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Text).unwrap();
+    let rect = path_targets(&doc)[1].rect;
+    delete_paths(&mut doc, 0, &[0]).unwrap();
+    let doc = reopen(&doc);
+    let after = path_targets(&doc);
+    assert_eq!(after.len(), 1, "the line is gone");
+    assert!(close(after[0].rect, rect), "the rectangle stays put");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("0 0 1 rg") && content.contains("2 w"), "state operators are kept: {content}");
+    let text_after = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.target.kind == ObjectKind::Text).unwrap();
+    assert!(close(text_after.rect, text_before.rect), "text stays put");
+    let mut stale = doc.clone();
+    assert!(delete_paths(&mut stale, 0, &[1]).is_err(), "a stale reference is refused");
+}
+
+#[test]
+fn a_copied_path_draws_itself_and_not_its_neighbours() {
+    let doc = text_page("2 w 100 100 m 300 100 l S 0 0 1 rg 50 400 100 50 re f");
+    let line = path_targets(&doc)[0].target;
+    let copied = copy_objects(&doc, 0, &[line]).unwrap();
+    let ops = pdfcraft_content::parse(&copied.content).ops;
+    let named = |name: &str| ops.iter().filter(|op| op.is(name)).count();
+    assert_eq!((named("m"), named("l"), named("S")), (1, 1, 1), "the line, stroked");
+    assert_eq!((named("re"), named("f")), (0, 0), "not the rectangle");
+    assert!(ops.iter().any(|op| op.is("w")), "with the stroke width it is drawn in");
+}
+
+#[test]
+fn a_resized_rectangle_keeps_its_stroke_and_stays_a_rectangle() {
+    let mut doc = text_page("2 w 0 0 1 RG 100 100 200 50 re S BT /F1 12 Tf 72 700 Td (Label) Tj ET");
+    let path = &paths::page_paths(&doc, 0).unwrap()[0];
+    assert_eq!(path.bounds(), [100.0, 100.0, 300.0, 150.0]);
+    assert_eq!(path.line(), None, "a rectangle is no line");
+    // Its box from 100..300 x 100..150 to 100..400 x 100..200: twice as tall, 1.5 times as wide, its corner kept.
+    transform_path(&mut doc, 0, 0, [1.5, 0.0, 0.0, 2.0, -50.0, -100.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = &paths::page_paths(&doc, 0).unwrap()[0];
+    assert!(close(after.bounds(), [100.0, 100.0, 400.0, 200.0]), "{:?}", after.bounds());
+    assert!(close(after.rect, [99.0, 99.0, 401.0, 201.0]), "the 2 pt stroke is not scaled: {:?}", after.rect);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("re") && content.contains("2 w") && content.contains("0 0 1 RG"), "{content}");
+}
+
+#[test]
+fn a_line_end_drag_turns_it_about_its_other_end() {
+    let mut doc = text_page("3 w 100 100 m 300 100 l S");
+    let path = &paths::page_paths(&doc, 0).unwrap()[0];
+    assert_eq!(path.line(), Some([[100.0, 100.0], [300.0, 100.0]]));
+    // Turn a quarter about (100, 100) and halve: the far end goes to (100, 200).
+    transform_path(&mut doc, 0, 0, [0.0, 0.5, -0.5, 0.0, 150.0, 50.0]).unwrap();
+    let line = paths::page_paths(&reopen(&doc), 0).unwrap()[0].line().unwrap();
+    assert!(line.iter().flatten().zip([100.0, 100.0, 100.0, 200.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{line:?}");
+}
+
+#[test]
+fn a_turned_rectangle_is_drawn_as_its_sides_under_a_transform() {
+    // Drawn at half size: the user-space map must come out the same.
+    let mut doc = text_page("q 0.5 0 0 0.5 0 0 cm 200 200 100 100 re f Q");
+    assert_eq!(paths::page_paths(&doc, 0).unwrap()[0].bounds(), [100.0, 100.0, 150.0, 150.0]);
+    // A quarter turn about (125, 125).
+    transform_path(&mut doc, 0, 0, [0.0, 1.0, -1.0, 0.0, 250.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = &paths::page_paths(&doc, 0).unwrap()[0];
+    assert!(close(after.bounds(), [100.0, 100.0, 150.0, 150.0]), "{:?}", after.bounds());
+    let ops = pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops;
+    assert!(!ops.iter().any(|op| op.is("re")) && ops.iter().filter(|op| op.is("l")).count() == 3, "four sides");
+}
+
+#[test]
+fn a_path_change_that_flattens_it_or_names_no_path_is_refused() {
+    let mut doc = text_page("100 100 m 300 100 l S");
+    let before = page_content_bytes(&doc, 0);
+    assert!(transform_path(&mut doc, 0, 0, [0.0; 6]).is_err());
+    assert!(transform_path(&mut doc, 0, 0, [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+    assert!(transform_path(&mut doc, 0, 1, [1.0, 0.0, 0.0, 1.0, 5.0, 5.0]).is_err());
+    assert!(transform_path(&mut doc, 0, 0, [1e12, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// A change that would leave a path's points or stroke out of the range paths are read in is refused:
+/// the path would drop out of the page's paths, and the next one take its number.
+#[test]
+fn a_path_change_that_would_drop_it_out_is_refused_though_another_would_take_its_number() {
+    let mut doc = text_page("1 w 10 10 m 20 10 l S 40 40 10 10 re f q 0.01 0 0 0.01 0 0 cm 999999950 100 m 999999950 200 l S Q");
+    let before = page_content_bytes(&doc, 0);
+    // Its points still read, but its stroke's box is past the range.
+    assert!(transform_path(&mut doc, 0, 0, [1.0, 0.0, 0.0, 1.0, 999_999_979.75, 0.0]).is_err());
+    // One point moved under a scaled transform: a written coordinate past the range.
+    let line = ObjectTarget { kind: ObjectKind::Path, index: 2 };
+    assert!(move_objects(&mut doc, 0, &[line], [1.0, 0.0]).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+    // A move that stays in range still goes through.
+    move_objects(&mut doc, 0, &[line], [-1.0, 0.0]).unwrap();
+}

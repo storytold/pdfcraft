@@ -13,9 +13,25 @@ In **Edit a PDF → Edit text & images**, select several items on the same page:
 - Modifier-clicks prefer added items and text over background artwork, so labels remain selectable.
 - Clear the selection or double-click an item to return to ordinary text editing and image resizing.
   Finish or discard a text draft before starting a multi-selection.
-- **⌘A / Ctrl+A** selects every item on the current page (paragraphs, artwork and added items),
-  as Acrobat's Edit PDF does, instead of the page's text. Inside a paragraph or text box open for
-  typing it still selects that text.
+- **⌘A / Ctrl+A** selects every item on the current page (paragraphs, artwork, drawn lines and
+  shapes, and added items), as Acrobat's Edit PDF does, instead of the page's text. Inside a
+  paragraph or text box open for typing it still selects that text.
+
+## Lines and shapes
+
+Lines, rectangles and curves the page draws itself are items too. Click on a line's stroke, or
+inside a filled shape, to select it, also where it is drawn over a picture; drag to move it at once.
+A picture drawn over a shape (a page-sized background panel, say) is still picked where it shows.
+The inside of an unfilled frame stays empty space, so a selection rectangle can start there. A
+selection rectangle takes a line or shape only when it lies wholly inside, so a page border or a
+background panel around the area stays out. The arrow keys, Delete, Copy and Cut work on them as on
+the other items. With one selected, it shows handles as in Acrobat: a straight line has one at each
+end, which drags that end alone; any other shape has a box whose corner and side handles resize it
+(hold Shift to keep its proportions) and whose knob above turns it. A resize keeps the line width.
+The handles are for the pointer; from the keyboard, the arrow keys move a whole line or shape, and
+`path_reshape` (below) resizes, turns or moves a line's ends. A move shifts the shape's own
+coordinates and a delete removes only its drawing operators: colours, line widths and everything
+else on the page stay as they were.
 
 ## Copy, cut and paste
 
@@ -39,14 +55,20 @@ here or in another application, wins ⌘V. Text drawn as a clipping path before 
 refused, as is artwork without resources of its own that names one, where a paste would change it.
 
 The supported items are the existing paragraph boxes, raster Image XObjects, whole Form artwork,
-and text/images added by PdfCraft. A Form remains one item, including its nested artwork and
+vector paths the page's own content draws, and text/images added by PdfCraft. A Form remains one item, including its nested artwork and
 resources. Added items appear once in the selection inventory. Selections stay on one page and
 contain at most 1,000 items; pages with more than 10,000 recognised objects are refused for group
 selection. Content streams must decode completely within 64 MiB each and 128 MiB per page, with
 a 1,024-level graphics-state limit and 100,000 content operations. These limits apply to both the
-original page and the moved result; unreadable or missing streams are refused. Moving between pages,
-arbitrary paths, inline images, group resizing, align/distribute,
-and vertical or clipping text are outside this operation's scope. A refusal changes nothing.
+original page and the moved result; unreadable or missing streams are refused. Clipping paths, paths
+that paint nothing, paths inside text objects or with a transformation inside them are not listed;
+paths inside Form artwork belong to that artwork. A page painting more than 5,000 paths offers none
+of them, keeping its text and pictures selectable; so does a page whose paths, together with its
+paragraphs and pictures, come to more than 10,000 items, with fewer paths than that (6,000
+pictures and 4,001 paths, say): its paragraphs and pictures are listed and selectable, its paths are
+neither listed nor picked. Moving between pages, inline images, group
+resizing, align/distribute, and vertical or clipping text are outside this operation's scope. A
+refusal changes nothing.
 
 Added streams move by changing their outer placement, preserving drawing bytes, fonts, crop paths,
 and image transforms even if the page was rotated after the item was added. Their original local
@@ -75,7 +97,7 @@ re-list after changes; the automation generation guard detects stale references 
 ## CLI and MCP
 
 Both frontends use the same tools. `object_list` returns a document `generation` and items with
-`kind` (`added`, `text`, or `image`), 1-based `index`, `type`, displayed `rect`, and optional `text`.
+`kind` (`added`, `text`, `image`, or `path`), 1-based `index`, `type`, displayed `rect`, and optional `text`.
 Treat those references as belonging to that generation and pass it back when moving:
 
 ```json
@@ -107,6 +129,18 @@ the same references (with `cut: true` it deletes them afterwards, one undo step)
 [
   {"tool":"object_copy","args":{"doc":1,"page":1,"all":true}},
   {"tool":"object_paste","args":{"doc":2,"page":3}}
+]
+```
+
+`path_reshape` does what a line or shape's handles do, for one `path` from the list: `rect` maps
+its geometry box (without the stroke) onto a new one, `rotate` turns it by degrees clockwise about
+that box's centre, or for a straight line `ends` moves its two ends; all in displayed points, one
+undo step, the line width kept:
+
+```json
+[
+  {"tool":"path_reshape","args":{"doc":1,"page":1,"index":2,"rect":[72,90,272,190]}},
+  {"tool":"path_reshape","args":{"doc":1,"page":1,"index":3,"ends":[[72,400],[300,360]]}}
 ]
 ```
 

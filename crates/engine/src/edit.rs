@@ -539,6 +539,14 @@ pub enum Edit {
         objects: Vec<ObjectTarget>,
         offset: [f64; 2],
     },
+    /// Change the shape of a vector path (its [`ObjectKind::Path`](crate::ObjectKind::Path)
+    /// index on `page`) by the user-space affine `map` `[a b c d e f]`: the resize, turn or line
+    /// end drag of Edit a PDF's handles. Only its points change; its stroke keeps its width.
+    TransformPath {
+        page: usize,
+        index: usize,
+        map: [f64; 6],
+    },
     /// Delete mixed existing and added objects together (references from one inventory of
     /// `page`), as one step: what Delete and Cut do to objects selected together.
     DeleteObjects {
