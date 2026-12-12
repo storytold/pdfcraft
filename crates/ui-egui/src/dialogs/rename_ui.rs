@@ -180,10 +180,11 @@ impl PdfCraftApp {
         match self.session.rename_file(id, typed) {
             Ok(new) if new != old => {
                 let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
-                for recent in self.recent.iter_mut().filter(|r| r.path == old) {
+                for recent in self.recent.iter_mut().filter(|r| crate::same_file(&r.path, &old)) {
                     recent.path = new.clone();
                     recent.name = name.clone();
                 }
+                crate::dedup_recent(&mut self.recent);
                 for closed in self.closed_tabs.iter_mut().filter(|p| **p == old) {
                     *closed = new.clone();
                 }
