@@ -173,6 +173,7 @@ fn entries() -> Result<Entries, SignError> {
         let friendly_name = Some(certificate.display_name());
         ids.push((context, DigitalId { key, certificate, chain: Vec::new(), friendly_name }));
     }
+    ids.sort_by(|(_, a), (_, b)| a.certificate.display_name().to_lowercase().cmp(&b.certificate.display_name().to_lowercase()));
     Ok(Entries { ids, unusable })
 }
 
