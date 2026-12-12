@@ -17,6 +17,11 @@ pub use save::SaveTarget;
 #[cfg(test)]
 use save::unredacted_file_name;
 
+struct ScrollTarget {
+    object: pdfcraft_cos::ObjRef,
+    xfa: Option<(String, u64)>,
+}
+
 /// The scroll commit either settled, was refused without reopening, or must reopen its refused draft.
 enum ScrollCommit {
     Settled,
@@ -590,15 +595,11 @@ impl PdfCraftApp {
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
         let options = self.queued_choice_form(i);
-        let scroll_field = self.queued_draft_object(i, true);
-        let scroll_som = scroll_field.and_then(|object| {
-            let doc = self.session.get(self.views[i].id)?;
-            doc.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (object == field).then_some((som, doc.xfa_removal_epoch())))
-        });
+        let scroll_field = self.queued_scroll_target(i);
         let committed_field = self.queued_draft_object(i, false);
         let paragraph_page = self.queued_paragraph_page(i);
         let (other_applied, stay, scroll_generation) = self.apply_other_pane_edit(ctx, i);
-        self.follow_scroll_field(i, scroll_field, scroll_som.as_ref().map(|(som, epoch)| (som.as_str(), *epoch)));
+        self.follow_scroll_target(i, scroll_field);
         let stale = !self.scroll_precedes_pending_edit(i) && self.discard_stale_split_edit(i, scroll_generation, committed_field, paragraph_page);
         self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
         let modal = self.modal_open();
@@ -1075,7 +1076,7 @@ impl PdfCraftApp {
         // own widget: once the delete has landed (below), the queued draft is moved to the widget it is on now.
         let follow = self.plan_widget_follow(i);
         let scroll_first = self.scroll_precedes_pending_edit(i);
-        let renamed = (!scroll_first).then(|| self.scroll_rename_target(i)).flatten();
+        let scroll_field = (!scroll_first).then(|| self.queued_scroll_target(i)).flatten();
         let mut scroll = if scroll_first { self.scroll_before_pass(ctx, i, reopen) } else { ScrollCommit::Settled };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
@@ -1087,7 +1088,7 @@ impl PdfCraftApp {
             self.apply_widget_follow(i, follow);
         }
         if !scroll_first {
-            self.follow_scroll_field(i, renamed, None);
+            self.follow_scroll_target(i, scroll_field);
             scroll = self.apply_scroll_commit(ctx, i, reopen);
         }
         // The older, refused draft wins over one the pass opened or refused itself.
@@ -1169,8 +1170,8 @@ impl PdfCraftApp {
             editor.page = page;
             editor.focus = true;
             view.session.line_editor = Some(editor);
-            view.session.pending_text_open = None;
         }
+        view.session.pending_text_open = None;
         view.session.pending_edit = None;
         view.session.fill_signature = None;
         let draft = view.session.forms.committed.take();
@@ -1187,16 +1188,18 @@ impl PdfCraftApp {
         true
     }
 
-    /// Capture the queued draft's identity before an indexed property edit can rename its field.
-    fn scroll_rename_target(&self, i: usize) -> Option<pdfcraft_cos::ObjRef> {
-        let view = self.views.get(i)?;
-        let Edit::SetFieldProps { name, props } = view.session.pending_edit.as_ref()? else { return None };
-        props.name.as_ref()?;
-        let (_, draft) = view.session.forms.scroll_commit.as_ref()?;
-        let form = &self.session.get(view.id)?.form;
-        let renamed = form.iter().find(|field| field.name == *name)?;
-        let field = crate::forms_ui::focused_field(draft, form)?;
-        (field.obj == renamed.obj).then_some(field.obj)
+    /// Capture the field before an earlier edit can rename it or replace XFA's field objects.
+    fn queued_scroll_target(&self, i: usize) -> Option<ScrollTarget> {
+        let object = self.queued_draft_object(i, true)?;
+        let doc = self.session.get(self.views[i].id)?;
+        let som = doc.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (object == field).then_some((som, doc.xfa_removal_epoch())));
+        Some(ScrollTarget { object, xfa: som })
+    }
+
+    fn follow_scroll_target(&mut self, i: usize, target: Option<ScrollTarget>) {
+        if let Some(ScrollTarget { object, xfa }) = target {
+            self.follow_scroll_field(i, Some(object), xfa.as_ref().map(|(som, epoch)| (som.as_str(), *epoch)));
+        }
     }
 
     fn follow_scroll_field(&mut self, i: usize, target: Option<pdfcraft_cos::ObjRef>, xfa: Option<(&str, u64)>) {
@@ -2226,17 +2229,17 @@ mod revert_draft_tests {
         let som = "form[0].page1[0].table[0].row[0].amount[0]";
         let doc = app.session.get(id).unwrap();
         let (name, object) = doc.xfa_field_objects().remove(som).unwrap();
-        let epoch = doc.xfa_removal_epoch();
         let form = doc.form.clone();
         app.views[0].session.forms.focus = Some(Focus { name, obj: Some(object), ..focus("123") });
         crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
         assert!(app.views[0].session.forms.scroll_commit.is_some());
 
-        app.session.run_javascript(id, "", Some("removeRow")).unwrap();
+        app.views[0].session.pending_edit = Some(Edit::XfaEvent { som: "form[0].page1[0].removeRow[0]".into(), activity: "click".into() });
+        assert!(app.process_pending_edits(&ctx));
         let doc = app.session.get(id).unwrap();
-        assert_ne!(doc.xfa_removal_epoch(), epoch);
-        assert!(doc.xfa_field_objects().contains_key(som), "the surviving row inherited the removed row's path");
-        app.follow_scroll_field(0, Some(object), Some((som, epoch)));
+        let (_, survivor) = doc.xfa_field_objects().remove(som).expect("the surviving row inherited the removed row's path");
+        let field = doc.form.iter().find(|field| field.obj == survivor).unwrap();
+        assert!(field.value.iter().all(|value| value != "123"), "the surviving row did not receive the removed row's draft");
         assert!(app.views[0].session.forms.scroll_commit.is_none());
     }
 
