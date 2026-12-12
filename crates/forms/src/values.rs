@@ -330,7 +330,19 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                 return invalid(format!("{:?} can't take this text: {why}", f.name));
             }
             // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
+            let typed = t;
             let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
+            // A date keystroke that filled in the year writes the value out ("10.10" is stored as
+            // "10.10.2026"): what is stored must fit too. Only then: a number keystroke also writes
+            // more than was typed (".5" is "0.5"), and the limit applies to what was typed, as before.
+            let dated = f.actions.edit_date.is_some() || matches!(f.actions.format, af::Format::Date(_) | af::Format::Time(_));
+            if let Some(max) = f.max_len
+                && dated
+                && t.as_str() != typed.trim()
+                && t.chars().count() > max
+            {
+                return invalid(format!("{:?} takes at most {max} characters", f.name));
+            }
             af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
             let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
             let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
