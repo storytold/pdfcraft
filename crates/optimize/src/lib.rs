@@ -139,6 +139,8 @@ pub enum Stage {
 pub enum Compression {
     /// JPEG with a quality from 1 to 100.
     Jpeg(u8),
+    /// Recompress only existing unmasked JPEGs, at the given quality.
+    JpegOnly(u8),
     /// Lossless (zlib).
     Flate,
     /// Keep the image's own compression (resampled images become Flate if they weren't JPEG).
@@ -269,6 +271,48 @@ impl Default for Settings {
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
             discard_external_refs: false,
+        }
+    }
+}
+
+/// Quality choices for Reduce File Size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReduceQuality {
+    /// The standard reduction for screens and email.
+    #[default]
+    Screen,
+    /// Higher-resolution JPEGs, with lossless image samples preserved.
+    Print,
+}
+
+impl ReduceQuality {
+    /// The name used in preferences and automation.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Screen => "screen",
+            Self::Print => "print",
+        }
+    }
+
+    /// Reads a quality name from preferences or automation.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "screen" => Some(Self::Screen),
+            "print" => Some(Self::Print),
+            _ => None,
+        }
+    }
+
+    /// The optimizer settings for the chosen quality.
+    pub fn settings(self) -> Settings {
+        match self {
+            Self::Screen => Settings::default(),
+            Self::Print => {
+                let images = ImageSettings { downsample: true, target_ppi: 300.0, above_ppi: 450.0, compression: Compression::JpegOnly(85) };
+                let mono = MonoSettings { downsample: false, compression: MonoCompression::Retain, ..MonoSettings::REDUCE };
+                // Both the fragment merger and the monochrome pass can otherwise resample line art.
+                Settings { color: images, gray: images, mono, merge_fragments: false, discard_alternate_images: false, ..Settings::default() }
+            }
         }
     }
 }
