@@ -181,9 +181,13 @@ fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> s
     let mut out = std::collections::BTreeMap::new();
     let mut stack: Vec<f64> = Vec::new();
     let mut ca = 1.0;
+    // `q`s past MAX_DEPTH that were not pushed, so their `Q`s do not pop a saved state.
+    let mut unsaved = 0usize;
     for (i, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
             b"q" if stack.len() < MAX_DEPTH => stack.push(ca),
+            b"q" => unsaved = unsaved.saturating_add(1),
+            b"Q" if unsaved > 0 => unsaved -= 1,
             b"Q" => ca = stack.pop().unwrap_or(ca),
             b"gs" if Some(i) != skip => {
                 let value = op

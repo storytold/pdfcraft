@@ -169,3 +169,12 @@ fn opacity_outside_zero_to_one_is_refused() {
     }
     assert!(grey(&doc, 50, 50) < 20, "nothing changed");
 }
+
+#[test]
+fn nesting_past_the_depth_limit_does_not_shift_the_saved_opacity() {
+    let deep = format!("q /Half gs {}{}q 100 0 0 100 0 0 cm /Im0 Do Q Q q 1 0 0 1 100 0 cm /Fm0 Do Q", "q ".repeat(300), "Q ".repeat(300));
+    let doc = page(&deep, "");
+    let read = image_opacities(&doc, 0).unwrap();
+    assert!((read[0] - 0.5).abs() < 1e-6, "the picture is still inside the 50% scope: {read:?}");
+    assert!((read[1] - 1.0).abs() < 1e-6, "the form after it is outside: {read:?}");
+}
