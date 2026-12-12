@@ -347,7 +347,7 @@ fn image_rows(block: &str, title: &str, defaults: &ImageSettings) -> Vec<Param> 
         Param::section(tl!(title).to_string()),
         bool_row(key(block, DOWNSAMPLE), "Bicubic downsampling to", defaults.downsample),
         ppi_row(block, TARGET_PPI, "Resolution (ppi)", defaults.target_ppi),
-        ppi_row(block, ABOVE_PPI, "For images above (ppi)", defaults.above_ppi),
+        ppi_row(block, ABOVE_PPI, "For images above (ppi)", defaults.above_ppi).beside_previous(),
         Param::new(
             key(block, COMPRESSION),
             tl!("Compression"),
@@ -358,7 +358,8 @@ fn image_rows(block: &str, title: &str, defaults: &ImageSettings) -> Vec<Param> 
             tl!("Quality"),
             choice(QUALITIES.iter().map(|(n, v)| (v.to_string(), tl!(n).to_string())).collect(), &quality_id(defaults.compression)),
         )
-        .visible_when(key(block, COMPRESSION), jpeg),
+        .visible_when(key(block, COMPRESSION), jpeg)
+        .beside_previous(),
     ]
 }
 
@@ -369,7 +370,7 @@ fn mono_rows(defaults: &MonoSettings) -> Vec<Param> {
         Param::section(tl!("Monochrome Images")),
         bool_row(key(MONO, DOWNSAMPLE), "Downsample to", defaults.downsample),
         ppi_row(MONO, TARGET_PPI, "Resolution (ppi)", defaults.target_ppi),
-        ppi_row(MONO, ABOVE_PPI, "For images above (ppi)", defaults.above_ppi),
+        ppi_row(MONO, ABOVE_PPI, "For images above (ppi)", defaults.above_ppi).beside_previous(),
         Param::new(
             key(MONO, COMPRESSION),
             tl!("Compression"),
