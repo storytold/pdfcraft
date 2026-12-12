@@ -823,6 +823,8 @@ impl PdfCraftApp {
             "export.image" => crate::export_ui::open(self, ctx, crate::export_ui::ExportKind::Image),
             "export.text" => crate::export_ui::open(self, ctx, crate::export_ui::ExportKind::Text),
             "ocr.recognize" => self.open_recognize_text(ctx),
+            #[cfg(target_os = "macos")]
+            "ocr.install_tesseract" => self.open_tesseract_setup(ctx),
             "ocr.enhance" => self.open_enhance_scan(ctx),
             "ocr.recognize_batch" => self.ocr_files_dialog(),
             "ocr.correct" => self.ocr_verify.open = true,

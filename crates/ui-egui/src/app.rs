@@ -486,6 +486,8 @@ impl PdfCraftApp {
             optimize_run: None,
             scan_clean_draft: scan_clean_ui::ScanCleanDraft::default(),
             scan_clean_run: None,
+            #[cfg(target_os = "macos")]
+            tesseract_setup: workflows::tesseract_setup::TesseractSetup::default(),
             page_clipboard: None,
             comment_clipboard: None,
             object_clipboard: None,
@@ -919,6 +921,8 @@ impl PdfCraftApp {
         self.poll_ocr(ctx);
         self.poll_optimize();
         self.poll_scan_clean();
+        #[cfg(target_os = "macos")]
+        self.poll_tesseract_setup();
         self.poll_action();
         // The OCR Verify screen's runs and re-reads may have finished while no frame was drawn.
         let verify = self.verify_jobs.counts();

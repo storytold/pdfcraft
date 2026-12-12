@@ -860,6 +860,8 @@ impl Automation {
             "accessibility_autotag_apply" => self.accessibility_autotag_apply(&a)?,
             "accessibility_autotag_form_fields" => self.accessibility_autotag_form_fields(&a)?,
             "ocr_recognize" => self.ocr_recognize(&a)?,
+            #[cfg(target_os = "macos")]
+            "ocr_install_tesseract" => self.ocr_install_tesseract(&a)?,
             "js_run" => self.js_run(&a)?,
             "js_event" => self.js_event(&a)?,
             "js_page" => self.js_page(&a)?,

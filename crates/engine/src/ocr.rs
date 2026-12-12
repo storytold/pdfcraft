@@ -77,6 +77,83 @@ impl EngineChoice {
     }
 }
 
+/// Install the desktop Tesseract engine with Homebrew on macOS.
+///
+/// The OCR dialog asks the user to confirm this system package installation before calling
+/// this function. Homebrew remains the source of the executable and its native dependencies;
+/// language data must be installed separately in Tesseract's data directory.
+#[cfg(target_os = "macos")]
+pub struct TesseractInstallResult {
+    /// The executable path PdfCraft can use.
+    pub path: String,
+    /// Whether this call installed the Homebrew formula or found an existing engine.
+    pub installed: bool,
+    /// Whether the executable answers `--version`.
+    pub executable_runnable: bool,
+    /// Whether Tesseract reports at least one installed language pack.
+    pub language_data_available: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_tesseract() -> Result<TesseractInstallResult, String> {
+    let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(std::path::PathBuf::from);
+    let existing = match configured.as_ref() {
+        Some(path) if pdfcraft_ocr::tesseract::program_is_usable(path) => Some(path.clone()),
+        Some(_) => {
+            return Err(
+                "PDFCRAFT_TESSERACT is set but is not an absolute path to an executable file. Correct it or unset it before installing Tesseract."
+                    .into(),
+            );
+        }
+        None => pdfcraft_ocr::tesseract::path_search(),
+    };
+    if let Some(path) = existing {
+        return Ok(tesseract_install_result(path, false));
+    }
+    let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .into_iter()
+        .map(std::path::PathBuf::from)
+        .find(|path| pdfcraft_ocr::tesseract::program_is_usable(path))
+        .ok_or_else(|| "Homebrew was not found. Install Homebrew, then try again.".to_string())?;
+    let mut child = std::process::Command::new(&brew)
+        .args(["install", "tesseract"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Homebrew could not start: {error}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| format!("Waiting for Homebrew failed: {error}"))? {
+            break status;
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(20 * 60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Homebrew did not finish installing Tesseract within 20 minutes.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    if !status.success() {
+        return Err(format!("Homebrew could not install Tesseract (exit code {}).", status.code().unwrap_or(-1)));
+    }
+    let path = pdfcraft_ocr::tesseract::path_search().ok_or_else(|| {
+        "Homebrew reported success, but the Tesseract executable was not found in the standard Homebrew paths or PATH. Check `brew --prefix` and configure PDFCRAFT_TESSERACT if Homebrew uses a custom prefix.".to_string()
+    })?;
+    Ok(tesseract_install_result(path, true))
+}
+
+#[cfg(target_os = "macos")]
+fn tesseract_install_result(path: std::path::PathBuf, installed: bool) -> TesseractInstallResult {
+    // Drop a cached negative probe. Language discovery below is kept separate: a valid binary
+    // can be installed before any .traineddata packs have been added.
+    *TESSERACT_PROBE.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    let program = pdfcraft_ocr::tesseract::TesseractCli::new(path.clone());
+    let executable_runnable = program.version().is_some();
+    let language_data_available = executable_runnable && pdfcraft_ocr::tesseract::TesseractCli::at(path.clone()).is_some();
+    TesseractInstallResult { path: path.to_string_lossy().into_owned(), installed, executable_runnable, language_data_available }
+}
+
 /// What to produce from a recognition. **Searchable** (the default) adds the existing
 /// invisible-text layer on the original page; **EditableText** writes a *new* document with the
 /// reviewed words as visible text and no scan image (the writer is the Verify screen's; the mode

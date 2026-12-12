@@ -151,6 +151,11 @@ impl Automation {
         self
     }
 
+    /// Whether this session's file access is confined to caller-supplied roots.
+    pub(crate) fn has_file_roots(&self) -> bool {
+        self.root.is_some() || self.roots.is_some()
+    }
+
     /// Use a fixed clock for saves (deterministic output in tests).
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.session = std::mem::take(&mut self.session).with_clock(clock);
