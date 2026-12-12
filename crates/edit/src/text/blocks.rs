@@ -44,6 +44,12 @@ impl TextBlock {
         (self.invisible && self.size.is_finite() && self.size > 0.0).then_some(self.size)
     }
 
+    /// Whether a rewrite sets `draft` right to left, ending each row at the paragraph's right
+    /// edge rather than starting it at the left one.
+    pub fn reads_right_to_left(draft: &str) -> bool {
+        crate::bidi::rtl_base(draft)
+    }
+
     /// Whether `draft` says what the paragraph says, give or take space around it. Spacing inside
     /// it has to match: a typed second space is a change.
     pub fn same_words(&self, draft: &str) -> bool {
