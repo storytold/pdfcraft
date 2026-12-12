@@ -193,6 +193,23 @@ fn windows_display_language_resolves_chinese_scripts() {
     assert_eq!(first_supported("no-NO\r\nen-US\r\n"), Lang::from_code("nb"));
 }
 
+#[test]
+fn slovak_display_language_uses_the_embedded_catalog() {
+    needs_catalogs!();
+    for locale in ["sk", "sk-SK", "sk_SK.UTF-8"] {
+        let list = format!("unsupported-XY\r\n{locale}\r\nsl-SI\r\nen-US\r\n");
+        let lang = first_supported(&list).expect("a supported display language");
+        assert_eq!(lang.code(), "sk", "{locale}");
+        assert_eq!(lang.name(), "Slovenčina");
+        assert_eq!(tr(lang, "Save"), "Uložiť");
+    }
+    let lang = Lang::from_pref("SK");
+    assert_eq!(normalize_pref("SK"), Some("sk"));
+    for (count, label) in [(1, "1 strana"), (2, "2 strany"), (4, "4 strany"), (5, "5 strán"), (21, "21 strán")] {
+        assert_eq!(trn(lang, count, "{n} page", "{n} pages"), label);
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn neutral_locale_does_not_override_display_language() {

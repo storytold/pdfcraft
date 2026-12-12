@@ -70,6 +70,7 @@ pub fn english_name_for_code(code: &str) -> &str {
         "zh-hans" => "Simplified Chinese",
         "zh-hant" => "Traditional Chinese",
         "cs" => "Czech",
+        "sk" => "Slovak",
         "pt-br" => "Portuguese (Brazil)",
         "de" => "German",
         "es" => "Spanish",
@@ -120,7 +121,7 @@ pub struct LangInfo {
 }
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 37;
+const LANGUAGE_COUNT: usize = 38;
 
 /// The languages PdfCraft offers. English first: it is the fallback and the source language.
 pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
@@ -134,6 +135,7 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     // locales all resolve here (see `candidates`).
     LangInfo { code: "zh-hant", rtl: false },
     LangInfo { code: "cs", rtl: false },
+    LangInfo { code: "sk", rtl: false },
     // Brazilian Portuguese; `pt`, `pt-BR` and `pt-PT` locales all resolve here (see `candidates`).
     LangInfo { code: "pt-br", rtl: false },
     // German (informal "du"); every `de-*` locale (`de-DE`, `de-AT`, `de-CH` ...) resolves here.
