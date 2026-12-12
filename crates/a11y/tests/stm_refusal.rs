@@ -49,25 +49,23 @@ fn stream(doc: &Document, number: u32) -> Vec<u8> {
     s.decoded().unwrap()
 }
 
+/// The form's MCID 0 is the form figure's content; the page's MCID 0 stays the page figure's.
 fn run(decorative: bool) {
     let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 10 0 R /Pg 3 0 R >>", &[]);
-    assert!(!doc.is_modified());
-    let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
-    let original_streams = [stream(&doc, 4), stream(&doc, 10)];
-    let error = mutate(&mut doc, decorative, 8).unwrap_err();
-    assert!(error.contains("form"), "useful error: {error}");
-    assert!(!doc.is_modified());
-    assert_eq!([stream(&doc, 4), stream(&doc, 10)], original_streams);
-    assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
-    assert_eq!(pdfcraft_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 7, 8]);
+    let original_page = stream(&doc, 4);
+    mutate(&mut doc, decorative, 8).unwrap();
+    assert_eq!(stream(&doc, 4), original_page);
+    let form = String::from_utf8(stream(&doc, 10)).unwrap();
+    assert!(form.contains("/Artifact BMC") && !form.contains("/MCID"), "the form changes: {form}");
+    assert_eq!(pdfcraft_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 7]);
 }
 
 #[test]
-fn decorative_refuses_form_collision() {
+fn decorative_on_a_form_collision_changes_the_form() {
     run(true);
 }
 #[test]
-fn artifact_refuses_form_collision() {
+fn artifact_on_a_form_collision_changes_the_form() {
     run(false);
 }
 
@@ -92,30 +90,22 @@ fn page_owned(kids: &str, extra: &[&str]) -> Document {
 
 #[test]
 fn unsupported_owned_references_refuse_without_changing_document_or_saved_data() {
-    let other_page_content = "/P <</MCID 0>> BDC 40 40 5 5 re f EMC";
-    let other_page_stream = format!("<< /Length {} >>\nstream\n{other_page_content}\nendstream", other_page_content.len());
+    // A form named by a valid `/Stm`, and content on another page, are supported (`form_stm.rs`).
     let cases: Vec<(&str, Vec<&str>)> = vec![
-        ("<< /Type /MCR /MCID 0 /Stm 10 0 R >>", vec![]),
-        ("<< /Type /MCR /MCID 2 /Stm 10 0 R >>", vec![]),
         ("<< /Type /MCR /MCID 0 /Stm null >>", vec![]),
         ("<< /Type /MCR /MCID 0 /Stm 99 0 R >>", vec![]),
         ("<< /Type /MCR /MCID 0 /Stm (invalid) >>", vec![]),
         ("<< /Type /MCR /MCID 0 /StmOwn 10 0 R >>", vec![]),
         ("<< /Type /MCR /MCID 0 /StmOwn null >>", vec![]),
-        ("11 0 R", vec!["<< /Type /MCR /MCID 0 /Stm 10 0 R >>"]),
-        ("11 0 R", vec!["12 0 R", "<< /Type /MCR /MCID 0 /Stm 10 0 R >>"]),
+        ("<< /Type /MCR /MCID 0 /Stm 4 1 R >>", vec![]),
+        ("<< /Type /MCR /MCID 0 /Stm 9 0 R >>", vec![]),
         ("[0 << /S /Figure /K 0 >>]", vec![]),
         ("[0 11 0 R]", vec!["<< /S /Figure /K 0 >>"]),
-        ("[0 << /Type /MCR /MCID 0 /Stm 10 0 R >>]", vec![]),
-        ("11 0 R", vec!["[0 12 0 R]", "<< /Type /MCR /MCID 0 /Stm 10 0 R >>"]),
-        ("[0 [11 0 R]]", vec!["<< /Type /MCR /MCID 0 /Stm 10 0 R >>"]),
+        ("[0 << /Type /MCR /MCID 0 /Stm 99 0 R >>]", vec![]),
         ("[0 << /Type /MCR /MCID 0 /Pg 99 0 R >>]", vec![]),
         ("<< /Type /MCR /MCID 0 /Pg null >>", vec![]),
         ("<< /Type /MCR /MCID 0 /Pg 3 1 R >>", vec![]),
-        (
-            "[0 << /Type /MCR /MCID 0 /Pg 11 0 R >>]",
-            vec!["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 12 0 R >>", &other_page_stream],
-        ),
+        ("[0 << /Type /MCR /MCID 0 /Pg 4 0 R >>]", vec![]),
         ("[0 << /MCID 0 /Pg 3 0 R >>]", vec![]),
         ("[0 << /Type /MCR /Pg 3 0 R >>]", vec![]),
         ("[0 99 0 R]", vec![]),
@@ -202,7 +192,7 @@ fn ordinary_alt_edit_remains_available_for_a_stream_figure() {
 #[test]
 fn refusal_preserves_preexisting_document_changes() {
     for decorative in [true, false] {
-        let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 10 0 R >>", &[]);
+        let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 99 0 R >>", &[]);
         pdfcraft_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("Saved later")).unwrap();
         let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
         let modified = doc.modified_objects();
@@ -250,7 +240,7 @@ fn decorative_refuses_matching_invalid_element_and_content_pages() {
             let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
             let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
             let error = pdfcraft_a11y::mark_decorative(&mut doc, ObjRef::new(8, 0)).unwrap_err();
-            assert!(error.to_string().contains("form"));
+            assert!(error.to_string().contains("invalid content references"), "{error}");
             assert!(!doc.is_modified());
             assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
         }
