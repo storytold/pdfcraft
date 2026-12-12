@@ -487,9 +487,9 @@ pub fn display_date(pdf: &str) -> String {
 
 /// The visible signature: the signer's name large on the left, or the graphic in its place, and
 /// the details on the right (Acrobat's standard layout), in Helvetica, or in the bundled Inter
-/// font when a detail needs characters beyond Western European. A graphic with no details beside
+/// font for characters beyond WinAnsi, or in a covering CJK face as shaped outlines. A graphic with no details beside
 /// it fills the box. An error, before anything is drawn, when a detail it writes (the signer's
-/// name, the certificate's subject, the reason or the location) has a character neither font can
+/// name, the certificate's subject, the reason or the location) has a character no available font can
 /// draw: signing invisibly, or leaving that part out, still works. A graphic doesn't change this:
 /// the name it replaces on the left is still among the details. A label that is drawn
 /// ([`AppearanceLabels`], the caller's words) must be drawable in Helvetica, and is refused otherwise.
@@ -497,7 +497,7 @@ pub fn display_date(pdf: &str) -> String {
 /// `turn` is the widget's `/MK /R` (0, 90, 180 or 270; anything else counts as 0): the layout is
 /// drawn upright in the box as turned by it, and a `/Matrix` maps that box onto `rect`.
 fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &Certificate, opts: &SignOptions) -> Result<Stream, SignError> {
-    use pdfcraft_fonts::{first_undrawable, helvetica_width, inter_width, literal, undrawable_message, win_ansi, wrap, wrap_with};
+    use pdfcraft_fonts::{first_undrawable, helvetica_width, inter_width, literal, undrawable_message, win_ansi, wrap_with};
     let turn = if matches!(turn, 90 | 180 | 270) { turn } else { 0 };
     let (rw, rh) = ((rect[2] - rect[0]).max(0.0), (rect[3] - rect[1]).max(0.0));
     // The upright layout box: a quarter turn swaps its sides.
@@ -505,6 +505,7 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
     let a = &opts.appearance;
     let dn = cert.subject.display();
     let mut needs_unicode = false;
+    let mut cjk_face = None;
     if w > 1.0 && h > 1.0 {
         let shown = [
             (a.name, "the signer's name", Some(name)),
@@ -512,31 +513,32 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
             (a.reason, "the reason", opts.reason.as_deref()),
             (a.location, "the location", opts.location.as_deref()),
         ];
-        for (on, what, text) in shown {
-            if on
-                && let Some(s) = text
-                && first_undrawable(s).is_some()
-            {
-                for c in s.chars() {
-                    if matches!(c, '\n' | '\r') {
-                        continue;
-                    }
-                    if !pdfcraft_fonts::embedding::covers(pdfcraft_fonts::INTER_REGULAR, &c.to_string()) {
-                        return Err(SignError::Unsupported(format!(
-                            "{}; sign without a visible appearance, or leave {what} out of it",
-                            undrawable_message(&format!("{what} of the visible signature"), c)
-                        )));
-                    }
-                }
-                needs_unicode = true;
-            }
-        }
-        // The labels are the caller's words (a translation), checked as the details are: only
-        // those that are drawn, as each is drawn only beside its detail.
+        let details = || shown.iter().filter_map(|(on, what, text)| text.filter(|_| *on).map(|s| (*what, s)));
         let has = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
         let drawn = [a.name, a.distinguished_name, a.reason && has(opts.reason.as_deref()), a.location && has(opts.location.as_deref()), a.date];
-        let mut labels = opts.appearance_labels.fields().into_iter().zip(drawn).filter(|&(_, on)| a.labels && on);
-        if let Some((field, c)) = labels.find_map(|((field, text), _)| first_undrawable(text).map(|c| (field, c))) {
+        let labels =
+            || opts.appearance_labels.fields().into_iter().zip(drawn).filter(|&(_, on)| a.labels && on).map(|((field, text), _)| (field, text));
+        needs_unicode = details().any(|(_, s)| first_undrawable(s).is_some());
+        if let Some((what, text)) =
+            details().find(|(_, s)| first_undrawable(s).is_some() && !pdfcraft_fonts::embedding::covers(pdfcraft_fonts::INTER_REGULAR, s))
+        {
+            cjk_face = pdfcraft_fonts::CRAFT_FONTS
+                .iter()
+                .filter(|f| f.index == 0 && f.scripts.iter().any(|s| matches!(*s, "Hans" | "Hant" | "Hani" | "Jpan" | "Hang" | "Kore")))
+                .find(|f| details().chain(labels()).all(|(_, s)| pdfcraft_fonts::embedding::covers(f.bytes, s)));
+            if cjk_face.is_none() {
+                let c = text
+                    .chars()
+                    .find(|c| !pdfcraft_fonts::embedding::covers(pdfcraft_fonts::INTER_REGULAR, c.encode_utf8(&mut [0; 4])))
+                    .unwrap_or('?');
+                return Err(SignError::Unsupported(format!(
+                    "no available signature font covers the displayed text including \"{}\" (U+{:04X}) in {what}; sign without a visible appearance, or leave {what} out of it",
+                    c.escape_debug(),
+                    u32::from(c)
+                )));
+            }
+        }
+        if let Some((field, c)) = labels().find_map(|(field, text)| first_undrawable(text).map(|c| (field, c))) {
             return Err(SignError::Unsupported(format!(
                 "{}; pass that label in Western European characters, or leave the labels out of the visible signature",
                 undrawable_message(&format!("the {field} label of the visible signature"), c)
@@ -571,7 +573,9 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
     let mut out = Vec::new();
     let mut image = None;
     let mut fonts = Dict::new();
-    let (font_tag, metrics) = if needs_unicode {
+    let (font_tag, metrics) = if cjk_face.is_some() {
+        (String::new(), None)
+    } else if needs_unicode {
         let tag = pdfcraft_fonts::embedding::embed(doc, &mut fonts, pdfcraft_fonts::INTER_REGULAR, "Inter")
             .map_err(|e| SignError::Pdf(format!("failed to embed signature font: {e}")))?;
         let font_dict = fonts
@@ -590,11 +594,33 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         fonts.set(b"Helv".to_vec(), Object::Dict(font));
         ("Helv".to_string(), None)
     };
-    let measure = |s: &str, sz: f64| -> f64 { if needs_unicode { inter_width(s, sz) } else { helvetica_width(s, sz) } };
-    let wrap_text =
-        |s: &str, sz: f64, max_w: f64| -> Vec<String> { if needs_unicode { wrap_with(s, sz, max_w, inter_width) } else { wrap(s, sz, max_w) } };
-    let encode_line =
-        |l: &str| -> Vec<u8> { if let Some(m) = &metrics { literal(&m.encode(l).unwrap_or_else(|| win_ansi(l))) } else { literal(&win_ansi(l)) } };
+    let measure = |s: &str, size: f64| match cjk_face {
+        Some(face) => pdfcraft_fonts::face_width(face.bytes, s, size),
+        None if needs_unicode => inter_width(s, size),
+        None => helvetica_width(s, size),
+    };
+    let wrap_text = |text: &str, size: f64, width: f64| wrap_with(text, size, width, measure);
+    // Signatures contain short identification lines. Bound the total vector artwork, including
+    // repeated glyphs, before appending it to the file.
+    let mut points_left = 200_000;
+    let mut draw_line = |out: &mut Vec<u8>, line: &str, size: f64, x: f64, y: f64| -> Result<(), SignError> {
+        if let Some(face) = cjk_face {
+            let run = pdfcraft_fonts::source_shaping::shape(face.bytes, line).map_err(SignError::Unsupported)?;
+            let ops = crate::status_layers::outlined_line(face.bytes, line, &run, size, [x, y], &mut points_left).ok_or_else(|| {
+                SignError::Unsupported("the signature text exceeds the available glyph outline budget or contains an unreadable glyph".into())
+            })?;
+            out.extend(ops);
+        } else {
+            let encoded = match &metrics {
+                Some(m) => m.encode(line).ok_or_else(|| SignError::Unsupported("the signature font could not encode the visible text".into()))?,
+                None => win_ansi(line),
+            };
+            out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(size), fmt(x), fmt(y)).bytes());
+            out.extend(literal(&encoded));
+            out.extend_from_slice(b" Tj\n");
+        }
+        Ok(())
+    };
     if w > 1.0 && h > 1.0 {
         let pad = (h * 0.06).clamp(1.0, 6.0);
         let (left_w, right_x) = match (&opts.graphic, a.name) {
@@ -608,7 +634,9 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
             out.extend(ops.bytes());
             image = im;
         }
-        out.extend_from_slice(b"BT\n0 g\n");
+        if cjk_face.is_none() {
+            out.extend_from_slice(b"BT\n0 g\n");
+        }
         if a.name && opts.graphic.is_none() {
             // The name fills the left half.
             let mut size = (h * 0.4).min(36.0);
@@ -619,9 +647,7 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
             let total = words.len() as f64 * size * 1.1;
             let mut y = (h + total) / 2.0 - size * 0.85;
             for l in &words {
-                out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(size), fmt(pad), fmt(y)).bytes());
-                out.extend(encode_line(l));
-                out.extend_from_slice(b" Tj\n");
+                draw_line(&mut out, l, size, pad, y)?;
                 y -= size * 1.1;
             }
         }
@@ -636,12 +662,12 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         };
         let mut y = h - pad - size * 0.9;
         for l in &wrapped {
-            out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(size), fmt(right_x), fmt(y)).bytes());
-            out.extend(encode_line(l));
-            out.extend_from_slice(b" Tj\n");
+            draw_line(&mut out, l, size, right_x, y)?;
             y -= size * 1.15;
         }
-        out.extend_from_slice(b"ET\n");
+        if cjk_face.is_none() {
+            out.extend_from_slice(b"ET\n");
+        }
     }
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("XObject"));
