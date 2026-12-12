@@ -50,6 +50,8 @@ pub struct Metrics {
     pub ascent: f64,
     pub descent: f64,
     pub composite: bool,
+    /// Type 3 glyphs use their own drawing procedures and cannot form a text clip.
+    pub type3: bool,
     /// Code → Unicode text.
     unicode: Unicode,
     /// `/BaseFont` (or Type 3 descriptor's `/FontName`), and whether it is a subset (`ABCDEF+Name`: other glyphs are missing).
@@ -1025,6 +1027,7 @@ impl Metrics {
             ascent: 0.9,
             descent: -0.25,
             composite: false,
+            type3: false,
             unicode: Unicode { encoding: (32..127u8).map(|c| (u32::from(c), char::from(c).to_string())).collect(), ..Unicode::default() },
             base_font: "Helvetica".into(),
             subset: false,
@@ -1104,7 +1107,9 @@ impl Metrics {
     fn read_metrics(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Self {
         let mut m = Metrics::fallback();
         m.std14 = None;
-        let subtype = font.name(b"Subtype").unwrap_or(b"Type1").to_vec();
+        let subtype = font.get(b"Subtype").map(|kind| doc.resolve(kind));
+        let subtype = subtype.as_deref().and_then(Object::as_name).unwrap_or(b"Type1");
+        m.type3 = subtype == b"Type3";
         let descriptor;
         // A Type 3 font measured from its glyph descriptions' `d1` boxes or its `/FontBBox` (see below).
         let mut type3_measured = false;
