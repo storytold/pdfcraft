@@ -6685,6 +6685,7 @@ ui-egui (`--features collab`) clippy `-D warnings`, wasm32 adapter check, `cargo
 OK. The ui-egui lib target has the known red `open_worker` case (LibreOffice installed on the
 host); `--test it` is green, so the suite that covers this increment passed. `.github` and the
 `bd573ed6` pin untouched; `origin/main` `f9578e1e8` is `0` behind. `craft-libs#8139` is still
-OPEN (head moved to `a2dacd5e28`), so the pin stays.
+OPEN (head moved to `a2dacd5e28`), so the pin stays. The fork `ci.yml` dispatch answered `422
+Actions has been disabled` (one attempt this pass): the host gate above is the evidence.
 
 Next: File › Save in a hosted window commits the room (`commit_now`) instead of writing a file.
