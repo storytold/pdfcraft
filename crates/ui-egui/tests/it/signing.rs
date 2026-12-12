@@ -1062,3 +1062,53 @@ fn dismissing_the_signature_banner_of_a_signed_form_reveals_the_form_notice() {
     h.get_by_label("Signed and all signatures are valid.");
     assert!(h.query_by_label_contains("interactive form fields").is_none(), "the signature banner is in front again");
 }
+
+/// [`WITH_FIELD`] with its signature field read-only (`/Ff 1`).
+const READ_ONLY_FIELD: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Sig /T (Approver) /Ff 1 /Rect [20 20 280 80] /P 3 0 R /F 4 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// The expanded Signatures panel entry of `pdf`'s unsigned field `Approver`.
+fn unsigned_entry(pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness_with(dir(), pdf);
+    h.state_mut().set_option(&egui::Context::default(), "panel", "signatures").unwrap();
+    h.run_steps(3);
+    h.get_by_label("Unsigned signature field: Approver").click();
+    h.run_steps(3);
+    h
+}
+
+/// An unsigned field's entry offers to sign it, but a read-only one says why it can't be signed
+/// instead, and offers nothing the signer would refuse (#9440).
+#[test]
+fn the_signatures_panel_offers_no_signing_for_a_read_only_field() {
+    let h = unsigned_entry(WITH_FIELD);
+    assert!(h.query_all_by_label("Sign this field…").next().is_some(), "a field that can be signed offers to sign it");
+    assert!(h.query_by_label("This field is read-only, so it can't be signed.").is_none());
+    let h = unsigned_entry(READ_ONLY_FIELD);
+    h.get_by_label("This field is read-only, so it can't be signed.");
+    assert_eq!(h.query_all_by_label("Sign this field…").count(), 0, "no sign action for a read-only field");
+}
+
+/// Clicking a read-only signature field asks for no Digital ID: it says the field is read-only.
+#[test]
+fn clicking_a_read_only_signature_field_does_not_start_signing() {
+    let mut h = harness(dir());
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "form.pdf", None, READ_ONLY_FIELD.to_vec()).unwrap();
+    h.state_mut().active = Some(1);
+    h.run_steps(6);
+    let p = field_centre(&h);
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(h.state().sign_draft.is_none(), "signing does not start");
+    h.get_by_label("Approver is read-only");
+}

@@ -741,3 +741,36 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
 }
+
+/// One page with an empty signature field `Approver`; `flags` is its `/Ff`.
+fn signature_field_pdf(flags: u32) -> Vec<u8> {
+    format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Sig /T (Approver) /Ff {flags} /Rect [20 20 280 80] /P 3 0 R /F 4 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+    )
+    .into_bytes()
+}
+
+/// A click on an unsigned field asks for a Digital ID, unless the field is read-only: the signer
+/// refuses that one, so its entry in the Signatures panel opens instead (#9440).
+#[test]
+fn a_read_only_signature_field_opens_its_panel_entry_instead_of_signing() {
+    for (flags, read_only) in [(0, false), (1, true)] {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "form.pdf", None, signature_field_pdf(flags)).unwrap();
+        let listed = app.session.get(app.views[0].id).unwrap().signatures.iter().map(|s| (s.field.clone(), s.read_only)).collect::<Vec<_>>();
+        assert_eq!(listed, [("Approver".to_string(), read_only)], "the fixture's listing");
+        app.views[0].session.sign.field = Some("Approver".into());
+        finish_sign_requests(&mut app, &ctx, 0, QuickTool::Select, None);
+        let panel = crate::side_panels::state(&app)["side_panel"].as_str().map(str::to_owned);
+        assert_eq!(app.sign_draft.is_some(), !read_only, "read-only {read_only}: signing starts only on a field that can be signed");
+        assert_eq!(app.sig_open.is_open(&"Approver".to_string()), read_only, "read-only {read_only}: the panel entry opens");
+        assert_eq!(panel.as_deref() == Some("Signatures"), read_only, "read-only {read_only}: the Signatures panel shows, not {panel:?}");
+    }
+}
