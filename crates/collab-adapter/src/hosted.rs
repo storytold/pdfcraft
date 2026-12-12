@@ -13,19 +13,27 @@
 //! and ignores the seed, exactly like the daemon's restart.
 //!
 //! Nothing here runs a timer: [`HostedRoom::pump`] is what the shell calls once per frame, and its
-//! clock is the object's own. The window's local edits are not submitted into the room yet — this
-//! increment opens the room and publishes what its participants committed; the local edit path is
-//! the replica of increment 1.15 and joins the same room in a later increment.
+//! clock is the object's own. [`HostedReplica`] is this room's edit path (increment 1.25): the
+//! window's own edits are submitted through the same loop, and the changes peers submit are
+//! applied to the window's copy and handed back as the edits that show them.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::apply::AdapterError;
+use craft_live::Entry;
+use pdfcraft_engine::Edit;
+
+use crate::apply::{Access, AdapterError, PdfAdapter};
+use crate::change::PdfChange;
 use crate::commit::CabinetError;
 use crate::host::{HostDriver, HostTransport, PeerId, Served, SocketHost};
 use crate::http::HttpCabinet;
-use crate::room::{RoomLoop, Seed};
+use crate::hub::DocSchema;
+use crate::replica::{Replica, Step, Submitted, change_of, step_of, window_edit_of};
+use crate::room::{Accepted, RoomLoop, Seed};
+use crate::schema::PdfSchema;
+use crate::view::PdfView;
 
 /// The socket the shell hosts the room on, e.g. `127.0.0.1:8790`. Unset means the feature is off.
 pub const LISTEN_VAR: &str = "PDFCRAFT_COLLAB_LISTEN";
@@ -200,6 +208,264 @@ impl HostedRoom {
     /// [`pump`](Self::pump) at a supplied millisecond count, so a test drives the clock.
     pub fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
         self.driver.pump(now_ms)
+    }
+
+    /// The document as the room stands now — its committed base plus every journaled change — so
+    /// the window's own replica opens on the same state this room serves.
+    pub fn base_bytes(&self) -> Result<Vec<u8>, AdapterError> {
+        self.driver.room().room().save()
+    }
+
+    /// Accept one change the window itself made: the same role, bounds, journal record and forced
+    /// commit order a peer's submission takes.
+    pub(crate) fn submit_local(&mut self, actor: &str, change: PdfChange) -> Result<Accepted, AdapterError> {
+        let ms = self.elapsed_ms();
+        self.driver.room_mut().submit(actor, Access::Edit, change, ms)
+    }
+
+    /// The changes peers submitted since the last call, oldest first, with their accepted versions.
+    pub(crate) fn take_accepted(&mut self) -> Vec<(u64, PdfChange)> {
+        self.driver.take_accepted()
+    }
+
+    /// Send a change the window itself had accepted to every peer still connected.
+    pub(crate) fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
+        self.driver.broadcast(version, change)
+    }
+}
+
+/// The window's own edit path when it hosts the room (increment 1.25): the room it serves and its
+/// copy of that room's document.
+///
+/// [`PdfReplica`](crate::replica::PdfReplica) joins a relay session; this replica owns the loop the
+/// window serves. Every window edit is mapped to a [`PdfChange`], accepted by the same
+/// [`RoomLoop`] (role, bounds, journal, forced commit), applied to the window's copy, and only then
+/// applied to the window. A change a peer submitted is read off the host driver after
+/// [`pump`](Self::pump), applied to the same copy and handed back as the edit that shows it. The
+/// whole-string properties take the merge-class path: this room has no `Texts` behind it, so a
+/// concurrent body write is ordered by the room, not merged character by character.
+pub struct HostedReplica {
+    room: HostedRoom,
+    /// The window's copy of the room's document: what an edit is mapped against and what the
+    /// window applies originally showed.
+    window: PdfAdapter,
+    /// The author a submission carries, and the prefix of the `/NM` a new comment writes.
+    actor: String,
+    next_name: u64,
+    /// Peer changes the room accepted but the window has not shown yet, in the room's order.
+    pending: Vec<PdfChange>,
+    history: Vec<Step>,
+    redo: Vec<Step>,
+}
+
+impl HostedReplica {
+    /// Bind the window's copy to the room it serves, as the author `host`.
+    pub fn new(room: HostedRoom) -> Result<Self, AdapterError> {
+        Self::with_actor(room, "host")
+    }
+
+    /// [`new`](Self::new) with an explicit author: a shell that knows its participant name passes
+    /// it, so the comment names and the journal's actors match what the peers see.
+    pub fn with_actor(room: HostedRoom, actor: impl Into<String>) -> Result<Self, AdapterError> {
+        let bytes = room.base_bytes()?;
+        let file = room.file().to_owned();
+        let window = PdfAdapter::open(&file, bytes)?;
+        Ok(Self { room, window, actor: actor.into(), next_name: 0, pending: Vec::new(), history: Vec::new(), redo: Vec::new() })
+    }
+
+    /// The room this replica serves.
+    pub fn room(&self) -> &HostedRoom {
+        &self.room
+    }
+
+    pub fn room_mut(&mut self) -> &mut HostedRoom {
+        &mut self.room
+    }
+
+    /// The address peers dial.
+    pub fn address(&self) -> SocketAddr {
+        self.room.address()
+    }
+
+    /// The cabinet's identifier of the document.
+    pub fn file(&self) -> &str {
+        self.room.file()
+    }
+
+    /// The last accepted version.
+    pub fn version(&self) -> u64 {
+        self.room.version()
+    }
+
+    /// The cabinet's last refusal, when it answered `409`.
+    pub fn conflict(&self) -> Option<&str> {
+        self.room.conflict()
+    }
+
+    /// Whether a base waits for the cabinet.
+    pub fn pending(&self) -> bool {
+        self.room.pending()
+    }
+
+    /// Why the room stopped accepting changes.
+    pub fn poisoned(&self) -> Option<&str> {
+        self.room.poisoned()
+    }
+
+    /// Milliseconds since the room opened.
+    pub fn elapsed_ms(&self) -> u64 {
+        self.room.elapsed_ms()
+    }
+
+    /// Serve the socket and tick the forced-commit policy, then queue the changes peers submitted
+    /// so the window shows them on its next poll. The window's own edits never land in the queue:
+    /// [`submit_edit`](Self::submit_edit) applies them directly.
+    pub fn pump(&mut self) -> Result<Served, AdapterError> {
+        self.pump_at(self.room.elapsed_ms())
+    }
+
+    /// [`pump`](Self::pump) at a supplied millisecond count, so a test drives the clock.
+    pub fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
+        let served = self.room.pump_at(now_ms)?;
+        self.pending.extend(self.room.take_accepted().into_iter().map(|(_, change)| change));
+        Ok(served)
+    }
+
+    /// A name for a comment the window adds: the room addresses it by `/NM`, so this replica writes
+    /// the one it will show.
+    fn name(&mut self) -> String {
+        let number = self.next_name;
+        self.next_name = self.next_name.saturating_add(1);
+        format!("{}-c{number}", self.actor)
+    }
+
+    /// The window edit that puts one model change into this copy.
+    fn receive_change(&mut self, change: &PdfChange) -> Result<Option<Edit>, AdapterError> {
+        let before = self.window.view();
+        let window = window_edit_of(change, &before)?;
+        self.window.apply(change.clone())?;
+        Ok(Some(window))
+    }
+
+    /// Submit one window edit through the room and apply the edit the room accepted.
+    fn submit_edit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
+        let view = self.window.view();
+        let change = change_of(edit, &view, &mut || self.name())?;
+        // A locally built change must fail the same bounds a body read from the wire fails.
+        change.check()?;
+        let accepted = self.room.submit_local(&self.actor, change.clone())?;
+        // The host is not a peer: its own accepted change has no answer to travel on, so it is
+        // broadcast explicitly. A transport that lost a peer is not this edit's failure.
+        let _ = self.room.broadcast(accepted.version, &change);
+        let applied = self.window.apply(change.clone())?;
+        let window = match &change {
+            PdfChange::AddAnnotation { .. } => window_edit_of(&change, &view)?,
+            _ => edit.clone(),
+        };
+        if let Some(step) = step_of(&change, &applied).or_else(|| text_step(&change, &view)) {
+            self.history.push(step);
+        }
+        // A new edit is a new branch: what Undo took back is no longer the next Redo.
+        self.redo.clear();
+        Ok(Submitted { window, entries: Vec::new() })
+    }
+
+    /// Submit a change as an ordinary operation: the room sequences it, this copy applies it and
+    /// the window gets the edit that shows it. An undo or a redo is such a submission.
+    fn publish(&mut self, change: PdfChange) -> Result<Edit, AdapterError> {
+        change.check()?;
+        let before = self.window.view();
+        let window = window_edit_of(&change, &before)?;
+        let accepted = self.room.submit_local(&self.actor, change.clone())?;
+        let _ = self.room.broadcast(accepted.version, &change);
+        self.window.apply(change)?;
+        Ok(window)
+    }
+}
+
+/// The per-user undo of a whole-string change: the value it replaced. The hosted room has no
+/// `Texts`, so the inverse is an ordinary change submitted again and ordered by the room.
+fn text_step(change: &PdfChange, view: &PdfView) -> Option<Step> {
+    match change {
+        PdfChange::SetAnnotationContents { name, text } => {
+            let before = view.annotation(name)?.contents.clone().unwrap_or_default();
+            if &before == text {
+                return None;
+            }
+            Some(Step::Change {
+                redo: Box::new(change.clone()),
+                undo: Box::new(PdfChange::SetAnnotationContents { name: name.clone(), text: before }),
+            })
+        }
+        PdfChange::SetFieldValue { name, value } => {
+            let before = view.field(name)?.value.clone().unwrap_or_default();
+            if &before == value {
+                return None;
+            }
+            Some(Step::Change { redo: Box::new(change.clone()), undo: Box::new(PdfChange::SetFieldValue { name: name.clone(), value: before }) })
+        }
+        _ => None,
+    }
+}
+
+impl Replica for HostedReplica {
+    fn view(&self) -> PdfView {
+        self.window.view()
+    }
+
+    fn base(&self) -> Result<Vec<u8>, AdapterError> {
+        self.room.base_bytes()
+    }
+
+    fn submit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
+        self.submit_edit(edit)
+    }
+
+    fn receive(&mut self, entry: &Entry) -> Result<Option<Edit>, AdapterError> {
+        let change = PdfSchema.change(&entry.body)?;
+        self.receive_change(&change)
+    }
+
+    fn catch_up(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        let pending = std::mem::take(&mut self.pending);
+        let mut edits = Vec::with_capacity(pending.len());
+        for change in &pending {
+            if let Some(edit) = self.receive_change(change)? {
+                edits.push(edit);
+            }
+        }
+        Ok(edits)
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    fn undo(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        let Some(step) = self.history.pop() else { return Ok(Vec::new()) };
+        let edits = match &step {
+            Step::Change { undo, .. } => vec![self.publish((**undo).clone())?],
+            Step::Batch { undo, .. } => undo.iter().cloned().map(|change| self.publish(change)).collect::<Result<Vec<_>, _>>()?,
+            // This replica never records a `Texts` step: a whole-string edit is a `Change` above.
+            Step::Text { .. } => Vec::new(),
+        };
+        self.redo.push(step);
+        Ok(edits)
+    }
+
+    fn redo(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        let Some(step) = self.redo.pop() else { return Ok(Vec::new()) };
+        let edits = match &step {
+            Step::Change { redo, .. } => vec![self.publish((**redo).clone())?],
+            Step::Batch { redo, .. } => redo.iter().cloned().map(|change| self.publish(change)).collect::<Result<Vec<_>, _>>()?,
+            Step::Text { .. } => Vec::new(),
+        };
+        self.history.push(step);
+        Ok(edits)
     }
 }
 
@@ -418,5 +684,105 @@ mod tests {
         assert_eq!(reopened.version(), 1, "the committed base is the room's, not the window's new bytes");
         assert!(!reopened.pending(), "nothing waits for the cabinet after a clean commit");
         assert_eq!(seen.lock().expect("the stub's record opens").len(), 1, "the reopen published nothing");
+    }
+
+    fn edit_note(contents: &str, author: &str) -> Edit {
+        let shape = pdfcraft_engine::Shape::Note { at: [40.0, 150.0], icon: pdfcraft_engine::NoteIcon::Comment };
+        Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            style: pdfcraft_engine::Style::default_for(&shape),
+            shape,
+            contents: contents.to_owned(),
+            author: author.to_owned(),
+        })
+    }
+
+    fn settle_replica(replica: &mut HostedReplica, now: u64) {
+        for _ in 0..40 {
+            replica.pump_at(now).expect("the socket pump runs");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_windows_edit_reaches_the_room_and_every_peer() {
+        let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-replica-edit");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let address = room.address();
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+
+        let mut ada = Client::connect(address);
+        ada.write(&PeerMessage::Join);
+        settle_replica(&mut replica, 1_000);
+        assert!(matches!(ada.next(), Some(RoomMessage::Joined { .. })), "the peer joins the window's room");
+
+        let submitted = replica.submit(&edit_note("from the window", "owner")).expect("the room takes the window's edit");
+        assert!(matches!(submitted.window, Edit::AddAnnotationNamed(..)), "the window writes the room's name");
+        assert!(submitted.entries.is_empty(), "the hosted room has no relay entries");
+        assert_eq!(replica.version(), 1);
+        assert_eq!(replica.view().annotations.len(), 1, "the window's own copy shows the edit");
+        assert!(replica.can_undo(), "the window has its own edit to undo");
+
+        let applied = ada.next();
+        let Some(RoomMessage::Applied { version, change }) = applied else {
+            panic!("the peer receives the window's accepted change");
+        };
+        assert_eq!(version, 1);
+        assert!(change["nm"].as_str().is_some_and(|name| name.starts_with("host-c")), "the room names the window's comment");
+    }
+
+    #[test]
+    fn a_peers_change_reaches_the_window_copy() {
+        let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-replica-remote");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let address = room.address();
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+
+        let mut ada = Client::connect(address);
+        ada.write(&PeerMessage::Join);
+        settle_replica(&mut replica, 1_000);
+        assert!(matches!(ada.next(), Some(RoomMessage::Joined { .. })));
+
+        ada.write(&PeerMessage::Submit { actor: "ada".to_owned(), access: AccessWire::Edit, change: note("peer", "hello", "ada").to_value() });
+        settle_replica(&mut replica, 2_000);
+        assert!(matches!(ada.next(), Some(RoomMessage::Accepted { version: 1, .. })), "the room accepts the peer's change");
+
+        let edits = replica.catch_up().expect("the window reads what the room accepted");
+        assert_eq!(edits.len(), 1, "the peer's change is one window edit");
+        assert!(matches!(edits[0], Edit::AddAnnotationNamed(..)));
+        assert_eq!(replica.view().annotations.len(), 1, "the window's copy shows the peer's note");
+        assert!(!replica.can_undo(), "a peer's change is never the window's undo");
+    }
+
+    #[test]
+    fn the_windows_undo_is_a_new_operation_every_peer_sees() {
+        let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-replica-undo");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let address = room.address();
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+
+        let mut ada = Client::connect(address);
+        ada.write(&PeerMessage::Join);
+        settle_replica(&mut replica, 1_000);
+        assert!(matches!(ada.next(), Some(RoomMessage::Joined { .. })));
+
+        replica.submit(&edit_note("take me back", "owner")).expect("the add is accepted");
+        let undone = replica.undo().expect("the undo is a new change");
+        assert_eq!(undone.len(), 1, "the undo is one window edit");
+        assert_eq!(replica.version(), 2, "the undo is a second ordered change");
+        assert!(replica.view().annotations.is_empty(), "the window's copy is back to before the add");
+        assert!(replica.can_redo(), "the undone edit can be redone");
+
+        assert!(matches!(ada.next(), Some(RoomMessage::Applied { version: 1, .. })), "the peer sees the add");
+        let Some(RoomMessage::Applied { version: 2, change }) = ada.next() else {
+            panic!("the peer sees the undo as another change");
+        };
+        assert_eq!(change["action"], "annotation.delete", "the undo deletes what was added");
     }
 }

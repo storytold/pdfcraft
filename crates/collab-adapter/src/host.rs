@@ -206,11 +206,34 @@ pub struct HostLink<H: HostTransport> {
     now_ms: u64,
     /// The peer whose message is being answered, and the change a submission carries.
     answering: Option<(PeerId, Option<PdfChange>)>,
+    /// Changes a peer submitted and the room accepted, in the room's order: the window that hosts
+    /// the room reads them here and shows them (it is not a peer, so no `Applied` frame is sent to
+    /// it). A change the host submits itself never lands here — it is applied by the caller.
+    accepted: Vec<(u64, PdfChange)>,
 }
 
 impl<H: HostTransport> HostLink<H> {
     pub fn new(host: H) -> Self {
-        Self { host, now_ms: 0, answering: None }
+        Self { host, now_ms: 0, answering: None, accepted: Vec::new() }
+    }
+
+    /// The changes a peer submitted since the last call, with their accepted versions, oldest
+    /// first. The host window applies them to its own replica, so it shows what the room accepted.
+    pub fn take_accepted(&mut self) -> Vec<(u64, PdfChange)> {
+        std::mem::take(&mut self.accepted)
+    }
+
+    /// Send a change the host itself accepted to every connected peer, in the room's order. The
+    /// host is not a peer, so its own submission has no frame of its own to answer; the others
+    /// still see it exactly as they see each other's.
+    pub fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
+        let applied = RoomMessage::Applied { version, change: change.to_value() };
+        let peers = self.host.peers();
+        for peer in peers {
+            // A peer that left is skipped, exactly as for a broadcast answer.
+            let _ = self.deliver(peer, &applied);
+        }
+        Ok(())
     }
 
     /// The host's clock for the submission in flight. A host driver sets it before serving, so
@@ -253,6 +276,7 @@ impl<H: HostTransport> RoomLink for HostLink<H> {
             Outbound::Joined(answer) => self.deliver(peer, &joined(&answer)),
             Outbound::Accepted { version, published } => {
                 if let Some(change) = change {
+                    self.accepted.push((version, change.clone()));
                     let applied = RoomMessage::Applied { version, change: change.to_value() };
                     for other in self.host.peers() {
                         if other == peer {
@@ -312,6 +336,17 @@ impl<C: Cabinet, H: HostTransport> HostDriver<C, H> {
 
     pub fn transport_mut(&mut self) -> &mut H {
         self.link.host_mut()
+    }
+
+    /// The changes a peer submitted since the last call, with their accepted versions: the window
+    /// that hosts the room applies them to its own replica after [`pump`](Self::pump).
+    pub fn take_accepted(&mut self) -> Vec<(u64, PdfChange)> {
+        self.link.take_accepted()
+    }
+
+    /// Send a change the host itself accepted to every connected peer, in the room's order.
+    pub fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
+        self.link.broadcast(version, change)
     }
 
     /// Serve every message the transport has now, then let the host's clock tick the room. The

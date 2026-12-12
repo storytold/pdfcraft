@@ -176,7 +176,7 @@ impl PdfCraftApp {
         // edit the room accepted: a comment carries the `/NM` the relay names, a text edit the
         // value `Texts` resolved. An edit outside the projection is refused here, before the
         // document changes. A document without a replica keeps the single-user path unchanged.
-        let submitted = self.views.get_mut(i).and_then(|view| view.replica.as_mut()).map(|replica| replica.submit(&edit));
+        let submitted = self.views.get_mut(i).and_then(|view| view.with_room_replica(|replica| replica.submit(&edit)));
         let edit = match submitted {
             Some(Ok(submitted)) => submitted.window,
             Some(Err(error)) => {
@@ -185,7 +185,7 @@ impl PdfCraftApp {
             }
             None => edit,
         };
-        let in_room = self.views.get(i).is_some_and(|view| view.replica.is_some());
+        let in_room = self.views.get(i).is_some_and(|view| view.has_room());
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();
@@ -418,19 +418,10 @@ impl PdfCraftApp {
         // the room's document is the authority, so there is no local snapshot to replay and
         // another participant's edit is never taken back by this Undo. Redo submits the change
         // the Undo took back, likewise as a new operation and never a peer's.
-        let room_step = self
-            .views
-            .get(i)
-            .is_some_and(|view| view.replica.as_ref().is_some_and(|replica| if undo { replica.can_undo() } else { replica.can_redo() }));
+        let room_step = self.views.get(i).is_some_and(|view| view.can_step(undo));
         if room_step {
-            let stepped = match self.views.get_mut(i).and_then(|view| view.replica.as_mut()) {
-                Some(replica) => {
-                    if undo {
-                        replica.undo()
-                    } else {
-                        replica.redo()
-                    }
-                }
+            let stepped = match self.views.get_mut(i).and_then(|view| view.with_room_replica(|replica| if undo { replica.undo() } else { replica.redo() })) {
+                Some(stepped) => stepped,
                 None => return,
             };
             match stepped {
@@ -1906,19 +1897,17 @@ impl PdfCraftApp {
     /// with a push would hand its entries to the same replica. Returns how many entries reached
     /// their document.
     pub fn poll_room_edits(&mut self, ctx: &egui::Context) -> usize {
-        let indexes: Vec<usize> = self.views.iter().enumerate().filter(|(_, view)| view.replica.is_some()).map(|(index, _)| index).collect();
+        let indexes: Vec<usize> = self.views.iter().enumerate().filter(|(_, view)| view.has_room()).map(|(index, _)| index).collect();
         indexes.into_iter().map(|index| self.poll_room_edits_at(ctx, index)).sum()
     }
 
     pub(crate) fn poll_room_edits_at(&mut self, ctx: &egui::Context, index: usize) -> usize {
-        let edits = match self.views.get_mut(index).and_then(|view| view.replica.as_mut()) {
-            Some(replica) => match replica.catch_up() {
-                Ok(edits) => edits,
-                Err(error) => {
-                    self.notify_error(error.to_string());
-                    return 0;
-                }
-            },
+        let edits = match self.views.get_mut(index).and_then(|view| view.with_room_replica(|replica| replica.catch_up())) {
+            Some(Ok(edits)) => edits,
+            Some(Err(error)) => {
+                self.notify_error(error.to_string());
+                return 0;
+            }
             None => return 0,
         };
         let mut applied = 0;

@@ -41,7 +41,7 @@ pub struct Submitted {
 /// snapshot: the room's document is the authority, so both are new edits that only touch what
 /// this participant changed.
 #[derive(Clone, Debug)]
-enum Step {
+pub(crate) enum Step {
     Change { redo: Box<PdfChange>, undo: Box<PdfChange> },
     Batch { redo: Vec<PdfChange>, undo: Vec<PdfChange> },
     Text { target: TextTarget, redo: String, undo_ops: Vec<TextOp> },
@@ -163,62 +163,9 @@ impl<H: LiveSession + Presence + Texts> PdfReplica<H> {
         format!("{}-c{number}", self.session.peer().id.as_str())
     }
 
-    /// The annotation at an engine address, as the room names it.
-    fn annotation_name(view: &PdfView, page: usize, index: usize) -> Result<String, AdapterError> {
-        view.annotation_at(page, index)
-            .and_then(|annotation| annotation.name.clone())
-            .ok_or_else(|| AdapterError::Conflict(format!("there is no named comment at page {page}, annot {index}")))
-    }
-
     /// One window edit as the model change the room carries.
     fn change(&mut self, edit: &Edit, view: &PdfView) -> Result<PdfChange, AdapterError> {
-        match edit {
-            Edit::AddAnnotation(new) => {
-                let name = self.name();
-                add_change(new, &name)
-            }
-            Edit::AddAnnotationNamed(new, name) => add_change(new, name),
-            Edit::SetAnnotationContents { page, index, text } => {
-                let name = Self::annotation_name(view, *page, *index)?;
-                Ok(PdfChange::SetAnnotationContents { name, text: text.clone() })
-            }
-            Edit::SetFieldValue { name, value } => Ok(PdfChange::SetFieldValue { name: name.clone(), value: text_value(value)? }),
-            Edit::ReplyToAnnotation { page, index, text, author } => {
-                let name = self.name();
-                let parent = Self::annotation_name(view, *page, *index)?;
-                Ok(PdfChange::Reply { name, parent, text: Some(text.clone()), author: author.clone(), state: None })
-            }
-            Edit::ReplyToAnnotationNamed { page, index, text, author, name } => {
-                let parent = Self::annotation_name(view, *page, *index)?;
-                Ok(PdfChange::Reply { name: name.clone(), parent, text: Some(text.clone()), author: author.clone(), state: None })
-            }
-            Edit::SetAnnotationStatus { page, index, state, author } => {
-                let name = self.name();
-                let parent = Self::annotation_name(view, *page, *index)?;
-                Ok(PdfChange::Reply { name, parent, text: None, author: author.clone(), state: Some(*state) })
-            }
-            Edit::SetAnnotationStatusNamed { page, index, state, author, name } => {
-                let parent = Self::annotation_name(view, *page, *index)?;
-                Ok(PdfChange::Reply { name: name.clone(), parent, text: None, author: author.clone(), state: Some(*state) })
-            }
-            Edit::DeleteAnnotation { page, index } => Ok(PdfChange::DeleteAnnotation { name: Self::annotation_name(view, *page, *index)? }),
-            Edit::RotatePages { pages, degrees } if !pages.is_empty() => Ok(PdfChange::RotatePages { pages: pages.clone(), degrees: *degrees }),
-            Edit::DeletePages { pages } if !pages.is_empty() => Ok(PdfChange::DeletePages { pages: pages.clone() }),
-            Edit::DuplicatePages { pages, at } if !pages.is_empty() => Ok(PdfChange::DuplicatePages { pages: pages.clone(), at: *at }),
-            Edit::SpawnTemplate { name, at, rename } => Ok(PdfChange::SpawnTemplate { name: name.clone(), at: *at, rename: *rename }),
-            Edit::SetTemplateHidden { name, hidden } => Ok(PdfChange::SetTemplateHidden { name: name.clone(), hidden: *hidden }),
-            Edit::ReviseTemplate { name, bytes } => Ok(PdfChange::ReviseTemplate { name: name.clone(), copy: bytes.as_ref().clone() }),
-            Edit::ReplacePages { pages, name, bytes, src_pages } if !pages.is_empty() => {
-                Ok(PdfChange::ReplacePages { pages: pages.clone(), name: name.clone(), bytes: bytes.as_ref().clone(), src_pages: src_pages.clone() })
-            }
-            Edit::MovePages { pages, to } if !pages.is_empty() => Ok(PdfChange::MovePages { pages: pages.clone(), to: *to }),
-            Edit::ReversePages { pages } if !pages.is_empty() => Ok(PdfChange::ReversePages { pages: pages.clone() }),
-            Edit::InsertBlankPage { at, width, height } => Ok(PdfChange::InsertBlankPage { at: *at, width: *width, height: *height }),
-            Edit::SetPageBox { pages, which, spec } if !pages.is_empty() => {
-                Ok(PdfChange::SetPageBox { pages: pages.clone(), which: *which, spec: *spec })
-            }
-            other => Err(AdapterError::Unsupported(format!("the `{}` edit in a room", other.label()))),
-        }
+        change_of(edit, view, &mut || self.name())
     }
 
     /// Publish a whole-string edit through `Texts`, apply the resolved value to this replica and
@@ -256,66 +203,123 @@ impl<H: LiveSession + Presence + Texts> PdfReplica<H> {
         };
         Ok(TextSubmission { window, entries: edit.entries, target, inverse: edit.inverse, value: text })
     }
+}
 
-    /// The window edit that puts one model change into the document.
-    fn window_edit(&self, change: &PdfChange, view: &PdfView) -> Result<Edit, AdapterError> {
-        match change {
-            PdfChange::AddAnnotation { name, page, mark, style, contents, author } => {
-                Ok(Edit::AddAnnotationNamed(new_annotation(*page, mark, style, contents, author), name.clone()))
-            }
-            PdfChange::SetAnnotationContents { name, text } => {
-                let annotation = view.annotation(name).ok_or_else(|| AdapterError::Conflict(format!("the comment {name} is not in the replica")))?;
-                Ok(Edit::SetAnnotationContents { page: annotation.page, index: annotation.index, text: text.clone() })
-            }
-            PdfChange::Reply { name, parent, text, author, state } => {
-                let parent = view.annotation(parent).ok_or_else(|| AdapterError::Conflict(format!("the comment {parent} is not in the replica")))?;
-                Ok(match state {
-                    Some(state) => Edit::SetAnnotationStatusNamed {
-                        page: parent.page,
-                        index: parent.index,
-                        state: *state,
-                        author: author.clone(),
-                        name: name.clone(),
-                    },
-                    None => Edit::ReplyToAnnotationNamed {
-                        page: parent.page,
-                        index: parent.index,
-                        text: text.clone().unwrap_or_default(),
-                        author: author.clone(),
-                        name: name.clone(),
-                    },
-                })
-            }
-            PdfChange::DeleteAnnotation { name } => {
-                let annotation = view.annotation(name).ok_or_else(|| AdapterError::Conflict(format!("the comment {name} is not in the replica")))?;
-                Ok(Edit::DeleteAnnotation { page: annotation.page, index: annotation.index })
-            }
-            PdfChange::RestoreAnnotation { body: Some(body), .. } => {
-                let restored = PdfChange::from_value(body)?;
-                self.window_edit(&restored, view)
-            }
-            PdfChange::SetFieldValue { name, value } => {
-                let field = view.field(name).ok_or_else(|| AdapterError::Conflict(format!("the field {name} is not in the replica")))?;
-                Ok(Edit::SetFieldValue { name: name.clone(), value: field_value(field_kind(&field.kind)?, value) })
-            }
-            PdfChange::RotatePages { pages, degrees } => Ok(Edit::RotatePages { pages: pages.clone(), degrees: *degrees }),
-            PdfChange::DeletePages { pages } => Ok(Edit::DeletePages { pages: pages.clone() }),
-            PdfChange::InsertPage { at, copy } => Ok(insert_edit(copy.clone(), *at)),
-            PdfChange::DuplicatePages { pages, at } => Ok(Edit::DuplicatePages { pages: pages.clone(), at: *at }),
-            PdfChange::SpawnTemplate { name, at, rename } => Ok(Edit::SpawnTemplate { name: name.clone(), at: *at, rename: *rename }),
-            PdfChange::SetTemplateHidden { name, hidden } => Ok(Edit::SetTemplateHidden { name: name.clone(), hidden: *hidden }),
-            PdfChange::ReviseTemplate { name, copy } => Ok(Edit::ReviseTemplate { name: name.clone(), bytes: Arc::new(copy.clone()) }),
-            PdfChange::ReplacePages { pages, name, bytes, src_pages } => {
-                Ok(Edit::ReplacePages { pages: pages.clone(), name: name.clone(), bytes: Arc::new(bytes.clone()), src_pages: src_pages.clone() })
-            }
-            PdfChange::MovePages { pages, to } => Ok(Edit::MovePages { pages: pages.clone(), to: *to }),
-            PdfChange::ReversePages { pages } => Ok(Edit::ReversePages { pages: pages.clone() }),
-            PdfChange::InsertBlankPage { at, width, height } => Ok(Edit::InsertBlankPage { at: *at, width: *width, height: *height }),
-            PdfChange::SetPageBox { pages, which, spec } => Ok(Edit::SetPageBox { pages: pages.clone(), which: *which, spec: *spec }),
-            PdfChange::RestorePage { at, page_copy: Some(copy), .. } => Ok(insert_edit(copy.clone(), *at)),
-            PdfChange::RestorePage { page_copy: None, .. } => Err(AdapterError::Unsupported("a restored page outside a session replica".to_owned())),
-            PdfChange::RestoreAnnotation { body: None, .. } => Err(AdapterError::Unsupported("a restored comment without its body".to_owned())),
+/// The annotation at an engine address, as the room names it.
+pub(crate) fn annotation_named(view: &PdfView, page: usize, index: usize) -> Result<String, AdapterError> {
+    view.annotation_at(page, index)
+        .and_then(|annotation| annotation.name.clone())
+        .ok_or_else(|| AdapterError::Conflict(format!("there is no named comment at page {page}, annot {index}")))
+}
+
+/// One window edit as the model change a room carries, with `next_name` supplying the `/NM` a new
+/// comment writes. Shared by the relay replica and the window's own hosted room.
+pub(crate) fn change_of(edit: &Edit, view: &PdfView, next_name: &mut dyn FnMut() -> String) -> Result<PdfChange, AdapterError> {
+    match edit {
+        Edit::AddAnnotation(new) => add_change(new, &next_name()),
+        Edit::AddAnnotationNamed(new, name) => add_change(new, name),
+        Edit::SetAnnotationContents { page, index, text } => {
+            let name = annotation_named(view, *page, *index)?;
+            Ok(PdfChange::SetAnnotationContents { name, text: text.clone() })
         }
+        Edit::SetFieldValue { name, value } => Ok(PdfChange::SetFieldValue { name: name.clone(), value: text_value(value)? }),
+        Edit::ReplyToAnnotation { page, index, text, author } => {
+            let name = next_name();
+            let parent = annotation_named(view, *page, *index)?;
+            Ok(PdfChange::Reply { name, parent, text: Some(text.clone()), author: author.clone(), state: None })
+        }
+        Edit::ReplyToAnnotationNamed { page, index, text, author, name } => {
+            let parent = annotation_named(view, *page, *index)?;
+            Ok(PdfChange::Reply { name: name.clone(), parent, text: Some(text.clone()), author: author.clone(), state: None })
+        }
+        Edit::SetAnnotationStatus { page, index, state, author } => {
+            let name = next_name();
+            let parent = annotation_named(view, *page, *index)?;
+            Ok(PdfChange::Reply { name, parent, text: None, author: author.clone(), state: Some(*state) })
+        }
+        Edit::SetAnnotationStatusNamed { page, index, state, author, name } => {
+            let parent = annotation_named(view, *page, *index)?;
+            Ok(PdfChange::Reply { name: name.clone(), parent, text: None, author: author.clone(), state: Some(*state) })
+        }
+        Edit::DeleteAnnotation { page, index } => Ok(PdfChange::DeleteAnnotation { name: annotation_named(view, *page, *index)? }),
+        Edit::RotatePages { pages, degrees } if !pages.is_empty() => Ok(PdfChange::RotatePages { pages: pages.clone(), degrees: *degrees }),
+        Edit::DeletePages { pages } if !pages.is_empty() => Ok(PdfChange::DeletePages { pages: pages.clone() }),
+        Edit::DuplicatePages { pages, at } if !pages.is_empty() => Ok(PdfChange::DuplicatePages { pages: pages.clone(), at: *at }),
+        Edit::SpawnTemplate { name, at, rename } => Ok(PdfChange::SpawnTemplate { name: name.clone(), at: *at, rename: *rename }),
+        Edit::SetTemplateHidden { name, hidden } => Ok(PdfChange::SetTemplateHidden { name: name.clone(), hidden: *hidden }),
+        Edit::ReviseTemplate { name, bytes } => Ok(PdfChange::ReviseTemplate { name: name.clone(), copy: bytes.as_ref().clone() }),
+        Edit::ReplacePages { pages, name, bytes, src_pages } if !pages.is_empty() => {
+            Ok(PdfChange::ReplacePages { pages: pages.clone(), name: name.clone(), bytes: bytes.as_ref().clone(), src_pages: src_pages.clone() })
+        }
+        Edit::MovePages { pages, to } if !pages.is_empty() => Ok(PdfChange::MovePages { pages: pages.clone(), to: *to }),
+        Edit::ReversePages { pages } if !pages.is_empty() => Ok(PdfChange::ReversePages { pages: pages.clone() }),
+        Edit::InsertBlankPage { at, width, height } => Ok(PdfChange::InsertBlankPage { at: *at, width: *width, height: *height }),
+        Edit::SetPageBox { pages, which, spec } if !pages.is_empty() => {
+            Ok(PdfChange::SetPageBox { pages: pages.clone(), which: *which, spec: *spec })
+        }
+        other => Err(AdapterError::Unsupported(format!("the `{}` edit in a room", other.label()))),
+    }
+}
+
+/// The window edit that puts one model change into the document. Shared by the relay replica
+/// and the window's own hosted room.
+pub(crate) fn window_edit_of(change: &PdfChange, view: &PdfView) -> Result<Edit, AdapterError> {
+    match change {
+        PdfChange::AddAnnotation { name, page, mark, style, contents, author } => {
+            Ok(Edit::AddAnnotationNamed(new_annotation(*page, mark, style, contents, author), name.clone()))
+        }
+        PdfChange::SetAnnotationContents { name, text } => {
+            let annotation = view.annotation(name).ok_or_else(|| AdapterError::Conflict(format!("the comment {name} is not in the replica")))?;
+            Ok(Edit::SetAnnotationContents { page: annotation.page, index: annotation.index, text: text.clone() })
+        }
+        PdfChange::Reply { name, parent, text, author, state } => {
+            let parent = view.annotation(parent).ok_or_else(|| AdapterError::Conflict(format!("the comment {parent} is not in the replica")))?;
+            Ok(match state {
+                Some(state) => Edit::SetAnnotationStatusNamed {
+                    page: parent.page,
+                    index: parent.index,
+                    state: *state,
+                    author: author.clone(),
+                    name: name.clone(),
+                },
+                None => Edit::ReplyToAnnotationNamed {
+                    page: parent.page,
+                    index: parent.index,
+                    text: text.clone().unwrap_or_default(),
+                    author: author.clone(),
+                    name: name.clone(),
+                },
+            })
+        }
+        PdfChange::DeleteAnnotation { name } => {
+            let annotation = view.annotation(name).ok_or_else(|| AdapterError::Conflict(format!("the comment {name} is not in the replica")))?;
+            Ok(Edit::DeleteAnnotation { page: annotation.page, index: annotation.index })
+        }
+        PdfChange::RestoreAnnotation { body: Some(body), .. } => {
+            let restored = PdfChange::from_value(body)?;
+            window_edit_of(&restored, view)
+        }
+        PdfChange::SetFieldValue { name, value } => {
+            let field = view.field(name).ok_or_else(|| AdapterError::Conflict(format!("the field {name} is not in the replica")))?;
+            Ok(Edit::SetFieldValue { name: name.clone(), value: field_value(field_kind(&field.kind)?, value) })
+        }
+        PdfChange::RotatePages { pages, degrees } => Ok(Edit::RotatePages { pages: pages.clone(), degrees: *degrees }),
+        PdfChange::DeletePages { pages } => Ok(Edit::DeletePages { pages: pages.clone() }),
+        PdfChange::InsertPage { at, copy } => Ok(insert_edit(copy.clone(), *at)),
+        PdfChange::DuplicatePages { pages, at } => Ok(Edit::DuplicatePages { pages: pages.clone(), at: *at }),
+        PdfChange::SpawnTemplate { name, at, rename } => Ok(Edit::SpawnTemplate { name: name.clone(), at: *at, rename: *rename }),
+        PdfChange::SetTemplateHidden { name, hidden } => Ok(Edit::SetTemplateHidden { name: name.clone(), hidden: *hidden }),
+        PdfChange::ReviseTemplate { name, copy } => Ok(Edit::ReviseTemplate { name: name.clone(), bytes: Arc::new(copy.clone()) }),
+        PdfChange::ReplacePages { pages, name, bytes, src_pages } => {
+            Ok(Edit::ReplacePages { pages: pages.clone(), name: name.clone(), bytes: Arc::new(bytes.clone()), src_pages: src_pages.clone() })
+        }
+        PdfChange::MovePages { pages, to } => Ok(Edit::MovePages { pages: pages.clone(), to: *to }),
+        PdfChange::ReversePages { pages } => Ok(Edit::ReversePages { pages: pages.clone() }),
+        PdfChange::InsertBlankPage { at, width, height } => Ok(Edit::InsertBlankPage { at: *at, width: *width, height: *height }),
+        PdfChange::SetPageBox { pages, which, spec } => Ok(Edit::SetPageBox { pages: pages.clone(), which: *which, spec: *spec }),
+        PdfChange::RestorePage { at, page_copy: Some(copy), .. } => Ok(insert_edit(copy.clone(), *at)),
+        PdfChange::RestorePage { page_copy: None, .. } => Err(AdapterError::Unsupported("a restored page outside a session replica".to_owned())),
+        PdfChange::RestoreAnnotation { body: None, .. } => Err(AdapterError::Unsupported("a restored comment without its body".to_owned())),
     }
 }
 
@@ -344,7 +348,7 @@ impl<H: LiveSession + Presence + Texts> Replica for PdfReplica<H> {
         let sequence = self.session.submit(change.clone())?;
         let applied = self.replica.apply(change.clone())?;
         let window = match &change {
-            PdfChange::AddAnnotation { .. } => self.window_edit(&change, &view)?,
+            PdfChange::AddAnnotation { .. } => window_edit_of(&change, &view)?,
             _ => edit.clone(),
         };
         if let Some(step) = step_of(&change, &applied) {
@@ -378,7 +382,7 @@ impl<H: LiveSession + Presence + Texts> Replica for PdfReplica<H> {
         }
         let change = PdfSchema.change(&entry.body)?;
         let before = self.replica.view();
-        let window = self.window_edit(&change, &before)?;
+        let window = window_edit_of(&change, &before)?;
         self.replica.apply(change)?;
         Ok(Some(window))
     }
@@ -454,7 +458,7 @@ impl<H: LiveSession + Presence + Texts> PdfReplica<H> {
     /// and the window gets the edit that shows it. An undo or a redo is such a submission.
     fn publish_inverse(&mut self, change: PdfChange) -> Result<Edit, AdapterError> {
         let view = self.replica.view();
-        let window = self.window_edit(&change, &view)?;
+        let window = window_edit_of(&change, &view)?;
         self.session.submit(change.clone())?;
         self.replica.apply(change)?;
         Ok(window)
@@ -466,7 +470,7 @@ impl<H: LiveSession + Presence + Texts> PdfReplica<H> {
 /// rotated back, pages a delete removed come back at their positions, what a page change inserted
 /// is deleted, and a template change is its own inverse. A comment the file had before the session
 /// has no body here, so it has no undo. The step also carries the change that redoes it.
-fn step_of(change: &PdfChange, applied: &Applied) -> Option<Step> {
+pub(crate) fn step_of(change: &PdfChange, applied: &Applied) -> Option<Step> {
     Some(match change {
         PdfChange::AddAnnotation { name, .. } | PdfChange::Reply { name, .. } => {
             change_step(change, PdfChange::DeleteAnnotation { name: name.clone() })

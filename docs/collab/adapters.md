@@ -857,3 +857,34 @@ untouched; `origin/main` is `0` behind.
 
 Next: submit the window's own edits into the hosted room (the local replica path over
 `HostDriver`), then the pin move when `#8139` lands (still OPEN).
+
+## Increment 1.25: the window's own edits in the hosted room (2026-12-12)
+
+`crates/collab-adapter/src/hosted.rs` closes 1.24's gap. `HostedReplica` is the window's edit path
+when it hosts the room: its own `PdfAdapter` copy opens from `HostedRoom::base_bytes()` (the
+room's committed base plus its journal), and every window `Edit` is mapped with the same
+`change_of` the relay replica uses — now a free function beside `window_edit_of` and `step_of` in
+`replica.rs` — checked against the projection's bounds, submitted through `RoomLoop::submit` with
+the same role/journal/forced-commit order a peer's change takes, then applied to the window's copy.
+The host is not a peer, so `HostLink::broadcast` sends an accepted local change to every connected
+peer; a peer's accepted change is read from `HostDriver::take_accepted` after `pump`, applied to the
+window's copy and handed to the window on `catch_up`. Per-user undo is a new change: `Step` and
+`step_of` are reused, a whole-string edit's inverse is the previous value (the hosted room has no
+`Texts`), and undo/redo submit through the same room. `DocView` stores a `HostedReplica`, answers
+`has_room` and runs the room path through `with_room_replica`, so `apply_edit`, `history_step` and
+`poll_room_edits` see the hosted room as they see a relay replica. The `collab` feature stays off by
+default: a window without a room keeps the single-user path, and a window with a relay replica is
+unchanged.
+
+Tests: adapter 97/97 (three new: the window's edit accepted and broadcast to a dialled peer with the
+`host-c*` name; a peer's change reaching the window's copy through `catch_up` and never entering its
+undo; the window's undo as version 2, broadcast as `annotation.delete`); ui-egui `it` 1736/1736 with
+`--features collab` (9 ignored) — two new cases drive a real window: `apply_edit` accepted by its
+room and seen by the dialled peer, and a peer's note shown on the window's own poll cadence. Gate on
+`agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`): fmt and `metadata --locked` clean, adapter and
+ui-egui (`--features collab`) clippy `-D warnings`, wasm32 check of the adapter, `cargo xtask
+layers` 40 crates OK. `.github` and the `bd573ed6` pin are untouched; the only red is the known host
+env case (`open_worker`, LibreOffice installed).
+
+Next: File › Save in a hosted window commits the room (the control plane's `commit_now`) instead of
+writing a file; the pin moves when `craft-libs#8139` lands (still OPEN, head now `a2dacd5e28`).

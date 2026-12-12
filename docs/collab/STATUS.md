@@ -6661,3 +6661,30 @@ are the branch base's — merge the block change itself.
 Drift: `origin/main` `f9578e1e8`, `collab/integration` 0 behind, 69 ahead. Next: increment 1.25 —
 the window's own edits into the hosted room (1.15's replica over `HostDriver`), then the pin move
 when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.25: the window's own edits in the hosted room (2026-12-12)
+
+`HostedReplica` in `crates/collab-adapter/src/hosted.rs` is 1.15's replica over `HostDriver`: its
+`PdfAdapter` copy opens from `HostedRoom::base_bytes()` (committed base plus journal), a window
+`Edit` is mapped by the shared `change_of`/`window_edit_of`/`step_of` (now free functions in
+`replica.rs`), bounds-checked and submitted through `RoomLoop::submit`, and only the accepted edit
+reaches the window. `HostLink::broadcast` sends a host-accepted change to every peer (the host is
+not a peer); `HostDriver::take_accepted` hands a peer's accepted changes back, and `catch_up`
+applies them to the window's copy. Per-user undo/redo submit as new changes (`Step` reused; a
+whole-string inverse is the previous value — no `Texts` in this room). `DocView` stores
+`HostedReplica`, exposes `has_room`/`with_room_replica`, and `apply_edit`/`history_step`/
+`poll_room_edits` use them. `collab` stays off by default; single-user and relay revisions are
+unchanged.
+
+Tests: adapter 97/97 (window edit accepted and broadcast with `host-c*`; a peer's change into the
+window copy, never into its undo; a window undo as version 2 seen by the peer as
+`annotation.delete`); ui-egui `it` 1736/1736 with `--features collab` (9 ignored), including a
+window `apply_edit` reaching the dialled peer and a peer's note reaching the window. Gate on
+`agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`): fmt and `metadata --locked` clean, adapter and
+ui-egui (`--features collab`) clippy `-D warnings`, wasm32 adapter check, `cargo xtask layers` 40
+OK. The ui-egui lib target has the known red `open_worker` case (LibreOffice installed on the
+host); `--test it` is green, so the suite that covers this increment passed. `.github` and the
+`bd573ed6` pin untouched; `origin/main` `f9578e1e8` is `0` behind. `craft-libs#8139` is still
+OPEN (head moved to `a2dacd5e28`), so the pin stays.
+
+Next: File › Save in a hosted window commits the room (`commit_now`) instead of writing a file.

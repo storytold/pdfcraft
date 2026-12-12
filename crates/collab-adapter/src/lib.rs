@@ -97,7 +97,7 @@ pub use host::{
     RoomMessage, Served, TailChange,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use hosted::{HostConfig, HostedRoom};
+pub use hosted::{HostConfig, HostedReplica, HostedRoom};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};

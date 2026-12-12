@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui_kittest::Harness;
-use pdfcraft_collab_adapter::{AccessWire, HostConfig, HostedRoom, Mark, PdfChange, PeerMessage, Publication, RoomMessage, StyleOverride};
+use pdfcraft_collab_adapter::{
+    AccessWire, HostConfig, HostedReplica, HostedRoom, Mark, PdfChange, PeerMessage, Publication, RoomMessage, StyleOverride,
+};
+use pdfcraft_engine::{Edit, NewAnnotation, NoteIcon, Shape, Style};
 
 /// A cabinet endpoint on loopback: one connection, one prepared answer, and the callback body it
 /// read. The request is read before the answer is written, so the test sees the record.
@@ -104,6 +107,12 @@ fn note() -> PdfChange {
     }
 }
 
+/// The window's ordinary "add a sticky note" edit.
+fn note_edit(contents: &str, author: &str) -> Edit {
+    let shape = Shape::Note { at: [40.0, 150.0], icon: NoteIcon::Comment };
+    Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: contents.to_owned(), author: author.to_owned() })
+}
+
 /// A data folder no other test uses, so a re-run never reopens another run's room.
 fn data_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_nanos()).unwrap_or_default();
@@ -123,12 +132,13 @@ fn room_tick_serves_the_window_room_and_its_commit_reaches_the_cabinet() {
     };
     let room = HostedRoom::open(&config, bytes.clone()).expect("the window's room opens");
     let address = room.address();
+    let replica = HostedReplica::new(room).expect("the window's edit path binds to its room");
 
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::support::test_app(crate::support::host());
         app.open_bytes(&egui::Context::default(), "hosted.pdf", None, bytes.clone()).unwrap();
-        app.views[0].attach_hosted_room(room);
+        app.views[0].attach_hosted_room(replica);
         app
     });
     h.run_steps(1);
@@ -178,7 +188,7 @@ fn room_tick_serves_the_window_room_and_its_commit_reaches_the_cabinet() {
         "the commit is published through the cabinet's callback from the window's frame"
     );
     assert_eq!(seen.lock().expect("the stub's record opens").len(), 1, "the window published one base");
-    assert_eq!(h.state().views[0].hosted_room().map(HostedRoom::version), Some(1), "the window's room counts the accepted version");
+    assert_eq!(h.state().views[0].hosted_room().map(HostedReplica::version), Some(1), "the window's room counts the accepted version");
 }
 
 #[test]
@@ -194,4 +204,126 @@ fn a_window_without_a_room_stays_single_user() {
     assert!(view.hosted_room().is_none() && view.hosted_address().is_none(), "no room is opened without one attached");
     assert!(view.replica().is_none(), "and no edit path joined a session");
     assert!(view.save_conflict().is_none(), "nothing to show from a cabinet");
+}
+
+/// The window's own edit goes into the room it hosts: the loop accepts it, the window shows it, and
+/// the connected peer receives the broadcast the room would send for anybody else's change.
+#[test]
+fn a_window_edit_goes_through_the_hosted_room_and_reaches_the_peer() {
+    let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let config = HostConfig {
+        listen: "127.0.0.1:0".parse().expect("the loopback address parses"),
+        file: "file-1".to_owned(),
+        data_dir: data_dir("local-edit"),
+        cabinet_url: format!("http://{cabinet}/cabinet/commit"),
+        cabinet_token: None,
+    };
+    let room = HostedRoom::open(&config, bytes.clone()).expect("the window's room opens");
+    let address = room.address();
+    let replica = HostedReplica::new(room).expect("the window's edit path binds to its room");
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "hosted.pdf", None, bytes.clone()).unwrap();
+        app.views[0].attach_hosted_room(replica);
+        app
+    });
+    h.run_steps(1);
+
+    let mut bo = Client::connect(address);
+    bo.write(&PeerMessage::Join);
+    for _ in 0..100 {
+        h.run_steps(1);
+        if bo.next().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, note_edit("from the window", "Ada")), "the hosted room takes the window's edit");
+    let id = h.state().views[0].id;
+    let document = h.state().session.get(id).expect("the window's document");
+    assert_eq!(document.info.annotations.len(), 1, "the window shows the note it sent");
+    assert_eq!(document.info.annotations[0].contents.as_deref(), Some("from the window"));
+
+    let mut applied = None;
+    for _ in 0..100 {
+        h.run_steps(1);
+        if let Some(message) = bo.next() {
+            applied = Some(message);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let Some(RoomMessage::Applied { version, change }) = applied else {
+        panic!("the peer receives the window's accepted change");
+    };
+    assert_eq!(version, 1, "the window's edit is the room's first version");
+    assert!(change["nm"].as_str().is_some_and(|name| name.starts_with("host-c")), "the room names the window's comment");
+    assert_eq!(h.state().views[0].hosted_room().map(HostedReplica::version), Some(1));
+}
+
+/// A peer's edit reaches the serving window: the room applies it, the pump queues it, and the
+/// window's own poll hands the edit to the document without the window submitting anything.
+#[test]
+fn a_peers_edit_reaches_the_window_through_the_hosted_room() {
+    let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let config = HostConfig {
+        listen: "127.0.0.1:0".parse().expect("the loopback address parses"),
+        file: "file-1".to_owned(),
+        data_dir: data_dir("remote-edit"),
+        cabinet_url: format!("http://{cabinet}/cabinet/commit"),
+        cabinet_token: None,
+    };
+    let room = HostedRoom::open(&config, bytes.clone()).expect("the window's room opens");
+    let address = room.address();
+    let replica = HostedReplica::new(room).expect("the window's edit path binds to its room");
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "hosted.pdf", None, bytes.clone()).unwrap();
+        app.views[0].attach_hosted_room(replica);
+        app
+    });
+    h.run_steps(1);
+
+    let mut bo = Client::connect(address);
+    bo.write(&PeerMessage::Join);
+    for _ in 0..100 {
+        h.run_steps(1);
+        if bo.next().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    bo.write(&PeerMessage::Submit { actor: "bo".to_owned(), access: AccessWire::Edit, change: note().to_value() });
+    let mut accepted = false;
+    for _ in 0..100 {
+        h.run_steps(1);
+        if let Some(RoomMessage::Accepted { version: 1, .. }) = bo.next() {
+            accepted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(accepted, "the peer's note is accepted by the window's room");
+
+    let id = h.state().views[0].id;
+    let mut shown = false;
+    for _ in 0..100 {
+        h.run_steps(1);
+        let annotations = h.state().session.get(id).map(|document| document.info.annotations.len()).unwrap_or(0);
+        if annotations == 1 {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(shown, "the window shows the peer's note on its own poll cadence");
+    let document = h.state().session.get(id).expect("the window's document");
+    assert_eq!(document.info.annotations[0].contents.as_deref(), Some("hello"));
+    assert_eq!(document.info.annotations[0].author.as_deref(), Some("bo"));
 }

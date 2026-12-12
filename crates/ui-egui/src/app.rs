@@ -959,9 +959,10 @@ impl PdfCraftApp {
                 // A base the cabinet did not take waits for the next probe: keep frames coming.
                 publishing = true;
             }
-            if view.replica.is_some() {
-                // The in-process relay has no push channel: probe what it accepted on a cadence
-                // slower than presence, so the window shows other participants' edits.
+            if view.has_room() {
+                // The in-process relay has no push channel and a hosted room queues what peers
+                // submitted: probe on a cadence slower than presence, so the window shows other
+                // participants' edits.
                 shared = true;
                 view.replica_ticks = view.replica_ticks.saturating_add(1);
                 if view.replica_ticks >= 8 {
@@ -1023,7 +1024,10 @@ impl PdfCraftApp {
             if !hosting && self.hosted_error.is_none() {
                 match self.session.save_full_bytes(id) {
                     Ok(bytes) => match pdfcraft_collab_adapter::HostedRoom::open(&config, bytes.as_ref().clone()) {
-                        Ok(room) => self.views[index].attach_hosted_room(room),
+                        Ok(room) => match pdfcraft_collab_adapter::HostedReplica::new(room) {
+                            Ok(replica) => self.views[index].attach_hosted_room(replica),
+                            Err(error) => self.hosted_error = Some(error.to_string()),
+                        },
                         Err(error) => self.hosted_error = Some(error.to_string()),
                     },
                     Err(error) => self.hosted_error = Some(error.to_string()),

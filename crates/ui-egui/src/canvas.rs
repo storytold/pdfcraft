@@ -188,11 +188,13 @@ pub struct DocView {
     /// keeps the single-user edit path unchanged (increment 1.15).
     pub(crate) replica: Option<Box<dyn pdfcraft_collab_adapter::Replica>>,
     /// The desktop room this window hosts, when the `collab` feature opened one: the loop over the
-    /// document's own loopback socket, publishing its commits to the cabinet over HTTP. `room_tick`
-    /// serves it once a frame and its conflict feeds `save_conflict`. `None` for a single-user
-    /// document, so the window is exactly the editor it was (increment 1.24).
+    /// document's own loopback socket, publishing its commits to the cabinet over HTTP, and the
+    /// window's own edit path through that loop (increments 1.24–1.25). `room_tick` serves it once
+    /// a frame, its conflict feeds `save_conflict`, and every edit this view applies is submitted
+    /// through it first. `None` for a single-user document, so the window is exactly the editor it
+    /// was.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
-    pub(crate) hosted: Option<pdfcraft_collab_adapter::HostedRoom>,
+    pub(crate) hosted: Option<pdfcraft_collab_adapter::HostedReplica>,
     /// Frames since the replica last read what the relay accepted; the in-process relay has no
     /// push channel, so the app probes on a slower cadence than presence.
     pub(crate) replica_ticks: u8,
@@ -659,24 +661,64 @@ impl DocView {
         self.replica.as_deref()
     }
 
+    /// Whether this document's edits go through a room: a joined relay session (increment 1.15)
+    /// or the desktop room this window hosts (increment 1.25).
+    pub(crate) fn has_room(&self) -> bool {
+        if self.replica.is_some() {
+            return true;
+        }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if self.hosted.is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// Run `edit` on the room's edit path, whichever room it is: the joined relay replica or the
+    /// hosted room's own. `None` when this document has no room, so the single-user path stays.
+    pub(crate) fn with_room_replica<T>(&mut self, edit: impl FnOnce(&mut dyn pdfcraft_collab_adapter::Replica) -> T) -> Option<T> {
+        if let Some(replica) = self.replica.as_mut() {
+            return Some(edit(replica.as_mut()));
+        }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if let Some(hosted) = self.hosted.as_mut() {
+            return Some(edit(hosted));
+        }
+        None
+    }
+
+    /// Whether this document has a room step of its own to undo or redo.
+    pub(crate) fn can_step(&self, undo: bool) -> bool {
+        if let Some(replica) = self.replica.as_deref() {
+            return if undo { replica.can_undo() } else { replica.can_redo() };
+        }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if let Some(hosted) = self.hosted.as_ref() {
+            return if undo { pdfcraft_collab_adapter::Replica::can_undo(hosted) } else { pdfcraft_collab_adapter::Replica::can_redo(hosted) };
+        }
+        false
+    }
+
     /// Host this document's own room (increment 1.24): `room_tick` serves the loopback socket once
     /// a frame, lets the room's clock tick its forced commit, and publishes each base to the
-    /// cabinet over HTTP. A document without one keeps the single-user app exactly as before.
+    /// cabinet over HTTP. The replica it is handed also carries the window's own edit path
+    /// (increment 1.25): every edit this view applies is submitted through the room first. A
+    /// document without one keeps the single-user app exactly as before.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
-    pub fn attach_hosted_room(&mut self, room: pdfcraft_collab_adapter::HostedRoom) {
+    pub fn attach_hosted_room(&mut self, room: pdfcraft_collab_adapter::HostedReplica) {
         self.hosted = Some(room);
     }
 
     /// The room this window hosts, when the `collab` feature opened one.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
-    pub fn hosted_room(&self) -> Option<&pdfcraft_collab_adapter::HostedRoom> {
+    pub fn hosted_room(&self) -> Option<&pdfcraft_collab_adapter::HostedReplica> {
         self.hosted.as_ref()
     }
 
     /// The address this window's room listens on, when it hosts one.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
     pub fn hosted_address(&self) -> Option<std::net::SocketAddr> {
-        self.hosted.as_ref().map(pdfcraft_collab_adapter::HostedRoom::address)
+        self.hosted.as_ref().map(pdfcraft_collab_adapter::HostedReplica::address)
     }
 
     /// The cabinet's last `409` for this session's Save: the room is dirty and the cabinet holds
