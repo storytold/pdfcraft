@@ -177,7 +177,13 @@ fn an_email_app_that_cant_take_the_file_gets_a_message_and_the_file_is_shown() {
     h.get_by_label_contains("Firefox can't take a file from PdfCraft.");
     h.get_by_label_contains("PdfCraft will show unchanged.pdf in its folder");
     close_button(&h);
-    h.get_by_label(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" });
+    h.get_by_label(if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(windows) {
+        "Reveal in File Explorer"
+    } else {
+        "Show in folder"
+    });
     h.get_by_label("Open message and show file").click();
     h.run_steps(3);
     assert!(!crate::support::dialog_open(&h));

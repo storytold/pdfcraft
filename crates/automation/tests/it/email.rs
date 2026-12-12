@@ -266,3 +266,49 @@ fn read_only_roots_refuse_clean_and_edited_documents_before_any_send() {
     assert!(sent().is_empty());
     assert_eq!(std::fs::read_dir(root).unwrap().count(), before);
 }
+
+#[test]
+fn mail_staging_obeys_both_roots_in_either_order() {
+    use pdfcraft_automation::file_access::AutomationRoots;
+    let temp = tempfile::tempdir().unwrap();
+    let outer = temp.path().canonicalize().unwrap();
+    let inner = outer.join("project");
+    let other = outer.join("other");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let pdf_path = inner.join("invoice.pdf");
+    std::fs::write(&pdf_path, pdf()).unwrap();
+    for (legacy, write) in [(&inner, &outer), (&outer, &inner), (&inner, &other)] {
+        let roots = AutomationRoots::new(Some(&outer), Some(write)).unwrap();
+        let mut a = Automation::new().with_mail_sender(stand_in).with_root(legacy).unwrap().with_automation_roots(roots);
+        call(&mut a, "doc_open", json!({"path": pdf_path}));
+        let before = sent().len();
+        let answer = a.call("doc_email", &json!({"doc": 1}));
+        if write == &other {
+            assert!(answer.is_err());
+            assert_eq!(sent().len(), before);
+            assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+        } else {
+            answer.unwrap();
+            assert_eq!(sent().len(), before + 1);
+            assert!(sent()[before].path.starts_with(&inner));
+        }
+    }
+}
+
+#[test]
+fn a_disconnected_worker_still_offers_the_snapshot_and_mailto_link() {
+    fn disconnect(_: Compose, _: Box<dyn FnOnce() + Send>) -> Result<Receiver<Answer>, MailError> {
+        Ok(channel().1)
+    }
+    let (a, source) = session("disconnect");
+    let mut a = a.with_mail_sender(disconnect);
+    let answer = call(&mut a, "doc_email", json!({"doc": 1, "to": ["ap@example.org"]}));
+    assert_eq!(answer["opened"], false);
+    assert_eq!(answer["why"], "no_answer");
+    assert_eq!(answer["mailto"], "mailto:ap@example.org?subject=Invoice%2026340");
+    assert_eq!(answer["reveal"], answer["attached"]);
+    let snapshot = PathBuf::from(answer["reveal"].as_str().unwrap());
+    assert_ne!(snapshot, source);
+    assert_eq!(std::fs::read(snapshot).unwrap(), std::fs::read(source).unwrap());
+}

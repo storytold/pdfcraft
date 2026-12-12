@@ -3,83 +3,52 @@
 
 use std::path::{Path, PathBuf};
 
-/// Writes a copy with unsaved edits for the email app: into a new folder of its own under the
-/// system's temp folder ([`new_copy_dir`]), created fresh as well, so nothing already at the name
-/// (a file or a link someone else put there) is opened or written through, and only its owner can
-/// read it (mode 0600 on Unix; on Windows the folder's owner-only access list, set before the file
-/// exists, which the file inherits). Each send gets its own folder, so a later send of the same document never
-/// replaces a copy the email app may not have read yet. Copies from earlier sends are removed once
-/// they are a day old ([`crate::mail::LEFT_FOR`]): the email app took the file into its message
-/// when it opened, and Windows clears no temp folder by itself.
-pub fn write_private_copy(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    write_private_copy_in(&std::env::temp_dir(), name, bytes)
-}
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod staging;
+#[cfg(not(target_arch = "wasm32"))]
+pub use staging::Staging;
 
-/// Stage the open document inside a caller-validated writable directory. Confined automation
-/// uses its allowed write root; each copy still gets an exclusively created private folder.
-pub fn write_private_copy_in(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write;
-    crate::mail::prune(parent, COPY_PREFIX, crate::mail::LEFT_FOR);
-    let dir = new_copy_dir(parent)?;
-    let target = dir.join(attachment_name(name));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut file = match opts.open(&target) {
-        Ok(file) => file,
-        Err(e) => {
-            let _ = std::fs::remove_dir(&dir);
-            return Err(e);
-        }
-    };
-    if let Err(e) = file.write_all(bytes) {
-        // Nothing half-written is left for the email app. The file is closed first (Windows can't
-        // remove an open file), and only what was created here is removed.
-        drop(file);
-        let _ = std::fs::remove_file(&target);
-        let _ = std::fs::remove_dir(&dir);
-        return Err(e);
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Staging {}
+
+/// Create a fresh private directory and keep it open for the mail worker.
+pub fn stage_pdf(parent: &Path, name: &str, bytes: std::sync::Arc<Vec<u8>>) -> std::io::Result<(PathBuf, Staging)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut staging = Staging::new(parent)?;
+        let file = staging.write(Path::new(&attachment_name(name)), &bytes)?;
+        staging.snapshot = Some(bytes);
+        Ok((file, staging))
     }
-    Ok(target)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (parent, name, bytes);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
-/// Remove a copy made by [`write_private_copy`] that was never handed to an email app: the file,
-/// then its folder (which only goes if empty). Anything else is left.
+/// Remove only our recorded snapshot when the sender refuses a request.
+pub fn discard(staging: &Staging, file: &Path) {
+    #[cfg(not(target_arch = "wasm32"))]
+    staging.discard(file);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (staging, file);
+}
+
+/// Clean up a previously staged attachment once its caller has released the handle.
 pub fn remove_copy(copy: Option<&Path>) {
-    let Some(copy) = copy else { return };
-    let _ = std::fs::remove_file(copy);
-    if let Some(dir) = copy.parent() {
-        let _ = std::fs::remove_dir(dir);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = copy {
+        staging::remove_copy(path);
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = copy;
 }
 
-/// The start of every copy folder's name ([`new_copy_dir`]).
-const COPY_PREFIX: &str = "pdfcraft-send-email-";
-
-/// How many names [`new_copy_dir`] tries before it gives up.
-const COPY_DIR_ATTEMPTS: u32 = 16;
-
-/// A folder made new under `parent` (never one already there: anything at the name, a folder or a
-/// link, makes it try another), made for the current user alone before anything is put in it
-/// ([`crate::mail::create_private_dir`]: mode 0700 on Unix, an owner-only access list on Windows,
-/// which the copy inherits; the send fails where that can't be set up). The name is PdfCraft's, the
-/// process's, the time's and a count's, so two sends never share one.
-fn new_copy_dir(parent: &Path) -> std::io::Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
-    for _ in 0..COPY_DIR_ATTEMPTS {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let count = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = parent.join(format!("{COPY_PREFIX}{}-{nanos:x}-{count}", std::process::id()));
-        match crate::mail::create_private_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => taken = e,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(taken)
+#[cfg(all(test, unix))]
+fn write_private_copy_in(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    stage_pdf(parent, name, std::sync::Arc::new(bytes.to_vec())).map(|(path, _)| path)
 }
 
 /// Whether the file at `path` holds exactly `bytes` (the size first, then the contents in

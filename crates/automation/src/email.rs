@@ -4,7 +4,7 @@
 
 use std::sync::mpsc::Receiver;
 
-use pdfcraft_platform::attachment::{remove_copy, subject_for, write_private_copy, write_private_copy_in};
+use pdfcraft_platform::attachment::{discard, stage_pdf, subject_for};
 use pdfcraft_platform::mail::{self, Answer, Compose, MailError, Why};
 use serde_json::{Value, json};
 
@@ -59,32 +59,24 @@ impl Automation {
         // Every route gets the bytes from the open document, never a pathname which another
         // application can replace after validation. Confined sessions stage inside their write
         // root; a read-only session has no permission to create either a PDF or an .eml.
-        let attach = if confined {
-            let parent = self
-                .roots
-                .as_ref()
-                .and_then(|r| r.write_root())
-                .or(self.root.as_deref())
-                .ok_or_else(|| ToolError::InvalidArgs("attaching a document requires an automation write root".into()))?;
-            let parent = self.resolve(&parent.to_string_lossy(), true)?;
-            write_private_copy_in(&parent, &name, &bytes)
+        let parent = if confined {
+            let root = match (self.roots.as_ref().and_then(|r| r.resolved_write_root()), self.root.as_deref()) {
+                (Some(write), Some(legacy)) if legacy.starts_with(write) => legacy,
+                (Some(write), _) => write,
+                (None, Some(legacy)) if self.roots.is_none() => legacy,
+                _ => return Err(ToolError::InvalidArgs("attaching a document requires an automation write root".into())),
+            };
+            self.resolve(&root.to_string_lossy(), true)?
         } else {
-            write_private_copy(&name, &bytes)
-        }
-        .map_err(|e| failed(format!("the copy to attach couldn't be written: {e}")))?;
-        let copy = Some(attach.clone());
-        let compose = Compose {
-            staging: attach.parent().map(std::path::Path::to_path_buf),
-            path: attach.clone(),
-            subject: subject.clone(),
-            body,
-            to: to.clone(),
+            std::env::temp_dir()
         };
+        let (attach, staging) = stage_pdf(&parent, &name, bytes).map_err(|e| failed(format!("the copy to attach couldn't be written: {e}")))?;
+        let compose = Compose { staging: Some(staging.clone()), path: attach.clone(), subject: subject.clone(), body, to: to.clone() };
         let rx = match (self.mail_sender)(compose.clone(), Box::new(|| {})) {
             Ok(rx) => rx,
             Err(e) => {
                 // Refused before anything was asked: the copy was never handed over.
-                remove_copy(copy.as_deref());
+                discard(&staging, &attach);
                 return Err(match e {
                     MailError::Unsupported => failed("sending by email isn't available on this system"),
                     MailError::NoFile(_) | MailError::BadRecipient(_) => ToolError::InvalidArgs(e.to_string()),
@@ -92,8 +84,8 @@ impl Automation {
                 });
             }
         };
-        let answer = rx.recv().map_err(|_| failed("the email program gave no answer"))?;
-        let sent = json!({ "attached": attach, "copy": copy.is_some(), "subject": subject, "to": to });
+        let answer = rx.recv().unwrap_or_else(|_| Answer::NotAttached { program: None, why: Why::NoAnswer, fallback: mail::fallback(&compose) });
+        let sent = json!({ "attached": attach, "copy": true, "subject": subject, "to": to });
         let mut out = sent.as_object().cloned().unwrap_or_default();
         match answer {
             Answer::Opened { program } => {

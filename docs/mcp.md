@@ -84,8 +84,12 @@ config works across the suite) keep the agent to the folders you give it:
   and `sign_document`.
 - `doc_email` (File ▸ Attach to email…) opens a message in the computer's email program with the
   document attached as a private snapshot. Unconfined sessions include unsaved edits. Confined
-  sessions require `doc_save` first and a write root; both the PDF snapshot and any Outlook `.eml`
-  are staged there. A session with only a read root cannot attach a document.
+  sessions require `doc_save` first and a write root. When both `--root` and an automation write
+  root apply, the PDF and any Outlook `.eml` go into a private folder under the narrower root.
+  Disjoint roots and read-only sessions cannot attach a document. If the mail worker disconnects,
+  the result includes `opened: false`, `why: "no_answer"`, a `mailto` link and the `reveal` path to
+  the PDF for manual attachment. A later request in the same root cleans up recorded copies older
+  than a day. It leaves unmarked files alone.
 - Read and write access are separate. Give the same folder twice for both. A root left out grants
   none of its access: with only `--automation-read-root`, nothing can be written to disk, though
   tools that give their result back instead of a path still do. Without either flag nothing changes.

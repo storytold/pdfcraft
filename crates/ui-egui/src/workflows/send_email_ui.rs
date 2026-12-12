@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use craft::ui::dialog::{DialogId, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 use craft::ui::notices::PostedNotice;
 use craft::ui::runtime::toast::ToastId;
-use pdfcraft_platform::attachment::{remove_copy, subject_for, write_private_copy};
+use pdfcraft_platform::attachment::{discard, stage_pdf, subject_for};
 use pdfcraft_platform::mail::{self, Answer, Compose, MailError, Why};
 
 use crate::PdfCraftApp;
@@ -146,21 +146,15 @@ impl PdfCraftApp {
         };
         // Always hand off a private snapshot, including clean documents: a saved pathname can
         // be replaced between comparison and the email client's read.
-        let attach = match write_private_copy(&name, &bytes) {
+        let (attach, staging) = match stage_pdf(&std::env::temp_dir(), &name, bytes) {
             Ok(target) => target,
             Err(e) => {
                 self.notify_fmt("The copy to attach couldn't be written: {e}", &[("e", &e.to_string())]);
                 return;
             }
         };
-        let copy = Some(attach.clone());
-        let compose = Compose {
-            staging: attach.parent().map(Path::to_path_buf),
-            path: attach,
-            subject: subject_for(&name),
-            body: String::new(),
-            to: Vec::new(),
-        };
+        let compose =
+            Compose { staging: Some(staging.clone()), path: attach.clone(), subject: subject_for(&name), body: String::new(), to: Vec::new() };
         let wake = self.wake.clone();
         let wake: Box<dyn FnOnce() + Send> = Box::new(move || wake.wake());
         match (self.send_email.sender)(compose.clone(), wake) {
@@ -171,11 +165,11 @@ impl PdfCraftApp {
             }
             // Refused before anything was asked: the copy was never handed over, so it goes.
             Err(MailError::Unsupported) => {
-                remove_copy(copy.as_deref());
+                discard(&staging, &attach);
                 self.notify_tr("Sending by email isn't available on this system");
             }
             Err(e) => {
-                remove_copy(copy.as_deref());
+                discard(&staging, &attach);
                 self.notify_error(e);
             }
         }
@@ -241,7 +235,13 @@ impl PdfCraftApp {
     /// no email app is set up a message can't be opened, so only the file is offered.
     fn ask_about_problem(&mut self, problem: &Problem) {
         let name = file_name(&problem.fallback.reveal);
-        let reveal = if cfg!(target_os = "macos") { tl!("Reveal in Finder") } else { tl!("Reveal in File Explorer") };
+        let reveal = if cfg!(target_os = "macos") {
+            tl!("Reveal in Finder")
+        } else if cfg!(windows) {
+            tl!("Reveal in File Explorer")
+        } else {
+            tl!("Show in folder")
+        };
         let mut prompt = StandardPrompt::custom(wording(problem, &name)).title(tl!("Couldn't attach the file")).lines([name.into()]);
         prompt = if problem.why == Why::NoProgram {
             prompt.button(PromptChoice::Proceed, reveal)
@@ -325,9 +325,9 @@ impl PdfCraftApp {
     }
 
     fn show_in_folder(&mut self, path: &Path) {
-        if let Err(e) = (self.send_email.reveal)(path) {
-            self.notify_error(e);
-        }
+        let reveal = self.send_email.reveal;
+        let target = path.to_path_buf();
+        self.reveal_jobs.submit(path.to_path_buf(), craft::host::queue::Priority::VISIBLE, move |_| reveal(&target));
     }
 }
 
