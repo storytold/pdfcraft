@@ -124,6 +124,7 @@ pub struct OcrSettings {
     pub native_text_only: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
+    /// A file one of whose pages is a picture without text is read, not skipped (#9151).
     pub skip_text_files: bool,
     /// Read pages even when the skip options would leave them alone ("Force OCR (override
     /// skip options)").
@@ -714,11 +715,30 @@ impl OcrJob {
     /// batch flow's "Skip files that already contain text" probe. A failed probe never
     /// enables a skip, so a page whose text cannot be read counts as no text there.
     pub fn has_text(&self) -> bool {
+        self.pages_with_text().contains(&true)
+    }
+
+    /// Whether "Skip files that already contain text" passes this file over: it has text, and
+    /// none of its pages is a picture without any (a scanned page among typed ones, #9151).
+    /// Such a file is read instead, where the page skip leaves its typed pages alone and the
+    /// scanned ones get their text. A page with neither text nor a picture is blank and
+    /// decides nothing.
+    pub fn is_text_file(&self) -> bool {
+        let text = self.pages_with_text();
+        let unread_picture = |(&page, &has_text): (&usize, &bool)| !has_text && self.native.get(page).copied().flatten().is_some();
+        text.contains(&true) && !self.pages.iter().zip(&text).any(unread_picture)
+    }
+
+    /// Per page of the job, in its order: the "has text" probe ([`page_has_text`]).
+    fn pages_with_text(&self) -> Vec<bool> {
         let mut r = PageRenderer::new(self.bytes.clone(), RenderConfig { password: self.password.as_deref().map(Arc::from), ..Default::default() });
-        self.pages.iter().any(|&page| {
-            let t = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
-            page_has_text(t.text.as_ref())
-        })
+        self.pages
+            .iter()
+            .map(|&page| {
+                let t = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+                page_has_text(t.text.as_ref())
+            })
+            .collect()
     }
 
     /// Read the pages. `progress(done, total)` is called before each page; returning `false`
@@ -1253,8 +1273,9 @@ impl FileJob {
         let (session, id) = open_file(name, bytes.clone(), password, javascript)?;
         let job = session.ocr_job(id, &[], settings.clone()).ok_or("the document could not be read")?;
         // The skip-files probe runs before any engine work: a file with text needs no engine at
-        // all, and the original bytes come back unchanged.
-        if settings.skip_text_files && !settings.force_ocr && job.has_text() {
+        // all, and the original bytes come back unchanged. A file that also holds a scanned
+        // page without text is not such a file: it is read (#9151).
+        if settings.skip_text_files && !settings.force_ocr && job.is_text_file() {
             let pages = job
                 .pages
                 .iter()
@@ -1776,6 +1797,31 @@ mod tests {
         assert_eq!(out.bytes.as_ptr(), bytes.as_ptr(), "the original bytes came back");
         assert_eq!(out.file_skipped.as_deref(), Some("the file already contains text"));
         assert!(out.skipped() && out.words() == 0);
+    }
+
+    /// Skip-files reads a file that holds a scanned page among typed ones (#9151): the typed
+    /// page is left alone by the page skip, the scanned one gets its text, and the result is
+    /// an OCR success. A blank page beside typed ones does not make the file one to read.
+    #[test]
+    fn skip_files_reads_a_text_file_that_holds_a_scanned_page() {
+        let s = Session::new();
+        let typed = s.create_from_text("t", "Already typed here").unwrap();
+        let picture = export::encode_png(200, 300, &vec![255; 200 * 300 * 4]).unwrap();
+        let scan = s.create_from_images(&[("scan.png".into(), picture)]).unwrap();
+        let mixed = s.combine(&[("t.pdf".into(), typed.clone()), ("scan.pdf".into(), scan)]).unwrap();
+        let (r, fake) = fake_recognizers();
+        let settings = OcrSettings { skip_text_files: true, ..Default::default() };
+        let out = recognize_file("mixed.pdf", mixed, None, settings.clone(), &r, true, |_, _| true).unwrap();
+        assert_eq!(fake.calls(), 1, "only the scanned page was read");
+        assert_eq!(out.file_skipped, None);
+        assert_eq!(out.pages[0].skipped.as_deref(), Some("the page already contains text"));
+        assert_eq!((out.pages[1].skipped.clone(), out.pages[1].words.len()), (None, 1));
+
+        let blank = s.create_blank(200.0, 300.0, 1).unwrap();
+        let with_blank = s.combine(&[("t.pdf".into(), typed), ("blank.pdf".into(), blank)]).unwrap();
+        let out = recognize_file("blank.pdf", with_blank, None, settings, &r, true, |_, _| true).unwrap();
+        assert_eq!(fake.calls(), 1, "the engine did not run again");
+        assert_eq!(out.file_skipped.as_deref(), Some("the file already contains text"));
     }
 
     /// Force OCR overrides the file skip: the file is read even though it has text, and the
