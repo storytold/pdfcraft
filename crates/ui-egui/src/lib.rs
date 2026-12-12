@@ -480,6 +480,9 @@ pub struct PdfCraftApp {
     /// integrated title bar). Called once per frame, before the frame's input is read.
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
+    /// Runs the host's Win32 frame guard for an immediate native document viewport.
+    #[cfg(target_os = "windows")]
+    pub detached_window_frame: Option<fn(&egui::Context, &str)>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
@@ -566,6 +569,8 @@ pub struct PdfCraftApp {
     pub(crate) running_open_commands: bool,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
     pub(crate) text_copies: Queue<DocId, String>,
+    pub(crate) clipboard_copy_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) text_copy_generation: u64,
     /// Reveal-in-file-manager calls, which can block on a slow mount; their failures are shown by `drain_reveals`.
     pub(crate) reveal_jobs: Queue<std::path::PathBuf, Result<(), String>>,
     pub unlock_prompt: Option<UnlockPrompt>,
@@ -725,11 +730,15 @@ pub struct PdfCraftApp {
     pub(crate) autosave: craft::platform::autosave::Autosave,
     /// A native host keeps the shared engine alive while document windows come and go.
     pub(crate) managed_windows: bool,
+    pub(crate) detached_document_window: bool,
     pub(crate) document_window_count: usize,
     /// Currently open windows; the hidden event-loop window still reserves detach capacity.
     pub(crate) open_document_window_count: usize,
     pub(crate) window_close_requested: bool,
     pub(crate) window_close_ready: bool,
+    /// During an application-wide quit, individual save decisions must not close tabs.
+    /// Keep the working bytes for each approved discard so an edit invalidates it.
+    pub(crate) deferred_window_quit: Option<Vec<(pdfcraft_engine::DocId, std::sync::Arc<Vec<u8>>)>>,
     pub(crate) detach_request: Option<(u64, Option<egui::Pos2>)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) window_open_requests: Vec<tab_windows::WindowOpenRequest>,

@@ -125,7 +125,11 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
+            if viewport == egui::ViewportId::ROOT && !self.detached_document_window {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
+            } else if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
+                self.paste_from_document_menu(ctx, i, fired.paste_at);
+            }
             return;
         }
         let page_command = match id {

@@ -32,15 +32,52 @@ pub(super) fn guard(window: &std::sync::Arc<winit::window::Window>) -> Option<Bo
         if root.upgrade().is_none() {
             return;
         }
-        let _ = winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |hwnd| {
-            if hwnd.ptr() as isize == target {
-                strip(&hwnd);
-            }
-            true
-        });
+        strip_window(target);
     };
     guard();
     Some(Box::new(guard))
+}
+
+/// Immediate viewports do not hand the app a winit Window. Match the title and
+/// client origin on this UI thread, including windows already routed by Craft.
+pub(super) fn guard_document(ctx: &egui::Context, title: &str) {
+    use craft::ui::runtime::windows::WindowHost;
+
+    let host = WindowHost::of(ctx);
+    if ctx.viewport_id() == egui::ViewportId::ROOT || !matches!(host.frame(), craft::window::policy::Frame::Integrated(_)) {
+        return;
+    }
+    let Some(facts) = host.facts(ctx.viewport_id()) else { return };
+    let Some(scale) = facts.scale else { return };
+    let origin = [(facts.inner.min.x * scale).round() as i32, (facts.inner.min.y * scale).round() as i32];
+    if title.is_empty() {
+        return;
+    }
+    let mut matched = None;
+    let _ = winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |window| {
+        if window.GetWindowText().is_ok_and(|text| text == title)
+            && window.ClientToScreen(POINT::new()).is_ok_and(|point| point.x.abs_diff(origin[0]) <= 2 && point.y.abs_diff(origin[1]) <= 2)
+        {
+            if matched.take().is_some() {
+                return false;
+            }
+            matched = Some(window);
+        }
+        true
+    });
+    if let Some(window) = matched {
+        strip(&window);
+    }
+}
+
+fn strip_window(target: isize) {
+    let _ = winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |hwnd| {
+        if hwnd.ptr() as isize == target {
+            strip(&hwnd);
+            return false;
+        }
+        true
+    });
 }
 
 /// Removes `WS_CAPTION`/`WS_BORDER` and has Windows recalculate the frame. A no-op once they are

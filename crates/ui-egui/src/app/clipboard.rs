@@ -2,6 +2,9 @@ use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
 use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod immediate;
+
 #[cfg(target_os = "linux")]
 mod wayland;
 
@@ -104,7 +107,10 @@ impl PdfCraftApp {
     /// fenced off from the user's clipboard.
     pub(crate) fn put_text(&mut self, text: &str) -> bool {
         match self.clipboard.write_text(text) {
-            Ok(_) => true,
+            Ok(_) => {
+                self.cancel_text_copies();
+                true
+            }
             Err(e) => {
                 if let Some(t) = e.text() {
                     self.notify(crate::i18n::platform_text(t));
@@ -115,9 +121,11 @@ impl PdfCraftApp {
     }
 
     /// A newer copy supersedes older whole-document copies, including results waiting for the clipboard.
-    pub(crate) fn cancel_text_copies(&self) {
+    pub(crate) fn cancel_text_copies(&self) -> u64 {
+        let generation = self.clipboard_copy_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
         self.text_copies.reprioritize(|_, _| None);
         while self.text_copies.try_recv().is_some() {}
+        generation
     }
 
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
@@ -125,14 +133,19 @@ impl PdfCraftApp {
     /// (called at the end of the frame, so it sees this frame's copies).
     pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context) {
         let copied = ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))));
+        if copied {
+            self.cancel_text_copies();
+            return;
+        }
+        let current = self.clipboard_copy_generation.load(std::sync::atomic::Ordering::Relaxed) == self.text_copy_generation;
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
         while let Some(done) = self.text_copies.try_recv() {
-            if !copied && open(&self.views, &done.key) && !done.result.is_empty() {
+            if current && open(&self.views, &done.key) && !done.result.is_empty() {
                 self.put_text(&done.result);
             }
         }
         let views = &self.views;
-        self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
+        self.text_copies.reprioritize(|doc, priority| (current && open(views, doc)).then_some(priority));
     }
 
     /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
@@ -203,6 +216,21 @@ impl PdfCraftApp {
     /// over a fresh system-clipboard read so desktop `SystemClipboard` hosts still receive event payloads.
     pub(crate) fn paste_from_clipboard_with(&mut self, ctx: &egui::Context, i: usize, pasted: Option<&craft::ui::runtime::commands::ClipContent>) {
         self.paste_from_clipboard_at(ctx, i, pasted, None);
+    }
+
+    /// Read a detached document's menu paste while the invoking view still owns
+    /// the request. Match the regular native menu's text-first priority.
+    pub(crate) fn paste_from_document_menu(&mut self, ctx: &egui::Context, i: usize, at: Option<egui::Pos2>) {
+        let mut content = craft::ui::runtime::commands::ClipContent::default();
+        match self.clipboard.read_text().ok().flatten() {
+            Some(text) if text.is_empty() => return,
+            Some(text) => content.text = Some(text.replace("\r\n", "\n").into()),
+            None => {
+                let Some(image) = self.clipboard.read_image().ok().flatten().as_ref().and_then(color_image) else { return };
+                content.image = Some(std::sync::Arc::new(image));
+            }
+        }
+        self.paste_from_clipboard_at(ctx, i, Some(&content), at);
     }
 
     pub(crate) fn paste_from_clipboard_at(
@@ -470,7 +498,7 @@ impl PdfCraftApp {
     /// After Select All of the document (#2639), pages whose text wasn't read for display are read
     /// off the UI thread (a `text_copies` job), and the clipboard gets the text when they're done.
     pub(crate) fn copy_selected_text(&mut self, i: usize) -> bool {
-        self.cancel_text_copies();
+        let generation = self.cancel_text_copies();
         let Some(v) = self.views.get(i) else { return false };
         let id = v.id;
         // So are a selection's pages not read yet (a selection across pages copied before every
@@ -486,6 +514,7 @@ impl PdfCraftApp {
                 _ => DocumentCopyJob::of(v, doc),
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
+            self.text_copy_generation = generation;
             self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.text(cancel).unwrap_or_default());
             return true;
         }
@@ -557,6 +586,45 @@ mod review_tests {
         app.offer_clip_content(&content);
         assert!(app.execute(&egui::Context::default(), "edit.paste"));
         app.session.get(app.views[0].id).unwrap().page_images(0).len()
+    }
+
+    #[test]
+    fn a_newer_copy_in_another_window_supersedes_a_pending_copy() {
+        let (mut first, first_writes) = app_with_clipboard();
+        let (mut second, second_writes) = app_with_clipboard();
+        second.clipboard_copy_generation.clone_from(&first.clipboard_copy_generation);
+        let jobs = Arc::new(ManualJobs::new());
+        first.text_copies = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions::default());
+        let id = first.views[0].id;
+        first.text_copy_generation = first.cancel_text_copies();
+        first.text_copies.submit(id, Priority::BACKGROUND, |_| "old selection".into());
+
+        assert!(second.put_text("new selection"));
+        jobs.run_all();
+        first.drain_text_copies(&egui::Context::default());
+
+        assert!(first_writes.lock().unwrap().is_empty(), "the older result must not touch the clipboard");
+        assert_eq!(second_writes.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_managed_canvas_menu_paste_is_not_waiting_for_a_later_input_event() {
+        use craft::ui::runtime::commands::{FireSource, fire};
+        use craft::ui::runtime::frame::take_output;
+
+        let (mut app, _) = app_with_clipboard();
+        app.managed_windows = true;
+        app.detached_document_window = true;
+        let ctx = egui::Context::default();
+        PdfCraftApp::install_runtime(&ctx);
+        let mut input = egui::RawInput::default();
+        app.prepare_raw_input(&ctx, &mut input);
+        let mut frame = ctx.run_ui(input, |ui| {
+            assert!(fire(ui.ctx(), craft::keymap::CommandRef::new(crate::menus::PASTE), FireSource::Menu));
+            let output = take_output(ui.ctx());
+            assert!(output.fired.iter().any(|fired| fired.command.id == crate::menus::PASTE && fired.pasted.is_none()));
+        });
+        frame.textures_delta.clear();
     }
 
     #[test]

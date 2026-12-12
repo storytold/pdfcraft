@@ -581,6 +581,14 @@ impl PdfCraftApp {
     /// already open in). Only bytes that are a PDF open, whatever the file's name says; anything
     /// else asked to open is offered to save.
     pub fn attachment_action(&mut self, ctx: &egui::Context, doc: DocId, index: usize, open: bool) {
+        if let Some(parent) = self.session.get(doc)
+            && let Some(attachment) = parent.info.attachments.get(index)
+            && matches!(attachment.source, pdfcraft_render::AttachmentSource::Document { .. })
+            && parent.info.attachments.iter().filter(|other| other.source == attachment.source).nth(1).is_some()
+        {
+            self.notify_tr("Multiple attachments have the same decoded name");
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if open && self.managed_windows {
             let Some(identity) =
@@ -1229,7 +1237,7 @@ impl PdfCraftApp {
             || self.picks_pending()
             || self.pending_save.is_some()
             || self.prompts.full_screen.is_some()
-            || self.export_status.is_some()
+            || self.has_pending_exports()
             || self.action_run.is_some()
             || self.optimize_run.is_some()
             || self.scan_clean_run.is_some()
