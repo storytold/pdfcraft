@@ -602,6 +602,11 @@ impl PdfCraftApp {
                     v.view.go_to(v.current());
                 }
             }
+            "view.equal_page_widths" => {
+                if let Some(view) = active.and_then(|i| self.views.get_mut(i)) {
+                    view.set_equal_page_widths(!view.equal_page_widths);
+                }
+            }
             "view.page_gaps" => {
                 if let Some(view) = active.and_then(|i| self.views.get(i)) {
                     self.set_active_page_gaps(!view.view.page_gaps);

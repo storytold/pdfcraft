@@ -141,8 +141,9 @@ impl DocView {
         // destination's rectangle is: a page wider or taller than the window no longer leaves it
         // off to one side or near an edge.
         // Finite only: a hostile page's glyphs can span -inf..inf, and NaN survives `clamp`.
+        let scale = self.page_layout_scale(page);
         if let Some(centre) = self.match_centre().filter(|c| c.x.is_finite() && c.y.is_finite()) {
-            self.view.go_to_point(page, centre, (0.5, 0.5));
+            self.view.go_to_point(page, Point::new(centre.x * scale, centre.y * scale), (0.5, 0.5));
         } else {
             // The match line's top, centred on that axis alone (a NaN axis keeps its offset).
             let top = self
@@ -154,7 +155,7 @@ impl DocView {
                 .zip(self.page_sizes.get(page).map(|&(_, h)| f64::from(h)))
                 .filter(|(y, h)| y.is_finite() && h.is_finite() && *h > 0.0);
             match top {
-                Some((y, h)) => self.view.go_to_point(page, Point::new(f64::NAN, y.clamp(0.0, h)), (0.5, 0.5)),
+                Some((y, h)) => self.view.go_to_point(page, Point::new(f64::NAN, y.clamp(0.0, h) * scale), (0.5, 0.5)),
                 None => self.view.go_to(page),
             }
         }

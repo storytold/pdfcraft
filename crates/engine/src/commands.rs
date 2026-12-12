@@ -220,6 +220,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.layout.single", "Single page", None, None, Document, "file-text"),
     c("view.layout.two_up", "Two-page view", None, None, Document, "columns-2"),
     c("view.continuous", "Continuous scrolling", None, None, Document, "swap_vertical"),
+    c("view.equal_page_widths", "Equal page widths", None, None, Document, "move-horizontal"),
     c("view.page_gaps", "Show gaps between pages", None, None, Document, "swap_vertical"),
     c("view.layout.cover", "Show cover page in two-page view", None, None, TwoPageView, "bookmark"),
     // Acrobat's view modes, a page display and a zoom at once (the rail's Page display menu).

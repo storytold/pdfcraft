@@ -155,6 +155,7 @@ const DISPLAY: &[&str] = &[
     "view.layout.two_up",
     SEP,
     "view.continuous",
+    "view.equal_page_widths",
     "view.page_gaps",
     "view.layout.cover",
     SEP,
