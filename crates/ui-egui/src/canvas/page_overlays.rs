@@ -462,7 +462,7 @@ impl PageOverlaysStyle {
 }
 
 /// What a page shows over its content, painted in this order: the form-field highlights, the compare marks,
-/// the flash, the sign tabs and the validation badges. Paint only: the parts that take presses are
+/// the flash, the selected tag, the sign tabs and the validation badges. Paint only: the parts that take presses are
 /// registered by `PageParts` (a signed field's own part carries its verdict as its tip).
 // `unregistered`: it needs a live document, so the suite has no sample of it.
 #[derive(craft::ui::contract::Component, Props)]
@@ -485,6 +485,9 @@ pub(crate) struct PageOverlays<'a> {
     /// The selected picture on this page (user space): tinted like production's selection.
     #[prop]
     picked: Option<[f64; 4]>,
+    /// The Tags panel's selected tag on this page (user-space points).
+    #[prop]
+    tag_highlight: Option<[f64; 4]>,
 }
 
 impl<'a> PageOverlays<'a> {
@@ -499,7 +502,19 @@ impl<'a> PageOverlays<'a> {
         compare: &'a [(usize, [f32; 4], Color32)],
         flash: &'a mut Option<(usize, [f32; 4], f64)>,
     ) -> Self {
-        PageOverlays { common: Common::new(), page, xf, doc, tabs, compare, flash, highlight_fields: false, kept_area: None, picked: None }
+        PageOverlays {
+            common: Common::new(),
+            page,
+            xf,
+            doc,
+            tabs,
+            compare,
+            flash,
+            highlight_fields: false,
+            kept_area: None,
+            picked: None,
+            tag_highlight: None,
+        }
     }
 }
 
@@ -561,6 +576,14 @@ impl Component for PageOverlays<'_> {
             let rect = self.xf.view_rect(area);
             if rect.is_finite() {
                 draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Thick, style.flash);
+            }
+        }
+        if let Some(bounds) = self.tag_highlight {
+            let rect = self.xf.user_rect_f64(&self.doc.info, self.page, bounds).expand(style.grow);
+            if rect.is_finite() {
+                let shape = PaintShape::Rect(rect, style.corners);
+                draw.faded(0.16, |draw| draw.fill(&shape, style.flash));
+                draw.stroke(&shape, StrokeWidth::Thick, style.flash);
             }
         }
         for tab in self.tabs {
