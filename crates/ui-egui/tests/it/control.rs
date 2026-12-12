@@ -2158,3 +2158,256 @@ fn format_text_size_field_keeps_room_for_its_value() {
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
 }
+
+#[test]
+fn opening_measure_selects_distance_and_keeps_a_tool_already_chosen() {
+    let (mut h, c) = harness_pages(1);
+    let tool = |h: &Harness<'static, PdfCraftApp>| format!("{:?}", h.state().quick_tool);
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    assert!(tool(&h).contains("Distance"), "{}", tool(&h));
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.area"}));
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.info"}));
+    assert!(tool(&h).contains("Area"), "{}", tool(&h));
+}
+
+/// The Measure panel's text field labelled `label`.
+fn measure_field<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+}
+
+/// Replaces the text of the Measure panel's field `label` with `text`, leaving it focused.
+fn retype_measure_field(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
+    measure_field(h, label).click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    measure_field(h, label).type_text(text);
+    h.run_steps(2);
+}
+
+/// The scale `page` of the first document sets at `at` (user space).
+fn scale_at(h: &Harness<'static, PdfCraftApp>, page: usize, at: [f64; 2]) -> pdfcraft_engine::measure::Scale {
+    let doc = h.state().views[0].id;
+    h.state().session.get(doc).unwrap().measurement_scale(page, at).unwrap()
+}
+
+#[test]
+fn a_scale_field_is_stored_in_the_page_when_released_without_pressing_apply() {
+    let (mut h, c) = harness_pages(1);
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let unit = scale_at(&h, 0, [20.0, 20.0]).unit;
+    assert_ne!(unit, "ft");
+    retype_measure_field(&mut h, "Unit", "ft");
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, unit, "still being edited: nothing is stored yet");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, "ft", "releasing the field stores the scale");
+}
+
+#[test]
+fn a_scale_edit_still_open_when_the_page_changes_is_stored_on_its_own_page() {
+    let (mut h, c) = harness_pages(2);
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let before = scale_at(&h, 0, [20.0, 20.0]).unit;
+    retype_measure_field(&mut h, "Unit", "ft");
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, before, "still being edited");
+    // The view moves to page 2 while the field is still being edited.
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, "ft", "the edit is stored on the page it was made on");
+    assert_eq!(scale_at(&h, 1, [20.0, 20.0]).unit, before, "the page now shown gets no viewport of its own");
+}
+
+/// Scales the fields can't show exactly (different X and Y factors, a distance or area factor,
+/// another area unit) are replaced only by Apply scale: renaming the viewport keeps them.
+#[test]
+fn a_scale_the_fields_cannot_show_is_replaced_only_by_apply() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let base = Scale::new(2.0, "m", 2).unwrap();
+    for (what, imported) in [
+        ("different X and Y factors", Scale { y: 4.0, ..base.clone() }),
+        ("an area factor", Scale { area_factor: 2.0, ..base.clone() }),
+        ("a distance factor", Scale { distance_factor: 0.5, ..base.clone() }),
+        ("another area unit", Scale { area_unit: "ha".into(), ..base.clone() }),
+    ] {
+        let (mut h, c) = harness_pages(1);
+        let ctx = h.ctx.clone();
+        h.state_mut()
+            .apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, 1000.0, 1000.0], name: "plan".into(), scale: imported.clone() });
+        ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+        h.run_steps(3);
+        assert_eq!(scale_at(&h, 0, [20.0, 20.0]), imported, "{what}");
+        retype_measure_field(&mut h, "Viewport", "Renamed");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(scale_at(&h, 0, [20.0, 20.0]), imported, "{what}: only Apply may replace a scale the fields cannot show");
+        h.get_by_label("Apply scale").click_accesskit();
+        h.run_steps(4);
+        assert_ne!(scale_at(&h, 0, [20.0, 20.0]), imported, "{what}: Apply still replaces it");
+    }
+}
+
+/// A field edit is stored over the box of the viewport it changes: one covering part of the page
+/// stays that size, and the rest of the page keeps measuring as before.
+#[test]
+fn a_field_edit_stays_inside_a_viewport_over_part_of_the_page() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    let outside = scale_at(&h, 0, [150.0, 50.0]);
+    // The top-left quarter of the 200 × 300 page, where the panel reads the page's scale.
+    let corner = Scale::new(2.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: [0.0, 150.0, 100.0, 300.0], name: "corner".into(), scale: corner });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    retype_measure_field(&mut h, "Unit", "ft");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 280.0]).unit, "ft", "the viewport's scale is replaced");
+    assert_eq!(scale_at(&h, 0, [150.0, 50.0]), outside, "the rest of the page measures as before");
+}
+
+#[test]
+fn a_field_edit_does_not_hide_a_second_viewport_on_the_page() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    // A CAD sheet: one scale for the whole sheet, then a drawing at another scale inside it.
+    let sheet = Scale::new(2.0, "m", 2).unwrap();
+    let plan = Scale::new(50.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: [0.0, 0.0, 1000.0, 1000.0], name: "sheet".into(), scale: sheet });
+    h.state_mut()
+        .apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: [100.0, 100.0, 150.0, 150.0], name: "plan".into(), scale: plan.clone() });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    assert_eq!(scale_at(&h, 0, [120.0, 120.0]), plan);
+    retype_measure_field(&mut h, "Viewport", "Renamed");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [120.0, 120.0]), plan, "leaving a field does not lay a page-wide viewport over the drawing");
+}
+
+/// The fields show the scale they were filled from. When the page's scale changes while the
+/// panel stays open (an Undo, an edit elsewhere), fields nobody is editing follow it, and a field
+/// edit made before the change never writes the old scale back: only Apply replaces it.
+#[test]
+fn a_scale_changed_while_the_panel_is_open_is_not_overwritten_from_stale_fields() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let whole = [0.0, 0.0, 1000.0, 1000.0];
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: Scale::new(2.0, "m", 2).unwrap() });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let larger = Scale::new(50.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: larger.clone() });
+    h.run_steps(2);
+    retype_measure_field(&mut h, "Viewport", "Renamed");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let renamed = scale_at(&h, 0, [20.0, 20.0]);
+    assert!((renamed.x - larger.x).abs() < 1e-9 * larger.x, "untouched fields follow the new scale: {renamed:?}");
+    // An edit already under way when the scale changes is not stored over the new scale.
+    retype_measure_field(&mut h, "Unit", "ft");
+    let ctx = h.ctx.clone();
+    let smaller = Scale::new(10.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: smaller.clone() });
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]), smaller, "a stale field edit leaves the new scale");
+    h.get_by_label("Apply scale").click_accesskit();
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, "ft", "Apply still replaces it");
+}
+
+/// A field edit carried from the previous page and Apply in the same pass are both stored.
+#[test]
+fn apply_in_the_pass_the_page_changes_keeps_the_previous_page_edit() {
+    let (mut h, c) = harness_pages(2);
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let owner = |h: &Harness<'static, PdfCraftApp>, page: usize| {
+        let doc = h.state().views[0].id;
+        h.state().session.get(doc).unwrap().measurement_scale_owner(page, [20.0, 20.0]).unwrap()
+    };
+    assert_eq!(owner(&h, 1), Some(pdfcraft_engine::measure::ScaleOwner::Page), "page 2 has no viewport yet");
+    retype_measure_field(&mut h, "Unit", "ft");
+    h.state_mut().views[0].go_to_page(1);
+    h.get_by_label("Apply scale").click_accesskit();
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, "ft", "the edit is stored on the page it was made on");
+    assert_ne!(owner(&h, 1), Some(pdfcraft_engine::measure::ScaleOwner::Page), "Apply stores a viewport on the page shown");
+}
+
+/// Whether a field edit may be stored is read from the page as it is when the field is released:
+/// a second viewport added after the panel read the page (here by an edit while it stays open)
+/// is not hidden by it.
+#[test]
+fn a_viewport_added_while_the_panel_is_open_is_not_hidden_by_a_field_edit() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let plan = Scale::new(50.0, "m", 2).unwrap();
+    h.state_mut()
+        .apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: [100.0, 100.0, 150.0, 150.0], name: "plan".into(), scale: plan.clone() });
+    h.run_steps(2);
+    retype_measure_field(&mut h, "Viewport", "Renamed");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [120.0, 120.0]), plan, "the drawing added after the panel opened keeps its scale");
+}
+
+/// A field edit the page refuses (a viewport name longer than a PDF name may be) changes
+/// nothing, so the next change of the page's scale is not taken for it: the refused fields are
+/// not written over that change once corrected.
+#[test]
+fn a_refused_field_edit_does_not_take_the_next_scale_change_for_its_own() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let whole = [0.0, 0.0, 1000.0, 1000.0];
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    let first = Scale::new(2.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: first.clone() });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    retype_measure_field(&mut h, "Viewport", &"x".repeat(300));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]), first, "the over-long name is refused");
+    let larger = Scale::new(50.0, "m", 2).unwrap();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: larger.clone() });
+    h.run_steps(2);
+    retype_measure_field(&mut h, "Viewport", "Renamed");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let now = scale_at(&h, 0, [20.0, 20.0]);
+    assert!((now.x - larger.x).abs() < 1e-9 * larger.x, "the scale changed after the refusal is kept: {now:?}");
+}
+
+/// A field edit released after the page's scale changed to one only Apply replaces is not
+/// stored, says why, and stays in the fields for Apply instead of being refilled away.
+#[test]
+fn a_field_edit_over_a_scale_changed_to_one_only_apply_replaces_stays_for_apply() {
+    use pdfcraft_engine::{Edit, measure::Scale};
+    let whole = [0.0, 0.0, 1000.0, 1000.0];
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: Scale::new(2.0, "m", 2).unwrap() });
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    retype_measure_field(&mut h, "Unit", "ft");
+    let ctx = h.ctx.clone();
+    let imported = Scale { area_factor: 2.0, ..Scale::new(50.0, "m", 2).unwrap() };
+    h.state_mut().apply_edit(&ctx, Edit::SetMeasurementScale { page: 0, bbox: whole, name: "plan".into(), scale: imported.clone() });
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]), imported, "the field edit is not stored");
+    assert!(h.state().views[0].session.measure.error.is_some(), "the panel says why");
+    assert_eq!(h.state().views[0].session.measure.unit, "ft", "the edit stays in the fields");
+    h.get_by_label("Apply scale").click_accesskit();
+    h.run_steps(4);
+    assert_eq!(scale_at(&h, 0, [20.0, 20.0]).unit, "ft", "Apply stores it");
+}
