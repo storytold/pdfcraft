@@ -122,3 +122,15 @@ fn optimizing_names_a_kept_layer_set_not_to_print_or_drops_it_as_printed() {
     let text = words(&mut a, &reopened);
     assert!(text.contains(&"VISIBLEONE".to_string()) && !text.contains(&"HIDDENONE".to_string()), "{text:?}");
 }
+
+#[test]
+fn optimizing_refuses_flatten_layers_as_printed_without_flatten_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("print.pdf"), fixture("", &[])).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({ "path": "print.pdf" }))["doc"].clone();
+    let refused = a.call("doc_optimize", &json!({ "doc": doc, "path": "out.pdf", "flatten_layers_as_printed": true }));
+    let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(message.contains("needs flatten_layers"), "{message:?}");
+    assert!(!dir.path().join("out.pdf").exists(), "nothing is written");
+}

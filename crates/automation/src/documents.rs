@@ -538,6 +538,9 @@ impl Automation {
                 *flag = b;
             }
         }
+        if settings.flatten_layers_as_printed && !settings.flatten_layers {
+            return Err(ToolError::InvalidArgs(pdfcraft_engine::optimizer::AS_PRINTED_ALONE.into()));
+        }
         let discard: Vec<pdfcraft_engine::Hidden> = match a.get("discard") {
             None => Vec::new(),
             Some(v) => v

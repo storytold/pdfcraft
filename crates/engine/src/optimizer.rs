@@ -56,6 +56,9 @@ impl OptimizeStage {
 /// The optimized copy's bytes and what was done.
 pub type Optimized = (Arc<Vec<u8>>, OptimizeReport);
 
+/// Why [`optimize::Settings::flatten_layers_as_printed`] without `flatten_layers` is refused.
+pub const AS_PRINTED_ALONE: &str = "flatten_layers_as_printed needs flatten_layers";
+
 /// What an optimization needs, independent of the session.
 pub struct OptimizeJob {
     cos: pdfcraft_cos::Document,
@@ -66,8 +69,12 @@ pub struct OptimizeJob {
 
 impl Session {
     /// Capture what optimizing document `id` with `settings` and the Remove Hidden Information
-    /// `discard` categories needs. A full rewrite: signed documents are refused.
+    /// `discard` categories needs. A full rewrite: signed documents are refused, as are
+    /// `flatten_layers_as_printed` settings without `flatten_layers`.
     pub fn optimize_job(&self, id: DocId, settings: &optimize::Settings, discard: &[Hidden]) -> Result<OptimizeJob, EditError> {
+        if settings.flatten_layers_as_printed && !settings.flatten_layers {
+            return Err(EditError::Invalid(AS_PRINTED_ALONE.into()));
+        }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if doc.is_signed() {
             return Err(EditError::Signed);

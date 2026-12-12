@@ -244,6 +244,7 @@ pub struct Settings {
     pub flatten_layers: bool,
     /// With [`Settings::flatten_layers`], keep the layers shown when printing instead of on
     /// screen (the Print usage rules applied over those), so a layer they turn off is removed.
+    /// Requires `flatten_layers`: the engine refuses it alone.
     pub flatten_layers_as_printed: bool,
 }
 
