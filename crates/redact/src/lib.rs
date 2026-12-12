@@ -1018,8 +1018,10 @@ fn redact_page_content(
         redacted_settings.extend(dict.remove(b"PCHeaderFooter"));
         // A new object: the original may be shared with other pages.
         let copy = doc.add(Object::Stream(Stream::flate(dict, &bytes)));
+        // The original and every object on the way to it: one that is only a reference to the
+        // stream stands for it, and the stream at the end is what must not stay.
         if let Some(original) = list[i].as_ref() {
-            replaced_contents.push((original, copy));
+            replaced_contents.extend(interp::chain(doc, original).into_iter().map(|o| (o, copy)));
         }
         new_list[i] = Object::Ref(copy);
         changed = true;
@@ -1039,7 +1041,13 @@ fn redact_page_content(
                 _ => continue,
             };
             stream.dict.remove(b"PCHeaderFooter");
-            *o = Object::Ref(doc.add(Object::Stream(stream)));
+            let copy = doc.add(Object::Stream(stream));
+            // The original still holds the templates, with the header's text: as for a rewritten
+            // stream, nothing else may keep it in the file.
+            if let Some(original) = o.as_ref() {
+                replaced_contents.extend(interp::chain(doc, original).into_iter().map(|o| (o, copy)));
+            }
+            *o = Object::Ref(copy);
             settings_only.push(i);
         }
     }

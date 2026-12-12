@@ -248,7 +248,9 @@ fn appearances(doc: &Document, page: &Dict) -> Vec<ObjRef> {
     let annots = page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for annot in annots {
         let ap = doc.resolve(&annot).as_dict().and_then(|a| a.get(b"AP")).map(|ap| doc.resolve(ap)).and_then(|ap| ap.as_dict().cloned());
-        for (_, look) in ap.unwrap_or_default().iter() {
+        // Only these are shown; a private key holds nothing a viewer draws.
+        let ap = ap.unwrap_or_default();
+        for look in [b"N".as_slice(), b"R", b"D"].iter().filter_map(|k| ap.get(k)) {
             match look.as_ref() {
                 Some(r) if matches!(&*doc.resolve(look), Object::Stream(_)) => found.push(r),
                 _ => found.extend(doc.resolve(look).as_dict().into_iter().flat_map(|states| states.iter().filter_map(|(_, v)| v.as_ref()))),
@@ -282,7 +284,7 @@ pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError
     let index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (*p, i)).collect();
     let (holders, whole) = resource_holders(doc);
     if !whole {
-        return Err(RedactError::Residue(1));
+        return Err(RedactError::Refused(CANT_TELL.into()));
     }
     let mut groups: Vec<(Dict, Vec<ObjRef>)> = Vec::new();
     let mut covered = HashSet::new();
@@ -300,9 +302,37 @@ pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError
     }
     let mut forms = FormsDrawn::default();
     for (res, users) in groups {
-        FormWalk::new(doc, res, &mut forms).pages(&users, &index).ok_or(RedactError::Residue(1))?;
+        FormWalk::new(doc, res, &mut forms).pages(&users, &index).ok_or_else(|| RedactError::Refused(CANT_TELL.into()))?;
     }
     Ok(forms)
+}
+
+/// Why [`forms_pages_draw`] refuses: what the pages draw can't all be read.
+pub(crate) const CANT_TELL: &str = "which content streams the pages still draw can't be told (a page listed twice, a stream that won't decode, or too much to read), so a redacted page's original content can't be proven gone";
+
+/// `r` and every object along the chain of objects that are nothing but a reference to the next,
+/// as [`Document::resolve`] follows it: the last is what the renderer reads.
+pub(crate) fn chain(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
+    let mut found = vec![r];
+    let mut next = r;
+    while let Object::Ref(n) = &*doc.get(next) {
+        if found.len() > MAX_DEPTH || found.contains(n) {
+            break;
+        }
+        found.push(*n);
+        next = *n;
+    }
+    found
+}
+
+/// The name `key` of `dict`, written in place or by reference, as the renderer reads it.
+fn name_at(doc: &Document, dict: &Dict, key: &[u8]) -> Option<Vec<u8>> {
+    dict.get(key).and_then(|v| doc.resolve(v).as_name().map(<[u8]>::to_vec))
+}
+
+/// The integer `key` of `dict`, written in place or by reference.
+fn int_at(doc: &Document, dict: &Dict, key: &[u8]) -> Option<i64> {
+    dict.get(key).and_then(|v| doc.resolve(v).as_int())
 }
 
 /// The resource names one content stream uses to draw another: with `Do`, as a pattern colour
@@ -340,6 +370,9 @@ impl Uses {
 /// dictionary uses the same name there. Each stream is decoded once, and walked once for each
 /// dictionary it draws from and each of [`FormsDrawn`]'s sets it counts towards; every walk is
 /// charged to one budget, which bounds the total.
+/// The most references [`FormWalk`] queues, each walk.
+const MAX_QUEUED: usize = 1 << 20;
+
 struct FormWalk<'a> {
     doc: &'a Document,
     /// The resource dictionaries streams draw from, the pages' first.
@@ -351,6 +384,8 @@ struct FormWalk<'a> {
     pending: Vec<(ObjRef, usize, bool)>,
     visited: HashSet<(ObjRef, usize, bool)>,
     uses: HashMap<ObjRef, Rc<Uses>>,
+    /// References queued so far ([`MAX_QUEUED`]).
+    queued: usize,
     budget: DecodeBudget,
     forms: &'a mut FormsDrawn,
 }
@@ -358,7 +393,7 @@ struct FormWalk<'a> {
 impl<'a> FormWalk<'a> {
     fn new(doc: &'a Document, res: Dict, forms: &'a mut FormsDrawn) -> Self {
         let (owned, pending, visited, uses) = Default::default();
-        Self { doc, scopes: vec![res], owned, pending, visited, uses, budget: DecodeBudget::page(), forms }
+        Self { doc, scopes: vec![res], owned, pending, visited, uses, queued: 0, budget: DecodeBudget::page(), forms }
     }
 
     /// Walk what `pages` draw. `None` when that can't be told.
@@ -370,7 +405,7 @@ impl<'a> FormWalk<'a> {
             // One stream may end with a name its `Do` begins the next with: read them as one.
             self.follow(0, &Uses::of(Pieces::join(&content).data()), false)?;
             for look in appearances(doc, &dict) {
-                self.reach(look, 0, false);
+                self.reach(look, 0, false)?;
             }
         }
         while let Some((r, outer, selected)) = self.pending.pop() {
@@ -400,10 +435,21 @@ impl<'a> FormWalk<'a> {
     }
 
     /// Note the stream `r`, drawn from `scope`, and queue it.
-    fn reach(&mut self, r: ObjRef, scope: usize, selected: bool) {
+    fn reach(&mut self, r: ObjRef, scope: usize, selected: bool) -> Option<()> {
+        // Each reference queued is charged, so many streams naming one large list can't make
+        // the walk go on for ever.
+        self.queued += 1;
+        if self.queued > MAX_QUEUED {
+            return None;
+        }
+        // An object that is only a reference to the stream stands for it: each along the chain
+        // is noted, and the stream at its end is what is read.
+        let chain = chain(self.doc, r);
+        let end = chain.last().copied().unwrap_or(r);
         let set = if selected { &mut self.forms.selected } else { &mut self.forms.painted };
-        set.insert(r);
-        self.pending.push((r, scope, selected));
+        set.extend(chain);
+        self.pending.push((end, scope, selected));
+        Some(())
     }
 
     /// The place in `scopes` of `res`, the /Resources `owner` has of its own.
@@ -426,14 +472,14 @@ impl<'a> FormWalk<'a> {
         };
         let xobjects = res_dict(doc, &res, b"XObject");
         for r in used.xobjects.iter().filter_map(|n| xobjects.get(n)).filter_map(Object::as_ref) {
-            if stream(&Object::Ref(r)).is_some_and(|d| d.name(b"Subtype") == Some(b"Form")) {
-                self.reach(r, scope, selected);
+            if stream(&Object::Ref(r)).is_some_and(|d| name_at(doc, &d, b"Subtype").as_deref() == Some(b"Form")) {
+                self.reach(r, scope, selected)?;
             }
         }
         let patterns = res_dict(doc, &res, b"Pattern");
         for r in used.patterns.iter().filter_map(|n| patterns.get(n)).filter_map(Object::as_ref) {
-            if stream(&Object::Ref(r)).is_some_and(|d| d.int(b"PatternType") == Some(1)) {
-                self.reach(r, scope, true);
+            if stream(&Object::Ref(r)).is_some_and(|d| int_at(doc, &d, b"PatternType") == Some(1)) {
+                self.reach(r, scope, true)?;
             }
         }
         let fonts = res_dict(doc, &res, b"Font");
@@ -444,7 +490,7 @@ impl<'a> FormWalk<'a> {
             let Some(gs) = gs.as_dict() else { continue };
             let mask = gs.get(b"SMask").map(|m| doc.resolve(m));
             if let Some(r) = mask.as_ref().and_then(|m| m.as_dict()).and_then(|m| m.reference(b"G")) {
-                self.reach(r, scope, true);
+                self.reach(r, scope, true)?;
             }
             // A graphics state can select a font too, as `/Font [font size]`, with no `Tf`.
             let font = gs.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_array().and_then(|a| a.first().cloned()));
@@ -452,7 +498,7 @@ impl<'a> FormWalk<'a> {
         }
         for f in &selected_fonts {
             let font = doc.resolve(f);
-            let Some(font) = font.as_dict().filter(|f| f.name(b"Subtype") == Some(b"Type3")) else { continue };
+            let Some(font) = font.as_dict().filter(|f| name_at(doc, f, b"Subtype").as_deref() == Some(b"Type3")) else { continue };
             // The glyphs look names up in the font's /Resources, or with none, in `scope`.
             let glyphs = match font.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()) {
                 None => scope,
@@ -472,7 +518,7 @@ impl<'a> FormWalk<'a> {
             };
             let procs = font.get(b"CharProcs").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
             for r in procs.iter().filter_map(|(_, v)| v.as_ref()) {
-                self.reach(r, glyphs, true);
+                self.reach(r, glyphs, true)?;
             }
         }
         Some(())
@@ -488,14 +534,16 @@ fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
     let mut found: Vec<ObjRef> = Vec::new();
     let mut fonts: Vec<Dict> = Vec::new();
     for (_, x) in res_dict(doc, res, b"XObject").iter() {
-        found.extend(x.as_ref().filter(|_| matches!(&*doc.resolve(x), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form"))));
+        found.extend(
+            x.as_ref().filter(|_| matches!(&*doc.resolve(x), Object::Stream(s) if name_at(doc, &s.dict, b"Subtype").as_deref() == Some(b"Form"))),
+        );
     }
     for (_, p) in res_dict(doc, res, b"Pattern").iter() {
-        found.extend(p.as_ref().filter(|_| matches!(&*doc.resolve(p), Object::Stream(s) if s.dict.int(b"PatternType") == Some(1))));
+        found.extend(p.as_ref().filter(|_| matches!(&*doc.resolve(p), Object::Stream(s) if int_at(doc, &s.dict, b"PatternType") == Some(1))));
     }
     for (_, f) in res_dict(doc, res, b"Font").iter() {
         let font = doc.resolve(f);
-        let Some(font) = font.as_dict().filter(|f| f.name(b"Subtype") == Some(b"Type3")) else { continue };
+        let Some(font) = font.as_dict().filter(|f| name_at(doc, f, b"Subtype").as_deref() == Some(b"Type3")) else { continue };
         let procs = font.get(b"CharProcs").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
         found.extend(procs.iter().filter_map(|(_, v)| v.as_ref()).filter(is_stream));
         fonts.extend(font.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()));

@@ -64,7 +64,9 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Resu
         // may or may not be shown: keeping it could leave the marked text in the file, and
         // pointing it at the copy could change what that page shows. Refuse instead.
         if drawn.selected.iter().any(|f| copies.contains_key(&f.num) && !painted.contains(&f.num)) {
-            return Err(RedactError::Residue(1));
+            return Err(RedactError::Refused(
+                "an original content stream of a redacted page is reached only through a pattern, soft mask or Type 3 font that some content selects, so whether a page shows it can't be told".into(),
+            ));
         }
         copies.retain(|num, _| !painted.contains(num));
         if copies.is_empty() {
@@ -76,6 +78,10 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Resu
             continue;
         }
         let r = ObjRef::new(num, doc.generation(num));
+        // Only an object that names an original is copied to be changed.
+        if !names(&doc.get(r), &copies, 0)? {
+            continue;
+        }
         let mut object = (*doc.get(r)).clone();
         if repoint(&mut object, &copies, 0)? {
             doc.set_existing(r, object)?;
@@ -166,19 +172,50 @@ fn finds(object: &Object, list: bool, copies: &HashMap<u32, ObjRef>, depth: usiz
     }
 }
 
-/// The object numbers every page lists in `/Contents`, an indirect array's elements included.
+/// The object numbers every page lists in `/Contents`, an indirect array's elements included,
+/// each with every object along its chain of references: a page whose `/Contents` names an object
+/// that is only a reference to a stream draws that stream.
 fn page_contents(doc: &Document) -> HashSet<u32> {
     let mut drawn = HashSet::new();
     for page in pdfcraft_model::pages(doc) {
         let Some(contents) = page.dict.get(b"Contents") else { continue };
         if let Some(r) = contents.as_ref() {
-            drawn.insert(r.num);
+            drawn.extend(crate::interp::chain(doc, r).iter().map(|r| r.num));
         }
         if let Object::Array(list) = &*doc.resolve(contents) {
-            drawn.extend(list.iter().filter_map(Object::as_ref).map(|r| r.num));
+            for r in list.iter().filter_map(Object::as_ref) {
+                drawn.extend(crate::interp::chain(doc, r).iter().map(|r| r.num));
+            }
         }
     }
     drawn
+}
+
+/// Whether `object`, or what it holds in place, references a key of `copies`.
+fn names(object: &Object, copies: &HashMap<u32, ObjRef>, depth: usize) -> Result<bool, RedactError> {
+    if depth > MAX_DIRECT_DEPTH {
+        return Err(RedactError::TooDeep);
+    }
+    Ok(match object {
+        Object::Ref(r) => copies.contains_key(&r.num),
+        Object::Array(items) => {
+            for item in items {
+                if names(item, copies, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+            false
+        }
+        Object::Dict(dict) | Object::Stream(Stream { dict, .. }) => {
+            for (_, value) in dict.iter() {
+                if names(value, copies, depth + 1)? {
+                    return Ok(true);
+                }
+            }
+            false
+        }
+        _ => false,
+    })
 }
 
 /// Points every reference in `object` (and what it holds in place) that names a key of `copies`

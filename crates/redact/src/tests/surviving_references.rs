@@ -1205,7 +1205,7 @@ fn a_content_stream_reached_only_through_a_selected_pattern_or_soft_mask_refuses
     for (case, resources, content, extra) in cases {
         let mut doc = content_another_page_names("", resources, content, extra);
         let out = apply(&mut doc, None);
-        assert!(matches!(out, Err(RedactError::Residue(_))), "{case}: {out:?}");
+        assert!(matches!(&out, Err(RedactError::Refused(reason)) if reason.contains("whether a page shows it")), "{case}: {out:?}");
     }
 }
 
@@ -1254,7 +1254,7 @@ fn a_content_stream_that_is_also_a_pattern_cell_or_glyph_refuses_the_redaction()
         }
         doc.set_existing(original, Object::Stream(s)).unwrap();
         let out = apply(&mut doc, None);
-        assert!(matches!(out, Err(RedactError::Residue(_))), "{case}: {out:?}");
+        assert!(matches!(&out, Err(RedactError::Refused(reason)) if reason.contains("whether a page shows it")), "{case}: {out:?}");
     }
 }
 
@@ -1322,4 +1322,122 @@ fn a_content_stream_another_page_draws_stays_after_redaction() {
     assert!(apply(&mut doc, None).unwrap().glyphs > 0);
     assert!(!content(&doc, 0).contains("SECRETTOKEN"), "the marked page still shows it");
     assert!(content(&doc, 1).contains("SECRETTOKEN"), "the unmarked page lost what it shows");
+}
+
+/// Page 1 (marked) and page 2 (not) share content stream 5 0 R, one of them through object 8,
+/// which is only `5 0 R`; `catalog` may name 5 again.
+fn content_through_an_alias(alias_on_marked: bool, catalog: &str) -> Document {
+    let (one, two) = if alias_on_marked { ("8 0 R", "5 0 R") } else { ("5 0 R", "8 0 R") };
+    let mut doc = pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {one} /Resources << /Font << /F1 6 0 R >> >> >>").into_bytes(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {two} /Resources << /Font << /F1 6 0 R >> >> >>").into_bytes(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        b"5 0 R".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    doc
+}
+
+/// A page whose `/Contents` names the shared stream through an object that is only a reference to
+/// it draws that stream, so it keeps it, either way round (#7922).
+#[test]
+fn a_content_stream_another_page_draws_through_an_alias_stays_after_redaction() {
+    for alias_on_marked in [false, true] {
+        let mut doc = content_through_an_alias(alias_on_marked, "");
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "alias on the marked page: {alias_on_marked}");
+        assert!(!content(&doc, 0).contains("SECRETTOKEN"), "alias on the marked page: {alias_on_marked}: the marked page still shows it");
+        assert!(content(&doc, 1).contains("SECRETTOKEN"), "alias on the marked page: {alias_on_marked}: the unmarked page lost what it shows");
+    }
+}
+
+/// The marked page names its content through an alias, and the catalog names the stream itself:
+/// the whole chain is the original, and none of it may keep the text in a full save (#7922).
+#[test]
+fn a_content_stream_a_page_names_through_an_alias_leaves_the_saved_file() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /VPriv << /Copy 5 0 R /Alias 8 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 8 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        b"<< >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET BT /F1 10 Tf 100 200 Td (keepme) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        b"5 0 R".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "the stream at the end of the alias keeps the original content");
+    assert!(full_save_holds(&doc, b"keepme"), "the text outside the mark is gone");
+}
+
+/// The unmarked page draws the original as a form whose `/Subtype` is written by reference, as
+/// the renderer reads it: it keeps showing it (#7922).
+#[test]
+fn a_content_stream_another_page_draws_as_a_form_with_its_subtype_by_reference_stays() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 8 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >> >>"
+            .to_vec(),
+        stream("/Type /XObject /Subtype 9 0 R /BBox [0 0 300 300]", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        stream("", b"/S Do"),
+        b"/Form".to_vec(),
+    ]);
+    let rect = [[90.0, 90.0, 170.0, 115.0]];
+    assert!(under(&mut doc, 1, &rect) > 0, "the unmarked page draws the form before apply");
+    mark(&mut doc, 0, &rect, "");
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert_eq!(under(&mut doc, 0, &rect), 0, "the marked page still shows it");
+    assert!(under(&mut doc, 1, &rect) > 0, "the unmarked page lost the form it draws");
+}
+
+/// An appearance dictionary's own keys other than /N, /R and /D are never shown: one naming the
+/// original doesn't keep it in the file once something else makes the drawing walk run (#7922).
+#[test]
+fn a_private_appearance_key_does_not_keep_the_original_content() {
+    let mut doc = content_another_page_names(
+        "",
+        "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >> /Annots [9 0 R]",
+        b"",
+        vec![
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 10 0 R /Private 5 0 R >> >>".to_vec(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"0 g 0 0 10 10 re f"),
+        ],
+    );
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "a private appearance key kept the original content");
+}
+
+/// A shrinking header's `cm` stream is replaced too, to take its copy of the header's settings
+/// away (#5785); something else naming the original must not keep them in the file (#7922).
+#[test]
+fn a_header_cm_stream_named_elsewhere_leaves_the_saved_file() {
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (AB) Tj ET", "", vec![]);
+    let mut hf = pdfcraft_edit::HeaderFooter { shrink: true, ..Default::default() };
+    hf.text[1] = "SECRET9".into();
+    pdfcraft_edit::add_header_footer(&mut doc, &[0], &hf, false, &pdfcraft_edit::Context { date: (2026, 10, 1) }).unwrap();
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let contents = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().to_vec();
+    // The settings' other copy: on the stream that doesn't draw the header's text.
+    let shrink = contents
+        .iter()
+        .filter_map(Object::as_ref)
+        .find(|r| {
+            matches!(&*doc.get(*r), Object::Stream(s) if s.dict.get(b"PCHeaderFooter").is_some()
+                && !s.decoded().unwrap().windows(7).any(|w| w == b"SECRET9"))
+        })
+        .expect("the shrink's cm stream records the settings");
+    let catalog = doc.trailer().get(b"Root").and_then(Object::as_ref).unwrap();
+    doc.update_dict(catalog, |d| d.set(b"VPriv".to_vec(), Object::Ref(shrink))).unwrap();
+    mark(&mut doc, 0, &[[0.0, 240.0, 300.0, 300.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"SECRET9"), "the original cm stream kept the header's settings");
+    assert!(content(&doc, 0).contains("(AB)"), "the rest of the page stays");
 }
