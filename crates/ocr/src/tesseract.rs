@@ -220,6 +220,117 @@ fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
     (lines, false)
 }
 
+/// How far two words' vertical centres may lie apart, in word heights (the smaller of the two),
+/// and still sit on one row: half a height, which a descender or a capital's extra height on one
+/// of them does not reach.
+const ROW_CENTRE_TOLERANCE: f32 = 0.5;
+/// The widest horizontal gap, in word heights (the smaller of the two), across which two aligned
+/// words still join one row. Measured on a 300 dpi table scan: the column gaps along one row ran
+/// from 4 to 8 word heights, so two heights (an ordinary word space is under one) would have left
+/// the header "Item Description Qty Price" as four rows.
+const ROW_GAP_LIMIT: f32 = 10.0;
+/// How much taller than its neighbour a word may be and still share its row: twice. Beyond that
+/// the two are not one line of text (a title beside a note), and the shorter one's centre can
+/// fall within the taller one's tolerance by accident. Measured on a 300 dpi drawing: a 144 px
+/// blob of line art read as a word sat on the baseline of a 43 px dimension, 24 px from it.
+const ROW_HEIGHT_RATIO: f32 = 2.0;
+
+/// Regroup a sparse-text reading into rows. Under `--psm 11` Tesseract gives every scattered word
+/// or short run of words a block of its own, so [`parse_tsv_bounded`] returns a row of separated
+/// words (a table header, a form's fields) as one [`Line`] per word, in block order. Here the
+/// words are regrouped by geometry: a word joins the row whose last word's vertical centre lies
+/// within [`ROW_CENTRE_TOLERANCE`] of its own, whose gap to it is under [`ROW_GAP_LIMIT`] and whose
+/// height is within [`ROW_HEIGHT_RATIO`] of its own ([`row_fit`]), left to right; rows come back
+/// top to bottom, and rows on one baseline (too far apart to join) left to right. A layout
+/// heuristic, kept to the sparse path: at `--psm 3` Tesseract's own lines stand. Known limits: two
+/// unrelated callouts on one baseline within the gap limit (a drawing's two views) read as one
+/// row, and two columns of prose come back line-interleaved, since rows run across the page
+/// (sparse text is for drawings, forms and labels, not columns).
+fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
+    let mut words: Vec<Word> = lines.into_iter().flat_map(|l| l.words).collect();
+    // Left to right, so a row grows at its right end and only its last word need be compared.
+    words.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]).then(a.rect[1].total_cmp(&b.rect[1])));
+    let mut rows: Vec<Vec<Word>> = Vec::new();
+    // The rows that can still take a word: one whose last word ends more than the gap limit
+    // before this word's left edge can take no later word either (they come in order of left
+    // edge), so it closes for good, and the comparisons stay near linear in the word count.
+    let mut open: Vec<usize> = Vec::new();
+    for word in words {
+        let last_of = |i: usize| rows.get(i).and_then(|row| row.last().map(|last| (row, last)));
+        // The row's own height, not its last word's: a dash at the end of a row is a few pixels
+        // tall and must not close the row early.
+        open.retain(|&i| {
+            last_of(i).is_some_and(|(row, last)| word.rect[0] - last.rect[2] <= ROW_GAP_LIMIT * row_height(row).max(last.rect[3] - last.rect[1]))
+        });
+        let best = open
+            .iter()
+            .filter_map(|&i| last_of(i).and_then(|(_, last)| row_fit(last, &word)).map(|drift| (i, drift)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        match best.and_then(|i| rows.get_mut(i)) {
+            Some(row) => row.push(word),
+            None => {
+                rows.push(vec![word]);
+                open.push(rows.len() - 1);
+            }
+        }
+    }
+    rows.sort_by(|a, b| row_centre(a).total_cmp(&row_centre(b)));
+    // Rows on one baseline (each within the tolerance of its neighbour) read left to right.
+    let mut start = 0;
+    for i in 1..=rows.len() {
+        let same_baseline = match (rows.get(i - 1), rows.get(i)) {
+            (Some(p), Some(q)) => (row_centre(q) - row_centre(p)).abs() <= ROW_CENTRE_TOLERANCE * row_height(p).min(row_height(q)),
+            _ => false,
+        };
+        if !same_baseline {
+            if let Some(run) = rows.get_mut(start..i) {
+                run.sort_by(|a, b| row_left(a).total_cmp(&row_left(b)));
+            }
+            start = i;
+        }
+    }
+    rows.into_iter().map(|words| Line { words }).collect()
+}
+
+/// Whether `next` can follow `last` on one row (`None` when not), and how far its vertical centre
+/// drifts from `last`'s when it can, so the closest row wins. The word height that scales the
+/// tolerance and the gap is the smaller of the two, except for a mark (a word with no letter or
+/// digit: the dash in `1.250 - 1.255`, a lone decimal point) shorter than its neighbour, which
+/// has no text height of its own and is measured by the neighbour's; a mark taller than the text
+/// beside it is a piece of line art and keeps to the size test. `next` may overlap `last` (a box
+/// read twice, boxes straddling a rule): a word is never refused for starting too far left, so a
+/// row cannot split into two interleaved rows.
+fn row_fit(last: &Word, next: &Word) -> Option<f32> {
+    let height = |w: &Word| w.rect[3] - w.rect[1];
+    let centre = |w: &Word| (w.rect[1] + w.rect[3]) / 2.0;
+    let is_mark = |w: &Word| !w.text.chars().any(char::is_alphanumeric);
+    let (last_height, next_height) = (height(last), height(next));
+    let short_mark = (is_mark(last) && last_height < next_height) || (is_mark(next) && next_height < last_height);
+    let unit = if short_mark { last_height.max(next_height) } else { last_height.min(next_height) };
+    if !short_mark && last_height.max(next_height) > ROW_HEIGHT_RATIO * unit {
+        return None; // not the same size of text
+    }
+    let drift = (centre(next) - centre(last)).abs();
+    let gap = next.rect[0] - last.rect[2];
+    (drift <= ROW_CENTRE_TOLERANCE * unit && gap <= ROW_GAP_LIMIT * unit).then_some(drift)
+}
+
+/// The mean vertical centre of a row's words (0 for an empty row, which never occurs).
+fn row_centre(row: &[Word]) -> f32 {
+    row.iter().map(|w| (w.rect[1] + w.rect[3]) / 2.0).sum::<f32>() / row.len().max(1) as f32
+}
+
+/// The mean height of a row's words (0 for an empty row, which never occurs).
+fn row_height(row: &[Word]) -> f32 {
+    row.iter().map(|w| w.rect[3] - w.rect[1]).sum::<f32>() / row.len().max(1) as f32
+}
+
+/// Where a row starts: its first (leftmost) word's left edge.
+fn row_left(row: &[Word]) -> f32 {
+    row.first().map_or(0.0, |w| w.rect[0])
+}
+
 /// Parse `tesseract --list-langs` output: the header line ("List of available languages…"),
 /// then one code per line. Lines with spaces are not codes (a header, a warning) and are left
 /// out.
@@ -497,7 +608,9 @@ impl Recognizer for TesseractCli {
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
         }
-        Ok(lines)
+        // Sparse text comes back one block per scattered word; its rows are rebuilt from the
+        // word boxes ([`group_into_rows`]). The default layout's lines are Tesseract's own.
+        Ok(if options.sparse_text { group_into_rows(lines) } else { lines })
     }
 }
 
@@ -674,6 +787,49 @@ mod tests {
         }
         // A sane row still parses.
         assert_eq!(parse_tsv(&row("0", "0", "10", "10", "50"))[0].words[0].text, "word");
+    }
+
+    /// Sparse text gives every scattered word its own block, so the parser returns a table's
+    /// header as one line per word, in block order. Regrouped by geometry, the header is one row
+    /// read left to right; a cell of two words stays together with the cells beside it; the two
+    /// rows stay apart, the upper first; a word on the header's baseline but far beyond the gap
+    /// limit is a row of its own, after the header; a second-row word stacked under a header word
+    /// (aligned horizontally, not vertically) does not join the header; a blob of line art read
+    /// as a word, four times the header's height and centred on its baseline, is a row of its
+    /// own; and the dash of a dimension range, a few pixels tall, stays between its numbers. The
+    /// boxes are a 300 dpi scan's, the blocks in an order that is not the rows'.
+    #[test]
+    fn sparse_rows_are_rebuilt_from_the_word_boxes() {
+        let row = |block: u32, word: u32, left: u32, top: u32, w: u32, h: u32, text: &str| {
+            format!("5\t1\t{block}\t1\t1\t{word}\t{left}\t{top}\t{w}\t{h}\t90\t{text}\n")
+        };
+        let tsv = [
+            row(5, 1, 588, 423, 94, 32, "R1C1"),
+            row(5, 2, 705, 424, 88, 31, "Bolts"),
+            row(6, 1, 920, 423, 101, 32, "R1C2"),
+            row(6, 2, 1037, 423, 165, 32, "Stainless"),
+            row(6, 3, 1218, 424, 84, 31, "bolts"),
+            row(6, 4, 1318, 424, 53, 31, "M8"),
+            row(7, 1, 1440, 423, 101, 32, "R1C3"),
+            row(7, 2, 1556, 425, 66, 30, "250"),
+            row(8, 1, 3000, 349, 89, 31, "Total"),
+            row(9, 1, 1780, 300, 400, 130, "blob"),
+            row(10, 1, 1800, 423, 60, 30, "1.250"),
+            row(11, 1, 1872, 437, 14, 4, "-"),
+            row(10, 2, 1900, 423, 60, 30, "1.255"),
+            row(1, 1, 588, 349, 74, 31, "Item"),
+            row(2, 1, 920, 349, 202, 39, "Description"),
+            row(3, 1, 1438, 348, 62, 40, "Qty"),
+            row(4, 1, 1678, 349, 89, 31, "Price"),
+        ]
+        .concat();
+        let parsed = parse_tsv(&tsv);
+        assert_eq!(parsed.len(), 12, "one line per block (block 10 is split by block 11) before regrouping: {parsed:?}");
+        let rows = group_into_rows(parsed);
+        let texts: Vec<String> = rows.iter().map(Line::text).collect();
+        assert_eq!(texts, ["Item Description Qty Price", "blob", "Total", "R1C1 Bolts R1C2 Stainless bolts M8 R1C3 250 1.250 - 1.255"], "{rows:?}");
+        // The default layout is left as Tesseract grouped it: the parser alone does not regroup.
+        assert_eq!(parse_tsv(&tsv).len(), 12);
     }
 
     /// A reading longer than the word cap is truncated at [`MAX_WORDS`] (a known limit, not an
