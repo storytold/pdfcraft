@@ -325,6 +325,100 @@ fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
         .collect()
 }
 
+/// Whether `o` is a dictionary whose `/EF` is a dictionary, whatever its `/Type` says.
+fn is_file_spec(doc: &Document, o: &Object) -> bool {
+    matches!(o, Object::Dict(d) if has_embedded_files(doc, d))
+}
+
+/// Whether `d`'s `/EF` is a dictionary.
+fn has_embedded_files(doc: &Document, d: &Dict) -> bool {
+    d.get(b"EF").is_some_and(|ef| doc.resolve(ef).as_dict().is_some())
+}
+
+/// Under PDF/A-3b, makes `d`'s `/AFRelationship` a name when it isn't one: the string's own if it names a relationship, else `/Unspecified`.
+fn mark_relationship(doc: &Document, level: Level, d: &mut Dict) -> bool {
+    let mark = level == Level::A3b && has_embedded_files(doc, d) && !has_af_relationship(doc, d);
+    if mark {
+        let kept = d.get(b"AFRelationship").map(|v| doc.resolve(v)).and_then(|v| {
+            let text = v.as_string()?.to_text();
+            RELATIONSHIPS.iter().find(|r| **r == text.as_bytes()).map(|r| r.to_vec())
+        });
+        d.set(b"AFRelationship".to_vec(), Object::Name(kept.unwrap_or_else(|| b"Unspecified".to_vec())));
+    }
+    mark
+}
+
+/// The values the PDF/A-3 `/AFRelationship` name may take.
+const RELATIONSHIPS: [&[u8]; 8] = [b"Source", b"Data", b"Alternative", b"Supplement", b"EncryptedPayload", b"FormData", b"Schema", b"Unspecified"];
+
+/// Whether `d`'s `/AFRelationship` is a name, given directly or by reference.
+fn has_af_relationship(doc: &Document, d: &Dict) -> bool {
+    d.get(b"AFRelationship").is_some_and(|v| doc.resolve(v).as_name().is_some())
+}
+
+/// How deep [`for_each_direct`] and [`mark_direct_file_specs`] look into an object's direct values.
+const MAX_FILE_SPEC_DEPTH: u8 = 8;
+
+/// Calls `f` on every object held directly inside `o`, not `o` itself.
+fn for_each_direct(o: &Object, depth: u8, f: &mut impl FnMut(&Object)) {
+    if depth >= MAX_FILE_SPEC_DEPTH {
+        return;
+    }
+    let children: Box<dyn Iterator<Item = &Object>> = match o {
+        Object::Dict(d) => Box::new(d.iter().map(|(_, v)| v)),
+        Object::Stream(s) => Box::new(s.dict.iter().map(|(_, v)| v)),
+        Object::Array(a) => Box::new(a.iter()),
+        _ => return,
+    };
+    for c in children {
+        f(c);
+        for_each_direct(c, depth + 1, f);
+    }
+}
+
+/// Sets `/AFRelationship /Unspecified` on each file specification held directly inside `o` that has none, and returns how many.
+fn mark_direct_file_specs(doc: &Document, o: &mut Object, depth: u8) -> usize {
+    if depth >= MAX_FILE_SPEC_DEPTH {
+        return 0;
+    }
+    let mut mark = |c: &mut Object| {
+        let marked = match c {
+            Object::Dict(d) => mark_relationship(doc, Level::A3b, d),
+            _ => false,
+        };
+        usize::from(marked) + mark_direct_file_specs(doc, c, depth + 1)
+    };
+    match o {
+        Object::Dict(d) => direct_values_mut(d, &mut mark),
+        Object::Stream(s) => direct_values_mut(&mut s.dict, &mut mark),
+        Object::Array(a) => a.iter_mut().map(mark).sum(),
+        _ => 0,
+    }
+}
+
+/// Runs [`mark_direct_file_specs`] on every indirect object, writing back those it changed, and returns how many it marked.
+fn mark_all_direct_file_specs(doc: &mut Document) -> Result<usize, pdfcraft_cos::CosError> {
+    let mut marked = 0;
+    for (r, o) in objects(doc) {
+        let mut unmarked = false;
+        for_each_direct(&o, 0, &mut |inner| {
+            unmarked |= matches!(inner, Object::Dict(d) if has_embedded_files(doc, d) && !has_af_relationship(doc, d))
+        });
+        if unmarked {
+            let mut changed = (*o).clone();
+            marked += mark_direct_file_specs(doc, &mut changed, 0);
+            doc.set_existing(r, changed)?;
+        }
+    }
+    Ok(marked)
+}
+
+/// Runs `f` on each value of `d` and sums what it returns.
+fn direct_values_mut(d: &mut Dict, f: &mut impl FnMut(&mut Object) -> usize) -> usize {
+    let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).collect();
+    keys.iter().filter_map(|k| d.get_mut(k).map(&mut *f)).sum()
+}
+
 fn dict_of(o: &Object) -> Option<&Dict> {
     match o {
         Object::Dict(d) => Some(d),
@@ -1043,6 +1137,13 @@ fn check_objects(
     issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
 ) {
     for (r, o) in objects {
+        for_each_direct(o, 0, &mut |inner| {
+            if is_file_spec(doc, inner)
+                && let Object::Dict(spec) = inner
+            {
+                check_embedded_file(doc, level, spec, issue);
+            }
+        });
         let Some(d) = dict_of(o) else { continue };
         check_one_object(doc, level, d, o, drawing.contains(r), page_of(*r), issue);
     }
@@ -1089,8 +1190,8 @@ fn check_one_object(
     if let Object::Stream(stream) = object {
         check_stream(doc, stream, subtype, issue);
     }
-    if ty == Some(b"Filespec") && dict.get(b"EF").is_some() {
-        check_embedded_file(level, dict, issue);
+    if is_file_spec(doc, object) {
+        check_embedded_file(doc, level, dict, issue);
     }
 }
 
@@ -1193,10 +1294,15 @@ fn check_stream(
     }
 }
 
-fn check_embedded_file(level: Level, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+fn check_embedded_file(
+    doc: &Document,
+    level: Level,
+    dict: &Dict,
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
+) {
     match level {
         Level::A2b => issue("6.8", "Embedded files must be PDF/A files themselves (use PDF/A-3 for others)", None, None, false),
-        Level::A3b if dict.get(b"AFRelationship").is_none() => {
+        Level::A3b if !has_af_relationship(doc, dict) => {
             issue("6.8", "An embedded file has no AFRelationship", None, None, true);
         }
         Level::A3b => {}
@@ -1426,10 +1532,12 @@ fn fix_annot_or_field(doc: &Document, nd: &mut Dict, is_annot: bool, sub: Option
 
 fn convert_direct_page_annots(
     doc: &mut Document,
+    level: Level,
     page: &pdfcraft_model::Page,
     actions: &mut usize,
     flags: &mut usize,
     removed: &mut usize,
+    files: &mut usize,
 ) -> Result<(), pdfcraft_cos::CosError> {
     let Some(annots) = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) else {
         return Ok(());
@@ -1455,10 +1563,18 @@ fn convert_direct_page_annots(
         if is_annot || nd.get(b"FT").is_some() {
             changed |= fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), actions, flags);
         }
+        if mark_relationship(doc, level, &mut nd) {
+            *files += 1;
+            changed = true;
+        }
         kept.push(Object::Dict(nd));
     }
     if changed {
-        doc.update_dict(page.obj, |pd| pd.set(b"Annots".to_vec(), Object::Array(kept)))?;
+        // An /Annots array of its own is rewritten in place, so no stale copy of it is left behind.
+        match page.dict.get(b"Annots") {
+            Some(Object::Ref(r)) => doc.set_existing(*r, Object::Array(kept))?,
+            _ => doc.update_dict(page.obj, |pd| pd.set(b"Annots".to_vec(), Object::Array(kept)))?,
+        }
     }
     Ok(())
 }
@@ -1540,7 +1656,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         let mut changed = false;
         doc.update_dict(p.obj, |d| changed = d.remove(b"AA").is_some())?;
         actions += changed as usize;
-        convert_direct_page_annots(doc, &p, &mut actions, &mut flags, &mut removed)?;
+        convert_direct_page_annots(doc, level, &p, &mut actions, &mut flags, &mut removed, &mut files)?;
     }
     let mut forbidden_annots = std::collections::HashSet::new();
     for (r, o) in objects(doc) {
@@ -1559,7 +1675,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         }
         if matches!(&*o, Object::Dict(_)) && (is_annot || d.get(b"FT").is_some()) {
             let mut nd = d.clone();
-            if fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), &mut actions, &mut flags) {
+            let mut changed = fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), &mut actions, &mut flags);
+            if mark_relationship(doc, level, &mut nd) {
+                files += 1;
+                changed = true;
+            }
+            if changed {
                 doc.set_existing(r, Object::Dict(nd))?;
             }
             continue;
@@ -1581,11 +1702,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             }
             continue;
         }
-        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
+        if is_file_spec(doc, &o) {
             let mut nd = d.clone();
-            nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
-            doc.set_existing(r, Object::Dict(nd))?;
-            files += 1;
+            if mark_relationship(doc, level, &mut nd) {
+                doc.set_existing(r, Object::Dict(nd))?;
+                files += 1;
+            }
         }
     }
     remove_from_pages(doc, &forbidden_annots)?;
@@ -1604,6 +1726,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             doc.set_existing(r, Object::Dict(nd))?;
             actions += 1;
         }
+    }
+    if level == Level::A3b {
+        files += mark_all_direct_file_specs(doc)?;
     }
     for (n, what) in [
         (actions, "removed forbidden or additional actions"),
