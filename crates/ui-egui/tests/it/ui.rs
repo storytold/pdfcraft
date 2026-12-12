@@ -395,6 +395,20 @@ fn wheel_down_tools(h: &mut Harness<'static, PdfCraftApp>, over: egui::Pos2, dis
 }
 
 #[test]
+fn tools_disclosure_keeps_keyboard_focus_across_both_states() {
+    let mut h = tools_dock(1200.0);
+    h.get_by_label("View more").focus();
+    h.run_steps(2);
+    assert!(h.get_by_label("View more").is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert!(h.get_by_label("View less").is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert!(h.get_by_label("View more").is_focused());
+}
+
+#[test]
 fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     let mut h = tools_dock(360.0);
     let dock = tools_dock_rect(&h);
