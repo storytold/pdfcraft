@@ -3799,6 +3799,160 @@ fn delete_deletes_the_group_member_clicked() {
     assert_eq!(shapes(&h), [("Circle".to_string(), true)], "the Square goes, the Circle stays as a comment of its own");
 }
 
+#[test]
+fn hiding_a_type_clears_a_hidden_group_member_with_the_panel_closed() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    click_pt(&mut h, (220.0, 150.0));
+    assert_eq!(h.state().views[0].session.comments.selection(), [(0, 0)]);
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Oval".into()]));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.comments.selection(), [(0, 0)]);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(comments(&h).iter().any(|a| a.subtype == "Circle"), "the hidden group member stays");
+    assert!(!comments(&h).iter().any(|a| a.subtype == "Square"), "Delete acts on the visible primary");
+}
+
+#[test]
+fn a_visible_group_member_can_be_selected_and_deleted_with_its_primary_hidden() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    let oval = comments(&h).into_iter().find(|a| a.subtype == "Circle").expect("oval");
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    click_pt(&mut h, (220.0, 150.0));
+    assert_eq!(h.state().views[0].session.comments.selection(), [(oval.page, oval.index)]);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+
+    let remaining = comments(&h);
+    assert!(remaining.iter().any(|a| a.subtype == "Square"), "the hidden primary stays");
+    assert!(!remaining.iter().any(|a| a.subtype == "Circle"), "Delete acts on the selected member");
+}
+
+#[test]
+fn a_visible_group_member_has_context_actions_with_its_primary_hidden() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    let oval = comments(&h).into_iter().find(|a| a.subtype == "Circle").expect("oval");
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    assert_eq!(h.state().views[0].session.comments.selection(), [(oval.page, oval.index)]);
+    h.get_by_role_and_label(Role::MenuItem, "Properties…").click();
+    h.run_steps(4);
+    let draft = &h.state().comment_props.as_ref().expect("the Oval's Properties dialog is open").draft;
+    assert_eq!((draft.page, draft.index), (oval.page, oval.index));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    h.get_by_role_and_label(Role::MenuItem, "Delete").click();
+    h.run_steps(3);
+    let remaining = comments(&h);
+    assert!(remaining.iter().any(|a| a.subtype == "Square"), "the hidden primary stays");
+    assert!(!remaining.iter().any(|a| a.subtype == "Circle"), "Delete acts on the selected member");
+}
+
+#[test]
+fn a_visible_group_member_can_reply_with_its_primary_hidden() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    h.get_by_role_and_label(Role::MenuItem, "Reply").click();
+    h.run_steps(3);
+    field(&h, "Add a reply").type_text("Reply to the visible oval");
+    h.run_steps(2);
+    h.get_by_label("Post").click();
+    h.run_steps(4);
+
+    let annotations = comments(&h);
+    let primary = annotations.iter().find(|a| a.subtype == "Square").expect("rectangle");
+    let reply = annotations.iter().find(|a| a.contents.as_deref() == Some("Reply to the visible oval")).expect("posted reply");
+    assert_eq!(pdfcraft_render::thread_tops(&annotations).get(&(reply.page, reply.index)), Some(&(primary.page, primary.index)));
+    assert_eq!(h.state().session.get(id).unwrap().hidden_comment_types(), ["Rectangle"]);
+}
+
+#[test]
+fn hiding_the_reply_target_closes_its_composer() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+
+    right_click_pt(&mut h, (220.0, 150.0));
+    h.get_by_role_and_label(Role::MenuItem, "Reply").click();
+    h.run_steps(3);
+    field(&h, "Add a reply").type_text("Unfinished reply");
+    h.run_steps(2);
+
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into(), "Note".into()]));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().map(|draft| draft.text.as_str()), Some("Unfinished reply"));
+
+    h.state_mut().views[0].session.comments.clear_selection();
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into(), "Note".into(), "Oval".into()]));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_none());
+    assert!(!comments(&h).iter().any(|a| a.contents.as_deref() == Some("Unfinished reply")));
+}
+
+#[test]
+fn hiding_the_edited_comment_closes_its_composer() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    right_click_pt(&mut h, (60.0, 50.0));
+    h.get_by_role_and_label(Role::MenuItem, "Edit text…").click();
+    h.run_steps(3);
+
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Oval".into()]));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().map(|draft| draft.text.as_str()), Some("Primary"));
+
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Oval".into(), "Rectangle".into()]));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_none());
+}
+
+#[test]
+fn hiding_all_comments_closes_the_canvas_composer_and_clears_the_selection() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    right_click_pt(&mut h, (60.0, 50.0));
+    h.get_by_role_and_label(Role::MenuItem, "Edit text…").click();
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.composer.is_some());
+    assert_eq!(h.state().views[0].session.comments.selection(), [(0, 0)]);
+
+    assert!(h.execute("comment.hide_all"));
+    h.run_steps(3);
+    assert!(h.state().session.get(id).unwrap().comments_hidden());
+    assert!(h.state().views[0].session.comments.composer.is_none());
+    assert!(h.state().views[0].session.comments.selection().is_empty());
+
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(comments(&h).iter().any(|a| a.subtype == "Square"));
+}
+
+#[test]
+fn hiding_a_type_promotes_the_remaining_selected_comment() {
+    let mut h = harness_with_bytes(GROUP_FIXTURE.to_vec(), |_| {});
+    let id = h.state().views[0].id;
+    let oval = comments(&h).into_iter().find(|a| a.subtype == "Circle").expect("oval");
+    let oval_position = (oval.page, oval.index);
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), oval_position]);
+    assert!(h.state_mut().session.set_hidden_comment_types(id, &["Rectangle".into()]));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.comments.selection(), [oval_position]);
+}
+
 /// CodeRabbit on #4358: the member a click on the page picked is forgotten once the selection is
 /// made anywhere else. After clicking the Circle, choosing the group's card in the Comments panel
 /// selects the comment the card shows, the Square, so Delete deletes the Square, not the Circle

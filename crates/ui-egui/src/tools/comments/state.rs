@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use craft::review::AnnotationEdit;
 use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
@@ -46,6 +46,8 @@ pub enum ComposerKind {
     Replace,
     /// Edit the text of the comment at this index on the composer's page.
     Edit(usize),
+    /// Reply to the comment at this index on the composer's page.
+    Reply(usize),
 }
 
 /// The floating "Add a comment" card.
@@ -57,6 +59,15 @@ pub struct Composer {
     pub kind: ComposerKind,
     pub text: String,
     pub focus: bool,
+}
+
+impl Composer {
+    fn annotation_target(&self) -> Option<(usize, usize)> {
+        match self.kind {
+            ComposerKind::Edit(index) | ComposerKind::Reply(index) => Some((self.page, index)),
+            _ => None,
+        }
+    }
 }
 
 /// A released drawing gesture waiting for the page raster to show its annotation.
@@ -121,6 +132,10 @@ impl CommentView {
 /// Per-document commenting state. The selection lives on [`Self::tool`] (`tool.selected`), the one store.
 #[derive(Default)]
 pub struct CommentView {
+    all_hidden: bool,
+    hidden_types: Vec<String>,
+    hidden_annotations: Option<(u64, HashSet<(usize, usize)>)>,
+    page_objects: Vec<Option<(i32, i32)>>,
     /// The annotation tool on the page: its selection, drawing and in-flight edit.
     pub tool: AnnotateTool,
     /// Copied comments hanging on the pointer as one bundle: a click puts their centre there, on the
@@ -187,7 +202,7 @@ pub(crate) struct CommentSlot {
 impl CommentView {
     /// Initial commenting state for `info`, recording its current annotation slots.
     pub(crate) fn from_info(info: &DocInfo) -> Self {
-        Self { slots: Self::snapshot_slots(info), ..Default::default() }
+        Self { slots: Self::snapshot_slots(info), page_objects: info.page_objects.clone(), ..Default::default() }
     }
 
     /// Captures `(page, index)` comment slot identity for every comment in `info`.
@@ -212,6 +227,10 @@ impl CommentView {
 
     /// Prunes comment state whose `(page, index)` slot was removed or shifted by a document change.
     pub(crate) fn document_changed(&mut self, info: &DocInfo) {
+        if self.page_objects != info.page_objects {
+            let old_pages = std::mem::replace(&mut self.page_objects, info.page_objects.clone());
+            self.drop_shifted_page_state(|page| old_pages.get(page) != info.page_objects.get(page));
+        }
         let next = Self::snapshot_slots(info);
         let page_count = info.pages.len();
         let same_slot = |page: usize, index: usize| -> bool {
@@ -241,7 +260,7 @@ impl CommentView {
             self.panel.editing = None;
         }
         if self.composer.as_ref().is_some_and(|c| match c.kind {
-            ComposerKind::Edit(i) => !same_slot(c.page, i),
+            ComposerKind::Edit(i) | ComposerKind::Reply(i) => !same_slot(c.page, i),
             _ => c.page >= page_count,
         }) {
             self.composer = None;
@@ -324,6 +343,85 @@ impl CommentView {
         self.member = None;
     }
 
+    pub(crate) fn hidden_types(&self) -> &[String] {
+        &self.hidden_types
+    }
+
+    /// Hide all changes the page view; the Comments panel remains available.
+    pub(crate) fn set_all_hidden(&mut self, hidden: bool) -> bool {
+        if self.all_hidden == hidden {
+            return false;
+        }
+        self.all_hidden = hidden;
+        if hidden {
+            self.clear_selection();
+            if self.composer.as_ref().and_then(Composer::annotation_target).is_some() {
+                self.composer = None;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn set_hidden_types(&mut self, types: &[String]) -> bool {
+        if self.hidden_types == types {
+            return false;
+        }
+        self.hidden_types = types.to_vec();
+        self.hidden_annotations = None;
+        true
+    }
+
+    pub(crate) fn drop_hidden_selection(&mut self, annotations: &[Annotation], generation: u64) -> bool {
+        let composer_target = self.composer.as_ref().and_then(Composer::annotation_target);
+        if self.hidden_types.is_empty()
+            || (self.tool.selected.is_empty() && self.member.is_none() && self.panel.editing.is_none() && composer_target.is_none())
+        {
+            return false;
+        }
+        let previous = self.primary();
+        // Edits and reloads can reuse the same annotation positions for different comments.
+        if self.hidden_annotations.as_ref().is_none_or(|(cached, _)| *cached != generation) {
+            let hidden = annotations
+                .iter()
+                .filter(|annotation| !crate::comments_panel::type_visible(annotation, &self.hidden_types))
+                .map(|annotation| (annotation.page, annotation.index))
+                .collect();
+            self.hidden_annotations = Some((generation, hidden));
+        }
+        let Some((_, hidden)) = &self.hidden_annotations else { return false };
+        self.tool.selected.retain(|id| !hidden.contains(&bridge::key_of(*id)));
+        let primary = self.primary();
+        if self.member.is_some_and(|(member, group)| hidden.contains(&member) || Some(group) != primary) {
+            self.member = None;
+        }
+        if self.panel.editing.as_ref().is_some_and(|(thread, _, _)| hidden.contains(&bridge::thread_key(*thread))) {
+            self.panel.editing = None;
+        }
+        if composer_target.is_some_and(|target| hidden.contains(&target)) {
+            self.composer = None;
+        }
+        previous != primary
+    }
+
+    /// Page indices on the affected pages may now point into a different page.
+    pub(crate) fn drop_shifted_page_state(&mut self, shifted: impl Fn(usize) -> bool) {
+        if !self.tool.drawing().is_empty() && shifted(self.tool.page) {
+            self.tool.cancel_drawing();
+        }
+        self.tool.selected.retain(|id| !shifted(bridge::key_of(*id).0));
+        if self.member.is_some_and(|(member, group)| shifted(member.0) || shifted(group.0)) {
+            self.member = None;
+        }
+        if self.composer.as_ref().is_some_and(|draft| shifted(draft.page)) {
+            self.composer = None;
+        }
+        if self.panel.editing.as_ref().is_some_and(|(thread, _, _)| shifted(bridge::thread_key(*thread).0)) {
+            self.panel.editing = None;
+        }
+        self.popup_drafts.retain(|&(page, _), _| !shifted(page));
+        self.popup_ids.retain(|&(page, _), _| !shifted(page));
+    }
+
     /// What Delete acts on: the group member clicked, while its group is still the selection,
     /// else the selected comment.
     pub(crate) fn target(&self) -> Option<(usize, usize)> {
@@ -396,12 +494,14 @@ impl CommentView {
     }
 
     /// Undo or Redo just ran. Either may have put annotations back or taken them away, on any
-    /// page, so a (page, index) held here may now name another one. The selection and the inline
-    /// editor close, its unsaved text with it, rather than Save writing that text over whatever
-    /// took its place; so do the pop-ups' unsaved text and drags.
+    /// page, so a (page, index) held here may now name another one. Close editors and discard
+    /// pop-up drafts tied to those indices before they can write to a different comment.
     pub(crate) fn history_stepped(&mut self) {
         self.clear_selection();
         self.panel.editing = None;
+        if self.composer.as_ref().and_then(Composer::annotation_target).is_some() {
+            self.composer = None;
+        }
         self.popup_drafts.clear();
         self.popup_ids.clear();
     }
@@ -496,9 +596,14 @@ pub(crate) struct PageCx<'a> {
     pub allowed: bool,
     /// Comments are hidden (Hide all comments): nothing to select.
     pub hidden: bool,
+    pub hidden_types: &'a [String],
 }
 
 impl PageCx<'_> {
+    fn type_visible(&self, annotation: &Annotation) -> bool {
+        crate::comments_panel::type_visible(annotation, self.hidden_types)
+    }
+
     pub(super) fn to_user(&self, p: Pos2) -> [f64; 2] {
         let (vx, vy) = self.xf.screen_to_view(p);
         let u = self.info.pages[self.page].view_to_user(vx, vy);
@@ -527,7 +632,10 @@ impl PageCx<'_> {
 
     /// Top-level comments on this page, in inspection order.
     pub(super) fn comments(&self) -> impl Iterator<Item = &Annotation> {
-        self.info.annotations.iter().filter(move |a| !self.hidden && a.page == self.page && a.is_comment() && a.subtype != "Popup")
+        self.info
+            .annotations
+            .iter()
+            .filter(move |a| !self.hidden && a.page == self.page && a.is_comment() && a.subtype != "Popup" && self.type_visible(a))
     }
 
     /// Where a comment is on screen: one rectangle, or one per marked line for text markup.
@@ -557,7 +665,7 @@ impl PageCx<'_> {
             .info
             .annotations
             .iter()
-            .filter(|a| !self.hidden && a.page == self.page && a.grouped && a.intent.as_deref() == Some("StrikeOutTextEdit"))
+            .filter(|a| !self.hidden && a.page == self.page && a.grouped && self.type_visible(a) && a.intent.as_deref() == Some("StrikeOutTextEdit"))
             .filter(under)
             .filter_map(|s| {
                 let (page, index) = s.parent?;
@@ -576,21 +684,24 @@ impl PageCx<'_> {
     pub(super) fn group_members(&self) -> Vec<(&Annotation, &Annotation)> {
         let all = &self.info.annotations;
         // Painted every frame a comment is selected: most documents have no group to look up.
-        if self.hidden || !all.iter().any(|a| a.is_group_member() && a.page == self.page) {
+        if self.hidden || !all.iter().any(|a| a.is_group_member() && a.page == self.page && self.type_visible(a)) {
             return Vec::new();
         }
         let primaries = pdfcraft_render::group_primaries(all);
         all.iter()
             .zip(primaries)
-            .filter(|(a, _)| a.is_group_member() && a.page == self.page)
-            .filter_map(|(a, p)| Some((a, all.get(p?).filter(|p| p.page == self.page && p.is_comment())?)))
+            .filter(|(a, _)| a.is_group_member() && a.page == self.page && self.type_visible(a))
+            .filter_map(|(a, p)| {
+                let primary = all.get(p?).filter(|p| p.is_comment())?;
+                (primary.page == self.page || !self.type_visible(primary)).then_some((a, primary))
+            })
             .collect()
     }
 
     /// The comment a click at `p` selects: the topmost one under it or, on a group subordinate,
-    /// the group's primary, which stands for the group.
+    /// the group's primary when visible, otherwise the subordinate itself.
     pub(super) fn click_target(&self, p: Pos2) -> Option<&Annotation> {
-        self.comment_at(p).or_else(|| self.member_at(p).map(|(_, p)| p))
+        self.comment_at(p).or_else(|| self.member_at(p).map(|(member, primary)| if self.type_visible(primary) { primary } else { member }))
     }
 
     /// The group subordinate under `p`, where no comment is, with its group's primary.
