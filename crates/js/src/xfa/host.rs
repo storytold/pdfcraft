@@ -21,6 +21,7 @@ pub(crate) struct HNode {
     pub(crate) repeatable: bool,
     pub(crate) occur_min: usize,
     pub(crate) occur_max: Option<usize>,
+    pub(crate) occur_initial: usize,
     pub(crate) index: usize,
     pub(crate) parent: Option<usize>,
     pub(crate) children: Arc<[usize]>,
@@ -63,6 +64,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         repeatable: false,
         occur_min: 0,
         occur_max: None,
+        occur_initial: 0,
         index: 0,
         parent: None,
         children: Arc::from([]),
@@ -107,6 +109,9 @@ pub(crate) struct XHost {
     pub(crate) prop_writes: super::props::PropWrites,
     /// Attributes written to a property past [`super::props::MAX_WRITTEN_ATTRS`], left out.
     pub(super) dropped_prop_writes: usize,
+    /// `occur` writes left out: not a count, one that would make a subform start or stop
+    /// repeating, or one on an unnamed subform ([`XHost::write_occur`]).
+    pub(super) refused_occur: usize,
     /// Bytes of edges and corners copied when a script reached sides a border doesn't list,
     /// against [`super::props::MAX_COPIED`].
     pub(super) copied: usize,
@@ -156,6 +161,7 @@ impl XHost {
             dropped_bytes: 0,
             prop_writes: super::props::PropWrites::new(),
             dropped_prop_writes: 0,
+            refused_occur: 0,
             copied: 0,
             answers: Vec::new(),
             messages: 0,
@@ -329,6 +335,12 @@ impl XHost {
                 self.dropped_prop_writes
             ));
         }
+        if self.refused_occur > 0 {
+            out.push(format!(
+                "the script set `occur` {} time(s) to a value that is not a count, that would make a subform start or stop repeating, or on an unnamed subform; left out",
+                self.refused_occur
+            ));
+        }
         out
     }
 
@@ -387,6 +399,7 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         repeatable: n.repeatable,
         occur_min: n.occur_min,
         occur_max: n.occur_max,
+        occur_initial: n.occur_initial,
         index: n.index,
         parent,
         children: Arc::from([]),
