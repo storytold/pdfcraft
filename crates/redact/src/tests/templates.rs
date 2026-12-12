@@ -126,3 +126,38 @@ fn kids_sharing_one_long_names_array_are_read_within_the_budget() {
     assert!(n > 0, "the template still counts");
     assert!(n < KIDS * PAIRS, "every kid's copy of the shared array was read: {n}");
 }
+
+/// The names a full save of `doc` keeps in its `/Names /Pages` tree, read back from the file, each
+/// with whether it names a page of the reopened page tree.
+fn saved_page_names(doc: &Document) -> Vec<(Vec<u8>, bool)> {
+    let saved = Document::open(Arc::new(write_full(doc, &SaveOptions::default()).unwrap())).unwrap();
+    let pages: Vec<_> = pdfcraft_model::pages(&saved).into_iter().map(|p| p.obj).collect();
+    let root = saved.root().unwrap();
+    let catalog = saved.get(root).as_dict().cloned().unwrap();
+    let Some(names) = catalog.get(b"Names").map(|n| saved.resolve(n)).and_then(|n| n.as_dict().cloned()) else { return vec![] };
+    let Some(tree) = names.get(b"Pages").map(|t| saved.resolve(t)).and_then(|t| t.as_dict().cloned()) else { return vec![] };
+    let mut found = Vec::new();
+    crate::sanitize::name_tree_values(&saved, &tree, &mut |k, v| {
+        let key = saved.resolve(k).as_string().map(|s| s.bytes.clone()).unwrap_or_default();
+        found.push((key, v.as_ref().is_some_and(|r| pages.contains(&r))));
+    });
+    found
+}
+
+/// One `/Names /Pages` tree naming a visible page and a page kept off the page tree: Form fields
+/// takes out the hidden page and its name, and the visible page keeps its name through a full save.
+#[test]
+fn form_fields_keeps_the_name_of_a_visible_page_sharing_the_tree_with_a_hidden_one() {
+    let mut doc = with_names(
+        b"BT /F1 12 Tf 20 150 Td (Public) Tj ET",
+        "<< /Pages << /Names [(shown) 3 0 R (spare) 7 0 R] >> >>",
+        template_drawing(b"BT /F1 12 Tf 20 150 Td (Spare sheet ZQ-ACCT-5521) Tj ET"),
+    );
+    let before = saved_page_names(&doc);
+    assert!(before.iter().any(|(k, _)| k == b"spare"), "the hidden page is named before the removal: {before:?}");
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    let after = saved_page_names(&doc);
+    assert!(after.contains(&(b"shown".to_vec(), true)), "the visible page lost its name: {after:?}");
+    assert!(!after.iter().any(|(k, _)| k == b"spare"), "the hidden page is still named: {after:?}");
+    assert!(!full_save_holds(&doc, b"ZQ-ACCT-5521"), "the hidden page's text is still in the file");
+}

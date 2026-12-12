@@ -146,11 +146,11 @@ fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std:
     n
 }
 
-/// Calls `f` on each value of a name tree, within the budget of [`name_tree_len`]: each value
-/// costs a step as each node does, so kids sharing one long `/Names` array can't make the walk
-/// read more values than the budget. Returns whether the walk was cut short (so the tree may hold
-/// more than was read).
-fn name_tree_values(doc: &Document, node: &Dict, f: &mut impl FnMut(&Object)) -> bool {
+/// Calls `f` on each key and value of a name tree, in the tree's order, within the budget of
+/// [`name_tree_len`]: each value costs a step as each node does, so kids sharing one long
+/// `/Names` array can't make the walk read more values than the budget. Returns whether the walk
+/// was cut short (so the tree may hold more than was read).
+pub(crate) fn name_tree_values(doc: &Document, node: &Dict, f: &mut impl FnMut(&Object, &Object)) -> bool {
     let (mut seen, mut visited) = (std::collections::HashSet::new(), 0);
     name_tree_values_seen(doc, node, 0, &mut seen, &mut visited, f)
 }
@@ -161,7 +161,7 @@ fn name_tree_values_seen(
     depth: usize,
     seen: &mut std::collections::HashSet<ObjRef>,
     visited: &mut usize,
-    f: &mut impl FnMut(&Object),
+    f: &mut impl FnMut(&Object, &Object),
 ) -> bool {
     *visited = visited.saturating_add(1);
     if depth > 32 || *visited > NAME_TREE_NODE_BUDGET {
@@ -170,12 +170,12 @@ fn name_tree_values_seen(
     if let Some(names) = node.get(b"Names").map(|n| doc.resolve(n))
         && let Some(names) = names.as_array()
     {
-        for value in names.iter().skip(1).step_by(2) {
+        for [key, value] in names.as_chunks::<2>().0 {
             *visited = visited.saturating_add(1);
             if *visited > NAME_TREE_NODE_BUDGET {
                 return true;
             }
-            f(value);
+            f(key, value);
         }
     }
     let mut cut = false;
@@ -215,16 +215,35 @@ pub(crate) fn hidden_templates(doc: &Document) -> (usize, bool) {
     };
     let templates = sub(doc, &names, b"Templates").map_or(0, |t| {
         let mut n = 0usize;
-        let cut = name_tree_values(doc, &t, &mut |v| n += usize::from(is_page(v)));
+        let cut = name_tree_values(doc, &t, &mut |_, v| n += usize::from(is_page(v)));
         n + usize::from(cut)
     });
     let outside = sub(doc, &names, b"Pages").map_or(0, |t| {
         let tree: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
         let mut n = 0usize;
-        let cut = name_tree_values(doc, &t, &mut |v| n += usize::from(is_page(v) && !v.as_ref().is_some_and(|r| tree.contains(&r))));
+        let cut = name_tree_values(doc, &t, &mut |_, v| n += usize::from(is_page(v) && !v.as_ref().is_some_and(|r| tree.contains(&r))));
         n + usize::from(cut)
     });
     (templates + outside, outside > 0)
+}
+
+/// The `/Names /Pages` tree with only the entries that name a page the page tree holds, as one
+/// leaf in the tree's order: what the tree becomes once the pages it names off the page tree are
+/// removed. `None` when no such entry is left, or when the tree is too large to read whole (it is
+/// then removed as a whole, rather than kept with hidden pages beyond what was read).
+fn visible_named_pages(doc: &Document, names: &Dict) -> Option<Dict> {
+    let tree = sub(doc, names, b"Pages")?;
+    let pages: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
+    let mut kept = Vec::new();
+    let cut = name_tree_values(doc, &tree, &mut |k, v| {
+        if v.as_ref().is_some_and(|r| pages.contains(&r)) {
+            kept.extend([k.clone(), v.clone()]);
+        }
+    });
+    if cut || kept.is_empty() {
+        return None;
+    }
+    Some([(b"Names".to_vec(), Object::Array(kept))].into_iter().collect())
 }
 
 /// The most distinct outline items one count reads, over all levels together.
@@ -1127,12 +1146,19 @@ pub(crate) fn remove_counted(
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
                 // Page templates go with the form: nothing above flattened or cleaned them, and
-                // their fields' values (a Password field's included) stay on them (#7919). Named
-                // visible pages keep their names unless one of the names is a hidden page.
+                // their fields' values (a Password field's included) stay on them (#7919). The
+                // `/Pages` tree loses only the names of hidden pages: visible ones keep theirs.
                 if let Some(n) = names.as_mut() {
                     n.remove(b"Templates");
                     if pages_outside {
-                        n.remove(b"Pages");
+                        match visible_named_pages(doc, n) {
+                            Some(kept) => {
+                                n.set(b"Pages".to_vec(), Object::Dict(kept));
+                            }
+                            None => {
+                                n.remove(b"Pages");
+                            }
+                        }
                     }
                 }
             }
