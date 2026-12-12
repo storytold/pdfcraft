@@ -436,7 +436,8 @@ impl PdfCraftApp {
         } else {
             None
         };
-        let view = DocView::new(id, &doc.info, self.view_defaults, self.highlight_fields); // PLAN: assumed signature (pdf-canvas-w8)
+        let mut view = DocView::new(id, &doc.info, self.view_defaults, self.highlight_fields); // PLAN: assumed signature (pdf-canvas-w8)
+        view.session.selection_footer_percent = self.selection_footer_percent;
         if opens_with.is_some() {
             self.set_right(opens_with);
         }

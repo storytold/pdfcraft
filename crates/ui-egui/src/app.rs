@@ -394,6 +394,7 @@ impl PdfCraftApp {
             metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
             text_links: true,
+            selection_footer_percent: 0,
             always_default_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,

@@ -675,6 +675,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -727,6 +728,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }

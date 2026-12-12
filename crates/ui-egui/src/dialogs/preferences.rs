@@ -252,6 +252,7 @@ struct PrefsDraft {
     highlight_fields: bool,
     always_default_view: bool,
     text_links: bool,
+    selection_footer_percent: u8,
     units: Unit,
     show_page_boxes: bool,
     scroll_speed: ScrollSpeed,
@@ -292,6 +293,7 @@ impl PrefsDraft {
             highlight_fields: app.highlight_fields,
             always_default_view: app.always_default_view,
             text_links: app.text_links,
+            selection_footer_percent: app.selection_footer_percent,
             units: app.units,
             show_page_boxes: app.show_page_boxes,
             scroll_speed: app.scroll_speed,
@@ -337,6 +339,7 @@ impl PrefsDraft {
             highlight_fields: true,
             always_default_view: false,
             text_links: true,
+            selection_footer_percent: 0,
             units: Unit::default(),
             show_page_boxes: false,
             scroll_speed: ScrollSpeed::default(),
@@ -721,6 +724,7 @@ impl PreferencesModel for Prefs<'_> {
             }
             ("view.always", PrefValue::Bool(v)) => d.always_default_view = v,
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
+            ("view.selection_footer_percent", PrefValue::Int(v)) => d.selection_footer_percent = v.clamp(0, 100) as u8,
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
@@ -829,6 +833,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.always_default_view = fresh.always_default_view;
                 d.show_form_field_reminder = fresh.show_form_field_reminder;
                 d.text_links = fresh.text_links;
+                d.selection_footer_percent = fresh.selection_footer_percent;
                 d.units = fresh.units;
                 d.show_page_boxes = fresh.show_page_boxes;
                 d.scroll_speed = fresh.scroll_speed;
@@ -931,6 +936,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.highlight_fields = d.highlight_fields;
         self.app.always_default_view = d.always_default_view;
         self.app.text_links = d.text_links;
+        self.app.set_selection_footer_percent(d.selection_footer_percent);
         self.app.units = d.units;
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
@@ -1074,6 +1080,12 @@ impl Prefs<'_> {
             RowSpec::new("view.always", tl!("Always use my default zoom and page layout"), RowKind::Bool(d.always_default_view)),
             RowSpec::new("view.text_links", tl!("Open web and email addresses written in the page text"), RowKind::Bool(d.text_links))
                 .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
+            RowSpec::new(
+                "view.selection_footer_percent",
+                tl!("Footer excluded from text selection (% of page height)"),
+                RowKind::int(i64::from(d.selection_footer_percent), 0..=100),
+            )
+            .help(tl!("Skip text in the bottom part of each page when selecting and copying. Set to 0 to include the whole page.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
