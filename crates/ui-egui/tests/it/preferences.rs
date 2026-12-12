@@ -180,3 +180,17 @@ fn preference_rows_apply_live_and_survive_closing() {
         assert!((case.applied)(h.state()), "{}: Escape keeps the change", case.name);
     }
 }
+
+#[test]
+fn the_general_text_selection_toolbar_choice_survives_settings_restore() {
+    use pdfcraft_ui_egui::comments::SelectionBarStyle;
+    let mut h = harness();
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    choose(&mut h, "Text selection toolbar", "Text labels only");
+    click(&mut h, "OK");
+    assert_eq!(h.state().comment_prefs.selection_bar_style, SelectionBarStyle::Text);
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!(restored.comment_prefs.selection_bar_style, SelectionBarStyle::Text);
+}
