@@ -421,9 +421,12 @@ impl PdfCraftApp {
                             .find(|k| k.name().trim_start_matches("PC").eq_ignore_ascii_case(&stamp[6..]))
                             .ok_or_else(|| format!("unknown stamp {stamp}"))?,
                     ),
-                    field if field.starts_with("field-") => QuickTool::Field(
-                        prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?,
-                    ),
+                    field if field.starts_with("field-") => {
+                        let tool =
+                            prepare::FieldTool::from_command(&format!("form.add.{}", &field[6..])).ok_or_else(|| format!("unknown tool {field}"))?;
+                        self.settle_for_field_tool(self.active);
+                        QuickTool::Field(tool)
+                    }
                     fill if fill.starts_with("fill-") => {
                         let tool =
                             fill_sign::FillTool::from_command(&format!("sign.fill.{}", &fill[5..])).ok_or_else(|| format!("unknown tool {fill}"))?;

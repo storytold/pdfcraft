@@ -473,6 +473,11 @@ impl LineEditor {
     }
 
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
+    pub(crate) fn matches_current_paragraph(&self, doc: &pdfcraft_engine::Document, page: usize) -> bool {
+        let Some((source, lines)) = &self.source else { return false };
+        doc.text_blocks(page).get(self.block) == Some(source) && doc.text_lines(page) == *lines
+    }
+
     pub(crate) fn refresh_source(&mut self, block: &pdfcraft_engine::TextBlock, lines: Vec<pdfcraft_engine::TextLine>) {
         self.source_rect = block.rect.map(|v| v as f32);
         self.multiline = block.rows.len() > 1;

@@ -8492,6 +8492,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut Vec::new(),
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut stopped, &mut exited).unwrap();
     assert!(exited.is_empty(), "no exit ran: {exited:?}");
@@ -8505,6 +8506,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut Vec::new(),
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut running, &mut exited).unwrap();
     assert_eq!(exited.len(), 1, "the exit ran: {exited:?}");

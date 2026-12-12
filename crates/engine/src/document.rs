@@ -32,6 +32,8 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    pub(crate) xfa_removal_epoch: u64,
+    pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -378,6 +380,12 @@ impl Document {
         crate::guard(|| pdfcraft_edit::text::forms::grouped_text_at(&editor.cos, page, index)).is_ok_and(|r| r.is_ok_and(|yes| yes))
     }
 
+    /// The page objects in document order, for checking edit targets across page-tree changes.
+    pub fn page_objects(&self) -> Option<Vec<pdfcraft_cos::ObjRef>> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_annot::page_refs(&editor.cos)).ok()?.ok()
+    }
+
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
@@ -456,6 +464,35 @@ impl Document {
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).
     pub fn text_lines(&self, page: usize) -> Vec<pdfcraft_edit::TextLine> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
+    }
+
+    /// Advances when an XFA script removes an instance and may reassign SOM paths.
+    pub fn xfa_removal_epoch(&self) -> u64 {
+        self.xfa_removal_epoch
+    }
+
+    pub(crate) fn record_xfa_removals(&mut self, removals: Vec<String>) {
+        if removals.is_empty() {
+            return;
+        }
+        self.xfa_removal_epoch = self.xfa_removal_epoch.wrapping_add(1);
+        if self.xfa_recent_removals.len() == 8 {
+            self.xfa_recent_removals.pop_front();
+        }
+        self.xfa_recent_removals.push_back(removals);
+    }
+
+    /// Follow the same instance through all removals since `epoch`; a removed instance has no successor.
+    pub fn xfa_som_after_removals(&self, epoch: u64, som: &str) -> Option<String> {
+        let recent = &self.xfa_recent_removals;
+        let count = usize::try_from(self.xfa_removal_epoch.wrapping_sub(epoch)).ok()?;
+        let start = recent.len().checked_sub(count)?;
+        crate::xfa::som_after_removals(som, recent.iter().skip(start).flatten())
+    }
+
+    /// Generated XFA fields indexed by the template's stable SOM paths.
+    pub fn xfa_field_objects(&self) -> std::collections::HashMap<String, (String, pdfcraft_cos::ObjRef)> {
+        self.editor.as_ref().filter(|_| self.xfa.is_some()).map(|editor| pdfcraft_xfa::field_objects_by_som(&editor.cos)).unwrap_or_default()
     }
 
     /// The form's calculation order: its calculated fields in the order they calculate, what each

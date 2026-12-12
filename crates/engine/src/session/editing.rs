@@ -329,6 +329,7 @@ impl Session {
                     time_scale: cx.xfa_time_scale,
                     answers: Default::default(),
                     relaid: false,
+                    instances_removed: &mut cx.xfa_instances_removed,
                 };
                 // Every changed field's scripts, then the calculations once (after a reset,
                 // only those). The values before the edit tell a click from a value set again.
@@ -447,6 +448,7 @@ impl Session {
         if let Some(js) = cx.js {
             doc.js_output.append(js.output);
         }
+        doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
         Ok(cx.prepared)
     }
@@ -841,6 +843,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
         time_scale: cx.xfa_time_scale,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut cx.xfa_instances_removed,
     };
     let ran = guard(|| xfa::on_layout(next, &tpl, &mut run)).unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
     cx.xfa_datasets = run.datasets;

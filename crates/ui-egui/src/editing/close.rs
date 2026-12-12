@@ -89,20 +89,23 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         match self.session.revert(id) {
             Ok(()) => {
+                // Revert discards uncommitted typing in every view of the reverted document.
+                // Clear focus without an exit script, which could change the just-reverted document.
+                for view in self.views.iter_mut().filter(|view| view.id == id) {
+                    view.session.forms.focus = None;
+                    view.session.forms.focused = None;
+                    view.session.forms.committed = None;
+                    view.session.forms.unbaked.clear();
+                    view.session.pending_edit = None;
+                    view.session.fill_signature = None;
+                    view.session.forms.scroll_commit = None;
+                    view.session.forms.refused_off_screen = None;
+                }
                 if let Some(i) = self.active
                     && let Some(d) = self.session.get(id)
                 {
                     let view = &mut self.views[i];
                     view.document_changed(ctx, &d.info);
-                    // Revert discards this source's uncommitted typing as well as model edits.
-                    // Otherwise a later Save could write a rejected draft back into the file.
-                    view.session.forms.focus = None;
-                    // The focus goes with them, running no exit: a script changing the document
-                    // just reverted would only make it unsaved again.
-                    view.session.forms.focused = None;
-                    view.session.forms.committed = None;
-                    view.session.forms.unbaked.clear();
-                    view.session.pending_edit = None;
                     // The redactions applied since the last save are discarded too. Those in the
                     // last web download stay, so later downloads keep the `_Redacted` name.
                     view.redactions_applied = view.redactions_downloaded;

@@ -908,7 +908,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
@@ -927,8 +927,8 @@ impl PdfCraftApp {
                 }
             }
             "form.clear" => {
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                if let Some(doc) = active.and_then(|i| self.views.get(i)).map(|view| view.id) {
+                    self.discard_form_typing(doc, None);
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -980,9 +980,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
-                }
+                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
+                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
+                // and the view does not move while the user places a field.
+                self.settle_for_field_tool(active);
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],
