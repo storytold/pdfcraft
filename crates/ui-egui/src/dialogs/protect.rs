@@ -20,6 +20,7 @@ use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::Ui;
 use pdfcraft_engine::{Algorithm, Changes, Edit, Printing, Protection};
+use zeroize::Zeroizing;
 
 use crate::PdfCraftApp;
 
@@ -28,8 +29,11 @@ use crate::PdfCraftApp;
 pub struct ProtectDraft {
     /// `true`: password required for Viewing; `false`: for Editing.
     pub viewing: bool,
-    pub password: String,
-    pub confirm: String,
+    /// A `Zeroizing` string zeroes on drop, so the password this draft holds doesn't linger
+    /// in freed memory after the dialog closes. (While the dialog is open, egui's own widget
+    /// state keeps its copies of what is being typed; that is egui's, and clears with it.)
+    pub password: Zeroizing<String>,
+    pub confirm: Zeroizing<String>,
     pub advanced: bool,
     /// Advanced Options: also set the other password — a permissions password when the password
     /// above is for Viewing, an open password when it is for Editing.
@@ -44,8 +48,8 @@ impl Default for ProtectDraft {
     fn default() -> Self {
         Self {
             viewing: true,
-            password: String::new(),
-            confirm: String::new(),
+            password: Zeroizing::new(String::new()),
+            confirm: Zeroizing::new(String::new()),
             advanced: false,
             both: false,
             second: String::new(),
@@ -110,14 +114,16 @@ impl ProtectDraft {
         !self.viewing || self.both
     }
 
-    /// The edit Apply makes.
+    /// The edit Apply makes. The edit carries the password into the engine, where its undo
+    /// `Keys` need it to reopen the document; that copy is the engine's `Protection` type
+    /// (its `Debug` already redacts), not the dialog's to zero.
     pub fn edit(&self) -> Edit {
         let mut p = self.protection.clone();
         let (open, permissions) = match (self.viewing, self.both) {
-            (true, false) => (Some(self.password.clone()), None),
-            (false, false) => (None, Some(self.password.clone())),
-            (true, true) => (Some(self.password.clone()), Some(self.second.clone())),
-            (false, true) => (Some(self.second.clone()), Some(self.password.clone())),
+            (true, false) => (Some(self.password.to_string()), None),
+            (false, false) => (None, Some(self.password.to_string())),
+            (true, true) => (Some(self.password.to_string()), Some(self.second.clone())),
+            (false, true) => (Some(self.second.clone()), Some(self.password.to_string())),
         };
         p.open_password = open;
         p.permissions_password = permissions;
@@ -151,7 +157,9 @@ fn body(ui: &mut Ui, d: &mut ProtectDraft) -> bool {
             Radio::new(false).label(text("Editing")).show(ui);
         });
     });
-    PasswordFields::new(text("Type Password"), Bind::bound(&mut d.password)).confirm(Bind::bound(&mut d.confirm)).error(error).show(ui);
+    // The draft holds `Zeroizing` strings: bind through their `DerefMut`, which hands the
+    // widget an ordinary `String` to write through to.
+    PasswordFields::new(text("Type Password"), Bind::bound(&mut *d.password)).confirm(Bind::bound(&mut *d.confirm)).error(error).show(ui);
     let advanced = text("Advanced Options");
     Row::new().show(ui, |ui, _| {
         Disclosure::new(Bind::bound(&mut d.advanced)).label(advanced.clone()).show(ui);
@@ -311,10 +319,10 @@ mod tests {
     fn drafts_validate_and_map_to_the_right_password() {
         let mut d = ProtectDraft::default();
         assert!(d.problem().is_some());
-        d.password = "abc".into();
-        d.confirm = "abd".into();
+        d.password = Zeroizing::new("abc".to_owned());
+        d.confirm = Zeroizing::new("abd".to_owned());
         assert_eq!(d.problem(), Some("The passwords don't match."));
-        d.confirm = "abc".into();
+        d.confirm = Zeroizing::new("abc".to_owned());
         assert_eq!(d.problem(), None);
         match d.edit() {
             Edit::Protect(p) => assert_eq!((p.open_password.as_deref(), p.permissions_password), (Some("abc"), None)),
@@ -350,7 +358,7 @@ mod tests {
         // password to the file, which the engine refuses, so Apply stays disabled.
         let a32 = "a".repeat(32);
         d.protection.algorithm = pdfcraft_engine::Algorithm::Aes128;
-        (d.password, d.confirm) = (format!("{a32}1"), format!("{a32}1"));
+        (d.password, d.confirm) = (Zeroizing::new(format!("{a32}1")), Zeroizing::new(format!("{a32}1")));
         (d.second, d.second_confirm) = (format!("{a32}2"), format!("{a32}2"));
         assert_eq!(d.problem(), Some("The document open password and the permissions password must be different."));
         d.protection.algorithm = pdfcraft_engine::Algorithm::Aes256;
@@ -362,8 +370,8 @@ mod tests {
         // The primary password must also reject an empty effective password in both viewing and editing roles.
         d.both = false;
         d.viewing = true;
-        d.password = "\u{00AD}".into();
-        d.confirm = "\u{00AD}".into();
+        d.password = Zeroizing::new("\u{00AD}".into());
+        d.confirm = Zeroizing::new("\u{00AD}".into());
         assert_eq!(d.problem(), Some("The password is made only of characters that passwords ignore, such as soft hyphens."));
         d.viewing = false;
         assert_eq!(d.problem(), Some("The password is made only of characters that passwords ignore, such as soft hyphens."));
