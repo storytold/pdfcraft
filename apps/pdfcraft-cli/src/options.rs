@@ -146,6 +146,7 @@ pub(crate) const UI_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--control", takes_value: true },
     OptionSpec { name: "--control-token", takes_value: true },
     OptionSpec { name: "--control-token-file", takes_value: true },
+    OptionSpec { name: "--timeout", takes_value: true },
     OptionSpec { name: "--out", takes_value: true },
 ];
 

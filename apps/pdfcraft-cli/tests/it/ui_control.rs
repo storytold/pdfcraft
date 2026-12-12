@@ -38,7 +38,7 @@ struct Spy {
     seen: JoinHandle<String>,
 }
 
-fn spy() -> Spy {
+fn spy(withhold: Option<&'static str>) -> Spy {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = std::thread::spawn(move || {
@@ -48,9 +48,13 @@ fn spy() -> Spy {
         let mut seen = String::new();
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { break };
-            let id = serde_json::from_str::<serde_json::Value>(&line).ok().and_then(|v| v.get("id").cloned()).unwrap_or_default();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let id = &request["id"];
             seen.push_str(&line);
             seen.push('\n');
+            if withhold.is_some() && request["method"].as_str() == withhold {
+                continue;
+            }
             if writeln!(write, "{}", serde_json::json!({ "id": id, "ok": true, "result": {} })).is_err() {
                 break;
             }
@@ -72,7 +76,7 @@ impl Spy {
 #[test]
 fn a_token_file_of_your_own_reaches_the_app() {
     let dir = scratch("own");
-    let spy = spy();
+    let spy = spy(None);
     let token_file = dir.join("token");
     let token = craft::automation::security::server_token(None, Some(&token_file)).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli"))
@@ -87,4 +91,30 @@ fn a_token_file_of_your_own_reaches_the_app() {
     let received = spy.received();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(received.contains(&token) && received.contains("ui.state"), "the listener did not receive the fixture token and state request");
+}
+
+#[test]
+fn a_window_that_authenticates_but_does_not_answer_honours_the_client_deadline() {
+    let dir = scratch("covered");
+    let token_file = dir.join("token");
+    craft::automation::security::server_token(None, Some(&token_file)).unwrap();
+    let spy = spy(Some("ui.state"));
+    let out = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli"))
+        .args(["ui", "state", "--timeout", "1", "--control", &spy.port.to_string(), "--control-token-file"])
+        .arg(token_file)
+        .output()
+        .unwrap();
+    assert!(spy.received().contains("ui.state"));
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no reply within 1 s") && stderr.contains("may still apply"), "{stderr}");
+}
+
+#[test]
+fn invalid_timeouts_are_reported_before_connecting() {
+    for invalid in ["0", "-1", "unknown"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli")).args(["ui", "--timeout", invalid, "state"]).output().unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--timeout needs a positive whole number"));
+    }
 }
