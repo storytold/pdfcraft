@@ -387,6 +387,9 @@ pub struct Common {
     pub para: ParaSpec,
     /// Table cells: how many columns this cell spans.
     pub col_span: usize,
+    /// The locale its values are shown in (`locale="en_US"`, or `ambient`: the viewer's own),
+    /// which the objects inside take when they name none. `None`: unnamed.
+    pub locale: Option<String>,
     /// `<traversal>`: where Tab goes from here.
     pub traversal: Traversal,
     /// The object's own attributes and its property elements as the template writes them, for
@@ -895,6 +898,8 @@ pub struct Template {
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,
+    /// The locales of the form's `localeSet` packet, in its order.
+    pub locales: Vec<Locale>,
     /// The `id`s of the fields some rich text embeds (`xfa:embed="#id"`, XFA 3.3 p. 1222): a new
     /// value in one changes text shown elsewhere, so the form is laid out again.
     pub embedded: std::collections::BTreeSet<String>,
@@ -903,6 +908,30 @@ pub struct Template {
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
+}
+
+/// What a locale of the `localeSet` packet tells number pictures (XFA 3.3, "Locale Set
+/// Specification"): the symbols a picture's `.`, `,` and `$` stand for, and the patterns of its
+/// predefined clauses (`num.currency{}`). A symbol or pattern the packet doesn't give is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Locale {
+    /// `name="en_US"`.
+    pub name: String,
+    /// `<numberSymbol name="decimal">`: the radix.
+    pub decimal: Option<String>,
+    /// `<numberSymbol name="grouping">`: the separator between groups of digits.
+    pub grouping: Option<String>,
+    /// `<currencySymbol name="symbol">`: what `$` shows.
+    pub currency: Option<String>,
+    /// `<numberPattern name="…">`, by name (`numeric`, `currency`, `percent`).
+    pub number_patterns: Vec<(String, String)>,
+}
+
+impl Locale {
+    /// The pattern named `name` (`currency`), if the locale gives one.
+    pub fn number_pattern(&self, name: &str) -> Option<&str> {
+        self.number_patterns.iter().find(|(n, _)| n == name).map(|(_, p)| p.as_str())
+    }
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

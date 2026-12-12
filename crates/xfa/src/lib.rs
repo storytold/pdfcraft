@@ -13,6 +13,7 @@ pub mod image;
 pub mod layout;
 pub mod linked_images;
 pub mod model;
+pub mod number;
 pub mod packets;
 pub mod parse;
 pub mod pdf;
