@@ -221,6 +221,8 @@ struct PendingOpen {
 struct PendingDestination {
     doc: DocId,
     name: String,
+    /// A script asked for it (`this.gotoNamedDest`): a name not found is said on the console.
+    script: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
