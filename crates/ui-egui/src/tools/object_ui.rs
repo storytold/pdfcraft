@@ -426,13 +426,23 @@ pub(crate) fn object_controls(
                 _ => None,
             })
             .unwrap_or(Vec2::ZERO);
-        let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o)).collect();
-        let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
-        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show(ui);
+        let clip = placed.rect.intersect(body.rect);
+        let painter = ui.painter().with_clip_rect(clip);
+        let tint = accent_ink(ui, 0.18).0;
+        let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o).translate(offset)).collect();
+        let shown: Vec<BezPath> = rects
+            .iter()
+            .map(|r| {
+                painter.rect_filled(*r, 0.0, tint);
+                // Leave the thin editable/hover frame visible inside the selected frame.
+                outline_path(body, r.expand(1.5))
+            })
+            .collect();
+        SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show_at(ui, clip);
         if rects.len() > 1 {
-            let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r)).translate(offset).expand(4.0);
+            let union = rects.iter().fold(Rect::NOTHING, |u, r| u.union(*r)).expand(4.0);
             let group = [outline_path(body, union)];
-            SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show(ui);
+            SelectionOutline::dashed(tl!("Selected objects"), &group).color(accent_ink(ui, 0.75)).show_at(ui, clip);
         }
     }
     None
