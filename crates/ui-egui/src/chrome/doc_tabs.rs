@@ -150,7 +150,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
             modified: doc.dirty,
             closable: !view.pinned,
             tooltip,
-            icon: view.pinned.then(|| IconId::new("pin")),
+            icon: Some(IconId::new(if view.pinned { "pin" } else { "file-text" })),
         });
     }
 
