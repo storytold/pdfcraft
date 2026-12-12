@@ -890,6 +890,7 @@ impl Automation {
             "doc_compare_mark" => self.doc_compare_mark(&a)?,
             "form_set_actions" => self.form_set_actions(&a)?,
             "ocr_status" => self.ocr_status()?,
+            "ocr_engines" => self.ocr_engines()?,
             #[cfg(not(target_arch = "wasm32"))]
             "ocr_models" => self.ocr_models(&a)?,
             "ocr_recognize_files" => self.ocr_recognize_files(&a)?,
