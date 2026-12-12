@@ -901,6 +901,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The root subform's `mergeMode="matchTemplate"` (XFA 3.3 p. 172): fields bind direct
+    /// matches only, and a field with no data node gets one (p. 185).
+    pub match_template: bool,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }
