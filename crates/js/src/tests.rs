@@ -2971,6 +2971,101 @@ mod af_simple_calculate {
         assert_eq!(over, None);
         assert_eq!(visited, 3, "selector counting must stop at limit + 1 without scanning the rest");
     }
+
+    fn eval_af_simple_with_work(
+        host_fields: Vec<FieldState>,
+        initial_work: usize,
+        script: &str,
+    ) -> (Result<String, String>, usize, bool, String, bool) {
+        use boa_engine::{Context, JsValue, Source, js_string};
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+
+        let mut ctx = Context::default();
+        ctx.insert_data(RefCell::new(crate::host::Host {
+            event_name: "Calculate".into(),
+            fields: Arc::new(host_fields),
+            icons: Vec::new(),
+            objects: Default::default(),
+            field_keys: Default::default(),
+            changed: BTreeSet::new(),
+            formatted: BTreeSet::new(),
+            alerts: Vec::new(),
+            console: Vec::new(),
+            requests: Vec::new(),
+            doc: DocInfo::default(),
+            calculations: Vec::new(),
+            calculate_depth: 0,
+            calculation_evaluations: 0,
+            calculation_limit_exceeded: false,
+            calculation_work: initial_work,
+            current_event: JsValue::undefined(),
+            reset_calls: 0,
+            reset_limit_exceeded: false,
+            kept: 0,
+            retained: 0,
+            dropped: 0,
+            layers_changed: BTreeSet::new(),
+        }));
+        crate::globals::install(&mut ctx).unwrap();
+        let (event, store) = crate::globals::event_object(&mut ctx, &Event::field("Calculate", "total", "old")).unwrap();
+        ctx.global_object().set(js_string!("event"), event.clone(), true, &mut ctx).unwrap();
+        let eval_result = ctx.eval(Source::from_bytes(script)).map(|v| crate::host::text(&v, &mut ctx).unwrap()).map_err(|e| e.to_string());
+        let event_val = crate::host::text(&event.get(js_string!("value"), &mut ctx).unwrap(), &mut ctx).unwrap();
+        let value_set = store.get(js_string!("set"), &mut ctx).unwrap().to_boolean();
+        let h = crate::host::host(&ctx).unwrap().borrow();
+        (eval_result, h.calculation_work, h.calculation_limit_exceeded, event_val, value_set)
+    }
+
+    #[test]
+    fn comma_separated_blanks_charge_raw_bytes_and_exhaust_the_work_cap() {
+        // Empty lists keep a zero charge and still succeed right at the work cap.
+        for (script, initial_work) in
+            [("AFSimple_Calculate('SUM', '');", 0), ("AFSimple_Calculate('SUM', '');", 1 << 24), ("AFSimple_Calculate('SUM', []);", 0)]
+        {
+            let (res, work, exceeded, value, set) = eval_af_simple_with_work(Vec::new(), initial_work, script);
+            assert_eq!((res.as_deref(), work, exceeded, value.as_str(), set), (Ok("0"), initial_work, false, "0", true), "{script}");
+        }
+
+        // Commas and whitespace skipped by comma_selectors still charge their raw byte length,
+        // both with and without document fields.
+        let blanks = " , , ";
+        let one_field = vec![FieldState::new("a", FieldType::Text, vec!["2".into()])];
+        for host_fields in [Vec::new(), one_field] {
+            let (res, work, exceeded, value, set) = eval_af_simple_with_work(host_fields.clone(), 0, "AFSimple_Calculate('SUM', ' , , ');");
+            assert_eq!((res.as_deref(), work, exceeded, value.as_str(), set), (Ok("0"), blanks.len(), false, "0", true));
+
+            let (ok_at_cap, work_at_cap, exceeded_at_cap, _, _) =
+                eval_af_simple_with_work(host_fields.clone(), (1 << 24) - blanks.len(), "AFSimple_Calculate('SUM', ' , , ');");
+            assert_eq!((ok_at_cap.as_deref(), work_at_cap, exceeded_at_cap), (Ok("0"), 1 << 24, false));
+
+            let (over_cap, _, exceeded_over, value_over, set_over) =
+                eval_af_simple_with_work(host_fields, (1 << 24) - blanks.len() + 1, "AFSimple_Calculate('SUM', ' , , ');");
+            assert!(over_cap.as_ref().is_err_and(|e| e.contains("calculation field lookup exceeds")), "{over_cap:?}");
+            assert_eq!((exceeded_over, value_over.as_str(), set_over), (true, "old", false));
+        }
+    }
+
+    #[test]
+    fn padded_comma_selectors_charge_extra_raw_bytes_and_keep_the_sum() {
+        let bare = "a";
+        let padded = " , , a , ";
+        let one_field = vec![FieldState::new("a", FieldType::Text, vec!["2".into()])];
+
+        let (res_bare, work_bare, _, val_bare, _) = eval_af_simple_with_work(one_field.clone(), 0, "AFSimple_Calculate('SUM', 'a');");
+        let (res_padded, work_padded, _, val_padded, _) = eval_af_simple_with_work(one_field, 0, "AFSimple_Calculate('SUM', ' , , a , ');");
+        assert_eq!((res_bare.as_deref(), val_bare.as_str()), (Ok("2"), "2"));
+        assert_eq!((res_padded.as_deref(), val_padded.as_str()), (Ok("2"), "2"));
+        assert_eq!(work_padded - work_bare, padded.len() - bare.len());
+
+        let (res_no_fields, work_no_fields, exceeded_no_fields, _, _) =
+            eval_af_simple_with_work(Vec::new(), 0, "AFSimple_Calculate('SUM', ' , , a , ');");
+        assert_eq!((res_no_fields.as_deref(), work_no_fields, exceeded_no_fields), (Ok("0"), padded.len(), false));
+
+        let (res_array, work_array, exceeded_array, _, _) = eval_af_simple_with_work(Vec::new(), 0, "AFSimple_Calculate('SUM', ['a']);");
+        assert_eq!((res_array.as_deref(), exceeded_array), (Ok("0"), false));
+        assert!(work_array > 0, "non-empty array selectors must still charge input work when there are no fields");
+    }
 }
 
 #[test]

@@ -449,18 +449,23 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     // calculation scripts (`parse_calculate`) takes it. Enforce the same selector-count limit as
     // array inputs without allocating a split list.
     let comma_raw = list.is_string().then(|| raw_names.first().map_or("", String::as_str));
-    let (selector_count, selector_bytes) = match comma_raw {
+    let (selector_count, selector_bytes, input_work) = match comma_raw {
         Some(raw) => {
             let max_selectors = usize::try_from(super::run::MAX_ARRAY_LENGTH).unwrap_or(usize::MAX);
-            bounded_selector_stats(comma_selectors(raw), max_selectors)
-                .ok_or_else(|| error(format!("array length exceeds {}", super::run::MAX_ARRAY_LENGTH)))?
+            let (count, bytes) = bounded_selector_stats(comma_selectors(raw), max_selectors)
+                .ok_or_else(|| error(format!("array length exceeds {}", super::run::MAX_ARRAY_LENGTH)))?;
+            // Skipped commas and blanks are still copied and scanned once per call.
+            (count, bytes, raw.len())
         }
-        None => (raw_names.len(), raw_names.iter().fold(0usize, |n, s| n.saturating_add(s.len()))),
+        None => {
+            let bytes = raw_names.iter().fold(0usize, |n, s| n.saturating_add(s.len()));
+            (raw_names.len(), bytes, raw_names.len().saturating_add(bytes))
+        }
     };
     let fields = host(ctx)?.borrow().fields.clone();
-    // Charge selector comparisons before group expansion; the iterator keeps memory independent
-    // of how often selectors overlap or duplicate the same field.
-    let work = fields.len().saturating_mul(selector_count.saturating_add(selector_bytes));
+    // Charge selector input scanning plus per-field comparisons before group expansion; the
+    // iterator keeps memory independent of how often selectors overlap or duplicate the same field.
+    let work = input_work.saturating_add(fields.len().saturating_mul(selector_count.saturating_add(selector_bytes)));
     let shared = host(ctx)?;
     let mut h = shared.borrow_mut();
     h.calculation_work = h.calculation_work.saturating_add(work);
