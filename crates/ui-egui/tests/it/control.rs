@@ -1804,6 +1804,51 @@ fn read_mode_retains_existing_rail_click_to_close_policy() {
 }
 
 #[test]
+fn closing_a_listed_tab_by_path_preserves_the_active_tab_and_its_edits() {
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    for (name, path) in [("old.pdf", "/work/old.pdf"), ("working.pdf", "/work/working.pdf")] {
+        h.state_mut().open_bytes(&ctx, name, Some(path.into()), fixture(1)).unwrap();
+    }
+    let working = h.state().views.last().unwrap().id;
+    h.state_mut().session.apply(working, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Working copy".into() }).unwrap();
+    let tabs = ok(&mut h, &c, "ui.tabs", json!({}))["documents"].as_array().unwrap().clone();
+    let old = &tabs[1];
+    let dirty = &tabs[2];
+    assert!(call(&mut h, &c, "ui.tab.close", json!({"tab_key":dirty["tab_key"], "path":old["path"]})).is_err());
+    assert!(call(&mut h, &c, "ui.tab.close", json!({"tab_key":old["tab_key"], "if_active":true})).is_err());
+    let closed = ok(&mut h, &c, "ui.tab.close", json!({"path":old["path"]}));
+    assert_eq!(closed["tab_key"], old["tab_key"]);
+    assert!(call(&mut h, &c, "ui.tab.close", json!({"tab_key":old["tab_key"]})).is_err());
+    let refused = call(&mut h, &c, "ui.tab.close", json!({"tab_key":dirty["tab_key"]})).unwrap_err();
+    assert!(refused.contains("unsaved"), "{refused}");
+    let remaining = ok(&mut h, &c, "ui.tabs", json!({}));
+    assert_eq!(remaining["documents"].as_array().unwrap().len(), 2);
+    assert_eq!(remaining["documents"][1]["tab_key"], dirty["tab_key"]);
+    assert_eq!(remaining["documents"][1]["active"], true);
+    assert_eq!(remaining["documents"][1]["dirty"], true);
+}
+
+#[test]
+fn a_split_document_can_be_closed_by_tab_key_when_its_path_is_ambiguous() {
+    let (mut h, c) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "plan.pdf", Some("/work/plan.pdf".into()), fixture(1)).unwrap();
+    let i = h.state().active.unwrap();
+    h.state_mut().split_tab(&ctx, i, false);
+    let list = ok(&mut h, &c, "ui.tabs", json!({}));
+    let twins: Vec<_> = list["documents"].as_array().unwrap().iter().filter(|v| v["path"] == "/work/plan.pdf").collect();
+    assert_eq!(twins.len(), 2);
+    let refused = call(&mut h, &c, "ui.tab.close", json!({"path":"/work/plan.pdf"})).unwrap_err();
+    assert!(refused.contains("several open tabs"), "{refused}");
+    ok(&mut h, &c, "ui.tab.close", json!({"tab_key":twins[0]["tab_key"]}));
+    let after = ok(&mut h, &c, "ui.tabs", json!({}));
+    let kept: Vec<_> = after["documents"].as_array().unwrap().iter().filter(|v| v["path"] == "/work/plan.pdf").collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["tab_key"], twins[1]["tab_key"]);
+}
+
+#[test]
 fn control_open_of_an_already_open_file_replies_ok_and_focuses_its_tab() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-ui-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

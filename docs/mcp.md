@@ -267,3 +267,21 @@ resources and their templates are preserved.
 Unknown top-level argument keys are refused with JSON-RPC `-32602` (invalid params) instead of
 being ignored, so a misspelled argument is reported rather than silently dropped. Clients that
 sent extra keys before get an error now.
+
+## Closing a tab from a script
+
+With the desktop control channel enabled, list the tabs in the running window. Supply the
+same control port and token file that you use for other UI calls.
+
+```sh
+pdfcraft-cli ui --control "$PORT" --control-token-file "$TOKEN_FILE" tabs
+pdfcraft-cli ui --control "$PORT" --control-token-file "$TOKEN_FILE" tab.close tab_key=7
+```
+
+Use the `tab_key` returned by `tabs`. It stays with the tab when other tabs move or close.
+You can also pass a listed path, for example `tab.close "path=/work/meeting notes.pdf"`.
+If two tabs show the same path, select one by its key. A dirty document or an uncommitted
+field edit returns an error so the script can leave the save decision to the user.
+Closing the last clean tab leaves the window open. To read a rebuilt PDF from disk, close its
+clean tab and call `open "path=/work/meeting notes.pdf"` on the same channel. The path must
+be within the configured read root.
