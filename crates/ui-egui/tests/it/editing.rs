@@ -5324,7 +5324,7 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
     ed.focus = true;
     h.run_steps(1);
 
-    // Click Superscript: "1" becomes "¹"
+    // Click Superscript: "1" is raised and set smaller, but stays "1" in the text.
     assert!(h.query_all_by_label("Format text").next().is_some(), "the Format text section shows");
     let btn = h.get_by_role_and_label(Role::Button, "Superscript");
     btn.click();
@@ -5333,20 +5333,31 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     assert_eq!(doc.can_undo(), Some("Edit text"));
-    assert_eq!(doc.text_blocks(0)[0].text, "Page ¹");
+    assert_eq!(doc.text_blocks(0)[0].text, "Page 1", "the original character stays in the text");
+    assert!(
+        s.views[0].session.line_editor.as_ref().is_some_and(|e| (e.extras.rise - pdfcraft_engine::text_script::Script::Super.rise()).abs() < 1e-9),
+        "the editor holds the rise"
+    );
+    // The raised run is its own line, set in a smaller size of the paragraph's font.
+    let lines = doc.text_lines(0);
+    let raised = lines.iter().find(|l| l.text == "1").expect("the raised run is its own line");
+    assert!(raised.size < 24.0, "the raised run is smaller than the paragraph's 24pt: {lines:?}");
 
-    // Select "¹" in "Page ¹" to toggle it back:
+    // Select "1" in "Page 1" to toggle it back:
     let ed = h.state_mut().views[0].session.line_editor.as_mut().unwrap();
-    ed.selection = Some(craft::text::ui::editor::TextSelection::new(5, 7));
+    ed.selection = Some(craft::text::ui::editor::TextSelection::new(5, 6));
     ed.focus = true;
     h.run_steps(1);
 
-    // Click Superscript again: "¹" toggles back to "1"
+    // Click Superscript again: the rise is withdrawn and "1" is at the baseline again.
     h.get_by_role_and_label(Role::Button, "Superscript").click();
     h.run_steps(4);
     let s2 = h.state();
     let doc2 = s2.session.get(s2.views[0].id).unwrap();
     assert_eq!(doc2.text_blocks(0)[0].text, "Page 1");
+    assert!(s2.views[0].session.line_editor.as_ref().is_some_and(|e| e.extras.rise == 0.0));
+    let lines = doc2.text_lines(0);
+    assert!(!lines.iter().any(|l| l.text == "1" && l.size < 24.0), "the toggle back drops the smaller size: {lines:?}");
 
     // Subscript toggle in added text:
     h.state_mut().views[0].session.line_editor = None;
@@ -5358,11 +5369,16 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
 
     h.get_by_role_and_label(Role::Button, "Subscript").click();
     h.run_steps(2);
-    assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("H₂O"));
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("H2O"), "the original character stays in the draft");
+    assert!(
+        h.state().views[0].session.content.draft.as_ref().is_some_and(|d| (d.rise - pdfcraft_engine::text_script::Script::Sub.rise()).abs() < 1e-9),
+        "the draft holds the rise"
+    );
 
     h.get_by_role_and_label(Role::Button, "Subscript").click();
     h.run_steps(2);
     assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("H2O"));
+    assert!(h.state().views[0].session.content.draft.as_ref().is_some_and(|d| d.rise == 0.0));
 }
 
 /// Horizontal scale and Character spacing take any value in their ranges, not only the listed
