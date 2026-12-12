@@ -326,6 +326,8 @@ pub struct PageSession {
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
     pub flash: Option<(usize, [f32; 4], f64)>,
+    /// Read-only tagged artwork inspection for this document.
+    pub(crate) object_data: crate::panels::object_data::Inspector,
     /// Compare files: differences shaded on this document's pages (page, user-space box, colour).
     pub compare_marks: Vec<(usize, [f32; 4], Color32)>,
     /// Full screen's transitions, display times, pointer and click turns (see [`presenter`]).
@@ -447,6 +449,7 @@ impl PageSession {
             text_queue: None,
             highlight_fields,
             flash: None,
+            object_data: Default::default(),
             compare_marks: Vec::new(),
             presenter: Default::default(),
             pending_edit: None,
@@ -915,6 +918,7 @@ struct PageBodyCx<'a> {
     veiled: bool,
     preparing: bool,
     calc_order: bool,
+    inspecting: bool,
     editing_content: bool,
     allowed: bool,
     can_modify: bool,
@@ -1000,6 +1004,16 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
     // existing comment, link or field, so no page part may steal it from the paste tool.
     if cx.veiled || session.comments.paste.is_some() {
         return parts;
+    }
+    if cx.inspecting {
+        return body
+            .pages
+            .iter()
+            .map(|p| {
+                PagePart::new(Owner::ObjectData, p.page, craft::behavior::HitShape::Rect(p.rect), page_parts::PageLayer::Picture)
+                    .cursor(craft::behavior::CursorIcon::Crosshair)
+            })
+            .collect();
     }
     if cx.editing_content {
         if cx.tool == QuickTool::EditText && cx.can_modify {
@@ -1104,6 +1118,18 @@ fn route_press(
     out: &mut BodyOut,
 ) {
     let geo = cx.geometry(body);
+    if press.owner == Owner::ObjectData {
+        if pressed_by(&press.phase, PointerButton::Primary)
+            && press.phase.is_click()
+            && let Some(start) = press.phase.start()
+            && let Some((page, point)) = session.user_point_at(geo, cx.info, start.origin)
+        {
+            session.object_data.pick = Some((page, cx.doc.edit_generation(), point));
+            out.pressed_page = Some(page);
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
     if pressed_by(&press.phase, PointerButton::Secondary) {
         // With the primary button held (a comment being moved, a box drawn) the selections stay as they are.
         let held = ui.input(|i| i.pointer.primary_down());
@@ -1222,7 +1248,7 @@ fn route_press(
                 session.sign.field = Some(field.name.clone());
             }
         }
-        Owner::Badge { .. } => {}
+        Owner::ObjectData | Owner::Badge { .. } => {}
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
@@ -1457,7 +1483,11 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     for (page, xf, page_tabs) in &tabs {
         let mut overlays =
             PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash).highlight_fields(session.highlight_fields);
-        if let Some(picked) = view_picked.filter(|p| p.page == *page) {
+        if cx.inspecting
+            && let Some(bounds) = session.object_data.bounds(*page, cx.doc.edit_generation())
+        {
+            overlays = overlays.picked(bounds);
+        } else if let Some(picked) = view_picked.filter(|p| p.page == *page) {
             overlays = overlays.picked(picked.rect);
         }
         if let Some((_, area)) = kept.filter(|(p, _)| p == page) {
@@ -1735,13 +1765,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let (ruler_outer, rect) =
         if app.show_rulers && !app.views[index].presenting() && !app.full_screen() { rulers::reserve(rect) } else { (None, rect) };
 
-    let preparing = app.is_preparing();
+    let inspecting = app.right() == Some(crate::RightPanel::ObjectData) && doc.has_object_data();
+    let preparing = !inspecting && app.is_preparing();
     // Prepare a form ▸ Calculation order: the order's steps and links on the page.
     let calc_order = preparing && crate::side_panels::panel_visible(app, crate::LeftPanel::CalculationOrder);
     // Edit a PDF: added text and images can be selected, moved and edited.
-    let editing_content =
-        crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
-    let chosen = app.quick_tool;
+    let editing_content = !inspecting
+        && (crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit"))
+            || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText));
+    let chosen = if inspecting { QuickTool::Select } else { app.quick_tool };
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
     let allowed = doc.allows_annotation();
@@ -1868,6 +1900,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         veiled,
         preparing,
         calc_order,
+        inspecting,
         editing_content,
         allowed,
         can_modify,

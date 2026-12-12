@@ -474,6 +474,16 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::figures(&e.cos)).unwrap_or_default()
     }
 
+    pub fn has_object_data(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_edit::images::object_data::has_object_data(&e.cos))
+    }
+
+    /// Take a read-only snapshot so a large CAD sheet can be inspected on a worker.
+    pub fn object_data_job(&self, page: usize) -> impl FnOnce() -> Result<crate::PageObjectData, String> + Send + 'static {
+        let cos = self.editor.as_ref().map(|e| e.cos.clone());
+        move || pdfcraft_edit::images::object_data::page_object_data(&cos.ok_or("the document could not be read")?, page).map_err(|e| e.to_string())
+    }
+
     /// Reachable indirect structure tags, in document order.
     pub fn tags(&self) -> Vec<a11y::TagInfo> {
         self.editor.as_ref().map(|e| a11y::tags(&e.cos)).unwrap_or_default()

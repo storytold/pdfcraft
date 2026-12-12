@@ -1,4 +1,4 @@
-//! The dock around the page: the Tools panel, the toolbar rail and the eleven side panels
+//! The dock around the page: the Tools panel, the toolbar rail and the side panels
 //! ([`crate::RightPanel`]) as panels of one [`Workspace`], shown by a [`DockArea`].
 //!
 //! The workspace is the one record of which panels are open and where they sit. Settings written
@@ -56,6 +56,9 @@ pub enum PanelId {
     Signatures,
     /// [`RightPanel::Accessibility`].
     Accessibility,
+    /// [`RightPanel::ObjectData`].
+    #[serde(rename = "object-data")]
+    ObjectData,
     /// [`RightPanel::Tags`].
     Tags,
     /// [`RightPanel::Search`].
@@ -65,7 +68,7 @@ pub enum PanelId {
 }
 
 /// The side panels, in the order the rail lists them.
-const SIDE: [PanelId; 11] = [
+const SIDE: [PanelId; 12] = [
     PanelId::Comments,
     PanelId::Bookmarks,
     PanelId::Pages,
@@ -74,6 +77,7 @@ const SIDE: [PanelId; 11] = [
     PanelId::Attachments,
     PanelId::Signatures,
     PanelId::Accessibility,
+    PanelId::ObjectData,
     PanelId::Tags,
     PanelId::Search,
     PanelId::Compare,
@@ -94,6 +98,7 @@ impl PanelId {
             Self::Attachments => "attachments",
             Self::Signatures => "signatures",
             Self::Accessibility => "accessibility",
+            Self::ObjectData => "object-data",
             Self::Tags => "tags",
             Self::Search => "search",
             Self::Compare => "compare",
@@ -116,6 +121,7 @@ impl PanelId {
             Self::Attachments => RightPanel::Attachments,
             Self::Signatures => RightPanel::Signatures,
             Self::Accessibility => RightPanel::Accessibility,
+            Self::ObjectData => RightPanel::ObjectData,
             Self::Tags => RightPanel::Tags,
             Self::Search => RightPanel::Search,
             Self::Compare => RightPanel::Compare,
@@ -136,6 +142,7 @@ impl From<RightPanel> for PanelId {
             RightPanel::Attachments => Self::Attachments,
             RightPanel::Signatures => Self::Signatures,
             RightPanel::Accessibility => Self::Accessibility,
+            RightPanel::ObjectData => Self::ObjectData,
             RightPanel::Tags => Self::Tags,
             RightPanel::Search => Self::Search,
             RightPanel::Compare => Self::Compare,
@@ -343,6 +350,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Attachments => "Attachments",
         RightPanel::Signatures => "Signatures",
         RightPanel::Accessibility => "Accessibility Checker",
+        RightPanel::ObjectData => "Object data",
         RightPanel::Tags => "Tags",
         RightPanel::Search => "Search",
         RightPanel::Compare => "Compare",
@@ -361,6 +369,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Attachments => "paperclip",
         RightPanel::Signatures => "signature",
         RightPanel::Accessibility => "accessibility",
+        RightPanel::ObjectData => "info",
         RightPanel::Tags => "tag",
         RightPanel::Search => "search",
         RightPanel::Compare => "git-compare",
@@ -603,6 +612,18 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
     }
 }
 
+fn listed_on_rail(app: &PdfCraftApp, panel: PanelId, open: Option<PanelId>) -> bool {
+    if open == Some(panel) {
+        return true;
+    }
+    match panel {
+        PanelId::ObjectData => app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|doc| doc.has_object_data()),
+        PanelId::Accessibility => app.active_ids().is_some_and(|(_, id)| app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id)),
+        PanelId::Search | PanelId::Compare => false,
+        _ => true,
+    }
+}
+
 /// A visible panel in the navigation rail anchors the fixed view controls. If all panels have
 /// moved away or are hidden, the shell keeps the controls available on its own rail.
 pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
@@ -610,15 +631,11 @@ pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
         return None;
     }
     let open = open_side(&app.dock);
-    let checked = app.active_ids().is_some_and(|(_, id)| app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id));
-    dock_columns(&app.dock, rail_edge(app.rail_side)).iter().flat_map(|column| column.panels()).copied().find(|panel| {
-        SIDE.contains(panel)
-            && match panel {
-                PanelId::Accessibility => checked || open == Some(*panel),
-                PanelId::Search | PanelId::Compare => open == Some(*panel),
-                _ => true,
-            }
-    })
+    dock_columns(&app.dock, rail_edge(app.rail_side))
+        .iter()
+        .flat_map(|column| column.panels())
+        .copied()
+        .find(|p| SIDE.contains(p) && listed_on_rail(app, *p, open))
 }
 
 /// Draws the dock. Call after the top bars and before the central panel.
@@ -646,12 +663,6 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
     // they show; their commands open them.
     let open = open_side(&workspace);
-    let checked = app.active_ids().is_some_and(|(_, id)| app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id));
-    let listed = |panel: &PanelId| match panel {
-        PanelId::Accessibility => checked || open == Some(*panel),
-        PanelId::Search | PanelId::Compare => open == Some(*panel),
-        _ => true,
-    };
     let inset = app.notice_inset;
     // The specs leave the app while its panels borrow it, and come back with their revision.
     // Home and Combine have no side panel and no toolbar, and Read mode hides the tools and the quick toolbar, not the
@@ -662,7 +673,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Toolbar => toolbar,
         _ if bare => false,
         PanelId::Tools => !read && !expanded,
-        _ => active && !expanded && listed(panel),
+        _ => active && !expanded && listed_on_rail(app, *panel, open),
     };
     // The panels shown, as the set the dock keeps; its revision moves only when the set changes.
     let keep: BTreeSet<PanelKey> =
@@ -744,7 +755,11 @@ fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<()
 /// expands the column with it in front, hiding it collapses the column to its icons. One closed from its tab comes
 /// back to its recorded place first.
 fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) -> Result<(), DockError> {
-    let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
+    let fallback = if panel == PanelId::ObjectData && workspace.layout().contains(&PanelId::Tags) {
+        Some(PanelId::Tags)
+    } else {
+        (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar)
+    };
     if panel.side().is_none() {
         return workspace.set_visible(panel, visible, fallback, false, permissions);
     }

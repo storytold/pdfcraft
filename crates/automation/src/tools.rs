@@ -1440,6 +1440,8 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc"],
             )),
+        t("page_object_data", "Inspect object data", "Read the visible user properties of tagged vector objects on one page. Supply x and y in PDF user space to select the topmost object at that point. selected is its zero-based index or null.")
+            .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"x":{"type":"number"},"y":{"type":"number"}}),&["doc","page"])),
         t("accessibility_tag_content", "List tag content", "List the marked-content references directly owned by one reachable indirect structure tag, including page, MCID and extracted text.")
             .ro()
             .cmd("a11y.tags")

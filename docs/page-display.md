@@ -30,3 +30,11 @@ Revision history: 2026-10-17 — added local gapless-display controls and docume
 
 In a side-by-side comparison, the gap setting applies to both panes. Changing it in
 Organize Pages keeps your document scroll position when you return to the viewer.
+
+## Inspecting tagged vector objects
+
+When a plan advertises user properties, open **View → Side panels → Object data**.
+Click a vector symbol to highlight it and read its title and properties. To inspect
+objects from the keyboard, tab to **Next object** or **Previous object** and activate
+the button. **Copy values** copies the visible names and display values when the
+document permits copying. Inspecting a symbol leaves the drawing and its metadata intact.

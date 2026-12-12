@@ -8768,6 +8768,36 @@ fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
 
+/// A painted triangle inherits its group's user properties. Its empty bounds corner,
+/// and the hole in the lower shape are unselectable.
+#[test]
+fn object_data_hits_painted_vectors_and_reads_inherited_properties() {
+    let page = stream(
+        "",
+        "/Figure /LayerA BDC 0 0 80 80 re 20 20 40 40 re f* EMC /Figure << /MCID 1 >> BDC q 1 0 0 1 10 10 cm 0 0 m 60 0 l 0 60 l h f Q q /Wide gs 10 90 m 70 90 l S Q EMC",
+    );
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /MarkInfo << /UserProperties true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Properties << /LayerA << /MCID 0 >> >> /ExtGState << /Wide << /LW 8 >> >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /StructParents 3 >>",
+        &page,
+        "<< /Type /StructTreeRoot /ParentTree 6 0 R >>",
+        "<< /Kids [7 0 R] >>",
+        "<< /Limits [3 3] /Nums [3 [8 0 R 9 0 R]] >>",
+        "<< /Type /StructElem /T (Boundary) /A << /O /UserProperties /P [<< /N (Width) /V 80 >>] >> >>",
+        "<< /Type /StructElem /T (Plant) /P 10 0 R >>",
+        "<< /Type /StructElem /A [<< /O /Layout >> 1 << /O /UserProperties /P [<< /N (Spacing) /V 12 /F (12 ft) >> << /N (Internal) /V (Draft) /H true >>] >>] >>",
+    ]);
+    let data = images::object_data::page_object_data(&doc, 0).unwrap();
+    let at = |point| data.hit(point).and_then(|i| data.objects.get(i));
+    assert_eq!(at([8., 30.]).unwrap().properties, [("Width".into(), "80".into())]);
+    let plant = at([15., 15.]).unwrap();
+    assert_eq!(plant.title, "Plant");
+    assert_eq!(at([45., 93.]).unwrap().title, "Plant", "the stroke width comes from the graphics state");
+    assert_eq!(plant.properties, [("Spacing".into(), "12 ft".into())]);
+    assert!(at([55., 55.]).is_none(), "inside both bounds but outside both painted shapes");
+}
+
 /// #314: text and images drawn by (nested) form XObjects are read for export, placed through
 /// every form matrix and set in each form's own fonts; editing still sees only the page's text.
 #[test]
