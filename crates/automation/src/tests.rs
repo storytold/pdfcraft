@@ -453,6 +453,18 @@ fn doc_save_keeps_the_documents_zone() {
     let args = json!({"doc": id.0, "path": "no zone.pdf"});
     let saved = a.doc_save_with(&Args(&args), |_, _| Ok(())).unwrap();
     assert!(saved["warnings"].to_string().contains("zone"), "{saved}");
+    // A zone that exists but can't be read (another handle holds it without sharing) is not taken
+    // for a local document: the copy is saved, and the result warns that its zone is lost. The
+    // document is opened again, since each save moved it to its new file.
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let id = a.session.open("from mail.pdf", Some(mail.to_string_lossy().into_owned()), Arc::new(numbered_pages(2)), None).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(format!("{}:Zone.Identifier", mail.display())).unwrap();
+        let saved = json(&mut a, "doc_save", json!({"doc": id.0, "path": "unread zone.pdf"}));
+        drop(held);
+        assert!(root.join("unread zone.pdf").exists(), "the copy is saved");
+        assert!(saved["warnings"].to_string().contains("could not be read"), "{saved}");
+    }
     let local = root.join("local.pdf");
     std::fs::write(&local, numbered_pages(1)).unwrap();
     let id = a.session.open("local.pdf", Some(local.to_string_lossy().into_owned()), Arc::new(numbered_pages(1)), None).unwrap();

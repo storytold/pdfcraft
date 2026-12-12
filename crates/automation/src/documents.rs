@@ -302,7 +302,7 @@ impl Automation {
         let mut out = self.publish_save(id, &target, bytes, incremental, write)?;
         if let Some(e) = zone_lost {
             out["warnings"] = json!([format!(
-                "the copy was saved without the document's internet zone (its Zone.Identifier stream could not be written: {e}), so Windows treats the copy as a local file"
+                "the copy was saved without the document's internet zone (its Zone.Identifier stream could not be copied: {e}), so Windows treats the copy as a local file"
             )]);
         }
         if !scripts.is_empty()

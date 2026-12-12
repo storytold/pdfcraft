@@ -36,13 +36,15 @@ pub fn mark_from(target: &Path, source: Option<&Path>) -> std::io::Result<()> {
 /// Give `target` the zone of `source` when `source` has one, and leave `target` as it is when
 /// not: a Save As copy of a document from the internet is that same document (#7887), while a
 /// copy of a local one stays local. Windows only; best effort and refused for a missing `target`,
-/// as [`mark_from`].
+/// as [`mark_from`]. Also fails when `source` has a `Zone.Identifier` stream that can't be read,
+/// so the caller can say the copy may have lost a zone rather than treat the source as local.
 pub fn copy_zone(target: &Path, source: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        match read_zone(source) {
-            Some(zone) => write_zone(target, &zone),
-            None => Ok(()),
+        match source_zone(source) {
+            Ok(Some(zone)) => write_zone(target, &zone),
+            Ok(None) => Ok(()),
+            Err(e) => Err(std::io::Error::new(e.kind(), format!("the original's Zone.Identifier stream could not be read: {e}"))),
         }
     }
     #[cfg(not(windows))]
@@ -70,15 +72,39 @@ fn write_zone(target: &Path, zone: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// `path`'s `Zone.Identifier` stream, when it has one that reads as a zone.
+/// `path`'s `Zone.Identifier` stream, when it has one that reads as a zone. A stream that can't be
+/// read counts as none here; [`copy_zone`] tells the two apart.
 #[cfg(windows)]
 pub fn read_zone(path: &Path) -> Option<Vec<u8>> {
+    source_zone(path).ok().flatten()
+}
+
+/// `path`'s zone: `Ok(None)` when it has none (no `Zone.Identifier` stream, one that isn't a zone,
+/// or a volume that keeps no streams), and an error when an existing stream can't be read.
+#[cfg(windows)]
+fn source_zone(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::Read;
-    let file = std::fs::File::open(zone_stream(path)).ok()?;
+    let file = match std::fs::File::open(zone_stream(path)) {
+        Ok(file) => file,
+        Err(e) if no_zone_stream(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let mut zone = Vec::new();
-    file.take(MAX_ZONE_STREAM.saturating_add(1)).read_to_end(&mut zone).ok()?;
+    file.take(MAX_ZONE_STREAM.saturating_add(1)).read_to_end(&mut zone)?;
     let fits = u64::try_from(zone.len()).is_ok_and(|n| n <= MAX_ZONE_STREAM);
-    (fits && has_zone_id(&zone)).then_some(zone)
+    Ok((fits && has_zone_id(&zone)).then_some(zone))
+}
+
+/// Whether opening a `Zone.Identifier` stream failed because there is no stream to read: the
+/// stream (or the file) doesn't exist, or the volume keeps no alternate data streams, where
+/// `name:stream` is an invalid name or unsupported (FAT32, exFAT, some network shares). Any other
+/// failure (access denied, a sharing violation, a device error) leaves a zone that may exist
+/// unread.
+#[cfg(windows)]
+fn no_zone_stream(e: &std::io::Error) -> bool {
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_NAME: i32 = 123;
+    e.kind() == std::io::ErrorKind::NotFound || matches!(e.raw_os_error(), Some(ERROR_NOT_SUPPORTED | ERROR_INVALID_NAME))
 }
 
 /// Whether `stream` has a `ZoneId=<number>` entry inside its `[ZoneTransfer]` section. Text that
@@ -206,6 +232,29 @@ mod tests {
         std::fs::write(&local_copy, b"%PDF").unwrap();
         copy_zone(&local_copy, &local).unwrap();
         assert_eq!(read_zone(&local_copy), None);
+    }
+
+    /// A source whose zone stream exists but can't be read (here another handle holds it without
+    /// sharing) is not taken for a local file: the copy reports the failure, so the save can warn,
+    /// and the saved copy itself is left as it is.
+    #[test]
+    fn a_source_zone_that_cant_be_read_is_reported() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = Dir::new("unreadable");
+        let source = dir.0.join("from mail.pdf");
+        std::fs::write(&source, b"%PDF").unwrap();
+        std::fs::write(zone_stream(&source), INTERNET_ZONE).unwrap();
+        let copy = dir.0.join("copy.pdf");
+        std::fs::write(&copy, b"%PDF-copy").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(zone_stream(&source)).unwrap();
+        let err = copy_zone(&copy, &source).unwrap_err();
+        assert!(!no_zone_stream(&err), "a stream that exists is not reported as missing: {err}");
+        assert!(err.to_string().contains("could not be read"), "{err}");
+        drop(held);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"%PDF-copy", "the saved copy stays");
+        assert_eq!(read_zone(&copy), None);
+        copy_zone(&copy, &source).unwrap();
+        assert_eq!(read_zone(&copy).as_deref(), Some(INTERNET_ZONE.as_bytes()), "once readable, the zone is copied");
     }
 
     #[test]
