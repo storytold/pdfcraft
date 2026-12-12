@@ -115,6 +115,16 @@ pub enum XfaEffect {
         name: String,
         open: bool,
     },
+    /// `xfa.host.exportData()`: the form's data, as the data XML or as an XDP package.
+    ExportData {
+        xdp: bool,
+    },
+    /// `xfa.host.importData()`: merge a data file into the form.
+    ImportData,
+    /// `event.target.submitForm(url)`: the form's data to `url`; never sent on PdfCraft's own.
+    SubmitForm(String),
+    /// `event.target.mailDoc()`: the form's data by mail; never sent on PdfCraft's own.
+    MailDoc,
     /// `app.execMenuItem("ShowHide…")`: show or hide a side panel.
     ShowPanel(crate::Panel),
     Print,
@@ -235,6 +245,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         }
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
+        XfaEffect::SubmitForm(s) => s.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
         XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
@@ -243,6 +254,9 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         | XfaEffect::Beep
         | XfaEffect::Recalculate
         | XfaEffect::Relayout
+        | XfaEffect::ExportData { .. }
+        | XfaEffect::ImportData
+        | XfaEffect::MailDoc
         | XfaEffect::Highlight(_)
         | XfaEffect::ShowPanel(_) => 0,
     }

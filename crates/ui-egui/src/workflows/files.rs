@@ -807,22 +807,27 @@ impl PdfCraftApp {
 
     /// Prepare a form ▸ Import data: XFDF, FDF, XML, CSV or text.
     pub fn import_data_dialog(&mut self) {
-        self.import_dialog(false);
+        self.import_dialog(false, None);
     }
 
     /// Comments ▸ Import comments: the files Import data takes, or another PDF to copy the
     /// comments of.
     pub fn import_comments_dialog(&mut self) {
-        self.import_dialog(true);
+        self.import_dialog(true, None);
     }
 
-    fn import_dialog(&mut self, pdf: bool) {
+    /// A script's `importData`: the same import, for document `id`.
+    pub(crate) fn script_import_data(&mut self, id: DocId) {
+        self.import_dialog(false, Some(id));
+    }
+
+    fn import_dialog(&mut self, pdf: bool, id: Option<DocId>) {
         let mut extensions = vec!["xfdf", "fdf", "xml", "xdp", "csv", "txt"];
         if pdf {
             extensions.insert(2, "pdf");
         }
         let request = PickRequest::open("import.data").title(tl!("Import data")).filter(tl!("Comment and form data"), &extensions);
-        let target = self.pick_target(self.active_ids().map(|(_, id)| id));
+        let target = self.pick_target(id.or_else(|| self.active_ids().map(|(_, id)| id)));
         self.pick_file(request, target, |app, ctx, picked| match app.read_picked(picked) {
             Ok(files) => {
                 for (name, bytes) in files {
@@ -896,11 +901,20 @@ impl PdfCraftApp {
 
     /// Export all comments / form data: the format follows the file name's extension.
     pub fn export_data_dialog(&mut self, ctx: &egui::Context, comments: bool, fields: bool) {
+        self.export_data_dialog_for(ctx, None, comments, fields, false);
+    }
+
+    /// A script's `exportData`: the same export, for document `id`.
+    pub(crate) fn script_export_data(&mut self, ctx: &egui::Context, id: DocId, xdp: bool) {
+        self.export_data_dialog_for(ctx, Some(id), false, true, xdp);
+    }
+
+    fn export_data_dialog_for(&mut self, ctx: &egui::Context, id: Option<DocId>, comments: bool, fields: bool, xdp: bool) {
         // What's typed in a form field is part of the document (#166).
         if !self.commit_form_typing(ctx) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
+        let Some(id) = id.or_else(|| self.active_ids().map(|(_, id)| id)) else { return };
         let Some(doc) = self.session.get(id) else { return };
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let folder = document_folder(doc.path.as_deref());
@@ -910,9 +924,10 @@ impl PdfCraftApp {
         request = if comments {
             request.filter("XFDF", &["xfdf"]).filter("FDF", &["fdf"])
         } else if xfa {
-            // An XFA form's data, as Acrobat exports it, first.
+            // An XFA form's data, as Acrobat exports it, first (an XDP package when the
+            // request asked for one).
             request
-                .file_name(format!("{stem}.xml"))
+                .file_name(format!("{stem}.{}", if xdp { "xdp" } else { "xml" }))
                 .filter("XML", &["xml"])
                 .filter("XDP", &["xdp"])
                 .filter("XFDF", &["xfdf"])

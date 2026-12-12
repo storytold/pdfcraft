@@ -13410,6 +13410,50 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+/// A button's click script may ask to save the form's data, merge a data file, submit it and
+/// mail it; the same asks from a text field's exit script are noted in the console and not made.
+#[test]
+fn an_xfa_button_may_export_import_submit_and_mail_the_form() {
+    let script = "xfa.host.exportData(); xfa.host.importData(); event.target.submitForm('https://example.com/form'); event.target.mailDoc();";
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="guide" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Instructions</text></value></caption>
+  <event activity="click"><script contentType="application/x-javascript">{script}</script></event></field>
+ <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <event activity="exit"><script contentType="application/x-javascript">{script}</script></event></field>
+</subform>
+</template>
+</xdp:xdp>
+"##
+    );
+    let mut s = Session::new();
+    let id = s.open("guide.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    s.take_js_output(id);
+    s.apply(id, Edit::XfaEvent { som: "form[0].guide[0]".into(), activity: "click".into() }).unwrap();
+    let out = s.take_js_output(id);
+    assert_eq!(
+        out.requests,
+        [
+            pdfcraft_js::Request::ExportData { xdp: false },
+            pdfcraft_js::Request::ImportData,
+            pdfcraft_js::Request::Submit("https://example.com/form".into()),
+            pdfcraft_js::Request::MailDoc,
+        ],
+        "{out:?}"
+    );
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("x".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.requests.is_empty(), "only a click may export, import, submit or mail: {out:?}");
+    assert!(out.console.iter().any(|c| c.contains("save the form's data to a file")), "{:?}", out.console);
+    assert!(out.console.iter().any(|c| c.contains("merge a data file into the form")), "{:?}", out.console);
+    assert!(out.console.iter().any(|c| c.contains("submit the form")), "{:?}", out.console);
+    assert!(out.console.iter().any(|c| c.contains("mail the form's data")), "{:?}", out.console);
+}
+
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
 /// it: only a field the script gives the page call's result is numbered by the layout.
 #[test]

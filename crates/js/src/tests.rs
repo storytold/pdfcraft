@@ -2504,6 +2504,42 @@ mod data_objects {
     }
 }
 
+mod host_data {
+    use super::xfa_model::form;
+    use crate::Limits;
+    use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaOutcome, run_xfa};
+
+    /// Run the XFA `script` on the test form's button, for `activity`.
+    fn go(script: &str, activity: &str) -> XfaOutcome {
+        let ev = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        run_xfa(script, &ev, &XfaDoc::default(), &form(), Limits::default())
+    }
+
+    /// `xfa.host.exportData()` and `importData()` ask the viewer to save the form's data to a
+    /// file and to merge a data file into the form; the viewer never does either silently.
+    #[test]
+    fn xfa_host_export_and_import_data_ask_the_viewer() {
+        let o = go("xfa.host.exportData(); xfa.host.importData();", "click");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, [XfaEffect::ExportData { xdp: false }, XfaEffect::ImportData], "{:?}", o.effects);
+    }
+
+    /// `event.target.submitForm(url)` takes the URL from a string or a `{cURL}` object, and
+    /// `event.target.mailDoc()` asks to mail the form's data; the viewer reports, never sends.
+    #[test]
+    fn event_target_submit_form_and_mail_doc_ask_the_viewer() {
+        let o = go("event.target.submitForm('https://example.com/form');", "click");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, [XfaEffect::SubmitForm("https://example.com/form".into())], "{:?}", o.effects);
+        let o = go("event.target.submitForm({cURL: 'https://example.com/form'});", "click");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, [XfaEffect::SubmitForm("https://example.com/form".into())], "{:?}", o.effects);
+        let o = go("event.target.mailDoc();", "click");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, [XfaEffect::MailDoc], "{:?}", o.effects);
+    }
+}
+
 mod runtime_highlight {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaNode, run_xfa};
