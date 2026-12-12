@@ -74,6 +74,9 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
         Some(Op::new("gs", vec![Object::name(&name)]))
     };
     let target = img.op;
+    if ours.is_none() && gs.is_some() && depth_at(&ops, target) >= MAX_DEPTH {
+        return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
+    }
     // Our scope removed whole when it holds nothing but `q gs Do Q`; anything else in it stays.
     let bare = ours.filter(|&at| gs.is_none() && at.checked_add(1) == Some(target) && ops.get(target.saturating_add(1)).is_some_and(|o| o.is("Q")));
     let changed = crate::text::splice(&pieces, &ops, |index| match (ours, &gs) {
@@ -122,7 +125,7 @@ fn sets_own_opacity(doc: &Document, xobject: &Object, inherited: &Dict, budget: 
     }
     let Some(left) = budget.checked_sub(1) else { return true };
     *budget = left;
-    let Ok(data) = s.decoded_within(MAX_FORM_BYTES) else { return true };
+    let Ok(data) = s.decoded_strict_within(MAX_FORM_BYTES) else { return true };
     let res = s.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_else(|| inherited.clone());
     let (states, xobjects) = (sub_dict(doc, &res, b"ExtGState"), sub_dict(doc, &res, b"XObject"));
     pdfcraft_content::parse(&data).ops.iter().any(|op| match op.op.as_slice() {
@@ -136,8 +139,9 @@ fn sets_own_opacity(doc: &Document, xobject: &Object, inherited: &Dict, budget: 
     })
 }
 
-/// A name for a state with this opacity: an existing one of ours with the same values, else one
-/// not taken.
+/// A name for a state with this opacity: an existing one of ours with exactly these values, else
+/// one not taken. A state only close to it is not reused: rewriting it would move the opacity of
+/// what else draws with it.
 fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditError> {
     let base = format!("{PREFIX}{}", (alpha * 1000.0).round() as i64);
     for k in 0..=MAX_NAME_TRIES {
@@ -148,7 +152,7 @@ fn state_name(doc: &Document, states: &Dict, alpha: f64) -> Result<String, EditE
         // Reused only when it sets nothing but the opacity: it is rewritten with only these keys.
         let same = doc.resolve(existing).as_dict().is_some_and(|d| {
             let value = |key: &[u8]| d.get(key).map(|v| doc.resolve(v)).and_then(|v| v.as_f64());
-            opacity_only(d) && [b"CA".as_slice(), b"ca"].iter().all(|k| value(k).is_some_and(|v| (v - alpha).abs() < SAME))
+            opacity_only(d) && [b"CA".as_slice(), b"ca"].iter().all(|k| value(k) == Some(alpha))
         });
         if same {
             return Ok(name);
@@ -216,6 +220,19 @@ fn closes_alone(ops: &[Op], open: usize, target: usize, hidden: usize) -> bool {
         }
     }
     false
+}
+
+/// How many `q` are open at operator `target`.
+fn depth_at(ops: &[Op], target: usize) -> usize {
+    ops.iter().take(target).fold(0, |d: usize, op| {
+        if op.is("q") {
+            d.saturating_add(1)
+        } else if op.is("Q") {
+            d.saturating_sub(1)
+        } else {
+            d
+        }
+    })
 }
 
 fn paints(op: &Op) -> bool {

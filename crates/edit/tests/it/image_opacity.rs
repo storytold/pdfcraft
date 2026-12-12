@@ -267,3 +267,44 @@ fn artwork_that_sets_its_own_opacity_is_refused() {
     assert!(change_image(&mut doc, 0, 1, &ImageChange::Opacity(0.25)).is_err());
     assert!(grey(&doc, 150, 50) < 20, "the artwork is drawn as it was");
 }
+
+/// A new scope at the deepest nesting the page's images are listed to would leave the page
+/// unreadable to the next image edit, so it is refused; one level less still takes it.
+#[test]
+fn a_new_scope_past_the_nesting_limit_is_refused() {
+    let at = |n: usize| format!("{}100 0 0 100 0 0 cm /Im0 Do {}", "q ".repeat(n), "Q ".repeat(n));
+    let mut doc = page(&at(4096), "");
+    assert!(change_image(&mut doc, 0, 0, &ImageChange::Opacity(0.5)).is_err());
+    assert!(page_images(&doc, 0).is_ok() && image_opacities(&doc, 0).is_ok(), "the page is left readable");
+
+    let mut doc = page(&at(4095), "");
+    opacity(&mut doc, 0, 0.5);
+    assert!((image_opacities(&doc, 0).unwrap()[0] - 0.5).abs() < 1e-6);
+}
+
+/// Artwork whose compressed content breaks off is refused: the part that decodes may not hold
+/// the `gs` that sets its own opacity.
+#[test]
+fn artwork_whose_content_breaks_off_is_refused() {
+    let mut form: String = (0..4000u32).map(|i| format!("{} {} m {} {} l S\n", i % 97, i * 31 % 101, i * 17 % 89, i * 13 % 103)).collect();
+    form.push_str("/Opaque gs 0 g 0 0 100 100 re f\n");
+    let mut doc = page(BOTH, "/Opaque << /Type /ExtGState /CA 1 /ca 1 >>");
+    let mut s = pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), form.as_bytes());
+    s.dict.set(b"Subtype".to_vec(), Object::name("Form"));
+    s.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+    let raw = s.raw.to_vec();
+    let cut = pdfcraft_cos::Stream::from_raw(s.dict.clone(), raw.get(..raw.len() / 2).unwrap().to_vec());
+    doc.set(pdfcraft_cos::ObjRef { num: 5, generation: 0 }, Object::Stream(cut));
+    assert!(change_image(&mut doc, 0, 1, &ImageChange::Opacity(0.25)).is_err());
+}
+
+/// A second picture set to an opacity only close to the first one's gets a state of its own, so
+/// the first keeps exactly the value it was given.
+#[test]
+fn a_close_but_different_opacity_does_not_change_the_other_picture() {
+    let mut doc = page(BOTH, "");
+    opacity(&mut doc, 0, 0.5);
+    opacity(&mut doc, 1, 0.500_000_5);
+    let read = image_opacities(&doc, 0).unwrap();
+    assert!((read[0] - 0.5).abs() < 1e-9 && (read[1] - 0.500_000_5).abs() < 1e-9, "{read:?}");
+}
