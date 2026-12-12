@@ -112,6 +112,10 @@ impl PdfCraftApp {
         if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
             return;
         }
+        if let Some(panel) = crate::menus::panel(&fired.command) {
+            self.choose_right_panel(Some(panel));
+            return;
+        }
         if self.run_catalog_command(ctx, fired) {
             return;
         }
@@ -279,7 +283,6 @@ impl PdfCraftApp {
                     }
                 }
             }
-            crate::menus::PANEL => self.choose_right_panel(crate::menus::panel(&fired.command)),
             crate::menus::DOCUMENT => {
                 if let Some(i) = crate::menus::param_index(&fired.command).filter(|&i| i < self.views.len()) {
                     self.active = Some(i);
