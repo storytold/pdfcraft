@@ -73,6 +73,11 @@ pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) ->
         let mut d = doc.get(w.obj).as_dict().cloned().unwrap_or_default();
         if w.obj == f.obj {
             for k in FIELD_ONLY_KEYS {
+                // A saved PDF may merge a one-option field and widget, even though our
+                // XFA emitter uses separate objects. Preserve its prompt with the other assist keys.
+                if k == b"TU" && d.contains(b"PCXfaToolTip") {
+                    continue;
+                }
                 d.remove(k);
             }
             let aa = d.get(b"AA").and_then(|a| doc.resolve(a).as_dict().cloned());

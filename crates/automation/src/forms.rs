@@ -323,7 +323,9 @@ impl Automation {
                 });
                 let mut more = serde_json::Map::new();
                 let o = &mut more;
-                if let Some(t) = &f.tooltip {
+                o.insert("accessible_name".into(), json!(f.accessible_name(None)));
+                o.insert("speech_disabled".into(), json!(f.accessible_prompt(None).1));
+                if let Some(t) = f.hover_tooltip(None) {
                     o.insert("tooltip".into(), json!(t));
                 }
                 if let Some(s) = doc.field_check_style(&f.name) {
@@ -360,6 +362,22 @@ impl Automation {
                         );
                     }
                     FormFieldKind::Radio => {
+                        if f.xfa_assist.is_some() || f.widgets.iter().any(|w| w.xfa_assist.is_some()) {
+                            o.insert(
+                                "widget_names".into(),
+                                json!(
+                                    f.widgets
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, w)| json!({
+                                            "widget": i.saturating_add(1), "accessible_name": f.accessible_name(Some(w)),
+                                            "tooltip": f.hover_tooltip(Some(w)),
+                                            "speech_disabled": f.accessible_prompt(Some(w)).1
+                                        }))
+                                        .collect::<Vec<_>>()
+                                ),
+                            );
+                        }
                         o.insert("options".into(), json!((0..f.widgets.len()).filter_map(|i| f.export_of(i)).collect::<Vec<_>>()));
                         // Buttons sharing an on state have the same value: which is on (1-based).
                         o.insert(

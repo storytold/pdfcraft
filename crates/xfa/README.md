@@ -218,3 +218,48 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   metrics are the approximate Helvetica ones, and line heights are 1.15 × size.
 - Acrobat cannot be an oracle here (clean-room rules): layout follows the specification, and
   fidelity has been checked by eye on real government forms, not pixel-compared.
+
+### Field prompts
+
+Dynamic field and exclusion-group accessible names follow XFA 3.3 pp. 505 and 837–838:
+`speak`, `toolTip`, caption, then the template container name. `priority` moves its source first,
+and `disable="1"` suppresses the prompt. Both spec spellings, `toolTip` and `tooltip`, select tooltip priority. Empty sources fall through; rich captions use their plain text.
+Generated `/TU` holds the selected name, including the template-identifier fallback and explicit
+name priority. `/PCXfaNameIsIdentifier` marks that source: the description checker does not accept
+it as an authored description. Other PDF readers may show this identifier on hover; PdfCraft keeps
+pointer help separate. `/PCXfaToolTip` preserves independent hover help (including
+an empty value), and `/PCXfaSpeakDisabled` preserves suppression so inspection does not fall back to an
+internal field identifier. Radio parents and their buttons retain independent prompts.
+The existing `form_fields` and `doc_info` tools expose names and hover help separately. Missing,
+unsuppressed names fall back to the field identifier. Radio options use their own prompt first,
+then the group prompt; parent speech suppression takes precedence over either prompt.
+`widget_names` is emitted only for XFA radio fields. Tooltip properties and AcroForm `userName`
+read/write pointer help without replacing the selected prompt. Radio-group edits update the group
+and options with empty or equal decoded help. Distinct option help causes a refusal naming the
+field before any direct, bulk or script-batch mutation. This also applies to XFA options moved into
+an ordinary group. Comparison decodes stored help with the forms reader's 16 MiB allowance (three times
+each source byte length); equivalent Name/string and PDFDocEncoding/UTF-16 text matches.
+Unreadable or over-budget option help refuses rather than counting as empty. Distinct help must be changed in the source
+XFA template, which PdfCraft cannot edit. These edits affect the generated
+AcroForm, not the XFA template, so a later template layout can replace them.
+Field metadata has a separate 16 MiB UTF-8 emission budget (conservatively charging group metadata
+for each option). The forms reader applies its new 16 MiB allowance only to marked XFA dictionaries,
+using three times the source byte length before conversion and at most two owned name copies.
+Shared indirect XFA values count for each field; over-budget XFA values are omitted whole without
+a warning. Ordinary `/TU` keeps its existing decoding behavior, including empty and whitespace text,
+and does not consume this allowance. The inspection reader retains its existing shared allowance;
+ordinary TU is decoded once and cloned for the two output properties.
+Tooltip edits keep direct strings and create no standalone string objects. XFA edits bound all new
+field/option copies to 16 MiB before any mutation (a conservative UTF-16 size estimate); ordinary
+fields without XFA metadata do not acquire this edit limit. Edits also preflight the shared forms-reader
+allowance, including existing prompts and other fields. Charging the larger old/new help protects
+every intermediate script-batch state; this can conservatively refuse edits in already oversized forms.
+The app's accessibility tree does not consume these names yet; mapping disabled speech onto a
+still-named interactive control is deferred. Hovering keeps the original toolTip.
+
+This does not implement assist roles, draw alternative text, tagged structure, subform speech,
+or scripted assist/caption changes. The latter depend on the separate property-write work.
+A non-XFA reader may still fall back to `/T` for a suppressed prompt; these private keys do not
+promise silence in every reader. Static XFA continues using the PDF's existing AcroForm fields.
+Layouts saved by older PdfCraft versions are not automatically migrated; these names are generated
+when the template is next laid out. No existing signed layout is rewritten merely to add names.

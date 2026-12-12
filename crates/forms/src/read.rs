@@ -4,6 +4,11 @@ use super::{DecodeBudget, Dict, Document, Field, FieldKind, ObjRef, Object, PdfS
 /// At most this many `/State` entries of a set-layer-visibility action are read.
 const MAX_LAYER_STATE: usize = 1024;
 
+// Bound decoded XFA assist text across repeated/shared dictionaries before allocating. UTF-8
+// conversion can expand each source byte to three bytes. Field.tooltip and XfaAssist.name
+// share one decode and have at most two owned copies (thus at most twice this allowance).
+pub(crate) const MAX_ASSIST_TEXT_BYTES: usize = 16 << 20;
+
 /// A push button's mouse-up action (`/A`, or `/AA /U`, on the field or its widget).
 fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> Option<af::ButtonAction> {
     // A button PdfCraft generated for an XFA image field (`/PCXfaImage true`, no PDF action):
@@ -508,6 +513,7 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
         roots: listed_roots.iter().copied().collect(),
         path: Vec::new(),
         by_parent,
+        assist_bytes: MAX_ASSIST_TEXT_BYTES,
         scripts: script_budget(),
         values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
     };
@@ -593,6 +599,7 @@ fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<Obj
 /// What one reading of the form's fields has used: the field and widget dictionaries read, the
 /// script budget their actions share, and the budget their value streams share.
 struct Seen {
+    assist_bytes: usize,
     fields: std::collections::HashSet<ObjRef>,
     /// A widget belongs to the first field that lists it, however often it is listed.
     widgets: std::collections::HashSet<ObjRef>,
@@ -746,6 +753,7 @@ fn walk(
                 .and_then(|n| doc.resolve(&n).as_dict().cloned())
                 .and_then(|n| n.iter().map(|(k, _)| name_text(k)).find(|k| k != "Off"));
             Some(Widget {
+                xfa_assist: (w != r && wd.contains(b"PCXfaToolTip")).then(|| read_assist(doc, wd, &mut seen.assist_bytes).1).flatten(),
                 obj: w,
                 page: page_of.get(&w).copied(),
                 rect: [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])],
@@ -807,7 +815,9 @@ fn walk(
     if single {
         selected.truncate(1);
     }
+    let (tooltip, xfa_assist) = read_assist(doc, d, &mut seen.assist_bytes);
     out.push(Field {
+        xfa_assist,
         name: inh.name.clone(),
         obj: r,
         kind,
@@ -820,11 +830,96 @@ fn walk(
         single_value_is_array,
         da: inh.da.clone().unwrap_or_else(|| "/Helv 0 Tf 0 g".into()),
         quadding: inh.q.unwrap_or(0),
-        tooltip: d.get(b"TU").and_then(|o| text_of(&doc.resolve(o))),
+        tooltip,
         widgets,
         actions,
         button,
     });
+}
+
+/// Refuse edits that would silently lose help on the next bounded read. Charge the
+/// larger old/new help for each target so every intermediate script-batch state fits.
+pub(crate) fn check_hover_budget<'a>(
+    doc: &Document,
+    all: &[Field],
+    changes: impl Iterator<Item = (&'a Field, &'a str)>,
+) -> Result<(), super::FormError> {
+    let mut replacements = std::collections::HashMap::new();
+    let mut edited_name = None;
+    for (field, tip) in changes {
+        let mut cost = None;
+        for obj in std::iter::once(field.obj).chain(field.widgets.iter().filter(|w| w.obj != field.obj).map(|w| w.obj)) {
+            if doc.get(obj).as_dict().is_some_and(|d| d.contains(b"PCXfaToolTip")) {
+                // check_hover_edit already bounded this temporary PDF encoding and all copies.
+                let cost = *cost.get_or_insert_with(|| PdfString::text(tip).bytes.len().saturating_mul(3));
+                replacements.entry(obj).and_modify(|c: &mut usize| *c = (*c).max(cost)).or_insert(cost);
+                edited_name = Some(field.name.as_str());
+            }
+        }
+    }
+    let Some(name) = edited_name else { return Ok(()) };
+    let mut total = 0usize;
+    for field in all {
+        for obj in std::iter::once(field.obj).chain(field.widgets.iter().filter(|w| w.obj != field.obj).map(|w| w.obj)) {
+            let object = doc.get(obj);
+            let Some(d) = object.as_dict().filter(|d| d.contains(b"PCXfaToolTip")) else { continue };
+            for key in [b"TU".as_slice(), b"PCXfaToolTip".as_slice()] {
+                let stored = d.get(key).map(|v| doc.resolve(v));
+                let bytes = match stored.as_deref() {
+                    Some(Object::String(s)) => s.bytes.len(),
+                    Some(Object::Name(n)) => n.len(),
+                    _ => 0,
+                };
+                let mut cost = bytes.saturating_mul(3);
+                if key == b"PCXfaToolTip" {
+                    cost = cost.max(replacements.get(&obj).copied().unwrap_or(0));
+                }
+                total = total.saturating_add(cost);
+                if total > MAX_ASSIST_TEXT_BYTES {
+                    return Err(super::FormError::Invalid(format!("{name} would exceed the shared XFA help reading allowance (16 MiB limit)")));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Charge each copy before decoding, including shared strings repeated by hostile field trees.
+pub(crate) fn assist_text(doc: &Document, d: &Dict, key: &[u8], left: &mut usize) -> Option<String> {
+    let object = doc.resolve(d.get(key)?);
+    let bytes = match &*object {
+        Object::String(s) => s.bytes.as_slice(),
+        Object::Name(n) => n.as_slice(),
+        _ => return None,
+    };
+    let cost = bytes.len().saturating_mul(3);
+    if cost > *left {
+        return None;
+    }
+    *left -= cost;
+    help_text(&object)
+}
+
+/// Help is display text; unlike field values, it does not round-trip through name_bytes.
+fn help_text(object: &Object) -> Option<String> {
+    match object {
+        Object::Name(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+        _ => text_of(object),
+    }
+}
+
+fn read_assist(doc: &Document, d: &Dict, left: &mut usize) -> (Option<String>, Option<super::XfaAssist>) {
+    if !d.contains(b"PCXfaToolTip") {
+        // The shared allowance applies only to marked XFA metadata.
+        return (d.get(b"TU").and_then(|o| help_text(&doc.resolve(o))), None);
+    }
+    let name = assist_text(doc, d, b"TU", left);
+    let assist = Some(super::XfaAssist {
+        name: name.clone(),
+        tooltip: assist_text(doc, d, b"PCXfaToolTip", left).unwrap_or_default(),
+        speech_disabled: matches!(&*doc.resolve(d.get(b"PCXfaSpeakDisabled").unwrap_or(&Object::Null)), Object::Bool(true)),
+    });
+    (name, assist)
 }
 
 pub(crate) fn field_flags(doc: &Document, dict: &Dict) -> Option<u32> {

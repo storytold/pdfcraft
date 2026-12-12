@@ -433,7 +433,7 @@ impl Layouter<'_> {
                     continue;
                 }
                 let on = f.items.first().cloned().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
-                let tip = f.tooltip.clone().or_else(|| g.tooltip.clone());
+                let tip = f.tooltip.clone().or_else(|| g.tooltip.as_deref().map(str::to_owned));
                 let chosen = selected.as_deref() == Some(on.as_str());
                 // A group that must be answered makes each of its buttons required, as the group
                 // field they make is.
@@ -445,7 +445,8 @@ impl Layouter<'_> {
                     f
                 };
                 let outer = std::mem::replace(&mut self.views, views);
-                let drawn = self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some((&group, &on, tip, chosen)), sibs.at(i));
+                let drawn =
+                    self.draw_field(f, Rect::new(inner.x + r.x, inner.y + r.y, r.w, r.h), &ctx, Some((&group, &on, tip, chosen, g)), sibs.at(i));
                 self.views = outer;
                 drawn?;
             }

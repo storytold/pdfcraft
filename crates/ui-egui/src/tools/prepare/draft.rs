@@ -213,7 +213,7 @@ impl FieldDraft {
             tab: FieldTab::General,
             // The full name: a dotted name moves the field under those parent fields (#2696).
             name: f.name.clone(),
-            tooltip: f.tooltip.clone().unwrap_or_default(),
+            tooltip: f.hover_tooltip(None).unwrap_or_default().to_owned(),
             caption: f.widgets.get(widget).and_then(|w| w.caption.clone()).unwrap_or_default(),
             read_only: f.read_only(),
             required: f.has(pdfcraft_engine::field_flags::REQUIRED),
