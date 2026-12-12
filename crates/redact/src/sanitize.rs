@@ -548,6 +548,23 @@ fn field_dicts(doc: &Document) -> Vec<(Option<ObjRef>, Dict)> {
     fields
 }
 
+/// Widget and Screen annotations that hold an action (`/A`) and that a full save keeps, but that
+/// neither a page's `/Annots` nor the field walk reaches: one only the structure tree names, or a
+/// widget its parent's `/Kids` leaves out (#9438). The owner sweep follows every reference from the
+/// catalog, so it finds them. Each is listed once, in object order.
+fn unreached_actions(doc: &Document) -> Result<Vec<ObjRef>, RedactError> {
+    let (_, holders) = owners(doc, &[b"A"])?;
+    let listed = listed_annotations(doc);
+    let fields: std::collections::HashSet<ObjRef> = field_dicts(doc).into_iter().filter_map(|(r, _)| r).collect();
+    let found: std::collections::BTreeSet<ObjRef> = holders
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| !listed.contains(r) && !fields.contains(r))
+        .filter(|r| doc.get(*r).as_dict().is_some_and(|d| d.contains(b"A") && matches!(d.name(b"Subtype"), Some(b"Widget" | b"Screen"))))
+        .collect();
+    Ok(found.into_iter().collect())
+}
+
 /// Removes `/A` from every field dictionary, direct ones included: the spec lets a field be
 /// written in place in `/Fields` or `/Kids`, and such a field has no object to update, so the
 /// array that holds it is rewritten instead. Only what changed is written, and an object keeps
@@ -1005,6 +1022,10 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                             .into_iter()
                             .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&r)) && d.contains(b"A") && !d.contains(b"AA"))
                             .count()
+                        // widgets and screens reached neither way (one with `/AA` is counted through it)
+                        + unreached_actions(doc).map_or(0, |found| {
+                            found.into_iter().filter(|r| doc.get(*r).as_dict().is_some_and(|d| !d.contains(b"AA"))).count()
+                        })
                         + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
                         + outline_action_count(doc, &cat)
                 }
@@ -1261,6 +1282,16 @@ pub(crate) fn remove_counted(
         cat.set(b"Names".to_vec(), Object::Dict(n));
     }
     doc.set(root, Object::Dict(cat));
+    // Widgets and screens that hold an action but that neither a page nor the field walk reaches
+    // (#9438). The sweep follows the catalog as written above, so the open action and scripts
+    // removed there no longer count, and a chain of them nested past a walk's depth can't stop it.
+    if which.contains(&Hidden::LinksActionsScripts) {
+        for r in unreached_actions(doc)? {
+            doc.update_dict(r, |d| {
+                d.remove(b"A");
+            })?;
+        }
+    }
     // Metadata, private data, associated files and additional actions on every object that
     // still owns them (the catalog and pages included).
     let keys: Vec<&[u8]> = OWNED.iter().filter(|o| which.contains(&o.0)).map(|o| o.1).collect();
