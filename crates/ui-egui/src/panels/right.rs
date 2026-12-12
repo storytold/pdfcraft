@@ -30,6 +30,10 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     // PLAN: the replies line of Comments and the "{n} pages selected" note of Pages are the first line of those
     // bodies (L-86): `comments_panel::show` (pdf-comments-w12) and `pages::body` (pdf-chrome-w14) draw them.
     let mut result = match panel {
+        RightPanel::ObjectData => {
+            super::object_data::show(app, ui);
+            PanelResult::default()
+        }
         RightPanel::Bookmarks => super::bookmarks::body(app, ui),
         RightPanel::Pages => super::pages::body(app, ui),
         RightPanel::Layers => super::layers::show(app, ui),

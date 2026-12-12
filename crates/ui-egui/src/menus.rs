@@ -62,6 +62,7 @@ pub(crate) const PANELS: &[(RightPanel, &str, &str)] = &[
     (RightPanel::Attachments, "attachments", "Attachments"),
     (RightPanel::Signatures, "signatures", "Signatures"),
     (RightPanel::Accessibility, "accessibility", "Accessibility Checker"),
+    (RightPanel::ObjectData, "object-data", "Object data"),
     (RightPanel::Tags, "tags", "Tags"),
     (RightPanel::Search, "search", "Search"),
     (RightPanel::Compare, "compare", "Compare"),

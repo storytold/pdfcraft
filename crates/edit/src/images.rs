@@ -11,6 +11,8 @@ use std::sync::Arc;
 use crate::EditError;
 use crate::text::{ContentStream, content_streams, joined};
 
+pub mod object_data;
+
 /// The identity of a soft mask (`/SMask`) in the PDF graphics state.
 #[derive(Clone, Debug)]
 pub(crate) struct MaskIdentity {

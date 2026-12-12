@@ -528,6 +528,29 @@ impl Automation {
         Ok(json!({ "count": count, "tags": tags, "next": next }))
     }
 
+    pub(crate) fn page_object_data(&self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let doc = self.doc(a)?;
+        if !doc.allows_copying() {
+            return Err(failed("the document does not allow copying object data"));
+        }
+        let data = doc.object_data_job(page)().map_err(failed)?;
+        let picked = match (a.opt_num("x")?, a.opt_num("y")?) {
+            (Some(x), Some(y)) => data.hit([x, y]),
+            (None, None) => None,
+            _ => return Err(ToolError::InvalidArgs("give both x and y to select an object".into())),
+        };
+        let objects: Vec<_> = data
+            .objects
+            .iter()
+            .map(|object| {
+                let properties: Vec<_> = object.properties.iter().map(|(name, value)| json!({"name":name,"value":value})).collect();
+                json!({"title":object.title,"bounds":object.bounds,"properties":properties})
+            })
+            .collect();
+        Ok(json!({"page":page+1,"objects":objects,"selected":picked}))
+    }
+
     pub(crate) fn accessibility_tag_content(&self, a: &Args) -> Result<Value> {
         let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
         let generation =

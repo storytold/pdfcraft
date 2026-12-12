@@ -4620,6 +4620,35 @@ fn accessibility_check_report_and_fixes_through_tools() {
 }
 
 #[test]
+fn object_data_tool_selects_a_vector_without_changing_the_document() {
+    let dir = workdir("object-data");
+    let mut a = auto(&dir);
+    // Original synthetic plan with a rectangular valve symbol and a formatted pressure value.
+    let stream = stream_object("<<", "/Figure << /MCID 0 >> BDC 10 20 40 30 re f EMC");
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /MarkInfo << /UserProperties true >> /StructTreeRoot 5 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /StructParents 0 >> endobj
+4 0 obj {stream} endobj
+5 0 obj << /Type /StructTreeRoot /K 6 0 R /ParentTree << /Nums [0 [6 0 R]] >> >> endobj
+6 0 obj << /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 0 /T (Valve)
+  /A << /O /UserProperties /P [<< /N (Pressure) /V 40 /F (40 psi) >>] >> >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+    );
+    std::fs::write(dir.join("valve.pdf"), pdf).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"valve.pdf"}))["doc"].clone();
+    let hit = ok(&mut a, "page_object_data", json!({"doc":doc,"page":1,"x":35,"y":25}));
+    let object = &hit["objects"][hit["selected"].as_u64().unwrap() as usize];
+    assert_eq!(object["title"], "Valve");
+    assert_eq!(object["properties"], json!([{"name":"Pressure","value":"40 psi"}]));
+    let miss = ok(&mut a, "page_object_data", json!({"doc":doc,"page":1,"x":60,"y":70}));
+    assert!(miss["selected"].is_null());
+    assert_eq!(ok(&mut a, "doc_info", json!({"doc":doc}))["document"]["dirty"], false);
+}
+
+#[test]
 fn accessibility_figure_tags_and_alternative_text_through_tools() {
     let dir = workdir("a11y-figures");
     let mut a = auto(&dir);

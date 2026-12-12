@@ -186,6 +186,7 @@ fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
     let Some((_, id)) = app.active_ids() else { return false };
     let Some(doc) = app.session.get(id) else { return false };
     match panel {
+        crate::RightPanel::ObjectData => doc.has_object_data(),
         crate::RightPanel::Bookmarks => !doc.info.outline.is_empty(),
         crate::RightPanel::Layers => !doc.info.layers.is_empty(),
         _ => false,
@@ -237,6 +238,9 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         PASTE => has_doc,
         SELECT_ALL | DELETE => has_doc || app.combine_showing() && !app.combine_draft.is_empty(),
         id if id.starts_with("view.zoom.") || id.starts_with("view.rotate.") => has_doc,
+        PANEL if menus::panel(command) == Some(crate::RightPanel::ObjectData) => {
+            app.right() == Some(crate::RightPanel::ObjectData) || doc.is_some_and(|d| d.has_object_data())
+        }
         PANEL => menus::panel(command).is_some(),
         id => enabled_id(id),
     }
