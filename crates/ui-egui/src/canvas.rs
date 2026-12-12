@@ -322,6 +322,8 @@ pub struct PageSession {
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
     pub(crate) text_queue: Option<JobQueue<usize, cache::TextOutcome>>,
+    /// The renderer the text layers read on the UI thread share (the web).
+    pub(crate) text_renderer: cache::InlineTextRenderer,
     /// Highlight existing fields: the app's preference when the view was opened.
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
@@ -445,6 +447,7 @@ impl PageSession {
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
+            text_renderer: Default::default(),
             highlight_fields,
             flash: None,
             compare_marks: Vec::new(),
@@ -2008,7 +2011,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
-    view.want_text(&app.session, &visible_pages, &rest_pages);
+    view.want_text(&app.session, &visible_pages, &rest_pages, cfg!(target_arch = "wasm32"));
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.

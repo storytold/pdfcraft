@@ -695,6 +695,166 @@ fn fox_pages_pdf() -> Vec<u8> {
     bytes
 }
 
+/// The fox document open in an app whose text layers are read as on the web: no lanes, the canvas pass reads one
+/// itself. `wakes` counts the passes the reads ask for.
+fn web_text_app(wakes: Option<Arc<std::sync::atomic::AtomicUsize>>) -> PdfCraftApp {
+    use craft::host::{InlineJobs, Wake};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let wake = wakes.map_or_else(Wake::none, |wakes| {
+        Wake::new(move || {
+            wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })
+    });
+    app.views[0].session.text_queue = Some(JobQueue::new(Arc::new(InlineJobs), wake, QueueOptions { lanes: 0, ..Default::default() }));
+    app
+}
+
+/// On the web Find reaches every page, a page per pass with no other input: the page in view is read in the pass that
+/// shows it, a page scrolled into view goes before the search's older demand, and each read asks for the next pass.
+#[test]
+fn inline_text_layers_wake_find_one_page_at_a_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let mut app = web_text_app(Some(wakes.clone()));
+    let view = &mut app.views[0];
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let pages = view.page_count;
+    let (visible, rest) = text_demand(view, 0..1, false);
+    view.want_text(&app.session, &visible, &rest, true);
+    assert!(view.has_page_text(0), "the page in view is read in the pass that shows it");
+    assert!(!view.has_page_text(1), "a pass reads one page");
+    let asked = wakes.load(Ordering::Relaxed);
+    assert!(asked > 0, "the read asks for the next pass");
+    // Scrolled to the last page: it goes before the second page, which the search asked for first.
+    let (visible, rest) = text_demand(view, pages - 1..pages, false);
+    view.want_text(&app.session, &visible, &rest, true);
+    assert!(view.has_page_text(pages - 1) || view.session.text_failed.contains(&(pages - 1)), "the page scrolled into view is read next");
+    assert!(!view.has_page_text(1), "the search's older demand waits");
+    assert!(wakes.load(Ordering::Relaxed) > asked, "each read asks for the next pass");
+    for _ in 2..pages {
+        let (visible, rest) = text_demand(view, pages - 1..pages, false);
+        view.want_text(&app.session, &visible, &rest, true);
+    }
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "Find completes across all pages, including the blank one");
+}
+
+#[test]
+fn page_invalidation_does_not_revive_an_inline_text_layer() {
+    let mut app = web_text_app(None);
+    let view = &mut app.views[0];
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "the inline layer is already installed before later canvas actions");
+
+    view.page_changed(0);
+    assert!(!view.has_page_text(0), "the edit invalidated the installed layer");
+    view.want_text(&app.session, &[], &[], true);
+    assert!(!view.has_page_text(0), "the next pass cannot restore the invalidated layer without demanding it again");
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "fresh demand re-extracts the invalidated layer");
+}
+
+/// The web's reads share one renderer; after an edit a page is read from the document as it is now, not as the
+/// renderer first opened it.
+#[test]
+fn web_text_layers_read_the_edited_document() {
+    let ctx = &egui::Context::default();
+    let mut app = web_text_app(None);
+    app.views[0].want_text(&app.session, &[0], &[], true);
+    assert!(app.views[0].session.texts.get(&0).is_some_and(|t| !t.glyphs.is_empty()), "the first page holds its word");
+    // The two pages with text go: the blank one is the first page now.
+    assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1] }));
+    let view = &mut app.views[0];
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0) || view.session.text_failed.contains(&0), "the first page is read again");
+    assert!(view.session.texts.get(&0).is_none_or(|t| t.glyphs.is_empty()), "the read took the edited document");
+}
+
+/// Natively the canvas pass reads no layer itself: the lanes do, and their layers still reach Find.
+#[test]
+fn native_text_layers_still_submit_all_find_demand_to_workers() {
+    use craft::host::{ManualJobs, Wake};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let view = &mut app.views[0];
+    let jobs = Arc::new(ManualJobs::new());
+    view.session.text_queue = Some(JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, ..Default::default() }));
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let (visible, rest) = text_demand(view, 0..1, false);
+    view.want_text(&app.session, &visible, &rest, false);
+    assert!(view.session.texts.is_empty() && view.session.text_failed.is_empty(), "the pass read nothing itself");
+    jobs.run_all();
+    view.want_text(&app.session, &visible, &rest, false);
+    assert!((0..view.page_count).all(|p| view.has_page_text(p)), "every page Find asked for was read");
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "the lanes' layers reach Find");
+}
+
+/// The fox document's app as on the web (text layers and copies run by the app, a page per pass), with what reaches
+/// its clipboard.
+fn web_copy_app() -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    use craft::host::{InlineJobs, Wake};
+    use craft::platform::clipboard::{Clipboard, EventClipboard, TEXT};
+
+    let mut app = web_text_app(None);
+    let copied: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let record = copied.clone();
+    app.clipboard = Clipboard::new(EventClipboard::new(
+        || 0,
+        move |flavors| {
+            let text = flavors.iter().find(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
+            record.lock().unwrap().extend(text);
+            Ok(0)
+        },
+    ));
+    app.text_copies = JobQueue::new(Arc::new(InlineJobs), Wake::none(), QueueOptions { lanes: 0, ..Default::default() });
+    app.text_copies_inline = true;
+    (app, copied)
+}
+
+/// Runs passes' ends until the clipboard gets something, at most one per page; how many it took.
+fn passes_to_clipboard(app: &mut PdfCraftApp, copied: &std::sync::Mutex<Vec<String>>) -> usize {
+    let ctx = egui::Context::default();
+    let mut passes = 0;
+    while copied.lock().unwrap().is_empty() && passes < app.views[0].page_count {
+        app.drain_text_copies(&ctx);
+        passes += 1;
+    }
+    passes
+}
+
+/// On the web, Copy after Select All of a document whose pages are not read yet reaches the clipboard: the app reads
+/// a page per pass and puts the whole text there once the last is read.
+#[test]
+fn web_copy_of_select_all_on_unread_pages_reaches_the_clipboard() {
+    let (mut app, copied) = web_copy_app();
+    app.views[0].session.all_text = true;
+    assert!(app.views[0].session.texts.is_empty(), "no page is read yet");
+    assert!(app.execute(&egui::Context::default(), "edit.copy"));
+    let passes = passes_to_clipboard(&mut app, &copied);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "the whole document's text, once");
+    assert!(passes > 1, "no pass read the whole document");
+}
+
+/// On the web, Copy of a selection across pages, one of them not read yet, reaches the clipboard with each page's part.
+#[test]
+fn web_copy_of_a_selection_across_an_unread_page_reaches_the_clipboard() {
+    let (mut app, copied) = web_copy_app();
+    app.views[0].want_text(&app.session, &[0], &[], true);
+    assert!(app.views[0].has_page_text(0) && !app.views[0].has_page_text(1));
+    app.views[0].session.text.selection = Some(TextSelection::new(0, craft::pages::ui::TextSpan::run(0, 1, 2)));
+    assert!(app.views[0].selection_waits_for_text().is_some(), "the selection waits for its second page");
+    assert!(app.execute(&egui::Context::default(), "edit.copy"));
+    passes_to_clipboard(&mut app, &copied);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "both pages' parts");
+}
+
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was
 /// read but holds no match (the third) neither takes part in the step nor stops it.
 #[test]

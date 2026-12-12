@@ -558,7 +558,10 @@ pub struct PdfCraftApp {
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
-    pub(crate) text_copies: Queue<DocId, String>,
+    pub(crate) text_copies: Queue<DocId, state::CopyStep>,
+    /// `text_copies` has no lanes (the web): the app runs its job itself, a page read per pass
+    /// ([`PdfCraftApp::drain_text_copies`]).
+    pub(crate) text_copies_inline: bool,
     /// Reveal-in-file-manager calls, which can block on a slow mount; their failures are shown by `drain_reveals`.
     pub(crate) reveal_jobs: Queue<std::path::PathBuf, Result<(), String>>,
     pub unlock_prompt: Option<UnlockPrompt>,
