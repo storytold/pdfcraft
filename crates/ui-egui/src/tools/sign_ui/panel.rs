@@ -252,13 +252,11 @@ fn line_row<'a>(s: &SignatureInfo, child: &'a Child, action: &'a RefCell<Option<
                 }
             })
         }
-        Child::Button(label, request) => {
-            row(Label::Empty).accessible_name(tl!("Signature actions")).trailing_field(Button::new(label.clone()), move |out| {
-                if out.clicked() {
-                    *action.borrow_mut() = Some(request.clone());
-                }
-            })
-        }
+        Child::Button(label, request) => row(Label::Empty).accessible_name(label.as_str()).trailing_field(Button::new(label.clone()), move |out| {
+            if out.clicked() {
+                *action.borrow_mut() = Some(request.clone());
+            }
+        }),
     }
 }
 
