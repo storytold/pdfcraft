@@ -468,13 +468,28 @@ impl Page<'_> {
         // the run overshoots the sides where a cross's arm thickens a corner and falls short
         // where a side's outer column is faint at the corner (on a scanned form the corner is
         // faint through the whole stroke, so the outer column is told by nothing but its place).
-        // The sides are the shape's width: the bottom stroke is measured across them, and the
-        // paper beside the square from them. A stroke no wider than the margin standing against
-        // a side, no taller than it, is taken for the side's own ragged edge (see the module doc).
+        // In each row the edge is reached from the side's own ink under the run's end, column by
+        // column outward for at most the ragged margin, never across paper: a stroke a column off
+        // the side is a neighbour for the clear test below to judge, where a stroke against the
+        // side, no wider than the margin and no taller than the side, is taken for the side's own
+        // ragged edge (see the module doc). The sides are the shape's width: the bottom stroke is measured across
+        // them, and the paper beside the square from them.
         let between = y + thick + 1..(y + side).saturating_sub(thick + 1);
-        let left_edge = between.clone().filter_map(|row| (x0.saturating_sub(RAGGED)..=x0 + RAGGED).find(|&x| self.ink(x, row))).min().unwrap_or(x0);
-        let right_edge =
-            between.filter_map(|row| (x1.saturating_sub(RAGGED + 1)..x1 + RAGGED).rev().find(|&x| self.ink(x, row))).max().map_or(x1, |x| x + 1);
+        let left_edge = between
+            .clone()
+            .filter_map(|row| {
+                let start = (x0..=x0 + RAGGED).find(|&x| self.ink(x, row))?;
+                Some((start.saturating_sub(RAGGED)..start).rev().take_while(|&x| self.ink(x, row)).last().unwrap_or(start))
+            })
+            .min()
+            .unwrap_or(x0);
+        let right_edge = between
+            .filter_map(|row| {
+                let start = (x1.saturating_sub(RAGGED + 1)..x1).rev().find(|&x| self.ink(x, row))?;
+                Some((start + 1..start + 1 + RAGGED).take_while(|&x| self.ink(x, row)).last().unwrap_or(start) + 1)
+            })
+            .max()
+            .unwrap_or(x1);
         let span = right_edge - left_edge;
         // The sides are strokes, not the edges of a filled area or a letter's bowl: as thin
         // as the top, and the ink between them is paper for the most part.
@@ -674,6 +689,37 @@ mod tests {
         let out = erased(&img, WORD).expect("the first checkbox is erased");
         assert_eq!(ink_in(&out, 10, 10, 80, 70), 0, "the first checkbox and the end of its tick");
         assert_eq!(ink_in(&out, 115, 15, 160, 75), ink_in(&img, 115, 15, 160, 75), "the second checkbox and the stem are left as they are");
+    }
+
+    /// A stroke a column of paper away from a side is a neighbour, not the side's ragged edge
+    /// (CodeRabbit on #9600): the side's edge is found by following its own ink outward from
+    /// the top run, never across paper. Here the stem stands one column off the right side and
+    /// is as tall as a label; the square fails the clear-beside test and both stay (at 4a30e8fa6
+    /// the window took the stem for the edge and the erasure, seeded on it, took the stem).
+    #[test]
+    fn a_stem_a_column_off_the_side_is_not_its_edge() {
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 51, 36, 1, 18, 0);
+        assert!(erase_squares(&img.0, 200, 100, 1, WORD).is_none(), "the square is no checkbox while a stroke stands a column off its side");
+        // Two columns off, the same.
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 52, 36, 1, 18, 0);
+        assert!(erase_squares(&img.0, 200, 100, 1, WORD).is_none());
+    }
+
+    /// A label whose first stem stands against the square's side with no paper between
+    /// (CodeRabbit on #9600, from #9560): a 4 px stem 26 px tall at the side. The square is
+    /// left whole with the stem, as the README says: the paper beside a square is the one
+    /// test that tells a checkbox from a bold capital shaped like one, which stands at letter
+    /// spacing from its neighbours, and a label at no spacing at all looks the same from here.
+    #[test]
+    fn a_label_stem_against_the_side_leaves_the_square_and_the_label() {
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        fill(&mut img, 50, 32, 4, 26, 0);
+        assert!(erase_squares(&img.0, 200, 100, 1, WORD).is_none(), "the square is no checkbox while the label touches it");
     }
 
     #[test]
