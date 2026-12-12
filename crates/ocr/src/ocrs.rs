@@ -187,8 +187,9 @@ impl Ocr {
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
         let found = self.detect_words(&rgb, width, height, &input)?;
-        let (input, found) = self.without_squares(&rgb, width, height, input, found)?;
+        let (input, found, blank) = self.without_squares(&rgb, width, height, input, found)?;
         let mut lines = self.engine.find_text_lines(&input, &found);
+        strip_blank(&mut lines, &blank);
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
@@ -211,12 +212,15 @@ impl Ocr {
     }
 
     /// The page without its checkbox squares, prepared again, with the word boxes found — each
-    /// box that held a square shrunk to the ink left in it, or dropped when nothing is left — or the page and the boxes as they
-    /// are when it has no squares (or no words): a square is read as a letter otherwise, and
-    /// glued to the label beside it (`crate::squares`). The squares are measured against the
-    /// median height of the words found, and the words are read again from this input in the
-    /// boxes already found: finding them again would cost a second detection for boxes that
-    /// differ little.
+    /// box that held a square shrunk to the ink left in it — and the boxes that held a square
+    /// and nothing else (`blank`); or the page and the boxes as they are, and no blank boxes,
+    /// when it has no squares (or no words): a square is read as a letter otherwise, and glued
+    /// to the label beside it (`crate::squares`). The squares are measured against the median
+    /// height of the words found, and the words are read again from this input in the boxes
+    /// already found: finding them again would cost a second detection for boxes that differ
+    /// little. A blank box stays among the boxes while the lines are grouped and leaves them
+    /// before the words are read ([`strip_blank`]): the recogniser reads a blank box as a
+    /// stray `?`, and a box that is gone no longer parts the words either side of it.
     fn without_squares(
         &self,
         rgb: &[u8],
@@ -224,30 +228,37 @@ impl Ocr {
         height: u32,
         page: ocrs::OcrInput,
         found: Vec<RotatedRect>,
-    ) -> Result<(ocrs::OcrInput, Vec<RotatedRect>), OcrError> {
+    ) -> Result<(ocrs::OcrInput, Vec<RotatedRect>, Vec<RotatedRect>), OcrError> {
         let mut heights: Vec<f32> = found.iter().map(RotatedRect::height).filter(|h| h.is_finite() && *h > 0.0).collect();
         heights.sort_by(f32::total_cmp);
-        let Some(&word_height) = heights.get(heights.len() / 2) else { return Ok((page, found)) };
+        let Some(&word_height) = heights.get(heights.len() / 2) else { return Ok((page, found, Vec::new())) };
         let area = (width as usize).checked_mul(height as usize).filter(|&a| a > 0);
         let channels = area.and_then(|a| rgb.len().is_multiple_of(a).then(|| rgb.len() / a)).unwrap_or(0);
-        let Some(erased) = crate::squares::erase_squares(rgb, width, height, channels, word_height) else { return Ok((page, found)) };
+        let Some(erased) = crate::squares::erase_squares(rgb, width, height, channels, word_height) else { return Ok((page, found, Vec::new())) };
         let pixel = |v: f32| v.max(0.0).round() as usize;
         // A box that held a square shrinks to the ink left in it; a box that held nothing
-        // else goes, since the recogniser reads a blank box as a stray `?`.
+        // else is blank.
+        let mut blank = Vec::new();
         let found = found
             .into_iter()
-            .filter_map(|word| {
+            .map(|word| {
                 let r = word.bounding_rect();
                 let rect = [pixel(r.left()), pixel(r.top()), pixel(r.right()), pixel(r.bottom())];
                 if !erased.touches(rect) {
-                    return Some(word);
+                    return word;
                 }
-                shrink_to_ink(&word, crate::squares::ink_pixels(&erased.pixels, width, channels, erased.threshold, rect)?)
+                match crate::squares::ink_pixels(&erased.pixels, width, channels, erased.threshold, rect).and_then(|ink| shrink_to_ink(&word, ink)) {
+                    Some(shrunk) => shrunk,
+                    None => {
+                        blank.push(word);
+                        word
+                    }
+                }
             })
             .collect();
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(&erased.pixels, (width, height)).map_err(|e| err(&e))?;
-        Ok((self.engine.prepare_input(source).map_err(|e| err(&e))?, found))
+        Ok((self.engine.prepare_input(source).map_err(|e| err(&e))?, found, blank))
     }
 
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
@@ -340,6 +351,31 @@ impl Recognizer for OcrsRecognizer {
     }
 }
 
+/// Takes the blank boxes (the ones that held a checkbox square and nothing else) out of the
+/// lines grouped with them, and drops a line left empty. The boxes are grouped into lines with
+/// the blank ones among them, as the page reads, because the boxes set the gaps: ocrs chains a
+/// word to the next on its right whatever the gap between them unless a column break lies
+/// between, and a column break is an empty rectangle at least three times the median word gap
+/// wide. With a checkbox a millimetre before every label the median gap is that millimetre, and
+/// the column gaps of a form count as breaks; without the blank boxes the only gaps left are
+/// the column gaps themselves, no break is wide enough, and the labels of a row chain into one
+/// line across the page, so the recogniser reads the paper between them: on a three-column
+/// form at 150 dpi, 20 lines of 15,900 px in place of 60 lines of 6,400 px, two and a half
+/// times the recogniser's work, and a stray mark where a line crosses a gap.
+fn strip_blank(lines: &mut Vec<Vec<RotatedRect>>, blank: &[RotatedRect]) {
+    if blank.is_empty() {
+        return;
+    }
+    let same = |a: &RotatedRect, b: &RotatedRect| {
+        let (ca, cb) = (a.center(), b.center());
+        (ca.x - cb.x).abs() < 0.5 && (ca.y - cb.y).abs() < 0.5 && (a.width() - b.width()).abs() < 0.5 && (a.height() - b.height()).abs() < 0.5
+    };
+    for line in lines.iter_mut() {
+        line.retain(|word| !blank.iter().any(|b| same(b, word)));
+    }
+    lines.retain(|line| !line.is_empty());
+}
+
 /// `word` shrunk to the ink pixels (`x`, `y`) of `ink` that lie in it, measured along the
 /// word's own axes so a turned word keeps its length, with [`squares::RAGGED`](crate::squares::RAGGED)
 /// pixels around that ink and no larger than `word`; `None` when none of the ink lies in it.
@@ -373,6 +409,29 @@ mod tests {
     use rten_imageproc::Vec2;
 
     use super::*;
+
+    /// A blank box (a checkbox square erased with nothing left) leaves the line it was grouped
+    /// in before the words are read, the other words of the line stay, and a line of blank boxes
+    /// alone goes. (That the blank boxes keep the lines apart while they are grouped is ocrs's
+    /// doing, through the median word gap; see `strip_blank`.)
+    #[test]
+    fn a_blank_box_leaves_the_line_it_was_grouped_in() {
+        let up = Vec2::from_xy(0.0, -1.0);
+        let word = |x: f32, y: f32| RotatedRect::new(PointF::from_yx(y, x), up, 60.0, 16.0);
+        let square = |x: f32, y: f32| RotatedRect::new(PointF::from_yx(y, x), up, 18.0, 18.0);
+        let (label, box_before, label2, lone) = (word(100.0, 50.0), square(200.0, 51.0), word(260.0, 50.0), square(400.0, 120.0));
+        // The lines ocrs grouped with the blank boxes among the words.
+        let mut lines = vec![vec![label], vec![box_before, label2], vec![lone]];
+        strip_blank(&mut lines, &[box_before, lone]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0].len(), 1);
+        assert_eq!(lines[1].len(), 1);
+        assert!((lines[1][0].center().x - 260.0).abs() < 0.01);
+        // Nothing blank: the lines stand.
+        let mut same = vec![vec![label, label2]];
+        strip_blank(&mut same, &[]);
+        assert_eq!(same[0].len(), 2);
+    }
 
     /// A word box shrinks to the ink left in it along its own axes: a word turned 90°, 40 px long
     /// and 6 px high, keeps its length; the same ink upright gives the same box turned.

@@ -63,11 +63,24 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   neighbours at letter spacing) and mostly paper inside (`squares`) takes the paper grey inside it, together with the cross or
   tick drawn to its frame, and the words are read again from that copy in the boxes found, each
   box that held a square shrunk to the ink left in it along the word's own axes, so a turned
-  word keeps its length. Ink in the square that does not touch the frame, corner to corner
-  included, stays and is read on its own, since a letter boxed as a drawing's datum symbol is
-  the same shape; letters, filled squares, frames and cells are kept, a letter against a square
-  leaves both as they are, and a page without squares is read as it is. The page itself is
-  untouched; the square's state (empty or ticked) is not yet reported.
+  word keeps its length; a box that held a square and nothing else stays among the boxes while
+  the lines are grouped, so the labels either side of it do not chain into one line across the
+  page, and leaves them before the words are read. Ink in the square that does not touch the frame, corner to corner
+  included, stays and is read on its own when it stands upright (half or more of it in vertical
+  or horizontal runs), since a letter boxed as a drawing's datum symbol is the same shape; a
+  tick or a typed X that stops short of the frame is a mark and goes with it. A square whose
+  frame is touched by a digit or a letter is no checkbox and is left whole, frame and all: a
+  drawing's support number or revision index sits in a frame drawn through the glyph's
+  extremes, and the glyph is told from a cross or a tick drawn to the frame by meeting a side in
+  its middle half, staying inside the frame and running upright, where a cross meets the
+  corners on diagonals (half or more of its pixels in diagonal runs) and a tick runs out of the
+  square or on a diagonal; a boxed X, and letters made mostly of diagonals, still go with the
+  frame. The paper wanted beside a checkbox is counted from its sides, not from the ends of its
+  top stroke, which a cross's arms stretch at the corners and a faint corner leaves short; a
+  bottom stroke a pixel short at a ragged corner is still a stroke. Letters, filled squares, frames and
+  cells are kept, a letter against a square leaves both as they are (a stroke no wider than the ragged margin and no taller than the side, standing against it, is taken for the frame's own ragged edge), and a page without squares
+  is read as it is. The page itself is untouched; the square's state (empty or ticked) is not
+  yet reported.
 - **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
   normalization to 300 (only when one of the steps below is on, since they are calibrated for
   it; with all of them off the raster is read exactly as rendered, and a scan at or above 300

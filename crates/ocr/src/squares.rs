@@ -13,9 +13,19 @@
 //! the words are read again from the cleaned image, in the boxes already found — each box that
 //! held a square shrunk to the ink left in it ([`ink_bounds`]), since the recogniser reads a
 //! blank third of a box as a stray `?` — so a label boxed with its checkbox reads as the label
-//! alone. Ink in the square that does not touch its outline stays: a letter boxed as a
-//! drawing's datum symbol, or a form's keyed option, is the same shape as a checkbox and is
-//! read on its own once the frame is gone. Letters are not squares: the bowl of a small letter
+//! alone. Ink in the square that does not touch its outline stays when it stands upright
+//! ([`UPRIGHT_SHARE`] of it in vertical or horizontal runs): a letter boxed as a drawing's
+//! datum symbol, or a form's keyed option, is the same shape as a checkbox and is read on its
+//! own once the frame is gone; a tick or a typed X that stops short of the frame is a mark,
+//! and goes with it. A square whose frame is touched by a digit or a letter is not a checkbox
+//! at all and is left whole: a drawing's support number or revision index sits in a square
+//! frame drawn through the glyph's extremes, so erasing what touches the frame would erase the
+//! glyph. Such ink is told from a cross or a tick drawn to the frame by where and how it
+//! meets it: a glyph stands upright, meets a side in its middle half ([`MID_SIDE`]) and keeps
+//! within the frame, with more of its ink upright than on diagonals, where a cross runs to the
+//! corners on diagonals ([`DIAGONAL_SHARE`] of its pixels in diagonal runs, [`DIAGONAL_RUN`])
+//! and a tick drawn to the frame runs out of it, on a diagonal, or on a slant with little of it
+//! upright. Letters are not squares: the bowl of a small letter
 //! is seven tenths of a word height at most; a capital O or D bulges past any row that could
 //! be its top stroke, where a square's stroke is its edge, with paper beyond it; a filled
 //! square (a bullet, a black cell) is not hollow; a table's cells are bounded by rules many
@@ -23,7 +33,9 @@
 //! an E whose serifs close it) has its neighbours at letter spacing, a fifth of a word height,
 //! where a checkbox has [`CLEAR_BESIDE`] word heights of paper on each side. A ragged edge, or
 //! a tick's tail a few pixels out of the square, goes with the square; a letter against the
-//! square, with no paper between, leaves both as they are.
+//! square, with no paper between, leaves both as they are, unless its stroke is no wider than
+//! the ragged margin and no taller than the side, which a scanned frame's own faint outer
+//! column also looks like: that stroke is taken for the frame's edge and goes with it.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! squares as they are.
 
@@ -57,6 +69,23 @@ const OUTSIDE_INK_MAX: usize = 10;
 const CLEAR_BESIDE: f32 = 0.25;
 /// How many pixels a scan's edges stray, which the sides and the corners are allowed.
 pub(crate) const RAGGED: usize = 2;
+/// A pixel lies on a diagonal stroke when the ink running through it along a diagonal is at
+/// least this ratio (three to two) of the ink running through it along the row or the column:
+/// a stroke within some sixteen degrees of a diagonal. A cross's arms are diagonals; a
+/// digit's stems, bars and bowls, and a 7's leg, are not.
+const DIAGONAL_RUN: (usize, usize) = (3, 2);
+/// The share of the ink touching a frame, in percent, that lies on diagonal strokes for the ink
+/// to be a mark (a cross, a tick drawn to the frame) and not a glyph: a cross measures 85 or
+/// more on scans, a framed digit or letter 22 or less.
+const DIAGONAL_SHARE: usize = 50;
+/// The share of the ink floating inside a checkbox, in percent, that lies on vertical or
+/// horizontal strokes (longer along the row or the column than along a diagonal) for the ink
+/// to be a glyph that is kept: a letter measures 58 or more on scans, a tick or a typed X 24
+/// or less.
+const UPRIGHT_SHARE: usize = 50;
+/// The middle half of a side, from a quarter to three quarters of its length: a glyph framed
+/// through its extremes meets a side there, a cross meets the sides at the corners.
+const MID_SIDE: (usize, usize) = (1, 4);
 /// Ink is darker than this percentage of the paper's grey (the page's median).
 const INK_PERCENT: u32 = 60;
 
@@ -73,6 +102,17 @@ impl Erased {
     pub fn touches(&self, rect: [usize; 4]) -> bool {
         self.squares.iter().any(|s| s.x0 < rect[2] && rect[0] < s.x1 && s.y0 < rect[3] && rect[1] < s.y1)
     }
+}
+
+/// Whether a pixel lies on one edge of a square's rim.
+type OnEdge<'a> = Box<dyn Fn(usize, usize) -> bool + 'a>;
+
+/// The ink joined to a square's frame ([`Page::joined`]): its pixels, the set of them (for
+/// telling the ink that floats inside the square), and whether it leads out of the margin.
+struct Joined {
+    pixels: Vec<(usize, usize)>,
+    seen: std::collections::HashSet<(usize, usize)>,
+    escaped: bool,
 }
 
 /// Erase the checkbox squares of `pixels` (`width` × `height`, `channels` 1 or 3 bytes a pixel,
@@ -193,6 +233,12 @@ impl Square {
         self.contains(x, y) && (x < self.x0 + t || x + t >= self.x1 || y < self.y0 + t || y + t >= self.y1)
     }
 
+    /// Whether (`x`, `y`) is inside the square past a `rim` of pixels from each side: beyond
+    /// the stroke and its ragged edge, where ink is the frame's content, not the frame.
+    fn inner(&self, x: usize, y: usize, rim: usize) -> bool {
+        x >= self.x0 + rim && x + rim < self.x1 && y >= self.y0 + rim && y + rim < self.y1
+    }
+
     /// Whether (`x`, `y`) is in the square or within its ragged margin: the run on the next
     /// row of a stroke is the same square, a pixel longer or shorter.
     fn contains_about(&self, x: usize, y: usize) -> bool {
@@ -235,6 +281,129 @@ impl Page<'_> {
         (0..cap).take_while(|&k| self.ink(x + k, y)).count()
     }
 
+    /// The ink running through (`x`, `y`) along (`dx`, `dy`), both ways, counted up to `cap`
+    /// each way.
+    fn run_through(&self, x: usize, y: usize, dx: isize, dy: isize, cap: usize) -> usize {
+        let mut n = 1;
+        for sign in [1isize, -1] {
+            for k in 1..=cap as isize {
+                let (Some(nx), Some(ny)) = (x.checked_add_signed(sign * k * dx), y.checked_add_signed(sign * k * dy)) else { break };
+                if !self.ink(nx, ny) {
+                    break;
+                }
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// How many of `pixels` lie on diagonal strokes ([`DIAGONAL_RUN`]) and how many on upright
+    /// ones (longer along the row or the column than along either diagonal), runs counted up
+    /// to `cap`.
+    fn strokes(&self, pixels: &[(usize, usize)], cap: usize) -> (usize, usize) {
+        let (mut diagonal, mut upright) = (0, 0);
+        for &(x, y) in pixels {
+            let straight = self.run_through(x, y, 1, 0, cap).max(self.run_through(x, y, 0, 1, cap));
+            let slant = self.run_through(x, y, 1, 1, cap).max(self.run_through(x, y, 1, -1, cap));
+            if slant * DIAGONAL_RUN.1 >= straight * DIAGONAL_RUN.0 {
+                diagonal += 1;
+            }
+            if straight > slant {
+                upright += 1;
+            }
+        }
+        (diagonal, upright)
+    }
+
+    /// The ink joined to a square's frame: every ink pixel reached from the stroke through
+    /// eight neighbours — the stroke itself, its ragged edge, a cross or a tick drawn to it, a
+    /// glyph the frame runs through — within the square and its margin of `thick + RAGGED`
+    /// pixels around it, and whether that ink leads out of the margin (a stroke drawn well out
+    /// of the square). Touching counts corner to corner, so a tick one pixel thin drawn to the
+    /// frame is joined to it.
+    fn joined(&self, square: &Square) -> Joined {
+        let margin = square.thick + RAGGED;
+        let (bx0, by0) = (square.x0.saturating_sub(margin), square.y0.saturating_sub(margin));
+        let (bx1, by1) = ((square.x1 + margin).min(self.w), (square.y1 + margin).min(self.h));
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for y in square.y0..square.y1 {
+            for x in square.x0..square.x1 {
+                if square.on_outline(x, y) && self.ink(x, y) && seen.insert((x, y)) {
+                    stack.push((x, y));
+                }
+            }
+        }
+        let mut pixels = Vec::new();
+        let mut escaped = false;
+        while let Some((x, y)) = stack.pop() {
+            pixels.push((x, y));
+            let (left, up) = (x.wrapping_sub(1), y.wrapping_sub(1));
+            for (nx, ny) in [(left, up), (x, up), (x + 1, up), (left, y), (x + 1, y), (left, y + 1), (x, y + 1), (x + 1, y + 1)] {
+                if !self.ink(nx, ny) || !seen.insert((nx, ny)) {
+                    continue;
+                }
+                if nx < bx0 || ny < by0 || nx >= bx1 || ny >= by1 {
+                    escaped = true;
+                } else {
+                    stack.push((nx, ny));
+                }
+            }
+        }
+        Joined { pixels, seen, escaped }
+    }
+
+    /// Whether the ink joined to a square's frame is a digit or a letter the frame runs
+    /// through (a drawing's support number, revision index or datum letter in a tight frame),
+    /// which makes the square no checkbox: the ink past the frame's ragged rim meets a side in
+    /// its middle half ([`MID_SIDE`]), stays within the margin, and runs upright rather than on
+    /// diagonals: fewer than [`DIAGONAL_SHARE`] of its pixels lie on diagonal strokes and no more
+    /// of them than on upright ones. A cross meets the frame at the corners on diagonals; a tick
+    /// drawn to the frame is a diagonal or a slant with a short upright share, or runs out of
+    /// the square. Measured on the #9600 pages at 150 to 300 dpi, a digit or letter in a tight
+    /// frame has 0 to 22 % of its ink past the rim on diagonals and 53 to 100 % upright; a tick
+    /// 41 to 77 % on diagonals and 13 to 24 % upright; a cross 85 to 100 % on diagonals.
+    fn frames_a_glyph(&self, square: &Square, joined: &Joined) -> bool {
+        if joined.escaped {
+            return false;
+        }
+        let rim = square.thick + RAGGED;
+        let deep: Vec<(usize, usize)> = joined.pixels.iter().copied().filter(|&(x, y)| square.inner(x, y, rim)).collect();
+        if deep.is_empty() {
+            return false;
+        }
+        // Where the deep ink meets the rim: its pixels on the rim's inner edge, as runs along
+        // each side, one of which must centre in the side's middle half.
+        let (w, h) = (square.x1 - square.x0, square.y1 - square.y0);
+        let sides: [(OnEdge<'_>, usize); 4] = [
+            (Box::new(|_, y| y == square.y0 + rim), w),
+            (Box::new(|_, y| y + rim + 1 == square.y1), w),
+            (Box::new(|x, _| x == square.x0 + rim), h),
+            (Box::new(|x, _| x + rim + 1 == square.x1), h),
+        ];
+        let mid = sides.iter().enumerate().any(|(i, (on_edge, len))| {
+            let mut along: Vec<usize> =
+                deep.iter().filter(|&&(x, y)| on_edge(x, y)).map(|&(x, y)| if i < 2 { x - square.x0 } else { y - square.y0 }).collect();
+            along.sort_unstable();
+            along.dedup();
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for a in along {
+                match runs.last_mut() {
+                    Some(r) if a <= r.1 + 1 => r.1 = a,
+                    _ => runs.push((a, a)),
+                }
+            }
+            // The run's centre, doubled, against the side's length: in [len/2, 3 len/2].
+            runs.iter()
+                .any(|&(a, b)| (a + b + 1) * MID_SIDE.1 >= len * 2 * MID_SIDE.0 && (a + b + 1) * MID_SIDE.1 <= len * 2 * (MID_SIDE.1 - MID_SIDE.0))
+        });
+        if !mid {
+            return false;
+        }
+        let (diagonal, upright) = self.strokes(&deep, w.max(h));
+        diagonal * 100 < deep.len() * DIAGONAL_SHARE && upright >= diagonal
+    }
+
     /// Every checkbox on the page, top to bottom.
     fn squares(&self, limits: &Limits) -> Vec<Square> {
         let mut found: Vec<Square> = Vec::new();
@@ -253,7 +422,9 @@ impl Page<'_> {
                 if len < limits.min_side || len > limits.max_side || found.iter().any(|s| s.contains_about(start, y)) {
                     continue;
                 }
-                if let Some(square) = self.square_under(start, x, y, limits) {
+                if let Some(square) = self.square_under(start, x, y, limits)
+                    && !self.frames_a_glyph(&square, &self.joined(&square))
+                {
                     found.push(square);
                 }
             }
@@ -292,31 +463,48 @@ impl Page<'_> {
         if side < limits.min_side || side > limits.max_side || !square(side, len) || left.abs_diff(right) > thick + RAGGED {
             return None;
         }
+        // The sides' outer edges, the farthest their ink reaches over the rows between the
+        // top and bottom strokes, within the ragged margin either side of the top run's ends:
+        // the run overshoots the sides where a cross's arm thickens a corner and falls short
+        // where a side's outer column is faint at the corner (on a scanned form the corner is
+        // faint through the whole stroke, so the outer column is told by nothing but its place).
+        // The sides are the shape's width: the bottom stroke is measured across them, and the
+        // paper beside the square from them. A stroke no wider than the margin standing against
+        // a side, no taller than it, is taken for the side's own ragged edge (see the module doc).
+        let between = y + thick + 1..(y + side).saturating_sub(thick + 1);
+        let left_edge = between.clone().filter_map(|row| (x0.saturating_sub(RAGGED)..=x0 + RAGGED).find(|&x| self.ink(x, row))).min().unwrap_or(x0);
+        let right_edge =
+            between.filter_map(|row| (x1.saturating_sub(RAGGED + 1)..x1 + RAGGED).rev().find(|&x| self.ink(x, row))).max().map_or(x1, |x| x + 1);
+        let span = right_edge - left_edge;
         // The sides are strokes, not the edges of a filled area or a letter's bowl: as thin
         // as the top, and the ink between them is paper for the most part.
         let mid = y + side / 2;
         let inset = |x: usize, step: isize| (0..=RAGGED).map(move |k| x.checked_add_signed(step * k as isize)).map(Option::unwrap_or_default);
-        let left_thick = inset(x0, -1).map(|x| self.ink_right(x, mid, cap)).max()?;
-        let right_stroke = inset(x1 - 1, 1).map(|x| (0..cap).take_while(|&k| x >= k && self.ink(x - k, mid)).count()).max()?;
+        let left_thick = inset(left_edge, -1).map(|x| self.ink_right(x, mid, cap)).max()?;
+        let right_stroke = inset(right_edge - 1, 1).map(|x| (0..cap).take_while(|&k| x >= k && self.ink(x - k, mid)).count()).max()?;
         if left_thick > limits.max_thick || right_stroke > limits.max_thick {
             return None;
         }
-        // The bottom stroke: a row within the ragged margin of the sides' end that is ink
-        // nearly all the way across.
+        // The bottom stroke: a row within the ragged margin of the sides' end that is ink over
+        // half its length itself and nearly all the way across once the ragged rows above it
+        // fill its corners, which a faint outer column or a cross's arm leaves a pixel short.
         let y1 = y + side;
-        let bottom = (y1.saturating_sub(RAGGED + 1)..y1).rev().find(|&row| self.ink_along_row(x0, x1, row) * 100 >= len * EDGE_COVER)?;
+        let across = |row: usize| (left_edge..right_edge).filter(|&x| (row.saturating_sub(RAGGED)..=row).any(|r| self.ink(x, r))).count();
+        let bottom = (y1.saturating_sub(RAGGED + 1)..y1)
+            .rev()
+            .find(|&row| self.ink_along_row(left_edge, right_edge, row) * 2 >= span && across(row) * 100 >= span * EDGE_COVER)?;
         // Paper below the bottom stroke, past the ragged margin, and beside the sides for
         // `clear` columns: the strokes are the shape's edges, and no letter sits at letter
         // spacing from the square, as the letters of a word sit from a bold capital shaped like
         // one. A column off the page is paper.
         let clear_column = |x: usize| x >= self.w || (y..=bottom).filter(|&row| self.ink(x, row)).count() * 100 <= side * OUTSIDE_INK_MAX;
         if (bottom + RAGGED + 1 < self.h && !clear_row(bottom + RAGGED + 1))
-            || !(x0.saturating_sub(limits.clear)..x0).all(clear_column)
-            || !(x1..x1 + limits.clear).all(clear_column)
+            || !(left_edge.saturating_sub(limits.clear)..left_edge).all(clear_column)
+            || !(right_edge..right_edge + limits.clear).all(clear_column)
         {
             return None;
         }
-        let inside_x = (x0 + thick + 1, x1.saturating_sub(thick + 1));
+        let inside_x = (left_edge + thick + 1, right_edge.saturating_sub(thick + 1));
         let inside_y = (y + thick + 1, bottom.saturating_sub(thick));
         if inside_x.1 <= inside_x.0 || inside_y.1 <= inside_y.0 {
             return None;
@@ -326,7 +514,7 @@ impl Page<'_> {
         if inside_ink * 100 > inside_area * INSIDE_INK_MAX {
             return None;
         }
-        Some(Square { x0, y0: y, x1, y1: bottom + 1, thick })
+        Some(Square { x0: left_edge, y0: y, x1: right_edge, y1: bottom + 1, thick })
     }
 
     /// The pixels a checkbox's erasure paints, with the grey each takes: the square's outline
@@ -334,10 +522,10 @@ impl Page<'_> {
     /// paper in a margin around it (a scan's halo, lighter than ink), and the ink in that
     /// margin that hangs from the outline (the end of a tick) — unless that ink leads out of
     /// the margin, to a tick drawn well out of the square, which keeps every pixel of its own.
-    /// Ink inside the square that does not touch the outline is kept: a letter boxed as a
-    /// drawing's datum symbol, or a form's keyed option, is read on its own once its frame is
-    /// gone. Touching counts corner to corner, so a tick one pixel thin drawn to the frame goes
-    /// with it.
+    /// Ink inside the square that does not touch the outline is kept when it stands upright
+    /// ([`UPRIGHT_SHARE`]): a letter boxed as a drawing's datum symbol, or a form's keyed
+    /// option, is read on its own once its frame is gone; a tick or a typed X that stops short
+    /// of the frame is a mark and goes with it.
     fn erasure(&self, square: &Square) -> Vec<(usize, u8)> {
         let paper = self.paper_inside(square);
         let margin = square.thick + RAGGED;
@@ -351,38 +539,19 @@ impl Page<'_> {
                 }
             }
         }
-        let mut seen = std::collections::HashSet::new();
-        let mut stack: Vec<(usize, usize)> = Vec::new();
-        for y in square.y0..square.y1 {
-            for x in square.x0..square.x1 {
-                if square.on_outline(x, y) && self.ink(x, y) && seen.insert((x, y)) {
-                    stack.push((x, y));
-                }
-            }
-        }
-        let mut hanging = Vec::new();
-        let mut escaped = false;
-        while let Some((x, y)) = stack.pop() {
-            if square.contains(x, y) {
+        let joined = self.joined(square);
+        for &(x, y) in &joined.pixels {
+            if square.contains(x, y) || !joined.escaped {
                 out.push((y * self.w + x, paper));
-            } else {
-                hanging.push((y * self.w + x, paper));
-            }
-            let (left, up) = (x.wrapping_sub(1), y.wrapping_sub(1));
-            for (nx, ny) in [(left, up), (x, up), (x + 1, up), (left, y), (x + 1, y), (left, y + 1), (x, y + 1), (x + 1, y + 1)] {
-                if !self.ink(nx, ny) || !seen.insert((nx, ny)) {
-                    continue;
-                }
-                if nx < bx0 || ny < by0 || nx >= bx1 || ny >= by1 {
-                    // Out of the margin: a stroke drawn well out of the square. It keeps its ink.
-                    escaped = true;
-                } else {
-                    stack.push((nx, ny));
-                }
             }
         }
-        if !escaped {
-            out.extend(hanging);
+        let floating: Vec<(usize, usize)> = (square.y0..square.y1)
+            .flat_map(|y| (square.x0..square.x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| self.ink(x, y) && !joined.seen.contains(&(x, y)))
+            .collect();
+        let (_, upright) = self.strokes(&floating, (square.x1 - square.x0).max(square.y1 - square.y0));
+        if upright * 100 < floating.len() * UPRIGHT_SHARE {
+            out.extend(floating.iter().map(|&(x, y)| (y * self.w + x, paper)));
         }
         out
     }
@@ -602,17 +771,113 @@ mod tests {
     #[test]
     fn a_letter_a_column_of_paper_from_the_frame_is_kept() {
         // The stem stands one column of paper from the frame's inner edge: within the ragged
-        // margin of the stroke, but not touching it. A stem drawn to the frame goes with it.
+        // margin of the stroke, but not touching it; the frame goes, the stem stays. A stem
+        // standing on the frame, mid-side and upright, is a glyph the frame was drawn through:
+        // that square is no checkbox and is left whole, frame and all.
         let mut img = page(200, 100, 255);
         hollow(&mut img, 20, 30, 30, 3);
         fill(&mut img, 24, 36, 4, 18, 0);
         hollow(&mut img, 120, 30, 30, 3);
         fill(&mut img, 123, 36, 4, 18, 0);
-        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("both squares are found");
-        assert_eq!(e.squares.len(), 2);
+        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("the first square is found");
+        assert_eq!(e.squares.len(), 1);
         let out = (e.pixels, 200, 100);
         assert_eq!(ink_in(&out, 10, 20, 60, 70), 72, "the stem a column of paper from the frame is kept");
-        assert_eq!(ink_in(&out, 110, 20, 160, 70), 0, "the stem on the frame goes with it");
+        assert_eq!(ink_in(&out, 110, 20, 160, 70), ink_in(&img, 110, 20, 160, 70), "the stem on the frame keeps the frame");
+    }
+
+    /// A drawing's support number sits in a square frame drawn through the digit's extremes
+    /// (#9600): the glyph touches the frame, mid-side and upright, so the square is no checkbox
+    /// and is left whole. A cross drawn corner to corner, a tick drawn on a diagonal to the
+    /// middle of a side, and a tick whose long arm slants up to the bottom stroke's middle,
+    /// are marks: those squares go, marks and all.
+    #[test]
+    fn a_digit_touching_its_tight_frame_keeps_the_frame() {
+        let mut img = page(400, 100, 255);
+        // A 7: its bar is the frame's top stroke; its leg runs steeply from the top stroke at
+        // two thirds of the side down to the bottom stroke at two fifths, 3 px wide.
+        hollow(&mut img, 20, 30, 30, 3);
+        for r in 0..24u32 {
+            fill(&mut img, 40 - (r * 9 + 12) / 24, 33 + r, 3, 1, 0);
+        }
+        // A crossed checkbox.
+        hollow(&mut img, 120, 30, 30, 3);
+        cross(&mut img, 123, 33, 24, 3);
+        // A checkbox with a tick drawn from the middle of its left side on a diagonal.
+        hollow(&mut img, 220, 30, 30, 3);
+        for k in 0..12u32 {
+            fill(&mut img, 223 + k, 44 + k, 2, 2, 0);
+        }
+        // A checkbox with a hand-drawn tick whose vertex meets the bottom stroke in its middle:
+        // a short arm down on the diagonal, a long arm 20 rows up at 63°, neither upright nor
+        // diagonal, all of it within the frame.
+        hollow(&mut img, 320, 30, 30, 3);
+        for k in 0..6u32 {
+            fill(&mut img, 327 + k, 50 + k, 2, 2, 0);
+        }
+        for r in 0..20u32 {
+            fill(&mut img, 333 + r / 2, 56 - r, 2, 1, 0);
+        }
+        let e = erase_squares(&img.0, 400, 100, 1, WORD).expect("the three checkboxes are found");
+        assert_eq!(e.squares.len(), 3, "{:?}", e.squares);
+        assert!(e.squares.iter().all(|s| s.x0 >= 100), "the framed digit is no checkbox: {:?}", e.squares);
+        let out = (e.pixels, 400, 100);
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), ink_in(&img, 10, 20, 60, 70), "the digit and its frame are left as they are");
+        assert_eq!(ink_in(&out, 110, 20, 160, 70), 0, "the crossed checkbox");
+        assert_eq!(ink_in(&out, 210, 20, 260, 70), 0, "the ticked checkbox");
+        assert_eq!(ink_in(&out, 310, 20, 360, 70), 0, "the checkbox with the slanted tick");
+    }
+
+    /// Ink inside a checkbox that stops short of the frame goes with the frame when it is a
+    /// mark — a tick (#9600's `Burea` beside a ticked box), a typed X (a filled form field) —
+    /// and stays when it stands upright, a letter boxed as a datum symbol.
+    #[test]
+    fn a_floating_mark_goes_with_its_checkbox_and_a_floating_letter_stays() {
+        let mut img = page(300, 100, 255);
+        // A tick: a short arm down to the right, a long arm up to the right at 56°, neither
+        // reaching the frame.
+        hollow(&mut img, 20, 30, 30, 3);
+        for k in 0..7u32 {
+            fill(&mut img, 27 + k, 47 + k, 2, 2, 0);
+        }
+        for k in 0..17u32 {
+            fill(&mut img, 33 + (k * 11 + 8) / 16, 53 - k, 2, 1, 0);
+        }
+        // A typed X, two pixels short of the frame at every corner.
+        hollow(&mut img, 120, 30, 30, 3);
+        for k in 0..19u32 {
+            fill(&mut img, 125 + k, 35 + k, 2, 2, 0);
+            fill(&mut img, 144 - k, 35 + k, 2, 2, 0);
+        }
+        // A letter's stem, centred.
+        hollow(&mut img, 220, 30, 30, 3);
+        fill(&mut img, 233, 36, 4, 18, 0);
+        let e = erase_squares(&img.0, 300, 100, 1, WORD).expect("the squares are found");
+        assert_eq!(e.squares.len(), 3, "{:?}", e.squares);
+        let out = (e.pixels, 300, 100);
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 0, "the tick goes with its box");
+        assert_eq!(ink_in(&out, 110, 20, 160, 70), 0, "the typed X goes with its box");
+        assert_eq!(ink_in(&out, 210, 20, 260, 70), 72, "the stem is kept");
+    }
+
+    /// A cross's arms thicken the frame's corners on a scan, so every row of the top stroke
+    /// overshoots the sides by a pixel; the paper wanted beside a checkbox is counted from the
+    /// sides, not from the run's ends, or a crossed box a millimetre before its label is not
+    /// found and reads glued to it (#9600's `XDivision`).
+    #[test]
+    fn a_crossed_box_with_bulging_corners_is_found_beside_its_label() {
+        let mut img = page(200, 100, 255);
+        hollow(&mut img, 20, 30, 30, 3);
+        cross(&mut img, 23, 33, 24, 3);
+        fill(&mut img, 19, 30, 1, 3, 0);
+        fill(&mut img, 50, 30, 1, 3, 0);
+        // The label's first stem, `clear` (8 px) of paper from the right side.
+        fill(&mut img, 58, 32, 4, 26, 0);
+        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("the checkbox is found");
+        assert_eq!(e.squares.len(), 1);
+        let out = (e.pixels, 200, 100);
+        assert_eq!(ink_in(&out, 10, 20, 56, 70), 0, "the checkbox and its cross");
+        assert_eq!(ink_in(&out, 56, 20, 70, 70), 104, "the label's stem");
     }
 
     #[test]
