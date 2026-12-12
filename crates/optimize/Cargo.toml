@@ -16,10 +16,12 @@ pdfcraft-filters = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-model = { workspace = true }
 pdfcraft-annot = { workspace = true }
+# Flattening tiled pages renders them (the only way to composite clipped, layered tiles faithfully).
+pdfcraft-render = { workspace = true }
 thiserror.workspace = true
 # Bicubic resampling; zero codec features.
 image = { version = "0.25", default-features = false }
-# JPEG decoding and encoding via craft-libs.
+# JPEG decoding and encoding, and JPEG 2000 decoding, via craft-libs.
 craft-jpeg = { workspace = true }
 craft-image-codecs = { workspace = true }
 
@@ -28,5 +30,4 @@ craft-image-codecs = { workspace = true }
 thread-priority = "3.1"
 
 [dev-dependencies]
-pdfcraft-render = { workspace = true }
 proptest.workspace = true

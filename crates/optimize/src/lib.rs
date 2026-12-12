@@ -4,19 +4,28 @@
 //! - **Merge image fragments:** a page picture some PDF printers draw as thousands of images one
 //!   pixel row high is put back together into one image first (see [`fragments`]), so the image
 //!   settings can work on it.
+//! - **Flatten tiled slides:** when [`Settings::flatten_tiles`] is enabled (as in
+//!   [`Preset::Presentation`]), pages composed of many small image tiles are rendered without
+//!   their text into a single background JPEG while keeping selectable vector text on top (see
+//!   [`flatten`]).
 //! - **Images:** each image's effective resolution is measured where pages draw it (the
 //!   smallest over its uses, through form XObjects); colour and grayscale images above a
-//!   threshold are resampled (bicubic) to a target resolution and recompressed as JPEG or Flate.
+//!   threshold (or exceeding [`Settings::max_image_dimension`]) are resampled (bicubic) and
+//!   recompressed as JPEG or Flate. When [`Settings::extended_formats`] is enabled, JPEG 2000
+//!   (`JPXDecode`) and palette (`/Indexed`) images are also decoded and recompressed.
 //!   A new image replaces the old one only if it is smaller. The colour and grey settings leave
-//!   alone images they can't decode faithfully (CMYK and other colour spaces, masks, decode arrays
-//!   other than the default, JPEG 2000, JBIG2, CCITT, other than 8 bits, JPEGs whose Adobe marker
-//!   and `/ColorTransform` disagree). Black-and-white images (1-bit, image masks, CCITT fax and JBIG2,
-//!   Group 3 among them; and eight-bit grey and RGB of only black and white, and indexed images
-//!   that use only palette entries 0 and 1, packed to one bit) above a threshold are averaged down to a
-//!   target resolution when grey, image masks or indexed, halftones and dithers aside (see the README), and
-//!   are stored as CCITT Group 4 or lossless JBIG2, or 1-bit
-//!   Flate once resampled or packed, when that is smaller. So are pictures' stencil and one-bit soft
-//!   masks, at their size.
+//!   alone images they can't decode faithfully (CMYK and other colour spaces, colour-key masks,
+//!   decode arrays other than the default, JBIG2, CCITT, other than 8 bits for non-palette images,
+//!   JPEGs whose Adobe marker and `/ColorTransform` disagree). Black-and-white images (1-bit, image
+//!   masks, CCITT fax and JBIG2, Group 3 among them; and eight-bit grey and RGB of only black and
+//!   white, and indexed images that use only palette entries 0 and 1, packed to one bit) above a
+//!   threshold (or exceeding [`Settings::max_image_dimension`]) are averaged down when grey, image
+//!   masks or indexed, halftones and dithers aside (see the README), and are stored as CCITT Group
+//!   4 or lossless JBIG2, or 1-bit Flate once resampled or packed, when that is smaller. So are
+//!   pictures' stencil and one-bit soft masks, at their size.
+//! - **Target file size:** when [`Settings::target_bytes`] is set, [`optimize_to_target`] applies
+//!   all configured clean-ups once and searches [`LADDER`] by bisection to find the sharpest
+//!   settings that fit within the requested byte budget (see [`target`]).
 //! - **Discard objects:** page thumbnails, alternate images, document tags (structure tree),
 //!   print settings, form submission, import and reset actions.
 //! - **Clean up:** drop images and forms that pages list but never draw (such as a deleted
@@ -38,16 +47,20 @@
 
 mod audit;
 mod external_refs;
+pub mod flatten;
 mod form_actions;
 pub mod fragments;
 mod images;
 mod links;
 mod pool;
 mod samples;
+pub mod target;
 mod tiles;
 mod unused;
 
 pub use audit::{SpaceCategory, SpaceUse, audit_space};
+pub use flatten::{Skip, TiledPage, detect_tiled_pages};
+pub use target::{LADDER, Rung, TargetOutcome, Trial, optimize_to_target, optimize_to_target_with};
 
 use pdfcraft_cos::{Dict, Document, ImageBudget, MAX_PAGE_DECODED, ObjRef, Object, Stream, serialize};
 use pdfcraft_filters::{Filter, Params};
@@ -130,6 +143,10 @@ pub enum Stage {
     Images { done: usize, total: usize },
     /// Merging the fragments of a page picture into one image (only when a page has some).
     Fragments,
+    /// Replacing tiled page `done` (0-based) of `total` with one picture (see [`flatten`]).
+    Flatten { done: usize, total: usize },
+    /// Trying the `n`th (1-based) of at most `of` size settings ([`optimize_to_target`]).
+    Trial { n: usize, of: usize },
     /// Discarding objects, cleaning up links and compressing unencoded streams.
     CleanUp,
 }
@@ -196,6 +213,35 @@ impl ImageSettings {
     /// The Mobile preset: bicubic to 96 ppi above 144 ppi, JPEG high quality. Pages read on a
     /// screen; text in scans stays legible.
     pub const MOBILE: ImageSettings = ImageSettings { downsample: true, target_ppi: 96.0, above_ppi: 144.0, compression: Compression::Jpeg(80) };
+    /// The Presentation preset: no physical-inch resolution rule (a slide's page size says
+    /// nothing about how sharp it needs to be: see [`Settings::max_image_dimension`]), JPEG
+    /// medium quality (60).
+    pub const PRESENTATION: ImageSettings =
+        ImageSettings { downsample: false, target_ppi: 96.0, above_ppi: 144.0, compression: Compression::Jpeg(60) };
+}
+
+/// Replace pages that are made of many image tiles with one picture each.
+///
+/// Slides exported from design tools often carry a page picture cut into hundreds of clipped
+/// patches over a background many times the screen's size. Each tile is too small to resample on
+/// its own, so no per-image setting helps. With this on, such a page is drawn without its text at
+/// `max_dimension` pixels along its longer side, the result is stored as one JPEG, and the text
+/// is put back over it as it was (still text: searchable, sharp at any zoom). See [`flatten`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlattenSettings {
+    pub enabled: bool,
+    /// Fewest images a page draws to count as tiled.
+    pub min_images: usize,
+    /// Pixels along the longer side of the picture a tiled page becomes.
+    pub max_dimension: u32,
+    /// JPEG quality (1 to 100) of that picture.
+    pub quality: u8,
+}
+
+impl Default for FlattenSettings {
+    fn default() -> Self {
+        Self { enabled: false, min_images: 8, max_dimension: 1920, quality: 70 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,8 +252,18 @@ pub struct Settings {
     pub workers: Option<usize>,
     /// Put page pictures drawn as many stacked fragments back together first ([`fragments`]).
     pub merge_fragments: bool,
+    /// Replace pages made of many image tiles with one picture each ([`flatten`]).
+    pub flatten_tiles: FlattenSettings,
     pub color: ImageSettings,
     pub gray: ImageSettings,
+    /// The most pixels along the longer side any image keeps, whatever size the page draws it
+    /// at. Resolution rules (`above_ppi`) measure an image against the page's physical size, so
+    /// an 8K picture on a slide defined as 3840 points (53 inches) wide measures 144 ppi and is
+    /// never touched; this limit isn't relative to the page. `None` for no limit.
+    pub max_image_dimension: Option<u32>,
+    /// Also optimize JPEG 2000 and palette (`/Indexed`) images, which are otherwise left alone:
+    /// they are decoded (a palette to its base colour space) and stored like any other image.
+    pub extended_formats: bool,
     /// Black-and-white images, image masks, and pictures' one-bit masks.
     pub mono: MonoSettings,
     pub discard_thumbnails: bool,
@@ -237,6 +293,10 @@ pub struct Settings {
     /// actions with an `/F`, out of links and bookmarks; a link left with nothing to do is
     /// removed. Links within the document and web links stay.
     pub discard_external_refs: bool,
+    /// Target file size in bytes. When set (and nonzero), the optimizer runs these settings first
+    /// and, if the saved copy is still larger, searches [`LADDER`] by bisection for the sharpest
+    /// settings that fit within this budget.
+    pub target_bytes: Option<u64>,
 }
 
 impl Settings {
@@ -254,8 +314,11 @@ impl Default for Settings {
             workers: None,
             compatibility: Compatibility::Retain,
             merge_fragments: true,
+            flatten_tiles: FlattenSettings::default(),
             color: ImageSettings::REDUCE,
             gray: ImageSettings::REDUCE,
+            max_image_dimension: None,
+            extended_formats: false,
             mono: MonoSettings::REDUCE,
             discard_thumbnails: true,
             discard_alternate_images: true,
@@ -269,6 +332,7 @@ impl Default for Settings {
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
             discard_external_refs: false,
+            target_bytes: None,
         }
     }
 }
@@ -280,16 +344,21 @@ pub enum Preset {
     Standard,
     /// Smaller files for reading on a phone or screen: images to 96 ppi above 144, JPEG high.
     Mobile,
+    /// Slide decks and portfolios drawn at screen size: pages made of many image tiles become one
+    /// picture each, images keep at most 1920 pixels along their longer side (JPEG 2000 and
+    /// palette images included), JPEG quality 70.
+    Presentation,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 2] = [Preset::Standard, Preset::Mobile];
+    pub const ALL: [Preset; 3] = [Preset::Standard, Preset::Mobile, Preset::Presentation];
 
     /// The name tools use.
     pub fn name(self) -> &'static str {
         match self {
             Preset::Standard => "standard",
             Preset::Mobile => "mobile",
+            Preset::Presentation => "presentation",
         }
     }
 
@@ -301,6 +370,14 @@ impl Preset {
         match self {
             Preset::Standard => Settings::default(),
             Preset::Mobile => Settings { color: ImageSettings::MOBILE, gray: ImageSettings::MOBILE, ..Settings::default() },
+            Preset::Presentation => Settings {
+                color: ImageSettings::PRESENTATION,
+                gray: ImageSettings::PRESENTATION,
+                max_image_dimension: Some(1920),
+                extended_formats: true,
+                flatten_tiles: FlattenSettings { enabled: true, ..FlattenSettings::default() },
+                ..Settings::default()
+            },
         }
     }
 
@@ -310,16 +387,47 @@ impl Preset {
     }
 }
 
+/// Summary of a target-size search ([`Settings::target_bytes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetReport {
+    /// The requested byte budget.
+    pub target_bytes: u64,
+    /// Whether the saved copy fits within `target_bytes`.
+    pub reached: bool,
+    /// Total optimization passes performed (1 for the base pass, plus ladder trials).
+    pub attempts: usize,
+    /// 1-based ladder step chosen (0 when the base settings already fit or won).
+    pub step: usize,
+    /// Longest-side pixel cap applied by the chosen step, if a ladder rung was used.
+    pub max_dimension: Option<u32>,
+    /// Maximum ppi applied by the chosen step, if a ladder rung was used.
+    pub max_ppi: Option<u32>,
+    /// Maximum JPEG quality applied by the chosen step, if JPEG was used and a ladder rung won.
+    pub max_jpeg_quality: Option<u8>,
+}
+
 /// What an optimization did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// Images merged from fragments, and how many fragments went into them.
     pub merged_images: usize,
     pub fragments_merged: usize,
+    /// Pages found to be made of many image tiles, how many of those became one picture, how many
+    /// were left as they were (and why: see [`flatten::TiledPage::skip`]), and how many images
+    /// the pages drew before.
+    pub tiled_pages: usize,
+    pub pages_flattened: usize,
+    pub pages_not_flattened: usize,
+    pub tiles_flattened: usize,
     /// Images the image step read: those the pages draw, and their pictures' one-bit masks.
     pub images: usize,
     pub images_resampled: usize,
     pub images_recompressed: usize,
+    /// Images made smaller by the longest-side limit ([`Settings::max_image_dimension`]), JPEG
+    /// 2000 images and palette images optimized ([`Settings::extended_formats`]).
+    pub images_capped: usize,
+    pub jpx_images: usize,
+    pub palette_images: usize,
     /// Images left as they are: decoding them all would take more than one run may spend.
     pub images_refused: usize,
     /// Encoded image bytes before and after (images that changed).
@@ -346,6 +454,8 @@ pub struct Report {
     pub external_bookmarks: usize,
     /// Images and forms the pages listed but never drew, dropped (Clean Up).
     pub unused_xobjects: usize,
+    /// Target-size search outcome, when [`Settings::target_bytes`] was set.
+    pub target: Option<TargetReport>,
 }
 
 /// The minimum PDF version required by `doc`'s active security handler, when it uses features
@@ -362,6 +472,18 @@ fn required_encryption_version(doc: &Document) -> Option<&'static str> {
     }
 }
 
+/// Checks that `settings.compatibility` does not undercut the document's encryption requirements.
+pub(crate) fn check_compatibility(doc: &Document, settings: &Settings) -> Result<(), OptimizeError> {
+    // Lexical ordering is valid for these fixed versions with single-digit components.
+    if let Some(chosen) = settings.compatibility.version()
+        && let Some(required) = required_encryption_version(doc)
+        && chosen < required
+    {
+        return Err(OptimizeError::IncompatibleEncryption { required, chosen });
+    }
+    Ok(())
+}
+
 /// Optimize `doc` in place.
 pub fn optimize(doc: &mut Document, settings: &Settings) -> Result<Report, OptimizeError> {
     optimize_with_progress(doc, settings, &mut |_| true)
@@ -371,12 +493,13 @@ pub fn optimize(doc: &mut Document, settings: &Settings) -> Result<Report, Optim
 /// during a long one). Returning `false` stops with [`OptimizeError::Cancelled`]; `doc` is then
 /// partly optimized and should be dropped.
 pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress: &mut dyn FnMut(Stage) -> bool) -> Result<Report, OptimizeError> {
-    // Lexical ordering is valid for these fixed versions with single-digit components.
-    if let Some(chosen) = settings.compatibility.version()
-        && let Some(required) = required_encryption_version(doc)
-        && chosen < required
-    {
-        return Err(OptimizeError::IncompatibleEncryption { required, chosen });
+    check_compatibility(doc, settings)?;
+    if let Some(target_bytes) = settings.target_bytes.filter(|&b| b > 0) {
+        let mut base = settings.clone();
+        base.target_bytes = None;
+        let outcome = target::optimize_to_target(doc, &base, target_bytes, progress)?;
+        *doc = outcome.doc;
+        return Ok(outcome.report);
     }
     let mut report = Report::default();
     let pages = pdfcraft_annot::page_refs(doc).map_err(|_| OptimizeError::NoPages)?;
@@ -385,13 +508,75 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     if settings.merge_fragments {
         fragments::run(doc, &pages, &mut report, progress, &mut budget)?;
     }
+    if settings.flatten_tiles.enabled {
+        flatten::run(doc, &settings.flatten_tiles, settings.workers, &mut report, progress, None)?;
+    }
     images::run(doc, &pages, settings, &mut report, progress, &mut budget)?;
     if !progress(Stage::CleanUp) {
         return Err(OptimizeError::Cancelled);
     }
     report.unused_xobjects = unused::remove_unused(doc, &pages, progress)?;
+    run_non_image_cleanup(doc, &pages, settings, &mut report, progress, &mut budget)?;
+    Ok(report)
+}
+
+/// Runs the rung-independent passes (fragment merging, compatibility version, discards, links,
+/// LZW-to-Flate and unencoded-stream compression) once before target-size trials, returning the
+/// document's page refs and the base report accumulated so far.
+pub(crate) fn prepare_for_target(
+    doc: &mut Document,
+    settings: &Settings,
+    progress: &mut dyn FnMut(Stage) -> bool,
+) -> Result<(Vec<ObjRef>, Report), OptimizeError> {
+    check_compatibility(doc, settings)?;
+    let mut report = Report::default();
+    let pages = pdfcraft_annot::page_refs(doc).map_err(|_| OptimizeError::NoPages)?;
+    let mut budget = ImageBudget::new(doc);
+    if settings.merge_fragments {
+        fragments::run(doc, &pages, &mut report, progress, &mut budget)?;
+    }
+    if !progress(Stage::CleanUp) {
+        return Err(OptimizeError::Cancelled);
+    }
+    report.unused_xobjects = unused::remove_unused(doc, &pages, progress)?;
+    run_non_image_cleanup(doc, &pages, settings, &mut report, progress, &mut budget)?;
+    Ok((pages, report))
+}
+
+/// Runs the rung-dependent passes (slide tile flattening, image resampling/recompression, and
+/// dropping newly detached tile XObjects when flattening changed any page).
+pub(crate) fn run_rung_passes(
+    doc: &mut Document,
+    pages: &[ObjRef],
+    settings: &Settings,
+    report: &mut Report,
+    progress: &mut dyn FnMut(Stage) -> bool,
+    cache: Option<&mut flatten::RenderCache>,
+) -> Result<(), OptimizeError> {
+    let mut budget = ImageBudget::new(doc);
+    let flattened_before = report.pages_flattened;
+    if settings.flatten_tiles.enabled {
+        flatten::run(doc, &settings.flatten_tiles, settings.workers, report, progress, cache)?;
+    }
+    images::run(doc, pages, settings, report, progress, &mut budget)?;
+    if report.pages_flattened > flattened_before {
+        report.unused_xobjects += unused::remove_unused(doc, pages, progress)?;
+    }
+    Ok(())
+}
+
+/// Discards configured objects/actions/links, sets compatibility version, and compresses LZW and
+/// unencoded streams.
+fn run_non_image_cleanup(
+    doc: &mut Document,
+    pages: &[ObjRef],
+    settings: &Settings,
+    report: &mut Report,
+    progress: &mut dyn FnMut(Stage) -> bool,
+    budget: &mut ImageBudget,
+) -> Result<(), OptimizeError> {
     if settings.discard_thumbnails {
-        for p in &pages {
+        for p in pages {
             if doc.get(*p).as_dict().is_some_and(|d| d.contains(b"Thumb")) {
                 doc.update_dict(*p, |d| {
                     d.remove(b"Thumb");
@@ -433,7 +618,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
             c.remove(b"StructTreeRoot");
             c.remove(b"MarkInfo");
         })?;
-        for p in &pages {
+        for p in pages {
             if doc.get(*p).as_dict().is_some_and(|d| d.contains(b"StructParents")) {
                 doc.update_dict(*p, |d| {
                     d.remove(b"StructParents");
@@ -456,12 +641,12 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         report.form_actions = form_actions::discard(doc)?;
     }
     if settings.remove_invalid_links {
-        let (l, b) = links::remove_invalid(doc, &pages)?;
+        let (l, b) = links::remove_invalid(doc, pages)?;
         report.invalid_links = l;
         report.invalid_bookmarks = b;
     }
     if settings.discard_external_refs {
-        let (l, b) = external_refs::discard(doc, &pages)?;
+        let (l, b) = external_refs::discard(doc, pages)?;
         report.external_links = l;
         report.external_bookmarks = b;
     }
@@ -479,7 +664,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
             if s.filters().iter().any(|(f, _)| *f == Filter::Lzw) && !progress(Stage::CleanUp) {
                 return Err(OptimizeError::Cancelled);
             }
-            if let Some(replacement) = lzw_to_flate(s, MAX_LZW_DECODED, &mut budget) {
+            if let Some(replacement) = lzw_to_flate(s, MAX_LZW_DECODED, budget) {
                 doc.set(r, Object::Stream(replacement));
                 report.lzw_streams += 1;
             }
@@ -508,7 +693,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
             }
         }
     }
-    Ok(report)
+    Ok(())
 }
 
 /// Largest decoded LZW stream converted, as for a page's content: the data and its check are

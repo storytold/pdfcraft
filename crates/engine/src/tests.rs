@@ -4912,6 +4912,26 @@ fn an_optimize_job_reports_its_stages_and_can_be_cancelled() {
     let r = s.optimize_job(id, &settings, &[]).unwrap().run(|st| st != OptimizeStage::Merging);
     assert!(matches!(r, Err(EditError::Cancelled)), "{r:?}");
     assert_eq!(s.get(id).unwrap().bytes, before);
+
+    // Target-size mode reports monotonic Trial -> Writing stages and honours cancellation.
+    let mut target_settings = optimize::Settings::default();
+    target_settings.target_bytes = Some(1);
+    let mut target_stages = Vec::new();
+    let (_, report) = s
+        .optimize_job(id, &target_settings, &[])
+        .unwrap()
+        .run(|st| {
+            target_stages.push(st);
+            true
+        })
+        .unwrap();
+    assert!(target_stages.iter().any(|st| matches!(st, OptimizeStage::Trial { .. })), "{target_stages:?}");
+    assert_eq!(target_stages.last(), Some(&OptimizeStage::Writing), "{target_stages:?}");
+    let target_fractions: Vec<f32> = target_stages.iter().map(|st| st.fraction()).collect();
+    assert!(target_fractions.windows(2).all(|w| w[0] <= w[1]), "target bar never goes back: {target_fractions:?}");
+    assert!(report.optimize.target.is_some());
+    let cancelled = s.optimize_job(id, &target_settings, &[]).unwrap().run(|st| !matches!(st, OptimizeStage::Trial { .. }));
+    assert!(matches!(cancelled, Err(EditError::Cancelled)), "{cancelled:?}");
 }
 
 #[test]
