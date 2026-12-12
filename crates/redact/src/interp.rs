@@ -170,7 +170,7 @@ pub(crate) struct Output {
     /// rewrite would drop the bytes but keep the strings. A redaction must not trust it.
     pub unparsed: bool,
     pub tag_changes: Vec<(ObjRef, ObjRef, HashSet<i64>, HashSet<i64>)>,
-    pub error: Option<CosError>,
+    pub error: Option<RedactError>,
 }
 
 pub(crate) struct Scope<'a> {
@@ -758,10 +758,9 @@ impl Walk {
         // would change what the mask lets paint outside the mark too, so the page is refused
         // unless all of it that can show is under a mark, as for an image there (#7884).
         if scope.in_mask && !scope.paint_covered(b) {
-            self.out.error.get_or_insert(CosError::Syntax {
-                offset: 0,
-                detail: "a path in a soft mask's group reaches past a mark, and removing it would change the mask outside the mark".into(),
-            });
+            self.out.error.get_or_insert(RedactError::Refused(
+                "a path in a soft mask's group reaches past a mark, and removing it would change the mask outside the mark".into(),
+            ));
             piece.ops.extend(body);
             piece.ops.extend(pending);
             piece.ops.push(op);
@@ -966,12 +965,9 @@ impl Walk {
             return Some(op);
         }
         if scope.in_mask && !scope.paint_covered(b) {
-            out.error = Some(CosError::Syntax {
-                offset: 0,
-                detail:
-                    "an inline image in a soft mask's group under a mark can't be cleared, and removing it would change the mask outside the mark"
-                        .into(),
-            });
+            out.error = Some(RedactError::Refused(
+                "an inline image in a soft mask's group under a mark can't be cleared, and removing it would change the mask outside the mark".into(),
+            ));
             return Some(op);
         }
         scope.report.images_removed += 1;
@@ -1024,10 +1020,9 @@ impl Walk {
         // in the file unread: apply refuses the page, and verifying counts it.
         let Some(group) = prune::referent(doc, named) else {
             if scope.mode == Mode::Apply {
-                self.out.error.get_or_insert(CosError::Syntax {
-                    offset: 0,
-                    detail: "a soft mask's group is named through too many references to be read, so what it draws can't be removed".into(),
-                });
+                self.out.error.get_or_insert(RedactError::Refused(
+                    "a soft mask's group is named through too many references to be read, so what it draws can't be removed".into(),
+                ));
             } else {
                 self.out.residue += 1;
             }
@@ -1065,10 +1060,9 @@ impl Walk {
         // Untouched: no mark meets the group, nothing in it changed, or only verifying.
         let Some(drawn) = walked else { return op };
         let Some(rewritten) = drawn.as_ref().and_then(Op::last_name).and_then(|n| held.get(n)).and_then(Object::as_ref) else {
-            self.out.error.get_or_insert(CosError::Syntax {
-                offset: 0,
-                detail: "a soft mask's group under a mark can't be read, so what it draws can't be removed".into(),
-            });
+            self.out
+                .error
+                .get_or_insert(RedactError::Refused("a soft mask's group under a mark can't be read, so what it draws can't be removed".into()));
             return op;
         };
         mask.set(b"G".to_vec(), Object::Ref(rewritten));
@@ -1107,7 +1101,7 @@ pub(crate) fn install_ext_gstates(
     res: &mut Dict,
     replaced: &Replaced<'_>,
     content: &[Vec<u8>],
-) -> Result<(), CosError> {
+) -> Result<(), RedactError> {
     let masked = res_dict(doc, res, b"ExtGState").iter().any(|(_, v)| prune::masks_with(doc, v, replaced.originals));
     if replaced.added.is_empty() && !masked {
         return Ok(());
@@ -1312,6 +1306,64 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
     (out, removed)
 }
 
+/// The content of form `s` (named `name`, object `r`) for [`xobject`], or what `xobject` returns
+/// for a form it can't read: Apply refuses the page once the page's budget is spent and drops a
+/// form that won't decode (refusing the page instead in a soft mask's group); the scans count a
+/// form past the budget, and the hidden-information scans one that won't decode as well.
+fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: ObjRef, out: &mut Output) -> Result<Vec<u8>, Option<Option<Op>>> {
+    // Strict, like page content: a Form read only in part counts as undecodable. With its
+    // `/DecodeParms` given by reference too, as the cleanups after the walk read it: read
+    // without them, it looks empty and is left as it was, drawing whatever lies under a mark.
+    let refused = scope.budget.refused();
+    let entered = scope.budget.enter_form();
+    let data = if entered {
+        scope.budget.decode_strict(doc, s)
+    } else {
+        Err(CosError::Filter(format!("the page draws more than {MAX_PAGE_FORMS} form XObjects")))
+    };
+    match data {
+        Ok(d) => Ok(d),
+        // Past the page's budget nothing more is read: apply refuses the page, and
+        // verification counts the form as content that may remain.
+        Err(e) if scope.budget.exhausted() => {
+            if scope.mode == Mode::Apply {
+                // The budget spent says nothing of this form: it went past what the page
+                // may read only where it was refused for that; one that doesn't decode
+                // says why.
+                let past = !entered || scope.budget.refused() > refused;
+                out.error = Some(if past { RedactError::past_allowance(e) } else { e.into() });
+            } else if scope.everywhere() {
+                scope.layer_blocks += 1;
+            } else {
+                out.residue += 1;
+            }
+            Err(None)
+        }
+        // Dropped from a soft mask's group, it would change the mask outside the mark too (#7884).
+        Err(_) if scope.mode == Mode::Apply && scope.in_mask => {
+            out.error = Some(unread_in_mask());
+            Err(None)
+        }
+        Err(_) if scope.mode == Mode::Apply => {
+            scope.report.forms_removed += 1;
+            scope.removed_cut = true;
+            out.replaced.push(name.to_vec());
+            out.doomed.push(r);
+            Err(Some(None))
+        }
+        Err(_) => {
+            // Apply drops an undecodable Form while sanitizing. Count it during Verify
+            // so a zero-count preflight cannot leave its potentially hidden bytes behind.
+            // A soft mask's group that draws it counts it too, however deep (#7884).
+            out.unread_form = !scope.everywhere();
+            if scope.everywhere() {
+                scope.layer_blocks += 1;
+            }
+            Err(None)
+        }
+    }
+}
+
 /// Where a soft mask's `group`, drawn at `ctm`, can change what shows: `outer` (the page's visible
 /// box, or the region of the group it is nested in) within the group's `/BBox`, outside which the
 /// mask is its backdrop whatever the group draws. A `/Matrix` or `/BBox` that can't be read leaves
@@ -1368,11 +1420,9 @@ fn image_xobject(
         // In a soft mask's group the image shapes the mask wherever it lies, so dropping
         // it would change what the mask lets paint far outside the mark (#7884).
         Err(()) if scope.in_mask => {
-            out.error = Some(CosError::Syntax {
-                offset: 0,
-                detail: "an image in a soft mask's group under a mark can't be cleared, and removing it would change the mask outside the mark"
-                    .into(),
-            });
+            out.error = Some(RedactError::Refused(
+                "an image in a soft mask's group under a mark can't be cleared, and removing it would change the mask outside the mark".into(),
+            ));
             None
         }
         Err(()) => {
@@ -1387,11 +1437,10 @@ fn image_xobject(
 /// Apply met an XObject under a mark that it can't read (too deep, undecodable, or of no subtype
 /// it reads) in a soft mask's group, or as the group itself: dropping it would change the mask,
 /// and so what it lets paint, outside the mark too, so the page is refused instead (#7884).
-fn unread_in_mask() -> CosError {
-    CosError::Syntax {
-        offset: 0,
-        detail: "an XObject in a soft mask's group under a mark can't be read, and removing it would change the mask outside the mark".into(),
-    }
+fn unread_in_mask() -> RedactError {
+    RedactError::Refused(
+        "an XObject in a soft mask's group under a mark can't be read, and removing it would change the mask outside the mark".into(),
+    )
 }
 
 /// `Do`: `None` = leave the operator alone; `Some(None)` = drop it; `Some(Some(op))` = replace it.
@@ -1433,16 +1482,14 @@ fn xobject(
                 // the form is walked as it stands.
                 Err(()) if scope.everywhere() && scope.hidden_text.is_none() => Matrix::IDENTITY,
                 // Otherwise where the form draws, and so whether it reaches a mark or leaves the
-                // page, can't be told. Apply refuses the page, and the scans count it, as for a
-                // form past the page's budget below.
+                // page, can't be told. Apply refuses the page, and the scans count it, as
+                // `form_data` does for a form past the page's budget.
                 Err(()) => {
                     if scope.mode == Mode::Apply {
-                        out.error = Some(CosError::Syntax {
-                            offset: 0,
-                            detail:
-                                "a form XObject's /Matrix isn't six numbers given directly or through one reference, so where it draws can't be told"
-                                    .into(),
-                        });
+                        out.error = Some(RedactError::Refused(
+                            "a form XObject's /Matrix isn't six numbers given directly or through one reference, so where it draws can't be told"
+                                .into(),
+                        ));
                     } else if scope.everywhere() {
                         scope.layer_blocks += 1;
                     } else {
@@ -1463,8 +1510,8 @@ fn xobject(
                 return None;
             }
             // Too deep: this form cannot be read, so it goes (Apply) or the page is left alone
-            // (Verify), as a form that will not decode does. The page's decode budget below is what
-            // keeps a fan-out or a cycle from costing 2^50 walks.
+            // (Verify), as a form that will not decode does. The page's decode budget, which
+            // `form_data` reads within, is what keeps a fan-out or a cycle from costing 2^50 walks.
             if scope.depth >= MAX_DEPTH {
                 if scope.mode == Mode::Verify {
                     // Sanitization removes a Form it cannot enter, so the verification scan
@@ -1486,48 +1533,9 @@ fn xobject(
                 out.doomed.push(r);
                 return Some(None);
             }
-            // Strict, like page content: a Form read only in part counts as undecodable. With its
-            // `/DecodeParms` given by reference too, as the cleanups after the walk read it: read
-            // without them, it looks empty and is left as it was, drawing whatever lies under a mark.
-            let data = if scope.budget.enter_form() {
-                scope.budget.decode_strict(doc, s)
-            } else {
-                Err(CosError::Filter(format!("the page draws more than {MAX_PAGE_FORMS} form XObjects")))
-            };
-            let data = match data {
+            let data = match form_data(doc, scope, s, &name, r, out) {
                 Ok(d) => d,
-                // Past the page's budget nothing more is read: apply refuses the page, and
-                // verification counts the form as content that may remain.
-                Err(e) if scope.budget.exhausted() => {
-                    if scope.mode == Mode::Apply {
-                        out.error = Some(e);
-                    } else if scope.everywhere() {
-                        scope.layer_blocks += 1;
-                    } else {
-                        out.residue += 1;
-                    }
-                    return None;
-                }
-                Err(_) if scope.mode == Mode::Apply && scope.in_mask => {
-                    out.error = Some(unread_in_mask());
-                    return None;
-                }
-                Err(_) if scope.mode == Mode::Apply => {
-                    scope.report.forms_removed += 1;
-                    scope.removed_cut = true;
-                    out.replaced.push(name);
-                    out.doomed.push(r);
-                    return Some(None);
-                }
-                Err(_) => {
-                    // Apply drops an undecodable Form while sanitizing. Count it during Verify
-                    // so a zero-count preflight cannot leave its potentially hidden bytes behind.
-                    out.unread_form = !scope.everywhere();
-                    if scope.everywhere() {
-                        scope.layer_blocks += 1;
-                    }
-                    return None;
-                }
+                Err(leave_or_drop) => return leave_or_drop,
             };
             let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
             let res = own.clone().unwrap_or_else(|| resources.clone());

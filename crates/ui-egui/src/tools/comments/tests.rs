@@ -46,6 +46,7 @@ fn an_upright_note_on_a_turned_page_is_in_view_where_it_is_drawn() {
         author: None,
         contents: None,
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent: None,
@@ -83,6 +84,7 @@ fn listed(page: usize, index: usize, contents: &str, parent: Option<(usize, usiz
         author: None,
         contents: Some(contents.into()),
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent,
@@ -183,6 +185,7 @@ fn annotation(subtype: &str, contents: Option<&str>, fill_sign: bool) -> Annotat
         author: None,
         contents: contents.map(str::to_string),
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent: None,
@@ -395,7 +398,7 @@ fn markup_comment_markers_stay_inside_turned_and_zoomed_pages() {
                 ..Default::default()
             };
             let placed = [placed_page(&xf, f64::from(zoom))];
-            let map = page_map(&placed, &info, rotation as u16);
+            let map = page_map(&placed, &info, rotation);
             let side = icon_side(&map);
             let with = |annotations: Vec<Annotation>| DocInfo { annotations, ..info.clone() };
             for rect in [[0.0, 180.0, 30.0, 200.0], [270.0, 180.0, 300.0, 200.0], [270.0, 0.0, 300.0, 20.0], [0.0, 0.0, 30.0, 20.0]] {
@@ -521,6 +524,7 @@ fn a_replace_text_group_makes_replace_text_defaults() {
         author: None,
         contents: None,
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent,
@@ -592,7 +596,7 @@ fn an_annotation_round_trips_through_the_page_map_on_turned_and_zoomed_pages() {
             ..Default::default()
         };
         let placed = [placed_page(&xf, f64::from(zoom))];
-        let map = page_map(&placed, &info, rotation as u16);
+        let map = page_map(&placed, &info, rotation);
         let case = format!("page/view rotation {page_rotation}/{rotation}, zoom {zoom}");
         for user in [[10.0, 20.0], [250.0, 150.0]] {
             let back = map.to_user(0, map.to_doc(0, user));

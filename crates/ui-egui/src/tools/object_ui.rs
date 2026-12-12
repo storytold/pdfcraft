@@ -303,9 +303,11 @@ fn modified_target(session: &mut PageSession, doc: &Document, page: usize, xf: &
 
 /// An area selection begins: the single selections of the families let go. The sweep itself is the
 /// press's span, read from each pass's press phase.
-pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) {
+pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) -> Option<Edit> {
+    let edit = super::edit_text_ui::take_paragraph_edit(session);
     leave_single(session);
     session.objects.marquee_mods = mods;
+    edit
 }
 
 /// The swept rectangle on screen while the press `phase` drags, whatever it started from.
@@ -570,6 +572,13 @@ pub(crate) fn move_error(error: &pdfcraft_engine::EditError) -> String {
     }
 }
 
+/// The accent as outline ink: production outlines the selection and the editable paragraphs in blue, not in
+/// the overlay grey the outline component defaults to.
+pub(crate) fn accent_ink(ui: &egui::Ui, share: f32) -> craft::ui::style::DataColor {
+    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.solid.0;
+    craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,11 +602,4 @@ mod tests {
         assert!(matches!(Edit::delete_objects(2, vec![t(ObjectKind::Image, 4)]), Some(Edit::EditPageImage { page: 2, index: 4, .. })));
         assert!(Edit::delete_objects(0, Vec::new()).is_none());
     }
-}
-
-/// The accent as outline ink: production outlines the selection and the editable paragraphs in blue, not in
-/// the overlay grey the outline component defaults to.
-pub(crate) fn accent_ink(ui: &egui::Ui, share: f32) -> craft::ui::style::DataColor {
-    let [r, g, b, a] = craft::ui::runtime::env::Env::of(ui).tokens.color.accent.solid.0;
-    craft::ui::style::DataColor::new(egui::Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(share))
 }

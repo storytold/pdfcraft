@@ -21,14 +21,11 @@ pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfc
         return;
     }
     let text = units.size(f64::from(page.width), f64::from(page.height));
-    // PLAN: a card notice is the framework's floating label with no interaction; its own surface padding is the inset.
-    // Shrink-wrapped to its text, a little in from the corner, as production's pill sits.
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let wide = ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x + 40.0;
-    let corner = egui::Rect::from_min_max(
-        egui::pos2(body.rect.min.x + 10.0, body.rect.min.y),
-        egui::pos2(body.rect.min.x + 10.0 + wide, body.rect.max.y - 10.0),
-    );
+    // The card measures its own text and surface padding in the active theme. Give it the
+    // available document width instead of guessing that width with egui's unrelated Body font.
+    let left = (body.rect.min.x + 10.0).min(body.rect.max.x);
+    let right = (body.rect.max.x - 10.0).max(left);
+    let corner = egui::Rect::from_min_max(egui::pos2(left, body.rect.min.y), egui::pos2(right, (body.rect.max.y - 10.0).max(body.rect.min.y)));
     let builder = egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::bottom_up(egui::Align::Min)).sense(egui::Sense::hover());
     ui.scope_builder(builder, |ui| {
         Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
@@ -52,14 +49,29 @@ pub(super) enum Notice {
     Close,
     /// Stop showing the secured-document notice, in every document (#4035).
     HideSecured,
+    /// Dismiss only the ordinary AcroForm reminder across sessions.
+    DismissFormReminder,
     /// Lock the placed signatures into the page (#2149).
     LockSignatures,
 }
 
-/// One page notice bar with the icon named `icon`.
-fn bar(_tone: Tone, icon: &'static str, text: String) -> Bar<'static> {
+/// One page notice bar with the icon `icon`.
+fn bar(_tone: Tone, icon: IconId, text: String) -> Bar<'static> {
     // Production paints every notice bar on the soft accent surface, whatever it warns of; the icon says which kind.
-    Bar::new(Tone::Info, text).layout(NoticeLayout::Bar).icon(NoticeIcon::Custom(IconId::new(icon).into()))
+    Bar::new(Tone::Info, text).layout(NoticeLayout::Bar).icon(NoticeIcon::Custom(icon.into()))
+}
+
+/// What decides which notices [`notices`] shows, besides the document itself.
+#[derive(Clone, Copy)]
+pub(super) struct NoticeFlags {
+    /// The form-field reminder is on in Preferences.
+    pub show_form_field_reminder: bool,
+    /// Opened without the owner password and something is restricted, and the notice is not turned off (#4035).
+    pub secured: bool,
+    /// The file was damaged and has been repaired.
+    pub repaired: bool,
+    /// Offer to lock a signature just placed into the page; false for a digitally signed document.
+    pub lock_offer: bool,
 }
 
 /// The notices above the pages, one after another: a file changed on disk first, then what a historical
@@ -70,12 +82,11 @@ fn bar(_tone: Tone, icon: &'static str, text: String) -> Bar<'static> {
 pub(super) fn notices(
     view: &mut DocView,
     doc: &pdfcraft_engine::Document,
-    secured: bool,
-    repaired: bool,
-    lock_offer: bool,
-    signed: Option<(&'static str, Tone, &str, String)>,
+    flags: NoticeFlags,
+    signed: Option<(&'static str, Tone, &str, String, String)>,
     ui: &mut egui::Ui,
 ) -> Option<Notice> {
+    let NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer } = flags;
     // Full screen shows the page and nothing else (#1459), so the notice bar above the pages waits
     // until it is left; filling the screen, a bar would push the page past its bottom (#576).
     if view.presenting() {
@@ -88,7 +99,7 @@ pub(super) fn notices(
     if view.disk_changed {
         let out = bar(
             Tone::Info,
-            "rotate-cw",
+            IconId::new("rotate_cw"),
             tl!("This file changed on disk. Reload shows the new version and drops your unsaved changes; Save replaces it with this version.")
                 .to_string(),
         )
@@ -114,7 +125,7 @@ pub(super) fn notices(
                 &[("rev", &snap.revision.to_string()), ("from", &snap.from)],
             )
         };
-        let out = bar(Tone::Info, "clock", text).action(NoticeAction::new(tl!("Close").to_string())).show(ui);
+        let out = bar(Tone::Info, IconId::new("clock"), text).action(NoticeAction::new(tl!("Close").to_string())).show(ui);
         if out.action == Some(0) {
             return Some(Notice::Close);
         }
@@ -126,10 +137,15 @@ pub(super) fn notices(
     if view.cut_pages().iter().any(|p| !view.cut_notice_dismissed.contains(p)) {
         cut_pages_bar(view, ui);
     }
+    // A page with any other render warning is named too (#4340), so a fallback colour or a
+    // missing image isn't mistaken for the page's real appearance.
+    if view.reports.warned_pages().iter().any(|(page, _)| !view.warn_notice_dismissed.contains(page)) {
+        warned_pages_bar(view, ui);
+    }
     // A signature just placed with Fill & Sign is a comment others can move (#2149): offer to
     // lock it into the page now. `lock_offer` is false for a digitally signed document.
     if lock_offer && !view.lock_offer_dismissed {
-        let out = bar(Tone::Info, "lock", tl!("Signature added. Others can move it until it's locked.").to_string())
+        let out = bar(Tone::Info, IconId::new("lock"), tl!("Signature added. Others can move it until it's locked.").to_string())
             .action(NoticeAction::new(tl!("Lock now").to_string()).default_action())
             .dismiss()
             .show(ui);
@@ -140,17 +156,36 @@ pub(super) fn notices(
             return Some(Notice::LockSignatures);
         }
     }
-    if let Some((icon, tone, template, arg)) = signed {
-        let out =
-            bar(tone, icon, crate::i18n::fmt(tl!(template), &[("by", &arg)])).action(NoticeAction::new(tl!("Signature panel").to_string())).show(ui);
-        return (out.action == Some(0)).then_some(Notice::Signatures);
-    }
-    if view.notice_dismissed {
-        return None;
+    if let Some((icon, tone, template, arg, key)) = signed {
+        // State-aware dismissal (#8637): a dismissed bar stays hidden while the signature state
+        // is unchanged, reloads included, and only it is skipped: the form, security and other
+        // notices below take its place. A changed state shows the bar again.
+        if view.signature_dismissed.as_deref() != Some(key.as_str()) {
+            view.signature_dismissed = None;
+            let out = bar(tone, IconId::new(icon), crate::i18n::fmt(tl!(template), &[("by", &arg)]))
+                .action(NoticeAction::new(tl!("Signature panel").to_string()))
+                .dismiss()
+                .show(ui);
+            if out.dismissed {
+                view.signature_dismissed = Some(key);
+                // The notice it hid shows from the next frame.
+                ui.ctx().request_repaint();
+                return None;
+            }
+            return (out.action == Some(0)).then_some(Notice::Signatures);
+        }
+    } else {
+        // No signature bar: clear any stale dismissal so a later signature isn't wrongly hidden (#8637).
+        view.signature_dismissed = None;
     }
     // A form whose scripts were turned off no longer calculates or answers its buttons: that
     // comes before what else there is to say about the document.
     let scripts_off = doc.xfa_scripts_off();
+    let fillable_form = info.fields.iter().any(|f| f.kind != pdfcraft_render::FieldKind::PushButton);
+    let ordinary = show_form_field_reminder && fillable_form && !scripts_off && !secured && xfa.is_none() && info.xfa.is_none();
+    if view.notice_dismissed && !ordinary {
+        return None;
+    }
     // What the document is as a form, if it is one: what the bar says first, secured or not.
     let form = if let Some(x) = xfa {
         let lang = crate::i18n::current();
@@ -167,25 +202,25 @@ pub(super) fn notices(
             text.push_str(chars.as_str());
             text.push('.');
         }
-        Some(("text-cursor-input", Tone::Info, text, true))
+        Some((IconId::new("text-cursor-input"), Tone::Info, text, true))
     } else if info.xfa == Some(pdfcraft_render::Xfa::Dynamic) {
         Some((
-            "triangle-alert",
+            IconId::new("triangle-alert"),
             Tone::Warn,
             tl!("This is a dynamic XFA form, which PdfCraft can't display yet. What you see is the file's placeholder page.").to_string(),
             false,
         ))
     } else if info.xfa == Some(pdfcraft_render::Xfa::Static) {
         Some((
-            "text-cursor-input",
+            IconId::new("text-cursor-input"),
             Tone::Info,
             tl!("XFA form: its fields and its XFA data are kept in step, so other viewers show what you fill in.").to_string(),
             true,
         ))
-    } else if info.fields.iter().any(|f| f.kind != pdfcraft_render::FieldKind::PushButton) {
+    } else if fillable_form && (show_form_field_reminder || secured) {
         // Push buttons alone (LaTeX `animate` frames, navigation buttons) leave nothing to fill in.
         Some((
-            "text-cursor-input",
+            IconId::new("text-cursor-input"),
             Tone::Info,
             crate::i18n::fmt(tl!("This document contains {n} interactive form fields."), &[("n", &info.fields.len().to_string())]),
             true,
@@ -194,21 +229,26 @@ pub(super) fn notices(
         None
     };
     let msg = if scripts_off {
-        Some(("triangle-alert", Tone::Info, crate::js_ui::scripts_off_notice(), true))
+        Some((IconId::new("triangle-alert"), Tone::Info, crate::js_ui::scripts_off_notice(), true))
     } else if secured {
         // A secured form still says what it is, and keeps Highlight fields: the security
         // sentence follows the form's.
         let security = tl!("This document is secured. Some changes are restricted by its security settings.");
         Some(match form {
             Some((icon, tone, text, fields)) => (icon, tone, format!("{text} {security}"), fields),
-            None => ("lock", Tone::Info, security.to_string(), false),
+            None => (IconId::new("lock"), Tone::Info, security.to_string(), false),
         })
     } else if form.is_some() {
         form
     } else if repaired {
-        Some(("bandage", Tone::Info, tl!("This file was damaged and has been repaired. Saving keeps the repaired version.").to_string(), false))
+        Some((
+            IconId::new("bandage"),
+            Tone::Info,
+            tl!("This file was damaged and has been repaired. Saving keeps the repaired version.").to_string(),
+            false,
+        ))
     } else if !info.warnings.is_empty() {
-        Some(("triangle-alert", Tone::Warn, info.warnings[0].clone(), false))
+        Some((IconId::new("triangle-alert"), Tone::Warn, info.warnings[0].clone(), false))
     } else {
         None
     };
@@ -246,6 +286,9 @@ pub(super) fn notices(
     }
     let out = notice.show(ui);
     if out.dismissed {
+        if ordinary {
+            return Some(Notice::DismissFormReminder);
+        }
         view.notice_dismissed = true;
     }
     let taken = results.into_iter().nth(out.action?)?;
@@ -274,7 +317,45 @@ fn cut_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             &[("n", &n.to_string()), ("page", &page)],
         )
     };
-    if bar(Tone::Warn, "triangle-alert", text).dismiss().show(ui).dismissed {
+    if bar(Tone::Warn, IconId::new("triangle-alert"), text).dismiss().show(ui).dismissed {
         view.cut_notice_dismissed.extend(cut);
+    }
+}
+
+/// The bar naming pages with a render warning other than content truncation (#4340): a colour
+/// painted in a fallback colour, a malformed indexed image, or a Type 3 font spaced by its own
+/// procedures. Dismissing it covers the pages warned so far; a page warned later shows it again.
+fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
+    let warned = view.reports.warned_pages();
+    let Some((first, kinds)) = warned.iter().find(|(page, _)| !view.warn_notice_dismissed.contains(page)) else { return };
+    let page = first.saturating_add(1).to_string();
+    let what = kinds
+        .iter()
+        .map(|kind| match kind {
+            pdfcraft_render::RenderWarning::ColourFallback => {
+                tl!("a colour couldn't be computed, so part of the page is painted in a fallback colour")
+            }
+            pdfcraft_render::RenderWarning::MalformedIndexedImage => {
+                tl!("an image's colour table is malformed, so it may be drawn wrongly or not at all")
+            }
+            pdfcraft_render::RenderWarning::Type3WidthsMissing => {
+                tl!("a Type 3 font has no widths, so its glyphs are spaced by their procedures")
+            }
+            // Content truncation has its own bar above, which also covers search and copy.
+            pdfcraft_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let n = warned.len();
+    let text = if n == 1 {
+        crate::i18n::fmt(tl!("Page {page}: {what}."), &[("page", &page), ("what", &what)])
+    } else {
+        crate::i18n::fmt(
+            tl!("{n} pages have render warnings, page {page} first: {what}."),
+            &[("n", &n.to_string()), ("page", &page), ("what", &what)],
+        )
+    };
+    if bar(Tone::Warn, IconId::new("triangle-alert"), text).dismiss().show(ui).dismissed {
+        view.warn_notice_dismissed.extend(warned.iter().map(|(page, _)| *page));
     }
 }

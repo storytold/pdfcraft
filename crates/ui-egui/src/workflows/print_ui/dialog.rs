@@ -80,7 +80,7 @@ impl PdfCraftApp {
         // each time the dialog opens: ISO 32000-2 Table 147 initialises them per document when the print dialog opens
         // (NumCopies, "typically 1"; PrintPageRange). The choices that describe how this computer prints (two-sided,
         // grayscale, collate, sizing, Comments & forms, a booklet's binding) carry over, and are remembered across
-        // restarts (#2001).
+        // restarts (#2001). Reverse pages starts over too, then takes the printer's own choice below.
         let fresh = PrintDraft::default();
         self.print_draft = PrintDraft {
             copies: fresh.copies,
@@ -116,6 +116,10 @@ impl PdfCraftApp {
         };
         if changed {
             self.print_draft.apply_setup();
+        } else {
+            // The pages' order is the printer's (it stacks them face up or down), so it comes
+            // back with the printer even when the other choices are this session's.
+            self.print_draft.apply_setup_reverse();
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
@@ -379,9 +383,9 @@ impl PdfCraftApp {
 
     /// Page Setup…: the driver's paper and orientation dialog, owned by the main window.
     fn page_setup(&mut self) {
-        // PLAN: assumed `main_window_handle(&self) -> Option<isize>`, the window service's accessor for the main window.
+        // The print dialog is the active window, so the driver's dialog stays in front of it.
         #[cfg(windows)]
-        let parent = self.main_window_handle();
+        let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
         #[cfg(not(windows))]
         let parent = None;
         let d = &mut self.print_draft;
