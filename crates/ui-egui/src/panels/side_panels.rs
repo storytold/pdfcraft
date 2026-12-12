@@ -206,8 +206,19 @@ pub(crate) fn fit_restored(workspace: &mut Workspace<PanelId>, rail_side: DockSi
     let active = active_side_tab(workspace);
     workspace.reconcile(|_| true, permissions, &default_workspace(rail_side));
     if let Some(panel) = active.filter(|panel| active_side_tab(workspace).as_ref() != Some(panel)) {
+        // Activating expands a minimized group, so its minimized state is put back afterwards.
+        let minimized = group_minimized(workspace, &panel);
         drop(workspace.apply(Action::activate(panel), false, permissions));
+        if minimized {
+            drop(workspace.apply(Action::set_minimized(panel, true), false, permissions));
+        }
     }
+}
+
+/// Whether `panel`'s group is minimized to its tab strip.
+fn group_minimized(workspace: &Workspace<PanelId>, panel: &PanelId) -> bool {
+    let layout = workspace.layout();
+    layout.place(panel).and_then(|place| layout.group(&place).map(|group| group.minimized)).unwrap_or(false)
 }
 
 /// The side panel whose tab is selected in the side group, open or collapsed to icons.
