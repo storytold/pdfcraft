@@ -10,12 +10,22 @@ use super::{
 pub(super) type Packed = (Vec<(usize, usize)>, Rect);
 
 impl Layouter<'_> {
-    /// The width and height instance `index` of `node` under `ctx` takes in `avail_w`: its own
-    /// size, else what its content needs (containers are measured once per width, depth and
-    /// instance, and measuring stops at its caps). Instances differ when the data gives each its
-    /// own rows (XFA 3.3, "Tables", p. 327; Chapter 9, p. 336), so with data each is measured
-    /// under its own SOM path.
+    /// The room instance `index` of `node` takes in a flow: [`Self::upright_size_at`], with a
+    /// draw turned a quarter or three quarters taking its height across and its width down.
     pub(super) fn size_at(&self, node: &Node, avail_w: f64, ctx: &Ctx, depth: usize, index: usize) -> (f64, f64) {
+        let (w, h) = self.upright_size_at(node, avail_w, ctx, depth, index);
+        match node {
+            Node::Draw(d) if d.common.rotate % 2 == 1 => (h, w),
+            _ => (w, h),
+        }
+    }
+
+    /// The width and height instance `index` of `node` under `ctx` takes in `avail_w`, before any
+    /// turn: its own size, else what its content needs (containers are measured once per width,
+    /// depth and instance, and measuring stops at its caps). Instances differ when the data gives
+    /// each its own rows (XFA 3.3, "Tables", p. 327; Chapter 9, p. 336), so with data each is
+    /// measured under its own SOM path.
+    pub(super) fn upright_size_at(&self, node: &Node, avail_w: f64, ctx: &Ctx, depth: usize, index: usize) -> (f64, f64) {
         let c = node.common();
         let spent = self.measures.get().saturating_add(1);
         self.measures.set(spent);
@@ -181,7 +191,7 @@ impl Layouter<'_> {
             }
             Layout::Positioned => visible
                 .map(|(i, k)| {
-                    let (w, h) = self.size_at(k, avail_w, ctx, depth + 1, sibs.at(i));
+                    let (w, h) = self.upright_size_at(k, avail_w, ctx, depth + 1, sibs.at(i));
                     k.standing_box(w, h).right()
                 })
                 .fold(0.0, f64::max)
@@ -378,7 +388,7 @@ impl Layouter<'_> {
             .filter(|(_, k)| k.common().presence.occupies())
             .map(|(i, k)| {
                 let c = k.common();
-                let (w, h) = self.size_at(k, (inner_w - c.x.unwrap_or(0.0)).max(1.0), ctx, depth + 1, sibs.at(i));
+                let (w, h) = self.upright_size_at(k, (inner_w - c.x.unwrap_or(0.0)).max(1.0), ctx, depth + 1, sibs.at(i));
                 k.standing_box(w, h).bottom()
             })
             .fold(0.0, f64::max)

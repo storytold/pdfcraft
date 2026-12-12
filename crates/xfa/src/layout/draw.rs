@@ -48,16 +48,34 @@ impl Layouter<'_> {
         if !c.presence.occupies() {
             return Ok(());
         }
-        let (w, h) = self.size_at(k, (inner.w - c.x.unwrap_or(0.0)).max(1.0), ctx, depth + 1, sib);
+        let (w, h) = self.upright_size_at(k, (inner.w - c.x.unwrap_or(0.0)).max(1.0), ctx, depth + 1, sib);
+        // A draw turns about its anchor, in the box it stands in once turned.
+        let stands = k.standing_box(w, h);
         let (x, y) = c.top_left(w, h);
-        let rect = Rect::new(inner.x + x, inner.y + y, w, h);
+        let upright = Rect::new(inner.x + x, inner.y + y, w, h);
+        self.turn_about = matches!(k, Node::Draw(_)).then(|| ((inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), upright));
+        let drawn = self.draw_node(k, Rect::new(inner.x + stands.x, inner.y + stands.y, stands.w, stands.h), ctx, depth + 1, sib);
+        self.turn_about = None;
+        drawn
+    }
+
+    /// Draw `d`, turned `d.common.rotate` quarters counter-clockwise, so that it fills `slot`:
+    /// about its anchor when it is placed by position ([`Self::turn_about`]), otherwise drawn
+    /// upright from, and turned about, the corner of `slot` its top-left corner turns to.
+    fn draw_turned(&mut self, d: &Draw, slot: Rect, ctx: &Ctx) -> Result<(), XfaError> {
+        let quarters = d.common.rotate;
+        let (about, upright) = self.turn_about.take().unwrap_or_else(|| {
+            let (w, h) = if quarters % 2 == 1 { (slot.h, slot.w) } else { (slot.w, slot.h) };
+            let about = match quarters {
+                1 => (slot.x, slot.y + w),
+                2 => (slot.x + w, slot.y + h),
+                _ => (slot.x + h, slot.y),
+            };
+            (about, Rect::new(about.0, about.1, w, h))
+        });
         let start = self.item_count();
-        self.draw_node(k, rect, ctx, depth + 1, sib)?;
-        if c.rotate != 0 && matches!(k, Node::Draw(_)) {
-            let stands = k.standing_box(w, h);
-            let extent = (inner.y + stands.y, inner.y + stands.bottom());
-            self.turn(start, (inner.x + c.x.unwrap_or(0.0), inner.y + c.y.unwrap_or(0.0)), c.rotate, extent);
-        }
+        self.draw_draw(d, upright, ctx)?;
+        self.turn(start, about, quarters, (slot.y, slot.bottom()));
         Ok(())
     }
 
@@ -95,19 +113,11 @@ impl Layouter<'_> {
     /// [`Self::draw_node`] once where the node shows is set.
     pub(super) fn draw_node_in(&mut self, node: &Node, rect: Rect, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         match node {
-            Node::Draw(d) => {
-                let start = self.item_count();
-                self.draw_draw(d, rect, ctx)?;
-                // Text and pictures stay with their border; a bare line or rectangle is cut.
-                if matches!(d.value, Value::Text(_) | Value::Rich(_) | Value::Image { .. }) {
-                    self.keep_whole(start, rect);
-                }
-                Ok(())
-            }
+            Node::Draw(d) => self.draw_leaf_draw(d, rect, ctx),
             Node::Field(f) => {
                 let start = self.item_count();
                 self.draw_field(f, rect, ctx, None, sib)?;
-                self.keep_whole(start, rect);
+                self.keep_whole(start, rect, (0, 0));
                 Ok(())
             }
             Node::ExclGroup(g) => self.draw_group(g, rect, ctx, depth, sib),
@@ -227,6 +237,22 @@ impl Layouter<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// Draw `d` in `rect`, turned when it has a rotation. Text and pictures stay with their border
+    /// (a tall one breaks between lines, keeping its orphans and widows); a bare line or rectangle
+    /// is cut.
+    fn draw_leaf_draw(&mut self, d: &Draw, rect: Rect, ctx: &Ctx) -> Result<(), XfaError> {
+        if (1..=3).contains(&d.common.rotate) {
+            return self.draw_turned(d, rect, ctx);
+        }
+        let start = self.item_count();
+        self.draw_draw(d, rect, ctx)?;
+        if matches!(d.value, Value::Text(_) | Value::Rich(_) | Value::Image { .. }) {
+            let para = ctx.para.apply(&d.common.para);
+            self.keep_whole(start, rect, (para.orphans, para.widows));
+        }
+        Ok(())
     }
 
     /// Draw border `b` around `rect`: its fill, then each shown edge as a line inside the box, or
