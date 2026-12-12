@@ -36,6 +36,9 @@ impl Layouter<'_> {
         let sibs = SomIndices::of(&row.children);
         for (i, r) in cells {
             if let Some(k) = row.children.get(i) {
+                if r.w < 1.0 && !matches!(k, Node::Draw(d) if d.value.is_empty()) {
+                    self.warn_once(format!("{}: a table cell has no width left in its row and is not shown", ctx.som));
+                }
                 // Cells stretch to the row height.
                 self.draw_node(k, Rect::new(inner.x + r.x, inner.y, r.w, inner.h), &ctx, depth + 1, sibs.at(i))?;
             }

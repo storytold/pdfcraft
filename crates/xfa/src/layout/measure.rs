@@ -1,8 +1,8 @@
 use super::common::clamp_opt;
 use super::field::auto_check_reserve;
 use super::{
-    Access, Area, Ctx, EmptyFieldWidth, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement,
-    Rect, SomIndices, Subform, Ui, Value, data_path, text,
+    Access, Area, BorderShape, Ctx, EmptyFieldWidth, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para,
+    Placement, Rect, SomIndices, Subform, Ui, Value, data_path, text,
 };
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
@@ -54,8 +54,9 @@ impl Layouter<'_> {
     }
 
     /// The size (width, height) of `node` within `avail_w`, uncached ([`Self::size_at`] caches it).
-    /// Without a width, a container, a text draw or a button is as wide as its content (at most
-    /// `avail_w`) and anything else takes `avail_w`; without a height, it is as tall as its content.
+    /// Without a width, a container, a text draw, a button, a check box or a text, numeric or date
+    /// field is as wide as its content (at most `avail_w`) and anything else takes `avail_w`;
+    /// without a height, it is as tall as its content.
     /// `ctx` holds the SOM path of the instance measured: its repeating children count their
     /// instances under it, and a growing text field finds its value at it. `outer_para` is the
     /// paragraph around the node, which a field's caption takes.
@@ -64,8 +65,8 @@ impl Layouter<'_> {
         let som = ctx.som.clone();
         // A container without a width is as wide as its content (a radio group beside its
         // question, say), and so is a text label or a button (as wide as its caption), within
-        // what is available, and so is a check box (its box and caption); any other field without
-        // one takes what is available.
+        // what is available, and so are a check box (its box and caption) and a field its text
+        // sizes ([`Self::grown_field_width`]); any other field without one takes what is available.
         let w = match c.w {
             Some(w) => w,
             None => match node {
@@ -161,7 +162,7 @@ impl Layouter<'_> {
         let (children, layout): (&[Node], Layout) = match node {
             Node::Subform(s) => {
                 if s.layout == Layout::Table {
-                    return self.columns(s, avail_w, ctx, depth).iter().sum::<f64>().min(avail_w);
+                    return self.table_width(s, avail_w, ctx, depth);
                 }
                 (&s.children, s.layout)
             }
@@ -361,12 +362,17 @@ impl Layouter<'_> {
         }
         let font = ctx.font.apply(&f.common.font);
         let face = Self::field_text_face(f, &font);
-        let line = value.map_or(0.0, |v| text::natural_width(&text::plain(v.trim_end()), &ctx.para, &face, &|_, _| String::new()));
+        let line = value.map_or(0.0, |v| {
+            shown_forms(f, &v)
+                .iter()
+                .map(|v| text::natural_width(&text::plain(v.trim_end()), &ctx.para, &face, &|_, _| String::new()))
+                .fold(0.0, f64::max)
+        });
         let beside = match self.caption_reserve(f, inner_w, ctx, outer_para) {
             Some((Placement::Left | Placement::Right, r)) => r,
             _ => 0.0,
         };
-        let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
+        let padding = text_padding(f);
         // 0.01pt over the measured line, so rounding never wraps its last character.
         let fitted = line + 0.01 + padding + f.ui_margin.horizontal() + beside;
         // A caption above or below is as wide as the field: the wider of it and the value, as
@@ -388,17 +394,18 @@ impl Layouter<'_> {
             return 0.0;
         }
         let Some(value) = self.field_text(f, ctx) else { return 0.0 };
-        // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
-        // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
-        // where it is drawn.
+        // Beside a caption the text has what the caption leaves, inside the widget's padding
+        // ([`text_padding`]), so it wraps where it is drawn.
         let beside = match self.caption_reserve(f, inner_w, ctx, outer_para) {
             Some((Placement::Top | Placement::Bottom, _)) | None => 0.0,
             Some((_, r)) => r,
         };
-        let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
+        let padding = text_padding(f);
         let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
-        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
+        // The caller adds the 4pt of padding; the border insets the text vertically too.
+        let border = (padding - 4.0).max(0.0);
+        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new()) + border
     }
 
     /// The height of an exclusion group's fields at `inner_w`, by the group's layout: stacked
@@ -551,4 +558,33 @@ impl Layouter<'_> {
     pub(super) fn row_height(&self, row: &Subform, cols: &[f64], inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> f64 {
         self.cells(row, cols, inner_w, &ctx.with_som(&row.common, sib), depth).1
     }
+}
+
+/// The room a field's text leaves across its widget: 2pt each side inside its border, as the
+/// forms layer draws it; none for a non-interactive field, which is drawn as text.
+fn text_padding(f: &Field) -> f64 {
+    if f.access == Access::NonInteractive {
+        return 0.0;
+    }
+    let border = super::field::widget_border(f.ui_border.as_ref(), false);
+    4.0 + if border.shape == BorderShape::None { 0.0 } else { 2.0 * border.width }
+}
+
+/// The ways field `f` shows `value`: as it is, and a date or time field also in its edit pattern
+/// and its display picture, which may be wider (a month's name).
+fn shown_forms(f: &Field, value: &str) -> Vec<String> {
+    let mut out = vec![value.to_string()];
+    if f.ui != Ui::DateTimeEdit {
+        return out;
+    }
+    let display = f.display_picture.as_deref();
+    if crate::data::is_time_field(f) {
+        out.push(crate::data::canonical_to_pattern(value, &crate::data::time_pattern(f)));
+        out.extend(display.and_then(crate::data::time_letters).map(|p| crate::data::canonical_to_pattern(value, &p)));
+    } else {
+        let iso = crate::data::data_to_iso(value, crate::data::data_date_letters(f).as_deref());
+        out.push(crate::data::iso_to_pattern(&iso, &super::common::date_pattern(f.picture.as_deref())));
+        out.extend(display.and_then(crate::data::date_letters).map(|p| crate::data::iso_to_pattern(&iso, &p)));
+    }
+    out
 }

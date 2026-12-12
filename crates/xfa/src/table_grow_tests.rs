@@ -318,3 +318,84 @@ fn a_caption_above_a_field_without_a_width_widens_it() {
         find(&boxes(&form(&format!(r#"<field name="f" h="30pt"><ui><textEdit/></ui>{caption}<value><text>x</text></value></field>"#))), "f");
     assert!(captioned.w > bare.w + 100.0, "the field is as wide as its caption above, not its short value: {captioned:?} vs {bare:?}");
 }
+
+/// Each laid-out field's name and box, and the layout's warnings.
+fn laid_out(xml: &str) -> (Vec<(String, Rect)>, Vec<String>) {
+    let (tpl, _) = parse(xml).unwrap();
+    let form = layout_with_table_options(&tpl, parse_datasets(xml).as_ref(), None, TableOptions::default()).unwrap();
+    let all =
+        form.pages.iter().flat_map(|p| p.items.iter()).filter_map(|it| if let Item::Widget(w) = it { Some((w.name.clone(), w.rect)) } else { None });
+    (all.collect(), form.warnings)
+}
+
+#[test]
+fn a_short_column_keeps_its_width_beside_long_ones() {
+    let long = "a description long enough to need far more than a quarter of the table on its own line";
+    let alone = find(&boxes(&table("", &[row("row", &[cell("a", "", "Invoice")])])), "a");
+    let all = boxes(&table("", &[row("row", &[cell("a", "", "Invoice"), cell("b", "", long), cell("c", "", long), cell("d", "", long)])]));
+    let (a, d) = (find(&all, "a"), find(&all, "d"));
+    assert!(near(a.w, alone.w), "the short column fits its text, only the long ones narrow: {a:?} vs {alone:?}");
+    assert!(d.x + d.w <= 36.0 + 540.0 + 0.01, "the table stays inside the content area: {d:?}");
+}
+
+#[test]
+fn cells_that_do_not_size_themselves_leave_a_fitted_column_its_width() {
+    let empty = r#"<draw name="blank"/>"#.to_string();
+    let list = r#"<field name="pick" h="20pt"><ui><choiceList/></ui><items><text>One</text></items></field>"#.to_string();
+    let all = boxes(&table("", &[row("row", &[cell("a", "100pt", "1"), empty, cell("c", "100pt", "3")])]));
+    let (a, c) = (find(&all, "a"), find(&all, "c"));
+    assert!(near(a.w, 100.0) && near(c.x, a.x + 100.0), "an empty cell takes no width: {a:?} {c:?}");
+    let all = boxes(&table("", &[row("row", &[cell("a", "100pt", "1"), list])]));
+    let (a, pick) = (find(&all, "a"), find(&all, "pick"));
+    assert!(near(a.w, 100.0), "a choice list without a width doesn't squeeze its neighbour: {a:?} {pick:?}");
+    assert!(pick.w >= 1.0 && pick.w < 440.0, "it gets a share of the table, not all of what is left: {pick:?}");
+}
+
+#[test]
+fn a_field_in_columns_only_spanning_cells_cover_is_laid_out() {
+    let span = r#"<field name="s" colSpan="2" w="100pt" h="20pt"><ui><textEdit/></ui></field>"#.to_string();
+    for (widths, cells) in [("", vec![span.clone()]), ("100pt", vec![cell("a", "", "1"), span])] {
+        let all = boxes(&table(widths, &[row("row", &cells)]));
+        assert!(find(&all, "s").w >= 1.0, "{widths:?}: the spanning field gets room: {all:?}");
+    }
+}
+
+#[test]
+fn a_content_sized_table_counts_its_rows_margins_and_subform_sets() {
+    let in_line = |table: &str| boxes(&form(&format!(r#"<subform name="line" layout="lr-tb" w="540pt">{table}</subform>"#)));
+    let margin = r#"<margin leftInset="10pt" rightInset="10pt"/>"#;
+    let all = in_line(&format!(r#"<subform name="t" layout="table"><subform layout="row">{margin}{}</subform></subform>"#, cell("a", "100pt", "1")));
+    assert!(near(find(&all, "a").w, 100.0), "the row's margins are added to the table, not taken from its column: {all:?}");
+    let all = in_line(&format!(r#"<subform name="t" layout="table"><subformSet>{}</subformSet></subform>"#, row("row", &[cell("a", "100pt", "1")])));
+    assert!(find(&all, "a").w >= 1.0, "rows in a subformSet still give the table a width: {all:?}");
+}
+
+#[test]
+fn a_grown_field_has_room_for_its_widget_border() {
+    let field = |border: &str| {
+        let ui = format!(r#"<ui><textEdit>{border}</textEdit></ui>"#);
+        find(&boxes(&form(&format!(r#"<field name="f" h="20pt">{ui}<value><text>A-12 part</text></value></field>"#))), "f")
+    };
+    let (plain, bordered) = (field(""), field(r#"<border><edge thickness="3pt"/></border>"#));
+    assert!(bordered.w >= plain.w + 5.9, "the text sits inside the border on each side: {plain:?} {bordered:?}");
+}
+
+#[test]
+fn a_date_field_is_as_wide_as_its_displayed_date() {
+    let field = |format: &str| {
+        let xml = format!(r#"<field name="d" h="20pt"><ui><dateTimeEdit/></ui>{format}<value><date>2026-12-12</date></value></field>"#);
+        find(&boxes(&form(&xml)), "d")
+    };
+    let (raw, shown) = (field(""), field("<format><picture>date{MMMM D, YYYY}</picture></format>"));
+    assert!(shown.w > raw.w + 10.0, "the month's name is measured, not the ISO date: {raw:?} {shown:?}");
+}
+
+#[test]
+fn spans_past_the_listed_columns_neither_hide_cells_nor_pass_silently() {
+    let wide = r#"<field name="w" colSpan="3" h="20pt"><ui><textEdit/></ui></field>"#.to_string();
+    let all = boxes(&table("100pt 100pt 100pt", &[row("rl-row", &[cell("a", "", "1"), cell("b", "", "2"), wide])]));
+    let (a, b) = (find(&all, "a"), find(&all, "b"));
+    assert!(near(a.w, 100.0) && near(b.w, 100.0), "the row's first cells keep the listed columns: {a:?} {b:?}");
+    let (all, warnings) = laid_out(&table("270pt 270pt", &[row("row", &[cell("a", "", "1"), cell("b", "", "2"), cell("c", "", "3")])]));
+    assert!(all.iter().all(|(n, _)| n != "c") && warnings.iter().any(|w| w.contains("no width")), "a cell with no room is reported: {warnings:?}");
+}

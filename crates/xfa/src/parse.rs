@@ -855,7 +855,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(text_of)
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
-    Field {
+    let mut field = Field {
         common: parse_common(n, warnings),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
@@ -890,7 +890,10 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
-    }
+    };
+    // A field that grows with its text has room for more of it, so it scrolls nowhere it grows.
+    field.no_scroll &= !(if multiline { field.grows_with_text() } else { field.grows_in_width() });
+    field
 }
 
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
