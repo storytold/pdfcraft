@@ -39,7 +39,15 @@ impl Staging {
         &self.path
     }
 
-    pub(crate) fn new(parent: &Path) -> io::Result<Self> {
+    /// An empty directory has no records for retention to find. Roll it back
+    /// immediately if opening it or creating its first file fails.
+    pub(crate) fn start(parent: &Path, name: &Path, bytes: &[u8]) -> io::Result<(Self, PathBuf)> {
+        let stage = Self::new(parent)?;
+        let file = stage.write(name, bytes).inspect_err(|_| stage.close_empty())?;
+        Ok((stage, file))
+    }
+
+    fn new(parent: &Path) -> io::Result<Self> {
         use std::hash::BuildHasher;
         let root = root_handle(parent)?;
         prune(&root, crate::mail::LEFT_FOR);
@@ -60,7 +68,9 @@ impl Staging {
             let created = crate::mail::create_private_dir(&path);
             match created {
                 Ok(()) => {
-                    let dir = cap::open_dir_nofollow(&root, leaf)?;
+                    let dir = cap::open_dir_nofollow(&root, leaf).inspect_err(|_| {
+                        let _ = cap::remove_dir(&root, leaf);
+                    })?;
                     return Ok(Self { path, snapshot: None, dir: Arc::new(Mutex::new(Some(dir))) });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -87,10 +97,16 @@ impl Staging {
                 return Err(io::Error::other("email staging directory was replaced"));
             }
         }
-        let marker = record(name);
-        create(dir, &marker, &[])?;
-        if let Err(e) = create(dir, name, bytes) {
-            let _ = cap::remove_file(dir, &marker);
+        let out = create(dir, name, bytes)?;
+        let saved = cap::Metadata::from_file(&out).and_then(|meta| record(name, &meta));
+        drop(out);
+        let marker = saved.inspect_err(|_| {
+            let _ = cap::remove_file(dir, name);
+        })?;
+        if let Err(e) = create(dir, &marker, &[]) {
+            if current_record(dir, name).as_ref() == Some(&marker) {
+                let _ = cap::remove_file(dir, name);
+            }
             return Err(e);
         }
         Ok(self.path.join(name))
@@ -108,6 +124,10 @@ impl Staging {
     /// The sender refused before starting. Release even a test sender's cloned handle.
     pub fn discard(&self, file: &Path) {
         self.remove(file);
+        self.close_empty();
+    }
+
+    fn close_empty(&self) {
         if let Ok(mut guard) = self.dir.lock()
             && let Some(dir) = guard.take()
         {
@@ -116,7 +136,7 @@ impl Staging {
     }
 }
 
-fn create(dir: &File, name: &Path, bytes: &[u8]) -> io::Result<()> {
+fn create(dir: &File, name: &Path, bytes: &[u8]) -> io::Result<File> {
     let mut opts = cap::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -127,24 +147,43 @@ fn create(dir: &File, name: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = cap::remove_file(dir, name);
         return Err(e);
     }
-    Ok(())
+    Ok(out)
 }
 
 // The marker carries no document data. A change to the hash format leaves old
 // files alone. Filenames from disk are never interpreted as paths from a manifest.
-fn record(name: &Path) -> PathBuf {
+fn record(name: &Path, meta: &cap::Metadata) -> io::Result<PathBuf> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
     name.as_os_str().hash(&mut hash);
-    format!(".pdfcraft-mail-{:016x}.owner", hash.finish()).into()
+    // A replacement may have the same name and length. Include the identity
+    // of the file we actually wrote, without storing or reading its contents.
+    meta.len().hash(&mut hash);
+    #[cfg(unix)]
+    {
+        use cap::MetadataExt;
+        (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()).hash(&mut hash);
+    }
+    #[cfg(windows)]
+    {
+        use cap::MetadataExt;
+        let index = cap::_WindowsByHandle::file_index(meta).ok_or_else(|| io::Error::other("missing file identity"))?;
+        (index, meta.creation_time()).hash(&mut hash);
+    }
+    Ok(format!(".pdfcraft-mail-{:016x}.owner", hash.finish()).into())
+}
+
+fn current_record(dir: &File, name: &Path) -> Option<PathBuf> {
+    let meta = cap::stat(dir, name, cap::FollowSymlinks::No).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    record(name, &meta).ok()
 }
 
 fn remove_recorded(dir: &File, name: &Path) -> bool {
-    let marker = record(name);
-    if !cap::stat(dir, &marker, cap::FollowSymlinks::No).is_ok_and(|m| m.is_file() && m.len() == 0)
-        || !cap::stat(dir, name, cap::FollowSymlinks::No).is_ok_and(|m| m.is_file())
-        || cap::remove_file(dir, name).is_err()
-    {
+    let Some(marker) = current_record(dir, name) else { return false };
+    if !cap::stat(dir, &marker, cap::FollowSymlinks::No).is_ok_and(|m| m.is_file() && m.len() == 0) || cap::remove_file(dir, name).is_err() {
         return false;
     }
     let _ = cap::remove_file(dir, &marker);
@@ -183,6 +222,20 @@ pub(crate) fn prune(root: &File, age: Duration) {
             }
         }
         if removed {
+            // On Unix remove_open_dir searches the parent for the directory
+            // once per removal. We already have its parent and exact name.
+            #[cfg(unix)]
+            {
+                use cap::MetadataExt;
+                if let Ok(held) = cap::Metadata::from_file(&dir)
+                    && let Ok(named) = cap::stat(root, Path::new(&name), cap::FollowSymlinks::No)
+                    && named.is_dir()
+                    && (held.dev(), held.ino()) == (named.dev(), named.ino())
+                {
+                    let _ = cap::remove_dir(root, Path::new(&name));
+                }
+            }
+            #[cfg(not(unix))]
             let _ = cap::remove_open_dir(dir);
         }
     }

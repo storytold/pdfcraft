@@ -778,7 +778,7 @@ fn reap_then(mut child: Child, done: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Reserve before spawning, then transfer the guard to the reaper only for an open draft.
+/// Reserve before spawning and keep the guard until the helper exits, even after an error.
 struct MapiSlot(&'static AtomicBool);
 
 impl MapiSlot {
@@ -797,7 +797,7 @@ impl Drop for MapiSlot {
 fn watch_answers(mut child: Child, limit: Duration, slot: Option<MapiSlot>) -> Option<Why> {
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
-        reap(child);
+        reap_then(child, move || drop(slot));
         return Some(Why::Failed("the email helper's answer could not be read".into()));
     };
     let (line_tx, line_rx) = channel();
@@ -819,7 +819,7 @@ fn watch_answers(mut child: Child, limit: Duration, slot: Option<MapiSlot>) -> O
     });
     if reader.is_err() {
         let _ = child.kill();
-        reap(child);
+        reap_then(child, move || drop(slot));
         return Some(Why::Failed("the email helper's answer could not be read".into()));
     }
     let answer = match line_rx.recv_timeout(limit) {
@@ -830,12 +830,8 @@ fn watch_answers(mut child: Child, limit: Duration, slot: Option<MapiSlot>) -> O
         }
         Err(RecvTimeoutError::Disconnected) => Some(Why::Failed("the email helper stopped without an answer".into())),
     };
-    // A MAPI compose window keeps the script running until it is closed (the script ends then).
-    if answer.is_none() && matches!(child.try_wait(), Ok(None)) {
-        reap_then(child, move || drop(slot));
-    } else {
-        reap(child);
-    }
+    // Even a failure line can precede the end of the native MAPI call.
+    reap_then(child, move || drop(slot));
     answer
 }
 
@@ -926,13 +922,12 @@ fn prepare_message(message: &Path, compose: &Compose) -> std::io::Result<(crate:
         return Err(too_large());
     }
     let contents = unsent_message(compose, &file_name(&compose.path), &bytes);
-    let stage = match &compose.staging {
-        Some(stage) => stage.clone(),
-        None => Staging::new(message.parent().ok_or_else(|| std::io::Error::other("missing message directory"))?)?,
-    };
-    let name = message.file_name().ok_or_else(|| std::io::Error::other("missing message name"))?;
-    let file = stage.write(Path::new(name), contents.as_bytes())?;
-    Ok((stage, file))
+    let name = Path::new(message.file_name().ok_or_else(|| std::io::Error::other("missing message name"))?);
+    if let Some(stage) = &compose.staging {
+        return Ok((stage.clone(), stage.write(name, contents.as_bytes())?));
+    }
+    let parent = message.parent().ok_or_else(|| std::io::Error::other("missing message directory"))?;
+    Staging::start(parent, name, contents.as_bytes())
 }
 
 /// Create `dir` (which must not exist yet) so that only the current user can use it, before anything
@@ -2197,6 +2192,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[test]
+    fn failed_first_write_leaves_no_staging_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "x".repeat(512);
+        assert!(crate::attachment::stage_pdf(root.path(), &name, std::sync::Arc::new(vec![1])).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn expiration_keeps_a_same_name_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let wanted = temp.path().join("draft.eml");
+        let file = write_message(&wanted, b"one").unwrap();
+        let original = write_message(&wanted, b"two").unwrap();
+        // Keep the first inode alive and replace it with a file of the same size.
+        std::fs::rename(&file, temp.path().join("saved.eml")).unwrap();
+        std::fs::write(&file, b"new").unwrap();
+        let old = std::time::SystemTime::now() - LEFT_FOR * 2;
+        for path in [&file, &original] {
+            set_directory_modified(path.parent().unwrap(), old);
+        }
+        prune(temp.path(), LEFT_FOR);
+        assert_eq!(std::fs::read(file).unwrap(), b"new");
+        assert!(!original.parent().unwrap().exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failed_mapi_helper_stays_busy_until_exit() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let plan = || Plan {
+            program: None,
+            route: Route::Run { command: "/bin/sh".into(), args: vec!["-c".into(), "echo hung; sleep 2".into()], stdin: None, watch: Watch::Answers },
+        };
+        let request = compose();
+        assert!(matches!(execute_with_slot(plan(), &request, &BUSY), Answer::NotAttached { why: Why::NoAnswer, .. }));
+        assert!(matches!(execute_with_slot(plan(), &request, &BUSY), Answer::NotAttached { why: Why::Busy, .. }));
+        let until = Instant::now() + Duration::from_secs(8);
+        while BUSY.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!BUSY.load(Ordering::Acquire));
+    }
+
     fn set_directory_modified(path: &Path, time: std::time::SystemTime) {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
@@ -2209,8 +2248,7 @@ mod tests {
     }
 
     fn write_message(wanted: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        let stage = crate::attachment::Staging::new(wanted.parent().unwrap())?;
-        stage.write(Path::new(wanted.file_name().unwrap()), bytes)
+        crate::attachment::Staging::start(wanted.parent().unwrap(), Path::new(wanted.file_name().unwrap()), bytes).map(|(_, file)| file)
     }
 
     fn prune(root: &Path, age: Duration) {

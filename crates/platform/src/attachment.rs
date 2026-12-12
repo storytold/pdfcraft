@@ -1,5 +1,5 @@
 //! The copy of a document an email program is handed as an attachment, and the names made for it
-//! (shared by File ▸ Attach to email… and the `doc_email` tool).
+//! (shared by File ▸ Send by email… and the `doc_email` tool).
 
 use std::path::{Path, PathBuf};
 
@@ -16,8 +16,7 @@ pub enum Staging {}
 pub fn stage_pdf(parent: &Path, name: &str, bytes: std::sync::Arc<Vec<u8>>) -> std::io::Result<(PathBuf, Staging)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut staging = Staging::new(parent)?;
-        let file = staging.write(Path::new(&attachment_name(name)), &bytes)?;
+        let (mut staging, file) = Staging::start(parent, Path::new(&attachment_name(name)), &bytes)?;
         staging.snapshot = Some(bytes);
         Ok((file, staging))
     }
