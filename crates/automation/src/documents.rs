@@ -15,6 +15,23 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
+/// The newer-content check of an optimized copy, read back from its `bytes`; nothing when the
+/// version is retained. The listing is report-only: when the copy can't be reopened it is empty,
+/// and the optimized file is still written.
+fn newer_content_of(
+    bytes: &Arc<Vec<u8>>,
+    password: Option<&str>,
+    compatibility: pdfcraft_engine::optimize::Compatibility,
+) -> (Vec<pdfcraft_engine::optimize::NewerContent>, usize) {
+    if compatibility.version().is_none() {
+        return (Vec::new(), 0);
+    }
+    match pdfcraft_cos::Document::open_with_password(bytes.clone(), password) {
+        Ok(kept) => pdfcraft_engine::optimize::newer_content(&kept, compatibility),
+        Err(_) => (Vec::new(), 0),
+    }
+}
+
 /// The ids `doc_header_footers` gives one document's headers and footers, for
 /// `doc_header_footer`'s `update` (#5785).
 ///
@@ -560,6 +577,9 @@ impl Automation {
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
             Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
         };
+        // Newer content is listed from the saved copy, which holds only what the file keeps; with
+        // a target that is once, on the copy kept, not on every attempt.
+        settings.list_newer_content = false;
         let (mut bytes, mut r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
         let mut attempts = 1;
         let mut step_used = 0;
@@ -594,6 +614,8 @@ impl Automation {
                 }
             }
         }
+        let pw = self.doc(a).ok().and_then(|d| d.password.as_deref());
+        (r.optimize.newer_content, r.optimize.newer_content_unread) = newer_content_of(&bytes, pw, settings.compatibility);
         write_atomic(&path, &bytes)?;
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }
@@ -653,6 +675,13 @@ impl Automation {
             "external_links": o.external_links,
             "external_bookmarks": o.external_bookmarks,
             "unused_xobjects": o.unused_xobjects,
+            "newer_content": o.newer_content.iter().map(|r| json!({
+                "version": r.version,
+                "construct": r.construct,
+                "objects": r.objects,
+                "example": r.example.map(|e| e.to_string()),
+            })).collect::<Vec<_>>(),
+            "newer_content_unread": o.newer_content_unread,
             "merged_objects": r.merged,
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
         });
