@@ -193,7 +193,12 @@ mod native {
             // it without exceeding the same limit used when admitting a detach command.
             let mut room = super::MAX_DOCUMENT_WINDOWS.saturating_sub(self.windows.len() + 1);
             for index in 0..=self.windows.len() {
-                let source = if index == 0 { &mut self.root } else { &mut self.windows[index - 1].app };
+                let (source, viewport) = if index == 0 {
+                    (&mut self.root, Some(ViewportId::ROOT))
+                } else {
+                    let window = &mut self.windows[index - 1];
+                    (&mut window.app, window.viewport)
+                };
                 let Some((key, position)) = source.detach_request.take() else { continue };
                 if room == 0 {
                     source.notify_tr("Close a window before opening another document window");
@@ -206,25 +211,34 @@ mod native {
                     with_shared(&mut self.root, &mut self.windows[index - 1].app, |app| detached = app.take_window(ctx, key));
                 }
                 if let Some(app) = detached {
-                    arrivals.push((app, position));
+                    arrivals.push((app, position, viewport));
                     room -= 1;
                 }
             }
-            for (app, position) in arrivals {
+            for (app, position, viewport) in arrivals {
                 self.next = self.next.saturating_add(1);
                 let size = Vec2::new(1100.0, 760.0);
-                let position = position.or_else(|| ctx.input(|input| input.viewport().inner_rect.map(|rect| rect.min + Vec2::splat(32.0))));
-                let initial_rect = position.map(|position| {
-                    let monitors = WindowHost::of(ctx).monitors();
-                    let scale = ctx.pixels_per_point();
-                    let pointer_px = Rect::from_min_size(position * scale, Vec2::splat(1.0));
-                    let size = craft::behavior::placement::monitor_of(&monitors, pointer_px)
-                        .map_or(size, |monitor| craft::behavior::placement::capped(size, monitor, Vec2::ZERO, Vec2::from(crate::MIN_WINDOW_SIZE)));
-                    let rect = Rect::from_min_size(position, size);
-                    // The framework keeps a cascade on the monitor's work area, including
-                    // a drop near the taskbar or on a screen to the left of the primary one.
-                    DocumentWindow::cascade_in(rect, size, &monitors, scale, 0.0)
-                });
+                let initial_rect = WindowHost::of(ctx)
+                    .positions_reported()
+                    .then(|| {
+                        let (inner, native_scale) = ctx.input(|input| {
+                            viewport
+                                .and_then(|id| input.raw.viewports.get(&id))
+                                .map_or((None, None), |source| (source.inner_rect, source.native_pixels_per_point))
+                        });
+                        let position = position.or_else(|| inner.map(|rect| rect.min + Vec2::splat(32.0)))?;
+                        let monitors = WindowHost::of(ctx).monitors();
+                        let scale = native_scale.map_or_else(|| ctx.pixels_per_point(), |native| native * ctx.zoom_factor());
+                        let pointer_px = Rect::from_min_size(position * scale, Vec2::splat(1.0));
+                        let size = craft::behavior::placement::monitor_of(&monitors, pointer_px).map_or(size, |monitor| {
+                            craft::behavior::placement::capped(size, monitor, Vec2::ZERO, Vec2::from(crate::MIN_WINDOW_SIZE))
+                        });
+                        let rect = Rect::from_min_size(position, size);
+                        // The framework keeps a cascade on the monitor's work area, including
+                        // a drop near the taskbar or on a screen to the left of the primary one.
+                        Some(DocumentWindow::cascade_in(rect, size, &monitors, scale, 0.0))
+                    })
+                    .flatten();
                 self.windows.push(Window { key: self.next, app, initial_rect, focus_requested: false, viewport: None });
                 ctx.request_repaint();
             }
@@ -2233,6 +2247,36 @@ mod native {
                 assert_eq!(host.root.active.map(|index| host.root.views[index].view_key()), selected_key);
                 assert_eq!(host.windows[0].app.views[0].view_key(), key);
             }
+        }
+
+        #[test]
+        fn command_detach_places_the_new_window_near_its_source_viewport() {
+            let ctx = egui::Context::default();
+            let shell = craft::host::target::ShellInfo::default().backend(craft::host::target::Backend::X11);
+            let spec = craft::ui::InstallSpec::new(shell, std::sync::Arc::new(craft::window::system::NoWindows));
+            craft::ui::shell::embed::install(&ctx, spec, &crate::fonts::ui_fonts(crate::i18n::Lang::EN)).unwrap();
+            ctx.set_embed_viewports(false);
+            let mut host = NativeWindows::new(app());
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+
+            let child = ViewportId::from_hash_of("child window");
+            host.windows[0].viewport = Some(child);
+            let mut raw = egui::RawInput::default();
+            let root_origin = egui::pos2(10.0, 20.0);
+            let child_origin = egui::pos2(1600.0, 40.0);
+            let rect_at = |origin| Rect::from_min_size(origin, Vec2::new(800.0, 600.0));
+            raw.viewports.get_mut(&ViewportId::ROOT).unwrap().inner_rect = Some(rect_at(root_origin));
+            raw.viewports.insert(child, egui::ViewportInfo { inner_rect: Some(rect_at(child_origin)), ..Default::default() });
+            ctx.begin_pass(raw);
+            assert!(with_shared(&mut host.root, &mut host.windows[0].app, |app| {
+                assert!(app.execute_detach_tab(app.views[0].view_key()));
+            }));
+            host.collect(&ctx);
+            let position = host.windows[1].initial_rect.unwrap().min;
+            assert!(position.distance(child_origin) < position.distance(root_origin));
+            ctx.end_pass().textures_delta.clear();
         }
 
         #[test]
