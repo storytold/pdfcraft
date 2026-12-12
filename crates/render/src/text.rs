@@ -102,6 +102,28 @@ pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words:
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
 }
 
+/// Order used to extract the plain text of a whole page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextLayout {
+    /// Finish a detected text column before continuing with the next one.
+    #[default]
+    Reading,
+    /// Read across visual rows, separating side-by-side cells with tabs.
+    Lines,
+}
+
+impl std::str::FromStr for TextLayout {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "reading" => Ok(Self::Reading),
+            "lines" => Ok(Self::Lines),
+            _ => Err("layout must be reading or lines"),
+        }
+    }
+}
+
 /// The text of one page, in content order, with line structure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageText {
@@ -141,6 +163,14 @@ impl PageText {
 
     pub fn plain_text(&self) -> String {
         self.text_of(0..self.glyphs.len())
+    }
+
+    /// Extract the full page in the requested order.
+    pub fn text_in_layout(&self, layout: TextLayout) -> String {
+        match layout {
+            TextLayout::Reading => self.plain_text(),
+            TextLayout::Lines => self.column_text_from(0..self.glyphs.len()),
+        }
     }
 
     /// Case-insensitive search. Returns glyph ranges of every match (words may span line breaks,
@@ -678,13 +708,17 @@ impl PageText {
     /// turned by `/Rotate`) rows mean nothing, and the lines come out one per row in reading order
     /// instead.
     pub fn column_text(&self, glyphs: &[usize]) -> String {
+        self.column_text_from(glyphs.iter().copied())
+    }
+
+    fn column_text_from(&self, mut glyphs: impl Iterator<Item = usize> + Clone) -> String {
         // The selected glyphs of each line, with their box: (glyphs, bbox). A line is cut where a gap wider than one run
         // of text can hold separates two glyphs (`arrange` joins runs on one baseline into a line, as table cells are), so
         // cells keep their tab.
         let mut lines: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
         let mut line_ids: Vec<u32> = Vec::new();
         let mut previous: Option<&TextGlyph> = None;
-        for &i in glyphs {
+        for i in glyphs.clone() {
             let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { continue };
             let apart = previous.is_some_and(|p| {
                 let h = (p.rect[3] - p.rect[1]).max(g.rect[3] - g.rect[1]);
@@ -703,7 +737,7 @@ impl PageText {
             }
         }
         // Within the layout's own tolerance for reading a glyph as unturned.
-        let vertical = glyphs.iter().any(|&i| self.glyphs.get(i).is_some_and(|g| g.direction[1].abs() > WORD_GAP));
+        let vertical = glyphs.any(|i| self.glyphs.get(i).is_some_and(|g| g.direction[1].abs() > WORD_GAP));
         let piece = |members: &[usize]| {
             let mut s = String::new();
             let mut prev: Option<usize> = None;

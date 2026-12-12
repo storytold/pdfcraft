@@ -89,6 +89,13 @@ it always does.
 `text_extract`, comment placement and redaction keep strict all-requested-pages-must-succeed
 semantics; they never silently act on partial text.
 
+By default, `pdfcraft-cli text` and `text_extract` follow reading order down each detected column.
+For a form with labels on the left and their values on the right, use
+`pdfcraft-cli text form.pdf --layout lines` or pass `{"doc": 1, "layout": "lines"}` to `text_extract`.
+This groups text by visual row and puts a tab between separated cells. A rectangle selects part
+of the page in the same visual order. Rotated or vertical text uses the same line ordering as
+Column select. Formatted HTML keeps its own reading order.
+
 ## Shared field properties
 
 `form_add_field_table` accepts `source_field` and the optional 1-based `source_widget` to create
