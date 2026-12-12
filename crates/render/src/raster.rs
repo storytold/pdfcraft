@@ -513,7 +513,12 @@ fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)
     }
 }
 
-fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<RenderWarning>>>) -> InterpreterSettings {
+/// `undrawn`, when given, is set when an image could not be decoded (which is no warning of a page's render).
+fn warning_settings(
+    settings: &InterpreterSettings,
+    warnings: Arc<Mutex<Vec<RenderWarning>>>,
+    undrawn: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> InterpreterSettings {
     let target = warnings.clone();
     let extended_target = warnings;
     InterpreterSettings {
@@ -522,7 +527,13 @@ fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<Rend
             // exhausted budget: each warning is recorded once per page.
             let warning = match warning {
                 InterpreterWarning::ContentTruncated => RenderWarning::ContentTruncated,
-                InterpreterWarning::UnsupportedFont | InterpreterWarning::ImageDecodeFailure => return,
+                InterpreterWarning::ImageDecodeFailure => {
+                    if let Some(undrawn) = &undrawn {
+                        undrawn.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    return;
+                }
+                InterpreterWarning::UnsupportedFont => return,
             };
             let mut warnings = lock(&target);
             if !warnings.contains(&warning) {
@@ -583,8 +594,67 @@ impl PageRenderer {
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
     }
 
+    /// Extract page text and preserve interpreter draw evidence in the same glyph index space.
+    pub fn text_snapshot(&mut self, page: usize) -> Result<crate::text::NativePageText, String> {
+        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+        catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_snapshot(pdf, page, &self.settings)))
+            .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+    }
+
+    /// Detect layout evidence on one bounded, whole-page raster. Quads are returned in the same
+    /// displayed page points as native glyphs, with the displayed crop and page rotation applied.
+    /// Call on a background worker; this renders the page and may run CPU inference.
+    pub fn detect_layout(
+        &mut self,
+        page: usize,
+        provider: &(impl crate::vision::LayoutProvider + ?Sized),
+    ) -> Result<Vec<crate::vision::VisionRegion>, crate::vision::VisionError> {
+        use crate::vision::{MAX_RASTER_SIDE, MAX_REGIONS, VisionError, VisionImage, opaque_rgb};
+
+        let pdf = self.pdf.as_ref().ok_or(VisionError::Raster)?;
+        let dimensions = catch_unwind(AssertUnwindSafe(|| pdf.pages().get(page).map(|p| p.render_dimensions())));
+        let (width, height) = dimensions.ok().flatten().ok_or(VisionError::Raster)?;
+        if !width.is_finite() || !height.is_finite() || width < 0.5 || height < 0.5 {
+            return Err(VisionError::Raster);
+        }
+        let scale = effective_scale(width, height, MAX_RASTER_SIDE as f32 / width.max(height));
+        // These pixels are recognised: drawn with the output font policy, never an installed face, as OCR's are
+        // (`RenderConfig::on_screen`), and in the page's own colours. Each render has a cache of its own, so no face
+        // the viewer's settings resolved is reused.
+        let detector = RenderConfig { system_fonts: false, reading_colors: ReadingColors::default(), ..self.config.clone() };
+        let settings = detector.settings();
+        let config = std::mem::replace(&mut self.config, detector);
+        let settings = std::mem::replace(&mut self.settings, settings);
+        // A picture that couldn't be decoded is missing from the raster: what the model saw is not the page.
+        let undrawn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let raster = self.render_noting(RenderRequest { page, scale, ..RenderRequest::default() }, Some(undrawn.clone()));
+        self.config = config;
+        self.settings = settings;
+        if raster.error.is_some() || !raster.warnings.is_empty() || undrawn.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(VisionError::Raster);
+        }
+        let rgb = opaque_rgb(raster.width, raster.height, &raster.rgba)?;
+        let mut regions = provider.detect(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
+        if regions.len() > MAX_REGIONS {
+            return Err(VisionError::Output);
+        }
+        for region in &mut regions {
+            for corner in &mut region.quad {
+                corner[0] /= scale;
+                corner[1] /= scale;
+            }
+        }
+        Ok(regions)
+    }
+
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
+        self.render_noting(req, None)
+    }
+
+    /// [`Self::render`], setting `undrawn` when an image could not be decoded.
+    fn render_noting(&mut self, req: RenderRequest, undrawn: Option<Arc<std::sync::atomic::AtomicBool>>) -> RenderedPage {
         let start = Stopwatch::start();
         if self.pdf.is_some() {
             self.stats.render_requests += 1;
@@ -604,7 +674,7 @@ impl PageRenderer {
         };
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let settings = warning_settings(&self.settings, warnings.clone());
+        let settings = warning_settings(&self.settings, warnings.clone(), undrawn);
         let r = render_page(pdf, &cache, &settings, &self.config, req);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {
