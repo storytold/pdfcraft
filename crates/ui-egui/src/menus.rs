@@ -478,7 +478,8 @@ impl PdfCraftApp {
     fn tools_menu(&self, used: &[&str], mac: bool) -> Vec<Node> {
         TOOL_GROUPS
             .iter()
-            .filter(|g| g.availability == Availability::Ready)
+            // Email already has a File entry and opens no sub-panel.
+            .filter(|g| g.availability == Availability::Ready && g.id != "send_email")
             .map(|group| {
                 let mut nodes = Vec::new();
                 let mut seen: Vec<&str> = Vec::new();

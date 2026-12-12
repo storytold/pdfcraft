@@ -1,4 +1,4 @@
-//! `doc_email` end to end: File ▸ Attach to email… without the window. No email program is ever
+//! `doc_email` end to end: File ▸ Send by email… without the window. No email program is ever
 //! asked: a stand-in takes the request and answers as the test says (it is a plain function, so
 //! the answer is set per test thread).
 

@@ -82,7 +82,7 @@ config works across the suite) keep the agent to the folders you give it:
   `comments_summarize`, the accessibility report and review record, `doc_compare_report`,
   `form_merge_data`, the output folders of `action_run` and `ocr_recognize_files`, `sign_id_create`
   and `sign_document`.
-- `doc_email` (File ▸ Attach to email…) opens a message in the computer's email program with the
+- `doc_email` (File ▸ Send by email…) opens a message in the computer's email program with the
   document attached as a private snapshot. Unconfined sessions include unsaved edits. Confined
   sessions require `doc_save` first and a write root. When both `--root` and an automation write
   root apply, the PDF and any Outlook `.eml` go into a private folder under the narrower root.

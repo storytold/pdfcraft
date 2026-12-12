@@ -1,4 +1,4 @@
-//! File ▸ Attach to email…: the document as it is now, attached to a new message in the computer's
+//! File ▸ Send by email…: the document as it is now, attached to a new message in the computer's
 //! default email app (`pdfcraft_platform::mail`), the way Acrobat's *Attach to Email* works.
 //! Nothing is sent from here and nothing goes over the network: the message opens in the email app
 //! for the person to address and send.

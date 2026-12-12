@@ -1,4 +1,4 @@
-//! `doc_email`: File ▸ Attach to email… without the window. The document as it is now goes into a
+//! `doc_email`: File ▸ Send by email… without the window. The document as it is now goes into a
 //! new message in the computer's default email program (`pdfcraft_platform::mail`), which the
 //! person then addresses and sends; nothing is sent from here and nothing goes over the network.
 

@@ -1,4 +1,4 @@
-//! File ▸ Attach to email… in the real shell (egui_kittest). The email app is never asked: a
+//! File ▸ Send by email… in the real shell (egui_kittest). The email app is never asked: a
 //! stand-in takes the request and answers when the test says, and another stands in for the file
 //! manager. Each fixture has an exclusive temporary root with automatic cleanup.
 
@@ -135,6 +135,45 @@ fn harness(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf) {
     (h, path)
 }
 
+/// The shortcut stays beside Export even before View more. Enter goes straight to
+/// the same snapshot handoff as File and leaves the tools panel in place.
+#[test]
+fn send_email_from_the_tools_sidebar() {
+    let (mut h, _) = harness("sidebar");
+    h.set_option("mode", "all").unwrap();
+    h.set_option("left", "open").unwrap();
+    h.run_steps(3);
+    let row = |s: &'static str| h.get_by(move |n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|label| label.starts_with(s)));
+    let export = row("Export a PDF").rect();
+    let mail = row("Send by email…");
+    assert!(mail.rect().top() >= export.bottom() - 1.0);
+    assert!(mail.rect().bottom() <= row("Fill & Sign").rect().top() + 1.0);
+    mail.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(sent().len(), 1);
+    assert_eq!(std::fs::read(&sent()[0].path).unwrap(), PDF);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::AllTools);
+}
+
+#[test]
+fn send_email_from_the_expanded_tools_search() {
+    let (mut h, _) = harness("search");
+    h.set_option("mode", "all").unwrap();
+    h.set_option("left", "open").unwrap();
+    h.run_steps(3);
+    h.get_by_label("Expand all tools").click();
+    h.run_steps(3);
+    h.state_mut().all_tools_query = "email".into();
+    h.run_steps(3);
+    h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with("Send by email…"))).click();
+    h.run_steps(3);
+    assert!(!h.state().all_tools_full);
+    assert_eq!(sent().len(), 1);
+    assert_eq!(sent()[0].subject, "search");
+}
+
 /// The command is in the File menu; an unchanged file goes as it is; a default that can't take a
 /// file brings the dialog, whose main button opens a message without it and shows the file.
 #[test]
@@ -143,7 +182,7 @@ fn an_email_app_that_cant_take_the_file_gets_a_message_and_the_file_is_shown() {
     crate::support::open_menu(&mut h, "File");
     // Pressed as a screen reader would: a pointer click on the File menu's lower items doesn't
     // reach them headless.
-    crate::support::menu_row(&h, "Attach to email…").click_accesskit();
+    crate::support::menu_row(&h, "Send by email…").click_accesskit();
     h.run_steps(2);
 
     let asked = sent();

@@ -607,7 +607,7 @@ pub struct PdfCraftApp {
     pub ocr_verify: ocr_verify::OcrVerify,
     /// The OCR Verify screen's runs and re-reads.
     pub(crate) verify_jobs: Queue<ocr_verify::VerifyJob, ocr_verify::VerifyDone>,
-    /// File ▸ Attach to email: the request under way and the file that couldn't be attached.
+    /// File ▸ Send by email: the request under way and the file that couldn't be attached.
     pub send_email: send_email_ui::SendEmailState,
     /// Frames in a row whose logic or drawing panicked, and whether this frame's did
     /// (`frame_guard`, #3914).

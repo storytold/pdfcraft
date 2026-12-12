@@ -1,4 +1,4 @@
-//! File ▸ Attach to email… while the email app is slow: if the person opens another dialog before
+//! File ▸ Send by email… while the email app is slow: if the person opens another dialog before
 //! the answer comes, a "couldn't attach" answer waits until that dialog is closed, instead of
 //! replacing it. The email app is never asked: a stand-in takes the request and answers when the
 //! test says. Its temporary files are named after the process and the test.
