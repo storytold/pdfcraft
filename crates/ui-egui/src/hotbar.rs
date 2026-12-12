@@ -556,19 +556,35 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
             });
         }
     }
-    // The selected comments this tool made take the colour too (locked ones keep theirs).
+    // The selected comments this tool made take the colour and the fill too (locked ones keep theirs). Only a pass
+    // that picked one changes them.
     let pick = comments::quick_bar_controls(ui, tool, &mut app.comment_prefs, &app.recent_colours);
+    let may_comment = |app: &PdfCraftApp| app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|doc| doc.allows_annotation());
     if let Some(color) = pick.colour
-        && let Some((_, id)) = app.active_ids()
-        && app.session.get(id).is_some_and(|doc| doc.allows_annotation())
+        && may_comment(app)
     {
         app.colour_selection(ui.ctx(), color, |a| comments::made_by(a, tool));
     }
-    if let Some(request) = pick.request {
+    if let Some(fill) = pick.fill
+        && may_comment(app)
+    {
+        app.fill_selection(ui.ctx(), fill, |a| comments::made_by(a, tool));
+    }
+    if let Some(request) = pick.colour_request {
         open_picker(app, request, move |app: &mut PdfCraftApp, ctx: &egui::Context, picked_colour: Srgba| {
             let color = from_srgba(picked_colour);
-            if app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|doc| doc.allows_annotation()) {
+            if may_comment(app) {
                 app.colour_selection(ctx, color, |a| comments::made_by(a, tool));
+            }
+        });
+    }
+    // A fill from the picker does what a swatch's does: the fill of new comments and of the selected ones.
+    if let Some(request) = pick.fill_request {
+        open_picker(app, request, move |app: &mut PdfCraftApp, ctx: &egui::Context, picked_colour: Srgba| {
+            let fill = Some(from_srgba(picked_colour));
+            app.comment_prefs.set_fill(tool, fill);
+            if may_comment(app) {
+                app.fill_selection(ctx, fill, |a| comments::made_by(a, tool));
             }
         });
     }
