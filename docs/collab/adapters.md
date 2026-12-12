@@ -888,3 +888,37 @@ env case (`open_worker`, LibreOffice installed).
 
 Next: File › Save in a hosted window commits the room (the control plane's `commit_now`) instead of
 writing a file; the pin moves when `craft-libs#8139` lands (still OPEN, head now `a2dacd5e28`).
+
+## Increment 1.26: File › Save in the hosted window is the room's commit (2026-12-12)
+
+`HostedRoom::commit_now` and `HostedReplica::commit_now` expose the room loop's commit lock to the
+window: the room's replica becomes the base at its last accepted version, the journal that base
+contains is dropped, and the base goes to the control plane's publication queue, which runs after
+the lock — the same path a peer's `Commit` and a forced commit take, so Save and a forced commit
+cannot produce two versions. The answer is the contract's `SaveAnswer`: `Committed {version, etag}`
+is the receipt, `Idle` means nothing is waiting, and a refusal (an unreachable cabinet, a `409`)
+leaves the base queued and the room dirty. The window reads `Idle` as saved only when
+`HostedRoom::published` says the cabinet named a copy: a room the cabinet has never taken has no
+base to publish without an edit (its first base is version 1), so that Save is refused rather than
+staged as saved.
+
+`PdfCraftApp::save_then` takes this path for `SaveTarget::InPlace` when the view hosts a room
+(`DocView::hosted_room`), before the 1.13 cabinet link and the ordinary file save: the bytes the
+document is marked saved at are the room's (`Replica::base`, the room's own committed base plus
+journal), never the window's build. `Save As` and `Save a Copy` stay ordinary saves, and so does
+every document without a hosted room — a relay replica, a 1.13 cabinet link and a single-user
+window keep the paths they had. An accepted commit clears `save_conflict` and marks the document
+clean; an offline Save shows the error, leaves the document dirty and writes no file; a `409` is
+the same conflict surface 1.13 introduced.
+
+Tests: adapter 100/100 (three new: a hosted window's Save commits version 1 with the base's
+SHA-256, `CURRENT` holding that base and an empty journal; a Save with the cabinet's port closed is
+refused twice, the base staying queued and nothing but the room's folder appearing beside the
+document; an unedited room answers `Idle` and is not `published`); ui-egui `it` with `--features
+collab` (two new: File › Save in a hosted window commits once, marks the document saved and opens
+no picker; the offline case keeps it dirty and still writes no file). The standalone file save is
+the existing `save_writes_an_incremental_update_and_clears_dirty`.
+
+Next: a cadence for a queued hosted publication (the daemon's `spawn_publication_retries` has no
+window counterpart yet; today the next Save retries it), then the pin move when `craft-libs#8139`
+lands (still OPEN).

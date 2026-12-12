@@ -6689,3 +6689,36 @@ OPEN (head moved to `a2dacd5e28`), so the pin stays. The fork `ci.yml` dispatch 
 Actions has been disabled` (one attempt this pass): the host gate above is the evidence.
 
 Next: File › Save in a hosted window commits the room (`commit_now`) instead of writing a file.
+
+## Increment 1.26: File › Save in the hosted window is the room's commit (2026-12-12)
+
+`HostedRoom::commit_now`/`HostedReplica::commit_now` put the window's Save on the room loop's own
+commit lock: the room's replica becomes the base at its last accepted version, the journal goes into
+it, and the publication queue takes it to the cabinet after the lock — the path a peer's `Commit`
+and a forced commit take, so Save and the policy cannot make two versions. `save_then` takes it for
+`SaveTarget::InPlace` when the view hosts a room, before the 1.13 cabinet link and the ordinary file
+save; the bytes the document is marked saved at are `Replica::base` (the room's committed base plus
+journal), never the window's build. `Save As`/`Save a Copy`, a relay replica, a 1.13 cabinet link and
+a single-user window keep their paths. `Committed {version, etag}` is the receipt and clears
+`save_conflict`; an offline Save refuses, leaves the document dirty and writes no file; a `409` is
+the 1.13 conflict surface. `HostedRoom::published` keeps `Idle` honest: an unedited room the cabinet
+never took has no base to publish (its first base is version 1), so that Save is refused, not staged
+as saved.
+
+Tests: adapter 100/100 (three new in `hosted.rs`: Save commits version 1 with the base's SHA-256 and
+an empty journal; a Save with the cabinet's port closed is refused twice with the base queued and
+only the room's folder beside the document; an unedited room answers `Idle` and is not `published`);
+ui-egui `it` 1738/1738 with `--features collab` (9 ignored; two new: File › Save in a hosted window
+commits once, marks the document saved and opens no picker, and the offline case keeps it dirty and
+still writes nothing). The standalone file save stays guarded by
+`save_writes_an_incremental_update_and_clears_dirty`.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`): fmt and `metadata --locked`
+clean, adapter clippy `--all-targets -D warnings`, ui-egui clippy `--features collab --all-targets`,
+wasm32 check of the adapter, `cargo xtask layers` 40 crates OK. `.github` and the `bd573ed6` pin
+untouched; `origin/main` `f9578e1e8` is `0` behind. Truth `collab/integration`, fork PR
+`copoka/pdfcraft#2` (#9753, head `feat/collab-adapter-projection`).
+
+Next: a cadence for a queued hosted publication (the daemon's `spawn_publication_retries` has no
+window counterpart yet; today the next Save retries it), then the pin move when `craft-libs#8139`
+lands (still OPEN).
