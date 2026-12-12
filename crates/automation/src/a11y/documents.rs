@@ -152,24 +152,11 @@ impl Automation {
                 .and_then(|src| crate::read_input_bytes(&src).map_err(|e| e.to_string()))
                 .and_then(|bytes| run_on(&action, &name, std::sync::Arc::new(bytes), javascript, |_, _| {}));
             out.push(match result {
-                Ok(r) => {
-                    let target = child(&folder, &name);
-                    let target = if target.exists() {
-                        let stem =
-                            std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-                        crate::paths::unused(&folder, &stem)
-                    } else {
-                        Ok(target)
-                    };
-                    match target {
-                        Ok(target) => {
-                            let target = crate::batch::publish(&target, &r.bytes)?;
-                            json!({ "path": p, "output": target.to_string_lossy(), "log": r.log })
-                        }
-                        // every numbered name taken is this file's failure, not the whole call's
-                        Err(e) => json!({ "path": p, "error": e.to_string() }),
-                    }
-                }
+                Ok(r) => match crate::batch::publish(&child(&folder, &name), &r.bytes) {
+                    Ok(target) => json!({ "path": p, "output": target.to_string_lossy(), "log": r.log }),
+                    // a publish failure is this file's, not the whole call's
+                    Err(e) => json!({ "path": p, "error": e.to_string() }),
+                },
                 Err(e) => json!({ "path": p, "error": e }),
             });
         }
