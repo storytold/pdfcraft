@@ -97,6 +97,9 @@ fn opening(o: &CommentProps) -> DialogFields {
     if let Some(shape) = o.border_shape {
         f.set("border_shape", shape.name());
     }
+    if let Some(r) = o.round_corners {
+        f.set("round_corners", FieldValue::Bool(r));
+    }
     if let Some(size) = o.font_size {
         f.set("font_size", FieldValue::Number(size));
     }
@@ -141,6 +144,9 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     }
     if let Some(name) = text("border_shape").filter(|_| e.border_shape.is_some()) {
         e.border_shape = BorderShape::ALL.into_iter().find(|s| s.name() == name).or(e.border_shape);
+    }
+    if original.round_corners.is_some() {
+        e.round_corners = fields.bool("round_corners").or(original.round_corners);
     }
     if e.fillable {
         e.fill = fields.color(FILL).map(rgb);
@@ -256,6 +262,9 @@ fn comment_props_dialog<'b>(
     if o.border_shape.is_some() {
         let options = BorderShape::ALL.into_iter().map(|s| (s.name().to_string(), tl!(s.name()).into())).collect();
         rows.push(PropertyRow::field(Param::new("border_shape", tl!("Border shape"), ParamKind::choice(options, None))));
+    }
+    if o.round_corners.is_some() {
+        rows.push(PropertyRow::field(Param::new("round_corners", tl!("Round corners"), ParamKind::bool(false))));
     }
     if o.fillable {
         rows.push(PropertyRow::field(colour_row(FILL, tl!("Fill colour"), Optional::Fill, recent.clone())));
@@ -413,6 +422,9 @@ impl PdfCraftApp {
         self.comment_prefs.set_border_color(tool, p.border_color);
         if let Some(shape) = drawn_border_shape(p) {
             self.comment_prefs.set_border_shape(tool, shape);
+        }
+        if let Some(round) = p.round_corners {
+            self.comment_prefs.set_round_corners(tool, round);
         }
         // The fill's and text's own opacities where they show (else the opacity is the whole
         // comment's). With neither a border nor a fill the text is the whole comment: its drawn
@@ -637,6 +649,13 @@ fn changes(o: &CommentProps, e: &CommentProps, page: usize, index: usize, t: &Co
         && let Some(shape) = drawn_border_shape(&shaped).filter(|s| Some(*s) != t.border_shape)
     {
         out.push(Edit::BorderShapeAnnotation { page, index, shape });
+    }
+    if t.restylable
+        && t.round_corners.is_some()
+        && e.round_corners != o.round_corners
+        && let Some(round) = e.round_corners
+    {
+        out.push(Edit::RoundCornersAnnotation { page, index, round });
     }
     let author = (e.author != o.author).then(|| e.author.clone());
     let subject = (e.subject != o.subject).then(|| e.subject.clone());
