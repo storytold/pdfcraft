@@ -341,9 +341,6 @@ fn accent_color(ui: &egui::Ui) -> egui::Color32 {
 /// `Tab::progress` today; if one ever does, that bar owns the bottom edge and `strip` must skip its key.
 fn paint_active_tab(ui: &egui::Ui, selected: Option<&StripTab>, tab_rects: &[(StripTab, egui::Rect)]) {
     let Some(selected) = selected else { return };
-    if !matches!(selected, StripTab::View(_)) {
-        return;
-    }
     let Some((_, rect)) = tab_rects.iter().find(|(key, _)| key == selected) else { return };
     let bar = active_tab_bar(*rect);
     if bar.height() > 0.0 {

@@ -2036,6 +2036,52 @@ fn the_bar_follows_the_document_when_tabs_are_reordered() {
     assert_ne!(last, accent, "the other tabs have no bar");
 }
 
+#[test]
+fn the_combine_tab_has_the_accent_bar_too() {
+    let _gpu = crate::gpu();
+    let mut h = themed_three_tab_harness(craft::theme::ModeChoice::Light);
+    h.execute("page.combine");
+    h.run_steps(3);
+    let accent = theme_accent(craft::theme::Mode::Light);
+    let (combine, combine_selected) = tab_bottom(&mut h, "Combine files");
+    let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+    assert_eq!(combine_selected, Some(true), "Combine files is the active tab");
+    assert_eq!(first_selected, Some(false), "no document tab is active");
+    assert_eq!(combine, accent, "the Combine tab wears the active bar");
+    assert_ne!(first, accent, "no document tab keeps the bar");
+}
+
+#[test]
+fn each_pane_highlights_its_front_tab() {
+    let _gpu = crate::gpu();
+    let mut h = themed_three_tab_harness(craft::theme::ModeChoice::Light);
+    // Main pane: last.pdf in front.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click();
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    let middle = {
+        let s = h.state();
+        s.views.iter().position(|v| s.session.get(v.id).is_some_and(|d| d.name == "middle.pdf")).unwrap()
+    };
+    h.state_mut().split_tab(&ctx_h, middle, false);
+    h.run_steps(4);
+    // Bring the main pane forward on last.pdf; the second pane keeps middle.pdf in front.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click();
+    h.run_steps(2);
+    let accent = theme_accent(craft::theme::Mode::Light);
+    let (last, last_selected) = tab_bottom(&mut h, "last.pdf");
+    let (middle_colour, middle_selected) = tab_bottom(&mut h, "middle.pdf");
+    let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+    assert_eq!(
+        (last_selected, middle_selected, first_selected),
+        (Some(true), Some(true), Some(false)),
+        "each strip names its own front tab selected"
+    );
+    assert_eq!(last, accent, "the main strip marks last.pdf");
+    assert_eq!(middle_colour, accent, "the second strip marks middle.pdf");
+    assert_ne!(first, accent, "the main strip's other tab has no bar");
+}
+
 fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
