@@ -2463,6 +2463,445 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// A small glyph whose baseline sorts between the cells of a row (a footnote mark, a margin note in
+/// a smaller size, a quarter point below the first cell and a point and a quarter above the rest)
+/// must not split the row's baseline group: with each segment compared only to the one sorted
+/// just before it, the first cell and the glyph made one line and the other cells another, no
+/// line held three cells, and the table read column by column again (review on #8638).
+#[test]
+fn a_small_glyph_between_a_rows_cells_does_not_split_the_row() {
+    let mut v = Vec::new();
+    let rows = [["R1C1 Bolts", "R1C2 Stainless", "R1C3 250", "R1C4 12.50"], ["R2C1 Nuts", "R2C2 Hex nuts", "R2C3 400", "R2C4 8.00"]];
+    for (r, row) in rows.iter().enumerate() {
+        let y = 100.0 + 18.0 * r as f32;
+        // Cells four heights apart (further than glyphs glue, within a row's chain); the first
+        // cell's baseline a point and a half above the others'.
+        for (c, (text, x)) in row.iter().zip([26.0, 130.0, 260.0, 360.0]).enumerate() {
+            word(&mut v, text, x, if c == 0 { y } else { y + 1.5 }, 6.0);
+        }
+        // Half the height, beyond the row's chain, its baseline a quarter point below the first cell's.
+        let (y0, y1) = (y + 4.25, y + 9.25);
+        v.push(TextGlyph {
+            text: "*".into(),
+            rect: [520.0, y0, 523.0, y1],
+            quad: [[520.0, y0], [523.0, y0], [523.0, y1], [520.0, y1]],
+            direction: [1.0, 0.0],
+        });
+    }
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l.starts_with("R1C1 Bolts R1C2 Stainless R1C3 250 R1C4 12.50")), "{t}");
+    assert!(t.lines().any(|l| l.starts_with("R2C1 Nuts R2C2 Hex nuts R2C3 400 R2C4 8.00")), "{t}");
+}
+
+/// A purchase order's blank padded cells (#8534 follow-up): under each unit cost the next line
+/// holds a run of spaces drawn as a segment of its own, with no ink. It stacked under the price
+/// as a line of that column and was read next after it, so the price stood alone and the rest of
+/// its row followed a blank line. A blank segment with no segment near it on its baseline (the
+/// description is thirty heights away) is left out instead, and the row reads across.
+#[test]
+fn a_blank_padded_cell_under_a_price_neither_breaks_its_row_nor_stands_alone() {
+    let mut v = Vec::new();
+    let items = [("500.00 411110", "CAM NUT", "1.3200", "$660.00"), ("500.00 411140", "BEARING BOLT", "2.6400", "$1,320.00")];
+    for (i, (part, name, cost, amount)) in items.into_iter().enumerate() {
+        let y = 100.0 + 24.0 * i as f32;
+        word(&mut v, part, 73.0, y, 6.0);
+        word(&mut v, cost, 329.0, y, 6.0);
+        word(&mut v, "EA", 414.0, y, 6.0);
+        word(&mut v, amount, 476.0, y, 6.0);
+        word(&mut v, "06/24/25", 540.0, y, 6.0);
+        word(&mut v, name, 138.0, y + 12.0, 6.0);
+        word(&mut v, "         ", 348.0, y + 12.0, 6.0);
+    }
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l == "1.3200 EA $660.00 06/24/25") && t.lines().any(|l| l == "2.6400 EA $1,320.00 06/24/25"), "{t}");
+    assert!(t.lines().all(|l| !l.trim().is_empty()), "no line of spaces alone: {t}");
+}
+
+/// A line's words, one space apart.
+fn words(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A nutrition table (review on #8638: PDFBOX-2176, page 2): each row is a label, a value, a blank
+/// padded cell, a second value and another blank, each a run of its own. The two values are ten
+/// heights apart, further than a row's chain reaches, and the blank between them had been the
+/// chain's bridge. Joined to the second value, the blank must still bridge the chain, or the
+/// labels read as a column and the values as another.
+#[test]
+fn a_blank_between_two_values_still_bridges_their_row() {
+    let mut v = Vec::new();
+    let rows = [("Calories", "250", "500"), ("Total Fat", "12g", "24g"), ("Sugars", "5g", "10g"), ("Protein", "5g", "10g")];
+    for (r, (label, first, second)) in rows.into_iter().enumerate() {
+        let y = 100.0 + 17.0 * r as f32;
+        word(&mut v, label, 130.0, y, 6.0);
+        word(&mut v, first, 240.0, y, 6.0);
+        word(&mut v, " ", 300.0, y, 6.0);
+        word(&mut v, second, 360.0, y, 6.0);
+        word(&mut v, " ", 430.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    for (label, first, second) in rows {
+        assert!(t.lines().any(|l| words(l) == format!("{label} {first} {second}")), "{t}");
+    }
+}
+
+/// Single-letter column headings (review on #8638: PDFBOX-3449, page 4): `A/B D F C R` is one
+/// segment, its letters eleven points apart, and two blank cells of the leftmost column lie on its
+/// baseline twenty-three heights to its left. Joined to the headings as the nearest text on their
+/// baseline, the blanks put their spaces before `A/B` and widened its reach to the margin; a blank
+/// with no segment within a line's gap of it is left out instead, and no line of spaces alone
+/// remains either.
+#[test]
+fn a_blank_far_from_the_text_on_its_baseline_is_left_out() {
+    let mut v = Vec::new();
+    word(&mut v, " ", 36.0, 100.0, 6.0);
+    word(&mut v, " ", 96.0, 100.0, 6.0);
+    word(&mut v, "A/B ", 379.0, 100.0, 6.0);
+    for (k, letter) in ["D", "F", "C", "R"].into_iter().enumerate() {
+        word(&mut v, letter, 414.0 + 17.0 * k as f32, 100.0, 6.0);
+    }
+    word(&mut v, "Shared-", 501.0, 100.0, 6.0);
+    word(&mut v, "Requirement", 100.0, 80.0, 6.0);
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l == "A/B D F C R Shared-"), "{t}");
+    assert!(t.lines().all(|l| !l.trim().is_empty()), "no line of spaces alone: {t}");
+}
+
+/// The same page's `R I` (two runs of one segment, seven points apart) with a blank cell three
+/// heights to its left, drawn after it as a segment of its own. The blank joins the segment, and
+/// its gap must stay out of the segment's word-gap measure: in it, the typical gap rose from the
+/// trailing space's zero to the seven points between `R` and `I`, and they read `RI` (review on
+/// #8638). The headings above read `DFCR` by the same measure when their blanks still joined from
+/// the margin.
+#[test]
+fn a_blank_joined_to_a_line_leaves_its_word_gaps_alone() {
+    let mut v = Vec::new();
+    word(&mut v, "R", 454.0, 100.0, 6.0);
+    word(&mut v, "I ", 467.0, 100.0, 6.0);
+    word(&mut v, " ", 420.0, 100.0, 6.0);
+    word(&mut v, "Requirement", 100.0, 80.0, 6.0);
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| words(l) == "R I"), "{t}");
+}
+
+/// A balance sheet (review on #8638: PDFBOX-3887, page 4): on each row the label stands thirty
+/// heights left of the amounts, and before the first amount lies a blank cell, six heights off.
+/// The blank, the amount and the second amount made a chain of three, a row; joined to the first
+/// amount, the blank must still count, or two amounts are no row and the columns read down.
+#[test]
+fn a_blank_joined_to_a_cell_still_counts_in_its_row() {
+    let mut v = Vec::new();
+    let rows = [
+        ("Restricted cash (Note 3)", "20,630", "4,554"),
+        ("Investments (Note 4)", "50,000", "50,000"),
+        ("GST refund receivable (Note 5)", "19,907", "7,349"),
+        ("Employee advances", "176", "189"),
+    ];
+    for (r, (label, first, second)) in rows.into_iter().enumerate() {
+        let y = 100.0 + 14.0 * r as f32;
+        word(&mut v, label, 43.0, y, 6.0);
+        word(&mut v, "  ", 384.0, y, 6.0);
+        word(&mut v, first, 454.0, y, 6.0);
+        word(&mut v, second, 541.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    for (_, first, second) in rows {
+        assert!(t.lines().any(|l| words(l) == format!("{first} {second}")), "{t}");
+    }
+}
+
+/// A blank padded cell joins a segment of its own line only (review on #8638): three rows of
+/// two-letter cells, the second and third twelve heights apart, a blank between them, and a note a
+/// quarter of a height off the row's baseline, nearer the blank than either cell. The note is on
+/// no line of the row as [`same_line`] reads it; had the blank joined it, the blank would no longer
+/// bridge the second and third cells, and every row read down its columns. The blank is drawn
+/// last, so it starts a segment of its own: drawn just before the note, it would run into the
+/// note's segment as one of its glyphs. The first row stays broken by the notes themselves, which
+/// stack as a column starting in it: a note off the baseline between a row's cells parts the row
+/// with no blank there at all, a limit of its own.
+/// A steel supplier's packing list, each item a row of cells drawn one by one: line number,
+/// quantity, description, length, units shipped, unit price and amount, with the bar's heat number
+/// under its description in a smaller size, and a column of blank lines in the left margin a
+/// quarter of a height off the item baselines. The first item's description ends 7.8 heights
+/// before its length and the second's 8.1, past [`SAME_LINE_GAP`]: the two rows start at the same
+/// left edges, so the gap the first row bridges, the second bridges too. And a row's cell is read
+/// on along its row before down its column, or the heat number under the description came before
+/// the length and the price. Each item reads as one line with its heat number after it. (Positions
+/// as drawn; heat and certificate numbers invented.)
+#[test]
+fn a_packing_lists_items_read_across_with_their_heat_numbers_under_them() {
+    // (text, baseline, size, left edge, advance)
+    let runs: &[(&str, f32, f32, f32, f32)] = &[
+        (" ", 285.0, 10.0, 18.0, 0.0000),
+        (" ", 273.0, 10.0, 18.0, 0.0000),
+        ("Line", 297.0, 7.9, 36.0, 3.5233),
+        ("Quantity", 297.0, 7.9, 78.53, 3.6471),
+        (" ", 297.0, 10.0, 18.0, 0.0000),
+        ("Description", 297.0, 7.9, 132.0, 3.5200),
+        ("Length/Size", 297.0, 7.9, 303.0, 3.7420),
+        ("Units Shipped", 297.0, 7.9, 372.0, 3.7417),
+        ("Unit Price", 297.0, 7.9, 439.72, 3.3244),
+        ("Amount", 297.0, 7.9, 548.73, 5.0180),
+        (" ", 309.0, 10.0, 18.0, 0.0000),
+        (" ", 321.0, 10.0, 18.0, 0.0000),
+        (" ", 333.0, 10.0, 18.0, 0.0000),
+        ("#1", 318.0, 7.9, 41.6, 4.4000),
+        ("4 PC", 318.0, 10.1, 85.91, 5.0433),
+        ("7/8 HEX CF C12L14", 318.0, 10.1, 132.0, 5.3919),
+        ("4 PC", 318.0, 10.1, 372.0, 5.0433),
+        ("$32.9700", 318.0, 10.1, 432.0, 5.2043),
+        ("$131.88", 318.0, 10.1, 539.6, 5.1367),
+        ("12 FT", 318.0, 10.1, 303.0, 5.0425),
+        ("PC", 318.0, 10.1, 477.0, 6.7200),
+        (" ", 345.0, 10.0, 18.0, 0.0000),
+        ("TT00000001 HEAT# 100001", 348.0, 8.0, 132.0, 4.1409),
+        (" ", 357.0, 10.0, 18.0, 0.0000),
+        (" ", 369.0, 10.0, 18.0, 0.0000),
+        (" ", 381.0, 10.0, 18.0, 0.0000),
+        ("#2", 366.0, 7.9, 41.6, 4.4000),
+        ("6 PC", 366.0, 10.1, 85.91, 5.0433),
+        ("1-1/2 RD CF C1018", 366.0, 10.1, 132.0, 5.2163),
+        ("6 PC", 366.0, 10.1, 372.0, 5.0433),
+        ("$75.9000", 366.0, 10.1, 432.0, 5.2043),
+        ("$455.40", 366.0, 10.1, 539.6, 5.1367),
+        ("12 FT", 366.0, 10.1, 303.0, 5.0425),
+        ("PC", 366.0, 10.1, 477.0, 6.7200),
+        (" ", 393.0, 10.0, 18.0, 0.0000),
+        ("TT00000002 HEAT# 100002", 396.0, 8.0, 132.0, 4.1409),
+    ];
+    let mut v = Vec::new();
+    for &(t, base, size, x0, step) in runs {
+        for (i, c) in t.chars().enumerate() {
+            let x = x0 + step * i as f32;
+            let w = if c == ' ' { size * 0.28 } else { size * 0.55 };
+            let rect = [x, base - 0.8 * size, x + w, base + 0.2 * size];
+            v.push(TextGlyph {
+                text: c.to_string(),
+                rect,
+                quad: [[x, rect[1]], [x + w, rect[1]], [x + w, rect[3]], [x, rect[3]]],
+                direction: [1.0, 0.0],
+            });
+        }
+    }
+    let t = layout(v).plain_text();
+    let lines: Vec<String> = t.lines().map(words).filter(|l| !l.is_empty()).collect();
+    let item = |first: &str| lines.iter().position(|l| l.starts_with(first));
+    let (Some(one), Some(two)) = (item("#1"), item("#2")) else { panic!("{t}") };
+    assert_eq!(lines[one], "#1 4 PC 7/8 HEX CF C12L14 12 FT 4 PC $32.9700 PC $131.88", "{t}");
+    assert_eq!(lines[one + 1], "TT00000001 HEAT# 100001", "{t}");
+    assert_eq!(lines[two], "#2 6 PC 1-1/2 RD CF C1018 12 FT 6 PC $75.9000 PC $455.40", "{t}");
+    assert_eq!(lines[two + 1], "TT00000002 HEAT# 100002", "{t}");
+}
+
+/// A drug label's column of prose beside a table of adverse reactions, on one baseline grid
+/// (review of #8638 on public PDFs): a full line of the prose ends three heights before the
+/// table's first column, so it chains into that row, but it is no cell and teaches no column
+/// boundary. Had it taught one, every line starting at the prose margin bridged to the table: the
+/// heading `DESCRIPTION` and the paragraph's short last line, twenty heights from the table, were
+/// read as the first cells of its rows.
+#[test]
+fn a_line_of_prose_beside_a_table_teaches_no_column_boundary() {
+    let mut v = Vec::new();
+    let prose = [
+        "DESCRIPTION",
+        "Each mL of the solution contains the active substance and",
+        "sodium acetate in water for injection; the pH is adjusted to",
+        "a value of 5.5.",
+    ];
+    let table = [("Nervous", "dizziness, headache"), ("Psychiatric", "insomnia"), ("Respiratory", "dyspnea"), ("Skin", "pruritus")];
+    for (r, (line, (organ, reaction))) in prose.iter().zip(table).enumerate() {
+        let y = 100.0 + 12.0 * r as f32;
+        word(&mut v, line, 16.0, y, 4.6);
+        word(&mut v, organ, 321.0, y, 5.5);
+        word(&mut v, reaction, 446.0, y, 5.5);
+    }
+    let t = layout(v).plain_text();
+    let lines: Vec<String> = t.lines().map(words).collect();
+    assert!(lines.iter().any(|l| l == "DESCRIPTION"), "{t}");
+    assert!(lines.iter().any(|l| l == "a value of 5.5."), "{t}");
+}
+
+#[test]
+fn a_blank_joins_no_segment_off_its_rows_baseline() {
+    let mut v = Vec::new();
+    for r in 0..3 {
+        let y = 100.0 + 14.0 * r as f32;
+        word(&mut v, &format!("a{r}"), 0.0, y, 6.0);
+        word(&mut v, &format!("b{r}"), 80.0, y, 6.0);
+        word(&mut v, &format!("n{r}"), 160.0, y + 2.5, 6.0);
+        word(&mut v, &format!("c{r}"), 210.0, y, 6.0);
+        word(&mut v, " ", 140.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    let cells = |l: &str| l.split_whitespace().filter(|w| !w.starts_with('n')).collect::<Vec<_>>().join(" ");
+    for r in 1..3 {
+        let row = format!("a{r} b{r} c{r}");
+        assert!(t.lines().any(|l| cells(l) == row), "{row} in {t}");
+    }
+}
+
+/// The reporter's table (#8534): reportlab draws each cell as its own text object, row by row, in
+/// Helvetica 10 pt, 18 pt between rows and a 6 pt pad each side of the widest cell of a column.
+fn reportlab_table() -> String {
+    let cells = [
+        ["Item", "Description", "Qty", "Price"],
+        ["R1C1 Bolts", "R1C2 Stainless bolts M8", "R1C3 250", "R1C4 12.50"],
+        ["R2C1 Nuts", "R2C2 Hex nuts M8", "R2C3 400", "R2C4 8.00"],
+        ["R3C1 Washers", "R3C2 Flat washers 8 mm", "R3C3 600", "R3C4 3.20"],
+    ];
+    let xs = [26.0, 105.79, 230.59, 287.61];
+    let mut ops = String::from("BT /F1 10 Tf 12 TL ET\n");
+    for (r, row) in cells.iter().enumerate() {
+        let y = 300.0 - 18.0 * r as f32;
+        for (c, cell) in row.iter().enumerate() {
+            ops.push_str(&format!("BT 1 0 0 1 {} {y} Tm ({cell}) Tj T* ET\n", xs[c]));
+        }
+    }
+    ops
+}
+
+#[test]
+fn table_rows_of_cells_drawn_one_by_one_read_across() {
+    assert_eq!(
+        page_text(&reportlab_table()),
+        "Item Description Qty Price\nR1C1 Bolts R1C2 Stainless bolts M8 R1C3 250 R1C4 12.50\nR2C1 Nuts R2C2 Hex nuts M8 R2C3 400 R2C4 8.00\nR3C1 Washers R3C2 Flat washers 8 mm R3C3 600 R3C4 3.20"
+    );
+    // The same cells spread wide enough that no two of a row touch: every cell is a segment of its own.
+    let mut v = Vec::new();
+    for (r, row) in [["Item", "Description", "Qty", "Price"], ["R1C1", "R1C2", "R1C3", "R1C4"], ["R2C1", "R2C2", "R2C3", "R2C4"]].iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            word(&mut v, cell, 20.0 + 90.0 * c as f32, 100.0 + 18.0 * r as f32, 6.0);
+        }
+    }
+    assert_eq!(layout(v).plain_text(), "Item Description Qty Price\nR1C1 R1C2 R1C3 R1C4\nR2C1 R2C2 R2C3 R2C4");
+    // A description column wider than a cell (up to 28 letters, 16.8 heights) is one wide segment
+    // per row among narrow ones: still a table, its descriptions ragged (28, 21 and 25 letters) as
+    // a table's are, not a column of prose. The cells are 3 to 7 heights apart, so no two are one
+    // run and each is within the same-line gap of the next.
+    let mut v = Vec::new();
+    for (r, (row, letters)) in
+        [(["Item", "Description", "Qty"], 28), (["R1C1", "R1C2", "R1C3"], 21), (["R2C1", "R2C2", "R2C3"], 25)].iter().enumerate()
+    {
+        let y = 100.0 + 18.0 * r as f32;
+        word(&mut v, row[0], 20.0, y, 6.0);
+        word(&mut v, &format!("{}{}", row[1], "x".repeat(letters - row[1].len())), 80.0, y, 6.0);
+        word(&mut v, row[2], 280.0, y, 6.0);
+    }
+    let t = layout(v).plain_text();
+    assert_eq!(t.lines().count(), 3, "{t}");
+    assert!(t.starts_with("Item Description") && t.lines().nth(1).is_some_and(|l| l.starts_with("R1C1 R1C2") && l.ends_with("R1C3")), "{t}");
+}
+
+/// What is no table row: columns of prose whose lines share baselines (#8548 review), a column of
+/// prose with short segments beside each line, an accounting report's heading column, a barcode's
+/// rows, and the line number of a quote under a full-width rule, which is a cell all the same.
+#[test]
+fn columns_of_prose_are_no_table_rows() {
+    // Three columns of prose (28 letters a line, 16.8 heights) 2.2 heights apart whose lines share
+    // baselines keep reading as columns, also where one paragraph's last line is short.
+    let mut v = Vec::new();
+    for (c, (x, name)) in [(10.0, "left"), (200.0, "mid"), (390.0, "right")].iter().enumerate() {
+        for l in 0..3 {
+            let text = if c == 1 && l == 1 { "end.".to_string() } else { format!("{name}{l}{}", "x".repeat(27 - name.len())) };
+            word(&mut v, &text, *x, 100.0 + 12.0 * l as f32, 6.0);
+        }
+    }
+    let t = layout(v).plain_text();
+    assert_eq!(t.lines().count(), 9, "{t}");
+    assert!(t.starts_with("left0xxxxxxxxxxxxxxxxxxxxxxx\nleft1xxxxxxxxxxxxxxxxxxxxxxx\nleft2xxxxxxxxxxxxxxxxxxxxxxx\nmid0"), "{t}");
+    // A column of prose (20 letters a line, 12 heights) with two short segments beside each line,
+    // such as line numbers or margin notes: the lines stay together, and the two short columns
+    // read after them as the two columns they are (review on #8548: the pairs made a row of each
+    // baseline and the lines were interleaved with them).
+    let mut v = Vec::new();
+    for l in 0..3 {
+        let y = 100.0 + 12.0 * l as f32;
+        word(&mut v, &format!("prose{l}{}", "x".repeat(14)), 10.0, y, 6.0);
+        word(&mut v, &format!("ab{l}"), 170.0, y, 6.0);
+        word(&mut v, &format!("cd{l}"), 250.0, y, 6.0);
+    }
+    assert_eq!(layout(v).plain_text(), "prose0xxxxxxxxxxxxxx\nprose1xxxxxxxxxxxxxx\nprose2xxxxxxxxxxxxxx\nab0\nab1\nab2\ncd0\ncd1\ncd2");
+    // An accounting report's first column: account headings and totals (28 to 34 letters) with the
+    // dates of their entries (10 letters) indented under them, one block. Four of its seven lines
+    // but the last are as wide as the widest, yet it is no column of prose: the dates are cells,
+    // and each reads across with its name and status (a corpus report lost these rows).
+    let mut v = Vec::new();
+    let column = [
+        ("818 - Tear Down and Clean Up", 145.0),
+        ("07/02/2026", 151.0),
+        ("Total 818 - Tear Down and Clean", 145.0),
+        ("Unbillable:903 Shipping/Receivin", 145.0),
+        ("06/30/2026", 151.0),
+        ("07/02/2026", 151.0),
+        ("Total Unbillable:903 Shipping/Rece", 145.0),
+        ("Total W.F. Wells, Inc.:26-9949", 145.0),
+    ];
+    for (l, (text, x)) in column.iter().enumerate() {
+        let y = 100.0 + 10.0 * l as f32;
+        word(&mut v, text, *x, y, 6.0);
+        if text.starts_with('0') {
+            word(&mut v, "Aaron R Eichholz", 245.0, y, 6.0);
+            word(&mut v, "Not Billable", 380.0, y, 6.0);
+        }
+        // Every entry and total has its hours in the last column, a line's width away.
+        if text.starts_with('0') || text.starts_with("Total") {
+            word(&mut v, "1:00", 480.0, y, 6.0);
+        }
+    }
+    let t = layout(v).plain_text();
+    let entries: Vec<&str> = t.lines().filter(|l| l.contains("Aaron R Eichholz Not Billable")).map(|l| l.split(' ').next().unwrap_or("")).collect();
+    assert_eq!(entries, ["07/02/2026", "06/30/2026", "07/02/2026"], "{t}");
+    assert!(t.lines().any(|l| l == "818 - Tear Down and Clean Up"), "{t}");
+    // Narrow columns of prose: 26 letters a line, 15.6 heights, narrower than a cell may be. Their
+    // lines fill their column, so they are no cells and the page keeps its columns (review on #8548,
+    // seven public pages whose lines run 13.3 to 15.7 heights read across).
+    let mut v = Vec::new();
+    for (x, name) in [(10.0, "left"), (200.0, "mid"), (390.0, "right")] {
+        for l in 0..3 {
+            word(&mut v, &format!("{name}{l}{}", "x".repeat(25 - name.len())), x, 100.0 + 12.0 * l as f32, 6.0);
+        }
+    }
+    let t = layout(v).plain_text();
+    assert_eq!(t.lines().count(), 9, "{t}");
+    assert!(t.starts_with("left0xxxxxxxxxxxxxxxxxxxxx\nleft1xxxxxxxxxxxxxxxxxxxxx\nleft2xxxxxxxxxxxxxxxxxxxxx\nmid0"), "{t}");
+    // Two of the three paragraphs end on the same baseline with a short last line (22 letters,
+    // 13.2 heights, under a wide line of their own paragraph): not a table row (review on #8534).
+    let mut v = Vec::new();
+    for (c, (x, name)) in [(10.0, "left"), (200.0, "mid"), (390.0, "right")].iter().enumerate() {
+        for l in 0..3 {
+            let letters = if c < 2 && l == 2 { 21 } else { 27 };
+            word(&mut v, &format!("{name}{l}{}", "x".repeat(letters - name.len())), *x, 100.0 + 12.0 * l as f32, 6.0);
+        }
+    }
+    let t = layout(v).plain_text();
+    assert_eq!(t.lines().count(), 9, "{t}");
+    assert!(t.starts_with("left0xxxxxxxxxxxxxxxxxxxxxxx\nleft1xxxxxxxxxxxxxxxxxxxxxxx\nleft2xxxxxxxxxxxxxxxxx\nmid0"), "{t}");
+    // A barcode drawn with a font beside two columns of short words, one on each of its rows: the
+    // code's rows join no chain, so two words on a baseline are no row and the columns stay
+    // columns, read before the code (review on #8534).
+    let mut v = Vec::new();
+    for r in 0..4 {
+        let y = 100.0 + 10.0 * r as f32;
+        word(&mut v, "########", 10.0, y, 6.0);
+        word(&mut v, &format!("Ab{r}"), 100.0, y, 6.0);
+        word(&mut v, &format!("Cd{r}"), 160.0, y, 6.0);
+    }
+    assert_eq!(layout(v).plain_text(), "Ab0\nAb1\nAb2\nAb3\nCd0\nCd1\nCd2\nCd3\n########\n########\n########\n########");
+    // A quote's line number sits under a full-width rule of underscores, like a paragraph's short
+    // last line, and the second line of the description stacks under it; its row holds plain cells
+    // too (the quantity), so it is a cell all the same and leaves that block to read with its row
+    // (two corpus quotes; the prices far to the right are a chain of their own).
+    let mut v = Vec::new();
+    word(&mut v, &"_".repeat(80), 20.0, 100.0, 6.0);
+    word(&mut v, "1", 26.0, 118.0, 6.0);
+    word(&mut v, "2.00", 70.0, 118.0, 6.0);
+    word(&mut v, &format!("LNG 00205600 2-1/2 RD CF C1018{}", "x".repeat(5)), 130.0, 118.0, 6.0);
+    word(&mut v, "150.50", 440.0, 118.0, 6.0);
+    word(&mut v, "12 FT", 250.0, 128.0, 6.0);
+    let t = layout(v).plain_text();
+    assert!(t.lines().any(|l| l == "1 2.00 LNG 00205600 2-1/2 RD CF C1018xxxxx"), "{t}");
+}
+
 #[test]
 fn short_doubled_word_at_same_origin_does_not_interleave() {
     let ops = "BT /F1 12 Tf 50 Tz 1 0 0 1 100 200 Tm (world) Tj ET\n".repeat(2);
@@ -4311,4 +4750,23 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     }
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
+}
+
+/// Two tables side by side on one baseline (review on #8638): the last cell of the left table's row
+/// goes on to the note under it, not along the baseline into the right table's row, a row of its own.
+/// Rows of two such tables that share every baseline still read in turn, left then right: once a row
+/// ends and no column goes on, the next block is the highest unread one.
+#[test]
+fn a_rows_cell_reads_on_along_its_own_table_only() {
+    let mut v = Vec::new();
+    for col in 0..3 {
+        word(&mut v, &format!("L0{col}"), 40.0 * col as f32, 100.0, 4.0);
+        for (row, y) in [(0, 100.0), (1, 130.0)] {
+            word(&mut v, &format!("R{row}{col}"), 400.0 + 40.0 * col as f32, y, 4.0);
+        }
+    }
+    word(&mut v, "note", 80.0, 112.0, 4.0);
+    let t = layout(v).plain_text();
+    let lines: Vec<String> = t.lines().map(words).collect();
+    assert_eq!(lines, ["L00 L01 L02", "note", "R00 R01 R02", "R10 R11 R12"], "{t}");
 }
