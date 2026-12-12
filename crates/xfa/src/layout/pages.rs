@@ -177,15 +177,35 @@ impl Layouter<'_> {
     }
 
     pub(super) fn new_page(&mut self) -> Result<(), XfaError> {
-        let idx = self
-            .preferred_area
+        self.new_page_of(self.next_page_area())
+    }
+
+    /// The page area [`Self::new_page`] makes the next page from.
+    pub(super) fn next_page_area(&self) -> usize {
+        self.preferred_area
             .filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
             .or_else(|| {
                 (0..self.areas.len())
                     .find(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
             })
-            .unwrap_or(self.areas.len().saturating_sub(1));
-        self.new_page_of(idx)
+            .unwrap_or(self.areas.len().saturating_sub(1))
+    }
+
+    /// The content area [`Self::next_area`] moves to: the next one of this page area, or the
+    /// first one of the next page's.
+    pub(super) fn next_content(&self) -> Rect {
+        if let Some(c) = &self.cur
+            && let Some(next) = self.areas.get(c.area).and_then(|a| a.content.get(c.content.saturating_add(1)))
+        {
+            return *next;
+        }
+        self.first_content(self.next_page_area())
+    }
+
+    /// The first content area of page area `idx`, as [`Self::new_page_of`] starts it.
+    pub(super) fn first_content(&self, idx: usize) -> Rect {
+        let Some(area) = self.areas.get(idx) else { return Rect::new(0.0, 0.0, 612.0, 792.0) };
+        area.content.first().copied().unwrap_or(Rect::new(0.0, 0.0, area.width, area.height))
     }
 
     /// Replace the current page when nothing from the flow has been placed on it yet and a

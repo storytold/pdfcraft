@@ -6,9 +6,9 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Hold, Keep,
+    Layout, Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script,
+    Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -281,7 +281,16 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
         traversal: parse_traversal(child(n, "traversal")),
+        keep: parse_keep(child(n, "keep")),
     }
+}
+
+/// `<keep intact="…" next="…" previous="…">`; what it leaves out holds nothing (`intact`: the
+/// object's default).
+fn parse_keep(n: Option<XmlNode>) -> Keep {
+    let Some(k) = n else { return Keep::default() };
+    let tie = |a: &str| Hold::parse(k.attribute(a)).unwrap_or_default();
+    Keep { intact: Hold::parse(k.attribute("intact")), next: tie("next"), previous: tie("previous") }
 }
 
 /// Longest traversal reference kept (a SOM path); longer ones are ignored.
@@ -879,7 +888,6 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         numeric,
         time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
-        keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
 }
 

@@ -2,6 +2,40 @@
 //! "Template Specification"). Every measurement is in points, every position is top-left
 //! based, as in XFA itself.
 
+/// How far a `<keep>` holds what it ties: not at all, to one page, or to one content area (the
+/// stricter; XFA 3.3 pp. 291–292 and 311–314).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Hold {
+    #[default]
+    None,
+    PageArea,
+    ContentArea,
+}
+
+impl Hold {
+    /// `none`, `pageArea` or `contentArea`; anything else is `None` (unspecified).
+    pub fn parse(s: Option<&str>) -> Option<Hold> {
+        match s.map(str::trim) {
+            Some("none") => Some(Hold::None),
+            Some("pageArea") => Some(Hold::PageArea),
+            Some("contentArea") => Some(Hold::ContentArea),
+            _ => None,
+        }
+    }
+}
+
+/// An object's `<keep>`: whether a break may split it (`intact`, XFA 3.3 pp. 291–292) and
+/// whether it stays with the object before or after it (`previous`, `next`: adhesion,
+/// pp. 311–314).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keep {
+    /// `None` when the template leaves it out (or gives a value XFA doesn't define): the default
+    /// then depends on the object.
+    pub intact: Option<Hold>,
+    pub next: Hold,
+    pub previous: Hold,
+}
+
 /// Whether an object is shown and whether it takes space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Presence {
@@ -389,6 +423,8 @@ pub struct Common {
     pub col_span: usize,
     /// `<traversal>`: where Tab goes from here.
     pub traversal: Traversal,
+    /// `<keep>`: split and adhesion rules for a flowing layout.
+    pub keep: Keep,
     /// The object's own attributes and its property elements as the template writes them, for
     /// scripts to read (see [`Props`]). Shared: the live form's instances of the object and
     /// copies of the template point at the same tree.
@@ -680,9 +716,6 @@ pub struct Field {
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
     /// page made from it (XFA 3.3, "Page Background").
     pub data_shared: bool,
-    /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
-    /// p. 292). A field's default is `none`.
-    pub keep_intact: bool,
 }
 
 impl Field {
@@ -695,7 +728,7 @@ impl Field {
     /// lines, and a field's `keep intact` is `none` unless it says otherwise. Only a multi-line
     /// text field that grows with its text is split.
     pub(crate) fn splits_at_page_break(&self) -> bool {
-        self.grows_with_text() && !self.keep_intact
+        self.grows_with_text() && self.common.keep.intact.is_none_or(|h| h == Hold::None)
     }
 
     /// A choice list's value as saved to the data: an item's shown text becomes its saved
