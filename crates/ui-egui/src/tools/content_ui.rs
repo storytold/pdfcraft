@@ -34,6 +34,7 @@ use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::PageSession;
+use crate::canvas::page_box_drag::page_under;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::edit_text_ui::{Typed, TypingHistory};
 
@@ -169,6 +170,17 @@ impl PageFrame {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy]
     }
+
+    /// `r` dropped at `at` on this page, grabbed at `grab` on `source`: the box keeps its size and
+    /// the point under the pointer, whatever the two pages' heights, scales or positions.
+    fn dropped(&self, r: [f64; 4], source: &PageFrame, grab: Pos2, at: Pos2) -> [f64; 4] {
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        let g = source.display(grab);
+        let (ox, oy) = (g[0] - r[0], r[3] - g[1]);
+        let a = self.display(at);
+        let (x, y) = (a[0] - ox, a[1] + oy);
+        [x, y - h, x + w, y]
+    }
 }
 
 /// An added item shown at a box other than the applied one while the pointer drags it, between the
@@ -257,6 +269,11 @@ impl ContentView {
             d.focus = true;
         }
         blocked
+    }
+
+    /// Forget the drag preview, as an applied move does before the page is drawn without it.
+    pub(crate) fn clear_preview(&mut self) {
+        self.preview = None;
     }
 }
 
@@ -496,6 +513,17 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
             cv.preview = None;
             if (pos - start.origin).length() < 1.0 {
                 return None;
+            }
+            // Dropped on another page: the item moves there, keeping the point it was grabbed by
+            // under the pointer (#4655). Without this it was written back to its own page at a box
+            // outside it, so it vanished.
+            if let Some(target) = page_under(pages, pos).filter(|p| p.page != page)
+                && let Some(to_frame) = PageFrame::of(target, &doc.info)
+            {
+                let rect = to_frame.dropped(text.rect, &frame, start.origin, pos);
+                // The target page's index is known once the move applies (the item is appended);
+                // `content_moved` selects it there.
+                return Some(Edit::MoveContent { from_page: page, index, to_page: target.page, content: item.content.with_rect(rect) });
             }
             // A moved text box keeps its size, so its top edge moves with it (its height follows its lines).
             let rect = frame.moved(text.rect, start.origin, pos);
@@ -771,6 +799,21 @@ fn item_controls(
     if let Some(done) = events.committed() {
         session.content.preview = None;
         let rect = display_rect(&body.view, frame, done);
+        // Dropped on another page: the box moves there (#4655), keeping where it was dropped.
+        // A corner drag resizes instead, even if the pointer strays onto the next page.
+        let resized =
+            (rect[2] - rect[0] - (applied[2] - applied[0])).abs() > 1.0e-3 || (rect[3] - rect[1] - (applied[3] - applied[1])).abs() > 1.0e-3;
+        let dropped = ui
+            .ctx()
+            .pointer_latest_pos()
+            .or_else(|| ui.input(|i| i.pointer.interact_pos()))
+            .and_then(|at| page_under(body.pages, at))
+            .filter(|p| p.page != page)
+            .and_then(|target| PageFrame::of(target, &doc.info).map(|to_frame| (target.page, to_frame)));
+        if !resized && let Some((to_page, to_frame)) = dropped {
+            let rect = display_rect(&body.view, &to_frame, done);
+            return Some(Edit::MoveContent { from_page: page, index, to_page, content: item.content.with_rect(rect) });
+        }
         // A click with no drag leaves the box as it was: nothing is applied.
         let moved = rect.iter().zip(applied).any(|(a, b)| (a - b).abs() > 1.0e-3);
         return moved.then(|| Edit::UpdateContent { page, index, content: item.content.with_rect(rect) });

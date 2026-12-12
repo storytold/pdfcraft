@@ -1872,6 +1872,165 @@ fn added_text_and_images_are_page_content_that_stays_editable() {
     assert!(marks_present(&doc).is_empty());
 }
 
+/// #4655: an added item moved to another page is drawn there for that page's view, and gone from
+/// the page it left.
+#[test]
+fn an_added_item_moves_between_pages() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "Moved across".into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let moved = Content::Text(AddedText { rect: [40.0, 500.0, 200.0, 520.0], ..text.clone() });
+    move_content(&mut doc, 0, 0, 1, &moved).unwrap();
+    let all = list_added(&doc);
+    let on = |page: usize| all.iter().find(|a| a.page == page);
+    assert!(on(0).is_none(), "gone from the page it left");
+    let Some(item) = on(1) else { panic!("drawn on the page it moved to") };
+    let Content::Text(t) = &item.content else { panic!("still text") };
+    assert_eq!(t.text, "Moved across", "the text keeps its content");
+    let want = moved.rect();
+    assert_eq!((t.rect[0], t.rect[2], t.rect[3]), (want[0], want[2], want[3]), "at its new box");
+    assert!(streams(&doc, 0).join("").contains("Hi") && !streams(&doc, 0).join("").contains("Moved"), "page one keeps its own content");
+    assert!(streams(&doc, 1).join("").contains("Moved"), "page two draws it");
+    // A move within one page replaces the item rather than adding a second one.
+    move_content(&mut doc, 1, 0, 1, &Content::Text(AddedText { rect: [10.0, 10.0, 100.0, 30.0], ..text.clone() })).unwrap();
+    assert_eq!(list_added(&doc).iter().filter(|a| a.page == 1).count(), 1);
+    // Kinds don't change.
+    let image = Content::Image(AddedImage::new([10.0, 10.0, 110.0, 60.0], pdfcraft_cos::ObjRef::new(99, 0)));
+    assert!(move_content(&mut doc, 1, 0, 0, &image).is_err());
+}
+
+/// #4655 review: a page may already call one of its images `/PCImg<n>`. A moved image takes a free
+/// name there instead of taking that entry over, so the page's own picture keeps drawing.
+#[test]
+fn a_moved_image_does_not_take_the_target_pages_name() {
+    let mut doc = fixture();
+    let image = |doc: &mut Document, gray: u8, rect: [f64; 4]| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let obj = doc.add(Object::Stream(Stream::from_raw(d, vec![gray])));
+        (Content::Image(AddedImage::new(rect, obj)), obj)
+    };
+    let (moved, moved_ref) = image(&mut doc, 200, [10.0, 10.0, 110.0, 60.0]);
+    add_content(&mut doc, 0, &moved).unwrap();
+    let (_, target_ref) = image(&mut doc, 50, [0.0, 0.0, 1.0, 1.0]);
+    // The target page gives the moved image's name to a different picture.
+    let name = format!("PCImg{}", moved_ref.num);
+    let page = pdfcraft_model::pages(&doc)[1].obj;
+    let mut xo = Dict::new();
+    xo.set(name.clone().into_bytes(), Object::Ref(target_ref));
+    let mut res = Dict::new();
+    res.set(b"XObject".to_vec(), Object::Dict(xo));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+
+    move_content(&mut doc, 0, 0, 1, &moved).unwrap();
+
+    let resources = pdfcraft_model::pages(&doc)[1]
+        .dict
+        .get(b"Resources")
+        .map(|r| doc.resolve(r))
+        .and_then(|r| r.as_dict().cloned())
+        .expect("the target page has resources");
+    let xobjects =
+        resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).expect("the target page has an /XObject dictionary");
+    assert_eq!(xobjects.get(name.as_bytes()).and_then(Object::as_ref), Some(target_ref), "the page's own picture keeps its name");
+    let drawn = added_stream(&doc, 1).expect("the moved picture draws on its new page");
+    let used = drawn.split_whitespace().find_map(|t| t.strip_prefix('/')).expect("the moved picture's name");
+    assert_ne!(used, name, "the moved picture takes a free name: {drawn}");
+    assert_eq!(xobjects.get(used.as_bytes()).and_then(Object::as_ref), Some(moved_ref), "its name maps to the picture that moved");
+}
+
+/// #4655 review: text selected with a page-local font keeps that font when it moves to a page that
+/// names another font `/F1`, instead of failing or drawing in the target's face.
+#[test]
+fn a_moved_text_item_keeps_its_page_local_font() {
+    let native = "BT /PCAr1 9 Tf (Native) Tj ET";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /PCAr1 5 0 R >> >> /Contents 7 0 R >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /PCAr1 6 0 R >> >> >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{native}\nendstream", native.len()),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mut doc = Document::open(Arc::new(bytes)).unwrap();
+
+    let text = AddedText {
+        rect: [72.0, 600.0, 300.0, 700.0],
+        text: "Kept face".into(),
+        size: 14.0,
+        font_resource: Some("PCAr1".into()),
+        ..AddedText::default()
+    };
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let moved = Content::Text(AddedText { rect: [40.0, 500.0, 200.0, 520.0], ..text });
+    move_content(&mut doc, 0, 0, 1, &moved).unwrap();
+
+    let drawn = streams(&doc, 1).join("");
+    assert!(drawn.contains("/PCA1 14 Tf"), "the source font is carried under a free name: {drawn}");
+    assert!(!drawn.contains("/PCAr1 14 Tf"), "not the target's own /PCAr1 (Courier): {drawn}");
+    let font = |page: usize, name: &str| {
+        let p = &pdfcraft_model::pages(&doc)[page];
+        let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())?;
+        let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned())?;
+        fonts.get(name.as_bytes()).and_then(Object::as_ref)
+    };
+    assert_eq!(font(1, "PCA1"), font(0, "PCAr1"), "the target draws the source page's font object");
+    assert_eq!(font(1, "PCAr1").map(|r| r.num), Some(6), "the target keeps its own /PCAr1");
+    // The source page keeps the font its native text uses: the item only selected it.
+    assert_eq!(font(0, "PCAr1").map(|r| r.num), Some(5), "the source page keeps its own font");
+    assert!(streams(&doc, 0).join("").contains("/PCAr1 9 Tf (Native) Tj"), "its native text still draws");
+    let all = list_added(&doc);
+    let Content::Text(t) = &all.iter().find(|a| a.page == 1).unwrap().content else { panic!("still text") };
+    assert_eq!(t.font_resource.as_deref(), Some("PCA1"), "the item reads back with the name it drew");
+    assert_eq!((t.text.as_str(), t.size), ("Kept face", 14.0), "and keeps its text and size");
+}
+
+/// #4655 review: text that already holds Arabic keeps the behavior it had on its page when it moves
+/// to another. A build without the Arabic face moves it and draws `?`, as a same-page move does,
+/// instead of refusing the move because the target page treats the item as new.
+#[test]
+fn a_moved_text_item_with_arabic_keeps_its_existing_behavior() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 300.0, 700.0], text: "مرحبا".into(), size: 14.0, ..AddedText::default() };
+    let shaped = pdfcraft_fonts::arabic_has('م');
+    let index = if shaped {
+        add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap()
+    } else {
+        // Without the face Arabic can't be added, but an existing item may still hold it (#403).
+        let i = add_content(&mut doc, 0, &Content::Text(AddedText { text: "x".into(), ..text.clone() })).unwrap();
+        update_content(&mut doc, 0, i, &Content::Text(text.clone())).unwrap();
+        i
+    };
+    let moved = Content::Text(AddedText { rect: [40.0, 500.0, 200.0, 520.0], ..text.clone() });
+    move_content(&mut doc, 0, index, 1, &moved).unwrap();
+
+    let all = list_added(&doc);
+    assert!(all.iter().all(|a| a.page != 0), "gone from the page it left");
+    let item = all.iter().find(|a| a.page == 1).expect("drawn on the page it moved to");
+    let Content::Text(t) = &item.content else { panic!("still text") };
+    assert_eq!(t.text, "مرحبا", "the text keeps its content");
+    let drawn = added_stream(&doc, 1).expect("the item draws on the target page");
+    assert_eq!(drawn.contains('?'), !shaped, "shaped with the face, `?` without it: {drawn}");
+}
+
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
 /// stays 100 K. The ink survives save and reopen; another colour drops it for good.
 #[test]

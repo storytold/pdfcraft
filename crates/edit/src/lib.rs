@@ -76,7 +76,7 @@ pub use hairlines::{Fixed as HairlinesFixed, Hairlines, fix_hairlines};
 pub mod added;
 pub use added::{
     Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, delete_content, first_undrawable, isolate_content,
-    list_added, scan_markers, update_content,
+    list_added, move_content, scan_markers, update_content,
 };
 
 mod apply;

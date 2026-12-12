@@ -213,7 +213,10 @@ fn validate(c: &Content) -> Result<(), EditError> {
 }
 
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
-fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
+/// `existing`: the item's text was already written, whether this replaces it or moves it to another
+/// page, so a build without the Arabic or Hebrew face keeps drawing that text as `?` instead of
+/// refusing the edit.
+fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>, existing: bool) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
@@ -227,7 +230,8 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    let images = pres.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let drawn = draw(doc, c, view, &taken, &images, existing)?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
@@ -275,7 +279,7 @@ pub fn list_added(doc: &Document) -> Vec<Added> {
 
 /// Add an item to a page (0-based). Returns its index among the page's added items.
 pub fn add_content(doc: &mut Document, page: usize, c: &Content) -> Result<usize, EditError> {
-    write(doc, page, c, None)?;
+    write(doc, page, c, None, false)?;
     Ok(list_added(doc).iter().filter(|a| a.page == page).count() - 1)
 }
 
@@ -293,8 +297,75 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
     if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
         return Err(EditError::Invalid("an item can't change between text and image".into()));
     }
-    write(doc, page, c, Some(a.obj))?;
+    write(doc, page, c, Some(a.obj), true)?;
     Ok(())
+}
+
+/// Move item `index` of `from` to `to` (its box in `c`), keeping the item's content and style.
+/// The item is written again for the target page's view, so it stays upright whatever its
+/// rotation, crop or `/UserUnit`; moving it within one page replaces it as `update_content` does.
+pub fn move_content(doc: &mut Document, from: usize, index: usize, to: usize, c: &Content) -> Result<(), EditError> {
+    let a = find(doc, from, index)?;
+    if std::mem::discriminant(&a.content) != std::mem::discriminant(c) {
+        return Err(EditError::Invalid("an item can't change between text and image".into()));
+    }
+    // `c` gives the new box in display space; the item keeps its own text, style and picture.
+    let mut moved = a.content.with_rect(c.rect());
+    if from == to {
+        write(doc, to, &moved, Some(a.obj), true)?;
+        return Ok(());
+    }
+    // A text item's `/FontResource` names a font on the source page. Carry that font object to
+    // the target, whose own `/Font` may lack the name or use it for another font.
+    if let Content::Text(t) = &mut moved
+        && let Some(resource) = t.font_resource.clone()
+    {
+        t.font_resource = Some(carry_font(doc, from, to, &resource)?);
+    }
+    // Add first, so a target page that refuses the item leaves the source untouched. The item is
+    // new to this page but its text is not new: with no Arabic or Hebrew face it keeps drawing that
+    // text as `?`, as it did on the page it came from, rather than refusing the move.
+    write(doc, to, &moved, None, true)?;
+    delete_content(doc, from, index)
+}
+
+/// The name page `to` has for the font that page `from` calls `/resource`, adding that font object
+/// to the target's `/Font` resources when it has none of that name: keeping the source's name would
+/// pick the target's font of the same name, or fail when it has none.
+fn carry_font(doc: &mut Document, from: usize, to: usize, resource: &str) -> Result<String, EditError> {
+    let all = page_list(doc);
+    check(&[from, to], all.len())?;
+    let fonts_of = |page: usize| {
+        all[page]
+            .dict
+            .get(b"Resources")
+            .map(|r| doc.resolve(r))
+            .and_then(|r| r.as_dict().cloned())
+            .and_then(|r| r.get(b"Font").cloned())
+            .map(|f| doc.resolve(&f))
+            .and_then(|f| f.as_dict().cloned())
+    };
+    let source = fonts_of(from)
+        .and_then(|f| f.get(resource.as_bytes()).cloned())
+        .ok_or_else(|| EditError::Invalid(format!("font resource /{resource} not found on page")))?;
+    let page = all[to].obj;
+    let mut res = all[to].dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let mut name = resource.to_string();
+    if let Some(existing) = fonts.get(name.as_bytes()) {
+        // The same font object under the same name is the one it needs.
+        if existing.as_ref().is_some_and(|r| source.as_ref() == Some(r)) {
+            return Ok(name);
+        }
+        name = (1..)
+            .map(|i| format!("PCA{i}"))
+            .find(|candidate| !fonts.contains(candidate.as_bytes()))
+            .ok_or_else(|| EditError::Invalid("no free font name on the page".into()))?;
+    }
+    fonts.set(name.as_bytes().to_vec(), source);
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(name)
 }
 
 /// Remove item `index` of `page`.
@@ -337,17 +408,29 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
 }
 
 /// The Type 3 fonts an Arabic item's stream shows text with. Each item has its own (`draw_shaped`
-/// names them so), so they go when the item is replaced or deleted.
+/// names them so), so they go when the item is replaced or deleted. A page font the item only
+/// selected is not its own, even when its name also starts with `PCAr`.
 fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
     let Object::Stream(s) = &*doc.get(obj) else { return Vec::new() };
+    let selected = s
+        .dict
+        .get(b"PCAdded")
+        .map(|a| doc.resolve(a))
+        .and_then(|a| a.as_dict()?.get(b"FontResource").cloned())
+        .map(|n| doc.resolve(&n))
+        .and_then(|n| n.as_name().map(<[u8]>::to_vec));
     // The stream is one this writer put there, so its decode is bounded by the stream itself: the
     // page limit alone would refuse an item larger than a page's content, and its fonts would stay
     // on the page's /Font, which `write` and `delete_content` are supposed to take them off.
     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
     let Ok(data) = s.decoded_within(limit) else { return Vec::new() };
     // Each name once: a stream that repeats a name is not copied out once per use.
-    let names: std::collections::BTreeSet<&[u8]> =
-        data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).collect();
+    let names: std::collections::BTreeSet<&[u8]> = data
+        .split(u8::is_ascii_whitespace)
+        .filter_map(|w| w.strip_prefix(b"/"))
+        .filter(|w| w.starts_with(b"PCAr"))
+        .filter(|w| selected.as_deref() != Some(*w))
+        .collect();
     names.into_iter().map(<[u8]>::to_vec).collect()
 }
 

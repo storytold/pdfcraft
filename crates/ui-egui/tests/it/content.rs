@@ -704,6 +704,57 @@ fn drag_added_text(h: &mut Harness<'static, PdfCraftApp>, jobs: Option<&craft::h
     (rect, from, to, grab + shift)
 }
 
+/// #4655: a text box dragged onto another page moves there instead of vanishing.
+#[test]
+fn added_text_dragged_to_another_page_moves_there() {
+    let _gpu = gpu();
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 120] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n4 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+    let mut h = harness_bytes(pdf.as_bytes().to_vec());
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 60.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Moved across".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    // A second box makes the moved one's index on the target differ from its index on the source
+    // page: it is appended there, not kept at the source's index (review on #4655).
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 120.0, 80.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Moved second".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    let item = added(&h)[1].clone();
+    assert_eq!(item.page, 0);
+    let from = item_on_screen(&h, item.content.rect());
+    let page = h.state().views[0].page_screen_rect(1).expect("the second page is placed");
+    let target = page.min + egui::vec2(page.width() * 0.3, page.height() * 0.4);
+    let grab = egui::pos2(from.left() + 8.0, from.center().y);
+    h.hover_at(grab);
+    h.run_steps(1);
+    h.drag_at(grab);
+    h.run_steps(1);
+    h.hover_at(target);
+    h.run_steps(2);
+    h.drop_at(target);
+    h.run_steps(3);
+    let all = added(&h);
+    assert_eq!(all.len(), 2, "both text boxes are still there");
+    assert_eq!(all[1].page, 1, "the dragged one moved to the second page");
+    let rect = all[1].content.rect();
+    assert!(rect[0] >= 0.0 && rect[2] <= 300.0 && rect[1] >= 0.0 && rect[3] <= 120.0, "the box lands on it: {rect:?}");
+    assert_eq!(all[0].page, 0, "the other stays where it was");
+    assert_eq!(
+        h.state().views[0].session.content.selected,
+        Some((1, 0)),
+        "the moved box is selected at its own index on the target, not the source's index"
+    );
+}
+
 /// #1488: while a finished text box is dragged, its text follows the box instead of staying put
 /// until the button is released.
 #[test]

@@ -276,7 +276,7 @@ fn latin_in_a_shaped_item_uses_the_collision_free_font_name() {
     let mut taken = Dict::new();
     taken.set(b"PCFHelvetica".to_vec(), Object::Null);
     let t = item();
-    let resources = draw::draw(&mut doc, &Content::Text(t.clone()), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &taken, false).unwrap().resources;
+    let resources = draw::draw(&mut doc, &Content::Text(t.clone()), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &taken, &Dict::new(), false).unwrap().resources;
     let mut fonts = resources.get(b"Font").unwrap().as_dict().unwrap().clone();
     let laid = vec![("Hi ب".into(), false, 0, vec![Piece::Latin("Hi ".into()), Piece::Shaped(vec![cluster(1, 0.5)])], 20.0)];
     let mut out = Vec::new();
