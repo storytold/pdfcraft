@@ -1,16 +1,32 @@
 use super::types::kind;
 use super::{Arc, Dict, Document, HashMap, HashSet, ObjRef, Object};
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 /// The most annotation-list entries one classification expands. Pages sharing one long /Annots
 /// array, or many pages rewritten to list one, would otherwise cost pages × entries; past this
 /// the lists are not compared, and the change is refused.
 const MAX_ANNOT_ENTRIES: usize = 1 << 22;
 
-/// Where each revision of the document ends ([`Document::revision_ends`]), found on first use and
-/// then shared by one classification: finding them scans the file, and every widget that brings
-/// a signature value is checked against them.
-pub(super) type RevisionEnds = OnceCell<Vec<usize>>;
+/// What one classification finds once and then shares.
+#[derive(Default)]
+pub(super) struct Memo {
+    /// Where each revision of the document ends ([`Document::revision_ends`]), found on first
+    /// use: finding them scans the file, and every widget that brings a signature value is
+    /// checked against them.
+    ends: OnceCell<Vec<usize>>,
+    /// Whether a field value held in one place now differs from the one held in another when
+    /// signed, by the pair of places. Many widgets can share one value (their parent field's, or
+    /// one object each names), so it is compared once, not once per widget (review of #6771).
+    values: RefCell<HashMap<(Place, Place), bool>>,
+}
+
+/// Where a field value that several widgets may share is held: an object of its own (the value
+/// is a reference to it), or the entry of an ancestor field.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Place {
+    Object(ObjRef),
+    Field(u32),
+}
 
 /// What the signed revision held, read once for one judgement: the roles its objects played
 /// when signed (stage A of #7032). A changed object is judged by these, never by the labels its
@@ -347,7 +363,7 @@ pub(super) struct Change {
 pub(super) struct Observed {
     pub(super) snapshot: Snapshot,
     pub(super) dss: HashSet<u32>,
-    pub(super) ends: RevisionEnds,
+    pub(super) memo: Memo,
     pub(super) hard: Vec<&'static str>,
     pub(super) changes: Vec<Change>,
     /// Objects the signed revision had that are gone now.
@@ -384,7 +400,7 @@ pub(super) fn observe(doc: &Document, old: &Document) -> Observed {
     // The security store is judged by the roles it gives, never over a role the signed pages
     // gave: a signed page's /Contents array named in /DSS is still page content.
     let dss: HashSet<u32> = dss_parts(doc, old).into_iter().filter(|num| !s.shapes_pages(*num)).collect();
-    let ends = RevisionEnds::new();
+    let memo = Memo::default();
     // Stored at the same place in both (and not edited since): the same bytes, unchanged.
     let same_place = |num: u32| -> bool {
         use pdfcraft_cos::XrefEntry;
@@ -414,7 +430,7 @@ pub(super) fn observe(doc: &Document, old: &Document) -> Observed {
     if doc.root() != old.root() {
         hard.push(kind::STRUCTURE);
     }
-    let classifier = ChangedObjectClassifier { doc, old, snapshot: s, dss: &dss, ends: &ends, object_refs: &object_refs };
+    let classifier = ChangedObjectClassifier { doc, old, snapshot: s, dss: &dss, memo: &memo, object_refs: &object_refs };
     for num in doc.object_numbers() {
         if same_place(num) {
             continue;
@@ -483,7 +499,7 @@ pub(super) fn observe(doc: &Document, old: &Document) -> Observed {
         }
         note(&mut freed, if signed_role { kind::PAGE_CONTENT } else { kind::OTHER });
     }
-    Observed { snapshot, dss, ends, hard, changes, freed }
+    Observed { snapshot, dss, memo, hard, changes, freed }
 }
 
 /// Whether the catalog's `/Perms` differs from the signed revision's. It names the certification
@@ -501,7 +517,7 @@ struct ChangedObjectClassifier<'a> {
     old: &'a Document,
     snapshot: &'a Snapshot,
     dss: &'a HashSet<u32>,
-    ends: &'a RevisionEnds,
+    memo: &'a Memo,
     object_refs: &'a OnceCell<Option<HashSet<u32>>>,
 }
 
@@ -549,7 +565,7 @@ impl ChangedObjectClassifier<'_> {
             Object::Array(_) if self.is_signed_annotation_array(r, before) => self.annotation_array_change(new, before),
             // The signed form's /Fields array of its own is judged as the form's /Fields entry.
             Object::Array(_) if before.is_some_and(|b| b.as_array().is_some()) && self.snapshot.old_fields == Some(r.num) => {
-                Some(fields_kind(self.doc, self.old, self.ends, before, Some(new)))
+                Some(fields_kind(self.doc, self.old, self.memo, before, Some(new)))
             }
             Object::Dict(dict) => self.dictionary_change(r, dict, before),
             Object::Stream(stream) => self.stream_change(r, stream, before),
@@ -613,7 +629,7 @@ impl ChangedObjectClassifier<'_> {
         } else if added.is_empty() {
             None
         } else {
-            Some(added_annots(self.doc, self.old, self.ends, &added))
+            Some(added_annots(self.doc, self.old, self.memo, &added))
         }
     }
 
@@ -627,12 +643,12 @@ impl ChangedObjectClassifier<'_> {
             Some(kind::PAGES)
         } else if let Some(previous) = previous.filter(|_| self.old.root().is_some_and(|root| root.num == r.num)) {
             // The signed catalog, whatever /Type its new version carries.
-            Some(catalog_kind(self.doc, self.old, self.ends, dict, previous))
+            Some(catalog_kind(self.doc, self.old, self.memo, dict, previous))
         } else if let Some(previous) = previous.filter(|_| self.snapshot.old_form == Some(r.num) && !self.snapshot.shapes_pages(r.num)) {
             // The signed form dictionary, held in an object of its own, whatever keys it carries
             // now. One the signed pages also placed (an annotation the catalog names as its form)
             // is judged as what it drew, below.
-            Some(acroform_kind(self.doc, self.old, self.ends, dict, Some(previous)))
+            Some(acroform_kind(self.doc, self.old, self.memo, dict, Some(previous)))
         } else if previous.is_some() && Some(r.num) == self.snapshot.old_info && !self.snapshot.shapes_pages(r.num) && self.unreferenced(r.num) {
             // Only the signed revision's own /Info dictionary is a metadata change: one the
             // trailer alone reaches. An object some other one refers to (the catalog's
@@ -645,7 +661,7 @@ impl ChangedObjectClassifier<'_> {
             Some(kind::FORM_FILL)
         } else {
             // A new dictionary is not labelled by its shape: an operation claims it or it is refused.
-            previous.map(|previous| change_kind(self.doc, self.old, self.ends, self.snapshot, r.num, dict, previous))
+            previous.map(|previous| change_kind(self.doc, self.old, self.memo, self.snapshot, r.num, dict, previous))
         }
     }
 
@@ -847,22 +863,58 @@ fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
 /// fields it has; it adds no widget (ISO 32000-2 Table 257 permits creating annotations only at
 /// P=3). An empty signature widget, or a form widget, is a new annotation that may draw anything
 /// over the signed page (#6755, #6756).
-fn added_annots(doc: &Document, old: &Document, ends: &RevisionEnds, added: &[ObjRef]) -> &'static str {
+fn added_annots(doc: &Document, old: &Document, memo: &Memo, added: &[ObjRef]) -> &'static str {
     let signs =
-        |r: &ObjRef| doc.get(*r).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget") && gains_signature(doc, old, ends, r.num, d, None));
+        |r: &ObjRef| doc.get(*r).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget") && gains_signature(doc, old, memo, r.num, d, None));
     if !added.is_empty() && added.iter().all(signs) { kind::SIGNATURE } else { kind::COMMENTS }
 }
 
 /// The most `/Parent` links followed to find what a field inherits.
 const MAX_FIELD_DEPTH: usize = 64;
 
+/// An entry of a form field or widget, its own or the one it inherits.
+pub(super) enum Inherited<'a> {
+    /// The field's or widget's own entry.
+    Own(&'a Object),
+    /// The entry `key` of the ancestor field `num`, held in `field`.
+    Field { num: u32, field: Arc<Object>, key: &'a [u8] },
+}
+
+impl Inherited<'_> {
+    /// The number of the ancestor field that holds the entry; `None` for the field or widget
+    /// itself.
+    fn holder(&self) -> Option<u32> {
+        match self {
+            Inherited::Own(_) => None,
+            Inherited::Field { num, .. } => Some(*num),
+        }
+    }
+
+    /// The entry, as written where it is held.
+    pub(super) fn value(&self) -> Option<&Object> {
+        match self {
+            Inherited::Own(v) => Some(v),
+            Inherited::Field { field, key, .. } => field.as_dict().and_then(|f| f.get(key)),
+        }
+    }
+
+    /// Where the entry is held, when other widgets may share it: the object it refers to, or the
+    /// ancestor field. `None` for a direct entry of the field or widget itself.
+    fn place(&self) -> Option<Place> {
+        match self.value() {
+            Some(Object::Ref(r)) => Some(Place::Object(*r)),
+            _ => self.holder().map(Place::Field),
+        }
+    }
+}
+
 /// The entry `key` of the form field or widget `d`, or else of its nearest ancestor field that
-/// has it (ISO 32000-2 §12.7.4.1: `/FT` and `/V` are inheritable), with the number of the object
-/// that holds it (`None` for `d` itself). The `/Parent` chain is followed at most
+/// has it (ISO 32000-2 §12.7.4.1: `/FT` and `/V` are inheritable). Nothing is copied: a field's
+/// value can be large, and many widgets can inherit it. The `/Parent` chain is followed at most
 /// [`MAX_FIELD_DEPTH`] links, and not round a cycle.
-pub(super) fn inherited(doc: &Document, d: &Dict, key: &[u8]) -> Option<(Option<u32>, Object)> {
+pub(super) fn inherited<'a>(doc: &Document, d: &'a Dict, key: &'a [u8]) -> Option<Inherited<'a>> {
     if let Some(v) = d.get(key) {
-        return Some((None, v.clone()));
+        return Some(Inherited::Own(v));
     }
     let mut seen = HashSet::new();
     let mut parent = d.get(b"Parent").and_then(Object::as_ref);
@@ -871,18 +923,27 @@ pub(super) fn inherited(doc: &Document, d: &Dict, key: &[u8]) -> Option<(Option<
             return None;
         }
         let field = doc.get(r);
-        let field = field.as_dict()?;
-        if let Some(v) = field.get(key) {
-            return Some((Some(r.num), v.clone()));
+        let dict = field.as_dict()?;
+        if dict.contains(key) {
+            return Some(Inherited::Field { num: r.num, field, key });
         }
-        parent = field.get(b"Parent").and_then(Object::as_ref);
+        parent = dict.get(b"Parent").and_then(Object::as_ref);
     }
     None
 }
 
+/// `f` applied to `o`, or to the object `o` refers to. Unlike [`Document::resolve`], a direct
+/// value is not copied.
+pub(super) fn with_resolved<R>(doc: &Document, o: &Object, f: impl FnOnce(&Object) -> R) -> R {
+    match o {
+        Object::Ref(_) => f(&doc.resolve(o)),
+        _ => f(o),
+    }
+}
+
 /// Whether `d`, a form field or widget, is (or belongs to) a signature field.
 pub(super) fn is_signature_field(doc: &Document, d: &Dict) -> bool {
-    inherited(doc, d, b"FT").is_some_and(|(_, ft)| doc.resolve(&ft).as_name() == Some(b"Sig".as_slice()))
+    inherited(doc, d, b"FT").and_then(|ft| ft.value().map(|v| with_resolved(doc, v, |v| v.as_name() == Some(b"Sig".as_slice())))).unwrap_or(false)
 }
 
 /// Whether the signature field or widget `d`, object `num` (as it was when signed: `before`, or
@@ -891,12 +952,14 @@ pub(super) fn is_signature_field(doc: &Document, d: &Dict) -> bool {
 /// same revision as `d` as it is now, and the field held no signature when signed. Rewriting an
 /// empty signature field's appearance, pointing a new widget at a signature already in the file,
 /// or adding a widget after the signature whose value it takes, signs nothing (#6755).
-pub(super) fn gains_signature(doc: &Document, old: &Document, ends: &RevisionEnds, num: u32, d: &Dict, before: Option<&Dict>) -> bool {
+pub(super) fn gains_signature(doc: &Document, old: &Document, memo: &Memo, num: u32, d: &Dict, before: Option<&Dict>) -> bool {
     if !is_signature_field(doc, d) {
         return false;
     }
-    let Some((holder, value)) = inherited(doc, d, b"V") else { return false };
-    let Some(signed) = doc.resolve(&value).as_dict().and_then(|v| signed_revision(doc, old, ends, v)) else { return false };
+    let Some(found) = inherited(doc, d, b"V") else { return false };
+    let Some(value) = found.value() else { return false };
+    let signed = with_resolved(doc, value, |v| v.as_dict().and_then(|v| signed_revision(doc, old, memo, v)));
+    let Some(signed) = signed else { return false };
     // Signing writes the widget that shows a signature in the revision that signature signs. One
     // added or changed in a later revision only points at an earlier signature.
     if !stored_at(doc, num).iter().any(|at| signed.contains(at)) {
@@ -907,31 +970,34 @@ pub(super) fn gains_signature(doc: &Document, old: &Document, ends: &RevisionEnd
         return false;
     }
     // The value the holder of this one had when signed: the widget itself, or the ancestor field.
-    let signed_value = match holder {
-        None => before.and_then(|b| inherited(old, b, b"V")).map(|(_, v)| v),
-        Some(num) => old.try_get(num).ok().and_then(|o| o.as_dict().and_then(|f| f.get(b"V").cloned())),
+    let is_dict = |v: &Object| with_resolved(old, v, |v| v.as_dict().is_some());
+    let signed_held = match found.holder() {
+        None => before.and_then(|b| inherited(old, b, b"V")).is_some_and(|was| was.value().is_some_and(is_dict)),
+        Some(num) => old.try_get(num).ok().is_some_and(|o| o.as_dict().and_then(|f| f.get(b"V")).is_some_and(is_dict)),
     };
-    !signed_value.is_some_and(|v| old.resolve(&v).as_dict().is_some())
+    !signed_held
 }
 
 /// The bytes of the revision of `doc` that the signature dictionary `v` signs, when that is a
-/// revision added after the signed revision `old`: `v` has a `/Contents` string, and a
-/// `/ByteRange` `[0 a b c]` (`a` ≤ `b`) that ends where that revision ends. That is what signing (a
+/// revision added after the signed revision `old`: `v` has a non-empty `/Contents` string, and a
+/// `/ByteRange` `[0 a b c]` (`a` ≤ `b`, `c` > 0) that ends where that revision ends. That is what signing (a
 /// document timestamp included) writes, with or without `/Type`, and what the signature list then
 /// checks, so a forged one is shown as invalid there. Any other dictionary in `/V` signs nothing:
 /// `<< /Foo /Bar >>` under an opaque appearance is a new annotation, not a signature.
-pub(super) fn signed_revision(doc: &Document, old: &Document, ends: &RevisionEnds, v: &Dict) -> Option<std::ops::Range<usize>> {
+pub(super) fn signed_revision(doc: &Document, old: &Document, memo: &Memo, v: &Dict) -> Option<std::ops::Range<usize>> {
     let whole = |x: &f64| x.fract() == 0.0 && (0.0..9.0e15).contains(x);
     let range = super::listing::nums(doc, v, b"ByteRange").and_then(|r| <[f64; 4]>::try_from(r).ok());
     let [start, first_end, second_start, second_len] = range.filter(|r| r.iter().all(whole))?;
-    let contents = v.get(b"Contents").is_some_and(|c| doc.resolve(c).as_string().is_some());
+    // Signing always writes signature bytes and covers the file after them (its trailer at
+    // least): an empty `/Contents` or an empty second range is no signature (review of #6771).
+    let contents = v.get(b"Contents").is_some_and(|c| doc.resolve(c).as_string().is_some_and(|s| !s.bytes.is_empty()));
     // Whole and below 9e15, so the sum is exact and fits. A revision's end counts up to two
     // end-of-line bytes after its `%%EOF`, which a signature's range may leave out.
     let end = (second_start + second_len) as usize;
-    if !contents || start != 0.0 || first_end > second_start || end <= old.bytes().len() {
+    if !contents || start != 0.0 || first_end > second_start || second_len == 0.0 || end <= old.bytes().len() {
         return None;
     }
-    let ends = ends.get_or_init(|| doc.revision_ends());
+    let ends = memo.ends.get_or_init(|| doc.revision_ends());
     let at = ends.iter().position(|e| (end..=end.saturating_add(2)).contains(e))?;
     let from = at.checked_sub(1).and_then(|i| ends.get(i)).copied().unwrap_or(0);
     Some(from..ends.get(at).copied()?)
@@ -957,13 +1023,50 @@ pub(super) fn stored_at(doc: &Document, num: u32) -> Vec<usize> {
 /// A change to an existing form widget that is not a signature's, `before` as signed and `d`
 /// now. Filling the form changes the field's value (the widget's own `/V`, or the one it inherits
 /// from its field, as a radio button or a field with several widgets does), a list box's selected
-/// indices with it (`/I`, as a field without widgets of its own may change them too), and the
-/// appearance that shows it (`/AS`, `/AP`): that is form fill. Any other change, or a new
-/// appearance without a new value, is a change to the annotation (#6756).
-fn widget_change(doc: &Document, old: &Document, d: &Dict, before: &Dict) -> &'static str {
-    let value = |doc: &Document, d: &Dict| inherited(doc, d, b"V").map(|(_, v)| (*doc.resolve(&v)).clone());
-    let filled = !same_entry(value(doc, d).as_ref(), value(old, before).as_ref());
-    if filled && same_entries(d, before, &[b"V", b"I", b"AS", b"AP"]) { kind::FORM_FILL } else { kind::COMMENTS }
+/// indices with it (`/I`, on a field merged with its widget), and the appearance that shows it
+/// (`/AS`, `/AP`): that is form fill. PdfCraft's own fill also scrolls a list box to the option
+/// picked (`/TI`), marks a value the field's font can't draw ([`pdfcraft_fonts::UNDRAWN_MARK`])
+/// and drops the rich text a new plain value replaces (`/RV`), so those may change with the value
+/// too, `/RV` only by being removed (review of #6771). Any other change, or a new appearance or
+/// new indices without a new value, is a change to the annotation (#6756).
+fn widget_change(doc: &Document, old: &Document, memo: &Memo, d: &Dict, before: &Dict) -> &'static str {
+    let fill_keys: &[&[u8]] = &[b"V", b"I", b"AS", b"AP", b"TI", b"RV", pdfcraft_fonts::UNDRAWN_MARK];
+    let rich_text_kept_or_dropped = !d.contains(b"RV") || same_entry(d.get(b"RV"), before.get(b"RV"));
+    if same_entries(d, before, fill_keys) && rich_text_kept_or_dropped && value_changed(doc, old, memo, d, before) {
+        kind::FORM_FILL
+    } else {
+        kind::COMMENTS
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many pairs of field values [`value_changed`] has compared on this thread.
+    pub(super) static VALUES_COMPARED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Whether the value of the form field or widget `d` (its own `/V`, or the one it inherits) is not
+/// the one it had as `before` when signed. Values are compared where they are held, not copied,
+/// and a value several widgets share is compared once ([`Memo::values`]).
+fn value_changed(doc: &Document, old: &Document, memo: &Memo, d: &Dict, before: &Dict) -> bool {
+    let (now, was) = (inherited(doc, d, b"V"), inherited(old, before, b"V"));
+    let compare = || {
+        #[cfg(test)]
+        VALUES_COMPARED.with(|n| n.set(n.get() + 1));
+        match (now.as_ref().and_then(Inherited::value), was.as_ref().and_then(Inherited::value)) {
+            (Some(a), Some(b)) => !with_resolved(doc, a, |a| with_resolved(old, b, |b| same_object(a, b))),
+            (a, b) => a.is_some() != b.is_some(),
+        }
+    };
+    let (Some(here), Some(there)) = (now.as_ref().and_then(Inherited::place), was.as_ref().and_then(Inherited::place)) else {
+        return compare();
+    };
+    if let Some(&changed) = memo.values.borrow().get(&(here, there)) {
+        return changed;
+    }
+    let changed = compare();
+    memo.values.borrow_mut().insert((here, there), changed);
+    changed
 }
 
 /// The references in the annotation list `o` (inline or indirect), its length spent from
@@ -1205,10 +1308,10 @@ pub(super) fn acroform(doc: &Document) -> Option<Dict> {
 /// An AcroForm change that only adds signature fields that bring new signatures (and sets
 /// `/SigFlags`) is signing. Any other field added is a new annotation, not a form fill (#6756).
 /// Without `before`, the signed revision's AcroForm (wherever it was) is the reference.
-fn acroform_kind(doc: &Document, old: &Document, ends: &RevisionEnds, now: &Dict, before: Option<&Dict>) -> &'static str {
+fn acroform_kind(doc: &Document, old: &Document, memo: &Memo, now: &Dict, before: Option<&Dict>) -> &'static str {
     let fallback = acroform(old).unwrap_or_default();
     let before = before.unwrap_or(&fallback);
-    match fields_kind(doc, old, ends, before.get(b"Fields"), now.get(b"Fields")) {
+    match fields_kind(doc, old, memo, before.get(b"Fields"), now.get(b"Fields")) {
         kind::SIGNATURE if !same_entries(now, before, &[b"Fields", b"SigFlags"]) => kind::FORM_FILL,
         k => k,
     }
@@ -1217,12 +1320,12 @@ fn acroform_kind(doc: &Document, old: &Document, ends: &RevisionEnds, now: &Dict
 /// The form's `/Fields` going from `was` (as signed) to `now`: a field taken out of the form is
 /// no change any DocMDP permission covers; any field added that brings no new signature is a new
 /// annotation; otherwise signing.
-fn fields_kind(doc: &Document, old: &Document, ends: &RevisionEnds, was: Option<&Object>, now: Option<&Object>) -> &'static str {
+fn fields_kind(doc: &Document, old: &Document, memo: &Memo, was: Option<&Object>, now: Option<&Object>) -> &'static str {
     if lost_entries(doc, old, was, now) {
         return kind::OTHER;
     }
     let old_fields: HashSet<ObjRef> = refs(old, was).into_iter().collect();
-    let signs = |r: &ObjRef| doc.get(*r).as_dict().is_some_and(|d| gains_signature(doc, old, ends, r.num, d, None));
+    let signs = |r: &ObjRef| doc.get(*r).as_dict().is_some_and(|d| gains_signature(doc, old, memo, r.num, d, None));
     if !refs(doc, now).iter().filter(|r| !old_fields.contains(r)).all(signs) {
         return kind::COMMENTS;
     }
@@ -1374,7 +1477,7 @@ fn extensions_kept(doc: &Document, old: &Document, d: &Dict, b: &Dict) -> bool {
 }
 
 /// A change to the signed catalog `b`, now `d`.
-fn catalog_kind(doc: &Document, old: &Document, ends: &RevisionEnds, d: &Dict, b: &Dict) -> &'static str {
+fn catalog_kind(doc: &Document, old: &Document, memo: &Memo, d: &Dict, b: &Dict) -> &'static str {
     let keys: &[&[u8]] = &[b"AcroForm", b"DSS", b"Perms", b"Metadata", b"Extensions"];
     if !same_entries(d, b, keys) {
         kind::STRUCTURE
@@ -1386,7 +1489,7 @@ fn catalog_kind(doc: &Document, old: &Document, ends: &RevisionEnds, d: &Dict, b
     } else if !same_entry(d.get(b"AcroForm"), b.get(b"AcroForm")) {
         // Compare the forms themselves, inline or not.
         let now = acroform(doc).unwrap_or_default();
-        acroform_kind(doc, old, ends, &now, None)
+        acroform_kind(doc, old, memo, &now, None)
     } else if b.contains(b"Perms") && !d.contains(b"Perms") {
         // The signed /Perms dropped: no signing does that, it takes the certification away.
         kind::STRUCTURE
@@ -1436,7 +1539,7 @@ pub(super) fn lost_entries(doc: &Document, old: &Document, was: Option<&Object>,
 /// object had when signed: signing, form fill, comments, page content or another change. A new
 /// object has no role yet, and is not labelled: an operation claims it or it is refused
 /// ([`super::operations`]).
-fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, snapshot: &Snapshot, num: u32, d: &Dict, b: &Dict) -> &'static str {
+fn change_kind(doc: &Document, old: &Document, memo: &Memo, snapshot: &Snapshot, num: u32, d: &Dict, b: &Dict) -> &'static str {
     // A signature widget that already held a signature is what the signature shows: moving it or
     // swapping its appearance can hide the signed page under it. Judged by the signed revision,
     // so relabelling the widget now does not change that.
@@ -1459,12 +1562,12 @@ fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, snapshot: &S
         return kind::PAGE_CONTENT;
     }
     match d.name(b"Type") {
-        Some(b"Catalog") => return catalog_kind(doc, old, ends, d, b),
+        Some(b"Catalog") => return catalog_kind(doc, old, memo, d, b),
         Some(b"Page") if !same_but_annots(d, b) => return kind::PAGE_CONTENT,
         Some(b"Page") => {
             let was = refs(old, b.get(b"Annots"));
             let added: Vec<ObjRef> = refs(doc, d.get(b"Annots")).into_iter().filter(|r| !was.contains(r)).collect();
-            return added_annots(doc, old, ends, &added);
+            return added_annots(doc, old, memo, &added);
         }
         Some(b"Pages") => return kind::PAGES,
         _ => {}
@@ -1488,11 +1591,16 @@ fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, snapshot: &S
     match b.name(b"Subtype") {
         Some(b"Widget") if !placed && !field => return kind::OTHER,
         // A signature field's widget, when signed and still: signing only when its field gains a
-        // signature. A restyled empty one signs nothing (#6755).
+        // signature, and nothing but its value and appearance changed (a renamed field or new
+        // actions are no part of signing). The appearance includes `/DA`, which sets the new
+        // appearance's text and which some signers rewrite with it. A restyled empty one signs
+        // nothing (#6755).
         Some(b"Widget") if is_signature_field(old, b) => {
-            return if is_signature_field(doc, d) && gains_signature(doc, old, ends, num, d, Some(b)) { kind::SIGNATURE } else { kind::COMMENTS };
+            let signs =
+                is_signature_field(doc, d) && same_entries(d, b, &[b"V", b"AS", b"AP", b"DA"]) && gains_signature(doc, old, memo, num, d, Some(b));
+            return if signs { kind::SIGNATURE } else { kind::COMMENTS };
         }
-        Some(b"Widget") => return widget_change(doc, old, d, b),
+        Some(b"Widget") => return widget_change(doc, old, memo, d, b),
         Some(b"Link") => return kind::LINKS,
         // A field is shown by widgets only: one that is also another kind of annotation is not
         // a comment either.
@@ -1506,9 +1614,17 @@ fn change_kind(doc: &Document, old: &Document, ends: &RevisionEnds, snapshot: &S
         return if field { kind::SIGNATURE } else { kind::OTHER };
     }
     if b.contains(b"Fields") {
-        return if form { acroform_kind(doc, old, ends, d, Some(b)) } else { kind::OTHER };
+        return if form { acroform_kind(doc, old, memo, d, Some(b)) } else { kind::OTHER };
     }
-    if ((b.contains(b"FT") || (b.contains(b"T") && b.contains(b"Kids"))) && field) || (b.contains(b"DR") && form) {
+    let typed = (b.contains(b"FT") || (b.contains(b"T") && b.contains(b"Kids"))) && field;
+    // As for a widget: filling the form changes a field's value. A signed field rewritten with
+    // its value unchanged (a new `/DA` on a field its widgets inherit from) is a change to how its
+    // widgets look, as the same change on a widget is, wherever the field's type is set (review
+    // of #6771).
+    if typed && !value_changed(doc, old, memo, d, b) {
+        return kind::COMMENTS;
+    }
+    if typed || (b.contains(b"DR") && form) {
         return kind::FORM_FILL;
     }
     kind::OTHER
@@ -1548,8 +1664,8 @@ mod tests {
     /// other signed roles in play; `None` when nothing the page shows changed.
     fn page_change_kind(doc: &Document, old: &Document, d: &Dict, before: Option<&Dict>) -> Option<&'static str> {
         let snapshot = empty_snapshot();
-        let (none, ends, object_refs) = (HashSet::new(), RevisionEnds::new(), OnceCell::new());
-        let classifier = ChangedObjectClassifier { doc, old, snapshot: &snapshot, dss: &none, ends: &ends, object_refs: &object_refs };
+        let (none, memo, object_refs) = (HashSet::new(), Memo::default(), OnceCell::new());
+        let classifier = ChangedObjectClassifier { doc, old, snapshot: &snapshot, dss: &none, memo: &memo, object_refs: &object_refs };
         classifier.page_change_kind(d, before)
     }
 
@@ -1598,14 +1714,14 @@ mod tests {
         );
         assert_eq!(page_change_kind(&doc, &doc, &reordered, Some(&before)), unchanged);
         assert_eq!(
-            change_kind(&doc, &doc, &OnceCell::new(), &empty_snapshot(), 0, &reordered, &before),
-            change_kind(&doc, &doc, &OnceCell::new(), &empty_snapshot(), 0, &before, &before)
+            change_kind(&doc, &doc, &Memo::default(), &empty_snapshot(), 0, &reordered, &before),
+            change_kind(&doc, &doc, &Memo::default(), &empty_snapshot(), 0, &before, &before)
         );
 
         // A changed value inside the nested dictionary still is a page content change.
         let changed = page(vec![("F2", font(&order, "Helvetica")), ("F1", font(&order, "Courier"))], vec![]);
         assert_eq!(page_change_kind(&doc, &doc, &changed, Some(&before)), Some(kind::PAGE_CONTENT));
-        assert_eq!(change_kind(&doc, &doc, &OnceCell::new(), &empty_snapshot(), 0, &changed, &before), kind::PAGE_CONTENT);
+        assert_eq!(change_kind(&doc, &doc, &Memo::default(), &empty_snapshot(), 0, &changed, &before), kind::PAGE_CONTENT);
     }
 
     /// The page as signed and the same page with its inline resources reordered are each no
@@ -1666,7 +1782,7 @@ mod tests {
         let swapped = page(vec![("F1", font(&["Type", "Encoding", "BaseFont"], "Times-Roman"))], vec![]);
         for (now, then) in [(&swapped, &signed), (&signed, &swapped)] {
             assert_eq!(page_change_kind(&doc, &doc, now, Some(then)), Some(kind::PAGE_CONTENT));
-            assert_eq!(change_kind(&doc, &doc, &OnceCell::new(), &empty_snapshot(), 0, now, then), kind::PAGE_CONTENT);
+            assert_eq!(change_kind(&doc, &doc, &Memo::default(), &empty_snapshot(), 0, now, then), kind::PAGE_CONTENT);
         }
     }
 

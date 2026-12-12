@@ -21,8 +21,8 @@
 //! silent pass.
 
 use super::changes::{
-    Change, Observed, acroform, annot_refs, gains_signature, inherited, is_signature_field, lost_entries, note, observe, only_grew, perms_changed,
-    refs, same_entries, same_entry, same_object, signed_revision, stored_at,
+    Change, Inherited, Observed, acroform, annot_refs, gains_signature, inherited, is_signature_field, lost_entries, note, observe, only_grew,
+    perms_changed, refs, same_entries, same_entry, same_object, signed_revision, stored_at, with_resolved,
 };
 use super::locks::{LockScope, Locked};
 use super::types::{Modification, kind};
@@ -228,7 +228,7 @@ impl Recogniser<'_> {
         for c in &self.seen.changes {
             let Some(d) = c.now.as_dict() else { continue };
             let before = c.before.as_deref().and_then(Object::as_dict);
-            if is_signature_field(doc, d) && gains_signature(doc, old, &self.seen.ends, c.num, d, before) {
+            if is_signature_field(doc, d) && gains_signature(doc, old, &self.seen.memo, c.num, d, before) {
                 let signed_keys: &[&[u8]] = if d.name(b"Subtype") == Some(b"Widget") { &[b"V", b"AP", b"DA"] } else { &[b"V", b"AP"] };
                 if before.is_some_and(|b| !same_entries(d, b, signed_keys)) {
                     continue;
@@ -237,12 +237,13 @@ impl Recogniser<'_> {
                     self.blocked.insert(c.num);
                     continue;
                 }
-                let value = inherited(doc, d, b"V");
-                let stamp = value.as_ref().and_then(|(_, v)| doc.resolve(v).as_dict().map(super::validate::is_doc_timestamp)).unwrap_or(false);
+                let found = inherited(doc, d, b"V");
+                let value = found.as_ref().and_then(Inherited::value);
+                let stamp = value.is_some_and(|v| with_resolved(doc, v, |v| v.as_dict().is_some_and(super::validate::is_doc_timestamp)));
                 let widget = d.name(b"Subtype") == Some(b"Widget");
                 let op = if stamp && !(widget && super::listing::widget_shown(doc, d)) { Op::Timestamp } else { Op::Sign };
                 self.claim(c.num, op);
-                if let Some(v) = value.and_then(|(_, v)| v.as_ref()).filter(|v| self.is_new(v.num)) {
+                if let Some(v) = value.and_then(Object::as_ref).filter(|v| self.is_new(v.num)) {
                     self.claim(v.num, op);
                 }
             } else if c.before.is_none() && super::validate::is_doc_timestamp(d) && self.signs_its_own_revision(c.num, d) {
@@ -253,7 +254,7 @@ impl Recogniser<'_> {
 
     /// Whether the signature dictionary `v`, object `num`, signs the revision that stores it.
     fn signs_its_own_revision(&self, num: u32, v: &Dict) -> bool {
-        signed_revision(self.doc, self.old, &self.seen.ends, v).is_some_and(|range| stored_at(self.doc, num).iter().any(|at| range.contains(at)))
+        signed_revision(self.doc, self.old, &self.seen.memo, v).is_some_and(|range| stored_at(self.doc, num).iter().any(|at| range.contains(at)))
     }
 
     /// Filling: a widget given a new value and the appearance that shows it, a field given a new

@@ -757,6 +757,32 @@ fn a_document_timestamp_keeps_a_no_changes_certification_valid() {
     assert!(matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SIGNATURE)), "{:?}", s.modification);
 }
 
+/// From review on #6771: a later save that changes only the form's `/SigFlags` adds no
+/// signature and no document timestamp, so a "no changes allowed" certification does not permit
+/// it. Flags set by a document timestamp's own save stay permitted
+/// (`a_document_timestamp_keeps_a_no_changes_certification_valid`).
+#[test]
+fn a_lone_sigflags_change_breaks_a_no_changes_certification() {
+    let (_, trust, signed) = certified_p1();
+    let flagged = edit_after(&signed, |doc| {
+        let form = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
+        let set = |f: &mut pdfcraft_cos::Dict| f.set(b"SigFlags".to_vec(), Object::Int(1));
+        match form {
+            Object::Ref(r) => doc.update_dict(r, set).unwrap(),
+            _ => doc
+                .update_dict(doc.root().unwrap(), |c| {
+                    if let Some(Object::Dict(f)) = c.get_mut(b"AcroForm") {
+                        set(f);
+                    }
+                })
+                .unwrap(),
+        }
+    });
+    let s = signatures(&open(&flagged), &flagged, &trust).into_iter().find(|s| s.certify == Some(1)).unwrap();
+    assert!(matches!(&s.modification, Modification::Disallowed(_)), "{:?}", s.modification);
+    assert_ne!(s.status, Status::Valid);
+}
+
 /// A new form XObject that paints the whole 300 × 300 page white.
 fn opaque_appearance(doc: &mut Document) -> ObjRef {
     let mut d = Dict::new();
@@ -803,6 +829,178 @@ fn an_empty_signature_widget_added_or_restyled_after_certification_is_not_signin
         let s = check(&signed);
         assert_eq!(s.status, Status::Valid, "P={p}, the empty field signed: {:?}", s.modification);
         assert!(matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SIGNATURE)), "P={p}: {:?}", s.modification);
+    }
+}
+
+/// Signing an empty signature field writes its value and the appearance that shows it, nothing
+/// else. Under a P=2 certification, the same revision renaming the field or giving its widget new
+/// actions is a change to the annotation, not signing, and breaks the certification.
+#[test]
+fn signing_an_empty_field_with_other_widget_changes_is_not_only_signing() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let check = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.certify == Some(2)).unwrap();
+    let certified = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify: Some(2), ..opts() }).unwrap();
+    let field = ObjRef { num: 6, generation: 0 };
+    let action = dict_of(vec![("S", Object::name("JavaScript")), ("JS", Object::String(PdfString::literal("app.alert(1)")))]);
+    for (what, name, change) in [
+        ("renamed", "Renamed", ("T", Object::String(PdfString::literal("Renamed")))),
+        ("given actions", "Approval", ("AA", Object::Dict(dict_of(vec![("K", Object::Dict(action.clone()))])))),
+    ] {
+        let mut doc = open(&certified);
+        doc.update_dict(field, |w| w.set(change.0.as_bytes().to_vec(), change.1.clone())).unwrap();
+        let signed = pdfcraft_sign::sign(&doc, &id, &SignOptions { field: Some(name.into()), ..opts() }).unwrap();
+        let s = check(&signed);
+        assert_ne!(s.status, Status::Valid, "the field signed and {what}: {:?}", s.modification);
+        assert!(matches!(&s.modification, Modification::Disallowed(k) if k.contains(&kind::COMMENTS)), "{what}: {:?}", s.modification);
+    }
+}
+
+/// The text of a signature's appearance is set by its widget's `/DA`, so a signer may rewrite it
+/// along with `/AP` when it signs an empty field (one counter-signing tool writes
+/// `/HerosBFO-Regular 16 Tf 0 0 0 rg` over `/Helv 0 Tf 0 g`). Under a P=2 certification that is
+/// still signing, and nothing else.
+#[test]
+fn signing_an_empty_field_that_rewrites_its_default_appearance_is_signing() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let check = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.certify == Some(2)).unwrap();
+    let mut doc = open(&fixture());
+    let field = ObjRef { num: 6, generation: 0 };
+    doc.update_dict(field, |w| w.set(b"DA".to_vec(), Object::String(PdfString::literal("/Helv 0 Tf 0 g")))).unwrap();
+    let certified = pdfcraft_sign::sign(&doc, &id, &SignOptions { certify: Some(2), ..opts() }).unwrap();
+    let mut doc = open(&certified);
+    doc.update_dict(field, |w| w.set(b"DA".to_vec(), Object::String(PdfString::literal("/HerosBFO-Regular 16 Tf 0 0 0 rg")))).unwrap();
+    let signed = pdfcraft_sign::sign(&doc, &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
+    let s = check(&signed);
+    assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::SIGNATURE])));
+}
+
+/// From review on #6771: a signature dictionary with an empty `/Contents`, or a `/ByteRange`
+/// whose second range is empty, holds no signature, even when its range ends where its revision
+/// ends. A widget added with such a value is an annotation drawn over the signed page, which a
+/// P=2 certification does not permit. A real approval signature stays signing
+/// (`an_empty_signature_widget_added_or_restyled_after_certification_is_not_signing`).
+#[test]
+fn a_widget_whose_value_has_empty_contents_or_an_empty_second_range_is_not_signing() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let certified = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify: Some(2), ..opts() }).unwrap();
+    // The placeholder is rewritten, digit for digit, with where the new revision ends.
+    const MARK: i64 = 9_999_999_999;
+    for (what, contents, range) in [
+        ("empty /Contents", PdfString::literal(""), [0, 1, MARK, 1]),
+        ("empty second range", PdfString { bytes: vec![0], hex: true }, [0, 0, MARK, 0]),
+    ] {
+        let value: &[(&[u8], Object)] = &[
+            (b"Type", Object::name("Sig")),
+            (b"Filter", Object::name("Adobe.PPKLite")),
+            (b"SubFilter", Object::name("adbe.pkcs7.detached")),
+            (b"Contents", Object::String(contents)),
+            (b"ByteRange", Object::Array(range.map(Object::Int).to_vec())),
+        ];
+        let mut edited = edit_after(&certified, |doc| add_opaque_sig_widget(doc, Some(value)));
+        let mark = MARK.to_string().into_bytes();
+        let at = edited.windows(mark.len()).rposition(|w| w == mark).unwrap();
+        // The range [0 a b c] ends at b + c, which is the revision's end.
+        let end = edited.len() - usize::try_from(range[3]).unwrap();
+        edited[at..at + mark.len()].copy_from_slice(format!("{end:010}").as_bytes());
+        let s = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.certify == Some(2)).unwrap();
+        assert_ne!(s.status, Status::Valid, "{what}: {:?}", s.modification);
+        // The widget is the comment change it looks like; its value, a new signature dictionary
+        // that signs nothing, is claimed by no operation (#7032).
+        assert_eq!(s.modification, Modification::Disallowed(vec![kind::COMMENTS, kind::OTHER]), "{what}");
+    }
+}
+
+/// From review on #6771: filling the form changes a field's value. A signed text field whose
+/// `/DA` its widget inherits is rewritten with its value unchanged: a change to how the widget
+/// looks, as the same change on the widget is, so a P=2 certification refuses it as a comment
+/// change. P=3 refuses it too: a widget is no comment, and no operation repaints one whose value
+/// is unchanged (#7032). Changing the value is form fill; changing `/DA` with it is not, as a fill
+/// changes only the field's value (#7032).
+#[test]
+fn a_parent_fields_default_appearance_changed_without_its_value_is_not_form_fill() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let form = fixture_with(
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
+        &[
+            b"<< /FT /Tx /T (Name) /V (Ann) /DA (/Helv 12 Tf 0 g) /Kids [8 0 R] >>",
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [20 200 120 220] /P 3 0 R >>",
+        ],
+    );
+    let field = ObjRef { num: 7, generation: 0 };
+    let set = |entries: Vec<(&'static str, &'static str)>| {
+        move |doc: &mut Document| {
+            doc.update_dict(field, |f| {
+                for (k, v) in &entries {
+                    f.set(k.as_bytes().to_vec(), Object::String(PdfString::literal(*v)));
+                }
+            })
+            .unwrap()
+        }
+    };
+    for p in [2, 3] {
+        let certified = pdfcraft_sign::sign(&open(&form), &id, &SignOptions { certify: Some(p), ..opts() }).unwrap();
+        let check = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.certify == Some(p)).unwrap();
+        let s = check(&edit_after(&certified, set(vec![("DA", "/Helv 30 Tf 1 0 0 rg")])));
+        assert_ne!(s.status, Status::Valid, "P={p}: {:?}", s.modification);
+        // Said as the comment change it looks like where comments are not permitted, and as
+        // another change where they are.
+        let said = if p == 2 { kind::COMMENTS } else { kind::OTHER };
+        assert_eq!(s.modification, Modification::Disallowed(vec![said]), "P={p}");
+        let s = check(&edit_after(&certified, set(vec![("V", "Bob")])));
+        assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "P={p}, filled");
+        let s = check(&edit_after(&certified, set(vec![("V", "Bob"), ("DA", "/Helv 30 Tf 1 0 0 rg")])));
+        assert_ne!(s.status, Status::Valid, "P={p}, filled and restyled: {:?}", s.modification);
+    }
+}
+
+/// From review on #6771: the same restyle one level up. A field node between the typed field and
+/// the widget has `/T` and `/Kids` but no `/FT`: its type is inherited from its parent, or set on
+/// the kid below it. Its `/DA` rewritten with no value change is a change to how the widget looks,
+/// refused at P=2 as a comment change and at P=3 as another change (no operation repaints a widget,
+/// #7032), wherever the type is. Giving the node a value is still form fill.
+#[test]
+fn a_middle_field_nodes_default_appearance_changed_without_a_value_is_not_form_fill() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let catalog: &[u8] = b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >> >>";
+    let widget: &[u8] = b"<< /Type /Annot /Subtype /Widget /Parent 8 0 R /Rect [20 200 120 220] /P 3 0 R >>";
+    // Each tree, with the typeless node that is edited.
+    let trees: [(&str, [&[u8]; 3], u32); 2] = [
+        (
+            "type on the parent",
+            [b"<< /FT /Tx /T (Name) /V (Ann) /Kids [8 0 R] >>", b"<< /T (first) /Parent 7 0 R /DA (/Helv 12 Tf 0 g) /Kids [9 0 R] >>", widget],
+            8,
+        ),
+        (
+            "type on the kid",
+            [b"<< /T (group) /DA (/Helv 12 Tf 0 g) /Kids [8 0 R] >>", b"<< /FT /Tx /T (Name) /Parent 7 0 R /V (Ann) /Kids [9 0 R] >>", widget],
+            7,
+        ),
+    ];
+    for (tree, objects, node) in trees {
+        let form = fixture_with(catalog, &objects);
+        let set = |key: &'static [u8], value: &'static str| {
+            move |doc: &mut Document| {
+                doc.update_dict(ObjRef { num: node, generation: 0 }, |f| f.set(key.to_vec(), Object::String(PdfString::literal(value)))).unwrap()
+            }
+        };
+        for p in [2, 3] {
+            let certified = pdfcraft_sign::sign(&open(&form), &id, &SignOptions { certify: Some(p), ..opts() }).unwrap();
+            let check = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.certify == Some(p)).unwrap();
+            let s = check(&edit_after(&certified, set(b"DA", "/Helv 30 Tf 1 0 0 rg")));
+            assert_ne!(s.status, Status::Valid, "{tree}, P={p}: {:?}", s.modification);
+            let said = if p == 2 { kind::COMMENTS } else { kind::OTHER };
+            assert_eq!(s.modification, Modification::Disallowed(vec![said]), "{tree}, P={p}");
+            if node == 8 {
+                // The widget's value is now the middle node's.
+                let s = check(&edit_after(&certified, set(b"V", "Bob")));
+                assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "P={p}, filled");
+            }
+        }
     }
 }
 
