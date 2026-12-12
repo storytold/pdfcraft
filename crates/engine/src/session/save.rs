@@ -293,8 +293,10 @@ impl Session {
 
     /// Replace the whole trust store, revalidate every open document's signatures, and
     /// rebuild its display copy and renderer to match (working file untouched,
-    /// generation/dirty unchanged: trust alone is not an edit).
-    pub fn set_trust(&mut self, trust: TrustStore) {
+    /// generation/dirty unchanged: trust alone is not an edit). A signer or timestamp-authority
+    /// entry for a certificate that is also a root is dropped ([`TrustStore::collapse_into_roots`]).
+    pub fn set_trust(&mut self, mut trust: TrustStore) {
+        trust.collapse_into_roots();
         self.trust = Arc::new(trust);
         for doc in &mut self.docs {
             Self::revalidate(doc, self.trust.clone());

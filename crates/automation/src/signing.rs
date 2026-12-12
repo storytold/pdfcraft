@@ -387,7 +387,6 @@ impl Automation {
         if !matches!(scope, "root" | "signer" | "tsa") {
             return Err(bad(format!("scope must be \"root\", \"signer\" or \"tsa\", not {scope:?}")));
         }
-        let as_root = scope == "root";
         let mut trust = if a.opt_bool("clear")?.unwrap_or(false) { pdfcraft_engine::TrustStore::default() } else { self.session.trust().clone() };
         let certs: &mut Vec<Certificate> = match scope {
             "signer" => &mut trust.signers,
@@ -422,13 +421,9 @@ impl Automation {
                 }
             }
         }
-        if as_root {
-            // A root is trusted as a signer and, when issued for time stamping, as a timestamp
-            // authority too, so it needs no second entry.
-            let roots: std::collections::HashSet<Vec<u8>> = trust.certs.iter().map(|c| c.raw.clone()).collect();
-            trust.signers.retain(|c| !roots.contains(&c.raw));
-            trust.tsas.retain(|c| !roots.contains(&c.raw));
-        }
+        // A root is trusted as a signer and, when issued for time stamping, as a timestamp
+        // authority too, so a signer or timestamp entry for one is dropped, whichever scope came
+        // first: `set_trust` collapses them.
         self.session.set_trust(trust);
         Ok(json!({
             "trusted": self.session.trusted_certificates().iter().map(cert_json).collect::<Vec<_>>(),

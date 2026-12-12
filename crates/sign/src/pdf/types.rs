@@ -36,6 +36,17 @@ impl TrustStore {
     pub(super) fn trusts_signer(&self, c: &Certificate) -> bool {
         self.signers.iter().any(|t| t.raw == c.raw) || self.trusts(c)
     }
+
+    /// Drop the signer and timestamp-authority entries of certificates also trusted as roots. A
+    /// root already trusts the signatures made with it, and the timestamps it signs when it is
+    /// issued for time stamping, so those entries add nothing. Signer and timestamp-authority
+    /// entries are independent of each other and both stay. Whichever order the scopes were
+    /// added in, the lists come out the same.
+    pub fn collapse_into_roots(&mut self) {
+        let roots: std::collections::HashSet<&[u8]> = self.certs.iter().map(|c| c.raw.as_slice()).collect();
+        self.signers.retain(|c| !roots.contains(c.raw.as_slice()));
+        self.tsas.retain(|c| !roots.contains(c.raw.as_slice()));
+    }
 }
 
 /// Acrobat's three verdicts.

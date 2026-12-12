@@ -8516,6 +8516,32 @@ fn verify_signature_revisions_and_bundle(a: &mut Automation, doc: u64, dir: &Pat
     assert_eq!(ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"], "valid");
 }
 
+/// #6788 review: `sign_trust` gives the same lists whichever order a certificate's scopes are
+/// added in. A root already covers the signer and timestamp scopes, so those entries are dropped
+/// whether the root came first or last; the signer and timestamp scopes are independent and both
+/// stay.
+#[test]
+fn sign_trust_scopes_come_out_the_same_in_either_order() {
+    let dir = workdir("sign-trust-order");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let lens = |t: &Value| ["trusted", "trusted_signers", "trusted_tsas"].map(|k| t[k].as_array().map_or(usize::MAX, Vec::len));
+    let mut trust_in = |order: &[&str]| {
+        let mut t = ok(&mut a, "sign_trust", json!({ "clear": true }));
+        for scope in order {
+            t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": scope }));
+        }
+        lens(&t)
+    };
+    for (first, then) in [("root", "tsa"), ("root", "signer")] {
+        let (forward, backward) = (trust_in(&[first, then]), trust_in(&[then, first]));
+        assert_eq!(forward, backward, "{first} then {then} and back must agree");
+        assert_eq!(forward, [1, 0, 0], "{first} and {then}: the root covers the other scope");
+    }
+    assert_eq!(trust_in(&["signer", "tsa"]), [0, 1, 1], "signer and timestamp scopes are independent");
+    assert_eq!(trust_in(&["signer", "tsa", "root"]), trust_in(&["root", "signer", "tsa"]));
+}
+
 /// The decoded text of every visible signature appearance (Helvetica forms) in a signed file.
 fn signature_appearances(path: &Path) -> String {
     use pdfcraft_cos::{Document, ObjRef, Object};

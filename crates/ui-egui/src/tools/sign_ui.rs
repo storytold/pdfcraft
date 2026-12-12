@@ -662,9 +662,7 @@ impl PdfCraftApp {
     pub fn trust_root(&mut self, cert: Certificate) {
         let mut trust = self.session.trust().clone();
         // A root is trusted as a signer and, when issued for time stamping, as a timestamp
-        // authority too, so it needs no second entry.
-        trust.signers.retain(|c| c.raw != cert.raw);
-        trust.tsas.retain(|c| c.raw != cert.raw);
+        // authority too, so it needs no second entry: `apply_trust` drops them.
         if !trust.certs.iter().any(|c| c.raw == cert.raw) {
             trust.certs.push(cert);
         }
