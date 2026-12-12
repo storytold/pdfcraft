@@ -1,0 +1,688 @@
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_incremental};
+
+use crate::EditError;
+use crate::transform_page_content;
+
+/// A document whose objects are given in order, like the PDF bytes they stand for.
+fn document(objs: Vec<Vec<u8>>) -> Document {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).expect("opens")
+}
+
+/// Save incrementally and reopen, so every check runs against what a reader would see.
+fn reopen(doc: &Document) -> Document {
+    let bytes = write_incremental(doc, &SaveOptions::default()).expect("writes");
+    Document::open(Arc::new(bytes)).expect("reopens")
+}
+
+/// The decoded content streams of a page, in drawing order.
+fn streams(doc: &Document, page: usize) -> Vec<String> {
+    let p = pdfcraft_model::pages(doc).swap_remove(page);
+    let refs: Vec<Object> = match p.dict.get(b"Contents") {
+        Some(c) => match &*doc.resolve(c) {
+            Object::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        },
+        None => Vec::new(),
+    };
+    refs.iter()
+        .filter_map(|o| match &*doc.resolve(o) {
+            Object::Stream(s) => s.decoded().ok(),
+            _ => None,
+        })
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect()
+}
+
+/// The page's `/Contents` entries: each stream's object and dictionary.
+fn content_entries(doc: &Document, page: usize) -> Vec<(ObjRef, Dict)> {
+    let p = pdfcraft_model::pages(doc).swap_remove(page);
+    let refs: Vec<Object> = match p.dict.get(b"Contents") {
+        Some(c) => match &*doc.resolve(c) {
+            Object::Array(a) => a.clone(),
+            _ => vec![c.clone()],
+        },
+        None => Vec::new(),
+    };
+    refs.iter()
+        .filter_map(|o| {
+            let r = o.as_ref()?;
+            let dict = doc.get(r).as_dict()?.clone();
+            Some((r, dict))
+        })
+        .collect()
+}
+
+/// The `/PCAdded` dictionary of the first added item of `page`.
+fn added_parameters(doc: &Document, page: usize) -> Dict {
+    let (_, dict) =
+        content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item on the page");
+    dict.get(b"PCAdded").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()).expect("parameters")
+}
+
+/// The numbers under `key` in `dict`, each resolved.
+fn numbers_in(doc: &Document, dict: &Dict, key: &[u8]) -> Vec<f64> {
+    let array = dict.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).expect("an array");
+    array.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect()
+}
+
+/// The decoded content of `stream`.
+fn content_bytes(doc: &Document, stream: ObjRef) -> Vec<u8> {
+    match &*doc.get(stream) {
+        Object::Stream(s) => s.decoded().expect("decodes"),
+        _ => panic!("a content stream"),
+    }
+}
+
+/// The decoded content stream of the first added item of `page`.
+fn added_stream(doc: &Document, page: usize) -> String {
+    let (r, _) = content_entries(doc, page).into_iter().find(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..])).expect("an added item");
+    match &*doc.get(r) {
+        Object::Stream(s) => String::from_utf8_lossy(&s.decoded().expect("decodes")).into_owned(),
+        _ => panic!("an added item is a stream"),
+    }
+}
+
+/// The box the mixed inventory reports for the first added item of `page`, in user space.
+fn added_object_box(doc: &Document, page: usize) -> [f64; 4] {
+    crate::editable_objects(doc, page)
+        .expect("the page's objects")
+        .into_iter()
+        .find(|o| o.target.kind == crate::ObjectKind::Added)
+        .expect("an added item")
+        .rect
+}
+
+/// The recorded box of the first added item of `page`, mapped to user space by the page's view
+/// matrix: the box the inventory must report for it.
+fn recorded_box_in_user_space(doc: &Document, page: usize) -> [f64; 4] {
+    let listed = crate::list_added(doc).into_iter().find(|a| a.page == page).expect("an added item").content.rect();
+    pdfcraft_content::Matrix(pdfcraft_model::pages(doc).swap_remove(page).view_matrix(doc)).bbox(listed)
+}
+
+/// The target of the first added item of `page`, as the mixed inventory lists it.
+fn added_target(doc: &Document, page: usize) -> crate::ObjectTarget {
+    crate::editable_objects(doc, page)
+        .expect("the page's objects")
+        .into_iter()
+        .find(|o| o.target.kind == crate::ObjectKind::Added)
+        .expect("an added item")
+        .target
+}
+
+/// The box of the added item's drawn line, in user space, as text extraction sees it.
+fn line_box(doc: &Document, page: usize, text: &str) -> [f64; 4] {
+    crate::text::text_lines(doc, page).expect("the page's text").into_iter().find(|l| l.text == text).expect("the item's line").rect
+}
+
+/// `box` moved by `offset`, checked against `got` component by component.
+fn assert_moved(got: [f64; 4], box_: [f64; 4], offset: [f64; 2], what: &str) {
+    let want = [box_[0] + offset[0], box_[1] + offset[1], box_[2] + offset[0], box_[3] + offset[1]];
+    for (got, want) in got.iter().zip(want) {
+        assert!((got - want).abs() < 1e-6, "{what}: {got:?} is not {box_:?} moved by {offset:?}");
+    }
+}
+
+/// The `/Rect` of the first annotation on page 0.
+fn annotation_rect(doc: &Document) -> Vec<f64> {
+    let p = pdfcraft_model::pages(doc).swap_remove(0);
+    let list = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    let d = doc.resolve(&list[0]);
+    d.as_dict()
+        .expect("a dictionary")
+        .get(b"Rect")
+        .expect("a /Rect")
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|o| o.as_f64().expect("a number"))
+        .collect()
+}
+
+/// The `/Matrix` of a pattern dictionary, each number resolved.
+fn matrix_of(doc: &Document, object: &Object) -> Vec<f64> {
+    let dict = doc.resolve(object).as_dict().cloned().expect("a pattern dictionary");
+    let matrix = dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).expect("a matrix");
+    matrix.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect()
+}
+
+/// The `/Matrix` of the page's pattern named `name`, each number resolved.
+fn pattern_matrix(doc: &Document, page: &pdfcraft_model::Page, name: &[u8]) -> Vec<f64> {
+    let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).expect("resources");
+    let patterns = resources.get(b"Pattern").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()).expect("patterns");
+    let pattern = patterns.get(name).cloned().expect("the pattern");
+    matrix_of(doc, &pattern)
+}
+
+/// A one-page document drawing `body` and holding the annotation `annot`.
+fn drawing_page(body: &str, annot: &str) -> Document {
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots [6 0 R] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
+        annot.as_bytes().to_vec(),
+    ])
+}
+
+/// A one-page document with an empty content stream and a font to add content with.
+fn added_page() -> Document {
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+    ])
+}
+
+/// A text item to add, at `rect` in display space.
+fn text_item(text: &str, rect: [f64; 4]) -> crate::Content {
+    crate::Content::Text(crate::AddedText { rect, text: text.into(), ..Default::default() })
+}
+
+/// Two pages listing the same added-content stream: a file can share the reference between pages,
+/// as import keeps it.
+fn shared_added_pages() -> Document {
+    let body = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Shared) /Size 12 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ])
+}
+
+/// Two pages drawing `body` and sharing one `/Resources`, whose `/Pattern /P1` is the tiling
+/// pattern object 7 with `matrix`.
+fn pattern_page_with(matrix: &str) -> Document {
+    let body = "0 0 200 300 re f";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources 6 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
+        b"<< /Pattern << /P1 7 0 R >> >>".to_vec(),
+        format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Matrix {matrix} /Resources << >> /Length 11 >>\nstream\n0 0 8 8 re\nendstream"
+        )
+        .into_bytes(),
+    ])
+}
+
+/// [`pattern_page_with`] and the identity matrix.
+fn pattern_page() -> Document {
+    pattern_page_with("[1 0 0 1 0 0]")
+}
+
+/// One page listing the same added-content stream twice.
+fn repeated_added_page() -> Document {
+    let body = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 4 0 R] >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Twice) /Size 12 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ])
+}
+
+/// One page in units of two points, whose added item was written when the page was in units of
+/// one: the recorded coordinates are in the older unit.
+fn user_unit_added_page() -> Document {
+    // For /UserUnit 2 the `cm` maps display points to user space, so the content draws the
+    // recorded display box [20, 20, 80, 60], which is [10, 10, 40, 30] twice.
+    let body = "q 0.5 0 0 0.5 0 0 cm 20 20 60 40 re f Q";
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /UserUnit 2 >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Scaled) /Size 12 /UserUnit 1 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ])
+}
+
+#[test]
+fn a_quarter_turn_wraps_the_page_and_its_comment() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>");
+    assert!(transform_page_content(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s[0].starts_with("q\n0 1 -1 0 0 0 cm\n"), "{:?}", s[0]);
+    assert!(s[1].starts_with("BT /F1 24"), "the page's own stream is untouched: {:?}", s[1]);
+    assert_eq!(s[2].trim(), "Q", "{:?}", s[2]);
+    // What the page displays changes; what it is does not.
+    assert_eq!(pdfcraft_model::pages(&doc)[0].crop(&doc), [0.0, 0.0, 200.0, 300.0]);
+    assert_eq!(annotation_rect(&doc), [-60.0, 10.0, -10.0, 60.0]);
+}
+
+#[test]
+fn a_page_with_nothing_to_wrap_is_left_alone() {
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+    ]);
+    assert!(!doc.is_modified());
+    assert!(!transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap());
+    assert!(!doc.is_modified(), "the page has no content, so nothing is written");
+}
+
+#[test]
+fn the_wrapper_gets_two_streams_of_its_own() {
+    let body = ["BT /F1 18 Tf 20 220 Td (One) Tj ET", "BT /F1 18 Tf 20 40 Td (Two) Tj ET"];
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents [5 0 R 6 0 R] /Resources << /Font << /F1 4 0 R >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", body[0].len(), body[0]).into_bytes(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", body[1].len(), body[1]).into_bytes(),
+    ]);
+    let before = content_entries(&doc, 0);
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let after = content_entries(&doc, 0);
+    assert_eq!(after.len(), before.len() + 2, "{after:?}");
+    assert_eq!(&after[1..after.len() - 1], &before[..], "the page's own streams keep their objects and dictionaries");
+    let (open, close) = (after[0].0, after[after.len() - 1].0);
+    assert!(!before.iter().any(|(r, _)| *r == open || *r == close), "the wrapper's streams are new objects");
+}
+
+#[test]
+fn a_matrix_that_places_nothing_is_refused() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    for m in [[0.0; 6], [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0]] {
+        assert!(matches!(transform_page_content(&mut doc, 0, m), Err(EditError::Invalid(_))), "{m:?}");
+    }
+    assert!(!doc.is_modified(), "a refused matrix writes nothing");
+}
+
+#[test]
+fn a_matrix_the_annotations_would_refuse_is_refused_before_anything_is_written() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    let before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    // `pdfcraft_annot` refuses a component of 1e7 or more: the content must not be wrapped first.
+    assert!(matches!(transform_page_content(&mut doc, 0, [1.0e7, 0.0, 0.0, 1.0, 0.0, 0.0]), Err(EditError::Invalid(_))));
+    assert!(!doc.is_modified(), "a refused matrix writes nothing");
+    assert_eq!(content_entries(&doc, 0), before);
+    assert_eq!(streams(&doc, 0), streams_before);
+}
+
+#[test]
+fn deleting_an_added_item_leaves_the_others_placed_by_the_matrix() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    crate::add_content(&mut doc, 0, &text_item("Two", [20.0, 80.0, 120.0, 140.0])).unwrap();
+    let recorded = crate::list_added(&doc).iter().map(|a| a.content.rect()).collect::<Vec<_>>();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    // The item's stream used to hold the matrix's `Q`, so deleting it took the restore with it.
+    crate::delete_content(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert!(s[0].starts_with("q\n1 0 0 1 10 20 cm\n"), "the matrix is still opened: {:?}", s[0]);
+    assert_eq!(s.last().map(|s| s.trim()), Some("Q"), "and still closed: {s:?}");
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "the second item is still listed");
+    let rect = added[0].content.rect();
+    let [x0, y0, x1, y1] = recorded[1];
+    for (got, want) in rect.iter().zip([x0 + 10.0, y0 + 20.0, x1 + 10.0, y1 + 20.0]) {
+        assert!((got - want).abs() < 1e-6, "{rect:?} is not the moved box of {recorded:?}");
+    }
+}
+
+#[test]
+fn an_added_items_recorded_box_is_moved_with_the_page() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let after = crate::list_added(&doc)[0].content.rect();
+    let expected = [before[0] + 10.0, before[1] + 20.0, before[2] + 10.0, before[3] + 20.0];
+    for (got, want) in after.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{after:?} is not the moved box {expected:?}");
+    }
+    assert_eq!(crate::list_added(&doc)[0].content.rect(), after, "the box survives the save");
+}
+
+#[test]
+fn a_turn_keeps_an_items_recorded_box_and_records_its_placement() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    // A two-degree turn is not a quarter turn: the box is the axis-aligned box around the turned
+    // one, which the item can hold.
+    let m = [0.999_39, 0.034_90, -0.034_90, 0.999_39, 0.0, 0.0];
+    transform_page_content(&mut doc, 0, m).unwrap();
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "a turn keeps the item editable");
+    let corners: Vec<(f64, f64)> = [(before[0], before[1]), (before[2], before[1]), (before[0], before[3]), (before[2], before[3])]
+        .iter()
+        .map(|&(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]))
+        .collect();
+    let expected = [
+        corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min),
+        corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min),
+        corners.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max),
+        corners.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max),
+    ];
+    for (got, want) in added[0].content.rect().iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{:?} is not the mapped box {expected:?}", added[0].content.rect());
+    }
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), m, "the wrapper's matrix is recorded for regeneration");
+    assert_eq!(streams(&doc, 0).len(), 4, "the item's stream is still drawn exactly once");
+}
+
+#[test]
+fn a_stream_shared_with_another_page_is_copied_before_it_is_changed() {
+    let mut doc = shared_added_pages();
+    let shared = ObjRef::new(5, 0);
+    let drawing = content_bytes(&doc, shared);
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The page that was not transformed keeps the object, its parameters and its drawing.
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pages[1].dict.get(b"Contents").and_then(Object::as_ref), Some(shared));
+    let params = added_parameters(&doc, 1);
+    assert_eq!(numbers_in(&doc, &params, b"Rect"), [10.0, 10.0, 40.0, 30.0]);
+    assert!(!params.contains(b"PCPlacement"), "the other page's item is not marked as moved");
+    assert_eq!(content_bytes(&doc, shared), drawing);
+    // The transformed page draws the same bytes from a stream of its own.
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 3);
+    let copy = entries[1].0;
+    assert_ne!(copy, shared, "the page has its own stream object");
+    assert_eq!(content_bytes(&doc, copy), drawing);
+    let params = added_parameters(&doc, 0);
+    assert_eq!(numbers_in(&doc, &params, b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    assert_eq!(numbers_in(&doc, &params, b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+}
+
+#[test]
+fn regenerating_an_item_cancels_its_recorded_placement() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let placed = crate::list_added(&doc).into_iter().next().expect("the item").content;
+    let crate::Content::Text(text) = placed.clone() else { panic!("a text item was added") };
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Text(crate::AddedText { text: "Two".into(), ..text })).unwrap();
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "the item is still editable");
+    for (got, want) in added[0].content.rect().iter().zip(placed.rect()) {
+        assert!((got - want).abs() < 1e-9, "{:?} is not the recorded box {:?}", added[0].content.rect(), placed.rect());
+    }
+    let s = added_stream(&doc, 0);
+    assert_eq!(s.matches(" cm\n").count(), 1, "the stream carries one placement, not two: {s:?}");
+    // The page wrapper translates by (36, -36); the stream cancels it, so the fresh drawing lands
+    // at the box the item records rather than one translation further on.
+    assert!(s.starts_with("q 1 0 0 1 -36 36 cm\n"), "the placement cancels the page wrapper: {s:?}");
+    assert_eq!(
+        numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"),
+        [1.0, 0.0, 0.0, 1.0, 36.0, -36.0],
+        "the record stays, so a later edit cancels the same wrapper again"
+    );
+}
+
+#[test]
+fn a_stream_listed_twice_moves_once() {
+    let mut doc = repeated_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 4, "the opener, both entries and the closer");
+    assert_eq!(entries[1].0, entries[2].0, "the duplicate entry stays, pointing at the one copy");
+    assert_ne!(entries[1].0, ObjRef::new(4, 0), "the page has its own copy of the stream");
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [20.0, 30.0, 50.0, 50.0], "the box moved by one translation, not two");
+}
+
+#[test]
+fn a_box_is_moved_in_the_unit_it_was_recorded_in() {
+    let mut doc = user_unit_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The record stays in its own unit, so a move of 10, 20 user units moves it by that much.
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    // The page shows the box at twice those numbers, which is where the drawing is.
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1);
+    for (got, want) in added[0].content.rect().iter().zip([40.0, 60.0, 100.0, 100.0]) {
+        assert!((got - want).abs() < 1e-9, "{:?} is not where the drawing is", added[0].content.rect());
+    }
+}
+
+#[test]
+fn a_translation_moves_the_page_pattern_and_leaves_the_original_pattern_alone() {
+    let mut doc = pattern_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pattern_matrix(&doc, &pages[0], b"P1"), [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]);
+    let original = Object::Ref(ObjRef::new(7, 0));
+    assert_eq!(matrix_of(&doc, &original), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the pattern object the file had is untouched");
+}
+
+#[test]
+fn a_pattern_matrix_is_composed_before_the_page_matrix() {
+    let mut doc = pattern_page_with("[50 0 0 50 50 50]");
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    // A pattern-space point is placed by the pattern's matrix and then by the page's `cm`: the
+    // pattern origin (0,0) goes to (50,50), and the page's translation moves it to (86,14), so a
+    // matrix composed the other way round, or with the translation unrotated, is caught here.
+    assert_eq!(pattern_matrix(&doc, &pages[0], b"P1"), [50.0, 0.0, 0.0, 50.0, 86.0, 14.0]);
+}
+
+#[test]
+fn a_page_that_shares_its_resources_keeps_its_pattern_where_it_was() {
+    let mut doc = pattern_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pattern_matrix(&doc, &pages[1], b"P1"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the other page's pattern did not move");
+}
+
+/// The mixed inventory must report where an item draws: on a page a transform has placed, the
+/// wrapper's matrix is already in the recorded box, so multiplying the page's CTM into it would
+/// place the box a second time.
+#[test]
+fn a_transformed_page_reports_the_box_its_item_records() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let listed = crate::list_added(&doc)[0].content.rect();
+    let moved = [before[0] + 10.0, before[1] + 20.0, before[2] + 10.0, before[3] + 20.0];
+    for (got, want) in listed.iter().zip(moved) {
+        assert!((got - want).abs() < 1e-6, "{listed:?} is not the box moved by (10, 20)");
+    }
+    // No `update_content` has cancelled the placement: this is the case the page transform broke.
+    assert_eq!(added_object_box(&doc, 0), listed, "the inventory reports the recorded box, not one placed twice");
+}
+
+/// A regenerated stream lands at the box the item records, so the inventory still reports that
+/// box: the record is not re-interpreted once the wrapper's placement has been cancelled.
+#[test]
+fn a_regenerated_item_still_reports_the_box_it_records() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let placed = crate::list_added(&doc)[0].content.rect();
+    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item was added") };
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Text(crate::AddedText { text: "Two".into(), ..text })).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(crate::list_added(&doc)[0].content.rect(), placed, "the fresh stream draws at the recorded box");
+    assert_eq!(added_object_box(&doc, 0), placed, "and the inventory reports it");
+}
+
+/// An item written while the page was in another unit keeps its box: the record is read in its own
+/// unit and only then converted to the user points the inventory reports.
+#[test]
+fn a_box_written_in_an_older_unit_keeps_its_size_in_the_inventory() {
+    let mut doc = user_unit_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The record stays in unit 1, where the page shows it at twice those numbers.
+    let listed = crate::list_added(&doc)[0].content.rect();
+    assert_eq!(listed, [40.0, 60.0, 100.0, 100.0], "the record in its own unit");
+    // The inventory reports user points, so the /UserUnit 2 view halves the display box; dropping
+    // the record's unit would halve it twice, giving [10, 15, 25, 25].
+    let box_ = added_object_box(&doc, 0);
+    for (got, want) in box_.iter().zip([20.0, 30.0, 50.0, 50.0]) {
+        assert!((got - want).abs() < 1e-9, "{box_:?} is not the item's user-space box");
+    }
+}
+
+/// On a turned page the inventory's box is the recorded box read in display space and converted
+/// to user space: it stays on the drawing the transform moved, not one transform further on.
+#[test]
+fn a_transformed_turned_page_keeps_its_items_box_on_its_drawing() {
+    let mut doc = added_page();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let glyphs = |doc: &Document| {
+        crate::text::text_lines(doc, 0).expect("the page's text").into_iter().find(|l| l.text.contains("One")).expect("the item's text").rect
+    };
+    let before = glyphs(&doc);
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // The page transform is a user-space move, so the glyphs went with it.
+    let after = glyphs(&doc);
+    for (i, got) in after.iter().enumerate() {
+        let by = if i % 2 == 0 { 10.0 } else { 20.0 };
+        assert!((got - before[i] - by).abs() < 1e-6, "{after:?} is not {before:?} moved by (10, 20)");
+    }
+    let expected = recorded_box_in_user_space(&doc, 0);
+    let box_ = added_object_box(&doc, 0);
+    for (got, want) in box_.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-6, "{box_:?} is not the recorded box {expected:?} in user space");
+    }
+    assert!(
+        box_[0] <= after[0] + 0.5 && box_[2] >= after[2] - 0.5 && box_[1] <= after[1] + 0.5 && box_[3] >= after[3] - 0.5,
+        "{box_:?} does not hold the drawing {after:?}"
+    );
+}
+
+/// A transforming page scales the record and the drawing together. A move after it must move both
+/// by the display distance the caller asked for: the record is display points, so adding the
+/// local (inverse-CTM) delta to it left the record at 45 while the drawing went to 50, and the
+/// next `update_content` redrew from the wrong box.
+#[test]
+fn moving_an_item_of_a_scaled_page_moves_its_record_by_the_display_distance() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 20.0, 120.0, 60.0])).unwrap();
+    transform_page_content(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let placed = numbers_in(&doc, &added_parameters(&doc, 0), b"Rect");
+    assert!((placed[0] - 40.0).abs() < 1e-9, "the page transform doubled the record: {placed:?}");
+    let record = crate::list_added(&doc)[0].content.rect();
+    let drawn = line_box(&doc, 0, "One");
+    // The item draws where its record says before the move, so the move starts from one box.
+    assert!(
+        placed[0] <= drawn[0] + 0.01 && placed[2] >= drawn[2] - 0.01 && placed[1] <= drawn[1] + 0.01 && placed[3] >= drawn[3] - 0.01,
+        "the record {placed:?} does not hold the drawing {drawn:?}"
+    );
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [10.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    // The record is display points, so it takes the 10 the caller asked for, not 10/2.
+    let rect = numbers_in(&doc, &added_parameters(&doc, 0), b"Rect");
+    assert!((rect[0] - 50.0).abs() < 1e-9, "the record must take the display delta, not the inverse-CTM one: {rect:?}");
+    assert_moved(crate::list_added(&doc)[0].content.rect(), record, [10.0, 0.0], "the recorded box");
+    // The drawing moved by the same 10, and the inventory reports the box it is on.
+    assert_moved(line_box(&doc, 0, "One"), drawn, [10.0, 0.0], "the drawing");
+    assert_moved(added_object_box(&doc, 0), record, [10.0, 0.0], "the inventory's box");
+    // A later redraw starts from the record, so the item keeps its place and its text.
+    let content = crate::list_added(&doc)[0].content.clone();
+    crate::update_content(&mut doc, 0, 0, &content).unwrap();
+    let doc = reopen(&doc);
+    let rect = numbers_in(&doc, &added_parameters(&doc, 0), b"Rect");
+    assert!((rect[0] - 50.0).abs() < 1e-9, "the redrawn record is still where the item draws: {rect:?}");
+    // The redraw lays the text out in the box it records, which keeps one line's height, so only
+    // the horizontal position stays comparable: it is the drawing's 50, not the record's old 45.
+    let line = line_box(&doc, 0, "One");
+    assert!((line[0] - drawn[0] - 10.0).abs() < 1e-6, "the redrawn item is 10 right of where it was: {line:?}");
+    assert!((rect[2] - rect[0] - 200.0).abs() < 1e-9, "the redrawn box keeps its width: {rect:?}");
+    let crate::Content::Text(text) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item was added") };
+    assert_eq!(text.text, "One", "the text survives the move and the redraw");
+}
+
+/// A page moved without scaling has no inverse-CTM delta to confuse with the display one, so the
+/// old local delta and the display one are the same move: the record and the drawing still agree.
+#[test]
+fn a_translation_only_page_moves_an_item_by_the_same_delta_on_both_paths() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let record = crate::list_added(&doc)[0].content.rect();
+    let drawn = line_box(&doc, 0, "One");
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [5.0, -5.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_moved(crate::list_added(&doc)[0].content.rect(), record, [5.0, -5.0], "the recorded box");
+    assert_moved(line_box(&doc, 0, "One"), drawn, [5.0, -5.0], "the drawing");
+    assert_moved(added_object_box(&doc, 0), record, [5.0, -5.0], "the inventory's box");
+}
+
+/// A page in units of two points whose item was recorded in units of one: a move of ten display
+/// points is five user units, and the record moves by five in its own unit while the box the page
+/// shows moves by ten.
+#[test]
+fn moving_an_item_recorded_in_an_older_unit_by_ten_display_points_moves_its_record_by_five() {
+    let mut doc = user_unit_added_page();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    let shown = crate::list_added(&doc)[0].content.rect();
+    // One display point is half a user unit on this page: ten display points are five user units.
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(
+        numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"),
+        [25.0, 30.0, 55.0, 50.0],
+        "the record keeps its own unit, so ten display points are five there"
+    );
+    assert_moved(crate::list_added(&doc)[0].content.rect(), shown, [10.0, 0.0], "the displayed box");
+    // The drawing moved the same ten display points: the stream's `cm` took five user units.
+    let ops = pdfcraft_content::parse(added_stream(&doc, 0).as_bytes()).ops;
+    let cm = ops.iter().find(|op| op.is("cm")).and_then(|op| op.nums::<6>()).expect("the item's placement");
+    assert!((cm[4] - 5.0).abs() < 1e-9, "the drawing must move by the requested display distance: {cm:?}");
+}

@@ -150,6 +150,18 @@ impl Session {
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
+    /// Place what `pages` draw, and their annotations, with `transform` (a PDF matrix
+    /// `[a b c d e f]`): one undoable edit, so a page can be turned without re-encoding its
+    /// picture or losing the invisible text an OCR pass added. Nothing is done, and no undo step
+    /// added, when `pages` is empty.
+    pub fn transform_page_content(&mut self, id: DocId, pages: &[usize], transform: [f64; 6]) -> Result<(), EditError> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let edits = pages.iter().map(|&page| Edit::TransformPageContent { page, transform }).collect();
+        self.apply(id, Edit::Batch { label: "Transform page content".into(), edits })
+    }
+
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
     fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
         let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };

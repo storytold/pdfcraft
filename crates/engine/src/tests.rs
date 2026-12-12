@@ -11751,6 +11751,127 @@ fn enhance_camera_page_straightens_the_sheet() {
     assert_eq!((p.width, p.height), (400.0, 300.0));
 }
 
+/// The decoded content streams of a page as the editor holds them.
+fn content_streams(s: &Session, id: DocId, page: usize) -> Vec<Vec<u8>> {
+    let doc = s.get(id).unwrap();
+    let cos = &doc.editor.as_ref().unwrap().cos;
+    let p = pdfcraft_model::pages(cos).swap_remove(page);
+    let refs: Vec<pdfcraft_cos::Object> = match p.dict.get(b"Contents") {
+        Some(c) => match &*cos.resolve(c) {
+            pdfcraft_cos::Object::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        },
+        None => Vec::new(),
+    };
+    refs.iter()
+        .filter_map(|o| match &*cos.resolve(o) {
+            pdfcraft_cos::Object::Stream(st) => st.decoded().ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The matrix that turns points `degrees` about `(cx, cy)`.
+fn turn(degrees: f64, cx: f64, cy: f64) -> [f64; 6] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy]
+}
+
+#[test]
+fn transform_page_content_keeps_the_words_after_a_slight_turn() {
+    use crate::ocr::{OcrPage, PlacedWord};
+    let (mut s, id) = session_with(1);
+    // Recognized text is invisible text over the page's picture: turning the page must carry
+    // both, or the scan is straight and its searchable words are not.
+    let word =
+        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    let words = page_texts(&s, id);
+    assert!(words[0].contains("HELLO"), "{words:?}");
+    s.transform_page_content(id, &[0], turn(2.0, 0.0, 0.0)).unwrap();
+    let after = s.get(id).unwrap().info.pages[0].clone();
+    assert_eq!(page_texts(&s, id), words, "the same characters come out of the turned page");
+    assert!((f64::from(after.width) - f64::from(before.width)).abs() < 0.01, "{:?} → {:?}", before, after);
+    assert!((f64::from(after.height) - f64::from(before.height)).abs() < 0.01, "{:?} → {:?}", before, after);
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+}
+
+#[test]
+fn transform_page_content_is_one_undo_step() {
+    let (mut s, id) = session_with(1);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let annotation =
+        NewAnnotation { page: 0, style: Style::default_for(&shape), shape: shape.clone(), contents: String::new(), author: "Test".into() };
+    s.apply(id, Edit::AddAnnotation(annotation)).unwrap();
+    let content = content_streams(&s, id, 0);
+    let rect = s.get(id).unwrap().info.annotations[0].rect;
+    assert!(!content.is_empty());
+    s.transform_page_content(id, &[0], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_ne!(content_streams(&s, id, 0), content, "the page draws through the matrix now");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    s.undo(id).unwrap();
+    assert_eq!(content_streams(&s, id, 0), content, "the content is back as it was");
+    assert_eq!(s.get(id).unwrap().info.annotations[0].rect, rect, "and the comment too");
+}
+
+#[test]
+fn transform_page_content_turns_a_comment_about_the_page_centre() {
+    let (mut s, id) = session_with(1);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let annotation =
+        NewAnnotation { page: 0, style: Style::default_for(&shape), shape: shape.clone(), contents: String::new(), author: "Test".into() };
+    s.apply(id, Edit::AddAnnotation(annotation)).unwrap();
+    let before = s.get(id).unwrap().info.annotations[0].rect;
+    let page = s.get(id).unwrap().info.pages[0].clone();
+    let (cx, cy) = (f64::from(page.width) / 2.0, f64::from(page.height) / 2.0);
+    s.transform_page_content(id, &[0], turn(30.0, cx, cy)).unwrap();
+    let after = s.get(id).unwrap().info.annotations[0].rect;
+    let centre = |r: [f32; 4]| ((f64::from(r[0]) + f64::from(r[2])) / 2.0, (f64::from(r[1]) + f64::from(r[3])) / 2.0);
+    let (x, y) = centre(before);
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let (dx, dy) = (x - cx, y - cy);
+    let want = (cx + cos * dx - sin * dy, cy + sin * dx + cos * dy);
+    let (got_x, got_y) = centre(after);
+    assert!((got_x - want.0).abs() < 0.01 && (got_y - want.1).abs() < 0.01, "{:?} vs {:?}", (got_x, got_y), want);
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), 1, "the comment still exists");
+}
+
+#[test]
+fn transforming_a_page_needs_the_comment_permission_too() {
+    // Bit 4 lets the page's content change and bit 6 (comments) is withheld: a page transform
+    // moves the page's comments, so it must be refused, with the page left as it was.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: (1 << 3) | (1 << 8), // modify contents, and fill in form fields
+        encrypt_metadata: true,
+        seed: [11; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("restricted.pdf", None, bytes, None).unwrap();
+    let permissions = s.get(id).unwrap().permissions().unwrap();
+    assert!(permissions.modify() && !permissions.annotate(), "/P={:#x}", permissions.bits);
+    let before = s.get(id).unwrap().bytes.clone();
+    let transform = turn(2.0, 100.0, 150.0);
+    assert_eq!(s.apply(id, Edit::TransformPageContent { page: 0, transform }), Err(EditError::NotPermitted("comments")));
+    assert_eq!(s.get(id).unwrap().bytes, before, "a refused transform leaves the page unchanged");
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
+fn transform_page_content_with_no_pages_does_nothing() {
+    let (mut s, id) = session_with(1);
+    let pages = format!("{:?}", s.get(id).unwrap().info.pages);
+    s.transform_page_content(id, &[], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert_eq!(format!("{:?}", s.get(id).unwrap().info.pages), pages);
+}
+
 #[test]
 fn detect_camera_corners_finds_the_sheet_in_user_space() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);

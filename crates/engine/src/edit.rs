@@ -79,6 +79,13 @@ pub enum Edit {
         pages: Vec<usize>,
         spec: TransitionSpec,
     },
+    /// Place what a page draws with a matrix: the picture, the invisible text an OCR pass added and
+    /// the page's annotations all move together. Nothing is re-encoded, so the scan keeps its
+    /// quality and its searchable text.
+    TransformPageContent {
+        page: usize,
+        transform: [f64; 6],
+    },
     SetInfo {
         key: String,
         value: String,

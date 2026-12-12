@@ -178,6 +178,17 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("changes to the document"))
             }
         }
+        // A page transform moves the page's comments too (their `/Rect` and points), so it needs
+        // the annotation permission on top of changing the document.
+        Edit::TransformPageContent { .. } => {
+            if !p.modify() {
+                Err(EditError::NotPermitted("changes to the document"))
+            } else if !p.annotate() {
+                Err(EditError::NotPermitted("comments"))
+            } else {
+                Ok(())
+            }
+        }
         Edit::Batch { edits, .. } => edits.iter().try_for_each(|e| check_permission(e, p)),
     }
 }
@@ -592,6 +603,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
+        Edit::TransformPageContent { page, transform } => {
+            pdfcraft_edit::transform_page_content(doc, *page, *transform)?;
+        }
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             let pages = match pages {
