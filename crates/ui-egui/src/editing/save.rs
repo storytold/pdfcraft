@@ -193,7 +193,6 @@ impl PdfCraftApp {
             filters: vec![FileFilter::new("PDF", &["pdf"])],
             purpose: "document".into(),
             saved: Some(saved),
-            directory: None,
         };
         let step = self.save_flow.start(self.host.files(), &self.watch, document, target);
         if step == SaveStep::Busy {
@@ -289,11 +288,11 @@ impl PdfCraftApp {
         let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
         let saved = match picked {
             // The picker wrote the file the user chose; the document takes its name.
-            Picked::Paths(_) | Picked::Saved { .. } => match picked.first_path() {
+            Picked::Paths(paths) => match paths.first() {
                 Some(path) => {
                     let saved = self.finish_save(ctx, id, browser.bytes, Some(path.to_string_lossy().into_owned()));
                     if saved {
-                        self.notify_fmt("Saved {name}", &[("name", &short_name(&path))]);
+                        self.notify_fmt("Saved {name}", &[("name", &short_name(path))]);
                     }
                     saved
                 }
@@ -349,7 +348,7 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn run_save_step(&mut self, ctx: &egui::Context, step: SaveStep<DocId>) -> bool {
         match step {
-            SaveStep::Write { key, path, target, .. } => self.write_step(ctx, key, &path, target),
+            SaveStep::Write { key, path, target } => self.write_step(ctx, key, &path, target),
             SaveStep::AskChangedOnDisk { key, .. } => {
                 // The file on disk is another version than the document came from (#2166).
                 let name = self.session.get(key).map(|d| d.name.clone()).unwrap_or_default();

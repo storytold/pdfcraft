@@ -194,7 +194,7 @@ impl PdfCraftApp {
                     images
                 }
                 // Save answers (a failed write, a download) never come to an open pick.
-                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) | Picked::Saved { .. } => return,
+                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return,
             };
             app.begin_image_import(ctx, images);
         });
@@ -450,8 +450,8 @@ mod tests {
         fn forget(&self, id: PickId) {
             self.inner.forget(id);
         }
-        fn pending_pick(&self) -> Option<craft::host::PendingPick> {
-            self.inner.pending_pick()
+        fn pick_pending(&self) -> bool {
+            self.inner.pick_pending()
         }
         fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
             self.inner.read(path)

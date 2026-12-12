@@ -1307,16 +1307,7 @@ impl PdfCraftApp {
                 .previews(true)
                 .ok_enabled(notes.ready)
                 .extra_buttons(if kind == MarkKind::HeaderFooter {
-                    vec![
-                        (
-                            "insert.page".to_string(),
-                            craft::ui::sections::FooterButton::new(tl!("Insert Page Number"), craft::ui::sections::DialogRole::Other),
-                        ),
-                        (
-                            "insert.date".to_string(),
-                            craft::ui::sections::FooterButton::new(tl!("Insert Date"), craft::ui::sections::DialogRole::Other),
-                        ),
-                    ]
+                    vec![("insert.page".to_string(), tl!("Insert Page Number").into()), ("insert.date".to_string(), tl!("Insert Date").into())]
                 } else {
                     Vec::new()
                 })
@@ -1381,19 +1372,13 @@ impl PdfCraftApp {
             let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) else {
                 return;
             };
-            (
-                dialog.fields().clone(),
-                craft::ui::dialog::StackDialog::take_color_request(dialog),
-                dialog.pick_path(),
-                dialog.take_action(),
-                dialog.take_preview_step(),
-            )
+            (dialog.fields().clone(), dialog.pick_color(), dialog.pick_path(), dialog.take_action(), dialog.take_preview_step())
         };
         if let Some(request) = colour {
             let key = request.key.clone();
             self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
                 if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(dialog_key(kind))) {
-                    craft::ui::dialog::StackDialog::answer_color(dialog, &key, colour);
+                    dialog.answer_color(key, colour);
                 }
             });
         }

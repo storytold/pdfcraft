@@ -76,6 +76,7 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("message-square-quote"),
     icon!("message-square-text"),
     icon!("messages-square"),
+    icon!("mic"),
     icon!("minimize"),
     icon!("minimize-2"),
     icon!("move-horizontal"),
