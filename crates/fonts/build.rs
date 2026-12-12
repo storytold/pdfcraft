@@ -43,7 +43,6 @@ fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> 
     let mut out = manifest(dir, &dir.join("fonts/manifest.txt"), wasm, false)?;
     if !wasm {
         let chinese = dir.join("fonts/simplified-chinese-manifest.txt");
-        println!("cargo::rerun-if-changed={}", chinese.display());
         match chinese.try_exists() {
             Ok(false) if required => {
                 return Err(format!("{}: CRAFT_FONTS_REQUIRED is set but the simplified-Chinese font manifest is missing", chinese.display()));
@@ -68,6 +67,13 @@ fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> 
 /// fit its cap must fail the build rather than be silently left out, so a required build cannot
 /// pass without the Chinese face it promises.
 fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool, strict_cap: bool) -> Result<String, String> {
+    // A missing rerun-if-changed input makes Cargo rebuild the whole dependent graph every time.
+    if matches!(manifest.try_exists(), Ok(false)) {
+        return Err(format!(
+            "{} is missing. After adding it, change CRAFT_FONTS_DIR or run `cargo clean -p pdfcraft-fonts` once",
+            manifest.display()
+        ));
+    }
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let entries = craft_fonts_build::parse_manifest(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
