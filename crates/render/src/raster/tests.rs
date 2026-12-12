@@ -238,6 +238,48 @@ fn page_panic_retires_shared_generation_and_healthy_pages_use_private_parsers() 
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn the_ready_callback_announces_a_result_without_polling() {
+    let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    pool.set_on_ready(move || {
+        let _ = lock(&tx).send(());
+    });
+    pool.set_queue(vec![RenderRequest { tag: 5, scale: 1.0, ..Default::default() }]);
+    // Nothing calls try_recv until the callback says there is something to take.
+    rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the callback runs when the page is done");
+    let page = pool.try_recv().expect("the announced result is there");
+    assert_eq!(page.request.tag, 5);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_ready_callback_set_late_hears_of_a_waiting_result() {
+    let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
+    pool.set_queue(vec![RenderRequest { tag: 5, scale: 1.0, ..Default::default() }]);
+    let page = pool.results.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    pool.results_tx.send_valid(page, None).unwrap(); // waiting, announced to no one
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    pool.set_on_ready(move || {
+        let _ = lock(&tx).send(());
+    });
+    rx.try_recv().expect("setting the callback announces the waiting result");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_panicking_ready_callback_does_not_stop_the_worker() {
+    let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
+    pool.set_on_ready(|| panic!("a broken callback"));
+    for tag in [5, 6] {
+        pool.set_queue(vec![RenderRequest { tag, scale: 1.0, ..Default::default() }]);
+        assert_eq!(receive_before_deadline(&pool).request.tag, tag, "the only worker still renders");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn results_queued_before_invalidation_are_retried_privately() {
     let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
     pool.set_queue(vec![RenderRequest { tag: 77, scale: 1.0, ..Default::default() }]);
