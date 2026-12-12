@@ -499,14 +499,15 @@ fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
         }
     }
     rows.sort_by(|a, b| row_centre(a).total_cmp(&row_centre(b)));
-    // Rows on one baseline read left to right: a run of rows each within the tolerance of the
-    // run's first row, not of its neighbour, since neighbours can chain down the page (three rows
-    // each a little lower than the last) and the first and last of such a chain are not on one
+    // Rows on one baseline read left to right: a run of rows each within the tolerance of every
+    // row already in the run. Being within tolerance is not transitive (three rows each a little
+    // lower than the last; a short row between two tall ones), so neither the neighbour nor the
+    // first row alone bounds a run: a chain of such pairs would reverse rows that are not on one
     // baseline.
     let mut start = 0;
     for i in 1..=rows.len() {
-        let same_baseline = match (rows.get(start), rows.get(i)) {
-            (Some(p), Some(q)) => (row_centre(q) - row_centre(p)).abs() <= ROW_CENTRE_TOLERANCE * row_height(p).min(row_height(q)),
+        let same_baseline = match (rows.get(start..i), rows.get(i)) {
+            (Some(run), Some(q)) => run.iter().all(|p| on_one_baseline(p, q)),
             _ => false,
         };
         if !same_baseline {
@@ -576,6 +577,12 @@ fn row_fit(row: &[Word], next: &Word) -> Option<f32> {
     let drift = (centre(next) - centre(end.anchor)).abs();
     let gap = next.rect[0] - end.last.rect[2];
     (drift <= ROW_CENTRE_TOLERANCE * unit && gap <= ROW_GAP_LIMIT * unit).then_some(drift)
+}
+
+/// Whether two rows sit on one baseline: their centres within [`ROW_CENTRE_TOLERANCE`] of each
+/// other, in heights of the shorter row.
+fn on_one_baseline(p: &[Word], q: &[Word]) -> bool {
+    (row_centre(q) - row_centre(p)).abs() <= ROW_CENTRE_TOLERANCE * row_height(p).min(row_height(q))
 }
 
 /// The mean vertical centre of a row's words (0 for an empty row, which never occurs).
@@ -1348,6 +1355,24 @@ mod tests {
         let tsv = [row(1, 1000, 0, 40, 30, "right"), row(2, 0, 12, 40, 30, "left")].concat();
         let texts: Vec<String> = group_into_rows(parse_tsv(&tsv)).iter().map(Line::text).collect();
         assert_eq!(texts, ["left", "right"]);
+    }
+
+    /// A row joins a baseline run only when it sits within the tolerance of every row already in
+    /// the run, not of the first alone: a tall row, a short row a little lower and a tall row lower
+    /// still, where both the second and the third are within the first's tolerance but not within
+    /// each other's. The first two read left to right as one baseline and the third comes after
+    /// them. The boxes are the ones a review raised: one block per word, far apart.
+    #[test]
+    fn a_row_joins_a_baseline_run_only_if_it_fits_every_row_in_it() {
+        let row =
+            |block: u32, left: u32, top: u32, w: u32, h: u32, text: &str| format!("5\t1\t{block}\t1\t1\t1\t{left}\t{top}\t{w}\t{h}\t90\t{text}\n");
+        let tsv = [row(1, 1000, 0, 40, 40, "A"), row(2, 500, 19, 40, 20, "B"), row(3, 0, 20, 40, 40, "C")].concat();
+        let rows = group_into_rows(parse_tsv(&tsv));
+        let texts: Vec<String> = rows.iter().map(Line::text).collect();
+        assert_eq!(rows.len(), 3, "too far apart to join: {rows:?}");
+        let position = |t: &str| texts.iter().position(|x| x == t).unwrap();
+        assert!(position("B") < position("A"), "one baseline, left to right: {texts:?}");
+        assert!(position("A") < position("C"), "C is not on B's baseline, so it comes after the run: {texts:?}");
     }
 
     /// A reading longer than the word cap is truncated at [`MAX_WORDS`] (a known limit, not an
