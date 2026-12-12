@@ -531,7 +531,10 @@ impl PdfCraftApp {
             }
             // Our own write is not a change on disk to reload (#431).
             #[cfg(not(target_arch = "wasm32"))]
-            app.watch.known_now(doc_id, &path);
+            {
+                app.watch.known_now(doc_id, &path);
+                app.watch_changes.retain(|change| change.key != doc_id);
+            }
             app.session.mark_signed(doc_id, signed, Some(path.to_string_lossy().into_owned())).map_err(|e| e.to_string())?;
             // Then its postSign scripts; what they change is a change after signing, to save.
             // What they say shows once signing is done, after the notice that it was saved.

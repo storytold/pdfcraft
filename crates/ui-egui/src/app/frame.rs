@@ -1,6 +1,6 @@
 use super::PdfCraftApp;
 
-use craft::ui::runtime::frame::FrameInput;
+use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::shell::embed;
 
 impl PdfCraftApp {
@@ -15,30 +15,37 @@ impl PdfCraftApp {
         if let Some(window_frame) = self.window_frame.as_mut() {
             window_frame();
         }
-        // Preferences and the control channel only change `title_bar_choice`; the window follows on the
-        // next frame. Asking the policy again when nothing changed would re-read the platform each frame.
-        if self.applied_title_bar != Some(self.title_bar_choice) {
+        // The root owns the title-bar policy; apply preference changes only once.
+        if ctx.viewport_id() == egui::ViewportId::ROOT && self.applied_title_bar != Some(self.title_bar_choice) {
             self.applied_title_bar = Some(self.title_bar_choice);
             self.set_title_bar_choice(ctx, self.title_bar_choice);
         }
         self.control_before_input(ctx);
-        let typing_refused = std::mem::take(&mut self.typing_refused);
         embed::before_input(ctx, |output| {
-            for fired in &output.fired {
-                // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
-                if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
-                    continue;
-                }
-                self.run_fired(ctx, fired);
-            }
-            for declined in &output.declined {
-                self.run_declined(declined);
-            }
+            self.handle_frame_output(ctx, output, ctx.viewport_id());
             self.sync_host_locale();
             let commands = crate::commands::catalog::command_input(self, ctx);
             FrameInput::new(self.root_env(ctx)).commands(commands).host(self.host.clone())
         });
         self.last_frame_active = self.active_ids().map(|(_, id)| id);
+    }
+
+    pub(crate) fn handle_frame_output(&mut self, ctx: &egui::Context, output: FrameOutput, viewport: egui::ViewportId) {
+        let scope = self.agent_scope();
+        crate::agent_scope::confine(scope.as_ref(), || {
+            let typing_refused = std::mem::take(&mut self.typing_refused);
+            for fired in &output.fired {
+                // Rejected field input also rejects a following key command in its
+                // owning window; menu and automation requests keep their own checks.
+                if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {
+                    continue;
+                }
+                self.run_fired(ctx, fired, viewport);
+            }
+            for declined in &output.declined {
+                self.run_declined(declined);
+            }
+        });
     }
 
     fn sync_host_locale(&mut self) {

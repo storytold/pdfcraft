@@ -18,6 +18,8 @@ pub enum Needs {
     Nothing,
     /// A document is open.
     Document,
+    /// A native host can move the open document's tab to a new window.
+    DocumentWindow,
     /// The open document's security allows page changes (insert, delete, rotate…).
     Assembly,
     /// The open document's security allows taking pages out into new files (extract, split).
@@ -202,6 +204,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("file.save_as", "Save as…", FILE, Some(Shortcut::cmd_shift("S")), Document, "save"),
     c("file.close", "Close file", FILE, Some(Shortcut::cmd("W")), Document, "close"),
     c("file.close_all", "Close all", FILE, Some(Shortcut::cmd_shift("W")), Document, "close"),
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    c("file.detach_tab", "Move Tab to New Window", FILE, None, DocumentWindow, "file-output"),
     c("file.revert", "Revert", FILE, None, Undo, "rotate_ccw"),
     c("print.dialog", "Print…", FILE, Some(Shortcut::cmd("P")), Printing, "printer"),
     c("file.properties", "Document properties…", FILE, Some(Shortcut::cmd("D")), Document, "info"),
@@ -489,6 +493,7 @@ pub fn is_enabled(spec: &CommandSpec, session: &Session, active: Option<DocId>) 
     match spec.needs {
         Nothing => true,
         Document | TwoPageView => doc.is_some(),
+        DocumentWindow => false, // Only the frontend can check for a window host.
         Assembly => doc.is_some_and(|d| d.allows_assembly()),
         PageExtraction => doc.is_some_and(|d| d.allows_page_extraction()),
         Modification => doc.is_some_and(|d| d.allows_modification()),

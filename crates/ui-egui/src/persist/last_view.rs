@@ -9,7 +9,7 @@ use crate::PdfCraftApp;
 use crate::canvas::{self, ViewDefaults};
 
 /// How many files' views are remembered (the most recently closed or saved first).
-const MAX_REMEMBERED: usize = 100;
+pub(crate) const MAX_REMEMBERED: usize = 100;
 
 /// How a file was last shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -51,7 +51,7 @@ fn zoom_text(fit: canvas::Fit, zoom: f64) -> String {
 impl PdfCraftApp {
     /// How view `index` shows its document now; `None` for a document without a file. In full
     /// screen, the display it will go back to, at the page reached.
-    fn view_to_remember(&self, index: usize) -> Option<LastView> {
+    pub(crate) fn view_to_remember(&self, index: usize) -> Option<LastView> {
         let view = self.views.get(index)?;
         let path = self.session.get(view.id)?.path.as_deref()?;
         // PLAN: assumed `DocView::current() -> usize` and `SavedDisplay { display: PageDisplay, zoom: f64, .. }` (pdf-canvas-w8, pdf-canvas-w10); the remaining errors come from those sets not having landed.

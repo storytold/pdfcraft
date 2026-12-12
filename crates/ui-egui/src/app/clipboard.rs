@@ -67,6 +67,7 @@ impl PdfCraftApp {
     #[cfg(target_os = "linux")]
     pub fn use_wayland_clipboard(&mut self, ctx: &egui::Context) {
         self.clipboard = wayland::clipboard(ctx);
+        self.wayland_clipboard = true;
     }
 
     /// Whether text and images may be copied out of document `id`; says why not when they may
