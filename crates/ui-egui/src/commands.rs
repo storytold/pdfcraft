@@ -405,6 +405,9 @@ impl PdfCraftApp {
             commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            // Documents are open, but Home or the Combine files tab is in front: the command needs
+            // one of the document tabs, not another file (#8918).
+            _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
