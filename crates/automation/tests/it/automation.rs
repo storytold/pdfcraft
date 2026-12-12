@@ -5182,7 +5182,8 @@ fn superscript_and_subscript_through_tools() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     let paragraph =
         |a: &mut Automation| ok(a, "text_paragraphs", json!({ "doc": doc, "page": 2 }))["paragraphs"][0]["text"].as_str().unwrap().to_string();
-    let script = |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range });
+    let script =
+        |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range, "mode": "characters" });
     // "Page 2": the 2 is byte 5.
     let r = ok(&mut a, "text_script", script("superscript", json!([5, 6])));
     assert_eq!((r["script"].as_str(), r["paragraph"]["text"].as_str()), (Some("superscript"), Some("Page ²")), "{r}");
@@ -15906,7 +15907,7 @@ fn mixed_script_tools_normalize_but_undo_restores_the_exact_mixture() {
             |a: &mut Automation| ok(a, "text_paragraphs", json!({"doc":doc,"page":1}))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
         assert_eq!(paragraph(&mut a), mixed);
         let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
-        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script});
+        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script,"mode":"characters"});
         let once = ok(&mut a, "text_script", args.clone());
         assert_eq!(once["paragraph"]["text"], uniform);
         assert_eq!(paragraph(&mut a), uniform);

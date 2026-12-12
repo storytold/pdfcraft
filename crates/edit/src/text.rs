@@ -128,6 +128,9 @@ pub struct TextLine {
     /// does not require one rendering mode, so a line that starts as ink can continue as a mask;
     /// [`refuse_clipping_text`] reads this rather than the origin's mode alone.
     clips: bool,
+    /// Whether any of the line's runs is invisible text (`3 Tr`). A visible run can continue as an
+    /// invisible one, so the origin's mode alone does not tell.
+    hides: bool,
     /// Why the line can't be edited: its font's writing mode (its CMap's `WMode`) couldn't be read,
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
@@ -152,6 +155,11 @@ impl TextLine {
     /// Refuses editing a line whose font's writing mode couldn't be read (§9.7.4.3).
     fn ensure_editable(&self) -> Result<(), EditError> {
         self.unreadable_mode.as_ref().map_or(Ok(()), |why| Err(EditError::Invalid(why.clone())))
+    }
+
+    /// Whether any run of the line is invisible text (`3 Tr`), as an OCR layer over a scan is written.
+    pub fn hides(&self) -> bool {
+        self.hides
     }
 
     /// Origin of the source baseline in PDF user space, independent of font ascent/descent.
@@ -400,5 +408,26 @@ mod tests {
         other.set(b"Subtype".to_vec(), Object::name("Type3"));
         other.set(b"Name".to_vec(), Object::name("PCHebrewX"));
         assert!(!is_type3_fallback(&other));
+    }
+
+    /// A line remembers a hidden run (`3 Tr`) whichever side of the join it is on, on both the
+    /// plain line reader and the reading-order one (#8880 review).
+    #[test]
+    fn a_line_hides_when_any_of_its_runs_is_hidden_text() {
+        use crate::paragraph_spacing_tests::page;
+        let cases = [
+            ("BT /F1 12 Tf 72 700 Td 0 Tr (Q ) Tj 3 Tr (Q2) Tj ET", true),
+            ("BT /F1 12 Tf 72 700 Td 3 Tr (Q ) Tj 0 Tr (Q2) Tj ET", true),
+            ("BT /F1 12 Tf 72 700 Td 0 Tr (Q ) Tj (Q2) Tj ET", false),
+        ];
+        for (content, hidden) in cases {
+            let doc = page(content);
+            let plain = text_lines(&doc, 0).unwrap();
+            let (reading, _) = lines::reading_lines(&doc, 0).unwrap();
+            for (path, got) in [("text_lines", &plain), ("reading_lines", &reading)] {
+                assert_eq!(got.len(), 1, "{path}: {content}: one joined line expected, got {got:?}");
+                assert_eq!(got.first().map(TextLine::hides), Some(hidden), "{path}: {content}");
+            }
+        }
     }
 }
