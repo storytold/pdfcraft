@@ -884,7 +884,7 @@ impl TextEditorHost for AddedTextHost<'_> {
         self.draft.style.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.draft.text, &self.draft.style.aligns, Some(caret));
         self.draft.selection = Some(TextSelection::caret_at(range.start + text.chars().count()));
         let now = self.draft.typed();
-        self.draft.history.record(kind, now);
+        self.draft.history.record(kind, range, now);
         Some(text.chars().count())
     }
 
