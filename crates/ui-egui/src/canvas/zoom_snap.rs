@@ -1,15 +1,19 @@
-//! Edit ▸ Take a Snapshot (drag a rectangle to copy that area as an image) and Fit Visible.
+//! View ▸ Zoom ▸ Dynamic Zoom (drag to zoom continuously), Edit ▸ Take a Snapshot (drag a
+//! rectangle to copy that area as an image) and Fit Visible.
 
+use craft::behavior::canvas::zoom::ZoomLadder;
+use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon};
 use craft::host::PickRequest;
-use craft::pages::Fit;
 use craft::pages::ui::{GoTo, PlacedPage};
+use craft::pages::{Fit, ZOOM_RANGE};
 use craft::platform::clipboard::ClipboardImage;
 use craft::print::ui::HostedPrint;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::Show as _;
 use craft::ui::primitives::Draw;
+use egui::{Pos2, Vec2};
 use pdfcraft_render::{RenderConfig, RenderRequest, RequestKind, Tile};
 
 use super::page_box_drag::{PageBoxDrag, page_under};
@@ -95,6 +99,158 @@ impl CanvasTool for SnapshotTool<'_> {
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Command("the Print area and Save as image commands of the area bar")
+    }
+}
+
+/// Dynamic Zoom: screen points of drag that double (or halve) the zoom, as PhotoCraft's
+/// Scrubby Zoom.
+pub(crate) const DOUBLING: f32 = 100.0;
+
+/// The zoom after a Dynamic Zoom drag of `d` from a press at zoom `zoom0`: right or up zooms in,
+/// left or down zooms out, doubling every [`DOUBLING`] points (Acrobat's Dynamic Zoom goes up
+/// and down, PhotoCraft's Scrubby Zoom right and left; either works).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn scrub_zoom(zoom0: f32, d: Vec2) -> f32 {
+    scrub_zoom_f64(f64::from(zoom0), d) as f32
+}
+
+fn scrub_zoom_f64(zoom0: f64, d: Vec2) -> f64 {
+    let along = f64::from(d.x) - f64::from(d.y);
+    // ±40 doublings already span far more than the zoom range; it keeps the power finite.
+    let e = if along.is_finite() { (along / f64::from(DOUBLING)).clamp(-40.0, 40.0) } else { 0.0 };
+    zoom0 * e.exp2()
+}
+
+/// A zoom update requested by Dynamic Zoom, applied to the page view's state with page-point
+/// anchoring so margins and reflow never shift the point pressed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DynamicZoomStep {
+    /// Target page zoom (`PageViewState::zoom`).
+    pub(crate) zoom: f64,
+    /// `(page, point_in_page_pts, viewport_fraction)` to hold under the pressed screen point.
+    pub(crate) anchor: Option<(usize, Point, (f64, f64))>,
+}
+
+/// An active Dynamic Zoom press, held from press to release or cancellation.
+#[derive(Clone, Copy, Debug)]
+struct DynamicZoomPress {
+    /// Where the button went down in screen coordinates.
+    anchor: Pos2,
+    /// The nearest page point under `anchor` and its viewport fraction.
+    page_anchor: Option<(usize, Point, (f64, f64))>,
+    /// Page zoom when the button went down.
+    zoom0: f64,
+    /// Whether the press moved into a drag (so release finishes the scrub instead of stepping).
+    dragged: bool,
+}
+
+/// Persistent session state for View ▸ Zoom ▸ Dynamic Zoom (Z).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DynamicZoomTool {
+    press: Option<DynamicZoomPress>,
+    pending: Option<DynamicZoomStep>,
+}
+
+impl DynamicZoomTool {
+    /// Drop any press in progress (document change, tool switch, pointer cancellation) so its
+    /// remaining drag or release does nothing until the button comes up and presses again.
+    pub(crate) fn cancel_press(&mut self) {
+        self.press = None;
+        self.pending = None;
+    }
+
+    /// Take the zoom step produced by this pass, if any.
+    pub(crate) fn take_pending(&mut self) -> Option<DynamicZoomStep> {
+        self.pending.take()
+    }
+}
+
+/// The placed page whose rectangle lies nearest `p` on screen (zero distance inside a page).
+fn nearest_placed(pages: &[PlacedPage], p: Pos2) -> Option<&PlacedPage> {
+    pages.iter().min_by(|a, b| a.rect.distance_sq_to_pos(p).total_cmp(&b.rect.distance_sq_to_pos(p)))
+}
+
+/// Per-pass wrapper giving [`DynamicZoomTool`] access to the placed pages of this pass.
+pub(crate) struct DynamicZoomPass<'a> {
+    tool: &'a mut DynamicZoomTool,
+    pages: &'a [PlacedPage],
+}
+
+impl<'a> DynamicZoomPass<'a> {
+    pub(crate) fn new(tool: &'a mut DynamicZoomTool, pages: &'a [PlacedPage]) -> Self {
+        Self { tool, pages }
+    }
+}
+
+impl CanvasTool for DynamicZoomPass<'_> {
+    fn view_only(&self) -> bool {
+        true
+    }
+
+    fn autoscrolls(&self) -> bool {
+        false
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        let Some(space) = cx.space() else {
+            return ToolAction::Claimed;
+        };
+        if !pointer.pos.is_finite() {
+            return ToolAction::Claimed;
+        }
+        let view = space.view;
+        let vr = view.rect;
+        let page_anchor = if vr.width() > 0.0 && vr.height() > 0.0 {
+            nearest_placed(self.pages, pointer.pos).map(|placed| {
+                let frac =
+                    (f64::from(pointer.pos.x - vr.min.x) / f64::from(vr.width()), f64::from(pointer.pos.y - vr.min.y) / f64::from(vr.height()));
+                (placed.page, placed.to_page(pointer.pos), frac)
+            })
+        } else {
+            None
+        };
+        self.tool.press = Some(DynamicZoomPress { anchor: pointer.pos, page_anchor, zoom0: view.zoom, dragged: false });
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
+        let Some(press) = self.tool.press.as_mut() else { return };
+        press.dragged = true;
+        if !pointer.pos.is_finite() {
+            return;
+        }
+        let next = scrub_zoom_f64(press.zoom0, pointer.pos - press.anchor).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+        self.tool.pending = Some(DynamicZoomStep { zoom: next, anchor: press.page_anchor });
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
+        let Some(press) = self.tool.press.take() else { return };
+        if press.dragged {
+            if pointer.pos.is_finite() {
+                let next = scrub_zoom_f64(press.zoom0, pointer.pos - press.anchor).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+                self.tool.pending = Some(DynamicZoomStep { zoom: next, anchor: press.page_anchor });
+            }
+            return;
+        }
+        let dir = if pointer.mods.alt { -1 } else { 1 };
+        let next = ZoomLadder::step_in_range(press.zoom0, dir, ZOOM_RANGE);
+        if next.is_finite() && (next / press.zoom0 - 1.0).abs() > 1e-9 {
+            self.tool.pending = Some(DynamicZoomStep { zoom: next, anchor: press.page_anchor });
+        }
+    }
+
+    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        self.tool.cancel_press();
+    }
+
+    fn paint(&self, _draw: &Draw<'_>, _cx: &ToolContext<'_>) {}
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        Cursor::System(if cx.mods.alt { CursorIcon::ZoomOut } else { CursorIcon::ZoomIn })
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Zoom In and Zoom Out commands")
     }
 }
 
@@ -306,7 +462,8 @@ pub(crate) fn ink_bounds(w: usize, h: usize, rgba: &[u8]) -> Option<[f32; 4]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SNAPSHOT_MAX_SIDE, SNAPSHOT_MIN_SCALE, snapshot_scale};
+    use super::*;
+    use egui::vec2;
 
     #[test]
     fn a_snapshot_is_drawn_at_the_finer_of_the_zoom_and_the_minimum() {
@@ -322,6 +479,22 @@ mod tests {
             let scale = snapshot_scale(on_screen, w, h);
             let side = (w * scale).ceil().max((h * scale).ceil());
             assert!(side <= SNAPSHOT_MAX_SIDE + 1.0, "{on_screen} on {w} × {h}: {side} pixels");
+        }
+    }
+
+    #[test]
+    fn scrub_zoom_doubles_per_step_and_stays_finite() {
+        assert_eq!(scrub_zoom(1.0, Vec2::ZERO), 1.0);
+        assert!((scrub_zoom(1.0, vec2(DOUBLING, 0.0)) - 2.0).abs() < 1e-5);
+        assert!((scrub_zoom(1.0, vec2(0.0, -DOUBLING)) - 2.0).abs() < 1e-5, "up zooms in");
+        assert!((scrub_zoom(1.0, vec2(-DOUBLING, 0.0)) - 0.5).abs() < 1e-5);
+        assert!((scrub_zoom(1.0, vec2(0.0, DOUBLING)) - 0.5).abs() < 1e-5, "down zooms out");
+        // Monotone along the drag.
+        let zs: Vec<f32> = (0..50).map(|i| scrub_zoom(0.7, vec2(i as f32 * 3.0, 0.0))).collect();
+        assert!(zs.windows(2).all(|w| w[1] > w[0]));
+        for d in [vec2(f32::INFINITY, 0.0), vec2(f32::NAN, 1.0), vec2(1e30, -1e30), vec2(f32::MIN, 0.0)] {
+            let z = scrub_zoom(1.0, d);
+            assert!(z.is_finite() && z > 0.0, "{d:?} → {z}");
         }
     }
 

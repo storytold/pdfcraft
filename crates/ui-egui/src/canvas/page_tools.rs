@@ -21,7 +21,7 @@ use super::crop::{CropResult, CropTool};
 use super::page_parts::{Owner, PagePress};
 use super::page_select::{PageSelectTool, PickSlots};
 use super::selection::DocTexts;
-use super::zoom_snap::SnapshotTool;
+use super::zoom_snap::{DynamicZoomPass, SnapshotTool};
 use super::{PageGeometry, PageSession, PageXform, presenter};
 use crate::QuickTool;
 use crate::tools::camera_ui::{CameraQuad, CameraTool};
@@ -139,6 +139,8 @@ enum Arm<'a> {
     Hand(&'a mut HandTool),
     /// Marquee Zoom: the framework's Zoom tool without scrubbing, so a drag draws the rectangle; the session's.
     MarqueeZoom(&'a mut ZoomTool),
+    /// Dynamic Zoom: drag right/up to zoom in, left/down to zoom out about the pressed point.
+    DynamicZoom(DynamicZoomPass<'a>),
     /// A tool whose result is all in the session it borrows.
     Area(Box<dyn CanvasTool + 'a>),
     /// The camera quadrilateral, moved to the page a click went to.
@@ -236,6 +238,7 @@ pub(crate) fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
         | QuickTool::Link
         | QuickTool::SignArea { .. }
         | QuickTool::MarqueeZoom
+        | QuickTool::DynamicZoom
         | QuickTool::Snapshot => false,
     }
 }
@@ -291,6 +294,9 @@ pub(crate) fn page_tool<'a>(
     press: &'a PressState,
 ) -> PageTool<'a> {
     let tool = seen_tool(session, chosen);
+    if tool != QuickTool::DynamicZoom {
+        session.dynamic_zoom.cancel_press();
+    }
     let ToolBench { texts: texts_slot, xforms, map: map_slot } = bench;
     let sizes = cx.sizes;
     let size = move |page: usize| sizes.get(page).copied().unwrap_or_default();
@@ -365,6 +371,7 @@ pub(crate) fn page_tool<'a>(
             session.marquee_zoom.options = options;
             Arm::MarqueeZoom(&mut session.marquee_zoom)
         }
+        QuickTool::DynamicZoom => Arm::DynamicZoom(DynamicZoomPass::new(&mut session.dynamic_zoom, cx.pages)),
         QuickTool::Measure(t) => Arm::Measure(MeasureTool::new(&mut session.measure, cx.doc, map, t, cx.units, cx.author, cx.host, cx.wake.clone())),
         QuickTool::Crop => Arm::Crop(CropTool::new(cx.can_crop, &mut session.box_drag, cx.pages, cx.rotation, size)),
         QuickTool::EnhanceCamera => Arm::Camera(CameraTool::new(cx.can_modify, cx.pages, press)),
@@ -448,6 +455,7 @@ impl<'a> PageTool<'a> {
             Arm::Select(t) => t,
             Arm::Hand(t) => &**t,
             Arm::MarqueeZoom(t) => &**t,
+            Arm::DynamicZoom(t) => t,
             Arm::Area(t) => &**t,
             Arm::Camera(t) => t,
             Arm::Measure(t) => t,
@@ -463,6 +471,7 @@ impl<'a> PageTool<'a> {
             Arm::Select(t) => t,
             Arm::Hand(t) => &mut **t,
             Arm::MarqueeZoom(t) => &mut **t,
+            Arm::DynamicZoom(t) => t,
             Arm::Area(t) => &mut **t,
             Arm::Camera(t) => t,
             Arm::Measure(t) => t,
@@ -499,7 +508,7 @@ impl<'a> PageTool<'a> {
                 finish.back_to_select = finish.crop.is_some();
                 finish.open_boxes = tool.take_open_boxes();
             }
-            Arm::Select(_) | Arm::Hand(_) | Arm::MarqueeZoom(_) | Arm::Area(_) => {}
+            Arm::Select(_) | Arm::Hand(_) | Arm::MarqueeZoom(_) | Arm::DynamicZoom(_) | Arm::Area(_) => {}
         }
         finish
     }

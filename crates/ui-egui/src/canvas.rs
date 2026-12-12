@@ -415,6 +415,7 @@ pub struct PageSession {
     /// point, a flick's glide) from pass to pass, so the page tool lends them rather than building them.
     pub(crate) hand: craft::ui::canvas::HandTool,
     pub(crate) marquee_zoom: craft::ui::canvas::ZoomTool,
+    pub(crate) dynamic_zoom: crate::zoom_snap::DynamicZoomTool,
     /// What an area-mark press (Redact or Highlight off text) is doing, from the press to its release.
     pub(crate) mark_gesture: crate::tools::redact_ui::tool::AreaMarkGesture,
     /// The Stamp tool's press, from the press to its release.
@@ -485,6 +486,7 @@ impl PageSession {
             box_drag: PageBoxDrag::default(),
             hand: craft::ui::canvas::HandTool::new(Default::default()),
             marquee_zoom: craft::ui::canvas::ZoomTool::new(Default::default()),
+            dynamic_zoom: Default::default(),
             mark_gesture: Default::default(),
             stamp_press: None,
             menu_for: None,
@@ -594,6 +596,7 @@ impl DocView {
     /// that were already completed before cancellation.
     pub(crate) fn cancel_pointer_gestures(&mut self, ctx: &egui::Context) {
         self.session.comments.tool.cancel_drawing();
+        self.session.dynamic_zoom.cancel_press();
         self.cancel_page_drags(ctx);
         craft::ui::primitives::cancel_press_of(ctx, page_parts::control_id(self.view_key()));
     }
@@ -691,6 +694,7 @@ impl DocView {
         self.session.flash = None;
         // Thumbnail drags hold page indexes from before the change.
         self.cancel_page_drags(ctx);
+        self.session.dynamic_zoom.cancel_press();
         self.session.comments.document_changed(info);
     }
 
@@ -1912,6 +1916,14 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         && !out.pages.iter().any(|page| page.rect.contains(pos))
     {
         focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
+    }
+    if let Some(step) = view.session.dynamic_zoom.take_pending() {
+        view.view.fit = Fit::None;
+        view.view.zoom = step.zoom;
+        if let Some((page, at, frac)) = step.anchor {
+            view.view.go_to_point(page, at, frac);
+        }
+        ui.ctx().request_repaint();
     }
     if view.view.continuous
         && let Some(page) = body_out.pressed_page

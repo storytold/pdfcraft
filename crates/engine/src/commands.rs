@@ -173,7 +173,7 @@ const HELP: Option<&str> = Some("Help");
 
 /// Every command, in menu order.
 pub const COMMANDS: &[CommandSpec] = &[
-    // The tools' bare-key chords: V selects, H pans.
+    // The tools' bare-key chords: V selects, H pans (and Z below picks Dynamic zoom).
     c("view.select_tool", "Select", None, Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "V" }), Document, "mouse_pointer_2"),
     c("view.hand_tool", "Hand", None, Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "H" }), Document, "hand"),
     c("file.open", "Open…", FILE, Some(Shortcut::cmd("O")), Nothing, "folder_open"),
@@ -229,6 +229,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     // View menu (where it would show twice). The palette and ⌘3 still run it.
     c("view.fit_visible", "Fit visible", None, Some(Shortcut::cmd("3")), Document, "scan"),
     c("view.marquee_zoom", "Marquee zoom", VIEW, None, Document, "zoom_in"),
+    // Its key, Z, is a plain letter like Select (V) and Hand (H).
+    c("view.dynamic_zoom", "Dynamic zoom", VIEW, Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "Z" }), Document, "zoom_in"),
     // The view-local zoom, rotation and page-step commands: the catalogue places them in the View menu
     // and adds their further default chords.
     c("view.zoom.in", "Zoom in", None, Some(Shortcut::cmd("+")), Document, "zoom_in"),
