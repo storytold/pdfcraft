@@ -6644,6 +6644,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-fonts",
  "pdfcraft-geom",
+ "pdfcraft-model",
  "pdfcraft-testkit",
  "serde",
  "skrifa 0.44.0",
