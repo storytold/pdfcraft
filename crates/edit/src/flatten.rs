@@ -119,6 +119,8 @@ enum Which {
     Comments { comments: bool, fields: bool },
     /// Fill & Sign text, marks and signatures only.
     FillSign,
+    /// Widgets whose dictionary holds this key with the value `true` only.
+    Marked(&'static [u8]),
 }
 
 fn selected(doc: &Document, d: &Dict, which: Which) -> bool {
@@ -135,6 +137,7 @@ fn selected(doc: &Document, d: &Dict, which: Which) -> bool {
             }
         }
         Which::FillSign => !matches!(subtype, b"Link" | b"Popup" | b"Widget") && pdfcraft_annot::is_fill_sign(doc, d),
+        Which::Marked(key) => subtype == b"Widget" && matches!(d.get(key).map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(true))),
     }
 }
 
@@ -317,6 +320,13 @@ pub fn flatten(doc: &mut Document, pages: &[usize], comments: bool, fields: bool
 /// Does not modify the document when nothing matches.
 pub fn flatten_fill_sign(doc: &mut Document, pages: &[usize]) -> Result<usize, EditError> {
     flatten_which(doc, pages, Which::FillSign)
+}
+
+/// Bake into `pages` the widgets whose dictionary holds `key` with the value `true`, and take
+/// them (and fields left without widgets) out of the form, as [`flatten`] does for every field.
+/// Other widgets and comments stay. Returns how many appearances were drawn.
+pub fn flatten_marked_widgets(doc: &mut Document, pages: &[usize], key: &'static [u8]) -> Result<usize, EditError> {
+    flatten_which(doc, pages, Which::Marked(key))
 }
 
 /// The first annotation flattening would turn into page content with `?` in it, before anything
