@@ -721,7 +721,7 @@ fn keep_rail_icons(action: Action<PanelId>) -> Option<Action<PanelId>> {
 pub fn state(app: &PdfCraftApp) -> Value {
     let side = open_side(&app.dock);
     json!({
-        "tools_side": edge_name(edge_of(&app.dock, PanelId::Tools)),
+        "tools_side": edge_name(tools_edge(&app.dock)),
         "tools_open": app.dock.layout().contains(&PanelId::Tools),
         "rail_side": edge_name(Some(rail_edge(app.rail_side))),
         "rail_controls": if app.rail_controls_top { "top" } else { "rail" },
@@ -803,17 +803,40 @@ pub(crate) fn set_rail_side(app: &mut PdfCraftApp, side: DockSide) -> Result<(),
     Ok(())
 }
 
-/// Whether the tools panel is docked at the end edge; `false` at the start edge and while it is closed.
-pub(crate) fn tools_on_right(app: &PdfCraftApp) -> bool {
-    edge_of(&app.dock, PanelId::Tools) == Some(DockEdge::End)
+/// The edge the tools panel is docked at, or for a closed one the edge it opens at; `None` when it floats.
+fn tools_edge(workspace: &Workspace<PanelId>) -> Option<DockEdge> {
+    if workspace.layout().contains(&PanelId::Tools) {
+        return edge_of(workspace, PanelId::Tools);
+    }
+    let mut opened = workspace.clone();
+    set_shown(&mut opened, PanelId::Tools, true).ok()?;
+    edge_of(&opened, PanelId::Tools)
 }
 
-/// Docks the tools panel at the end (`on_right`) or the start edge. A closed panel has no edge to move: it stays closed.
+/// Whether the tools panel is docked at the end edge, or a closed one opens there; `false` at the start edge.
+pub(crate) fn tools_on_right(app: &PdfCraftApp) -> bool {
+    tools_edge(&app.dock) == Some(DockEdge::End)
+}
+
+/// Docks the tools panel at the end (`on_right`) or the start edge. A closed panel stays closed and opens at that edge
+/// (#9451): it is opened, moved and closed again, so the dock records the new place.
 pub(crate) fn set_tools_on_right(app: &mut PdfCraftApp, on_right: bool) -> Result<(), String> {
-    if !app.dock.layout().contains(&PanelId::Tools) {
+    let edge = if on_right { DockEdge::End } else { DockEdge::Start };
+    if app.dock.layout().contains(&PanelId::Tools) {
+        return move_to_edge(app, PanelId::Tools, edge);
+    }
+    if tools_edge(&app.dock) == Some(edge) {
         return Ok(());
     }
-    move_to_edge(app, PanelId::Tools, if on_right { DockEdge::End } else { DockEdge::Start })
+    let move_closed = |workspace: &mut Workspace<PanelId>| -> Result<(), DockError> {
+        set_shown(workspace, PanelId::Tools, true)?;
+        let to = edge_target(workspace, edge);
+        workspace.apply(Action::move_column(PanelId::Tools, to), false, permissions)?;
+        set_shown(workspace, PanelId::Tools, false)
+    };
+    // Tried on a copy first, so a refused step leaves the dock as it was.
+    move_closed(&mut (*app.dock).clone()).map_err(|_| refused())?;
+    move_closed(Arc::make_mut(&mut app.dock)).map_err(|_| refused())
 }
 
 fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
