@@ -53,6 +53,7 @@ pub use menu::CanvasAction;
 pub(crate) use menu::{CommentMenuCx, MenuRights, context_rows, popover_from, quick_bar_controls};
 pub(crate) use overlay::{Hover, show};
 pub(crate) use popups::note_popups;
+pub(crate) use state::CommentPlaces;
 pub(crate) use state::PageCx;
 #[cfg(test)]
 use state::after_delete;

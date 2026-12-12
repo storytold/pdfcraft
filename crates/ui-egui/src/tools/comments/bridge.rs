@@ -481,11 +481,19 @@ pub(super) fn edited_user_rect(map: &PageMap<'_>, a: &Annotation, edit: &Annotat
 }
 
 /// The engine edit for one framework edit. A gesture that changes nothing (a click with no drag) gives none.
-/// `Place` opens a composer draft (or asks for an attachment's file) on `view` and gives none itself.
-pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
+/// `Place` opens a composer draft (or asks for an attachment's file) on `view` and gives none itself. `drop` is the
+/// page the pointer was released over, for a move.
+pub(crate) fn edit(
+    e: AnnotationEdit,
+    map: &PageMap<'_>,
+    view: &mut CommentView,
+    info: &DocInfo,
+    prefs: &CommentPrefs,
+    drop: Option<usize>,
+) -> Option<Edit> {
     match e {
         AnnotationEdit::Create(a) => create(&a, map, prefs),
-        AnnotationEdit::Move { ids, delta } => moved(&ids, delta, map, info),
+        AnnotationEdit::Move { ids, delta } => moved(&ids, delta, map, info, drop),
         AnnotationEdit::Resize { id, rect } => {
             let (page, index) = key_of(id);
             engine(info, page, index).filter(|a| resizable(a))?;
@@ -534,12 +542,14 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
     }
 }
 
-fn moved(ids: &[AnnotationId], delta: Vec2, map: &PageMap<'_>, info: &DocInfo) -> Option<Edit> {
+fn moved(ids: &[AnnotationId], delta: Vec2, map: &PageMap<'_>, info: &DocInfo, drop: Option<usize>) -> Option<Edit> {
     if delta == Vec2::ZERO {
         return None;
     }
+    // A comment let go of over another page moves to it, as a stamp dragged onto the next page does.
+    let drop = drop.filter(|page| info.pages.get(*page).is_some());
     let mut seen: Vec<(usize, usize)> = Vec::new();
-    let mut edits: Vec<Edit> = ids
+    let mut keys: Vec<(usize, usize)> = ids
         .iter()
         .map(|id| key_of(*id))
         .filter(|k| {
@@ -547,12 +557,33 @@ fn moved(ids: &[AnnotationId], delta: Vec2, map: &PageMap<'_>, info: &DocInfo) -
             seen.push(*k);
             new
         })
+        // Text markup and a Replace Text caret are where their text is, a locked comment stays, and a reply is
+        // moved with its comment.
+        .filter(|(page, index)| engine(info, *page, *index).is_some_and(|a| !a.is_reply() && !on_text(a) && !a.locked))
+        .filter(|(page, _)| info.pages.get(*page).is_some())
+        .collect();
+    // A move to another page takes the comment's thread out of the page it leaves. The engine finds each move's
+    // comment by identity when the batch runs (`run_batch`), so the order is no longer what keeps them apart; the
+    // later positions still go first, as a batch of deletions does (`delete_edit`).
+    if drop.is_some_and(|to| keys.iter().any(|(page, _)| *page != to)) {
+        keys.sort_unstable_by(|a, b| b.cmp(a));
+    }
+    let mut edits: Vec<Edit> = keys
+        .into_iter()
         .filter_map(|(page, index)| {
-            // Text markup and a Replace Text caret are where their text is, a locked comment stays, and a reply is
-            // moved with its comment.
-            engine(info, page, index).filter(|a| !a.is_reply() && !on_text(a) && !a.locked)?;
-            info.pages.get(page)?;
             // The delta is in document space: the map takes it back to user space, the view's turn included.
+            if let Some(to_page) = drop.filter(|to| *to != page) {
+                // The comment's centre as it is drawn, where the drag lands it on the target page: a comment that
+                // stays upright on a turned page (NoRotate) shows about its corner, not at its raw /Rect's centre.
+                let a = engine(info, page, index)?;
+                let rect = a.rect.map(f64::from);
+                let centre = |r: [f64; 4]| [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+                let source = centre(a.shown(rect, info.pages.get(page)?.rotation));
+                let landed = map.to_user(to_page, map.to_doc(page, source) + delta);
+                let dest = centre(a.shown(rect, info.pages.get(to_page)?.rotation));
+                let (dx, dy) = (landed[0] - dest[0], landed[1] - dest[1]);
+                return (dx.is_finite() && dy.is_finite()).then_some(Edit::MoveAnnotationToPage { page, index, to_page, dx, dy });
+            }
             let (dx, dy) = map.user_delta(page, delta);
             if !(dx.is_finite() && dy.is_finite()) {
                 return None;

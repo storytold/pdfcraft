@@ -4259,6 +4259,19 @@ const NOTE_WITH_A_THREAD: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// Two nameless `/Text` notes by one author on page 1, the first with an open pop-up; page 2 is
+/// empty. Nothing but their place tells the two notes apart.
+const NAMELESS_TWIN_NOTES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R 6 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Text /Rect [20 160 40 180] /C [1 0.85 0.2] /T (Alpha) /Contents (First) /Popup 5 0 R /Open true >> endobj
+5 0 obj << /Type /Annot /Subtype /Popup /Rect [60 -250 280 150] /Parent 4 0 R /Open true >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [60 160 80 180] /C [1 0.85 0.2] /T (Alpha) /Contents (Second) >> endobj
+7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
 /// A pop-up window (comment.popup-windows) is laid out as the readers' are: a title bar with the
 /// comment's kind and author; the comment's text; its replies as panels in thread order, an
 /// answer to a reply inside that reply's panel; and a Reply button under each, which opens a box
@@ -4462,6 +4475,173 @@ fn a_pop_ups_unsaved_work_follows_its_comment_or_is_dropped() {
     assert!(h.state_mut().apply_edit(&ctx_h, Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
     h.run_steps(3);
     assert!(!shows(&h, "First again"), "the unsaved text is dropped");
+}
+
+/// #9117 review: a reply typed into a comment's pop-up and not posted follows the comment to another page: its
+/// window and drafts go where it lands, and the open reply box still answers the same message.
+#[test]
+fn an_unposted_reply_follows_the_comment_to_another_page() {
+    let pdf = String::from_utf8_lossy(NOTE_WITH_A_THREAD)
+        .replace("/Kids [3 0 R] /Count 1", "/Kids [3 0 R 9 0 R] /Count 2")
+        .replace("trailer", "9 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >> endobj\ntrailer")
+        .into_bytes();
+    let mut h = harness_with_bytes(pdf, |_| {});
+    let mut replies: Vec<egui::Rect> =
+        h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).map(|n| n.rect()).collect();
+    replies.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    click(&mut h, replies[0].center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the reply box has the text");
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let note_icon = at(&h, 30.0, 170.0);
+    drag(&mut h, note_icon, two.center());
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    assert_eq!(note.page, 1, "the note moved");
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![(1, note.index)], "its drafts went with it");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
+/// Two pages: a note on page 1 and its reply listed on page 2. Dropping the note on page 2 is the
+/// case where the place it lands already held an entry (the reply) before the move.
+const NOTE_WITH_ITS_REPLY_ON_PAGE_TWO: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Text /Rect [20 160 40 180] /C [1 0.85 0.2] /T (Ada) /Contents (First) /Popup 7 0 R /Open true >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [60 160 80 180] /C [1 0.85 0.2] /T (Bob) /Contents (Second) /IRT 4 0 R >> endobj
+7 0 obj << /Type /Annot /Subtype /Popup /Rect [60 -250 280 150] /Parent 4 0 R /Open true >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// #9117 review: dropping the note on the page where its reply was listed leaves a comment at an
+/// index that existed before. Its selection and unposted reply must still follow it, not stay on
+/// the reply's old place.
+#[test]
+fn a_note_dropped_on_the_page_of_its_reply_keeps_its_selection_and_drafts() {
+    let mut h = harness_with_bytes(NOTE_WITH_ITS_REPLY_ON_PAGE_TWO.to_vec(), |_| {});
+    let mut replies: Vec<egui::Rect> =
+        h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).map(|n| n.rect()).collect();
+    replies.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    click(&mut h, replies[0].center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    assert_eq!(note.page, 1, "the note moved");
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((1, note.index)), "it stays selected where it landed");
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![(1, note.index)], "its drafts went with it");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
+/// #9117 review: the panel's editor holds text the document does not have yet. A move to another
+/// page keeps it open on the comment, instead of closing it and losing what was typed.
+#[test]
+fn the_panel_editor_follows_a_note_moved_to_another_page() {
+    let mut h = harness_with_bytes(NOTE_WITH_ITS_REPLY_ON_PAGE_TWO.to_vec(), |_| {});
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    let thread = pdfcraft_ui_egui::comments::thread_id(note.page, note.index);
+    h.state_mut().views[0].session.comments.panel.editing = Some((thread, 0, "Half typed".into()));
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let note = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the note");
+    assert_eq!(note.page, 1, "the note moved");
+    let (thread, message, text) = h.state().views[0].session.comments.panel.editing.as_ref().expect("the editor stays open");
+    assert_eq!(*thread, pdfcraft_ui_egui::comments::thread_id(1, note.index), "on where the comment landed");
+    assert_eq!((*message, text.as_str()), (0, "Half typed"), "with what was typed");
+}
+
+/// Two pages: a note on page 1 with its pop-up, and an identical note on page 2. The landing page
+/// already holds a note that reads the same as the one being dragged.
+const TWIN_ON_THE_LANDING_PAGE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Text /Rect [20 160 40 180] /C [1 0.85 0.2] /T (Ada) /Contents (Same) /Popup 7 0 R /Open true >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [20 60 40 80] /C [1 0.85 0.2] /T (Ada) /Contents (Same) >> endobj
+7 0 obj << /Type /Annot /Subtype /Popup /Rect [60 -250 280 150] /Parent 4 0 R /Open true >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// #9117 review: when the landing page already holds a note that reads the same, the moved one is
+/// the comment appended last, not the twin; its selection and drafts go there.
+#[test]
+fn a_moved_note_keeps_its_drafts_from_a_twin_on_the_landing_page() {
+    let mut h = harness_with_bytes(TWIN_ON_THE_LANDING_PAGE.to_vec(), |_| {});
+    let twin = comments(&h).into_iter().find(|a| a.page == 1 && a.contents.as_deref() == Some("Same")).expect("the twin");
+    let reply = h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).next().expect("a reply button").rect();
+    click(&mut h, reply.center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let primary = h.state().views[0].session.comments.primary().expect("a comment is selected");
+    assert_eq!(primary.0, 1, "on the page it joined");
+    assert!(primary.1 > twin.index, "the note that arrived, not the twin: {primary:?} against {:?}", (twin.page, twin.index));
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![primary], "its drafts went with it, not to the twin");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
+/// #9117 review: two nameless notes by one author read the same to a move's key comparison, so the
+/// place the moved one left now reads as its neighbour. Its window and drafts must still follow it,
+/// not stay on the neighbour.
+#[test]
+fn a_moved_nameless_note_keeps_its_reply_box_when_a_twin_takes_its_place() {
+    let mut h = harness_with_bytes(NAMELESS_TWIN_NOTES.to_vec(), |_| {});
+    let mut replies: Vec<egui::Rect> =
+        h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Reply")).map(|n| n.rect()).collect();
+    replies.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    click(&mut h, replies[0].center());
+    field(&h, "Reply").click();
+    h.run_steps(1);
+    field(&h, "Reply").type_text("Not posted");
+    h.run_steps(2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 30.0, 170.0);
+    drag(&mut h, grabbed, two.center());
+    let first = comments(&h).into_iter().find(|a| a.contents.as_deref() == Some("First")).expect("the first note");
+    assert_eq!(first.page, 1, "the first note moved");
+    let drafts = &h.state().views[0].session.comments.popup_drafts;
+    assert_eq!(drafts.keys().copied().collect::<Vec<_>>(), vec![(1, first.index)], "its window and drafts went with it");
+    assert!(h.query_all_by(|n| shows_text(n, "Not posted")).next().is_some(), "the unposted reply is still in its box");
+}
+
+/// #9117 review: a comment a file gives no `/NM` for (imported, say) is selected again where it lands, as one with a
+/// name is; it is found by the place the move appends it to.
+#[test]
+fn a_nameless_comment_stays_selected_when_moved_to_another_page() {
+    let pdf = String::from_utf8_lossy(TEXT_FIXTURE)
+        .replace(
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >> endobj",
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [8 0 R] >> endobj",
+        )
+        .replace("trailer", "8 0 obj << /Type /Annot /Subtype /Square /Rect [40 40 80 80] /C [1 0 0] >> endobj\ntrailer")
+        .into_bytes();
+    let mut h = harness_with_bytes(pdf, |app| app.set_option(&egui::Context::default(), "zoom", "150").unwrap());
+    click_pt(&mut h, (60.0, 60.0));
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((0, 0)), "the nameless comment is selected");
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 60.0, 60.0);
+    drag(&mut h, grabbed, two.center());
+    let note = comments(&h).into_iter().find(|a| a.subtype == "Square").expect("the square");
+    assert_eq!(note.page, 1, "the square moved");
+    assert_eq!(note.name, None, "it is still nameless");
+    assert_eq!(h.state().views[0].session.comments.primary(), Some((1, note.index)), "it stays selected where it landed");
 }
 
 /// #2137 review: text typed into a pop-up and not yet saved is saved when × closes the window:
@@ -4747,6 +4927,33 @@ fn dragging_any_selected_comment_moves_the_whole_selection() {
         }
     }
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Move comments"));
+}
+
+/// #9117 review: two selected comments dragged onto the next page both move there: the batch finds each by its own
+/// place after the earlier comment's thread left the page, and both stay selected where they landed.
+#[test]
+fn two_selected_comments_dragged_onto_the_next_page_both_move_there() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
+    for (a, b) in [((20.0, 20.0), (60.0, 60.0)), ((100.0, 20.0), (140.0, 60.0)), ((180.0, 20.0), (220.0, 60.0))] {
+        drag_pt(&mut h, a, b);
+    }
+    h.set_option("quick", "select").unwrap();
+    h.run_steps(2);
+    click_pt(&mut h, (40.0, 40.0));
+    click_pt_with(&mut h, (120.0, 40.0), egui::Modifiers::COMMAND);
+    assert_eq!(h.state().views[0].session.comments.selection().len(), 2);
+    let two = h.state().views[0].page_screen_rect(1).expect("page 2 on screen");
+    let grabbed = at(&h, 120.0, 40.0);
+    drag(&mut h, grabbed, two.center());
+    let all = comments(&h);
+    let on_first: Vec<&Annotation> = all.iter().filter(|a| a.page == 0).collect();
+    assert_eq!(on_first.len(), 1, "the unselected comment stays on its page: {all:?}");
+    let mut landed: Vec<(usize, usize)> = all.iter().filter(|a| a.page == 1).map(|a| (a.page, a.index)).collect();
+    assert_eq!(landed.len(), 2, "both selected comments moved: {all:?}");
+    let mut selected = h.state().views[0].session.comments.selection();
+    landed.sort_unstable();
+    selected.sort_unstable();
+    assert_eq!(selected, landed, "both stay selected where they landed");
 }
 
 /// Copied comments on the pointer take the click whatever tool is on: with Fill & Sign's Text

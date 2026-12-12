@@ -1,4 +1,4 @@
-use super::info::{is_comment_subtype, text_value};
+use super::info::{final_ref, is_comment_subtype, text_value};
 use super::types::{FLAG_HIDDEN, FLAG_NO_ROTATE, FLAG_NO_VIEW, Shape};
 use super::{AnnotError, Dict, Document, ObjRef, Object, appearance};
 
@@ -161,13 +161,23 @@ pub(crate) fn is_comment_dict(d: &Dict) -> bool {
     d.name(b"Subtype").is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(s)))
 }
 
-/// The comment annotation at `(page, index)` as an indirect object (inline dictionaries are promoted).
+/// The comment annotation at `(page, index)` as an indirect object (an inline dictionary is promoted,
+/// and an entry given through a reference to a reference is followed to its last reference).
 pub(crate) fn annot_ref(doc: &mut Document, page: usize, index: usize) -> Result<(ObjRef, ObjRef), AnnotError> {
     let p = page_ref(doc, page)?;
     let mut list = annots(doc, p);
     let entry = list.get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let r = match entry {
-        Object::Ref(r) if doc.get(r).as_dict().is_some_and(is_comment_dict) => r,
+        Object::Ref(r) => {
+            // A file may list an annotation through a reference to a reference (`V -> R`): every
+            // reader follows it, and the dictionary that holds the geometry is `R`, not `V`.
+            let r = final_ref(doc, r);
+            if doc.get(r).as_dict().is_some_and(is_comment_dict) {
+                r
+            } else {
+                return Err(AnnotError::NoSuchAnnotation { page, index });
+            }
+        }
         Object::Dict(d) if is_comment_dict(&d) => {
             let r = doc.add(Object::Dict(d));
             if let Some(slot) = list.get_mut(index) {
@@ -183,6 +193,22 @@ pub(crate) fn annot_ref(doc: &mut Document, page: usize, index: usize) -> Result
 
 pub(crate) fn annot_dict(doc: &Document, r: ObjRef) -> Dict {
     doc.get(r).as_dict().cloned().unwrap_or_default()
+}
+
+/// The reference of the comment at `(page, index)`, promoting an inline dictionary as every edit
+/// does. A caller that changes several pages' `/Annots` can take each comment's reference first,
+/// so it can still find the comment once an earlier change renumbers the list.
+pub fn annotation_ref(doc: &mut Document, page: usize, index: usize) -> Result<ObjRef, AnnotError> {
+    annot_ref(doc, page, index).map(|(_, r)| r)
+}
+
+/// Where the comment `r` sits in page `page`'s `/Annots` now, or `None` when the page does not
+/// list it. The pair for [`annotation_ref`]: the comment's place after an earlier edit changed the
+/// page, whatever its index was when the edit was made.
+pub fn annotation_index(doc: &Document, page: usize, r: ObjRef) -> Option<usize> {
+    let p = page_ref(doc, page).ok()?;
+    let target = final_ref(doc, r);
+    annots(doc, p).iter().position(|e| e.as_ref().map(|r| final_ref(doc, r)) == Some(target))
 }
 
 /// A Fill & Sign item: typed text, a check/cross/dot/line, or a typed, drawn or image signature.

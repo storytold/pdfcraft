@@ -74,6 +74,51 @@ fn one_page_pdf() -> Vec<u8> {
     out
 }
 
+/// Three 200×300 pages: a note with its pop-up on page 1, and a reply to it listed on page 2.
+fn thread_across_pages_pdf() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Annots [8 0 R] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Type /Annot /Subtype /Text /Rect [20 250 40 270] /T (Ada) /Contents (note) >>".to_string(),
+        "<< /Type /Annot /Subtype /Popup /Rect [60 20 160 120] /Parent 6 0 R >>".to_string(),
+        "<< /Type /Annot /Subtype /Text /Rect [20 250 40 270] /T (Bob) /Contents (reply) /IRT 6 0 R >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// Review on #9117: a comment's reply can be listed on a page other than the comment's, and a move
+/// takes it too. That page's `/Annots` changes with the move, so its raster must redraw, not only
+/// the two pages the edit names.
+#[test]
+fn a_move_redraws_every_page_whose_comments_changed() {
+    let ctx = egui::Context::default();
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.open_bytes(&ctx, "thread.pdf", None, thread_across_pages_pdf()).unwrap();
+    let revisions = &app.views[0].revisions;
+    let before = (revisions.of(0), revisions.of(1), revisions.of(2));
+    let _ = app.apply_edit(&ctx, pdfcraft_engine::Edit::MoveAnnotationToPage { page: 0, index: 0, to_page: 2, dx: 0.0, dy: 0.0 });
+    let revisions = &app.views[0].revisions;
+    let after = (revisions.of(0), revisions.of(1), revisions.of(2));
+    assert_ne!(after.0, before.0, "the page it left redraws");
+    assert_ne!(after.1, before.1, "the page the reply left redraws, though the move names neither");
+    assert_ne!(after.2, before.2, "the page it joined redraws");
+}
+
 /// #9005: a pathless host document sends the changed PDF to the page and keeps no invented path.
 #[test]
 fn host_save_delivers_pathless_document_and_preserves_failures() {

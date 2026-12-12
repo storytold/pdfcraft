@@ -148,6 +148,31 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     assert_eq!(view.panel.editing, None, "the editor closes with the reply it was open on");
 }
 
+/// Review on #9117: a pop-up names its messages by their place in the file, not by their place in the window, so a
+/// reply box open under a message still answers that message when another reply moves the window's list. The window
+/// lists replies by where they sit on the page, so a reply posted from the Comments panel is drawn above older ones
+/// whose rectangles sit lower than the comment's.
+#[test]
+fn a_pop_ups_reply_box_stays_on_its_message_when_the_window_reorders() {
+    let (a, b, new) = (listed(0, 0, "A", Some((0, 2))), listed(0, 1, "B", Some((0, 2))), listed(0, 3, "new", Some((0, 2))));
+    let root = listed(0, 2, "comment", None);
+    // The ids the window gives its messages (the comment 0, then each reply's) and the key each names.
+    let ids = |order: &[Annotation]| -> Vec<(u64, (usize, usize))> {
+        let info = DocInfo { annotations: order.to_vec(), ..Default::default() };
+        let (msgs, _) = popups::messages(&info, &pdfcraft_render::thread_tops(&info.annotations), &root, true);
+        msgs.iter().map(|m| (m.id, m.key)).collect()
+    };
+    let id_of = |msgs: &[(u64, (usize, usize))], key: (usize, usize)| msgs.iter().find(|(_, k)| *k == key).map(|(id, _)| *id);
+    // The window read [comment, A, B] when the box under B was opened.
+    let before = ids(&[a.clone(), b.clone()]);
+    // A reply posted from the panel is appended to the page but drawn above them: [comment, new, A, B].
+    let after = ids(&[new, a, b]);
+    let b_id = id_of(&before, (0, 1)).expect("B's id");
+    assert_eq!(id_of(&after, (0, 1)), Some(b_id), "B keeps the id its open reply box names");
+    assert_eq!(id_of(&after, (0, 0)), id_of(&before, (0, 0)), "as A does");
+    assert!(after.iter().all(|&(id, key)| key == (0, 1) || id != b_id), "no other message took B's id");
+}
+
 use pdfcraft_render::TextGlyph;
 
 /// One glyph per character, `w` points wide, on a line of `em`-point text whose baseline is at `y`, drawn
@@ -340,7 +365,7 @@ fn an_arrow_is_created_as_a_line_with_an_open_arrow_end() {
             aspect: None,
             handle_rule: Default::default(),
         };
-        bridge::edit(AnnotationEdit::Create(drawn), &map, &mut view.session.comments, &info, &prefs)
+        bridge::edit(AnnotationEdit::Create(drawn), &map, &mut view.session.comments, &info, &prefs, None)
     };
     assert!(matches!(
         created(craft::review::AnnotationKind::Arrow),
@@ -483,7 +508,7 @@ fn stale_comment_state_is_cleared_and_delete_never_hits_non_comment_slots() {
     let map = page_map(&placed, &shifted, 0);
     let prefs = CommentPrefs::default();
     for bad_index in [0, 2] {
-        let edit = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, bad_index)]), &map, &mut view.session.comments, &shifted, &prefs);
+        let edit = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, bad_index)]), &map, &mut view.session.comments, &shifted, &prefs, None);
         assert_eq!(edit, None, "index {bad_index} must not emit DeleteAnnotation");
     }
 }
@@ -503,7 +528,8 @@ fn an_unnamed_shift_clears_state_for_the_old_index() {
     let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0)), rot: 0, pw: 300.0, ph: 400.0 };
     let placed = [placed_page(&xf, 1.0)];
     let map = page_map(&placed, &info, 0);
-    let deleted = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, 1)]), &map, &mut view.session.comments, &info, &CommentPrefs::default());
+    let deleted =
+        bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, 1)]), &map, &mut view.session.comments, &info, &CommentPrefs::default(), None);
     assert!(deleted.is_some(), "the unnamed comment is deletable");
     let mut shifted = info.clone();
     shifted.annotations = vec![annot(1)];
@@ -610,12 +636,91 @@ fn an_annotation_round_trips_through_the_page_map_on_turned_and_zoomed_pages() {
             &mut view.session.comments,
             &info,
             &CommentPrefs::default(),
+            None,
         );
         let Some(Edit::MoveAnnotation { dx, dy, .. }) = moved else { panic!("{case}: a move is one MoveAnnotation, got {moved:?}") };
         let origin = map.to_doc(0, [50.0, 80.0]);
         let (from, to) = (map.to_user(0, origin), map.to_user(0, origin + delta));
         assert!((dx - (to[0] - from[0])).abs() < 1e-6 && (dy - (to[1] - from[1])).abs() < 1e-6, "{case}: moved ({dx}, {dy})");
     }
+}
+
+/// Review on #9117: a comment let go of on a page turned another way lands where its drawn centre is, not where the
+/// centre of its raw `/Rect` would be: a comment that stays upright on a turned page (NoRotate) shows about its
+/// corner, so its raw rectangle's centre is not where it appears.
+#[test]
+fn a_no_rotate_comment_lands_where_it_is_drawn_on_another_page() {
+    let pages = [
+        PageInfo { width: 300.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 0 },
+        PageInfo { width: 200.0, height: 300.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 90 },
+    ];
+    let placed = [
+        PlacedPage::new(0, Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(0.0, 220.0), vec2(200.0, 300.0)), 1.0, (0.0, 300.0)),
+    ];
+    let centre = |r: [f64; 4]| [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+    let delta = Vec2::new(5.0, -7.0);
+    for no_rotate in [true, false] {
+        let note = Annotation { rect: [100.0, 100.0, 120.0, 140.0], no_rotate, ..annotation("Text", Some("Note"), false) };
+        let info = DocInfo { pages: pages.to_vec(), annotations: vec![note.clone()], ..Default::default() };
+        let map = page_map(&placed, &info, 0);
+        let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+        let moved = bridge::edit(
+            AnnotationEdit::Move { ids: vec![bridge::id_of(0, 0)], delta },
+            &map,
+            &mut view.session.comments,
+            &info,
+            &CommentPrefs::default(),
+            Some(1),
+        );
+        let Some(Edit::MoveAnnotationToPage { dx, dy, .. }) = moved else { panic!("no_rotate: {no_rotate}: a cross-page move, got {moved:?}") };
+        // Where the drag puts the centre the comment is drawn about, on the page it joins.
+        let landed = map.to_user(1, map.to_doc(0, centre(note.shown(note.rect.map(f64::from), 0))) + delta);
+        let rect = note.rect.map(f64::from);
+        let after = [rect[0] + dx, rect[1] + dy, rect[2] + dx, rect[3] + dy];
+        let shown = centre(note.shown(after, 90));
+        assert!(
+            (shown[0] - landed[0]).abs() < 1e-6 && (shown[1] - landed[1]).abs() < 1e-6,
+            "no_rotate: {no_rotate}: drawn at {shown:?}, dropped at {landed:?}"
+        );
+    }
+}
+
+/// Review on #9117: a batch of comments dragged onto another page moves the later ones first. Each move takes
+/// its thread out of the page's `/Annots`, so moving the earlier one first would shift the index the next move
+/// names to another comment.
+#[test]
+fn a_page_move_batch_takes_the_later_comments_first() {
+    let page = PageInfo { width: 300.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 0 };
+    let placed = [
+        PlacedPage::new(0, Rect::from_min_size(Pos2::ZERO, vec2(300.0, 200.0)), 1.0, (0.0, 200.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(0.0, 220.0), vec2(300.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let notes = vec![
+        Annotation { rect: [10.0, 10.0, 20.0, 20.0], index: 0, ..annotation("Square", Some("A"), false) },
+        Annotation { rect: [30.0, 30.0, 40.0, 40.0], index: 1, ..annotation("Square", Some("B"), false) },
+        Annotation { rect: [50.0, 50.0, 60.0, 60.0], index: 2, ..annotation("Square", Some("C"), false) },
+    ];
+    let info = DocInfo { pages: vec![page.clone(), page], annotations: notes, ..Default::default() };
+    let map = page_map(&placed, &info, 0);
+    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let moved = bridge::edit(
+        AnnotationEdit::Move { ids: vec![bridge::id_of(0, 0), bridge::id_of(0, 1)], delta: Vec2::new(10.0, 0.0) },
+        &map,
+        &mut view.session.comments,
+        &info,
+        &CommentPrefs::default(),
+        Some(1),
+    );
+    let Some(Edit::Batch { edits, .. }) = moved else { panic!("a batch of moves, got {moved:?}") };
+    let keys: Vec<(usize, usize)> = edits
+        .iter()
+        .map(|e| match e {
+            Edit::MoveAnnotationToPage { page, index, .. } => (*page, *index),
+            other => panic!("a cross-page move, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(keys, [(0, 1), (0, 0)], "the later comment moves first");
 }
 
 /// A hand-written format boundary: a wrong zone shifts every shown age and date.

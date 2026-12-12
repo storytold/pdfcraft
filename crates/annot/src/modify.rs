@@ -3,8 +3,8 @@ use super::create::{
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
-use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
+use super::info::{final_ref, is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, page_refs, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -136,7 +136,7 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
     let list = annots(doc, page_ref(doc, page)?);
     let mut target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let mut index = index;
-    let target_obj = target.as_ref().map_or_else(|| doc.resolve(target), |r| doc.get(super::info::final_ref(doc, r)));
+    let target_obj = target.as_ref().map_or_else(|| doc.resolve(target), |r| doc.get(final_ref(doc, r)));
     if !target_obj.as_dict().is_some_and(super::lookup::is_comment_dict) {
         return Err(AnnotError::NoSuchAnnotation { page, index });
     }
@@ -191,12 +191,15 @@ pub fn lift_annotation(doc: &mut Document, page: usize, index: usize) -> Result<
 /// inline entry is rewritten in the list; a referenced one is updated in place. Each entry is
 /// read once, following no chain.
 pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<ObjRef>) -> Result<Vec<Object>, pdfcraft_cos::CosError> {
-    let orphaned = |d: &Dict| is_group_subordinate(d) && d.reference(b"IRT").is_some_and(|r| going.contains(&r));
+    let orphaned = |doc: &Document, d: &Dict| is_group_subordinate(d) && d.reference(b"IRT").is_some_and(|r| going.contains(&final_ref(doc, r)));
     let mut out = Vec::with_capacity(kept.len());
     for e in kept {
         match e.as_ref() {
             Some(r) => {
-                if doc.get(r).as_dict().is_some_and(orphaned) {
+                // An entry listed through an alias (`V -> R`) is the dictionary `R`.
+                let r = final_ref(doc, r);
+                let orphan = doc.get(r).as_dict().is_some_and(|d| orphaned(doc, d));
+                if orphan {
                     doc.update_dict(r, |d| {
                         d.remove(b"IRT");
                     })?;
@@ -204,7 +207,7 @@ pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<Ob
                 out.push(e);
             }
             None => match e {
-                Object::Dict(mut d) if orphaned(&d) => {
+                Object::Dict(mut d) if orphaned(doc, &d) => {
                     d.remove(b"IRT");
                     out.push(Object::Dict(d));
                 }
@@ -220,7 +223,7 @@ pub fn release_members(doc: &mut Document, kept: Vec<Object>, going: &HashSet<Ob
 /// Replace Text proposal also takes the caret it is grouped under, so the two go together
 /// whichever is deleted.
 fn seed(doc: &Document, target: &Object) -> Vec<ObjRef> {
-    let own = target.as_ref().or_else(|| target.as_dict().and_then(|d| d.reference(b"Popup")));
+    let own = target.as_ref().or_else(|| target.as_dict().and_then(|d| own_popup(doc, None, d)));
     own.into_iter().chain(replaced_by(doc, target)).collect()
 }
 
@@ -237,19 +240,29 @@ fn replaced_by(doc: &Document, strike: &Object) -> Option<ObjRef> {
 /// Whether the `/Annots` entry `entry` goes with `going` (from [`with_replies_and_popups`]): it is
 /// one of them, or it is written inline (a file can, though the standard asks for references) and
 /// replies to (`/IRT`) or pops up for (`/Parent`) one of them. An inline entry has no reference
-/// for the walk to collect, so it is matched here.
+/// for the walk to collect, so it is matched here. An entry or link given through a reference to a
+/// reference (`V → R`) is matched by its last reference, as the readers follow it ([`final_ref`]).
 pub fn goes_with(doc: &Document, entry: &Object, going: &HashSet<ObjRef>) -> bool {
+    goes_with_links(doc, entry, going, false)
+}
+
+/// [`goes_with`] as a move reads a thread (`group`): an inline group member (`/RT /Group`) goes
+/// with its primary, where deletion leaves it ([`own_deletion`]).
+fn goes_with_links(doc: &Document, entry: &Object, going: &HashSet<ObjRef>, group: bool) -> bool {
     match entry.as_ref() {
-        Some(r) => going.contains(&r),
-        None => entry.as_dict().is_some_and(|d| hangs_off(doc, d).into_iter().flatten().any(|r| going.contains(&r))),
+        Some(r) => going.contains(&final_ref(doc, r)),
+        None => entry.as_dict().is_some_and(|d| hangs_off(doc, d, group).into_iter().flatten().any(|r| going.contains(&r))),
     }
 }
 
-/// What the annotation `d` goes with when it is deleted: what it replies to (`/IRT`) and what it
-/// pops up for (`/Parent`). A group subordinate (`/RT /Group`) is deleted on its own
-/// ([`own_deletion`]), so its `/IRT` doesn't count.
-fn hangs_off(doc: &Document, d: &Dict) -> [Option<ObjRef>; 2] {
-    [d.reference(b"IRT").filter(|_| !own_deletion(doc, d)), d.reference(b"Parent")]
+/// What the annotation `d` goes with: what it replies to (`/IRT`) and what it pops up for
+/// (`/Parent`), as the last reference of each (`V → R`). A group subordinate (`/RT /Group`) is
+/// deleted on its own ([`own_deletion`]), so its `/IRT` doesn't count unless `group` says a move is
+/// reading the thread, which takes its group along. `/Parent` is not filtered: it names what the
+/// entry is a pop-up for, whatever its `/IRT` says.
+fn hangs_off(doc: &Document, d: &Dict, group: bool) -> [Option<ObjRef>; 2] {
+    let replies = d.reference(b"IRT").filter(|_| group || !own_deletion(doc, d)).map(|r| final_ref(doc, r));
+    [replies, d.reference(b"Parent").map(|r| final_ref(doc, r))]
 }
 
 /// Whether the annotation `d` stays when its group's primary is deleted: a group subordinate
@@ -265,33 +278,81 @@ fn own_deletion(doc: &Document, d: &Dict) -> bool {
 
 /// `doomed` and what goes with it, as Acrobat deletes a comment: the entries of `list` (one or
 /// more pages' `/Annots`) that reply to (`/IRT`) or pop up for (`/Parent`) anything going, their
-/// own replies, and the pop-ups going annotations name (`/Popup`). A group subordinate stays
-/// ([`own_deletion`]). An inline reply has no
-/// reference to collect, but the pop-up it names is. Each annotation is visited once, so a long or
-/// cyclic chain costs no more than its length. Filter a list with [`goes_with`], which also
-/// matches inline entries.
+/// own replies, and the pop-ups going annotations own (`/Popup`, when it names their pop-up:
+/// [`own_popup`]). A group subordinate stays ([`own_deletion`]). An inline reply has no
+/// reference to collect, but the pop-up it owns is. A `/Popup` naming another annotation, or one
+/// on another page (`/Parent` names someone else), is not taken: it is not this comment's to
+/// move or delete. Each annotation is visited once, so a long or cyclic chain costs no more than
+/// its length. Filter a list with [`goes_with`], which also matches inline entries.
 pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
+    closure(doc, doomed, &hanging_map(doc, list), &HashMap::new())
+}
+
+/// What hangs off each annotation of `list`: the references of the entries that reply to (`/IRT`)
+/// or pop up for (`/Parent`) it, as [`hangs_off`] reads them, and the pop-up an inline entry owns
+/// (it has no reference of its own to collect).
+fn hanging_map(doc: &Document, list: &[Object]) -> HashMap<ObjRef, Vec<ObjRef>> {
     let mut hanging: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
     for e in list {
         let obj = doc.resolve(e);
         let Some(d) = obj.as_dict() else { continue };
         // What goes with the annotation this entry hangs off: the entry, or for an inline one the
-        // pop-up it names.
-        let Some(goes) = e.as_ref().or_else(|| d.reference(b"Popup")) else { continue };
-        for on in hangs_off(doc, d).into_iter().flatten() {
+        // pop-up it owns. Either is taken as its last reference (`V → R`), so the dictionaries a
+        // caller updates are the ones that hold the geometry (`moving_thread`).
+        let Some(goes) = e.as_ref().map(|r| final_ref(doc, r)).or_else(|| own_popup(doc, None, d).map(|p| final_ref(doc, p))) else {
+            continue;
+        };
+        for on in hangs_off(doc, d, false).into_iter().flatten() {
             hanging.entry(on).or_default().push(goes);
         }
     }
+    hanging
+}
+
+/// `doomed` and everything `hanging` and `group` lead to, plus each annotation's own pop-up: a
+/// move's group members (`group`), or what replies to and pops up for a deletion. Each annotation
+/// is visited once, so a long or cyclic chain costs no more than its length.
+fn closure(
+    doc: &Document,
+    doomed: impl IntoIterator<Item = ObjRef>,
+    hanging: &HashMap<ObjRef, Vec<ObjRef>>,
+    group: &HashMap<ObjRef, Vec<ObjRef>>,
+) -> HashSet<ObjRef> {
     let mut going = HashSet::new();
-    let mut todo: Vec<ObjRef> = doomed.into_iter().collect();
+    let mut todo: Vec<ObjRef> = doomed.into_iter().map(|r| final_ref(doc, r)).collect();
     while let Some(r) = todo.pop() {
         if !going.insert(r) {
             continue;
         }
         todo.extend(hanging.get(&r).into_iter().flatten());
-        todo.extend(doc.get(r).as_dict().and_then(|d| d.reference(b"Popup")));
+        todo.extend(group.get(&r).into_iter().flatten());
+        todo.extend(doc.get(r).as_dict().and_then(|d| own_popup(doc, Some(r), d)).map(|p| final_ref(doc, p)));
     }
     going
+}
+
+/// The references that follow a comment moved onto another page: its thread as
+/// [`with_replies_and_popups`] reads it, over every page (a reply can be listed on a page other
+/// than its comment's, and the readers still show it as a reply), plus the members of its group
+/// (`/RT /Group`) listed on the page it leaves. A group is one page's, as the readers take it
+/// (`pdfcraft_render::link_replies`), so a member on another page is a comment of its own and
+/// stays; deletion keeps every member behind ([`own_deletion`]). The page's group edges are read
+/// once, so a chain of members costs no more than its length.
+fn moving_thread(doc: &Document, lists: &[Vec<Object>], source: &[Object], doomed: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
+    let all: Vec<Object> = lists.iter().flatten().cloned().collect();
+    // Each member's primary (`/IRT`) to what moving the group takes with the member: its last
+    // reference (`V → R`), or the pop-up an inline member owns (it has no reference to collect).
+    let mut group: HashMap<ObjRef, Vec<ObjRef>> = HashMap::new();
+    for e in source {
+        let obj = doc.resolve(e);
+        let Some(d) = obj.as_dict().filter(|d| is_group_subordinate(d)) else { continue };
+        let Some(primary) = d.reference(b"IRT").map(|r| final_ref(doc, r)) else { continue };
+        let member = e.as_ref().map(|r| final_ref(doc, r)).or_else(|| own_popup(doc, None, d).map(|p| final_ref(doc, p)));
+        if let Some(member) = member {
+            group.entry(primary).or_default().push(member);
+        }
+    }
+    closure(doc, doomed, &hanging_map(doc, &all), &group)
 }
 
 /// Change a comment's text. Text boxes are redrawn to show it, and their rectangle follows the
@@ -618,40 +679,165 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     }
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
+    // A `/Popup` naming another annotation is not this comment's to move (`own_popup`), as the
+    // cross-page move, deletion and the drag preview already take it.
+    let popup = own_popup(doc, Some(r), &annot_dict(doc, r));
+    let moved = shifted_geometry(doc, &annot_dict(doc, r), dx, dy);
+    doc.update_dict(r, |d| {
+        set_geometry(d, moved);
+        touch(d, meta);
+    })?;
+    if let Some(p) = popup
+        && doc.get(p).as_dict().is_some()
+    {
+        let moved = shifted_geometry(doc, &annot_dict(doc, p), dx, dy);
+        doc.update_dict(p, |d| set_geometry(d, moved))?;
+    }
+    Ok(())
+}
+
+/// The comment's own geometry moved by `(dx, dy)` points: its rectangle, a markup's quadrilaterals,
+/// a line's ends (`/L`), a callout's line (`/CL`), a polygon's or cloud's corners (`/Vertices`), an
+/// ink drawing's strokes (`/InkList`), and a pop-up's window (`/Rect`), as the keys to set. A value
+/// the file gives by reference is resolved and written back as the moved array: the standard lets
+/// an array be indirect (ISO 32000-2 §7.3.10), and moving only what is written inline would leave
+/// the comment at its old place on the page it joins.
+fn shifted_geometry(doc: &Document, d: &Dict, dx: f64, dy: f64) -> Vec<(&'static [u8], Object)> {
     let shift = |o: &Object, every: bool| -> Option<Object> {
-        let a = o.as_array()?;
+        let a = doc.resolve(o);
+        let a = a.as_array()?;
         Some(Object::Array(
             a.iter()
                 .enumerate()
-                .map(|(i, v)| match v.as_f64() {
+                .map(|(i, v)| match doc.resolve(v).as_f64() {
                     Some(x) if every || i < 4 => Object::Real(x + if i % 2 == 0 { dx } else { dy }),
                     _ => v.clone(),
                 })
                 .collect(),
         ))
     };
-    let popup = annot_dict(doc, r).reference(b"Popup");
-    doc.update_dict(r, |d| {
-        for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
-            if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
-                d.set(k.to_vec(), v);
-            }
+    let mut moved = Vec::new();
+    for (k, every) in [
+        (b"Rect".as_slice(), false),
+        (b"QuadPoints".as_slice(), true),
+        (b"L".as_slice(), false),
+        (b"CL".as_slice(), true),
+        (b"Vertices".as_slice(), true),
+    ] {
+        if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
+            moved.push((k, v));
         }
-        if let Some(Object::Array(list)) = d.get(b"InkList").cloned() {
-            let moved = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
-            d.set(b"InkList".to_vec(), Object::Array(moved));
-        }
-        touch(d, meta);
-    })?;
-    if let Some(p) = popup
-        && doc.get(p).as_dict().is_some()
-    {
-        doc.update_dict(p, |d| {
-            if let Some(v) = d.get(b"Rect").and_then(|o| shift(o, false)) {
-                d.set(b"Rect".to_vec(), v);
-            }
-        })?;
     }
+    if let Some(strokes) = d.get(b"InkList").map(|o| doc.resolve(o))
+        && let Some(list) = strokes.as_array()
+    {
+        let moved_strokes = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
+        moved.push((b"InkList".as_slice(), Object::Array(moved_strokes)));
+    }
+    moved
+}
+
+/// Give `d` the geometry [`shifted_geometry`] moved.
+fn set_geometry(d: &mut Dict, moved: Vec<(&'static [u8], Object)>) {
+    for (k, v) in moved {
+        d.set(k.to_vec(), v);
+    }
+}
+
+/// Move a comment to page `to_page`, with its thread, by `(dx, dy)` points on that page: its `/P`
+/// names the page it joins and it is appended there, its replies (on any page) and its pop-up with
+/// it, and on the page it leaves its group too ([`moving_thread`]). A locked comment, or one with a
+/// locked reply, stays where it is. Moving to the page it is on is [`move_annotation`].
+pub fn move_annotation_to_page(
+    doc: &mut Document,
+    page: usize,
+    index: usize,
+    to_page: usize,
+    dx: f64,
+    dy: f64,
+    meta: &Meta,
+) -> Result<(), AnnotError> {
+    if !finite(&[dx, dy]) {
+        return Err(AnnotError::Invalid("invalid offset".into()));
+    }
+    if page == to_page {
+        return move_annotation(doc, page, index, dx, dy, meta);
+    }
+    let pages = page_refs(doc)?;
+    let from = *pages.get(page).ok_or(AnnotError::NoSuchPage(page))?;
+    let to = *pages.get(to_page).ok_or(AnnotError::NoSuchPage(to_page))?;
+    let (_, primary) = annot_ref(doc, page, index)?;
+    unlocked(doc, primary)?;
+    let lists: Vec<Vec<Object>> = pages.iter().map(|p| annots(doc, *p)).collect();
+    let source = lists.get(page).ok_or(AnnotError::NoSuchPage(page))?;
+    let target = source.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    // What goes along: the comment, what it answers and pops up for, its replies at any depth and
+    // its pop-up (the same thread `delete_annotation` takes), replies listed on other pages, and
+    // its group's members.
+    let going = moving_thread(doc, &lists, source, seed(doc, target));
+    // A reply written inline moves in the list; the referenced entries move in the document.
+    let mut moving = Vec::new();
+    let mut kept_pages = Vec::new();
+    let mut joined = Vec::new();
+    for (p, list) in pages.iter().copied().zip(lists) {
+        // Only the page the comment leaves takes its group along; a member on another page reads
+        // as a comment of its own (`moving_thread`), so it stays.
+        let group = p == from;
+        let (gone, kept): (Vec<Object>, Vec<Object>) = list.into_iter().partition(|e| goes_with_links(doc, e, &going, group));
+        if p == to {
+            joined = kept;
+        } else if !gone.is_empty() {
+            kept_pages.push((p, kept));
+        }
+        moving.extend(gone);
+    }
+    // A locked reply stays with its page. `going` names the references, but a reply can be written
+    // inline in `/Annots` (no reference to collect), so check each entry that would go, on any
+    // page. Pop-ups follow their comment and don't lock it, as in `deleted_index`.
+    for e in &moving {
+        if let Some(d) = doc.resolve(e).as_dict()
+            && d.name(b"Subtype") != Some(b"Popup".as_slice())
+            && annotation_flags(doc, d) & FLAG_LOCKED != 0
+        {
+            return Err(AnnotError::Invalid("a reply to it is locked".into()));
+        }
+    }
+    // A reference in `going` that no page lists (Replace Text's caret, say) is not one of the
+    // entries above: a locked one would otherwise change in place while `/P` named the page it
+    // joins. A `/Popup` naming an annotation that isn't this comment's own is left out of `going`
+    // now, so it is neither written nor asked to unlock (`with_replies_and_popups`).
+    for r in &going {
+        if let Some(d) = doc.resolve(&Object::Ref(*r)).as_dict()
+            && d.name(b"Subtype") != Some(b"Popup".as_slice())
+            && annotation_flags(doc, d) & FLAG_LOCKED != 0
+        {
+            return Err(AnnotError::Invalid("a reply to it is locked".into()));
+        }
+    }
+    for e in &mut moving {
+        if let Object::Dict(d) = e {
+            let moved = shifted_geometry(doc, d, dx, dy);
+            set_geometry(d, moved);
+            d.set(b"P".to_vec(), Object::Ref(to));
+        }
+    }
+    for r in &going {
+        if doc.get(*r).as_dict().is_some() {
+            let moved = shifted_geometry(doc, &annot_dict(doc, *r), dx, dy);
+            doc.update_dict(*r, |d| {
+                set_geometry(d, moved);
+                d.set(b"P".to_vec(), Object::Ref(to));
+                if *r == primary {
+                    touch(d, meta);
+                }
+            })?;
+        }
+    }
+    for (p, kept) in kept_pages {
+        change_annots(doc, p, kept)?;
+    }
+    joined.extend(moving);
+    change_annots(doc, to, joined)?;
     Ok(())
 }
 

@@ -83,9 +83,9 @@ fn flatten<'a>(nodes: &[(&'a Annotation, Vec<usize>)], at: usize, depth: usize, 
 }
 
 /// One message of a window, owned until the window is built.
-struct Owned {
-    key: (usize, usize),
-    id: u64,
+pub(super) struct Owned {
+    pub(super) key: (usize, usize),
+    pub(super) id: u64,
     title: String,
     author: String,
     text: String,
@@ -104,7 +104,7 @@ fn modified_seconds(a: &Annotation) -> Option<i64> {
 /// comment. Replace Text as `main` writes it keeps the replacement on the caret grouped under an empty
 /// strikeout: the window shows and edits the caret's text, and locking the comment locks that text too.
 /// Returns the messages and the annotation holding the comment's text.
-fn messages(
+pub(super) fn messages(
     info: &DocInfo,
     tops: &std::collections::HashMap<(usize, usize), (usize, usize)>,
     a: &Annotation,
@@ -131,8 +131,7 @@ fn messages(
     let kind = tl!(crate::comments_panel::kind_label(a));
     let mut out = vec![Owned {
         key: (holder.page, holder.index),
-        // PLAN: assumed `bridge::id_of(page: usize, index: usize) -> AnnotationId` (pdf-comments-w7)
-        id: super::bridge::id_of(holder.page, holder.index).0,
+        id: 0,
         title: kind.to_string(),
         author: a.author.clone().unwrap_or_default(),
         text: holder.contents.clone().unwrap_or_default(),
@@ -145,11 +144,13 @@ fn messages(
     for root in roots {
         flatten(&nodes, root, 1, &mut ordered);
     }
-    for (r, depth) in ordered {
+    let ordered_replies: Vec<&Annotation> = ordered.iter().map(|(r, _)| *r).collect();
+    let ids = message_ids(&ordered_replies);
+    for ((r, depth), id) in ordered.into_iter().zip(ids) {
         let who = r.author.clone().unwrap_or_else(|| "?".to_string());
         out.push(Owned {
             key: (r.page, r.index),
-            id: super::bridge::id_of(r.page, r.index).0,
+            id,
             title: who.clone(),
             author: who,
             text: r.contents.clone().unwrap_or_default(),
@@ -159,6 +160,24 @@ fn messages(
         });
     }
     (out, (holder.page, holder.index))
+}
+
+/// The id of each of `replies`, in the order given: its place in the file's `/Annots` list, after the comment's
+/// own 0. The window's order is no identity: it lists replies by where they sit on the page, so a reply the
+/// Comments panel posts above older ones would take an older one's place, and the reply box the framework holds
+/// open under a message (by id) would post to that older one instead. The file's list only gains replies at its
+/// end, and a move to another page appends the comment's thread to the page it joins in that same order, so a
+/// reply keeps its id when either happens.
+fn message_ids(replies: &[&Annotation]) -> Vec<u64> {
+    let mut by_file: Vec<usize> = (0..replies.len()).collect();
+    by_file.sort_unstable_by_key(|&at| replies.get(at).map(|r| (r.page, r.index)));
+    let mut ids = vec![0; replies.len()];
+    for (id, at) in by_file.into_iter().enumerate() {
+        if let Some(slot) = ids.get_mut(at) {
+            *slot = id as u64 + 1;
+        }
+    }
+    ids
 }
 
 /// The open pop-up windows of the comments on screen: each a framework note window with its comment's

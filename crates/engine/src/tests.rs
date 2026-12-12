@@ -2804,6 +2804,102 @@ fn comments_are_added_drawn_threaded_and_undone() {
     assert!(px[0] > 200 && px[1] < 40, "back where it was: {px:?}");
 }
 
+/// #9117 review: a batch of page moves finds each comment by identity before the first move takes
+/// its thread out of the page. An imported file can list B's reply before A, so moving B also
+/// removes an entry below A's index; A must still move, and C, which took A's old place, must stay.
+#[test]
+fn a_batch_of_page_moves_finds_each_comment_after_one_moved_its_thread() {
+    let (mut s, id) = session_with(2);
+    let rect = [10.0, 10.0, 40.0, 40.0];
+    for text in ["A", "B", "C"] {
+        let shape = Shape::Rectangle { rect };
+        s.apply(
+            id,
+            Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: text.into(), author: "Ada".into() }),
+        )
+        .unwrap();
+    }
+    s.apply(id, Edit::ReplyToAnnotation { page: 0, index: 1, text: "to B".into(), author: "Bob".into() }).unwrap();
+    // Put the reply to B first, as an imported thread can list it.
+    let doc = s.doc_mut(id).unwrap();
+    let cos = &mut doc.editor.as_mut().expect("editable").cos;
+    let page = pdfcraft_annot::page_refs(cos).unwrap()[0];
+    let mut entries: Vec<pdfcraft_cos::Object> =
+        cos.get(page).as_dict().and_then(|d| d.get(b"Annots")).map(|a| cos.resolve(a)).and_then(|a| a.as_array().cloned()).expect("annots");
+    let reply = entries.pop().expect("the reply");
+    entries.insert(0, reply);
+    cos.update_dict(page, |d| d.set(b"Annots".to_vec(), pdfcraft_cos::Object::Array(entries))).unwrap();
+    // B (2) and A (1), in the order the comments view drops them.
+    let batch = Edit::Batch {
+        label: "Move comments".into(),
+        edits: vec![
+            Edit::MoveAnnotationToPage { page: 0, index: 2, to_page: 1, dx: 5.0, dy: 5.0 },
+            Edit::MoveAnnotationToPage { page: 0, index: 1, to_page: 1, dx: 5.0, dy: 5.0 },
+        ],
+    };
+    s.apply(id, batch).unwrap();
+    let on = |page: usize| {
+        let all = &s.get(id).unwrap().info.annotations;
+        let mut texts: Vec<&str> = all.iter().filter(|a| a.page == page && a.is_comment()).map(|a| a.contents.as_deref().unwrap_or("")).collect();
+        texts.sort_unstable();
+        texts.concat()
+    };
+    assert_eq!(on(1), "AB", "both selected comments moved");
+    assert_eq!(on(0), "C", "C took A's old index but stays put");
+}
+
+/// Review on #9592: a same-page move in a batch finds its comment after a cross-page move removed
+/// an entry before it. The batch takes the identity of both kinds of move before it changes any
+/// `/Annots`, so the later index cannot name the comment that arrived in its place.
+#[test]
+fn a_batch_finds_a_same_page_move_after_a_cross_page_move_shifted_it() {
+    let (mut s, id) = session_with(2);
+    let rect = [10.0, 10.0, 40.0, 40.0];
+    for (page, text) in [(0, "A"), (0, "B"), (0, "C"), (1, "P"), (0, "D")] {
+        let shape = Shape::Rectangle { rect };
+        s.apply(
+            id,
+            Edit::AddAnnotation(NewAnnotation { page, style: Style::default_for(&shape), shape, contents: text.into(), author: "Ada".into() }),
+        )
+        .unwrap();
+    }
+    // D replies to P but is listed first on page 1, as an imported thread can list it.
+    let doc = s.doc_mut(id).unwrap();
+    let cos = &mut doc.editor.as_mut().expect("editable").cos;
+    let pages = pdfcraft_annot::page_refs(cos).unwrap();
+    let (page0, page1) = (pages[0], pages[1]);
+    let mut entries: Vec<pdfcraft_cos::Object> =
+        cos.get(page0).as_dict().and_then(|d| d.get(b"Annots")).map(|a| cos.resolve(a)).and_then(|a| a.as_array().cloned()).expect("annots");
+    let reply = entries.pop().expect("D");
+    entries.insert(0, reply.clone());
+    let reply_ref = reply.as_ref().expect("D is a reference");
+    let page_obj = cos.get(page1);
+    let annots = page_obj.as_dict().and_then(|d| d.get(b"Annots")).expect("annots");
+    let resolved = cos.resolve(annots);
+    let primary = resolved.as_array().and_then(|a| a.first()).and_then(|o| o.as_ref()).expect("P");
+    cos.update_dict(reply_ref, |d| d.set(b"IRT".to_vec(), pdfcraft_cos::Object::Ref(primary))).unwrap();
+    cos.update_dict(page0, |d| d.set(b"Annots".to_vec(), pdfcraft_cos::Object::Array(entries))).unwrap();
+    let c_before = s.get(id).unwrap().info.annotations.iter().find(|a| a.page == 0 && a.contents.as_deref() == Some("C")).map(|a| a.rect).expect("C");
+
+    let batch = Edit::Batch {
+        label: "Move comments".into(),
+        edits: vec![
+            Edit::MoveAnnotationToPage { page: 1, index: 0, to_page: 0, dx: 0.0, dy: 0.0 },
+            Edit::MoveAnnotation { page: 0, index: 3, dx: 10.0, dy: 10.0 },
+        ],
+    };
+    s.apply(id, batch).unwrap();
+    let all = &s.get(id).unwrap().info.annotations;
+    let c = all.iter().find(|a| a.page == 0 && a.contents.as_deref() == Some("C")).expect("C stays on its page");
+    assert_eq!(
+        c.rect,
+        [c_before[0] + 10.0, c_before[1] + 10.0, c_before[2] + 10.0, c_before[3] + 10.0],
+        "C, the comment the index named before the batch, moved"
+    );
+    let p = all.iter().find(|a| a.contents.as_deref() == Some("P")).expect("P moved to the page");
+    assert_eq!(p.rect, rect.map(|v| v as f32), "P took C's old index but was not moved");
+}
+
 #[test]
 fn highlight_multiplies_over_text() {
     let (mut s, id) = session_with(1);

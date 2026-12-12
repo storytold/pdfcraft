@@ -63,6 +63,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::EraseInk { .. }
         | Edit::LockAnnotation { .. }
         | Edit::MoveAnnotation { .. }
+        | Edit::MoveAnnotationToPage { .. }
         | Edit::ReshapeAnnotation { .. }
         | Edit::SetAnnotationPopup { .. }
         | Edit::SetMarkupRange { .. }
@@ -752,6 +753,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::LockAnnotation { page, index, locked } => pdfcraft_annot::set_locked(doc, *page, *index, *locked)?,
         Edit::MoveAnnotation { page, index, dx, dy } => pdfcraft_annot::move_annotation(doc, *page, *index, *dx, *dy, &cx.meta())?,
+        Edit::MoveAnnotationToPage { page, index, to_page, dx, dy } => {
+            pdfcraft_annot::move_annotation_to_page(doc, *page, *index, *to_page, *dx, *dy, &cx.meta())?
+        }
         Edit::ReshapeAnnotation { page, index, points } => pdfcraft_annot::set_points(doc, *page, *index, points, &cx.meta())?,
         Edit::SetAnnotationPopup { page, index, rect, open } => pdfcraft_annot::set_popup(doc, *page, *index, *rect, *open, &cx.meta())?,
         Edit::SetMarkupRange { page, index, quads } => pdfcraft_annot::set_quads(doc, *page, *index, quads, &cx.meta())?,
@@ -1205,6 +1209,33 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
     Ok(())
 }
 
+/// The comment each move in a batch names, taken before the batch changes any page's `/Annots`: a
+/// move takes the comment's thread out of the page it leaves, so an index a later move was captured
+/// with can name another comment by the time it runs (review on #9592). Covers both a move within
+/// the page (`MoveAnnotation`) and one onto another page. `None` for other edits, and for an index
+/// that names no comment, which then fails as it would have.
+fn page_move_targets(doc: &mut pdfcraft_cos::Document, edits: &[Edit]) -> Vec<Option<(usize, pdfcraft_cos::ObjRef)>> {
+    edits
+        .iter()
+        .map(|e| match e {
+            Edit::MoveAnnotationToPage { page, index, .. } | Edit::MoveAnnotation { page, index, .. } => {
+                pdfcraft_annot::annotation_ref(doc, *page, *index).ok().map(|r| (*page, r))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `edit` with the place of the comment at `page`'s `/Annots` now: what [`page_move_targets`]
+/// found before the batch moved another comment out of the page.
+fn at_current_index(edit: &Edit, page: usize, index: usize) -> Edit {
+    match edit {
+        Edit::MoveAnnotationToPage { to_page, dx, dy, .. } => Edit::MoveAnnotationToPage { page, index, to_page: *to_page, dx: *dx, dy: *dy },
+        Edit::MoveAnnotation { dx, dy, .. } => Edit::MoveAnnotation { page, index, dx: *dx, dy: *dy },
+        other => other.clone(),
+    }
+}
+
 /// Apply an edit batch while keeping reset deferral scoped to adjacent script writeback.
 fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
@@ -1224,8 +1255,21 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
+    let targets = page_move_targets(doc, edits);
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        // Find the comment where it is now, not where its index looked before the batch began.
+        let placed;
+        let e = match targets.get(index).copied().flatten() {
+            Some((page, r)) => {
+                let at = pdfcraft_annot::annotation_index(doc, page, r).ok_or_else(|| {
+                    EditError::Invalid("a comment moved earlier in this batch is no longer on its page, so nothing was moved".into())
+                })?;
+                placed = at_current_index(e, page, at);
+                &placed
+            }
+            None => e,
+        };
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
         result?;

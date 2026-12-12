@@ -783,6 +783,349 @@ fn move_shifts_all_geometry_and_the_popup() {
 }
 
 #[test]
+fn a_comment_moves_to_another_page_with_its_reply_and_popup() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    add_reply(&mut doc, 0, n, "a reply", "Bob", &meta("r")).unwrap();
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let mut doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    assert!(on(0, "n").is_none() && on(0, "r").is_none(), "the page it left keeps neither");
+    let moved = on(1, "n").expect("the note moved");
+    let pages = page_refs(&doc).unwrap();
+    assert_eq!(rect(&moved), [110.0, 75.0, 130.0, 95.0], "shifted on the page it joined");
+    assert_eq!(moved.reference(b"P"), Some(pages[1]), "/P names the page it joined");
+    let reply = on(1, "r").expect("its reply moved with it");
+    assert_eq!(reply.reference(b"P"), Some(pages[1]), "a reply follows its comment");
+    let popup = moved.reference(b"Popup").expect("its pop-up");
+    assert_eq!(rect(&doc.get(popup).as_dict().cloned().unwrap())[0], 140.0, "the pop-up follows too");
+    // A locked comment stays where it is, as a move within its page does. Page 2 lists the stamp
+    // first, so the moved note is at index 1 there.
+    set_locked(&mut doc, 1, 1, true).unwrap();
+    assert!(move_annotation_to_page(&mut doc, 1, 1, 0, 0.0, 0.0, &meta("")).is_err(), "a locked comment stays");
+}
+
+/// Whether moving a comment whose reply is written inline in `/Annots` (no reference to collect)
+/// takes that reply with it, or refuses when it is locked (ISO 32000-2 §12.5.3 Table 167).
+#[test]
+fn an_inline_reply_moves_with_its_comment_unless_it_is_locked() {
+    let inline = |primary: ObjRef, locked: bool| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        d.set(b"Subtype".to_vec(), Object::name("Text"));
+        d.set(b"Rect".to_vec(), num_array(&[10.0, 10.0, 20.0, 20.0]));
+        d.set(b"IRT".to_vec(), Object::Ref(primary));
+        d.set(b"F".to_vec(), Object::Int(if locked { 128 } else { 0 }));
+        Object::Dict(d)
+    };
+    let with_reply = |locked: bool| {
+        let mut doc = fixture();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let p = page_refs(&doc).unwrap()[0];
+        let mut list = annots(&doc, p);
+        let primary = list[n].as_ref().expect("the note is a reference");
+        list.push(inline(primary, locked));
+        set_annots(&mut doc, p, list).unwrap();
+        (doc, n)
+    };
+    let (mut doc, n) = with_reply(false);
+    move_annotation_to_page(&mut doc, 0, n, 1, 1.0, 1.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let inline_on = |page: usize| annots(&doc, page_refs(&doc).unwrap()[page]).into_iter().any(|e| e.as_dict().is_some_and(|d| d.contains(b"IRT")));
+    assert!(!inline_on(0) && inline_on(1), "the unlocked inline reply goes with its comment");
+
+    let (mut doc, n) = with_reply(true);
+    let before = format!("{:?}", list(&doc, 0));
+    assert!(move_annotation_to_page(&mut doc, 0, n, 1, 1.0, 1.0, &meta("")).is_err(), "a locked inline reply holds the comment");
+    assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
+}
+
+/// Review on #9117: a `/Popup` that names an annotation which is not the comment's own pop-up (a file
+/// can get this wrong) is not the comment's to move. Moving the note onto that page leaves the other
+/// annotation where it is, whatever its lock: a locked one doesn't hold the move either.
+#[test]
+fn a_popup_naming_another_annotation_does_not_move_it() {
+    for locked in [false, true] {
+        let mut doc = fixture();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let stamp = annots(&doc, page_refs(&doc).unwrap()[1]).iter().find_map(Object::as_ref).expect("the stamp on page 2");
+        let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+        doc.update_dict(note, |d| d.set(b"Popup".to_vec(), Object::Ref(stamp))).unwrap();
+        set_locked(&mut doc, 1, 0, locked).unwrap();
+        move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap_or_else(|e| panic!("locked: {locked}: the move goes ahead: {e}"));
+        let doc = reopen(&doc);
+        let after = list(&doc, 1).into_iter().find(|d| d.name(b"Subtype") == Some(b"Stamp".as_slice())).expect("the stamp stays");
+        assert_eq!(rect(&after), [100.0, 100.0, 200.0, 150.0], "locked: {locked}: neither shifted nor given the note's page");
+        assert_eq!(after.get(b"P"), None, "locked: {locked}: still no /P");
+        assert!(list(&doc, 0).iter().all(|d| d.name(b"Subtype") != Some(b"Text".as_slice())), "the note left its page");
+    }
+}
+
+/// A geometry array the file gives by reference (ISO 32000-2 §7.3.10) moves with the comment, as
+/// an inline one does, on its page and onto another.
+#[test]
+fn a_move_shifts_geometry_the_file_gives_by_reference() {
+    let mut doc = fixture();
+    let (_, square) = annot_ref(&mut doc, 0, 0).unwrap();
+    let r = doc.add(Object::Array(vec![Object::Int(10), Object::Int(10), Object::Int(50), Object::Int(50)]));
+    doc.update_dict(square, |d| d.set(b"Rect".to_vec(), Object::Ref(r))).unwrap();
+    move_annotation(&mut doc, 0, 0, 5.0, 7.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [15.0, 17.0, 55.0, 57.0], "shifted on its page");
+    let mut doc = doc;
+    move_annotation_to_page(&mut doc, 0, 0, 1, 1.0, -2.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    assert!(list(&doc, 0).is_empty(), "it left its page");
+    assert_eq!(rect(&list(&doc, 1)[1]), [16.0, 15.0, 56.0, 55.0], "shifted onto the page it joined");
+}
+
+/// Review on #9117: a reply listed in `/Annots` through a reference to a reference (`V → R`, which
+/// ISO 32000-2 §7.3.10 allows) moves with its comment: its geometry and `/P` are updated, so it
+/// does not stay at its old place on the page the comment leaves.
+#[test]
+fn a_reply_listed_through_an_alias_moves_with_its_comment() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let r = add_reply(&mut doc, 0, n, "a reply", "Bob", &meta("r")).unwrap();
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    let reply = entries[r].as_ref().expect("the reply is a reference");
+    let alias = doc.add(Object::Ref(reply));
+    entries[r] = Object::Ref(alias);
+    set_annots(&mut doc, p, entries).unwrap();
+    let before = rect(&list(&doc, 0)[r]);
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    assert!(on(0, "r").is_none(), "the reply leaves the page with its comment");
+    let reply = on(1, "r").expect("the reply moved");
+    assert_eq!(reply.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "/P names the page it joined");
+    assert_eq!(rect(&reply), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved too");
+}
+
+/// Review on #9117: a comment listed through an alias (`V -> R`) moves too, and the pop-up it owns
+/// through another alias moves with it.
+#[test]
+fn a_comment_listed_through_an_alias_moves_with_its_popup() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    let note = entries[n].as_ref().expect("the note is a reference");
+    let (_, note_dict) = annot_ref(&mut doc, 0, n).unwrap();
+    let popup = annot_dict(&doc, note_dict).reference(b"Popup").expect("the note's own pop-up");
+    let popup_alias = doc.add(Object::Ref(popup));
+    doc.update_dict(note_dict, |d| d.set(b"Popup".to_vec(), Object::Ref(popup_alias))).unwrap();
+    let slot = entries.iter().position(|e| e.as_ref() == Some(popup)).expect("the pop-up is listed");
+    entries[slot] = Object::Ref(popup_alias);
+    let note_alias = doc.add(Object::Ref(note));
+    entries[n] = Object::Ref(note_alias);
+    set_annots(&mut doc, p, entries).unwrap();
+    let before = rect(&list(&doc, 0)[n]);
+    let popup_before = rect(&list(&doc, 0)[slot]);
+
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    let note = on(1, "n").expect("the note listed through an alias moved");
+    assert_eq!(rect(&note), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved");
+    assert_eq!(note.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "/P names the page it joined");
+    let popup = list(&doc, 1).into_iter().find(|d| d.name(b"Subtype") == Some(b"Popup".as_slice())).expect("its pop-up moved");
+    assert_eq!(
+        rect(&popup),
+        [popup_before[0] + 10.0, popup_before[1] - 5.0, popup_before[2] + 10.0, popup_before[3] - 5.0],
+        "the pop-up listed through an alias moved too"
+    );
+    assert_eq!(popup.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "and took the page it joined");
+}
+
+/// Review on #9117: a same-page move leaves a `/Popup` that names another annotation where it is,
+/// as the cross-page move and deletion do.
+#[test]
+fn a_same_page_move_leaves_a_foreign_popup_where_it_is() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let stamp = annots(&doc, page_refs(&doc).unwrap()[1]).iter().find_map(Object::as_ref).expect("the stamp on page 2");
+    let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+    doc.update_dict(note, |d| d.set(b"Popup".to_vec(), Object::Ref(stamp))).unwrap();
+    move_annotation(&mut doc, 0, n, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let after = list(&doc, 1).into_iter().find(|d| d.name(b"Subtype") == Some(b"Stamp".as_slice())).expect("the stamp stays");
+    assert_eq!(rect(&after), [100.0, 100.0, 200.0, 150.0], "neither shifted nor given the note's page");
+    assert_eq!(after.get(b"P"), None, "still no /P");
+}
+
+/// Review on #9117: a coordinate the file gives as an indirect number inside the geometry array
+/// moves too (ISO 32000-2 §7.3.10 lets any object be indirect).
+#[test]
+fn a_move_shifts_an_indirect_number_inside_the_geometry() {
+    let mut doc = fixture();
+    let (_, square) = annot_ref(&mut doc, 0, 0).unwrap();
+    let x = doc.add(Object::Real(10.0));
+    let array = doc.add(Object::Array(vec![Object::Ref(x), Object::Int(10), Object::Int(50), Object::Int(50)]));
+    doc.update_dict(square, |d| d.set(b"Rect".to_vec(), Object::Ref(array))).unwrap();
+    move_annotation(&mut doc, 0, 0, 5.0, 7.0, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    let rect = d.get(b"Rect").expect("a rect");
+    let resolved = doc.resolve(rect);
+    let arr = resolved.as_array().expect("the rect moved");
+    let values: Vec<f64> = arr.iter().map(|v| doc.resolve(v).as_f64().expect("a number")).collect();
+    assert_eq!(values, [15.0, 17.0, 55.0, 57.0], "every coordinate moved, the indirect one included");
+}
+
+/// Review on #9117: a reply can be listed on another page than its comment, and the readers keep
+/// the link (`summaries`). Moving the comment takes that reply too, and a locked one on another
+/// page holds the move.
+#[test]
+fn a_thread_listed_on_another_page_moves_whole_and_a_locked_reply_holds_it() {
+    let three_pages = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+        ])
+    };
+    let with_thread = |locked: bool| {
+        let mut doc = three_pages();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let r = add_annotation(&mut doc, &new(1, Shape::Note { at: [200.0, 200.0], icon: NoteIcon::Note }), &meta("r")).unwrap();
+        let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+        let (_, reply) = annot_ref(&mut doc, 1, r).unwrap();
+        doc.update_dict(reply, |d| d.set(b"IRT".to_vec(), Object::Ref(note))).unwrap();
+        if locked {
+            set_locked(&mut doc, 1, r, true).unwrap();
+        }
+        let before = rect(&list(&doc, 1)[r]);
+        (doc, n, before)
+    };
+
+    let (mut doc, n, before) = with_thread(false);
+    move_annotation_to_page(&mut doc, 0, n, 2, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let on = |page: usize, nm: &str| list(&doc, page).into_iter().find(|d| text(d, b"NM") == nm);
+    assert!(on(0, "n").is_none() && on(1, "r").is_none(), "no page keeps the thread");
+    assert!(on(2, "n").is_some(), "the comment moved");
+    let reply = on(2, "r").expect("the reply on another page moved too");
+    assert_eq!(reply.reference(b"P"), Some(page_refs(&doc).unwrap()[2]), "/P names the page it joined");
+    assert_eq!(rect(&reply), [before[0] + 10.0, before[1] - 5.0, before[2] + 10.0, before[3] - 5.0], "its geometry moved too");
+
+    let (mut doc, n, _) = with_thread(true);
+    let before = format!("{:?}", list(&doc, 1));
+    assert!(move_annotation_to_page(&mut doc, 0, n, 2, 10.0, -5.0, &meta("m")).is_err(), "a locked reply on another page holds the move");
+    assert_eq!(format!("{:?}", list(&doc, 1)), before, "nothing moved");
+}
+
+/// Review on #9117: the comments tool shows a group (`/RT /Group`) as one comment under its
+/// primary's id, so dragging it onto another page takes its ordinary member too, and a locked
+/// member holds the move. Deletion still leaves the members behind (`own_deletion`).
+#[test]
+fn a_group_moves_to_another_page_with_its_member_and_a_locked_member_holds_it() {
+    let pair = |locked: bool| {
+        let mut doc = fixture();
+        let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+        let q = [72.0, 712.0, 200.0, 712.0, 72.0, 700.0, 200.0, 700.0];
+        let h = add_annotation(&mut doc, &new(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![q] }), &meta("h")).unwrap();
+        let (_, primary) = annot_ref(&mut doc, 0, n).unwrap();
+        let (_, member) = annot_ref(&mut doc, 0, h).unwrap();
+        doc.update_dict(member, |d| {
+            d.set(b"IRT".to_vec(), Object::Ref(primary));
+            d.set(b"RT".to_vec(), Object::name("Group"));
+        })
+        .unwrap();
+        if locked {
+            set_locked(&mut doc, 0, h, true).unwrap();
+        }
+        (doc, n)
+    };
+
+    let (mut doc, n) = pair(false);
+    move_annotation_to_page(&mut doc, 0, n, 1, 5.0, 7.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let note = |page: usize| list(&doc, page).into_iter().find(|d| text(d, b"NM") == "n");
+    let member = |page: usize| list(&doc, page).into_iter().find(|d| d.name(b"Subtype") == Some(b"Highlight"));
+    assert!(note(0).is_none() && member(0).is_none(), "the page it left keeps neither the group nor its member");
+    let primary = note(1).expect("the primary moved");
+    let member = member(1).expect("the group's member moved with its primary");
+    assert_eq!(primary.reference(b"P"), Some(page_refs(&doc).unwrap()[1]));
+    assert_eq!(member.reference(b"P"), Some(page_refs(&doc).unwrap()[1]));
+    assert_eq!(member.name(b"RT"), Some(b"Group".as_slice()));
+    assert_eq!(
+        member.reference(b"IRT").and_then(|r| doc.get(r).as_dict().map(|d| text(d, b"NM"))),
+        Some("n".into()),
+        "still grouped under its primary"
+    );
+
+    let (mut doc, n) = pair(true);
+    let before = format!("{:?}", list(&doc, 0));
+    assert!(move_annotation_to_page(&mut doc, 0, n, 1, 5.0, 7.0, &meta("m")).is_err(), "a locked member holds the move");
+    assert_eq!(format!("{:?}", list(&doc, 0)), before, "nothing moved");
+}
+
+/// Review on #9117: a group's members can form a chain, each `/RT /Group` member answering (`/IRT`)
+/// the one before. Moving the primary takes the whole chain, however long.
+#[test]
+fn a_group_chain_moves_whole_to_another_page() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let mut primary = annot_ref(&mut doc, 0, n).unwrap().1;
+    let chain = 8;
+    for i in 0..chain {
+        let y = 700.0 + i as f64;
+        let quads = vec![[72.0, y, 200.0, y, 72.0, y - 10.0, 200.0, y - 10.0]];
+        let h = add_annotation(&mut doc, &new(0, Shape::TextMarkup { kind: Markup::Highlight, quads }), &meta(&format!("m{i}"))).unwrap();
+        let (_, member) = annot_ref(&mut doc, 0, h).unwrap();
+        doc.update_dict(member, |d| {
+            d.set(b"IRT".to_vec(), Object::Ref(primary));
+            d.set(b"RT".to_vec(), Object::name("Group"));
+        })
+        .unwrap();
+        primary = member;
+    }
+    move_annotation_to_page(&mut doc, 0, n, 1, 5.0, 7.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let members = |page: usize| list(&doc, page).into_iter().filter(|d| d.name(b"Subtype") == Some(b"Highlight")).count();
+    assert_eq!(members(0), 0, "the page it left keeps no member of the chain");
+    assert_eq!(members(1), chain, "every member of the chain moved with its primary");
+}
+
+/// Review on #9117: an inline group member has no reference to collect, but the pop-up it owns
+/// (`/Popup`, with no `/Parent`) still goes with it: its geometry and `/P` follow too.
+#[test]
+fn an_inline_group_members_popup_moves_with_it() {
+    let mut doc = fixture();
+    let n = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Note }), &meta("n")).unwrap();
+    let (_, note) = annot_ref(&mut doc, 0, n).unwrap();
+    let mut popup = Dict::new();
+    popup.set(b"Type".to_vec(), Object::name("Annot"));
+    popup.set(b"Subtype".to_vec(), Object::name("Popup"));
+    popup.set(b"Rect".to_vec(), num_array(&[240.0, 240.0, 340.0, 340.0]));
+    let popup = doc.add(Object::Dict(popup));
+    let mut member = Dict::new();
+    member.set(b"Type".to_vec(), Object::name("Annot"));
+    member.set(b"Subtype".to_vec(), Object::name("Text"));
+    member.set(b"Rect".to_vec(), num_array(&[200.0, 200.0, 220.0, 220.0]));
+    member.set(b"IRT".to_vec(), Object::Ref(note));
+    member.set(b"RT".to_vec(), Object::name("Group"));
+    member.set(b"Popup".to_vec(), Object::Ref(popup));
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    entries.push(Object::Dict(member));
+    entries.push(Object::Ref(popup));
+    set_annots(&mut doc, p, entries).unwrap();
+    move_annotation_to_page(&mut doc, 0, n, 1, 10.0, -5.0, &meta("m")).unwrap();
+    let doc = reopen(&doc);
+    let moved = list(&doc, 1)
+        .into_iter()
+        .filter(|d| d.name(b"Subtype") == Some(b"Popup"))
+        .find(|d| rect(d) == [250.0, 235.0, 350.0, 335.0])
+        .expect("the member's pop-up moved with it, shifted");
+    assert_eq!(moved.reference(b"P"), Some(page_refs(&doc).unwrap()[1]), "/P names the page it joined");
+}
+
+#[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
     let r = add_annotation(&mut doc, &new(0, Shape::Rectangle { rect: [10.0, 10.0, 110.0, 60.0] }), &meta("r")).unwrap();

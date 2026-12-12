@@ -1440,6 +1440,37 @@ fn the_saved_stamp_is_centred_on_the_click_on_zoomed_page_two() {
     assert!(((left + right) * 0.5 - 180.0).abs() < 1.0 && ((bottom + top) * 0.5 - 300.0).abs() < 1.0, "saved /Rect {:?}", stamp.rect);
 }
 
+/// #9117: a stamp dragged onto the next page moves there, and is saved on the page it was dropped on.
+#[test]
+fn a_stamp_dragged_onto_the_next_page_moves_there() {
+    let mut h = open(two_pages_pdf(), "100", false);
+    h.state_mut().quick_tool = QuickTool::Stamp(StampKind::DynApproved);
+    h.run_steps(4);
+    let (one, two) = {
+        let v = &h.state().views[0];
+        (v.page_screen_rect(0).expect("page 1 on screen"), v.page_screen_rect(1).expect("page 2 on screen"))
+    };
+    // Place the stamp well inside page 1.
+    let placed = one.min + egui::vec2(one.width() * 0.5, one.height() * 0.7);
+    mouse_click(&mut h, placed);
+    assert_eq!(stamp_pages(&h), vec![0]);
+    // Drag it to the middle of page 2.
+    let to = two.min + egui::vec2(two.width() * 0.5, two.height() * 0.5);
+    mouse_drag(&mut h, placed, to - placed);
+    assert_eq!(stamp_pages(&h), vec![1], "the stamp moves to the page it was dropped on");
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let stamp = doc.info.annotations.iter().find(|a| a.subtype == "Stamp").expect("the stamp");
+    let [left, bottom, right, top] = stamp.rect;
+    assert!(
+        ((left + right) * 0.5 - 150.0).abs() < 3.0 && ((bottom + top) * 0.5 - 200.0).abs() < 3.0,
+        "at the middle of page 2 where it was dropped: {:?}",
+        stamp.rect
+    );
+    assert_eq!(app.views[0].session.comments.primary(), Some((1, stamp.index)), "it stays selected where it landed");
+    assert_eq!(doc.can_undo(), Some("Move comment"), "one undo step");
+}
+
 /// Where pages touch (the gaps hidden), a press on the row they share is the first page's: a stamp
 /// clicked there lands on page 1. The second page used to take the press over.
 #[test]
