@@ -278,10 +278,13 @@ fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
         }
     }
     rows.sort_by(|a, b| row_centre(a).total_cmp(&row_centre(b)));
-    // Rows on one baseline (each within the tolerance of its neighbour) read left to right.
+    // Rows on one baseline read left to right: a run of rows each within the tolerance of the
+    // run's first row, not of its neighbour, since neighbours can chain down the page (three rows
+    // each a little lower than the last) and the first and last of such a chain are not on one
+    // baseline.
     let mut start = 0;
     for i in 1..=rows.len() {
-        let same_baseline = match (rows.get(i - 1), rows.get(i)) {
+        let same_baseline = match (rows.get(start), rows.get(i)) {
             (Some(p), Some(q)) => (row_centre(q) - row_centre(p)).abs() <= ROW_CENTRE_TOLERANCE * row_height(p).min(row_height(q)),
             _ => false,
         };
@@ -891,6 +894,28 @@ mod tests {
         let leader = [row(1, 0, 13, 10, 4, "-"), row(2, 200, 0, 60, 30, "12.28in")].concat();
         let rows = group_into_rows(parse_tsv(&leader));
         assert_eq!(rows.iter().map(Line::text).collect::<Vec<_>>(), ["- 12.28in"], "{rows:?}");
+    }
+
+    /// Rows on one baseline read left to right, but the baseline is the run's first row's: three
+    /// rows each a little lower than the one before, every neighbouring pair within the centre
+    /// tolerance but the first and last not, do not chain into one run and come back reversed.
+    /// Rows within the first row's tolerance still read left to right, and a row beyond it comes
+    /// after them. The boxes are the ones a review raised: one block per word, far apart.
+    #[test]
+    fn baseline_runs_do_not_chain_across_distinct_rows() {
+        let row =
+            |block: u32, left: u32, top: u32, w: u32, h: u32, text: &str| format!("5\t1\t{block}\t1\t1\t1\t{left}\t{top}\t{w}\t{h}\t90\t{text}\n");
+        let tsv = [row(1, 1000, 0, 40, 30, "top"), row(2, 500, 12, 40, 30, "middle"), row(3, 0, 24, 40, 30, "bottom")].concat();
+        let rows = group_into_rows(parse_tsv(&tsv));
+        let texts: Vec<String> = rows.iter().map(Line::text).collect();
+        assert_eq!(rows.len(), 3, "too far apart to join: {rows:?}");
+        let position = |t: &str| texts.iter().position(|x| x == t).unwrap();
+        assert!(position("top") < position("bottom"), "distinct rows keep top before bottom: {texts:?}");
+        assert!(position("middle") < position("bottom"), "{texts:?}");
+        // Two rows within the first row's tolerance read left to right whatever their centres.
+        let tsv = [row(1, 1000, 0, 40, 30, "right"), row(2, 0, 12, 40, 30, "left")].concat();
+        let texts: Vec<String> = group_into_rows(parse_tsv(&tsv)).iter().map(Line::text).collect();
+        assert_eq!(texts, ["left", "right"]);
     }
 
     /// A reading longer than the word cap is truncated at [`MAX_WORDS`] (a known limit, not an
