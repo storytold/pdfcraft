@@ -11,6 +11,7 @@ const JAPANESE: &str = "日本語の文字";
 const CHINESE: &str = "简体中文欢迎";
 const ARABIC: &str = "واحد اثنين";
 const TELUGU: &str = "తెలుగు ఫైల్";
+const TAMIL: &str = "தமிழ் கோப்பு";
 const DEVANAGARI: &str = "हिंदी पाठ सम्पादन";
 
 /// The embedded craft-i18n catalogs `code` reads (the shared one and PdfCraft's), one text; empty
@@ -158,6 +159,23 @@ fn telugu_ui_text_uses_craft_fonts() {
     let apart = layout_widths(&mut fonts, "క్\u{200c}ష");
     for (j, a) in joined.iter().zip(&apart) {
         assert!(j < a, "క్ష is one conjunct, narrower than క్‌ష: {j} vs {a}");
+    }
+}
+
+/// Built with a craft-fonts Tamil face, Tamil text has real glyphs in every family, and the Tamil
+/// face leads the proportional family when Tamil is the interface language.
+#[test]
+fn tamil_ui_text_uses_craft_fonts() {
+    let tamil: Vec<String> = pdfcraft_fonts::CRAFT_FONTS.iter().filter(|f| f.has_script("Taml")).map(|f| f.name()).collect();
+    if tamil.is_empty() {
+        eprintln!("skipping tamil_ui_text_uses_craft_fonts: no Taml face bundled (set CRAFT_FONTS_DIR with a Tamil face to run it)");
+        return;
+    }
+    let defs = definitions("ta");
+    assert_script_order(&defs, Lang::from_code("ta").is_some(), |name| tamil.iter().any(|face| face == name));
+    let mut fonts = Fonts::new(TextOptions::default(), defs);
+    for id in families() {
+        assert!(fonts.has_glyphs(&id, TAMIL), "{id:?} lacks {TAMIL}");
     }
 }
 
