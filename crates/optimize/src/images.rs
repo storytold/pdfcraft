@@ -126,7 +126,13 @@ impl Walk<'_> {
             }
         }
         let mut stack = vec![ctm];
-        for op in pdfcraft_content::parse(data).ops {
+        let parsed = pdfcraft_content::parse(data);
+        // Unreadable bytes the parser skipped may have held a drawing or a matrix change, so the
+        // images measured here may not be all of them, or not at their real size
+        if parsed.skipped > 0 {
+            self.complete = false;
+        }
+        for op in parsed.ops {
             let top = stack.last().copied().unwrap_or(ctm);
             match op.op.as_slice() {
                 b"q" => stack.push(top),
@@ -283,8 +289,8 @@ fn remaps_device_spaces(doc: &Document, resources: &Dict) -> bool {
 /// decode within its budget or is damaged partway, every image is given `INFINITY` (never
 /// resampled), since its largest use may be among those missed.
 pub fn effective_resolutions(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, f64> {
-    let Ok((images, ..)) = walk_pages(doc, pages, false, &mut |_| true) else { return HashMap::new() };
-    images.into_iter().map(|(r, image)| (r, image.ppi)).collect()
+    let Ok(walked) = walk_pages(doc, pages, false, &mut |_| true) else { return HashMap::new() };
+    walked.assume_missed_uses().images.into_iter().map(|(r, image)| (r, image.ppi)).collect()
 }
 
 /// An image's lowest-resolution placement, with dimensions from that same use.
@@ -305,17 +311,61 @@ pub struct ImageMeasurement {
 /// The lowest-ppi measurable placement, retaining its dimensions and counting unusable Form uses.
 /// On a tie the first placement wins. Dimensions must not be used when `ppi` is not finite.
 pub fn image_measurements(doc: &Document, pages: &[ObjRef]) -> HashMap<ObjRef, ImageMeasurement> {
-    let Ok((images, ..)) = walk_pages(doc, pages, true, &mut |_| true) else { return HashMap::new() };
-    images
+    let Ok(walked) = walk_pages(doc, pages, true, &mut |_| true) else { return HashMap::new() };
+    walked.assume_missed_uses().images
+}
+
+/// What [`measured_resolutions`] found for a set of pages.
+#[derive(Clone, Debug, Default)]
+pub struct Resolutions {
+    /// Each drawn image's lowest-ppi measurable placement over the uses the walk read, retaining
+    /// its dimensions and counting unusable Form uses. On a tie the first placement wins.
+    /// Dimensions must not be used when `ppi` is not finite. When `complete` is `false`, a use in
+    /// the content that wasn't read may be lower.
+    pub images: HashMap<ObjRef, ImageMeasurement>,
+    /// `true` when every page and form XObject was read in full; `false` when a stream failed to
+    /// decode or was damaged, the decode budget ran out, or form nesting or rewalks reached their
+    /// limit, so uses (or whole images) may have been missed.
+    pub complete: bool,
+}
+
+/// Like [`image_measurements`], and also reports whether every page and form XObject was read
+/// in full ([`Resolutions::complete`]).
+///
+/// Unlike [`image_measurements`] and [`effective_resolutions`], the images the walk did reach
+/// keep the measurement it recorded when `complete` is `false`; images drawn only inside
+/// unreadable or skipped content are absent from [`Resolutions::images`].
+pub fn measured_resolutions(doc: &Document, pages: &[ObjRef]) -> Resolutions {
+    match walk_pages(doc, pages, true, &mut |_| true) {
+        Ok(walked) => Resolutions { images: walked.images, complete: walked.complete },
+        Err(_) => Resolutions { images: HashMap::new(), complete: false },
+    }
 }
 
 /// What a walk of the pages found: each image's resolution, the images under remapped device
-/// spaces, and the references followed.
-type PagesWalked = (HashMap<ObjRef, ImageMeasurement>, HashSet<u32>, Read);
+/// spaces, the references followed, and whether every page and form was read in full.
+struct PagesWalked {
+    images: HashMap<ObjRef, ImageMeasurement>,
+    defaults: HashSet<u32>,
+    read: Read,
+    complete: bool,
+}
+
+impl PagesWalked {
+    /// Gives every image `INFINITY` (never resampled) and counts it as drawn under remapped device
+    /// spaces when the walk didn't read everything, since a use it missed may be larger or remapped.
+    fn assume_missed_uses(mut self) -> Self {
+        if !self.complete {
+            self.images.values_mut().for_each(|v| v.ppi = f64::INFINITY);
+            self.defaults.extend(self.images.keys().map(|r| r.num));
+        }
+        self
+    }
+}
 
 /// [`effective_resolutions`], the images drawn or listed where `/DefaultGray` or `/DefaultRGB` is
-/// in force, by object number (all of them when a use may have been missed), and the references
-/// followed to reach them.
+/// in force, by object number, the references followed to reach them, and whether every page and
+/// form was read in full. [`PagesWalked::assume_missed_uses`] makes this safe to resample with.
 ///
 /// `tick` hears how many pages are done, and stops the walk by returning false.
 fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn FnMut(usize) -> bool) -> Result<PagesWalked, OptimizeError> {
@@ -350,11 +400,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn 
         let unit = page.user_unit(doc);
         walk.content(&data, &res, holder, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), false);
     }
-    if !walk.complete {
-        walk.out.values_mut().for_each(|v| v.ppi = f64::INFINITY);
-        walk.defaults.extend(walk.out.keys().map(|r| r.num));
-    }
-    Ok((walk.out, walk.defaults, walk.read))
+    Ok(PagesWalked { images: walk.out, defaults: walk.defaults, read: walk.read, complete: walk.complete })
 }
 
 /// Whether image `r` is one [`one_bit`] may make grey: eight-bit `DeviceRGB`, not in an image codec.
@@ -1426,7 +1472,8 @@ pub(crate) fn run(
     progress: &mut dyn FnMut(Stage) -> bool,
     budget: &mut ImageBudget,
 ) -> Result<(), OptimizeError> {
-    let (ppi, mut defaults, read) = walk_pages(doc, pages, false, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?;
+    let PagesWalked { images: ppi, mut defaults, read, .. } =
+        walk_pages(doc, pages, false, &mut |done| progress(Stage::Reading { done, total: pages.len() }))?.assume_missed_uses();
     // Black-and-white RGB becomes grey, which default colour spaces would draw otherwise, and an
     // indexed image's palette says which of its samples a resampled one keeps, which they may
     // change: one used where the walk didn't look may be drawn so.
