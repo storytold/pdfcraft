@@ -96,9 +96,11 @@ impl Session {
         let id = DocId(self.next_id);
         let mut document = prepared.document;
         document.id = id;
-        // Trust or the interface language may have changed while it was prepared on another
-        // thread.
-        if !Arc::ptr_eq(&document.trust, &self.trust) {
+        // Trust, the clock or the interface language may have changed while it was prepared on
+        // another thread.
+        let clock_changed = !Self::same_clock(document.clock, self.clock());
+        document.clock = self.clock();
+        if !Arc::ptr_eq(&document.trust, &self.trust) || clock_changed {
             document.captions = self.captions.clone();
             Self::revalidate(&mut document, self.trust.clone());
         } else if *document.captions != *self.captions {

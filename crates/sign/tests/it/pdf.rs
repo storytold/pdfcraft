@@ -2464,6 +2464,92 @@ fn a_revocation_the_evidence_states_counts_after_its_window_closes() {
     assert_eq!(s.status, Status::Valid, "{:?}", s.details);
 }
 
+/// Evidence outside its window is read for the signer's own entry: in an OCSP response, the one
+/// whose CertID names the signer and its issuer, not the first with the signer's serial.
+#[test]
+fn a_stale_ocsp_response_is_read_for_the_signers_own_entry() {
+    use crate::crypto::signed_ocsp;
+    use pdfcraft_sign::dss::{self, Evidence};
+    use pdfcraft_sign::{DigestAlg, der::tag};
+    let t = |year, month, day| Time { year, month, day, hour: 0, minute: 0, second: 0 };
+    let id = signer_id(t(2020, 1, 1), t(9999, 1, 1));
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
+    let cert_id = |issuer_name: &[u8]| {
+        der::seq(&[
+            &DigestAlg::Sha1.algorithm(),
+            &der::octets(&DigestAlg::Sha1.digest(&[issuer_name])),
+            &der::octets(&DigestAlg::Sha1.digest(&[&id.certificate.public_key.key_bits()])),
+            &der::uint(&id.certificate.serial),
+        ])
+    };
+    let single =
+        |cert_id: &[u8], status: &[u8], this: Time, next: Time| der::seq(&[cert_id, status, &this.encode(), &der::tlv(tag::ctx(0), &next.encode())]);
+    // Another issuer's certificate with the same serial, answered earlier; then the signer's,
+    // revoked on 1 June, answered in August.
+    let other = single(&cert_id(b"another issuer"), &der::tlv(tag::ctx_prim(0), &[]), t(2026, 1, 1), t(2026, 2, 1));
+    let own = single(&cert_id(&id.certificate.issuer.raw), &der::tlv(tag::ctx(1), &t(2026, 6, 1).encode()), t(2026, 8, 1), t(2026, 9, 1));
+    let responder = der::tlv(tag::ctx(1), &id.certificate.subject.raw);
+    let response = signed_ocsp(&id.key, &responder, None, &[other, own].concat(), t(2026, 8, 1));
+    let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: vec![response], crls: Vec::new() }).unwrap();
+    let s = signatures(&open(&ltv), &ltv, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("revoked")), "{:?}", s.details);
+}
+
+/// A revocation only evidence outside its window states does not outweigh evidence that covers
+/// the judging time and reports the certificate good: a hold may have been lifted since.
+#[test]
+fn current_evidence_outweighs_a_revocation_only_stale_evidence_states() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let t = |year, month, day| Time { year, month, day, hour: 0, minute: 0, second: 0 };
+    let id = signer_id(t(2020, 1, 1), t(9999, 1, 1));
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
+    // Listed (held) on 1 June by a CRL current in August; not listed by one current now.
+    let old = self_crl(&id, t(2026, 8, 1), t(2026, 9, 1), t(2026, 6, 1));
+    let alg = id.key.signature_algorithm(pdfcraft_sign::DigestAlg::Sha256);
+    let tbs = der::seq(&[&der::int(1), &alg, &id.certificate.subject.raw, &t(2026, 10, 1).encode(), &t(9999, 1, 1).encode()]);
+    let sig = id.key.sign(pdfcraft_sign::DigestAlg::Sha256, &tbs).unwrap();
+    let current = der::seq(&[&tbs, &alg, &der::bit_string(&sig)]);
+    let judged = |crls: Vec<Vec<u8>>| {
+        let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls }).unwrap();
+        signatures(&open(&ltv), &ltv, &trust).into_iter().find(|s| s.signed).unwrap()
+    };
+    let s = judged(vec![old.clone(), current.clone()]);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    assert!(!s.details.iter().any(|d| d.message.contains("has been revoked")), "{:?}", s.details);
+    // Alone, the old list's entry still counts.
+    let s = judged(vec![old]);
+    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+}
+
+/// A field's document timestamp that a later revision rewrote still gives the time it proves:
+/// it is read as it was signed, as when it is validated itself.
+#[test]
+fn a_rewritten_field_timestamp_still_sets_the_judging_time() {
+    let t = |month, day| Time { year: 2026, month, day, hour: 0, minute: 0, second: 0 };
+    let id = signer_id(t(10, 3), t(11, 1));
+    let tsa = TestTsa { id: tsa_id(), time: t(10, 15) };
+    let trust = TrustStore { certs: vec![id.certificate.clone(), tsa.id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20261010120000Z".into(), ..opts() }).unwrap();
+    let (stamped, value) = timestamped_in_a_field(&signed, &tsa);
+    let says_stamp = |bytes: &[u8]| {
+        let s = signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp && s.field != "Timestamp_1").unwrap();
+        s.details.iter().any(|d| d.message.contains("earliest trusted document timestamp"))
+    };
+    assert!(says_stamp(&stamped));
+    // A later revision makes the field's value read as an ordinary signature.
+    let rewritten = edit_after(&stamped, |doc| {
+        doc.update_dict(value, |d| {
+            d.set(b"Type".to_vec(), Object::name("Sig"));
+            d.set(b"SubFilter".to_vec(), Object::name("adbe.pkcs7.detached"));
+        })
+        .unwrap();
+    });
+    assert!(says_stamp(&rewritten));
+}
+
 /// A signature that a trusted document timestamp covers is judged at that timestamp's time (the
 /// earliest, when several cover it): it proves the signature existed then, so a certificate that
 /// has expired since does not make the signature unknown (#7929).
@@ -2732,8 +2818,14 @@ fn a_windows_store_identity_signs_with_its_issuers() {
 /// Documenso-style: an AcroForm signature field `Timestamp_1` whose `/V` is the document
 /// timestamp dictionary (`/Type /DocTimeStamp`, `/SubFilter /ETSI.RFC3161`).
 fn fixture_timestamped_in_a_field(tsa: &TestTsa) -> Vec<u8> {
+    timestamped_in_a_field(&fixture(), tsa).0
+}
+
+/// `source` with a document timestamp held by a new signature field, `Timestamp_1`, and the
+/// object that holds the timestamp's dictionary.
+fn timestamped_in_a_field(source: &[u8], tsa: &TestTsa) -> (Vec<u8>, ObjRef) {
     let mut value_num = 0;
-    let base = edit_after(&fixture(), |doc| {
+    let base = edit_after(source, |doc| {
         let field = doc.add(Object::Null);
         // `timestamp_document` adds its dictionary next.
         value_num = field.num + 1;
@@ -2765,7 +2857,7 @@ fn fixture_timestamped_in_a_field(tsa: &TestTsa) -> Vec<u8> {
     let stamped = pdfcraft_sign::timestamp_document(&open(&base), tsa, "D:20261006120000Z").unwrap();
     let held = open(&stamped).get(pdfcraft_cos::ObjRef { num: value_num, generation: 0 });
     assert_eq!(held.as_dict().and_then(|d| d.name(b"Type")), Some(&b"DocTimeStamp"[..]), "the field holds the timestamp");
-    stamped
+    (stamped, pdfcraft_cos::ObjRef { num: value_num, generation: 0 })
 }
 
 #[test]

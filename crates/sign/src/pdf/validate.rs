@@ -138,7 +138,7 @@ fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option
 
 /// The revision in which this signature or timestamp first appeared (when an earlier revision
 /// already holds it), or the current document.
-fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
+pub(super) fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
     let ends = context.doc.revision_ends();
     if ends.len() > 1 {
         for &end in &ends[..ends.len() - 1] {
@@ -154,14 +154,21 @@ fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Documen
     (context.doc.clone(), v.clone())
 }
 
-/// Validate a signature field's dictionary `v` and record the verdict in `context.info`. A document
-/// timestamp from a trusted authority gives back the time it proves.
-pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) -> Option<Stamp> {
-    let (sig_doc, sig_v) = earliest_signed_dict(&context, v);
+/// Whether field value `v`, first signed as `signed_v` ([`earliest_signed_dict`]), is a document
+/// timestamp: as it was signed, or as it is now.
+pub(super) fn holds_doc_timestamp(v: &Dict, signed_v: &Dict) -> bool {
+    is_doc_timestamp(signed_v) || is_doc_timestamp(v)
+}
+
+/// Validate a signature field's dictionary `v`, first signed as `signed` ([`earliest_signed_dict`]),
+/// and record the verdict in `context.info`. A document timestamp from a trusted authority gives
+/// back the time it proves.
+pub(super) fn validate_as_signed(context: SignatureValidation<'_>, v: &Dict, signed: (Document, Dict)) -> Option<Stamp> {
+    let (sig_doc, sig_v) = signed;
     // A document timestamp can also be the value of a signature field (Documenso writes
     // `Timestamp_1` that way). Its `/Contents` is a bare RFC 3161 token, not a signature over the
     // document, so it must not be read as one.
-    if is_doc_timestamp(&sig_v) || is_doc_timestamp(v) {
+    if holds_doc_timestamp(v, &sig_v) {
         context.info.sub_filter = Some("ETSI.RFC3161".to_string());
         context.info.doc_timestamp = true;
         context.info.timestamp = true;
@@ -672,8 +679,11 @@ fn check_dss_revocation(
     let issuer =
         info.chain.get(1).or_else(|| pool.iter().find(|c| c.subject.raw == signer.issuer.raw && signer.signed_by(&c.public_key))).unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
-    // contradicts a revocation.
+    // contradicts a revocation. A revocation only evidence outside its window states counts when
+    // no evidence covering `at` reports the certificate good: a hold can be lifted, and the newer
+    // evidence then no longer lists it, so it must not be outweighed by the older.
     let mut revoked = None;
+    let mut stale = None;
     let mut covered = false;
     let mut sources = Vec::new();
     let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
@@ -688,9 +698,8 @@ fn check_dss_revocation(
             RevocationStatus::Good => covered = true,
             // Outside its window, the list is read as of when it was issued.
             RevocationStatus::Unknown => {
-                if let Some(when) = stale_counts.then(|| stated_revocation(list.check(signer, issuer, list.this_update), at)).flatten() {
-                    revoked = Some(when);
-                    break;
+                if stale.is_none() && stale_counts {
+                    stale = stated_revocation(list.check(signer, issuer, list.this_update), at);
                 }
             }
         }
@@ -710,16 +719,18 @@ fn check_dss_revocation(
                 // Outside its window, the response is read as of when it was produced for the
                 // signer's certificate.
                 RevocationStatus::Unknown => {
-                    let issued = resp.responses.iter().find(|r| same_serial(&r.cert_id.serial, &signer.serial)).map(|r| r.this_update);
-                    if let Some(when) = issued.filter(|_| stale_counts).and_then(|t| stated_revocation(resp.check(signer, issuer, t), at)) {
-                        revoked = Some(when);
-                        break;
+                    if stale.is_none() && stale_counts {
+                        let issued = resp.response_for(signer, issuer).map(|r| r.this_update);
+                        stale = issued.and_then(|t| stated_revocation(resp.check(signer, issuer, t), at));
                     }
                 }
             }
         }
         cut |= ocsps.cut;
     }
+    // Evidence past a cap may report the certificate good, so a stale revocation then proves
+    // nothing either way.
+    let revoked = revoked.or(stale.filter(|_| !covered && !cut));
     match revoked {
         Some(at) => {
             info.status = Status::Invalid;
@@ -756,18 +767,6 @@ fn stated_revocation(status: crate::revocation::RevocationStatus, at: Time) -> O
         crate::revocation::RevocationStatus::Revoked { at: when } if when <= at => Some(when),
         _ => None,
     }
-}
-
-/// Whether two certificate serial numbers are the same number (a DER sign byte aside), as the
-/// revocation checks compare them.
-fn same_serial(a: &[u8], b: &[u8]) -> bool {
-    fn strip(s: &[u8]) -> &[u8] {
-        match s {
-            [0, rest @ ..] if !rest.is_empty() => rest,
-            v => v,
-        }
-    }
-    strip(a) == strip(b)
 }
 
 /// Validate a standalone or field document timestamp dictionary (`/ETSI.RFC3161`): the token must

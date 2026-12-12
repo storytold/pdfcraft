@@ -1,7 +1,10 @@
 use std::rc::Rc;
 
 use super::types::{Detail, Modification, Status, TrustStore};
-use super::validate::{Judging, SignatureValidation, current_time, is_doc_timestamp, validate_doc_timestamp, validate_into};
+use super::validate::{
+    Judging, SignatureValidation, current_time, earliest_signed_dict, holds_doc_timestamp, is_doc_timestamp, validate_as_signed,
+    validate_doc_timestamp,
+};
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo, Time};
 
 /// Digests of signed byte ranges (and parsed signed revisions), kept across revalidations of
@@ -517,20 +520,27 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
     let mut stamps = Vec::new();
     let mut stamped: HashMap<usize, SignatureInfo> = HashMap::new();
     let mut stamped_values: HashSet<ObjRef> = HashSet::new();
+    // Each value's dictionary as first signed, found once: whether it is a document timestamp is
+    // read there too, so one a later revision rewrote still gives its time.
+    let mut pending: HashMap<usize, (Dict, (Document, Dict))> = HashMap::new();
     for (i, f) in fields.iter().enumerate() {
         if let Some(v_ref) = f.dict.get(b"V").and_then(Object::as_ref) {
             field_values.insert(v_ref);
         }
-        let Some(v) = f.signature(doc).filter(is_doc_timestamp) else { continue };
+        // A repeat of a value is skipped before its dictionary is copied.
         if shared_value(doc, f).is_some_and(|r| !stamped_values.insert(r)) {
             continue;
         }
+        let Some(v) = f.signature(doc) else { continue };
         let mut info = field_row(doc, &pages, f, true);
-        stamps.extend(validate_into(
-            SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &early },
-            &v,
-        ));
-        stamped.insert(i, info);
+        let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &early };
+        let signed = earliest_signed_dict(&context, &v);
+        if holds_doc_timestamp(&v, &signed.1) {
+            stamps.extend(validate_as_signed(context, &v, signed));
+            stamped.insert(i, info);
+        } else {
+            pending.insert(i, (v, signed));
+        }
     }
     // Standalone document timestamps (ISO 32000-2 §12.8.2.2) live outside AcroForm fields.
     let mut standalone = Vec::new();
@@ -574,21 +584,19 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
             out.push(own);
             continue;
         }
-        let info = match stamped.remove(&i) {
-            Some(info) => info,
-            None => {
-                let v = f.signature(doc);
-                let mut info = field_row(doc, &pages, f, v.is_some());
-                // A value that was a document timestamp only in the revision it was signed in is
-                // judged here, too late to set the time of the others: they are judged without it.
-                if let Some(v) = v {
-                    validate_into(
-                        SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &when },
-                        &v,
-                    );
-                }
+        let info = match (stamped.remove(&i), pending.remove(&i)) {
+            (Some(info), _) => info,
+            (None, Some((v, signed))) => {
+                let mut info = field_row(doc, &pages, f, true);
+                validate_as_signed(
+                    SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &when },
+                    &v,
+                    signed,
+                );
                 info
             }
+            // No signature: a repeat of a value was copied above.
+            (None, None) => field_row(doc, &pages, f, false),
         };
         if let Some(r) = shared {
             judged.insert(r, out.len());

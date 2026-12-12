@@ -39,7 +39,8 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   TSA's time is reported as an unverified timestamp, and the signer's own claimed time (CMS
   signingTime, else `/M`) is kept in `SignatureInfo::signing_time` for display only; neither is
   used as the validation time. In both cases, a revocation the `/DSS` evidence states still counts
-  after the evidence's window has closed. `timestamp::respond` is the TSA-side signer behind the
+  after the evidence's window has closed, unless evidence covering the judging time reports the
+  certificate good (a hold may have been lifted). `timestamp::respond` is the TSA-side signer behind the
   deterministic test authority.
 - **Document timestamps and LTV:** `timestamp_document` appends a standalone RFC 3161
   document timestamp (`/ETSI.RFC3161`) covering the whole file; validation discovers and

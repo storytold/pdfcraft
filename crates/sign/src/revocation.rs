@@ -160,6 +160,14 @@ impl CertId {
             serial: cert.serial.clone(),
         }
     }
+
+    /// Whether this `CertID` names `cert` as issued by `issuer`: its hashes recompute and its
+    /// serial is `cert`'s.
+    pub fn names(&self, cert: &Certificate, issuer: &Certificate) -> bool {
+        self.hash_alg.digest(&[&cert.issuer.raw]) == self.issuer_name_hash
+            && self.hash_alg.digest(&[&issuer.public_key.key_bits()]) == self.issuer_key_hash
+            && strip(&self.serial) == strip(&cert.serial)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +203,11 @@ pub struct OcspResponse {
 }
 
 impl OcspResponse {
+    /// The `SingleResponse` for `cert` as issued by `issuer`: the first whose `CertID` names it.
+    pub fn response_for(&self, cert: &Certificate, issuer: &Certificate) -> Option<&SingleResponse> {
+        self.responses.iter().find(|r| r.cert_id.names(cert, issuer))
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<OcspResponse, SignError> {
         use craft_pkcs7::revocation as shared;
         let parsed = shared::OcspResponse::parse(bytes).map_err(crate::der::app_error)?.into_parts();
@@ -355,13 +368,7 @@ impl OcspResponse {
         if !verify_signature(&self.tbs, &self.sig_alg, &self.signature, &responder.public_key) {
             return RevocationStatus::Unknown;
         }
-        // Find the SingleResponse for this certificate: the CertID hashes must recompute.
-        let single = self.responses.iter().find(|r| {
-            let name_hash = r.cert_id.hash_alg.digest(&[&cert.issuer.raw]);
-            let key_hash = r.cert_id.hash_alg.digest(&[&issuer.public_key.key_bits()]);
-            name_hash == r.cert_id.issuer_name_hash && key_hash == r.cert_id.issuer_key_hash && strip(&r.cert_id.serial) == strip(&cert.serial)
-        });
-        let Some(single) = single else { return RevocationStatus::Unknown };
+        let Some(single) = self.response_for(cert, issuer) else { return RevocationStatus::Unknown };
         if !valid_in_window(single.this_update, single.next_update, at) {
             return RevocationStatus::Unknown;
         }

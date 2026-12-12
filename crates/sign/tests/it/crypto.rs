@@ -360,7 +360,7 @@ pub(crate) fn ocsp(issuer: &pkcs12::DigitalId, status: RevocationStatus, this: T
 
 /// A successful OCSP response holding `single`, signed with `key` and naming its responder by
 /// `responder_id`, with `certs` (the encoded `[0]` field) if given.
-fn signed_ocsp(key: &pdfcraft_sign::PrivateKey, responder_id: &[u8], certs: Option<&[u8]>, single: &[u8], at: Time) -> Vec<u8> {
+pub(crate) fn signed_ocsp(key: &pdfcraft_sign::PrivateKey, responder_id: &[u8], certs: Option<&[u8]>, single: &[u8], at: Time) -> Vec<u8> {
     let tbs = der::seq(&[responder_id, &at.encode(), &der::seq(&[single])]);
     let alg = key.signature_algorithm(DigestAlg::Sha256);
     let sig = key.sign(DigestAlg::Sha256, &tbs).unwrap();

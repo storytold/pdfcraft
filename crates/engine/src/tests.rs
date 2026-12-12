@@ -5963,6 +5963,19 @@ fn signatures_are_judged_at_the_sessions_clock() {
     };
     assert_eq!(status(Session::new().with_clock(|| 1_800_000_000)), SignatureStatus::Valid);
     assert_ne!(status(Session::new().with_clock(|| 2_208_988_800)), SignatureStatus::Valid);
+    // A document already open is judged again when the session's clock changes.
+    let mut early = Session::new().with_clock(|| 1_800_000_000);
+    let open_id = early.open("signed.pdf", None, signed.clone(), None).unwrap();
+    early.set_trusted_certificates(vec![digital_id.certificate.clone()]);
+    assert_eq!(early.get(open_id).unwrap().signatures[0].status, SignatureStatus::Valid);
+    let late = early.with_clock(|| 2_208_988_800);
+    assert_ne!(late.get(open_id).unwrap().signatures[0].status, SignatureStatus::Valid);
+    // So is one prepared under another session's clock and committed to this one.
+    let prepared = Session::new().with_clock(|| 1_800_000_000).prepare_open("signed.pdf", None, signed.clone(), None).unwrap();
+    let mut late = Session::new().with_clock(|| 2_208_988_800);
+    late.set_trusted_certificates(vec![digital_id.certificate.clone()]);
+    let committed = late.commit_open(prepared);
+    assert_ne!(late.get(committed).unwrap().signatures[0].status, SignatureStatus::Valid);
 }
 
 #[test]
