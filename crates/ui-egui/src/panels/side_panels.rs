@@ -221,6 +221,18 @@ fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
     workspace.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map(|window| window.rect)
 }
 
+/// Gives the toolbar's column one step when it has none. The toolbar is as wide as a whole number of its rail's
+/// columns (its steps), and only a column with steps is sized by its content; a layout saved before the toolbar had
+/// steps restores its column without them, and its window then resizes freely, past the rail and to a sliver that
+/// cuts the rail off. A refused change (a locked layout) leaves the column as it is.
+pub(crate) fn keep_toolbar_stepped(workspace: &mut Workspace<PanelId>) {
+    let layout = workspace.layout();
+    let unstepped = layout.place(&PanelId::Toolbar).and_then(|place| layout.column(&place).map(|column| column.steps.is_none())).unwrap_or(false);
+    if unstepped {
+        drop(workspace.apply(Action::set_column_steps(PanelId::Toolbar, 1), false, permissions));
+    }
+}
+
 /// Moves the floating toolbar's window to `rect`. A refused move (a locked layout) leaves it where it is.
 fn move_toolbar(app: &mut PdfCraftApp, rect: egui::Rect) {
     drop(Arc::make_mut(&mut app.dock).apply(Action::move_floating(PanelId::Toolbar, rect), false, permissions));
@@ -742,11 +754,15 @@ fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<()
 
 /// Shows or hides `panel` in `workspace`. A side panel stays in the layout as an icon of its column: showing it
 /// expands the column with it in front, hiding it collapses the column to its icons. One closed from its tab comes
-/// back to its recorded place first.
+/// back to its recorded place first, and a toolbar coming back from a place recorded without steps gets one.
 fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) -> Result<(), DockError> {
     let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
     if panel.side().is_none() {
-        return workspace.set_visible(panel, visible, fallback, false, permissions);
+        workspace.set_visible(panel, visible, fallback, false, permissions)?;
+        if visible && panel == PanelId::Toolbar {
+            keep_toolbar_stepped(workspace);
+        }
+        return Ok(());
     }
     if visible {
         workspace.set_visible(panel, true, fallback, false, permissions)?;
@@ -1111,6 +1127,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_toolbar_closed_without_steps_reopens_stepped() {
+        let saved = r#"{"version":4,"layout":{"root":{"Tabs":{"panels":["document"],"active":0}},"floating":[{"id":3,"panels":["toolbar"],"active":0,"rect":[280.5,99.0,29.0,412.0]}]},"hidden":[],"floated":[]}"#;
+        let mut workspace: Workspace<PanelId> = serde_json::from_str(saved).expect("saved workspace");
+        set_shown(&mut workspace, PanelId::Toolbar, false).expect("close the toolbar");
+        assert!(!workspace.layout().contains(&PanelId::Toolbar));
+        set_shown(&mut workspace, PanelId::Toolbar, true).expect("reopen the toolbar");
+        let layout = workspace.layout();
+        let steps = layout.place(&PanelId::Toolbar).and_then(|place| layout.column(&place).map(|column| column.steps));
+        assert!(matches!(steps, Some(Some(_))), "the reopened toolbar's column has steps: {steps:?}");
+    }
+
+    #[test]
     fn new_workspace_floats_the_toolbar() {
         for side in [DockSide::Start, DockSide::End] {
             let workspace = default_workspace(side);
@@ -1285,6 +1313,86 @@ mod tests {
         assert!(toolbar_x(&closed) > closed.state().default_tools_width, "left open again: the toolbar at {}", toolbar_x(&closed));
         let open = harness(|_| {});
         assert!(toolbar_x(&open) > open.state().default_tools_width, "the default arrangement keeps the toolbar beside the Tools pane");
+    }
+
+    /// A PDF of one blank page, for a test that needs the page area and its toolbar.
+    fn one_page_pdf() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+        ];
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{object}\nendobj\n", i + 1));
+        }
+        let xref = out.len();
+        out.push_str("xref\n0 4\n0000000000 65535 f \n");
+        for offset in offsets {
+            out.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        out.push_str(&format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+        out.into_bytes()
+    }
+
+    /// The toolbar's window as shown: its title row, its band and its rail.
+    fn toolbar_window(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+        h.query_all_by_label("Toolbar").map(|node| node.rect()).reduce(|a, b| a.union(b)).expect("the toolbar is shown")
+    }
+
+    /// Drags the toolbar window's right edge by `dx` points and releases it.
+    fn drag_toolbar_edge(h: &mut Harness<'static, PdfCraftApp>, dx: f32) {
+        let window = toolbar_window(h);
+        let from = egui::pos2(window.max.x - 2.0, window.center().y);
+        let press =
+            |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        h.event(egui::Event::PointerMoved(from));
+        h.run_steps(2);
+        h.event(press(from, true));
+        h.run_steps(2);
+        for step in 1..=10 {
+            h.event(egui::Event::PointerMoved(from + egui::vec2(dx * step as f32 / 10.0, 0.0)));
+            h.run_steps(1);
+        }
+        h.event(press(from + egui::vec2(dx, 0.0), false));
+        h.event(egui::Event::PointerMoved(egui::pos2(900.0, 700.0)));
+        h.run_steps(6);
+    }
+
+    /// The app with a document open, the dock restored from `dock` (settings JSON text) when there is one.
+    fn with_document(dock: Option<&str>) -> Harness<'static, PdfCraftApp> {
+        let dock = dock.map(str::to_owned);
+        let mut h = harness(move |app| {
+            if let Some(dock) = dock {
+                let mut settings = crate::app::settings::PdfCraftSettings::default();
+                settings.dock.dock = Some(dock);
+                app.apply_settings(&settings);
+            }
+        });
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "blank.pdf", None, one_page_pdf()).expect("the blank page opens");
+        h.run_steps(8);
+        h
+    }
+
+    /// A toolbar window saved before the toolbar had steps (its column has none, and the window is a sliver) resizes
+    /// in whole rail columns once restored, as a new one does: dragging its edge far out stops at the widest rail, and
+    /// dragging it in stops at one column, which still shows the rail's buttons.
+    #[test]
+    fn a_toolbar_saved_without_steps_resizes_in_whole_columns() {
+        let saved = r#"{"version":4,"layout":{"root":{"Tabs":{"panels":["document"],"active":0}},"floating":[{"id":3,"panels":["toolbar"],"active":0,"rect":[280.5,99.0,29.0,412.0]}]},"hidden":[],"floated":[]}"#;
+        let mut fresh = with_document(None);
+        drag_toolbar_edge(&mut fresh, 2000.0);
+        let widest = toolbar_window(&fresh).width();
+        let mut restored = with_document(Some(saved));
+        drag_toolbar_edge(&mut restored, 2000.0);
+        assert!(toolbar_window(&restored).width() <= widest + 0.5, "widened past the rail: {:?}, widest {widest}", toolbar_window(&restored));
+        drag_toolbar_edge(&mut restored, -2000.0);
+        let window = toolbar_window(&restored);
+        let select = restored.get_by_label("Select").rect();
+        assert!(window.contains_rect(select), "narrowed past the rail: the window {window:?} cuts off Select at {select:?}");
     }
 
     fn tools_x(h: &Harness<'static, PdfCraftApp>) -> f32 {
