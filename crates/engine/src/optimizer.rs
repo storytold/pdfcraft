@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{SaveOptions, write_full};
 
-use crate::{DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
+use crate::{CopyOf, DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
 
 /// Where an optimization is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,40 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
+    check: CopyCheck,
+}
+
+/// What an optimized copy must reopen as before it is written, as a save is checked (#1698):
+/// the passwords that open the document now (object reader, renderer) and its page count.
+///
+/// [`OptimizeJob::run`] does not check its copy, because a caller may not write it (Reduce File
+/// Size keeps no copy that isn't smaller, a batch step keeps the original instead, a stronger
+/// `target_bytes` step that isn't smaller is dropped). Every copy that is written goes through
+/// [`CopyCheck::check`] first; [`Session::optimized_bytes`] and [`Session::reduced_bytes`] do it.
+#[derive(Clone, Debug)]
+pub struct CopyCheck {
+    password: Option<String>,
+    render_password: Option<String>,
+    pages: usize,
+}
+
+impl CopyCheck {
+    /// Refuse `bytes` with [`EditError::UnusableCopy`], naming the copy as `of`, unless the object
+    /// reader reopens them and the renderer finds the document's pages. A panic in either reader
+    /// is a refusal too.
+    pub fn check(&self, bytes: &Arc<Vec<u8>>, of: CopyOf) -> Result<(), EditError> {
+        let refuse = |reason: String| EditError::UnusableCopy(of, reason);
+        guard(|| {
+            pdfcraft_cos::Document::open_with_password(bytes.clone(), self.password.as_deref()).map_err(|e| e.to_string())?;
+            let pages = pdfcraft_render::page_count(bytes.clone(), self.render_password.as_deref()).map_err(|e| e.to_string())?;
+            if pages != self.pages {
+                return Err(format!("it shows {pages} pages where the document has {}", self.pages));
+            }
+            Ok(())
+        })
+        .map_err(refuse)?
+        .map_err(refuse)
+    }
 }
 
 impl Session {
@@ -81,20 +115,27 @@ impl Session {
                 object_streams: settings.effective_object_streams(),
                 ..SaveOptions::default()
             },
+            check: CopyCheck { password: editor.keys.reopen.clone(), render_password: doc.password.clone(), pages: doc.info.pages.len() },
         })
     }
 }
 
 impl OptimizeJob {
-    /// Optimize and write the copy. `progress` is called as each stage starts and before each
-    /// image; returning `false` stops with [`EditError::Cancelled`]. A panic is returned as an
-    /// error, so a worker thread always reports back.
+    /// The check the copy must pass before it is written, as the document is now.
+    pub fn copy_check(&self) -> CopyCheck {
+        self.check.clone()
+    }
+
+    /// Optimize and write the copy to bytes, unchecked (see [`CopyCheck`]). `progress` is called
+    /// as each stage starts and before each image; returning `false` stops with
+    /// [`EditError::Cancelled`]. A panic is returned as an error, so a worker thread always
+    /// reports back.
     pub fn run(self, mut progress: impl FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
         guard(move || self.work(&mut progress)).map_err(EditError::Optimize)?
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts } = self;
+        let OptimizeJob { mut cos, settings, discard, opts, check: _ } = self;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;

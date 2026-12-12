@@ -16394,6 +16394,82 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
 }
 
+/// Encrypted with revision 4, whose crypt filter names AESV3 with a 16-byte key: it opens, but a
+/// rewrite can't be read again (empty user password, owner password "o"). `pad` zeros in an array
+/// on the page make the file larger than its rewrite, which packs the page into a compressed
+/// object stream.
+fn r4_aesv3_encrypted(pad: usize) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)),
+        concat!(
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+            "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+            "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+            "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+        )
+        .to_owned(),
+    ];
+    let mut out = b"%PDF-1.6\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        b"trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>] >>\n",
+    );
+    out.extend_from_slice(format!("startxref\n{xref}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// Optimize and Reduce File Size refuse a copy they would write that does not reopen, as a save
+/// does, naming their copy, and leave no file behind. Reduce File Size's copy that isn't smaller
+/// is still reported as not written.
+#[test]
+fn optimizing_refuses_a_copy_that_does_not_reopen_through_tools() {
+    let dir = workdir("optimize-reopen-check");
+    std::fs::write(dir.join("padded.pdf"), r4_aesv3_encrypted(20_000)).unwrap();
+    std::fs::write(dir.join("small.pdf"), r4_aesv3_encrypted(0)).unwrap();
+    let mut a = auto(&dir);
+    let padded = ok(&mut a, "doc_open", json!({ "path": "padded.pdf" }))["doc"].as_u64().unwrap();
+    for (tool, args, copy) in [
+        ("doc_reduce", json!({ "doc": padded, "path": "out.pdf" }), "reduced copy"),
+        ("doc_optimize", json!({ "doc": padded, "path": "out.pdf" }), "optimized copy"),
+        ("doc_optimize", json!({ "doc": padded, "path": "out.pdf", "target_bytes": 1 }), "optimized copy"),
+    ] {
+        let e = err(&mut a, tool, args).to_string();
+        assert!(e.contains(&format!("the {copy} could not be reopened")), "{tool}: {e}");
+        assert!(!dir.join("out.pdf").exists(), "{tool} wrote a file that does not reopen");
+    }
+    // The same document's copy without the padding is larger than the file.
+    let small = ok(&mut a, "doc_open", json!({ "path": "small.pdf" }))["doc"].as_u64().unwrap();
+    let reduced = ok(&mut a, "doc_reduce", json!({ "doc": small, "path": "out.pdf" }));
+    assert_eq!(reduced["written"], false, "{reduced}");
+    assert!(reduced["bytes_after"].as_u64() >= reduced["bytes_before"].as_u64(), "{reduced}");
+    assert!(!dir.join("out.pdf").exists());
+    // Printing to a PDF still works, and its output opens.
+    ok(&mut a, "doc_print", json!({ "doc": small, "path": "printed.pdf" }));
+    ok(&mut a, "doc_open", json!({ "path": "printed.pdf" }));
+
+    // A batch optimize step fails the file whose smaller copy does not reopen and publishes
+    // nothing for it; the file whose copy isn't smaller goes on as it was.
+    let report = ok(&mut a, "doc_batch", json!({ "paths": ["padded.pdf", "small.pdf"], "steps": ["optimize"], "out_dir": "batch" }));
+    let file = |name: &str| report["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with(name)).cloned().unwrap();
+    let (padded, small) = (file("padded.pdf"), file("small.pdf"));
+    assert_eq!(padded["status"], "error", "{report}");
+    assert!(padded["error"].as_str().unwrap().contains("optimize: the optimized copy could not be reopened"), "{report}");
+    assert!(!dir.join("batch/padded.pdf").exists(), "{report}");
+    assert_eq!(small["status"], "ok", "{report}");
+    assert_eq!(std::fs::read(dir.join("batch/small.pdf")).unwrap(), r4_aesv3_encrypted(0), "the original bytes are kept");
+}
+
 /// #7687: an oversized source CropBox must not expose hidden artwork or change fit.
 #[test]
 fn pdf_watermark_uses_visible_source_crop_through_tools() {

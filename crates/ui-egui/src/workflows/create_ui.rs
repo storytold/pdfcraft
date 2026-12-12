@@ -301,10 +301,7 @@ impl PdfCraftApp {
         };
         let after = bytes.len();
         if kind == crate::optimize_ui::OptimizeKind::Reduce && after >= before {
-            self.notify_fmt(
-                "This file is already as small as it can be made ({size}). No copy was saved.",
-                &[("size", &crate::panels::human_size(before))],
-            );
+            self.notify_not_smaller(before);
             return;
         }
         let saved = move |app: &mut PdfCraftApp, place: String| {
@@ -327,6 +324,14 @@ impl PdfCraftApp {
             Some(path) => self.write_optimized(path, name, folder, bytes, saved),
             None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
         }
+    }
+
+    /// Say that Reduce File Size saved no copy of a file of `before` bytes: it can't be made smaller.
+    pub(crate) fn notify_not_smaller(&mut self, before: usize) {
+        self.notify_fmt(
+            "This file is already as small as it can be made ({size}). No copy was saved.",
+            &[("size", &crate::panels::human_size(before))],
+        );
     }
 
     /// Write an optimized copy to `path`. The copy can have taken minutes: a place that has gone bad since doesn't

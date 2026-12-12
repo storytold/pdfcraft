@@ -10,6 +10,63 @@ const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 /// The quality applies only to images the caller left on JPEG; zip and retain keep their encoding.
 const TARGET_LADDER: [(f64, u8); 5] = [(110.0, 45), (96.0, 35), (72.0, 28), (54.0, 20), (36.0, 12)];
 
+/// What `doc_optimize`'s `target_bytes` attempts kept: the copy, its report, how many
+/// optimizations ran, and the [`TARGET_LADDER`] step the copy came from (0: the caller's settings).
+pub(crate) struct Climbed<R> {
+    pub(crate) bytes: Arc<Vec<u8>>,
+    pub(crate) report: R,
+    pub(crate) attempts: usize,
+    pub(crate) step: usize,
+}
+
+/// Stronger image settings than `settings`, one [`TARGET_LADDER`] step per attempt, until the copy
+/// fits `target`. `first` is the copy made with `settings`, already checked; `run` optimizes the
+/// open document with a step's settings, so a failed attempt changes nothing, and the number of
+/// attempts is fixed. The smallest copy is kept if none fits. A smaller copy replaces the best one
+/// only if `reopens` accepts it; one that does not ends the attempts and the best copy so far,
+/// which did reopen, is kept.
+pub(crate) fn climb<R>(
+    target: usize,
+    settings: &pdfcraft_engine::optimize::Settings,
+    first: (Arc<Vec<u8>>, R),
+    mut run: impl FnMut(&pdfcraft_engine::optimize::Settings) -> Result<(Arc<Vec<u8>>, R)>,
+    mut reopens: impl FnMut(&Arc<Vec<u8>>) -> bool,
+) -> Result<Climbed<R>> {
+    use pdfcraft_engine::optimize::Compression;
+    let (bytes, report) = first;
+    let mut best = Climbed { bytes, report, attempts: 1, step: 0 };
+    // Settings already optimized with; a rung that changes nothing is not run again.
+    let mut tried = vec![settings.clone()];
+    for (k, &(ppi, quality)) in TARGET_LADDER.iter().enumerate() {
+        if best.bytes.len() <= target {
+            break;
+        }
+        let mut s = settings.clone();
+        for img in [&mut s.color, &mut s.gray] {
+            img.downsample = true;
+            img.target_ppi = img.target_ppi.min(ppi);
+            img.above_ppi = img.above_ppi.min(ppi * 1.5).max(img.target_ppi);
+            // Only a caller who chose JPEG gets a lower quality; zip and retain stay as asked.
+            if let Compression::Jpeg(q) = img.compression {
+                img.compression = Compression::Jpeg(q.min(quality));
+            }
+        }
+        if tried.contains(&s) {
+            continue;
+        }
+        let (bytes, report) = run(&s)?;
+        tried.push(s);
+        best.attempts += 1;
+        if bytes.len() < best.bytes.len() {
+            if !reopens(&bytes) {
+                break;
+            }
+            (best.bytes, best.report, best.step) = (bytes, report, k + 1);
+        }
+    }
+    Ok(best)
+}
+
 /// Bookmarks in one page of the bookmark list, by default and at most.
 const BOOKMARK_PAGE: usize = 100;
 
@@ -560,40 +617,21 @@ impl Automation {
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
             Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
         };
-        let (mut bytes, mut r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
-        let mut attempts = 1;
-        let mut step_used = 0;
-        // Settings already optimized with; a rung that changes nothing is not run again.
-        let mut tried = vec![settings.clone()];
-        if let Some(t) = target {
-            // Stronger image settings, one rung per attempt, until the copy fits. Every attempt
-            // starts from the open document, so a failed one changes nothing; the number of
-            // attempts is fixed. The smallest copy is kept if none fits.
-            for (k, &(ppi, quality)) in TARGET_LADDER.iter().enumerate() {
-                if bytes.len() <= t {
-                    break;
-                }
-                let mut s = settings.clone();
-                for img in [&mut s.color, &mut s.gray] {
-                    img.downsample = true;
-                    img.target_ppi = img.target_ppi.min(ppi);
-                    img.above_ppi = img.above_ppi.min(ppi * 1.5).max(img.target_ppi);
-                    // Only a caller who chose JPEG gets a lower quality; zip and retain stay as asked.
-                    if let Compression::Jpeg(q) = img.compression {
-                        img.compression = Compression::Jpeg(q.min(quality));
-                    }
-                }
-                if tried.contains(&s) {
-                    continue;
-                }
-                let (b2, r2) = self.session.optimized_bytes(id, &s, &discard).map_err(failed)?;
-                tried.push(s);
-                attempts += 1;
-                if b2.len() < bytes.len() {
-                    (bytes, r, step_used) = (b2, r2, k + 1);
-                }
-            }
-        }
+        // The copy made with the caller's settings is written unless a smaller one replaces it,
+        // so it is checked now: one that does not reopen ends the request, nothing written.
+        let (first, first_report, check) = self.session.optimized_candidate(id, &settings, &discard).map_err(failed)?;
+        check.check(&first, pdfcraft_engine::CopyOf::Optimize).map_err(failed)?;
+        let Climbed { bytes, report: r, attempts, step: step_used } = match target {
+            None => Climbed { bytes: first, report: first_report, attempts: 1, step: 0 },
+            Some(t) => climb(
+                t,
+                &settings,
+                (first, first_report),
+                |s| self.session.optimized_candidate(id, s, &discard).map(|(b, r, _)| (b, r)).map_err(failed),
+                // Every attempt optimizes the same document, so one check fits them all.
+                |b| check.check(b, pdfcraft_engine::CopyOf::Optimize).is_ok(),
+            )?,
+        };
         write_atomic(&path, &bytes)?;
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }
