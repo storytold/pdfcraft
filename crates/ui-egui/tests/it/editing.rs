@@ -2314,6 +2314,27 @@ fn page_grid_size_is_remembered_for_every_document_and_restart() {
 }
 
 #[test]
+fn organize_grid_percentage_tracks_size_and_resets_it_by_keyboard() {
+    let mut h = organize(3);
+    h.set_option("grid-zoom", "290").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Larger Thumbnails").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Larger Thumbnails").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "300%").focus();
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "100%").is_focused());
+    h.set_option("grid-zoom", "55").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Smaller Thumbnails").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Smaller Thumbnails").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "50%");
+}
+
+#[test]
 fn zoomed_pages_in_view_are_rendered_at_the_size_drawn() {
     // A long document: sharpness must not depend on how many pages there are.
     let mut h = harness(400, |app| {
