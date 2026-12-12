@@ -1829,7 +1829,8 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
     let image = Stream::from_raw(dict, pdfcraft_filters::encode_jbig2_generic(&[0xFF; 4], 16, 2).unwrap());
     let doc = Document::new_empty();
     let half = [[0.0, 0.0, 0.5, 1.0]];
-    let clear = |work| crate::image::clear(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &half, &mut pdfcraft_cos::ImageBudget::with_work(work));
+    let clear =
+        |work| crate::image::clear(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &half, false, &mut pdfcraft_cos::ImageBudget::with_work(work));
     assert!(matches!(clear(u64::MAX), Ok(Some(_))), "cleared in a copy");
     assert!(matches!(clear(0), Err(())), "it can't be cleared");
 
@@ -1849,8 +1850,8 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
 }
 
 /// A Flate image past the run's allowance stops the run as a JBIG2 image does: removed whole, it
-/// would take what no mark covers with it, unreported. A JPEG, which clearing doesn't read, is
-/// removed whole as it always was, and spends nothing.
+/// would take what no mark covers with it, unreported. A JPEG, which clearing decodes, pays too and
+/// stops the run the same way; one whose data doesn't decode is removed whole.
 #[test]
 fn a_flate_image_past_the_runs_allowance_stops_the_run() {
     let dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode";
@@ -1864,9 +1865,14 @@ fn a_flate_image_past_the_runs_allowance_stops_the_run() {
     assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).is_ok());
 
     let dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode";
-    let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, b"not read")]);
-    mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0)).unwrap();
+    let jpeg = || {
+        let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, b"not a JPEG")]);
+        mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
+        doc
+    };
+    let refused = crate::apply_within(&mut jpeg(), None, pdfcraft_cos::ImageBudget::with_work(0));
+    assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
+    let report = crate::apply_within(&mut jpeg(), None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).unwrap();
     assert_eq!(report.images_removed, 1);
 }
 
@@ -6331,6 +6337,321 @@ fn redacting_every_inheriting_page_retires_the_parent_resources() {
     }
 }
 
+/// Issue #2246: applying a redaction to a scanned page (one JPEG image) removed the whole image
+/// and blanked the page. A DCT image must be decoded so only the covered pixels are cleared.
+#[test]
+fn a_jpeg_scan_is_cleared_not_removed() {
+    // A 16×16 grey JPEG: flat 200 with a dark one-pixel border.
+    let mut gray = vec![200u8; 16 * 16];
+    for k in 0..16 {
+        gray[k] = 20;
+        gray[15 * 16 + k] = 20;
+        gray[k * 16] = 20;
+        gray[k * 16 + 15] = 20;
+    }
+    let mut jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&gray, 16, 16, ::image::ExtendedColorType::L8).unwrap();
+    let img = stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", &jpeg);
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+    // The mark covers image pixels 7 and 8 on both axes; the border stays.
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!((r.images_removed, r.images_cleared), (0, 1), "{r:?}");
+
+    let c = content(&doc, 0);
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let (name, new) = xo.iter().find(|(k, _)| k.starts_with(b"PCRedacted")).map(|(k, v)| (k.clone(), v.clone())).expect("a cleared copy");
+    assert!(c.contains(&format!("{} Do", String::from_utf8_lossy(&name))), "{c}");
+    let Object::Stream(s) = &*doc.resolve(&new) else { panic!() };
+    assert_eq!(s.dict.name(b"Filter"), Some(&b"FlateDecode"[..]));
+    let samples = s.decoded().unwrap();
+    assert_eq!(samples.len(), 16 * 16);
+    let at = |x: usize, y: usize| samples[y * 16 + x];
+    assert_eq!((at(7, 7), at(8, 8), at(7, 8), at(8, 7)), (0, 0, 0, 0), "marked pixels are cleared");
+    assert!(at(4, 4) > 100 && at(11, 11) > 100, "unmarked pixels keep the scan: {} {}", at(4, 4), at(11, 11));
+    assert!(at(0, 0) < 100 && at(15, 15) < 100, "the dark border stays: {} {}", at(0, 0), at(15, 15));
+}
+
+#[test]
+fn an_rgb_jpeg_scan_is_cleared_not_removed() {
+    let rgb = vec![200u8; 16 * 16 * 3];
+    let mut jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&rgb, 16, 16, ::image::ExtendedColorType::Rgb8).unwrap();
+    let img = stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", &jpeg);
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{report:?}");
+
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let new = xo.iter().find(|(k, _)| k.starts_with(b"PCRedacted")).map(|(_, v)| v.clone()).expect("a cleared copy");
+    let Object::Stream(s) = &*doc.resolve(&new) else { panic!() };
+    let samples = s.decoded().unwrap();
+    assert_eq!(samples.len(), 16 * 16 * 3);
+    let pixel = |x: usize, y: usize| &samples[(y * 16 + x) * 3..(y * 16 + x + 1) * 3];
+    assert_eq!(pixel(7, 7), [0, 0, 0]);
+    assert!(pixel(4, 4).iter().all(|&sample| sample > 100), "unmarked RGB pixels keep the scan: {:?}", pixel(4, 4));
+}
+
+#[test]
+fn mismatched_jpeg_dimensions_and_dct_filter_chains_fail_closed() {
+    let gray = vec![200u8; 16 * 16];
+    let mut jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&gray, 16, 16, ::image::ExtendedColorType::L8).unwrap();
+
+    // Inflate only the JPEG SOF dimensions. The PDF still declares a 16×16 raster, so the strict
+    // decoder limits must reject this header before allocating a sample buffer.
+    let mut mismatched = jpeg.clone();
+    let sof = mismatched.windows(2).position(|marker| marker == [0xff, 0xc0]).unwrap();
+    mismatched.get_mut(sof + 5..sof + 9).unwrap().copy_from_slice(&[0x10, 0x00, 0x10, 0x00]);
+
+    for (filter, data) in [
+        ("/Filter /DCTDecode", mismatched.as_slice()),
+        ("/Filter [/ASCII85Decode /DCTDecode]", jpeg.as_slice()),
+        // A `/ColorTransform` of the image's own, in either form, is removed whole.
+        ("/Filter /DCTDecode /DecodeParms << /ColorTransform 0 >>", jpeg.as_slice()),
+        ("/Filter [/DCTDecode] /DecodeParms [<< /ColorTransform 0 >>]", jpeg.as_slice()),
+        // Under `/DP` too, which PdfCraft's renderer reads before `/DecodeParms`.
+        ("/Filter /DCTDecode /DP << /ColorTransform 0 >>", jpeg.as_slice()),
+        // A `/BPC` that renderer reads before `/BitsPerComponent`, ignored for the JPEG but not for
+        // a Flate copy.
+        ("/Filter /DCTDecode /BPC 1", jpeg.as_slice()),
+        // An `/H` that renderer reads before `/Height`, which would size the Flate copy's rows.
+        ("/Filter /DCTDecode /H 8", jpeg.as_slice()),
+        // A `/CS` that renderer reads before `/ColorSpace`, which would read the copy's samples
+        // as three components.
+        ("/Filter /DCTDecode /CS /DeviceRGB", jpeg.as_slice()),
+    ] {
+        let img = stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8 {filter}"), data);
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{filter}: {report:?}");
+        assert!(!content(&doc, 0).contains("/Im0 Do"), "{filter}");
+    }
+}
+
+#[test]
+fn a_cmyk_jpeg_that_decodes_as_rgb_is_removed_when_declared_rgb() {
+    let jpeg = include_bytes!("../tests/data/cmyk.jpg");
+    let decoded = ::image::ImageReader::with_format(std::io::Cursor::new(jpeg.as_slice()), ::image::ImageFormat::Jpeg).decode().unwrap();
+    assert_eq!(decoded.color(), ::image::ColorType::Rgb8, "the decoder converts this CMYK source to RGB");
+
+    let img = stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", jpeg);
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+    assert!(!content(&doc, 0).contains("/Im0 Do"));
+}
+
+/// The cleared copy of the one image on page 0 of `doc`, decoded.
+fn cleared_copy(doc: &Document) -> (pdfcraft_cos::Dict, Vec<u8>) {
+    let p = pdfcraft_model::pages(doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let new = xo.iter().find(|(k, _)| k.starts_with(b"PCRedacted")).map(|(_, v)| v.clone()).expect("a cleared copy");
+    let Object::Stream(s) = &*doc.resolve(&new) else { panic!() };
+    (s.dict.clone(), s.decoded().unwrap())
+}
+
+/// Issue #283: a CMYK JPEG (a print scan) was removed whole. It is cleared in place, and the
+/// pixels no mark covers keep the samples the page draws: CMYK as stored, `/Decode` kept.
+#[test]
+fn a_cmyk_jpeg_scan_is_cleared_not_removed() {
+    let jpeg = include_bytes!("../tests/data/cmyk.jpg");
+    let img = stream(
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Decode [1 0 1 0 1 0 1 0] /Filter /DCTDecode",
+        jpeg,
+    );
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+    // The page as the renderer draws it: an RGBA pixel at (x, y), the image filling the page.
+    let drawn = |doc: &Document, x: u32, y: u32| {
+        let bytes = write_full(doc, &SaveOptions::default()).unwrap();
+        let out = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default())
+            .render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let i = ((y * out.width + x) * 4) as usize;
+        out.rgba[i..i + 4].to_vec()
+    };
+    let before = drawn(&doc, 28, 28);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{report:?}");
+    // Unmarked, it draws as before (an oracle apart from `decode_dct`, which the samples below use).
+    let after = drawn(&doc, 28, 28);
+    assert!(before.iter().zip(&after).all(|(b, a)| b.abs_diff(*a) <= 8), "unmarked pixels draw as before: {before:?} {after:?}");
+
+    let (dict, samples) = cleared_copy(&doc);
+    assert_eq!(dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]));
+    assert!(dict.contains(b"Decode"), "the page undoes the stored inversion as before");
+    let original = pdfcraft_filters::decode_dct(jpeg, 16, 16, 4).unwrap();
+    assert_eq!(samples.len(), original.len());
+    let pixel = |s: &[u8], x: usize, y: usize| s[(y * 16 + x) * 4..(y * 16 + x + 1) * 4].to_vec();
+    assert_eq!(pixel(&samples, 7, 7), [0, 0, 0, 0], "marked pixels are cleared");
+    assert_eq!(pixel(&samples, 1, 1), pixel(&original, 1, 1), "unmarked pixels keep their samples");
+}
+
+/// Issue #283: a JPEG 2000 image was removed whole. It is cleared in place as a Flate copy that
+/// says what JPEG 2000 left to its file: 8 bits, the file's device space when the dictionary
+/// names none.
+#[test]
+fn a_jpeg_2000_scan_is_cleared_not_removed() {
+    let jp2 = include_bytes!("../tests/data/rgb.jp2");
+    for dict in [
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /Filter /JPXDecode",
+        // `/W` and `/H` that agree with `/Width` and `/Height`.
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /W 16 /H 16 /Filter /JPXDecode",
+        // A `/CS` that agrees with `/ColorSpace`.
+        "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /CS /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
+    ] {
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(dict, jp2)]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{dict}: {report:?}");
+
+        let (copy, samples) = cleared_copy(&doc);
+        assert_eq!(
+            (copy.name(b"Filter"), copy.name(b"ColorSpace"), copy.int(b"BitsPerComponent")),
+            (Some(&b"FlateDecode"[..]), Some(&b"DeviceRGB"[..]), Some(8)),
+            "{dict}"
+        );
+        let pixel = |x: usize, y: usize| &samples[(y * 16 + x) * 3..(y * 16 + x + 1) * 3];
+        assert_eq!(pixel(7, 7), [0, 0, 0], "{dict}: marked pixels are cleared");
+        assert_eq!((pixel(4, 4), pixel(0, 0)), (&[200, 180, 160][..], &[20, 30, 40][..]), "{dict}: the rest of the scan stays");
+    }
+}
+
+/// A JPEG 2000 image whose dictionary's colour space has another component count than its file,
+/// an image mask (by reference, or `/IM`, which PdfCraft's renderer reads first), one whose file
+/// is another size than its dictionary says, one with a `/Decode` (which PdfCraft's renderer
+/// applies and a reader keeping to the standard ignores), or with a depth other than 8 (to which
+/// that renderer rescales the samples, `/BPC` first), a `/W` other than its `/Width` (which that
+/// renderer sizes it by) or a `/CS` other than its `/ColorSpace` (which it draws in), is removed
+/// whole as before: its copy
+/// couldn't draw as it did.
+#[test]
+fn a_jpeg_2000_image_that_cannot_be_cleared_is_removed_whole() {
+    let jp2 = include_bytes!("../tests/data/rgb.jp2");
+    for dict in [
+        "/Width 16 /ColorSpace /DeviceGray",
+        "/Width 16 /ColorSpace /DeviceRGB /ImageMask true",
+        "/Width 16 /ColorSpace /DeviceRGB /ImageMask 8 0 R",
+        "/Width 16 /ColorSpace /DeviceRGB /IM true",
+        "/Width 8 /ColorSpace /DeviceRGB",
+        "/Width 16 /Decode [1 0 1 0 1 0]",
+        "/Width 16 /BitsPerComponent 1",
+        "/Width 16 /ColorSpace /DeviceRGB /BPC 1 /BitsPerComponent 8",
+        "/Width 16 /ColorSpace /DeviceRGB /W 8",
+        "/Width 16 /ColorSpace /DeviceRGB /CS /DeviceGray",
+        "/Width 16 /CS /DeviceGray",
+    ] {
+        let full = format!("/Type /XObject /Subtype /Image /Height 16 {dict} /Filter /JPXDecode");
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, jp2), b"true".to_vec()]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{dict}: {report:?}");
+    }
+    // A file that says its samples are sYCC: the decoder converts them, but under a colour space
+    // of the dictionary's a page draws them as coded, so a copy would change the rest of the image.
+    // With no colour space there the file's applies, and the converted samples are what a page draws.
+    let mut sycc = jp2.to_vec();
+    let colr = sycc.windows(4).position(|w| w == b"colr").unwrap();
+    assert_eq!(sycc[colr + 10], 16, "the fixture says sRGB");
+    sycc[colr + 10] = 18;
+    for (space, counts) in [("/ColorSpace /DeviceRGB", (1, 0)), ("", (0, 1))] {
+        let full = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 {space} /Filter /JPXDecode");
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, &sycc)]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), counts, "sYCC, {space:?}: {report:?}");
+    }
+    // Under a default colour space of the page's, one whose dictionary names no colour space draws
+    // in its file's, but a copy naming a device one would draw in the default: it is removed whole.
+    // Named in the dictionary, the default applies to the original and the copy alike.
+    let res = "/XObject << /Im0 7 0 R >> /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >>";
+    for (space, counts) in [("", (1, 0)), ("/ColorSpace /DeviceRGB", (0, 1))] {
+        let full = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 {space} /Filter /JPXDecode");
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", res, vec![stream(&full, jp2)]);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), counts, "DefaultRGB, {space:?}: {report:?}");
+    }
+    // One in a colour space that isn't a device one is removed before it pays: with nothing left
+    // to spend, the run goes on.
+    let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace [/Indexed /DeviceRGB 0 <ff0000>] /Filter /JPXDecode";
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(dict, jp2)]);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0)).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+}
+
+/// A JPEG or JPEG 2000 image whose data is in another file (`/F`) is removed whole as before: a
+/// reader may draw that file instead of the cleared copy, which would leave the covered pixels on
+/// the page. A `/F` that is null is no file, and the image is cleared.
+#[test]
+fn a_jpeg_or_jpeg_2000_image_with_data_in_another_file_is_removed_whole() {
+    let images: [(&str, &[u8]); 2] = [
+        ("/ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode", include_bytes!("../tests/data/cmyk.jpg")),
+        ("/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode", include_bytes!("../tests/data/rgb.jp2")),
+    ];
+    for (dict, data) in images {
+        for (f, counts) in [("/F (scan.bin)", (1, 0)), ("/F null", (0, 1))] {
+            let full = format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 {dict} {f}");
+            let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&full, data)]);
+            mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_removed, report.images_cleared), counts, "{dict} {f}: {report:?}");
+        }
+    }
+}
+
+#[test]
+fn non_device_jpeg_colorspaces_are_removed_whole() {
+    let gray = vec![200u8; 16 * 16];
+    let mut gray_jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut gray_jpeg, 95).encode(&gray, 16, 16, ::image::ExtendedColorType::L8).unwrap();
+    let rgb = vec![200u8; 16 * 16 * 3];
+    let mut rgb_jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut rgb_jpeg, 95).encode(&rgb, 16, 16, ::image::ExtendedColorType::Rgb8).unwrap();
+
+    struct Case<'a> {
+        color_space: &'a str,
+        jpeg: &'a [u8],
+        extra: Option<Vec<u8>>,
+    }
+    let cases = [
+        Case { color_space: "[/Indexed /DeviceRGB 0 <ff0000>]", jpeg: &gray_jpeg, extra: None },
+        Case { color_space: "[/Lab << /WhitePoint [0.9505 1 1.089] >>]", jpeg: &rgb_jpeg, extra: None },
+        Case { color_space: "[/ICCBased 8 0 R]", jpeg: &rgb_jpeg, extra: Some(stream("/N 3", b"")) },
+        Case {
+            color_space: "[/Separation /Spot /DeviceRGB 8 0 R]",
+            jpeg: &gray_jpeg,
+            extra: Some(b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 0 0] /N 1 >>".to_vec()),
+        },
+    ];
+    for Case { color_space, jpeg, extra } in cases {
+        let img = stream(
+            &format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace {color_space} /BitsPerComponent 8 /Filter /DCTDecode"),
+            jpeg,
+        );
+        let mut resources = vec![img];
+        if let Some(extra) = extra {
+            resources.push(extra);
+        }
+        let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", resources);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{color_space}: {report:?}");
+        assert!(!content(&doc, 0).contains("/Im0 Do"), "{color_space}");
+    }
+}
+
 #[test]
 fn replacement_text_and_property_resources_do_not_survive_redaction() {
     let mut doc = one_page(
@@ -6456,7 +6777,8 @@ fn a_cleared_copy_keeps_parameters_for_data_in_another_file_only_with_one() {
         let doc = one_page(b"q 20 0 0 10 100 100 cm /Im Do Q", "/XObject << /Im 7 0 R >>", objects);
         let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
         let left = [[0.0, 0.0, 0.4, 1.0]];
-        let copy = crate::image::clear(&doc, s, &pdfcraft_content::Matrix::IDENTITY, &left, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX));
+        let copy =
+            crate::image::clear(&doc, s, &pdfcraft_content::Matrix::IDENTITY, &left, false, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX));
         let Ok(Some(copy)) = copy else { panic!("{f}: cleared in a copy") };
         assert_eq!((copy.dict.contains(b"FFilter"), copy.dict.contains(b"FDecodeParms")), (kept, kept), "{f}");
     }
