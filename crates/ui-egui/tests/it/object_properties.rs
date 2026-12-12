@@ -11,11 +11,17 @@ use crate::support::AppHarness as _;
 fn with_selected_picture() -> Harness<'static, PdfCraftApp> {
     let mut png = Vec::new();
     image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    with_selected("picture.png", png)
+}
+
+/// The file `name` holding `bytes` opened, the Edit tool on it, the picture at the page's centre
+/// selected and the panel open.
+fn with_selected(name: &'static str, bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        app.open_bytes(&egui::Context::default(), "picture.png", None, png.clone()).expect("opens");
+        app.open_bytes(&egui::Context::default(), name, None, bytes.clone()).expect("opens");
         app
     });
     h.run_steps(4);
@@ -128,4 +134,38 @@ fn a_picture_selected_with_select_all_stays_selected_through_edits() {
     type_in(&mut h, "Opacity", "52");
     let got = h.state().session.get(id).unwrap().page_image_opacities(0);
     assert!(got.first().is_some_and(|o| (o - 0.52).abs() < 1e-6), "the second edit applied: {got:?}");
+}
+
+/// A 200 x 100 page covered by a 1 x 1 black picture, with 4097 `q` left open after it: one more
+/// than the opacity reader follows.
+fn picture_past_the_depth_limit() -> Vec<u8> {
+    let content = format!("q 200 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(4097));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\u{0}\nendstream"
+            .into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn an_opacity_that_cannot_be_read_gets_no_row() {
+    let h = with_selected("deep.pdf", picture_past_the_depth_limit());
+    let _ = h.get_by_role_and_label(Role::SpinButton, "Width");
+    assert_eq!(h.query_all_by_label("Opacity").count(), 0, "no guessed 100% slider");
 }

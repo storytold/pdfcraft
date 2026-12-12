@@ -171,7 +171,7 @@ fn opacity_outside_zero_to_one_is_refused() {
 }
 
 #[test]
-fn nesting_past_the_depth_limit_does_not_shift_the_saved_opacity() {
+fn a_state_set_before_deep_nesting_holds_through_it() {
     let deep = format!("q /Half gs {}{}q 100 0 0 100 0 0 cm /Im0 Do Q Q q 1 0 0 1 100 0 cm /Fm0 Do Q", "q ".repeat(300), "Q ".repeat(300));
     let doc = page(&deep, "");
     let read = image_opacities(&doc, 0).unwrap();
@@ -184,4 +184,27 @@ fn a_state_set_inside_deep_nesting_ends_at_its_own_restore() {
     let deep = format!("{}/Half gs Q q 100 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(300), "Q ".repeat(299));
     let read = image_opacities(&page(&deep, ""), 0).unwrap();
     assert!((read[0] - 1.0).abs() < 1e-6, "the 50% state ends at the Q after it, before the picture: {read:?}");
+}
+
+/// The picture drawn at 50%, then 4097 `q` left open at the end of the page: one more than the
+/// opacity reader follows, while the image reader still lists the picture.
+fn past_the_depth_limit() -> Document {
+    page(&format!("q /Half gs q 100 0 0 100 0 0 cm /Im0 Do Q Q q 1 0 0 1 100 0 cm /Fm0 Do Q {}", "q ".repeat(4097)), "")
+}
+
+#[test]
+fn opacity_past_the_depth_limit_is_not_read() {
+    let doc = past_the_depth_limit();
+    assert_eq!(page_images(&doc, 0).unwrap().len(), 2, "the images are still listed");
+    assert!(image_opacities(&doc, 0).is_err(), "the opacity is unknown, not guessed");
+}
+
+#[test]
+fn opacity_past_the_depth_limit_is_refused_before_the_value_is_compared() {
+    let mut doc = past_the_depth_limit();
+    for alpha in [0.5, 0.25] {
+        let err = change_image(&mut doc, 0, 0, &ImageChange::Opacity(alpha)).unwrap_err().to_string();
+        assert!(err.contains("nested"), "{alpha}: refused for the nesting, not the value: {err}");
+    }
+    assert_eq!(count(&doc, &["gs"]), [1], "the page is not changed");
 }

@@ -6,7 +6,11 @@ use serde_json::{Value, json};
 
 /// One 100 × 100 pt page covered by a 1 × 1 black picture.
 fn fixture() -> Vec<u8> {
-    let content = "q 100 0 0 100 0 0 cm /Im0 Do Q";
+    fixture_drawn_by("q 100 0 0 100 0 0 cm /Im0 Do Q")
+}
+
+/// [`fixture`]'s page, drawn by `content`.
+fn fixture_drawn_by(content: &str) -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -81,5 +85,20 @@ fn image_edit_sets_opacity_that_renders_undoes_and_saves() {
     let saved = ok(&mut a, "doc_open", json!({ "path": "out.pdf" }))["doc"].as_u64().unwrap();
     assert!((opacity(&mut a, saved) - 0.5).abs() < 1e-6, "after save and reopen");
     assert_eq!(middle(&mut a, saved), half);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn page_images_reports_an_opacity_it_cannot_read_as_null() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-automation-image-opacity-deep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 4097 `q` left open after the picture: one more than the opacity reader follows.
+    std::fs::write(dir.join("deep.pdf"), fixture_drawn_by(&format!("q 100 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(4097)))).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "deep.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "page_images", json!({ "doc": doc, "page": 1 }));
+    assert_eq!(listed["count"], 1, "the picture is listed: {listed}");
+    assert_eq!(listed["images"][0]["opacity"], Value::Null, "unknown, not 100%: {listed}");
     let _ = std::fs::remove_dir_all(&dir);
 }
