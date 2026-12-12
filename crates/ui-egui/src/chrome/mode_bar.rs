@@ -46,7 +46,7 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
-    Row::new().fill_width().show(ui, |ui, _| {
+    Row::new().fill().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
             Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
