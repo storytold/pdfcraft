@@ -1,6 +1,7 @@
 //! A document's XFA form: laying it out, keeping its datasets and fields in step, and taking it out.
 
 use crate::edit::EditCtx;
+use crate::signature_locks::SignatureLocks;
 use crate::{Document, EditError, FieldValue, XfaLayout, guard, xfa};
 
 /// Lay a dynamic XFA form out (pages and fields) and give its widgets appearances.
@@ -58,8 +59,11 @@ pub(crate) fn xfa_sync_datasets(
     doc: &mut pdfcraft_cos::Document,
     tpl: Option<&pdfcraft_xfa::model::Template>,
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
+    locks: &SignatureLocks,
 ) -> Result<Vec<String>, String> {
-    let data = xfa_field_data(doc);
+    let mut data = xfa_field_data(doc);
+    // Retain the signed dataset even when the saved PDF widget has a different value.
+    data.retain(|field| !locks.is_locked(&field.name));
     let r = pdfcraft_xfa::write_datasets_with(doc, tpl, &data, *datasets).map_err(|e| e.to_string())?;
     if r.stream.is_some() {
         *datasets = r.stream;
@@ -233,7 +237,13 @@ pub(crate) fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
 /// After the XFA data changed outside the fields (an import, a picture): a laid-out form is
 /// laid out again from the data (then, when `calculate`, its calculations run), and the
 /// fields take the data's values.
-pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
+pub(crate) fn xfa_after_data_change(
+    doc: &mut pdfcraft_cos::Document,
+    cx: &mut EditCtx,
+    calculate: bool,
+    signed: Option<(&SignatureLocks, &pdfcraft_cos::Document)>,
+) -> Result<(), EditError> {
+    let locks = signed.map(|(locks, _)| locks);
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
@@ -246,7 +256,8 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             answers: Default::default(),
             relaid: false,
         };
-        let r = guard(|| xfa::on_data_replaced(doc, &tpl, calculate, &mut run))
+        let signed = signed.map(|(locks, before)| xfa::SignedCalculation { before, locks, suppressed: &mut cx.xfa_suppressed_calculations });
+        let r = guard(|| xfa::on_data_replaced(doc, &tpl, calculate, &mut run, signed))
             .unwrap_or_else(|m| Err(format!("laying the form out again failed unexpectedly ({m})")));
         cx.xfa_datasets = run.datasets;
         cx.xfa_ran_away |= run.ran_away;
@@ -260,7 +271,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             cx.xfa_out.errors.push(e);
         }
     }
-    let taken = xfa_values_from_datasets(doc).map_err(EditError::Write)?;
+    let taken = xfa_values_from_datasets(doc, locks).map_err(EditError::Write)?;
     if !taken.is_empty() {
         cx.xfa_out.console.push(format!("{} field value(s) taken from the imported data", taken.len()));
     }
@@ -270,7 +281,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
         let data = xfa_field_data(doc);
         let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
         for f in pdfcraft_forms::fields(doc) {
-            if present.contains(&f.name) || f.value.is_empty() {
+            if present.contains(&f.name) || f.value.is_empty() || locks.is_some_and(|locks| locks.is_locked(&f.name)) {
                 continue;
             }
             use pdfcraft_forms::FieldKind as K;
@@ -291,7 +302,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
 
 /// Give the fields the values the XFA datasets hold (a form filled in another viewer). Returns
 /// the names of the fields that changed.
-pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Result<Vec<String>, String> {
+pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document, locks: Option<&SignatureLocks>) -> Result<Vec<String>, String> {
     let data = xfa_field_data(doc);
     let fields = pdfcraft_forms::fields(doc);
     // The first field of each name, as a lookup by name would find it.
@@ -301,6 +312,9 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
     }
     let mut updates = Vec::new();
     for (name, value) in pdfcraft_xfa::read_values(doc, &data) {
+        if locks.is_some_and(|locks| locks.is_locked(&name)) {
+            continue;
+        }
         let Some(f) = by_name.get(name.as_str()) else { continue };
         let new = match value {
             pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List) => {

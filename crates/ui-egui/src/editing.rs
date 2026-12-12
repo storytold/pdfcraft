@@ -17,6 +17,15 @@ pub use save::SaveTarget;
 #[cfg(test)]
 use save::unredacted_file_name;
 
+fn signed_calculation_message(fields: &[String]) -> String {
+    let template = if fields.len() == 1 {
+        tl!("The signed calculated field {fields} kept its previous value. The calculation was skipped.")
+    } else {
+        tl!("The signed calculated fields {fields} kept their previous values. The calculations were skipped.")
+    };
+    crate::i18n::fmt(template, &[("fields", &fields.join(", "))])
+}
+
 /// Text typed into a new text box that isn't added to the page yet.
 fn new_text_typed(v: &crate::DocView) -> bool {
     v.session.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
@@ -291,6 +300,7 @@ impl PdfCraftApp {
                 if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
                     self.notify(match &n {
                         pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
+                        pdfcraft_engine::EditNotice::SignedCalculationSkipped { fields } => signed_calculation_message(fields),
                         pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
                         pdfcraft_engine::EditNotice::RedactionElsewhere(e) => {
                             crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string())
@@ -913,6 +923,16 @@ impl PdfCraftApp {
                         {
                             crate::forms_ui::refresh_draft(draft, (&before.0, &before.1), (crate::forms_ui::draft_text(f), &f.value));
                         }
+                    }
+                    if changed
+                        && let Some(message) = self.session.get(id).and_then(|doc| {
+                            doc.edit_notices.iter().find_map(|notice| match notice {
+                                pdfcraft_engine::EditNotice::SignedCalculationSkipped { fields } => Some(signed_calculation_message(fields)),
+                                _ => None,
+                            })
+                        })
+                    {
+                        self.notify(message);
                     }
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);

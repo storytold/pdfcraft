@@ -15,6 +15,7 @@ use pdfcraft_xfa::{FormNode, LiveForm, NodeKind, ScriptEvent};
 
 use crate::js::JsOutput;
 use crate::js::Request;
+use crate::signature_locks::SignatureLocks;
 
 /// Most scripts run for one event (calculates of a whole form, say).
 const MAX_SCRIPTS_PER_EVENT: usize = 2_000;
@@ -458,6 +459,28 @@ struct FieldInfo {
     buttons: Vec<(String, String)>,
 }
 
+impl FieldInfo {
+    fn script_value(&self, value: &str) -> Option<Vec<String>> {
+        use pdfcraft_forms::FieldKind as K;
+        Some(match self.kind {
+            K::CheckBox => {
+                if pdfcraft_xfa::data::is_on(value, &self.on_state) || value == self.on_state {
+                    vec![self.on_state.clone()]
+                } else {
+                    Vec::new()
+                }
+            }
+            K::Radio => {
+                let value = value.trim();
+                if value.is_empty() { Vec::new() } else { vec![value.to_string()] }
+            }
+            K::PushButton | K::Signature => return None,
+            K::List if self.multi => value.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect(),
+            _ => vec![value.to_string()],
+        })
+    }
+}
+
 /// The generated fields of `doc`, by name, as the runner tracks them.
 fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
     // The SOM path a widget or field records for its XFA object.
@@ -501,6 +524,10 @@ struct Runner<'a, 'b> {
     doc: &'a mut pdfcraft_cos::Document,
     tpl: &'a Template,
     run: &'a mut XfaRun<'b>,
+    signature_locks: Option<&'a SignatureLocks>,
+    protect_layout_values: bool,
+    skipped_layout_values: std::collections::BTreeSet<String>,
+    attempted_calculations: AttemptedCalculations,
     clock: Clock,
     runs: usize,
     skipped: usize,
@@ -557,6 +584,10 @@ impl<'a, 'b> Runner<'a, 'b> {
             doc,
             tpl,
             run,
+            signature_locks: None,
+            protect_layout_values: false,
+            skipped_layout_values: Default::default(),
+            attempted_calculations: Default::default(),
             clock: Clock::start(budget_ms),
             runs: 0,
             skipped: 0,
@@ -714,16 +745,36 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.invalidate();
     }
 
+    /// Keep the signed value in the form that later calculations read.
+    fn set_calculated_value(&mut self, som: &str, value: &str) -> bool {
+        if let Some(name) = self.signature_locks.and_then(|locks| locks.calculated_name(som)) {
+            let name = name.to_owned();
+            let attempted = self.fields().get(&name).map_or_else(|| Some(vec![value.to_string()]), |info| info.script_value(value));
+            if let Some(attempted) = attempted {
+                self.attempted_calculations.insert(name, attempted);
+            }
+            return false;
+        }
+        self.set_value(som, value)
+    }
+
     /// Give the object at `som` the value `value`: in the data, and in every widget bound to
     /// that data node (each valued by its own kind: a check box by its on state, a list box by
     /// lines). Returns whether anything changed.
     fn set_value(&mut self, som: &str, value: &str) -> bool {
+        self.apply_value(som, value, false)
+    }
+
+    fn apply_value(&mut self, som: &str, value: &str, protect_layout: bool) -> bool {
         use pdfcraft_forms::FieldKind as K;
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
         let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path);
         let names = self.widgets_at(&path);
+        let protected = self.signature_locks.filter(|_| protect_layout).map_or_else(Vec::new, |locks| {
+            locks.data_names(&path).chain(names.iter().filter(|name| locks.is_locked(name))).cloned().collect::<Vec<_>>()
+        });
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
         let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
@@ -731,24 +782,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let mut changed = false;
         for name in &names {
             let Some(info) = self.fields().get(name).cloned() else { continue };
-            let new_value: Vec<String> = match info.kind {
-                K::CheckBox => {
-                    if pdfcraft_xfa::data::is_on(value, &info.on_state) || value == info.on_state {
-                        vec![info.on_state.clone()]
-                    } else {
-                        Vec::new()
-                    }
-                }
-                K::Radio => {
-                    let v = value.trim();
-                    if v.is_empty() { Vec::new() } else { vec![v.to_string()] }
-                }
-                // Read-only fields still take values from scripts (calculated totals are
-                // read-only); buttons and signatures hold none.
-                K::PushButton | K::Signature => continue,
-                K::List if info.multi => value.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
-                _ => vec![value.to_string()],
-            };
+            let Some(new_value) = info.script_value(value) else { continue };
             let same = match info.kind {
                 K::CheckBox => info.value.is_empty() == new_value.is_empty(),
                 K::Radio => info.value.first() == new_value.first(),
@@ -762,13 +796,23 @@ impl<'a, 'b> Runner<'a, 'b> {
             if same {
                 continue;
             }
-            self.fields().insert(name.clone(), updated);
-            self.field_changes.insert(name.clone(), new_value);
+            if protected.is_empty() {
+                self.fields().insert(name.clone(), updated);
+                self.field_changes.insert(name.clone(), new_value);
+            }
             changed = true;
         }
         if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
-            self.value_op(som, path, text);
+            if protected.is_empty() {
+                self.value_op(som, path, text);
+            }
             changed = true;
+        }
+        if !protected.is_empty() {
+            if changed {
+                self.skipped_layout_values.extend(protected);
+            }
+            return false;
         }
         if changed {
             self.changes.values += 1;
@@ -827,7 +871,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let locks = self.signature_locks.filter(|_| self.protect_layout_values);
+        let report = rerender_preserving_signed_values(self.doc, self.tpl, locks)?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -961,7 +1006,11 @@ impl<'a, 'b> Runner<'a, 'b> {
             match e {
                 XfaEffect::SetValue { som, value } => {
                     if !self.numbered.contains(som) {
-                        self.set_value(som, value);
+                        if ev.activity == "calculate" {
+                            self.set_calculated_value(som, value);
+                        } else {
+                            self.apply_value(som, value, ev.activity == "layoutReady" && self.protect_layout_values);
+                        }
                     }
                 }
                 XfaEffect::SetPresence { som, presence } => {
@@ -1119,10 +1168,30 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             if let Some(result) = o.result {
-                self.set_value(&ev.som, &result);
+                self.set_calculated_value(&ev.som, &result);
             }
         }
         Ok(())
+    }
+
+    fn calculates_for_edit(&mut self, before: Option<&AttemptedCalculations>, suppressed: &mut Vec<String>) -> Result<(), String> {
+        self.calculates()?;
+        self.note_skipped_calculations(before, suppressed);
+        Ok(())
+    }
+
+    fn note_skipped_calculations(&mut self, before: Option<&AttemptedCalculations>, suppressed: &mut Vec<String>) {
+        for (name, attempted) in std::mem::take(&mut self.attempted_calculations) {
+            let changed = match before {
+                // An individual calculation that didn't finish in the preview has no result
+                // we can compare. If the whole preview was abandoned, use the signed value.
+                Some(before) => before.get(&name).is_some_and(|old| *old != attempted),
+                None => self.fields().get(&name).map_or(&[][..], |field| field.value.as_slice()) != attempted,
+            };
+            if changed && !suppressed.contains(&name) {
+                suppressed.push(name);
+            }
+        }
     }
 
     /// The SOM path of what a click on field `name` (at `som`) turned on or off, when it is a
@@ -1195,7 +1264,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// End the event: lay the form out if a capped relayout is owed, run the layout:ready scripts
     /// again if the form was laid out again (once: what they lay out doesn't run them a third
     /// time), write what is left, and report what the limits cut.
-    fn finish(mut self) -> Result<Changes, String> {
+    fn finish(mut self, suppressed: Option<&mut Vec<String>>) -> Result<Changes, String> {
         #[cfg(test)]
         self.check_live();
         self.owed_relayout()?;
@@ -1204,6 +1273,14 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.owed_relayout()?;
         }
         self.flush()?;
+        if let Some(suppressed) = suppressed {
+            self.note_skipped_calculations(None, suppressed);
+            for field in std::mem::take(&mut self.skipped_layout_values) {
+                if !suppressed.contains(&field) {
+                    suppressed.push(field);
+                }
+            }
+        }
         if !self.focus_requests.is_empty() {
             self.by_som();
             for (index, som) in self.focus_requests.into_iter().rev() {
@@ -1279,6 +1356,7 @@ pub(crate) fn relayout_changed_text(
     doc: &mut pdfcraft_cos::Document,
     cached: Option<&Template>,
     before: &[pdfcraft_forms::Field],
+    locks: Option<&SignatureLocks>,
 ) -> Result<Option<Vec<String>>, String> {
     if pdfcraft_xfa::existing_layout(doc).is_none() {
         return Ok(None);
@@ -1311,9 +1389,49 @@ pub(crate) fn relayout_changed_text(
     if !reflow {
         return Ok(None);
     }
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let report = rerender_preserving_signed_values(doc, &template, locks)?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
+}
+
+/// A reflow uses the XFA datasets to build new widgets. Keep the saved PDF value of a signed
+/// widget even if its protected dataset value is different. The caller still checks changes to
+/// protected data, field structure, and widget geometry before committing the edit.
+fn rerender_preserving_signed_values(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    locks: Option<&SignatureLocks>,
+) -> Result<pdfcraft_xfa::Report, String> {
+    let field_som = |doc: &pdfcraft_cos::Document, field: &pdfcraft_forms::Field| {
+        let object = doc.get(field.obj);
+        object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|som| doc.resolve(som))?.as_string().map(|som| som.to_text())
+    };
+    let mut previous: HashMap<_, std::collections::VecDeque<_>> = HashMap::new();
+    if let Some(locks) = locks.filter(|locks| locks.protects_form()) {
+        for field in pdfcraft_forms::fields(doc).into_iter().filter(|field| locks.is_locked(&field.name)) {
+            if let Some(som) = field_som(doc, &field) {
+                previous.entry((field.name, som)).or_default().push_back((field.kind, field.value));
+            }
+        }
+    }
+    let report = pdfcraft_xfa::rerender(doc, tpl).map_err(|e| e.to_string())?;
+    if !previous.is_empty() {
+        let changes: Vec<_> = pdfcraft_forms::fields(doc)
+            .into_iter()
+            .filter_map(|field| {
+                let som = field_som(doc, &field)?;
+                let (kind, value) = previous.get_mut(&(field.name.clone(), som))?.pop_front()?;
+                (kind == field.kind && value != field.value).then_some(pdfcraft_forms::FieldChange {
+                    name: field.name,
+                    object: Some(field.obj),
+                    value: Some(value),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        pdfcraft_forms::apply_script_changes(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
+    }
+    Ok(report)
 }
 
 /// Whether field `f` still holds the value it had (`f.value`), its `/V` being `v`: a list box's
@@ -1376,8 +1494,9 @@ fn value_unchanged(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, v: O
 ///
 /// layout:ready runs here, where forms set themselves up (turning field highlighting on, say),
 /// and again whenever a later script lays the form out again ([`Runner::finish`]).
-pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<Changes, String> {
+pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun, locks: &SignatureLocks) -> Result<Changes, String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    r.signature_locks = Some(locks);
     // The scripts read the live form (template, data and overrides), not the pages, so the
     // pages are laid out once, after the last of the initialize scripts. Laying a large form out
     // after every script that hides a subform spent the time limit on the first few, and the
@@ -1410,7 +1529,49 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     if r.field_changes != calculated {
         r.calculates()?;
     }
-    r.finish()
+    r.finish(None)
+}
+
+type AttemptedCalculations = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Re-evaluate protected calculations on the previous state, without writing anything back.
+/// A signed field may already have a stale value after an earlier accepted input edit; warning
+/// on every later unrelated edit would be wrong. The script budget is the normal event budget.
+fn calculated_values_before(
+    before: &pdfcraft_cos::Document,
+    tpl: &Template,
+    locks: &SignatureLocks,
+    run: &XfaRun<'_>,
+) -> Option<AttemptedCalculations> {
+    if !locks.has_calculations() {
+        return None;
+    }
+    let mut copy = before.clone();
+    let mut output = JsOutput::default();
+    let mut preview = XfaRun {
+        page_count: run.page_count,
+        out: &mut output,
+        datasets: None,
+        ran_away: false,
+        highlight: run.highlight,
+        time_scale: run.time_scale,
+        answers: Default::default(),
+        relaid: false,
+    };
+    let mut runner = Runner::new(&mut copy, tpl, &mut preview, OPEN_BUDGET_MS);
+    runner.signature_locks = Some(locks);
+    runner.calculates().ok()?;
+    if runner.run.ran_away {
+        return None;
+    }
+    Some(runner.attempted_calculations)
+}
+
+/// Signed values and notices for one edit's calculation pass.
+pub(crate) struct SignedCalculation<'a> {
+    pub before: &'a pdfcraft_cos::Document,
+    pub locks: &'a SignatureLocks,
+    pub suppressed: &'a mut Vec<String>,
 }
 
 /// What a click on a check box or radio button runs once it has set the value, in order: the
@@ -1475,8 +1636,12 @@ pub(crate) fn on_changes(
     before: &HashMap<String, Vec<String>>,
     run: &mut XfaRun,
     exited: &mut Vec<String>,
+    signed: Option<SignedCalculation<'_>>,
 ) -> Result<(), String> {
+    let calculation_before = signed.as_ref().and_then(|signed| calculated_values_before(signed.before, tpl, signed.locks, run));
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    r.signature_locks = signed.as_ref().map(|signed| signed.locks);
+    r.protect_layout_values = signed.is_some();
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
     for name in names {
@@ -1526,27 +1691,54 @@ pub(crate) fn on_changes(
             done.insert(name.clone(), f.value.clone());
         }
     }
-    r.calculates()?;
-    r.finish().map(|_| ())
+    let suppressed = if let Some(signed) = signed {
+        r.calculates_for_edit(calculation_before.as_ref(), signed.suppressed)?;
+        Some(signed.suppressed)
+    } else {
+        r.calculates()?;
+        None
+    };
+    r.finish(suppressed).map(|_| ())
 }
 
 /// The form was laid out again outside its scripts (a field's text grew or shrank): its
 /// layout:ready scripts run, as after any new layout, and what they change is written.
-pub(crate) fn on_layout(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<(), String> {
+pub(crate) fn on_layout(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    run: &mut XfaRun,
+    locks: &SignatureLocks,
+    suppressed: &mut Vec<String>,
+) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    r.signature_locks = Some(locks);
+    r.protect_layout_values = true;
     r.layout_ready()?;
-    r.finish().map(|_| ())
+    r.finish(Some(suppressed)).map(|_| ())
 }
 
 /// The form's data changed outside its scripts (a data file imported, a picture chosen): lay
 /// the form out again from the data, then, when `calculate`, run every calculation.
-pub(crate) fn on_data_replaced(doc: &mut pdfcraft_cos::Document, tpl: &Template, calculate: bool, run: &mut XfaRun) -> Result<(), String> {
+pub(crate) fn on_data_replaced(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    calculate: bool,
+    run: &mut XfaRun,
+    mut signed: Option<SignedCalculation<'_>>,
+) -> Result<(), String> {
+    let calculation_before = signed.as_ref().filter(|_| calculate).and_then(|signed| calculated_values_before(signed.before, tpl, signed.locks, run));
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    r.signature_locks = signed.as_ref().map(|signed| signed.locks);
+    r.protect_layout_values = signed.is_some();
     r.relayout()?;
     if calculate {
-        r.calculates()?;
+        if let Some(signed) = signed.as_mut() {
+            r.calculates_for_edit(calculation_before.as_ref(), signed.suppressed)?;
+        } else {
+            r.calculates()?;
+        }
     }
-    r.finish().map(|_| ())
+    r.finish(signed.map(|signed| signed.suppressed)).map(|_| ())
 }
 
 /// A text value typed into the laid-out XFA date field `name` by another of its edit picture's
@@ -1571,42 +1763,50 @@ pub(crate) fn typed_date(
     pdfcraft_xfa::typed_date(tpl, &som, text).map(pdfcraft_forms::FieldValue::Text)
 }
 
-/// A button's click script (or any event, by SOM path and activity), then calculations.
-pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<(), String> {
+/// Run an event by SOM and activity, then its calculations. Returns true for a focus event
+/// that made no changes and therefore needs no undo step.
+pub(crate) fn on_event(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    som: &str,
+    activity: &str,
+    run: &mut XfaRun,
+    mut signed: Option<(&SignatureLocks, &mut Vec<String>)>,
+) -> Result<bool, String> {
+    let focus = matches!(activity, "enter" | "exit");
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+    r.signature_locks = signed.as_ref().map(|(locks, _)| *locks);
+    r.protect_layout_values = signed.is_some();
     let events = r.events_of(som, activity);
     if events.is_empty() {
-        return Err(format!("{som} has no {activity} script"));
+        return if focus { Ok(true) } else { Err(format!("{som} has no {activity} script")) };
     }
-    for ev in events {
-        r.run(&ev, "")?;
-    }
-    // The calculations that follow get a budget of their own.
-    r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
-    r.calculates()?;
-    r.finish().map(|_| ())
-}
-
-/// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when
-/// they changed something, the calculations. Returns what changed; nothing (and no error) when
-/// the field has no such script, so a focus change with nothing to run leaves the form alone.
-pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<Changes, String> {
-    let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
-    let events = r.events_of(som, activity);
-    if events.is_empty() {
-        return Ok(Changes::default());
-    }
+    let before = if let Some((locks, _)) = signed.as_ref().filter(|(locks, _)| locks.has_calculations()) {
+        let before = calculated_values_before(r.doc, tpl, locks, r.run);
+        r.clock = Clock::start(EVENT_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
+        before
+    } else {
+        None
+    };
     // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
-    let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
+    let value = if focus {
+        r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default()
+    } else {
+        String::new()
+    };
     for ev in events {
         r.run(&ev, &value)?;
     }
-    if !r.changes.is_empty() {
+    if !focus || !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.
         r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
-        r.calculates()?;
+        if let Some((_, suppressed)) = signed.as_mut() {
+            r.calculates_for_edit(before.as_ref(), suppressed)?;
+        } else {
+            r.calculates()?;
+        }
     }
-    r.finish()
+    r.finish(signed.map(|(_, suppressed)| suppressed)).map(|changes| focus && changes.is_empty())
 }
 
 /// The SOM path of widget `widget` of field `field`: each radio button of a group has its own,
@@ -2019,9 +2219,9 @@ mod tests {
         let list = field_dict(&mut doc, Some(O::Array(vec![O::String(PdfString::text("a")), O::String(PdfString::text("b"))])));
         let check = field_dict(&mut doc, Some(O::name("Yes")));
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["a", "b"]), field(check, K::CheckBox, &["Yes"])];
-        assert_eq!(relayout_changed_text(&mut doc, None, &before), Ok(None));
+        assert_eq!(relayout_changed_text(&mut doc, None, &before, None), Ok(None));
         // A changed pick reaches the template, which this document doesn't have.
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
-        assert!(relayout_changed_text(&mut doc, None, &before).is_err());
+        assert!(relayout_changed_text(&mut doc, None, &before, None).is_err());
     }
 }

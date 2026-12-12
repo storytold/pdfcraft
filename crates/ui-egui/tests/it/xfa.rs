@@ -132,6 +132,63 @@ fn click_field(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     h.run_steps(4);
 }
 
+fn signed_calculation_form(xdp: &str) -> (Harness<'static, PdfCraftApp>, String, String) {
+    use pdfcraft_engine::{Session, SignOptions, sign};
+    use std::sync::Arc;
+
+    let p12 = include_bytes!("../../../sign/tests/data/ec-p256.p12");
+    let identity = sign::pkcs12::open(p12, "test").unwrap();
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    let id = session.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let approval = "form[0].page1[0].approval[0]";
+    let name = |leaf: &str| {
+        session.get(id).unwrap().form.iter().find(|field| field.name == leaf || field.name.ends_with(&format!(".{leaf}[0]"))).unwrap().name.clone()
+    };
+    let (qty, total) = (name("qty"), name("total"));
+    let signed = session.sign(id, &identity, SignOptions { field: Some(approval.into()), ..SignOptions::default() }).unwrap();
+    let mut h = open(signed.as_ref().clone());
+    crate::support::settle(&mut h);
+    (h, qty, total)
+}
+
+#[test]
+fn editing_an_unlocked_xfa_input_shows_the_signed_calculation_warning() {
+    use egui::{Key, Modifiers};
+    let (mut h, qty, total) = signed_calculation_form(pdfcraft_xfa::fixtures::signature_calculation_template());
+
+    click_field(&mut h, &total);
+    assert!(h.state().views[0].session.forms.focus.is_none(), "the protected total cannot be edited");
+    click_field(&mut h, &qty);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|field| field.name.as_str()), Some(qty.as_str()));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+    h.run_steps(4);
+    h.get_by_label_contains(&format!("{total} kept its previous value"));
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let value = |name| doc.form.iter().find(|field| field.name == name).unwrap().value.as_slice();
+    assert_eq!(value(qty.as_str()), ["5"]);
+    assert_eq!(value(total.as_str()), ["4"]);
+}
+
+#[test]
+fn an_xfa_focus_script_shows_the_signed_calculation_warning() {
+    let xdp = pdfcraft_xfa::fixtures::signature_calculation_template().replace(
+        "<value><integer>2</integer></value></field>",
+        r#"<value><integer>2</integer></value><event activity="enter"><script contentType="application/x-javascript">this.rawValue = 7;</script></event></field>"#,
+    );
+    let (mut h, qty, total) = signed_calculation_form(&xdp);
+    click_field(&mut h, &qty);
+    h.get_by_label_contains(&format!("{total} kept its previous value"));
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let value = |name| doc.form.iter().find(|field| field.name == name).unwrap().value.as_slice();
+    assert_eq!(value(qty.as_str()), ["7"]);
+    assert_eq!(value(total.as_str()), ["4"]);
+}
+
 /// Clicking an XFA check box or radio button in the app runs its click script after its change
 /// script; the script's message shows.
 #[test]
