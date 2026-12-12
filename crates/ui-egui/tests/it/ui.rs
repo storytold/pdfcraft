@@ -2634,9 +2634,21 @@ fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::polic
         let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
         craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
         set_os(&cc.egui_ctx, os);
-        crate::control::new_app()
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app
     });
     h.run_steps(6);
+    if os == policy::Os::Windows {
+        for label in ["Home", "Open…", "Discord", "Minimize", "Maximize", "Close"] {
+            let title = h.get_by_role_and_label(egui::accesskit::Role::Group, "Title Bar");
+            let button = title.get_by_role_and_label(egui::accesskit::Role::Button, label).rect();
+            h.hover_at(button.center());
+            h.run_steps(2);
+            assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "{label} shows the arrow on hover");
+        }
+    }
+
     let strip = h.get_by_label("Documents").rect();
     let open = h.get_by_label("Open…").rect();
     let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
