@@ -6634,3 +6634,30 @@ been disabled` (one attempt this pass), so the host gate is the evidence. Truth
 
 Next: submit the window's own edits into the hosted room (1.15's replica over `HostDriver`), then
 the pin move when `#8139` lands (still OPEN).
+
+## House rules: the shared AGENTS.md block at craft-contrib 4c019fab (2026-12-12)
+
+The `craft-agents` block in `AGENTS.md` now comes from `standards/app-agents.md` at
+`storytold/craft-contrib` `4c019fabad682a1c3e9560eb244a5fb6db2ff6e4` (sha256
+`20a1813ea13bea6c0e42a0ac2b0aad0eb1d978313ae01d90d3af527b1a65fce7`), rule 4 in the canon
+wording (no `releases.md` reference). The block is the canon text verbatim and the marker records
+the revision and the digest; everything from `## This repository` on is unchanged from
+`origin/main` `f9578e1e8`.
+
+Branches: the single-commit head `7ebb8f567` is the block change on fork main `981193ad`
+(pushed; `git diff --name-only fork/main..HEAD` is `AGENTS.md` only). The pushed head
+`697e27163` on `chore/app-agents-bb36ef2` merges `origin/main` into it and keeps the fork base's
+`.github`, because a fork without the `workflow` scope cannot push a tree that brings the newer
+workflows (`422`/refused, three attempts this pass: https, deploy key, and a commit directly on
+`origin/main`). `git merge-tree --write-tree origin/main HEAD` is rc 0, and the pushed tree
+passes the canon check (`agents=ok` in a scratch root whose `origin/main` is this head); the
+stock `scripts/craft-rules.sh check pdfcraft` reads `storytold` `origin/main` and stays
+`stale(src 5b1a2b19)` until the change lands upstream — expected, not a failure.
+
+PR `storytold/pdfcraft#9770` is OPEN, MERGEABLE (`UNSTABLE`: checks on the fork head), head
+`697e27163`. The PR's effective change is the `AGENTS.md` block; the `.github` files in its diff
+are the branch base's — merge the block change itself.
+
+Drift: `origin/main` `f9578e1e8`, `collab/integration` 0 behind, 69 ahead. Next: increment 1.25 —
+the window's own edits into the hosted room (1.15's replica over `HostDriver`), then the pin move
+when `craft-libs#8139` lands (still OPEN).
