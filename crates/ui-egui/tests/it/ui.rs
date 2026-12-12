@@ -1944,7 +1944,7 @@ fn closing_tabs_keeps_the_selected_document_or_selects_its_neighbor() {
         );
         assert_eq!(app.session.docs().len(), 2);
         assert!(app.session.get(ids[removed]).is_none());
-        assert!(h.query_by_label("Don't save").is_none(), "clean tabs close without a prompt");
+        assert!(h.query_by_label("Don't Save").is_none(), "clean tabs close without a prompt");
         for doc in app.session.docs() {
             assert_eq!(doc.bytes.as_slice(), FIXTURE);
             assert!(!doc.dirty);
@@ -1979,7 +1979,7 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
     h.run_steps(3);
     h.get_by_label("middle.pdf").click();
     h.run_steps(3);
-    let discard = "Don't save";
+    let discard = "Don't Save";
     close_named_tab(&mut h, "first.pdf, modified");
     h.get_by_label(discard);
     h.get_by_label("Cancel").click();

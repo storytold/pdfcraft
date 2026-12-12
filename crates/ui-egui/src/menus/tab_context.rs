@@ -195,17 +195,12 @@ mod tests {
         app_on(Arc::new(craft::host::ManualJobs::new()))
     }
 
-    /// The unsaved-changes dialog's "don't keep the changes" and Cancel answers as the framework words
-    /// them on this OS.
+    /// The unsaved-changes dialog's Don't Save and Cancel answers as the framework words them.
     fn answers() -> (String, String) {
-        // PLAN: assumed paths `craft::ui::dialog::DialogWords`, `craft::ui::runtime::words::CommonWords`,
-        // `craft::i18n::WordSet`; their fields display as their English text.
         use craft::i18n::WordSet as _;
         let dialog = craft::ui::dialog::DialogWords::english();
         let common = craft::ui::runtime::words::CommonWords::english();
-        // The app words the question as production does on every platform: "Don't save", in lower case.
-        let _ = dialog;
-        ("Don't save".to_string(), common.cancel.as_str().to_string())
+        (dialog.unsaved_dont_save.as_str().to_string(), common.cancel.as_str().to_string())
     }
 
     #[test]
