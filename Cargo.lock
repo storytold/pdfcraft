@@ -6697,6 +6697,14 @@ name = "pdfcraft-testkit"
 version = "0.23.1"
 
 [[package]]
+name = "pdfcraft-twain"
+version = "0.23.1"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pdfcraft-ui-egui"
 version = "0.23.1"
 dependencies = [
@@ -6735,6 +6743,7 @@ dependencies = [
  "pdfcraft-platform",
  "pdfcraft-render",
  "pdfcraft-testkit",
+ "pdfcraft-twain",
  "pdfcraft-xfa",
  "plist",
  "proptest",
