@@ -76,6 +76,10 @@ fn format_id(format: ImageFormat) -> &'static str {
     }
 }
 
+fn valid_image_stem(name: &str) -> bool {
+    !name.is_empty() && craft::docpath::names::safe_file_name(name, "") == name
+}
+
 /// The dialog's rows for `kind` over a document of `count` pages.
 fn params(kind: ExportKind, count: usize, current: usize) -> Vec<Param> {
     let mut rows = Vec::new();
@@ -127,13 +131,23 @@ fn fields_of(d: &ExportDraft) -> DialogFields {
 
 /// Opens the Export dialog for `kind` over the active document.
 pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind) {
-    let (count, current) = match app.active_ids() {
-        Some((i, id)) => (app.session.get(id).map_or(0, |d| d.info.pages.len()), app.views[i].current()),
-        None => (0, 0),
-    };
-    let fields = fields_of(&app.export_draft);
+    let active = app.active_ids().and_then(|(i, id)| app.session.get(id).map(|doc| (doc, app.views[i].current())));
+    let (count, current) = active.map_or((0, 0), |(doc, current)| (doc.info.pages.len(), current));
+    let mut fields = fields_of(&app.export_draft);
+    let browser_name = kind == ExportKind::Image && app.host.files().browser_saves();
+    if browser_name && let Some((doc, _)) = active {
+        let stem = craft::docpath::names::safe_file_stem(&doc.name, "pdf");
+        fields.set("filename", FieldValue::Text(if stem.is_empty() { "page".into() } else { stem }));
+    }
     let dialog = HostedParamDialog::new(ctx, kind.key(), fields, move |fields| {
-        let usable = PageRangeOptions::value(fields, "pages").is_some_and(|r| !r.pages(count, current, &[]).is_empty());
+        let selected = PageRangeOptions::value(fields, "pages").map(|r| r.pages(count, current, &[])).unwrap_or_default();
+        let single_image = kind == ExportKind::Image && selected.len() == 1;
+        let mut rows = params(kind, count, current);
+        let mut usable = !selected.is_empty();
+        if browser_name && single_image {
+            rows.push(Param::new("filename", tl!("File name (without extension)"), ParamKind::text("")));
+            usable &= fields.text("filename").is_some_and(valid_image_stem);
+        }
         let (title, note) = match kind {
             ExportKind::Image => {
                 let f = match fields.text("format") {
@@ -141,7 +155,13 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
                     Some("tiff") => ImageFormat::Tiff,
                     _ => ImageFormat::Png,
                 };
-                (tl!("Export to Image"), crate::i18n::fmt(tl!("One {f} file per page, named after the document."), &[("f", f.label())]))
+                let note = match (single_image, browser_name) {
+                    (true, true) if !usable => tl!("Enter a file name without folder separators or reserved characters.").to_string(),
+                    (true, true) => tl!("The image format supplies the file extension.").to_string(),
+                    (true, false) => tl!("Choose a file name and location after Export.").to_string(),
+                    (false, _) => crate::i18n::fmt(tl!("One {f} file per page, named after the document."), &[("f", f.label())]),
+                };
+                (tl!("Export to Image"), note)
             }
             ExportKind::Text => (tl!("Export to Text"), tl!("Plain text in reading order; pages are separated by form feeds.").to_string()),
             ExportKind::AllImages => (
@@ -149,11 +169,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
                 tl!("Each image once, named after the document and page. JPEG images are saved unchanged; others as PNG.").to_string(),
             ),
         };
-        ParamDialog::new(kind.key(), title, params(kind, count, current))
-            .values(Bind::bound(fields))
-            .ok_label(tl!("Export").into())
-            .ok_enabled(usable)
-            .footer_note(note)
+        ParamDialog::new(kind.key(), title, rows).values(Bind::bound(fields)).ok_label(tl!("Export").into()).ok_enabled(usable).footer_note(note)
     });
     crate::dialogs::host::open(app, dialog);
 }
@@ -188,7 +204,7 @@ pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
             Some(_) => d.format = ImageFormat::Png,
             None => {}
         }
-        app.start_export(ctx, kind);
+        app.start_export(ctx, kind, f.text("filename"));
     }
 }
 
@@ -288,7 +304,7 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
 
 impl PdfCraftApp {
     /// Start exporting the active document with the dialog's settings.
-    pub(crate) fn start_export(&mut self, ctx: &egui::Context, kind: ExportKind) {
+    fn start_export(&mut self, ctx: &egui::Context, kind: ExportKind, browser_name: Option<&str>) {
         // What's typed in a form field is part of the document (#166).
         if !self.commit_form_typing(ctx) {
             return;
@@ -305,28 +321,58 @@ impl PdfCraftApp {
         let dpi = self.export_draft.dpi;
         let format = self.export_draft.format;
         let min_side = self.export_draft.min_side;
-        let task = move |app: &mut Self, dir: PathBuf| app.submit_export(id, ExportTask_ { src, kind, dpi, format, min_side, pages, stem }, dir);
-        // The web has no folder to pick: the files download.
-        #[cfg(target_arch = "wasm32")]
-        task(self, PathBuf::new());
-        #[cfg(not(target_arch = "wasm32"))]
-        self.pick_first(PickRequest::folder("export.folder").title(tl!("Choose a folder for the exported files")), None, move |app, _, dir| {
-            task(app, dir)
-        });
+        let single_page = match pages.as_slice() {
+            [page] if kind == ExportKind::Image => Some(*page),
+            _ => None,
+        };
+        let task = ExportTask_ { src, kind, dpi, format, min_side, pages, stem };
+        if let Some(page) = single_page {
+            let ext = format.extension();
+            let suggested = format!("{}_page_{}.{}", craft::docpath::names::safe_file_name(&task.stem, "page"), page + 1, ext);
+            if self.host.files().browser_saves() {
+                let name = match browser_name {
+                    Some(stem) if valid_image_stem(stem) => format!("{stem}.{ext}"),
+                    Some(_) => {
+                        self.notify_tr("Enter a file name without folder separators or reserved characters.");
+                        return;
+                    }
+                    None => suggested,
+                };
+                self.submit_export(id, task, ExportDestination::File(name.into()));
+            } else {
+                let request = PickRequest::save("export.image")
+                    .title(tl!("Save image as"))
+                    .file_name(suggested)
+                    .filter(format.label(), &[ext])
+                    .suggested_extension(ext);
+                self.pick_first(request, None, move |app, _, path| app.submit_export(id, task, ExportDestination::File(path)));
+            }
+        } else if self.host.files().browser_saves() {
+            self.submit_export(id, task, ExportDestination::Folder(PathBuf::new()));
+        } else {
+            self.pick_first(PickRequest::folder("export.folder").title(tl!("Choose a folder for the exported files")), None, move |app, _, dir| {
+                app.submit_export(id, task, ExportDestination::Folder(dir))
+            });
+        }
     }
 
-    /// Submits the export of `task` into `dir` (empty on the web).
-    fn submit_export(&mut self, id: crate::DocId, task: ExportTask_, dir: PathBuf) {
+    fn submit_export(&mut self, id: crate::DocId, task: ExportTask_, destination: ExportDestination) {
         let ExportTask_ { src, kind, dpi, format, min_side, pages, stem } = task;
         let count = Arc::new(JobCount::default());
         let job_count = count.clone();
         let host = self.host.clone(); // PLAN: assumed `PdfCraftApp::host: Arc<Host>` (pdf-hub-w1)
 
         let lang = crate::i18n::current();
-        let shown = dir.display().to_string();
+        let shown = match &destination {
+            ExportDestination::File(p) | ExportDestination::Folder(p) => p.display().to_string(),
+        };
         self.export_jobs.submit(id, Priority::VISIBLE, move |_| {
             let sink = |name: &str, bytes: Vec<u8>| {
-                host.files().write(&dir.join(name), &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{name}: {e}"))
+                let path = match &destination {
+                    ExportDestination::File(path) => path.clone(),
+                    ExportDestination::Folder(dir) => dir.join(name),
+                };
+                host.files().write(&path, &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{}: {e}", path.display()))
             };
             let msg = run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, lang }, sink);
 
@@ -355,7 +401,12 @@ impl PdfCraftApp {
     }
 }
 
-/// What the folder pick carries to the job: the export without its status and language.
+enum ExportDestination {
+    File(PathBuf),
+    Folder(PathBuf),
+}
+
+/// What the destination pick carries to the job: the export without its status and language.
 struct ExportTask_ {
     src: ExportSource,
     kind: ExportKind,
