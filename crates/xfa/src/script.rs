@@ -19,9 +19,9 @@ const MAX_EVENTS: usize = 20_000;
 /// Most `/Fields` and `/Kids` entries [`fields_by_som`] looks at in all: fields already read, and
 /// entries that are not references, included.
 const MAX_FIELD_STEPS: usize = 1 << 20;
-/// Most bytes of script the events hold together: each instance of a repeated subform holds its
-/// own copy, so a long script repeated many times stops here (as much as the XFA packets hold).
-pub(crate) const MAX_EVENT_SCRIPT_BYTES: usize = 64 << 20;
+/// Most bytes of values and event text retained: each instance of a repeated subform holds its
+/// own copy. The allowance is as large as the XFA packets can hold.
+pub(crate) const MAX_LIVE_FORM_BYTES: usize = 64 << 20;
 /// Most objects of the live form built (the scripting engine's snapshot holds as many):
 /// nested repeating subforms multiply, so the walk stops here and says so.
 pub const MAX_FORM_NODES: usize = 200_000;
@@ -77,8 +77,8 @@ pub struct LiveForm {
     pub root: FormNode,
     /// Every scripted event, in document order.
     pub events: Vec<ScriptEvent>,
-    /// The form was larger than [`MAX_FORM_NODES`] objects (or [`MAX_EVENTS`] events, or
-    /// [`MAX_EVENT_SCRIPT_BYTES`] of their scripts): what is past that was left out.
+    /// A limit on nodes, events, or retained value and event bytes was reached.
+    /// Over-budget values are omitted and over-budget events are not recorded.
     pub truncated: bool,
 }
 
@@ -182,8 +182,8 @@ struct Walker<'a> {
     data: Option<&'a DataNode>,
     ov: &'a Overrides,
     events: Vec<ScriptEvent>,
-    /// Bytes of script the events hold.
-    script_bytes: usize,
+    /// Remaining allowance for owned node values and event text.
+    bytes_left: usize,
     /// Objects built so far.
     nodes: usize,
     truncated: bool,
@@ -200,10 +200,21 @@ impl Walker<'_> {
         true
     }
 
-    /// Record the scripts of the object at `som` as events: each non-empty event script, then its
-    /// calculate and validate scripts (the validate one with `message`). Once [`MAX_EVENTS`] events
-    /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
-    /// marked truncated.
+    fn charge_bytes(&mut self, bytes: usize) -> bool {
+        if let Some(remaining) = self.bytes_left.checked_sub(bytes) {
+            self.bytes_left = remaining;
+            true
+        } else {
+            self.truncated = true;
+            false
+        }
+    }
+
+    fn keep_value(&mut self, value: String) -> String {
+        if self.charge_bytes(value.len()) { value } else { String::new() }
+    }
+
+    /// Record the scripts of the object at `som` as events, within the event count and shared byte allowance.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
         if self.events.len() >= MAX_EVENTS {
             self.truncated = true;
@@ -218,12 +229,13 @@ impl Walker<'_> {
             if s.text.trim().is_empty() {
                 continue;
             }
-            match self.script_bytes.checked_add(s.text.len()).filter(|n| *n <= MAX_EVENT_SCRIPT_BYTES) {
-                Some(n) => self.script_bytes = n,
-                None => {
-                    self.truncated = true;
-                    return;
-                }
+            let owned = s.text.len().saturating_add(som.len()).saturating_add(activity.len()).saturating_add(message.map_or(0, str::len));
+            if self.events.len() >= MAX_EVENTS {
+                self.truncated = true;
+                return;
+            }
+            if !self.charge_bytes(owned) {
+                return;
             }
             self.events.push(ScriptEvent {
                 som: som.to_string(),
@@ -261,6 +273,7 @@ impl Walker<'_> {
             (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
+        let value = self.keep_value(value);
         self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
@@ -369,7 +382,7 @@ impl Walker<'_> {
                         name: d.common.name.clone().unwrap_or_else(|| "draw".into()),
                         som: som.clone(),
                         kind: Some(NodeKind::Draw),
-                        value: d.value.plain().unwrap_or_default(),
+                        value: self.keep_value(d.value.plain().unwrap_or_default()),
                         props: Arc::clone(&d.common.props),
                         presence: self.presence(d.common.name.as_deref(), &som, d.common.presence),
                         access: "open".into(),
@@ -397,7 +410,7 @@ impl Walker<'_> {
                         name: g.common.name.clone().unwrap_or_else(|| "group".into()),
                         som: som.clone(),
                         kind: Some(NodeKind::ExclGroup),
-                        value: selected.unwrap_or_default(),
+                        value: self.keep_value(selected.unwrap_or_default()),
                         presence: self.presence(Some("group"), &som, g.common.presence),
                         access: "open".into(),
                         occur_min: 1,
@@ -426,7 +439,17 @@ pub fn form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides) -> Liv
 /// (`master[0]`, `master[1]`, …), as the layout names its fields, so a button repeated on every
 /// page runs its click script as itself. A page area not in `uses` gets one node.
 pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), script_bytes: 0, nodes: 0, truncated: false };
+    form_tree_with_byte_limit(tpl, data, ov, uses, MAX_LIVE_FORM_BYTES)
+}
+
+pub(crate) fn form_tree_with_byte_limit(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    ov: &Overrides,
+    uses: &HashMap<String, usize>,
+    bytes_left: usize,
+) -> LiveForm {
+    let mut w = Walker { tpl, data, ov, events: Vec::new(), bytes_left, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();

@@ -5548,7 +5548,7 @@ fn repeated_script_events_hold_a_bounded_amount_of_script() {
     let live = form_tree(&tpl, None, &Overrides::default());
     assert!(!live.events.is_empty());
     let held: usize = live.events.iter().map(|e| e.script.len()).sum();
-    assert!(held <= crate::script::MAX_EVENT_SCRIPT_BYTES, "{held} bytes of script held by {} events", live.events.len());
+    assert!(held <= crate::script::MAX_LIVE_FORM_BYTES, "{held} bytes of script held by {} events", live.events.len());
     assert!(live.truncated, "{held} bytes, {} events", live.events.len());
 }
 
@@ -8851,3 +8851,21 @@ fn a_button_that_is_a_narrow_table_cell_is_as_tall_as_its_caption_at_the_columns
 }
 
 mod relayout_widgets;
+
+#[test]
+fn live_form_shares_the_value_allowance_between_fields_and_draws() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="field1"><value><text>value</text></value></field>
+<draw name="label1"><value><text>label</text></value></draw></subform></template>"#;
+    let (tpl, _) = crate::parse::parse(xml).unwrap();
+    let ov = Overrides::default();
+    let uses = std::collections::HashMap::new();
+    let fit = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "valuelabel".len());
+    assert!(!fit.truncated && fit.root.children.len() == 2);
+    assert_eq!(fit.root.children[0].value, "value");
+    assert_eq!(fit.root.children[1].value, "label");
+    let limited = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "value".len());
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].value, "value");
+    assert!(limited.root.children[1].value.is_empty());
+}
