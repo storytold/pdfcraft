@@ -207,6 +207,7 @@ impl PdfCraftApp {
             date_language: self.session.date_language().map(str::to_string),
             author: Some(self.comment_prefs.author.clone()),
             hide_empty_highlight_hover: Some(self.comment_prefs.hide_empty_highlight_hover),
+            copy_marked_text: Some(self.comment_prefs.copy_marked_text),
             comment_tool_pinned: Some(self.comment_prefs.pinned),
         };
         let styles: Vec<serde_json::Value> = self
@@ -564,6 +565,9 @@ impl PdfCraftApp {
         // name is cut to a sane length.
         if let Some(author) = v.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
             self.comment_prefs.author = author.chars().take(MAX_AUTHOR_CHARS).collect();
+        }
+        if let Some(copy) = v.copy_marked_text {
+            self.comment_prefs.copy_marked_text = copy;
         }
         if let Some(hide) = v.hide_empty_highlight_hover {
             self.comment_prefs.hide_empty_highlight_hover = hide;

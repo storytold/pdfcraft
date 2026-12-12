@@ -234,6 +234,44 @@ impl PageSession {
             .collect()
     }
 
+    /// One page's part of a selection as Copy reads it. A same-page selection can follow
+    /// visual table rows or span a column. Across pages each part is a reading-order run.
+    pub(crate) fn marked_text(&self, page: usize, info: &DocInfo, rotation: u16) -> String {
+        let Some(selection) = self.text.selection else { return String::new() };
+        let (Some(layer), Some(size)) = (self.texts.get(&page), info.pages.get(page)) else { return String::new() };
+        let source = AppText::new(layer, i32::from(rotation), (size.width, size.height));
+        if selection.pages().start() == selection.pages().end() {
+            return selection.text(&DocTexts { pages: HashMap::from([(page, source)]) }).unwrap_or_default();
+        }
+        selection.glyphs_on(page, &source).map(|range| source.text_of(range)).unwrap_or_default()
+    }
+
+    /// Build the same page comments for the selection bar, a menu command, or a drag with the tool.
+    pub(crate) fn markup_edits(
+        &self,
+        marks: Vec<(usize, Vec<[f64; 8]>)>,
+        tool: comments::CommentTool,
+        prefs: &comments::CommentPrefs,
+        can_copy: bool,
+        info: &DocInfo,
+        rotation: u16,
+    ) -> Vec<Edit> {
+        let Some(kind) = tool.markup() else { return Vec::new() };
+        marks
+            .into_iter()
+            .map(|(page, quads)| {
+                let contents = if prefs.copy_marked_text && can_copy { self.marked_text(page, info, rotation) } else { String::new() };
+                Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+                    page,
+                    shape: pdfcraft_engine::Shape::TextMarkup { kind, quads },
+                    style: prefs.style(tool),
+                    contents,
+                    author: prefs.author.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// Drops the selection, with the bar and the marks that waited on it.
     pub(crate) fn clear_selection(&mut self) {
         self.text.selection = None;
@@ -584,6 +622,11 @@ pub(super) fn selection_bar(
             let Ok([(page, quads)]) = <[_; 1]>::try_from(marks) else { return false };
             let last = quads.last().copied().unwrap_or_default();
             let at = [last[2].max(last[6]), last[1].max(last[3])];
+            let text = if matches!(action, SelectionAction::Replace) && prefs.copy_marked_text && can_copy {
+                session.marked_text(page, info, rotation)
+            } else {
+                String::new()
+            };
             session.clear_selection();
             let kind = if matches!(action, SelectionAction::Replace) {
                 session.comments.replace = Some(quads);
@@ -591,22 +634,12 @@ pub(super) fn selection_bar(
             } else {
                 comments::ComposerKind::TextNote { quads }
             };
-            session.comments.composer = Some(comments::Composer { page, at, kind, text: String::new(), focus: true });
+            session.comments.composer = Some(comments::Composer { page, at, kind, text, focus: true });
         }
         SelectionAction::Markup(tool) => {
-            // Every markup button carries a markup tool; anything else adds nothing.
-            let Some(kind) = tool.markup() else { return false };
+            let edits = session.markup_edits(marks, tool, prefs, can_copy, info, rotation);
             session.clear_selection();
-            let edits = marks.into_iter().map(|(page, quads)| {
-                Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
-                    page,
-                    shape: pdfcraft_engine::Shape::TextMarkup { kind, quads },
-                    style: prefs.style(tool),
-                    contents: String::new(),
-                    author: prefs.author.clone(),
-                })
-            });
-            session.pending_edit = session.selection_marks_edit(edits.collect(), head_page_of(&selection));
+            session.pending_edit = session.selection_marks_edit(edits, head_page_of(&selection));
         }
         // Copy is dispatched through the app after the view borrow ends.
         SelectionAction::Copy => {}

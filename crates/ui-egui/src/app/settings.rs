@@ -124,6 +124,7 @@ pub struct View {
     pub date_language: Option<String>,
     pub author: Option<String>,
     pub hide_empty_highlight_hover: Option<bool>,
+    pub copy_marked_text: Option<bool>,
     pub comment_tool_pinned: Option<bool>,
 }
 
@@ -697,6 +698,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             date_language: r.string("date_language"),
             author: r.string("author"),
             hide_empty_highlight_hover: r.bool("hide_empty_highlight_hover"),
+            copy_marked_text: r.bool("copy_marked_text"),
             comment_tool_pinned: r.bool("comment_tool_pinned"),
         }
     };

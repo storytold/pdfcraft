@@ -4056,6 +4056,18 @@ evidence = ["crates/ui-egui/tests/it/comments.rs::make_current_properties_defaul
 notes = "colour, opacity and line width become the tool's defaults (canvas and Comments panel menus, and Acrobat's Make Properties Default box in Comment Properties, applied on OK with the edited look) and survive a restart: the per-tool styles are persisted with the settings and restored through their clamping setters (#340). Typed text, which no comment tool makes, gives Fill & Sign's new text its size and border"
 
 [[feature]]
+id = "comment.copy-marked-text"
+title = "Copy selected text into new markup comments"
+area = "E"
+tier = "P2"
+milestone = "M5"
+status = "shipped"
+commands = ["comment.highlight", "comment.underline", "comment.strikeout"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/text_select.rs::copied_markup_comments_contain_only_the_words_marked_on_each_page", "crates/ui-egui/tests/it/text_select.rs::replace_text_starts_with_an_editable_copy_of_the_selection_when_enabled"]
+notes = "An opt-in Comment preference writes the selected words into each page's markup and pre-fills the Replace text draft when copying is allowed. The window control key is copy-marked-text."
+
+[[feature]]
 id = "comment.keep-tool-selected"
 title = "Keep annotation tools selected between uses and restarts"
 area = "E"
