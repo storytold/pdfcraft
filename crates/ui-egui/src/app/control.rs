@@ -461,6 +461,13 @@ impl PdfCraftApp {
                 };
                 self.sync_open_show_page_boxes();
             }
+            ("leave-new-highlights-unselected", _) => {
+                self.comment_prefs.leave_new_highlights_unselected = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("leave-new-highlights-unselected must be true or false".into()),
+                };
+            }
             ("text-links", _) => {
                 self.text_links = match value {
                     "true" => true,
