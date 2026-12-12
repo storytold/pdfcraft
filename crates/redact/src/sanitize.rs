@@ -217,11 +217,15 @@ struct HiddenPages {
     count: usize,
     outside: bool,
     refs: std::collections::HashSet<ObjRef>,
+    /// A tree was too large to read whole: `refs` may miss pages past where it stopped.
+    incomplete: bool,
 }
 
 fn hidden_pages(doc: &Document) -> HiddenPages {
     let mut refs = std::collections::HashSet::new();
-    let Some(names) = catalog(doc).and_then(|(_, cat)| sub(doc, &cat, b"Names")) else { return HiddenPages { count: 0, outside: false, refs } };
+    let Some(names) = catalog(doc).and_then(|(_, cat)| sub(doc, &cat, b"Names")) else {
+        return HiddenPages { count: 0, outside: false, refs, incomplete: false };
+    };
     let tree: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
     // A value written in place is read where it is, not copied.
     let mut hidden = |v: &Object| match v {
@@ -234,16 +238,18 @@ fn hidden_pages(doc: &Document) -> HiddenPages {
         }
         other => other.as_dict().is_some(),
     };
+    let mut incomplete = false;
     let mut count_in = |key: &[u8]| {
         sub(doc, &names, key).map_or(0, |t| {
             let mut n = 0usize;
             let cut = name_tree_values(doc, &t, &mut |_, v| n += usize::from(hidden(v)));
+            incomplete |= cut;
             n + usize::from(cut)
         })
     };
     let templates = count_in(b"Templates");
     let outside = count_in(b"Pages");
-    HiddenPages { count: templates + outside, outside: outside > 0, refs }
+    HiddenPages { count: templates + outside, outside: outside > 0, refs, incomplete }
 }
 
 /// Drop what still names the hidden template pages `pages` (and their annotations) once their
@@ -251,8 +257,15 @@ fn hidden_pages(doc: &Document) -> HiddenPages {
 /// destinations that open them, and a bookmark's, link's or the document's destination or GoTo
 /// action that goes to them. Then refuse if a full save would still write one of them, naming the
 /// object that keeps it (a structure element's `/Pg`, say): the template and what it holds would
-/// stay in the file.
-fn drop_template_references(doc: &mut Document, pages: &std::collections::HashSet<ObjRef>) -> Result<(), RedactError> {
+/// stay in the file. When a tree was too large to read whole (`incomplete`), `pages` may miss
+/// some: every page still reachable outside the page tree once the trees are gone
+/// ([`stray_pages`]) is taken as one too.
+fn drop_template_references(doc: &mut Document, pages: &std::collections::HashSet<ObjRef>, incomplete: bool) -> Result<(), RedactError> {
+    let mut pages = pages.clone();
+    if incomplete {
+        pages.extend(stray_pages(doc)?);
+    }
+    let pages = &pages;
     if pages.is_empty() {
         return Ok(());
     }
@@ -269,21 +282,13 @@ fn drop_template_references(doc: &mut Document, pages: &std::collections::HashSe
     order.sort_unstable();
     for &num in &order {
         let r = ObjRef::new(num, doc.generation(num));
-        let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
-        let mut changed = false;
-        for key in [&b"Dest"[..], b"A", b"OpenAction"] {
-            let Some(value) = d.get(key).map(|v| doc.resolve(v)) else { continue };
-            let goes = match value.as_dict() {
-                Some(action) => action.name(b"S") == Some(b"GoTo") && action.get(b"D").is_some_and(|dest| goes_to(doc, dest, &nums)),
-                None => key != b"A" && goes_to(doc, &value, &nums),
-            };
-            if goes {
-                d.remove(key);
-                changed = true;
-            }
-        }
-        if changed {
-            doc.set_existing(r, Object::Dict(d))?;
+        // A dictionary written in place (a link in a page's `/Annots`, say) is cleaned where it is.
+        let mut object = match &*doc.get(r) {
+            o @ (Object::Dict(_) | Object::Array(_)) => o.clone(),
+            _ => continue,
+        };
+        if drop_destinations_in(doc, &mut object, &nums, 0)? {
+            doc.set_existing(r, object)?;
         }
     }
     let doomed: std::collections::HashSet<u32> = doomed.iter().map(|r| r.num).collect();
@@ -297,6 +302,63 @@ fn drop_template_references(doc: &mut Document, pages: &std::collections::HashSe
     let (template, by) =
         held.unwrap_or_else(|| (doomed.iter().copied().filter(|n| pages.iter().any(|p| p.num == *n)).min().unwrap_or_default(), None));
     Err(RedactError::TemplateKept { template, by })
+}
+
+/// Pages outside the page tree that a full save would still write: each reachable dictionary not
+/// in the tree whose `/Type` is `/Page` or `/Template`, or that has a `/MediaBox` and `/Contents`.
+fn stray_pages(doc: &Document) -> Result<Vec<ObjRef>, RedactError> {
+    let tree: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
+    let mut found = Vec::new();
+    for num in pdfcraft_cos::reachable_objects(doc)? {
+        let r = ObjRef::new(num, doc.generation(num));
+        let held = doc.get(r);
+        let Some(d) = held.as_dict() else { continue };
+        let page_like = matches!(d.name(b"Type"), Some(b"Page" | b"Template")) || d.get(b"MediaBox").is_some() && d.get(b"Contents").is_some();
+        if page_like && !tree.contains(&r) {
+            found.push(r);
+        }
+    }
+    Ok(found)
+}
+
+/// Removes, from `object` and the dictionaries and arrays it holds in place, each `/Dest`,
+/// `/OpenAction` or GoTo `/A` that goes to one of the pages numbered `pages`. Whether anything
+/// changed. Nesting past the parser's own limit is an error.
+fn drop_destinations_in(doc: &Document, object: &mut Object, pages: &std::collections::HashSet<u32>, depth: usize) -> Result<bool, RedactError> {
+    if depth > 256 {
+        return Err(RedactError::TooDeep);
+    }
+    let mut changed = false;
+    match object {
+        Object::Array(items) => {
+            for item in items {
+                changed |= drop_destinations_in(doc, item, pages, depth + 1)?;
+            }
+        }
+        Object::Dict(d) => {
+            for key in [&b"Dest"[..], b"A", b"OpenAction"] {
+                let Some(value) = d.get(key).map(|v| doc.resolve(v)) else { continue };
+                let goes = match value.as_dict() {
+                    Some(action) => action.name(b"S") == Some(b"GoTo") && action.get(b"D").is_some_and(|dest| goes_to(doc, dest, pages)),
+                    None => key != b"A" && goes_to(doc, &value, pages),
+                };
+                if goes {
+                    d.remove(key);
+                    changed = true;
+                }
+            }
+            let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).collect();
+            for key in keys {
+                if let Some(value) = d.get_mut(&key)
+                    && matches!(value, Object::Dict(_) | Object::Array(_))
+                {
+                    changed |= drop_destinations_in(doc, value, pages, depth + 1)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(changed)
 }
 
 /// Whether destination `dest` (an array, a dictionary whose `/D` is one, or held by reference)
@@ -1444,8 +1506,11 @@ pub(crate) fn remove_counted(
         crate::tags::drop_object_refs(doc, &gone)?;
     }
     let off = hidden_layers(doc);
-    let hidden =
-        if which.contains(&Hidden::FormFields) { hidden_pages(doc) } else { HiddenPages { count: 0, outside: false, refs: Default::default() } };
+    let hidden = if which.contains(&Hidden::FormFields) {
+        hidden_pages(doc)
+    } else {
+        HiddenPages { count: 0, outside: false, refs: Default::default(), incomplete: false }
+    };
     let pages_outside = hidden.outside;
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
@@ -1540,7 +1605,7 @@ pub(crate) fn remove_counted(
     }
     doc.set(root, Object::Dict(cat));
     // The template pages are off the form's trees now; nothing else may keep them.
-    drop_template_references(doc, &hidden.refs)?;
+    drop_template_references(doc, &hidden.refs, hidden.incomplete)?;
     // Metadata, private data, associated files and additional actions on every object that
     // still owns them (the catalog and pages included).
     let keys: Vec<&[u8]> = OWNED.iter().filter(|o| which.contains(&o.0)).map(|o| o.1).collect();

@@ -291,3 +291,55 @@ fn a_template_a_named_destination_opens_leaves_the_file() {
         assert!(full_save_holds(&doc, b"HOMEDESTNAME"), "{name}: the visible page's destination stays");
     }
 }
+
+/// As [`a_named_pages_tree_cut_by_the_budget_is_refused_and_removed_whole`], with the hidden page
+/// (object 7) named past where the budget stops, so the count doesn't see it, and a structure
+/// element (object 412) naming it as its `/Pg`: the removal is refused, as it is for a template
+/// the count sees, rather than reported done with the page still in the file.
+#[test]
+fn a_page_past_the_budget_a_structure_element_names_refuses_the_removal() {
+    const KIDS: usize = 400;
+    const PAIRS: usize = 400;
+    let pairs: Vec<String> = (0..PAIRS).map(|i| format!("(p{i}) 3 0 R")).collect();
+    let kids: Vec<String> = (0..KIDS).map(|i| format!("{} 0 R", 11 + i)).collect();
+    let mut extra = template_drawing(b"BT /F1 12 Tf 20 150 Td (Spare sheet ZQ-CUT-6610) Tj ET");
+    extra.push(format!("[{}]", pairs.join(" ")).into_bytes());
+    extra.push(format!("<< /Kids [{}] >>", kids.join(" ")).into_bytes());
+    extra.extend((1..KIDS).map(|_| b"<< /Names 9 0 R >>".to_vec()));
+    extra.push(b"<< /Names [(spare) 7 0 R] >>".to_vec());
+    extra.push(b"<< /Type /StructTreeRoot /K [412 0 R] >>".to_vec());
+    extra.push(b"<< /Type /StructElem /S /P /P 411 0 R /Pg 7 0 R /K 0 >>".to_vec());
+    let doc = with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", "<< /Pages 10 0 R >> /StructTreeRoot 411 0 R", extra);
+    assert_eq!(crate::sanitize::hidden_templates(&doc), (1, true), "only the cut is counted");
+    for (name, remove) in template_removals() {
+        let mut doc = doc.clone();
+        let refused = remove(&mut doc);
+        assert!(matches!(refused, Err(RedactError::TemplateKept { template: 7, by: Some(412) })), "{name}: {refused:?}");
+    }
+}
+
+/// A link written in place in the visible page's `/Annots` goes to the template: it loses that
+/// destination, as an indirect one does, and the template leaves the file.
+#[test]
+fn a_template_a_link_written_in_place_goes_to_leaves_the_file() {
+    for (name, remove) in template_removals() {
+        let mut doc = tagged_template("", "", vec![]);
+        let link = pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Dict({
+            let mut d = pdfcraft_cos::Dict::new();
+            d.set(b"Subtype".to_vec(), pdfcraft_cos::Object::Name(b"Link".to_vec()));
+            d.set(b"Rect".to_vec(), pdfcraft_cos::Object::Array([0, 0, 10, 10].into_iter().map(pdfcraft_cos::Object::Int).collect()));
+            d.set(
+                b"Dest".to_vec(),
+                pdfcraft_cos::Object::Array(vec![
+                    pdfcraft_cos::Object::Ref(pdfcraft_cos::ObjRef::new(7, 0)),
+                    pdfcraft_cos::Object::Name(b"Fit".to_vec()),
+                ]),
+            );
+            d
+        })]);
+        doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), link.clone())).unwrap();
+        assert!(!template_gone(&doc), "{name}: the template is written before the removal");
+        remove(&mut doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(template_gone(&doc), "{name}: the link kept the template");
+    }
+}
