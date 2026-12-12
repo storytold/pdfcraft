@@ -7187,6 +7187,39 @@ fn a_membership_dictionary_with_an_indirect_type_is_evaluated() {
     ));
 }
 
+/// A Type 3 font as Ghostscript writes one from a printed page: identity matrix, `/FontBBox
+/// [0 0 1 -1]`, and every glyph declaring a `d1` box ten units each way while its outline, scaled
+/// by `0.01 cm`, is under one unit high. A mark over one line takes that line's glyphs and none of
+/// the line above or below it, which the declared boxes, twenty lines tall, reached.
+#[test]
+fn a_mark_over_one_line_of_ghostscript_type3_text_leaves_the_next_lines() {
+    let t3 = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 -1] /FontMatrix [1 0 0 1 0 0] \
+        /FirstChar 0 /LastChar 1 /Widths [1 1] /Encoding << /Type /Encoding /Differences [0 /0 /1] >> \
+        /CharProcs << /0 8 0 R /1 9 0 R >> >>";
+    let glyph = b"1 0 -10 -10 10 10 d1\n0.01 0 0 0.01 0 0 cm\n2 0 m\n2 71 l\n59 71 l\n59 0 l\nf\n";
+    // Three lines 12 pt apart, each of four glyphs that advance 6 pt.
+    let lines = b"BT /T3 10 Tf 100 200 Td [(\x00)400(\x01)400(\x00)400(\x01)] TJ 0 -12 Td [(\x00)400(\x01)400(\x00)400(\x01)] TJ 0 -12 Td [(\x00)400(\x01)400(\x00)400(\x01)] TJ ET";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /T3 5 0 R >> >> >>".to_vec(),
+        stream("", lines),
+        t3.to_vec(),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        stream("", glyph),
+        stream("", glyph),
+    ]);
+    // Over the middle line (baseline 188, letters up to about 195).
+    let middle = [[99.0, 187.0, 125.0, 196.0]];
+    assert_eq!(under(&mut doc, 0, &middle), 4, "the middle line's glyphs are under the mark");
+    mark(&mut doc, 0, &middle, "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!(report.glyphs, 4, "only the middle line goes: {report:?}");
+    assert_eq!(under(&mut doc, 0, &[[99.0, 199.0, 125.0, 208.0]]), 4, "the line above stays");
+    assert_eq!(under(&mut doc, 0, &[[99.0, 175.0, 125.0, 184.0]]), 4, "the line below stays");
+}
+
 /// An invisible OCR-style text layer drawn in a Type3 font (what the OCR output writes for
 /// characters beyond WinAnsi) is redacted like any other text: its glyphs are hit-tested by
 /// their real advances, removed, and the verifier passes.

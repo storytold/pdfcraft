@@ -1084,6 +1084,42 @@ fn a_flipped_type3_font_matrix_keeps_the_glyph_height() {
     assert_eq!((m.ascent, m.descent), (18.0, -57.0), "the /FontBBox, turned over the same way");
 }
 
+/// Ghostscript writes Type 3 fonts whose every glyph declares a `d1` box ten units each way under
+/// an identity matrix, while the outline it fills (scaled by `0.01 cm`) is under one unit high.
+/// Read as declared, each glyph was twenty lines tall, and a redaction box took letters from the
+/// lines above and below it. The font is as high as what its glyphs paint; a blank glyph (a space)
+/// adds nothing, and a glyph whose painting isn't measured (a stroke) keeps its declared box.
+#[test]
+fn type3_glyphs_are_as_high_as_what_they_paint() {
+    let mut doc = Document::new_empty();
+    let unit = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let t = "1 0 -10 -10 10 10 d1\n0.01 0 0 0.01 0 0 cm\n23 0 m\n23 59 l\n2 59 l\n2 71 l\n59 71 l\n59 0 l\nf\n";
+    let q = "1 0 -10 -10 10 10 d1\n0.01 0 0 0.01 0 0 cm\n39 -19 m\n39 5 l\n33 0 26 -1 26 -1 c\n12 26 m 12 19 13 14 16 11 c\nf*\n";
+    let space = "1 0 -10 -10 10 10 d1\n";
+    let f = type3(&mut doc, unit, [0, 0, 1, -1], &[t, q, space]);
+    let m = Metrics::from_dict(&doc, &f);
+    assert!(m.ascent > 0.5 && m.ascent < 1.0, "as high as the letters, not the declared box: {}", m.ascent);
+    assert!(m.descent < -0.1 && m.descent > -0.5, "down to the descender of q: {}", m.descent);
+
+    // A stroke reaches past its path by half the line width, which isn't measured: the declared box stays.
+    let stroked = "1 0 -10 -10 10 10 d1\n0.01 0 0 0.01 0 0 cm\n0 0 m 50 70 l S\n";
+    let f = type3(&mut doc, unit, [0, 0, 1, -1], &[t, stroked]);
+    let m = Metrics::from_dict(&doc, &f);
+    assert!(m.ascent >= 10.0 && m.descent <= -10.0, "{} {}", m.ascent, m.descent);
+
+    // A font of blank glyphs only keeps their declared boxes, as before.
+    let f = type3(&mut doc, unit, [0, 0, 0, 0], &[space]);
+    let m = Metrics::from_dict(&doc, &f);
+    assert!(m.ascent >= 10.0 && m.descent <= -10.0, "{} {}", m.ascent, m.descent);
+
+    // A point that overflows to NaN (inf − inf) isn't measured, so the glyph keeps its declared
+    // box rather than shrinking to the points that stayed finite.
+    let overflow = "1 0 -10 -10 10 10 d1\n5 5 m q 1e300 0 -1e300 1 0 0 cm 1e300 1e300 l Q f\n";
+    let f = type3(&mut doc, unit, [0, 0, 1, -1], &[overflow]);
+    let m = Metrics::from_dict(&doc, &f);
+    assert!(m.ascent >= 10.0 && m.descent <= -10.0, "{} {}", m.ascent, m.descent);
+}
+
 /// Glyph descriptions are untrusted: unreadable ones, a box of infinities, a degenerate matrix
 /// and a font with more glyphs than are read all leave finite metrics.
 #[test]
