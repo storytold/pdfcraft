@@ -135,6 +135,9 @@ pub struct TextLine {
     /// `ink`, and whether joining put a space before it. Empty when the line's text was put
     /// into another order (see [`TextLine::runs`]).
     runs: Vec<(String, usize, bool)>,
+    /// The `BT` each of `runs` starts in, so a join at the line's end uses the run there, not
+    /// where the line began.
+    run_bts: Vec<usize>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).
@@ -162,6 +165,11 @@ impl TextLine {
     /// Leading used when a single source run wraps into additional rows.
     pub fn wrap_leading(&self) -> f64 {
         if self.origin.state.leading > 0.0 { self.origin.state.leading * self.origin.k } else { self.size * 1.2 }
+    }
+
+    /// The `BT` of the line's last run: the boundary a following line joins at.
+    pub(crate) fn last_bt(&self) -> usize {
+        self.run_bts.last().copied().unwrap_or(self.origin.bt_op)
     }
 }
 
