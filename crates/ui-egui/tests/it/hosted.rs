@@ -327,3 +327,82 @@ fn a_peers_edit_reaches_the_window_through_the_hosted_room() {
     assert_eq!(document.info.annotations[0].contents.as_deref(), Some("hello"));
     assert_eq!(document.info.annotations[0].author.as_deref(), Some("bo"));
 }
+
+/// File › Save in the hosted window is the room's commit (increment 1.26): the cabinet receives
+/// the base once, the document is marked saved, and no picker opens and no file is written.
+#[test]
+fn a_hosted_window_save_commits_the_room_and_writes_no_file() {
+    let (cabinet, seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let config = HostConfig {
+        listen: "127.0.0.1:0".parse().expect("the loopback address parses"),
+        file: "file-1".to_owned(),
+        data_dir: data_dir("save"),
+        cabinet_url: format!("http://{cabinet}/cabinet/commit"),
+        cabinet_token: None,
+    };
+    let room = HostedRoom::open(&config, bytes.clone()).expect("the window's room opens");
+    let replica = HostedReplica::new(room).expect("the window's edit path binds to its room");
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::new());
+    let scripted = std::sync::Arc::clone(&files);
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host_with_files(scripted));
+        app.open_bytes(&egui::Context::default(), "hosted.pdf", None, bytes.clone()).unwrap();
+        app.views[0].attach_hosted_room(replica);
+        app
+    });
+    h.run_steps(1);
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().apply_edit(&ctx, note_edit("save me", "Ada")), "the room takes the window's edit");
+    assert!(h.state().session.get(id).expect("the document").dirty, "the window has unsaved work");
+
+    assert!(h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the room's own commit takes the Save");
+    assert!(!h.state().session.get(id).expect("the document").dirty, "an accepted commit marks the document saved");
+    assert!(files.requests().is_empty(), "a hosted Save opens no picker and writes no file");
+    let seen = seen.lock().expect("the stub's record opens");
+    assert_eq!(seen.len(), 1, "one callback for the Save");
+    assert_eq!(seen[0]["fileId"], "file-1");
+    assert_eq!(seen[0]["version"], 1, "the room's first version");
+    assert_eq!(h.state().views[0].hosted_room().map(HostedReplica::version), Some(1));
+    assert_eq!(h.state().views[0].save_conflict(), None);
+}
+
+/// A Save with the cabinet unreachable stays the room's refusal (increment 1.26): the window keeps
+/// the document dirty, queues the base for the room's retry and writes no file.
+#[test]
+fn a_hosted_window_save_offline_keeps_the_document_dirty_and_writes_no_file() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port is found");
+    let cabinet = listener.local_addr().expect("the address reads");
+    drop(listener);
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let config = HostConfig {
+        listen: "127.0.0.1:0".parse().expect("the loopback address parses"),
+        file: "file-1".to_owned(),
+        data_dir: data_dir("save-offline"),
+        cabinet_url: format!("http://{cabinet}/cabinet/commit"),
+        cabinet_token: None,
+    };
+    let room = HostedRoom::open(&config, bytes.clone()).expect("the window's room opens");
+    let replica = HostedReplica::new(room).expect("the window's edit path binds to its room");
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::new());
+    let scripted = std::sync::Arc::clone(&files);
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host_with_files(scripted));
+        app.open_bytes(&egui::Context::default(), "hosted.pdf", None, bytes.clone()).unwrap();
+        app.views[0].attach_hosted_room(replica);
+        app
+    });
+    h.run_steps(1);
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().apply_edit(&ctx, note_edit("offline", "Ada")), "the room takes the edit with no cabinet");
+
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "an unreachable cabinet refuses the Save");
+    assert!(h.state().session.get(id).expect("the document").dirty, "the room stays dirty");
+    assert!(files.requests().is_empty(), "the refusal never falls back to a file write");
+    assert!(h.state().views[0].hosted_room().is_some_and(HostedReplica::pending), "the base waits for the room's retry");
+    assert_eq!(h.state().views[0].save_conflict(), None, "an unreachable cabinet is not a 409");
+}

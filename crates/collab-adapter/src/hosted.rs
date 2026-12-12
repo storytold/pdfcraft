@@ -26,7 +26,7 @@ use pdfcraft_engine::Edit;
 
 use crate::apply::{Access, AdapterError, PdfAdapter};
 use crate::change::PdfChange;
-use crate::commit::CabinetError;
+use crate::commit::{CabinetError, SaveAnswer};
 use crate::host::{HostDriver, HostTransport, PeerId, Served, SocketHost};
 use crate::http::HttpCabinet;
 use crate::hub::DocSchema;
@@ -190,6 +190,14 @@ impl HostedRoom {
         self.driver.room().pending()
     }
 
+    /// Whether the cabinet is known to hold this room's base (a version and its etag). A room the
+    /// cabinet has never taken has nothing to commit until its first accepted change: its first
+    /// base is version 1, so [`commit_now`](Self::commit_now) answers `Idle` while the journal is
+    /// empty even though the cabinet has no copy.
+    pub fn published(&self) -> bool {
+        self.driver.room().control().cabinet().is_some()
+    }
+
     /// Why the room stopped accepting changes, when a journal write failed after an apply.
     pub fn poisoned(&self) -> Option<&str> {
         self.driver.room().poisoned()
@@ -214,6 +222,14 @@ impl HostedRoom {
     /// the window's own replica opens on the same state this room serves.
     pub fn base_bytes(&self) -> Result<Vec<u8>, AdapterError> {
         self.driver.room().room().save()
+    }
+
+    /// The commit lock, as File › Save in the hosted window calls it (increment 1.26): the room's
+    /// replica becomes the base at its last accepted version, the journal is dropped and the base
+    /// goes to the publication queue, which runs after the lock. `Idle` when the cabinet already
+    /// holds the base; a refusal (an unreachable cabinet, a `409`) leaves the room dirty.
+    pub fn commit_now(&mut self) -> SaveAnswer {
+        self.driver.room_mut().commit_now()
     }
 
     /// Accept one change the window itself made: the same role, bounds, journal record and forced
@@ -305,6 +321,18 @@ impl HostedReplica {
     /// Whether a base waits for the cabinet.
     pub fn pending(&self) -> bool {
         self.room.pending()
+    }
+
+    /// Whether the cabinet is known to hold this room's base; see [`HostedRoom::published`].
+    pub fn published(&self) -> bool {
+        self.room.published()
+    }
+
+    /// File › Save in the hosted window (increment 1.26): the room's own commit lock and
+    /// publication, so the base, the journal and the cabinet's version are one state. `Idle` when
+    /// the cabinet already holds the base; a refusal leaves the base queued and the room dirty.
+    pub fn commit_now(&mut self) -> SaveAnswer {
+        self.room.commit_now()
     }
 
     /// Why the room stopped accepting changes.
@@ -784,5 +812,83 @@ mod tests {
             panic!("the peer sees the undo as another change");
         };
         assert_eq!(change["action"], "annotation.delete", "the undo deletes what was added");
+    }
+
+    /// File › Save in the hosted window is the room's own commit (increment 1.26): one base goes
+    /// to the cabinet with the room's version and digest, the journal goes into it, and the answer
+    /// is the receipt the window marks the document saved with.
+    #[test]
+    fn a_hosted_windows_save_commits_the_room_and_the_cabinet_answers_with_a_receipt() {
+        let (cabinet, seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-save");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+        replica.submit(&edit_note("save me", "owner")).expect("the room takes the window's edit");
+
+        let answer = replica.commit_now();
+        let SaveAnswer::Committed(committed) = answer else { panic!("the Save commits the room: {answer:?}") };
+        assert_eq!(committed.version, 1, "the receipt names the room's own version");
+        assert_eq!(committed.etag, "etag-1");
+        assert_eq!(replica.version(), 1);
+        assert!(!replica.pending(), "the publication queue drained");
+        assert_eq!(replica.conflict(), None);
+
+        let seen = seen.lock().expect("the stub's record opens");
+        assert_eq!(seen.len(), 1, "one callback per Save");
+        assert_eq!(seen[0]["fileId"], "file-1");
+        assert_eq!(seen[0]["version"], 1);
+        assert!(seen[0].get("expectedVersion").is_none(), "the room's first commit names no predecessor");
+        // The base the cabinet was handed is the room's state: the journal went into it, so a
+        // replay has nothing left after the base.
+        let store = crate::store::Store::open(dir.join("file-1")).expect("the room's store opens");
+        let base = store.base().expect("the base reads").expect("the Save wrote a base");
+        assert_eq!(seen[0]["sha256"], crate::commit::sha256(&base), "the cabinet's digest is the committed base");
+        let replay = store.replay().expect("the base replays");
+        assert!(replay.records.is_empty(), "the journal is part of the base now");
+        assert_eq!((replay.version, replay.epoch), (1, 0), "the base is committed at the room's version");
+    }
+
+    /// A Save with the cabinet unreachable is a refusal, not a file write (increment 1.26): the
+    /// base stays queued with the room's version, a retry refuses again while the cabinet is away,
+    /// and nothing but the room's own state appears beside the document.
+    #[test]
+    fn a_save_with_the_cabinet_down_is_refused_and_the_base_stays_queued() {
+        // A port nothing listens on: the offline window's cabinet, without an environment variable
+        // deciding whether the case runs.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port is found");
+        let cabinet = listener.local_addr().expect("the address reads");
+        drop(listener);
+        let dir = scratch_dir("hosted-save-offline");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+        replica.submit(&edit_note("offline", "owner")).expect("the room takes the edit with no cabinet");
+
+        assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "an unreachable cabinet refuses the Save");
+        assert!(replica.pending(), "the base waits for the cabinet");
+        assert_eq!(replica.conflict(), None, "an unreachable cabinet is not a 409");
+        assert_eq!(replica.version(), 1, "the room keeps the version it accepted");
+
+        assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "a retry is refused while the cabinet is away");
+        assert!(replica.pending(), "the base is still queued, never silently dropped");
+        let entries: Vec<_> = std::fs::read_dir(&dir).expect("the data folder reads").map(|entry| entry.expect("an entry").file_name()).collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("file-1")], "a refused Save writes no document beside the room");
+    }
+
+    /// A room with no accepted change has no base the cabinet can take: its first version is 1, so
+    /// Save answers `Idle` and the window must not read that as "the cabinet has it".
+    #[test]
+    fn an_unedited_room_has_nothing_to_commit_until_its_first_change() {
+        let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-save-empty");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+        assert!(!replica.published(), "the seed is the room's base, not a copy the cabinet named");
+
+        assert!(matches!(replica.commit_now(), SaveAnswer::Idle), "an empty journal has nothing to commit");
+        assert!(!replica.pending(), "and nothing waits for the cabinet");
+        assert!(!replica.published(), "the cabinet still has no copy");
     }
 }
