@@ -1,4 +1,4 @@
-use super::join::{check_join, join_radio_group};
+use super::join::{check_join, join_button_group};
 use super::look::{BorderStyle, da_string, patch_da, patch_widget_look, redraw_widgets};
 use super::tree::{ancestor_sets, attach, check_place, child_named, clash, detach, ensure_form, inherited, name_parts, own_inherited};
 use super::{Dict, Document, Field, FieldKind, FieldProps, FormError, MIN_FIELD_SIDE, ObjRef, Object, PdfString, fields, flags, invalid};
@@ -186,7 +186,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     if let Some(acts) = &props.actions {
         crate::set_field_actions(doc, name, acts)?;
     }
-    // A radio button renamed to another radio group's name joins that group (#4949). The other
+    // A checkbox or radio button renamed to an existing field of its kind joins the group. The other
     // properties are written first, to this field, and its buttons then move.
     let (new_name, join) = rename_field(doc, &all, &f, name, props)?;
     // The new default appearance when the size or the look changes.
@@ -403,8 +403,8 @@ fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props:
             Some((parents, _)) if !n.contains('.') => format!("{parents}.{n}"),
             _ => n.to_string(),
         };
-        let group = all.iter().find(|x| x.obj != f.obj && x.kind == FieldKind::Radio && x.name == full);
-        if let Some(group) = group.filter(|_| f.kind == FieldKind::Radio) {
+        let group = all.iter().find(|x| x.obj != f.obj && x.kind == f.kind && x.name == full);
+        if let Some(group) = group.filter(|_| matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio)) {
             check_join(doc, f, group)?;
             join = Some(group.clone());
             new_name = full;
@@ -504,13 +504,16 @@ fn apply_widget_style_props(doc: &mut Document, f: &Field, name: &str, props: &F
     Ok(())
 }
 
-/// Redraw the edited widgets. A radio button joining another group (`join`) is redrawn under its
+/// Redraw the edited widgets. A button joining another group (`join`) is redrawn under its
 /// old name `name` first; then its buttons move, and only they are redrawn as `new_name`, so the
 /// group's own buttons keep their appearances.
 fn redraw_or_join(doc: &mut Document, f: &Field, name: &str, new_name: &str, join: Option<&Field>, only: Option<usize>) -> Result<(), FormError> {
     if let Some(group) = join {
         redraw_widgets(doc, name, only)?;
-        join_radio_group(doc, f, group)?;
+        // Field Properties can change the export value in the same edit as the name.
+        // Read the resulting options and appearance states before moving these widgets.
+        let updated = fields(doc).into_iter().find(|field| field.obj == f.obj).ok_or_else(|| FormError::NoSuchField(name.into()))?;
+        join_button_group(doc, &updated, group)?;
         let moved: Vec<usize> = fields(doc)
             .into_iter()
             .find(|g| g.name == new_name)

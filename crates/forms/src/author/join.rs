@@ -1,12 +1,12 @@
-//! Renaming a radio button to an existing radio group's name makes it a button of that group
-//! (#4949): radio buttons are one group when they are widgets of one field (ISO 32000-2
-//! §12.7.5.2.4), and a button's export value is the name of its "on" appearance state.
+//! Checkboxes and radio buttons named alike share one field and its value (ISO 32000-2
+//! §12.7.5.2). Each widget's on-state controls its appearance. A checkbox may additionally
+//! have an export string in the field's /Opt array.
 
 use std::collections::{HashMap, HashSet};
 
 use super::lifecycle::{drop_from_calculation_order, split_merged, split_triggers};
 use super::tree::{ancestor_sets, detach, list_of};
-use super::{Dict, Document, Field, FormError, ObjRef, Object, invalid};
+use super::{Dict, Document, Field, FieldKind, FormError, ObjRef, Object, invalid};
 
 /// The keys a field that is also its own widget sheds when it becomes only a widget. Its `/AA`
 /// keeps only the widget's own triggers.
@@ -18,11 +18,16 @@ fn has_opt(doc: &Document, field: ObjRef) -> bool {
         || ancestor_sets(doc, field, b"Opt")
 }
 
-/// Refuse what [`join_radio_group`] can't do, before anything is written.
+/// Refuse what [`join_button_group`] can't do, before anything is written.
 pub(super) fn check_join(doc: &Document, f: &Field, target: &Field) -> Result<(), FormError> {
     for x in [f, target] {
         if has_opt(doc, x.obj) {
-            return invalid(format!("{} lists its export values in /Opt, so its buttons can't move between groups", x.name));
+            if x.kind == FieldKind::Radio {
+                return invalid(format!("{} lists its export values in /Opt, so its buttons can't move between groups", x.name));
+            }
+            if x.options.len() != x.widgets.len() {
+                return invalid(format!("{} has a different number of export values and widgets", x.name));
+            }
         }
         if x.widgets.is_empty() {
             return invalid(format!("{} has no button", x.name));
@@ -34,42 +39,71 @@ pub(super) fn check_join(doc: &Document, f: &Field, target: &Field) -> Result<()
     Ok(())
 }
 
-/// Move every button of radio field `f` into radio field `target`. Each keeps its export value
-/// unless a button of `target` already has it; then it takes the first free "ChoiceN", as a
-/// button added to a group does, and buttons of `f` that shared a value still share the new one. A moved button shows selected only if it is `target`'s
-/// selected value. `f` leaves the form; its own value and field-level properties go with it,
-/// and `target`'s stay. Call [`check_join`] first.
-pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) -> Result<(), FormError> {
-    let theirs: HashSet<String> = target.widgets.iter().filter_map(|w| w.on_state.clone()).collect();
-    let mut taken = theirs.clone();
-    taken.extend(f.widgets.iter().filter_map(|w| w.on_state.clone()));
-    // The group's value counts only when one of its buttons has it.
-    let selected = target.value.first().filter(|v| theirs.contains(*v)).cloned();
-    // Each clashing value of `f` gets one fresh name, shared by every button that had it. Of
-    // `taken.len() + 1` names at least one is free, so the search always ends in one.
-    let mut renamed: HashMap<String, String> = HashMap::new();
-    for old in f.widgets.iter().filter_map(|w| w.on_state.as_deref()).filter(|s| theirs.contains(*s)) {
-        if renamed.contains_key(old) {
-            continue;
+struct JoinedChoices {
+    /// Appearance state for each incoming widget, in its existing order.
+    states: Vec<Option<String>>,
+    /// Combined export values in the final /Kids order, when either checkbox field has /Opt.
+    options: Option<Vec<Object>>,
+}
+
+fn joined_choices(f: &Field, target: &Field) -> Result<JoinedChoices, FormError> {
+    let mut occupied: HashSet<_> = target.widgets.iter().filter_map(|w| w.on_state.clone()).collect();
+    let mut reserved = occupied.clone();
+    reserved.extend(f.widgets.iter().filter_map(|w| w.on_state.clone()));
+    let mut options = (f.kind == FieldKind::CheckBox && (!f.options.is_empty() || !target.options.is_empty())).then(Vec::new);
+    let mut target_exports = HashMap::new();
+    if let Some(options) = &mut options {
+        for (i, w) in target.widgets.iter().enumerate() {
+            let (Some(export), Some(state)) = (target.export_of(i), w.on_state.as_ref()) else {
+                return invalid(format!("{} has a checkbox without an on state", target.name));
+            };
+            options.push(Object::String(super::PdfString::text(export)));
+            target_exports.insert(export, state);
+            reserved.insert(export.to_owned());
         }
-        let Some(fresh) = (1..=taken.len().saturating_add(1)).map(|i| format!("Choice{i}")).find(|c| !taken.contains(c)) else {
-            return invalid(format!("no free export value for {old}"));
+        reserved.extend(f.options.iter().map(|(export, _)| export.clone()));
+    }
+    let mut candidates = (1..=reserved.len().saturating_add(f.widgets.len()).saturating_add(1)).map(|i| format!("Choice{i}"));
+    let mut states = Vec::with_capacity(f.widgets.len());
+    let mut incoming = HashMap::<&str, String>::new();
+    for (i, w) in f.widgets.iter().enumerate() {
+        let Some(old) = &w.on_state else {
+            if options.is_some() {
+                return invalid(format!("{} has a checkbox without an on state", f.name));
+            }
+            states.push(None);
+            continue;
         };
-        taken.insert(fresh.clone());
-        renamed.insert(old.to_owned(), fresh);
+        let export = f.export_of(i).unwrap_or(old);
+        let explicit = !f.options.is_empty();
+        let state = if let Some(state) = incoming.get(export) {
+            state.clone()
+        } else if let Some(state) = target_exports.get(export).filter(|_| explicit) {
+            // An explicitly repeated export represents the same checked choice.
+            (*state).clone()
+        } else if occupied.contains(old) || target_exports.contains_key(old.as_str()) {
+            candidates.find(|name| !reserved.contains(name)).ok_or_else(|| FormError::Invalid(format!("no free button state for {old}")))?
+        } else {
+            old.clone()
+        };
+        if let Some(options) = &mut options {
+            let value = if !explicit && target_exports.contains_key(export) { state.as_str() } else { export };
+            options.push(Object::String(super::PdfString::text(value)));
+        }
+        incoming.insert(export, state.clone());
+        occupied.insert(state.clone());
+        states.push(Some(state));
     }
-    // A group that is its own one button gets a field with a separate widget first, so it can
-    // hold more than one.
-    if let [only] = target.widgets.as_slice()
-        && only.obj == target.obj
-    {
-        split_merged(doc, target, only)?;
-    }
-    detach(doc, f.obj)?;
-    // `f` is no longer a field, even when it stays on as a widget.
-    drop_from_calculation_order(doc, |r| r == f.obj)?;
-    let mut kids = Vec::with_capacity(f.widgets.len());
-    for w in &f.widgets {
+    Ok(JoinedChoices { states, options })
+}
+
+/// Move the widgets of `f` to `target`. The destination keeps its value, defaults and
+/// field properties. Prepare the new appearances before detaching anything from the tree.
+pub(super) fn join_button_group(doc: &mut Document, f: &Field, target: &Field) -> Result<(), FormError> {
+    let choices = joined_choices(f, target)?;
+    let selected = target.value.first().filter(|v| target.widgets.iter().any(|w| w.on_state.as_ref() == Some(*v)));
+    let mut moved = Vec::with_capacity(f.widgets.len());
+    for (w, mut state) in f.widgets.iter().zip(choices.states) {
         let mut d = doc.get(w.obj).as_dict().cloned().unwrap_or_default();
         if w.obj == f.obj {
             for k in FIELD_ONLY_KEYS {
@@ -84,27 +118,43 @@ pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) ->
                 None => {}
             }
         }
-        let mut state = w.on_state.clone();
-        if let Some(old) = w.on_state.as_deref()
-            && let Some(fresh) = renamed.get(old)
-            && rename_state(doc, &mut d, old, fresh)
+        if let (Some(old), Some(new)) = (&w.on_state, &state)
+            && old != new
+            && !rename_state(doc, &mut d, old, new)
         {
-            state = Some(fresh.clone());
+            if f.kind == FieldKind::CheckBox {
+                return invalid(format!("the checkbox appearance for {old} could not be renamed"));
+            }
+            state = Some(old.clone());
         }
-        let on = state.is_some() && state == selected;
+        let on = state.is_some() && state.as_ref() == selected;
         let shown = match (&state, on) {
             (Some(s), true) => Object::Name(crate::name_bytes(s)),
             _ => Object::name("Off"),
         };
         d.set(b"AS".to_vec(), shown);
         d.set(b"Parent".to_vec(), Object::Ref(target.obj));
-        doc.set(w.obj, Object::Dict(d));
-        kids.push(Object::Ref(w.obj));
+        moved.push((w.obj, d));
     }
-    // `/Kids` may be an indirect array: read through it so the group's own buttons stay.
+    if let [only] = target.widgets.as_slice()
+        && only.obj == target.obj
+    {
+        split_merged(doc, target, only)?;
+    }
+    detach(doc, f.obj)?;
+    drop_from_calculation_order(doc, |r| r == f.obj)?;
+    // /Kids may be indirect. Keep the existing widgets in order for /Opt.
     let mut list = list_of(doc, target.obj, b"Kids");
-    list.extend(kids);
-    doc.update_dict(target.obj, |d| d.set(b"Kids".to_vec(), Object::Array(list)))?;
+    for (obj, widget) in moved {
+        doc.set(obj, Object::Dict(widget));
+        list.push(Object::Ref(obj));
+    }
+    doc.update_dict(target.obj, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(list));
+        if let Some(options) = choices.options {
+            d.set(b"Opt".to_vec(), Object::Array(options));
+        }
+    })?;
     Ok(())
 }
 
