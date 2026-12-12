@@ -832,10 +832,13 @@ pub struct Attachment {
     /// unfiltered stream is counted without decoding it, so a filtered one is never flagged.
     pub declared_size: Option<usize>,
     pub source: AttachmentSource,
+    /// The annotation's object, or the document attachment's file specification object.
+    /// `None` for direct dictionaries, which have no object reference.
+    pub object: Option<(u32, u16)>,
 }
 
 /// Where an attachment lives (so its bytes can be fetched on demand).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AttachmentSource {
     /// Document-level: `/Names /EmbeddedFiles` entry with this key.
     Document { key: String },

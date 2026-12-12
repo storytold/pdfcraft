@@ -465,12 +465,12 @@ impl PdfCraftApp {
         // still comes to the front. An open that something waits on keeps its focus: a chosen
         // tool, a link's destination or a recovery runs on the document once it is in front.
         for pending in &mut self.pending_opens {
-            if pending.then.is_none() && pending.after_open.is_none() && pending.recovered.is_none() {
+            if pending.then.is_empty() && pending.after_open.is_none() && pending.recovered.is_none() {
                 pending.activate = false;
             }
         }
         if let Some(prompt) = self.password_prompt.as_mut()
-            && prompt.then.is_none()
+            && prompt.then.is_empty()
             && prompt.after_open.is_none()
             && prompt.recovered.is_none()
         {

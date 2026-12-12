@@ -14,6 +14,15 @@ fn close_root_window(ctx: &egui::Context) {
 }
 
 impl PdfCraftApp {
+    fn close_current_window(&mut self, ctx: &egui::Context) {
+        if self.managed_windows {
+            self.window_close_requested = true;
+            ctx.request_repaint();
+        } else {
+            close_root_window(ctx);
+        }
+    }
+
     /// Close a tab, asking first if it has unsaved changes. A document under OCR review stays
     /// open until the review is accepted or rejected.
     pub fn request_close_tab(&mut self, ctx: &egui::Context, index: usize) {
@@ -144,7 +153,9 @@ impl PdfCraftApp {
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
         let Some(first) = docs.first().copied() else { return };
-        if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
+        // New work can arrive after the previous question finished. A fresh Quit
+        // guard still belongs to that quit and keeps its original session snapshot.
+        if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit && (!g.is_finished() || scope != CloseScope::Quit)) {
             self.session_keeper.quit_cancelled();
         }
         self.close_guard = Some(CloseGuard::new(scope, docs));
@@ -161,11 +172,11 @@ impl PdfCraftApp {
         }
         let dirty = self.dirty_documents();
         if dirty.is_empty() {
-            close_root_window(ctx);
+            self.close_current_window(ctx);
             return true;
         }
         // A second quit while the quit is asking leaves the question as it is, as a second close of the window does.
-        if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
+        if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit && !g.is_finished()) {
             self.begin_close(ctx, CloseScope::Quit, dirty);
         }
         ctx.request_repaint();
@@ -186,7 +197,7 @@ impl PdfCraftApp {
         let dirty = self.dirty_documents();
         if !dirty.is_empty() {
             // A second close of the window while the quit is asking leaves the question as it is.
-            if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
+            if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit && !g.is_finished()) {
                 self.begin_close(ctx, CloseScope::Quit, dirty);
             }
             return CloseDecision::Hold;
@@ -357,7 +368,7 @@ impl PdfCraftApp {
         // Keep the completed quit until the window closes: settings still need the session saved
         // before the guard closed its documents.
         if finished && self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
-            close_root_window(ctx);
+            self.close_current_window(ctx);
             return;
         }
         let Some(guard) = self.close_guard.take() else { return };

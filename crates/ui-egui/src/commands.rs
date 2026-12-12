@@ -93,7 +93,7 @@ impl PdfCraftApp {
     /// Runs a command the runtime fired from a key, a menu row, the palette, a component or
     /// automation. The catalog's app-side handlers come first; every other id is a registered
     /// command and goes through [`Self::execute`].
-    pub(crate) fn run_fired(&mut self, ctx: &egui::Context, fired: &Fired) {
+    pub(crate) fn run_fired(&mut self, ctx: &egui::Context, fired: &Fired, viewport: egui::ViewportId) {
         if let Some(pasted) = &fired.pasted {
             self.offer_clip_content(pasted);
         }
@@ -125,7 +125,7 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
             return;
         }
         let page_command = match id {
@@ -317,6 +317,9 @@ impl PdfCraftApp {
     /// Whether a registered command can run now. The engine judges the document (security,
     /// contents, undo history); view state it can't see is checked here.
     pub(crate) fn command_enabled(&self, spec: &CommandSpec) -> bool {
+        if spec.id == "file.detach_tab" {
+            return self.active.and_then(|i| self.views.get(i)).is_some_and(|v| self.can_detach_tab(v.view_key()));
+        }
         // Undo and Redo act on the Combine files list while its tab shows.
         if self.combine_showing() && matches!(spec.needs, commands::Needs::Undo | commands::Needs::Redo) {
             return self.combine_can_undo(spec.needs == commands::Needs::Undo);
@@ -369,7 +372,10 @@ impl PdfCraftApp {
     }
 
     /// Why the command can't run right now, for the user.
-    fn disabled_reason(&self, spec: &CommandSpec) -> String {
+    pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
+        if spec.id == "file.detach_tab" {
+            return self.detach_disabled_reason(self.active.is_some());
+        }
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
@@ -407,6 +413,30 @@ impl PdfCraftApp {
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
+    }
+
+    fn detach_disabled_reason(&self, has_tab: bool) -> String {
+        if !self.managed_windows {
+            tl!("Moving tabs to new windows requires the Windows desktop app").to_string()
+        } else if !has_tab {
+            tl!("Open a document first").to_string()
+        } else if self.document_window_count >= crate::tab_windows::MAX_DOCUMENT_WINDOWS {
+            tl!("Close a window before opening another document window").to_string()
+        } else {
+            tl!("Finish the current operation before moving this tab to a new window").to_string()
+        }
+    }
+
+    /// Run the detach command for a specific tab without changing the source selection.
+    pub(crate) fn execute_detach_tab(&mut self, key: u64) -> bool {
+        if self.request_detach_tab(key, None) {
+            return true;
+        }
+        if self.tab_with_key(key).is_some() {
+            let why = self.detach_disabled_reason(true);
+            self.notify(why);
+        }
+        false
     }
 
     fn execute_unguarded(&mut self, ctx: &egui::Context, id: &str) -> bool {
@@ -469,6 +499,9 @@ impl PdfCraftApp {
                 None => {}
             },
             "file.close_all" => self.close_all(ctx),
+            "file.detach_tab" => {
+                return Some(active.and_then(|i| self.views.get(i)).map(|v| v.view_key()).is_some_and(|key| self.execute_detach_tab(key)));
+            }
             // PLAN: assumed the dialog openers are `PdfCraftApp` methods named as the sheet gives them (dialogs A-3..A-10), taking no argument unless the sheet names one.
             "file.revert" => self.ask_revert(),
             "file.properties" => self.open_properties(ctx, PropsTab::Description),

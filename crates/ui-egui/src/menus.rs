@@ -109,6 +109,8 @@ const FILE: &[&str] = &[
     SEP,
     "file.close",
     "file.close_all",
+    #[cfg(target_os = "windows")]
+    "file.detach_tab",
     SEP,
     "optimize.reduce",
     "optimize.advanced",
