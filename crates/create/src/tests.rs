@@ -78,6 +78,15 @@ fn images_become_pages_at_their_resolution() {
 }
 
 #[test]
+fn scan_image_budget_is_shared_across_files() {
+    let jpeg = jpeg_bytes();
+    let limit = jpeg.len();
+    let files = [("first.jpg".into(), jpeg.clone()), ("second.jpg".into(), jpeg)];
+    assert!(from_images_with_budget(&files[..1], ImageResolution::Embedded, ImagePage::Image, limit).is_ok());
+    assert!(matches!(from_images_with_budget(&files, ImageResolution::Embedded, ImagePage::Image, limit), Err(CreateError::Invalid(_))));
+}
+
+#[test]
 fn image_resolution_override_changes_size_without_resampling() {
     let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];
     for (dpi, sizes) in [(72.0, [(4.0, 2.0), (3.0, 2.0)]), (300.0, [(0.96, 0.48), (0.72, 0.48)])] {

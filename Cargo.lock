@@ -5433,6 +5433,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -6497,6 +6498,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfcraft-network-scan"
+version = "0.23.1"
+dependencies = [
+ "chrono",
+ "nix",
+ "roxmltree 0.21.2",
+ "rustix 1.1.6",
+ "tempfile",
+ "ureq",
+ "url",
+ "windows",
+ "windows-future",
+]
+
+[[package]]
 name = "pdfcraft-ocr"
 version = "0.23.1"
 dependencies = [
@@ -6731,6 +6747,7 @@ dependencies = [
  "pdfcraft-engine",
  "pdfcraft-fonts",
  "pdfcraft-model",
+ "pdfcraft-network-scan",
  "pdfcraft-ocr",
  "pdfcraft-platform",
  "pdfcraft-render",

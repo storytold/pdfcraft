@@ -143,6 +143,7 @@ impl PdfCraftApp {
             show_secured_notice: Some(self.show_secured_notice),
             text_links: Some(self.text_links),
             pinned_folders: json_text(&self.pinned.folders),
+            scanner_address: self.scanner_address.clone(),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
@@ -362,6 +363,23 @@ impl PdfCraftApp {
             self.text_links = on;
         }
         self.pinned.restore(&parsed(&s.pinned_folders).unwrap_or(serde_json::Value::Null));
+        #[cfg(target_arch = "wasm32")]
+        if let Some(address) = &s.scanner_address {
+            self.scanner_address = Some(address.clone());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(raw) = s.scanner_address.as_deref() {
+            let value = serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.to_owned());
+            let driver_id = value.strip_prefix("wia:").or_else(|| value.strip_prefix("sane:"));
+            if driver_id.is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_control))
+                || (driver_id.is_none()
+                    && value.trim() == value
+                    && !value.contains('"')
+                    && pdfcraft_network_scan::Scanner::parse_address(&value).is_ok())
+            {
+                self.scanner_address = Some(value);
+            }
+        }
         self.pinned.restore_collapsed(&parsed(&s.pinned_folders_collapsed).unwrap_or(serde_json::Value::Null));
         if let Some(items) = &s.pinned_tools {
             let mut tools: Vec<String> = Vec::new();

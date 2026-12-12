@@ -423,6 +423,9 @@ pub struct PdfCraftApp {
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,
+    /// Supply known devices instead of querying network and platform scanners.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub scanner_devices: Option<Vec<pdfcraft_network_scan::discovery::Device>>,
     /// Where Properties… reads a printer's driver options: the spooler's unless a test stands in.
     pub options_source: Option<OptionsSource>,
     /// Where a printer's configured default paper comes from: DEVMODE / driver settings unless a test stands in.
@@ -437,6 +440,11 @@ pub struct PdfCraftApp {
     // A browser has no background print work: the type is empty there.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) print_tasks: print_ui::PrintTasks,
+    pub(crate) scanner_address: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) network_scan: workflows::network_scan::ScanState,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) network_scan_jobs: workflows::network_scan::ScanQueue,
     pub palette_open: bool,
     pub all_tools_expanded: bool,
     /// The All tools view fills the workspace (its sidebar's expand button).

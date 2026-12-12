@@ -91,6 +91,7 @@ pdfcraft-preflight = { path = "crates/preflight", version = "0.23.1" }
 pdfcraft-export = { path = "crates/export", version = "0.23.1" }
 pdfcraft-edit = { path = "crates/edit", version = "0.23.1" }
 pdfcraft-create = { path = "crates/create", version = "0.23.1" }
+pdfcraft-network-scan = { path = "crates/network-scan", version = "0.23.1" }
 pdfcraft-forms = { path = "crates/forms", version = "0.23.1" }
 pdfcraft-xfa = { path = "crates/xfa", version = "0.23.1" }
 pdfcraft-render = { path = "crates/render", version = "0.23.1" }
