@@ -2,7 +2,7 @@
 //! all links. Rectangles are points from the top-left of the displayed page.
 
 use pdfcraft_engine::{
-    Edit, LinkAction, LinkHighlight, LinkStyle, LinkZoom, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
+    Edit, LinkAction, LinkHighlight, LinkStyle, LinkZoom, read_remote_document_with, remote_document_path_is_absolute, resolve_remote_document_path,
 };
 use pdfcraft_render::{AttachmentSource, DestView, LinkTarget, RemoteDestination};
 use serde_json::{Value, json};
@@ -242,7 +242,8 @@ impl Automation {
             ));
         }
         let path = self.resolve(&path.to_string_lossy(), false)?;
-        let bytes = read_remote_document(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+        let open = |path: &Path| self.open_confined(path, crate::file_access::Access::Read, true);
+        let bytes = read_remote_document_with(&path, open).map_err(|e| failed(format!("{}: {e}", path.display())))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id =
             self.session.open(name, Some(path.to_string_lossy().into_owned()), std::sync::Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;

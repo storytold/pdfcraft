@@ -461,7 +461,7 @@ impl Automation {
                 "attachment" => {
                     let [x, y] = a.need::<2>("at", "an attachment (its icon's top-left)")?;
                     let path = self.resolve(a.str("path")?, false)?;
-                    let data = crate::read_input(&path)?;
+                    let data = crate::read_input(self, &path)?;
                     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let icon = match a.opt_str("icon")? {
                         Some(n) => pdfcraft_engine::AttachIcon::from_name(n)
@@ -626,7 +626,7 @@ impl Automation {
                 return Err(ToolError::InvalidArgs("path is only for an image signature or initials; pass either path or text".into()));
             }
             let path = self.resolve(path, false)?;
-            let file = std::fs::File::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+            let file = self.open_input(&path, crate::file_access::Access::Read).map_err(|e| failed(format!("{}: {e}", path.display())))?;
             let image = if scan {
                 let sensitivity = match sensitivity {
                     None => pdfcraft_engine::signature_scan::DEFAULT_SENSITIVITY,
@@ -915,7 +915,7 @@ impl Automation {
             }
         };
         let path = self.resolve(a.str("path")?, false)?;
-        let bytes = crate::read_input(&path)?;
+        let bytes = crate::read_input(self, &path)?;
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = a.opt_str("name")?.map(str::to_owned).unwrap_or_else(|| file.rsplit_once('.').map_or(file.clone(), |(s, _)| s.to_owned()));
         let author = a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string();

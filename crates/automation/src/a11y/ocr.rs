@@ -1,4 +1,5 @@
 use super::{Args, Automation, Result, ToolError, Value, child, failed, json, with_warnings, write_atomic};
+use crate::read_input_bytes;
 
 impl Automation {
     /// The settings every OCR tool shares: dpi, language, the engine/strategy choice, the four
@@ -171,7 +172,7 @@ impl Automation {
         for p in paths {
             let name = input_file_name(p);
             let result =
-                self.resolve(p, false).map_err(|e| e.to_string()).and_then(|src| crate::read_input_bytes(&src).map_err(|e| e.to_string())).and_then(
+                self.resolve(p, false).map_err(|e| e.to_string()).and_then(|src| read_input_bytes(self, &src).map_err(|e| e.to_string())).and_then(
                     |bytes| {
                         pdfcraft_engine::ocr::recognize_file(
                             &name,
@@ -503,8 +504,9 @@ impl Automation {
             return Err(failed("path must name a dictionary file: ocr-dictionary-<language>.txt (letters, digits, '-', '_' and '.' only)"));
         }
         let path = self.resolve(a.str("path")?, writing)?;
+        let access = if writing { crate::file_access::Access::Write } else { crate::file_access::Access::Read };
         let mut input = String::new();
-        match std::fs::File::open(&path) {
+        match self.open_input(&path, access) {
             Ok(file) => {
                 file.take((dictionary::MAX_BYTES + 1) as u64).read_to_string(&mut input).map_err(|e| failed(format!("OCR dictionary: {e}")))?;
             }
