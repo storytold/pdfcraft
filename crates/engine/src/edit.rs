@@ -175,6 +175,12 @@ pub enum Edit {
     /// Any other `rect` is a box: the picture is scaled to fit inside it, keeping its shape,
     /// and centred in it (#4077).
     /// `line` is a text line under the picture, already filled in ([`Session::stamp_line`](crate::Session::stamp_line)).
+    /// `overlay` is a dynamic text overlaid on the picture (a date), already filled in; it
+    /// takes no band under the picture.
+    /// `transparent` turns off a PDF page's own opaque white backdrop when it is imported, so
+    /// the stamp sits on the page instead of in a white box.
+    /// `crop_to_content` cuts an imported PDF page down to the box its artwork covers, so a seal
+    /// drawn on a letter page is stamped at the seal's own size and centre.
     AddCustomStamp {
         page: usize,
         rect: [f64; 4],
@@ -182,6 +188,9 @@ pub enum Edit {
         file: MarkFile,
         author: String,
         line: Option<String>,
+        overlay: Option<pdfcraft_annot::StampOverlay>,
+        transparent: bool,
+        crop_to_content: bool,
     },
     /// Rich Media ▸ Add 3D: a U3D or PRC `model` as a 3D annotation in `rect` on `page`, named
     /// `name` (its alternate description). Its poster is the picture in `poster` (a PDF page or an

@@ -109,6 +109,9 @@ fn custom_image_stamp_keeps_displayed_orientation_on_rotated_pages() {
                     file: MarkFile { name: "quadrants.png".into(), bytes: bytes.clone(), page: 0 },
                     author: "Test".into(),
                     line: None,
+                    overlay: None,
+                    transparent: true,
+                    crop_to_content: false,
                 },
             )
             .unwrap();
@@ -383,6 +386,130 @@ I"
 }
 
 /// A one-page PDF whose left half is red and whose right half is white, as displayed.
+/// A one-page PDF whose page paints a page-sized opaque white fill before a red square, as print
+/// drivers and "Save as PDF" in a browser do. The white fill hides anything placed behind it.
+fn white_backdrop_page() -> Vec<u8> {
+    let content = "1 1 1 rg 0 0 80 40 re f 1 0 0 rg 20 10 20 20 re f";
+    let objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 80 40] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 80 40] >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, obj) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(obj);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// A stamp taken from a PDF page that paints its own opaque white background: `transparent` turns
+/// that fill off on import (the stamp sits on the page, not in a white box), and `false` keeps it.
+#[test]
+fn a_transparent_pdf_stamp_drops_the_pages_white_backdrop() {
+    let bytes = Arc::new(white_backdrop_page());
+    // The stamp's picture, as the imported page did or did not paint its white box.
+    let stamp_draws = |session: &mut Session, id: DocId, transparent: bool| -> String {
+        let edit = Edit::AddCustomStamp {
+            page: 0,
+            rect: [100.0, 100.0, 100.0, 100.0],
+            name: "Seal".into(),
+            file: MarkFile { name: "seal.pdf".into(), bytes: bytes.clone(), page: 0 },
+            author: "Ada".into(),
+            line: None,
+            overlay: None,
+            transparent,
+            crop_to_content: false,
+        };
+        session.apply(id, edit).unwrap();
+        let doc = pdfcraft_cos::Document::open(session.save_bytes(id).unwrap()).unwrap();
+        doc.scan_objects()
+            .filter_map(|(_, o)| match o.as_ref() {
+                pdfcraft_cos::Object::Stream(st) => st.decoded().ok(),
+                _ => None,
+            })
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .find(|c| c.contains("20 10 20 20 re"))
+            .unwrap_or_default()
+    };
+    let (mut session, id) = session_with(1);
+    let kept = stamp_draws(&mut session, id, false);
+    assert!(kept.contains("0 0 80 40 re f"), "the page's white box is kept as drawn: {kept}");
+    let (mut session, id) = session_with(1);
+    let dropped = stamp_draws(&mut session, id, true);
+    assert!(dropped.contains("0 0 80 40 re n"), "the white box is no longer painted: {dropped}");
+    assert!(dropped.contains("20 10 20 20 re f"), "the seal's own artwork still paints: {dropped}");
+}
+
+/// A stamp taken from a seal drawn in one corner of a large page: `crop_to_content` cuts the
+/// picture down to the seal, so the stamp is the seal's size at the seal's place, while without
+/// it the whole page is stamped (the seal sits off-centre in a big box).
+#[test]
+fn a_cropped_pdf_stamp_hugs_its_artwork() {
+    // A 400 × 500 page whose only artwork is a 60 × 60 red seal at (320, 40).
+    let content = "1 0 0 rg 320 40 60 60 re f";
+    let objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 500] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 400 500] >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, obj) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(obj);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = Arc::new(out);
+    // The stamp's box on the page, and the seal's box within it, both in user space.
+    let stamp = |session: &mut Session, id: DocId, crop: bool| -> [f64; 4] {
+        let edit = Edit::AddCustomStamp {
+            page: 0,
+            rect: [200.0, 200.0, 200.0, 200.0],
+            name: "Seal".into(),
+            file: MarkFile { name: "seal.pdf".into(), bytes: bytes.clone(), page: 0 },
+            author: "Ada".into(),
+            line: None,
+            overlay: None,
+            transparent: true,
+            crop_to_content: crop,
+        };
+        session.apply(id, edit).unwrap();
+        session.get(id).unwrap().info.annotations[0].rect.map(f64::from)
+    };
+    let (mut session, id) = session_with(1);
+    let whole = stamp(&mut session, id, false);
+    let (mut session, id) = session_with(1);
+    let cropped = stamp(&mut session, id, true);
+    // The uncut stamp is the page's shape (400 × 500, capped at 200 pt on its longer side).
+    let (ww, wh) = (whole[2] - whole[0], whole[3] - whole[1]);
+    assert!((ww / wh - 400.0 / 500.0).abs() < 0.02, "the whole page's shape: {whole:?}");
+    // The cut one is square, like the seal, and is placed around the click.
+    let (cw, ch) = (cropped[2] - cropped[0], cropped[3] - cropped[1]);
+    assert!((cw - ch).abs() < cw * 0.05, "the seal's square shape: {cropped:?}");
+    assert!(cw < ww, "the seal is smaller than its page: {cw} vs {ww}");
+    let (cx, cy) = ((cropped[0] + cropped[2]) / 2.0, (cropped[1] + cropped[3]) / 2.0);
+    assert!((cx - 200.0).abs() < 2.0 && (cy - 200.0).abs() < 2.0, "centred on the click: {cropped:?}");
+}
+
 fn half_red_page() -> Vec<u8> {
     let content = "1 0 0 rg 0 0 40 40 re f";
     let objs = [
@@ -445,6 +572,9 @@ fn explicit_image_stamps_keep_displayed_orientation_on_rotated_pages() {
                     file: MarkFile { name: "quadrants.png".into(), bytes: bytes.clone(), page: 0 },
                     author: "Test".into(),
                     line: None,
+                    overlay: None,
+                    transparent: true,
+                    crop_to_content: false,
                 },
             )
             .unwrap();
@@ -498,6 +628,9 @@ fn pdf_page_stamps_keep_displayed_orientation_on_rotated_pages() {
                     file: MarkFile { name: "half.pdf".into(), bytes: bytes.clone(), page: 0 },
                     author: "Test".into(),
                     line: None,
+                    overlay: None,
+                    transparent: true,
+                    crop_to_content: false,
                 },
             )
             .unwrap();
@@ -528,6 +661,9 @@ fn pdf_page_stamps_fit_inside_an_explicit_box() {
         file: MarkFile { name: "diagram.pdf".into(), bytes: bytes.clone(), page: 0 },
         author: "Test".into(),
         line: None,
+        overlay: None,
+        transparent: true,
+        crop_to_content: false,
     };
     session.apply(id, stamp([56.0, 400.0, 539.0, 700.0])).unwrap();
     assert_eq!(session.get(id).unwrap().info.annotations[0].rect, [56.0, 429.25, 539.0, 670.75]);
@@ -12823,8 +12959,17 @@ fn a_phone_photo_used_as_a_custom_stamp_is_embedded_upright() {
     // A click places the stamp at its natural size: 30 x 20 pt as stored, 20 x 30 pt upright.
     // Named "Signature" so `signature_image` finds its picture.
     let file = MarkFile { name: "photo.jpg".into(), bytes: Arc::new(phone_jpeg()), page: 0 };
-    let stamp =
-        Edit::AddCustomStamp { page: 0, rect: [100.0, 100.0, 100.0, 100.0], name: "Signature".into(), file, author: "Ada".into(), line: None };
+    let stamp = Edit::AddCustomStamp {
+        page: 0,
+        rect: [100.0, 100.0, 100.0, 100.0],
+        name: "Signature".into(),
+        file,
+        author: "Ada".into(),
+        line: None,
+        overlay: None,
+        transparent: true,
+        crop_to_content: false,
+    };
     session.apply(id, stamp).unwrap();
     let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
     let picture = pdfcraft_annot::signature_image(cos, 0, 0).unwrap().unwrap();
@@ -15218,6 +15363,20 @@ fn stamp_lines_fill_in_the_name_date_and_time() {
     assert_eq!(s.stamp_line(&"{date}".repeat(100), "Ada").chars().count(), MAX_STAMP_LINE);
 }
 
+/// A stamp's `{date:...}` and `{time:...}` take a format with the tokens YYYY, MM, DD, HH, mm, ss and so on.
+#[test]
+fn stamp_lines_take_a_date_and_time_format() {
+    let s = Session::new().with_clock(|| 1_700_000_000);
+    assert_eq!(s.stamp_line("{date:YYYY-MM-DD}", "Ada"), "2023-11-14");
+    assert_eq!(s.stamp_line("{date:DD/MM/YYYY}", "Ada"), "14/11/2023");
+    assert_eq!(s.stamp_line("{date:YYYY年MM月DD日}", "Ada"), "2023年11月14日");
+    assert_eq!(s.stamp_line("{date:MMM DD, YYYY}", "Ada"), "Nov 14, 2023");
+    assert_eq!(s.stamp_line("{time:HH:mm:ss}", "Ada"), "22:13:20");
+    assert_eq!(s.stamp_line("{time:hh:mm A}", "Ada"), "10:13 PM");
+    // A placeholder with no closing brace stays as written.
+    assert_eq!(s.stamp_line("{date:YYYY", "Ada"), "{date:YYYY");
+}
+
 /// A custom stamp's line keeps Western European letters (#1741): the appearance holds them as
 /// WinAnsi bytes. A lossy UTF-8 round trip once turned them into replacement characters.
 #[test]
@@ -15233,6 +15392,9 @@ fn a_custom_stamp_line_keeps_accented_letters() {
         file: MarkFile { name: "logo.png".into(), bytes: Arc::new(png.into_inner()), page: 0 },
         author: "Zoë".into(),
         line: Some(session.stamp_line("Reçu à Zürich par {name}", "Zoë")),
+        overlay: None,
+        transparent: true,
+        crop_to_content: false,
     };
     session.apply(id, edit).unwrap();
     let saved = session.save_bytes(id).unwrap();
@@ -15243,6 +15405,122 @@ fn a_custom_stamp_line_keeps_accented_letters() {
         _ => false,
     });
     assert!(found, "the line's letters are WinAnsi bytes in the appearance");
+}
+
+/// A stamp overlay's chosen font and colour reach the appearance: Times is drawn as `/TiRo` with a
+/// Times-Roman font resource, and the text carries the chosen colour.
+#[test]
+fn a_custom_stamp_overlay_draws_in_its_chosen_font_and_colour() {
+    let image = image::RgbaImage::from_pixel(80, 40, image::Rgba([20, 120, 220, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let (mut session, id) = session_with(1);
+    let edit = Edit::AddCustomStamp {
+        page: 0,
+        rect: [100.0, 100.0, 100.0, 100.0],
+        name: "Dated".into(),
+        file: MarkFile { name: "logo.png".into(), bytes: Arc::new(png.into_inner()), page: 0 },
+        author: "Ada".into(),
+        line: None,
+        overlay: Some(pdfcraft_annot::StampOverlay {
+            text: "2023-11-14".into(),
+            at: [0.5, 0.5],
+            size: 0.1,
+            color: [1.0, 0.0, 0.0],
+            font: pdfcraft_annot::OverlayFont::Times,
+        }),
+        transparent: true,
+        crop_to_content: false,
+    };
+    session.apply(id, edit).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let doc = pdfcraft_cos::Document::open(saved).unwrap();
+    let mut drawn = None;
+    for (_, o) in doc.scan_objects() {
+        let pdfcraft_cos::Object::Stream(st) = o.as_ref() else { continue };
+        let Ok(bytes) = st.decoded() else { continue };
+        let content = String::from_utf8_lossy(&bytes);
+        if content.contains("/TiRo") && content.contains("2023-11-14") {
+            let base = st
+                .dict
+                .get(b"Resources")
+                .and_then(pdfcraft_cos::Object::as_dict)
+                .and_then(|r| r.get(b"Font"))
+                .and_then(pdfcraft_cos::Object::as_dict)
+                .and_then(|f| f.get(b"TiRo"))
+                .and_then(pdfcraft_cos::Object::as_dict)
+                .and_then(|f| f.name(b"BaseFont"))
+                .map(|b| String::from_utf8_lossy(b).into_owned());
+            drawn = Some((content.into_owned(), base));
+        }
+    }
+    let (content, base) = drawn.expect("the overlay is drawn in Times");
+    assert!(content.contains("1 0 0 rg"), "the chosen red colour is used: {content}");
+    // The appearance's own font resource, under the name its content references, is Times.
+    let base = base.expect("the appearance names a font for /TiRo");
+    assert!(base.contains("Times"), "the overlay's face is Times, not {base}");
+    assert!(!content.contains("/Helv"), "Helvetica is not the overlay's face: {content}");
+}
+
+/// A custom stamp's overlaid dynamic text (a date) is drawn on the picture, not in a band under
+/// it, and the filled text with its placement is saved on the stamp's dictionary.
+#[test]
+fn a_custom_stamp_overlay_is_filled_and_drawn_on_the_picture() {
+    let image = image::RgbaImage::from_pixel(80, 40, image::Rgba([20, 120, 220, 255]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let (mut session, id) = session_with(1);
+    let date = session.stamp_line("{date}", "Ada");
+    let edit = Edit::AddCustomStamp {
+        page: 0,
+        rect: [100.0, 100.0, 100.0, 100.0],
+        name: "Dated".into(),
+        file: MarkFile { name: "logo.png".into(), bytes: Arc::new(png.into_inner()), page: 0 },
+        author: "Ada".into(),
+        line: None,
+        overlay: Some(pdfcraft_annot::StampOverlay {
+            text: date.clone(),
+            at: [0.5, 0.5],
+            size: 0.1,
+            color: [0.0, 0.0, 0.0],
+            font: pdfcraft_annot::OverlayFont::Helvetica,
+        }),
+        transparent: true,
+        crop_to_content: false,
+    };
+    session.apply(id, edit).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let doc = pdfcraft_cos::Document::open(saved).unwrap();
+    // The filled date and its placement live on the stamp's dictionary.
+    let mut overlaid = None;
+    for (_, o) in doc.scan_objects() {
+        let pdfcraft_cos::Object::Dict(d) = o.as_ref() else { continue };
+        if let Some(text) = d.get(b"PCOverlay").and_then(pdfcraft_cos::Object::as_string).map(pdfcraft_cos::PdfString::to_text) {
+            let at = d
+                .get(b"PCOverlayAt")
+                .and_then(pdfcraft_cos::Object::as_array)
+                .map(|a| a.iter().filter_map(pdfcraft_cos::Object::as_f64).collect::<Vec<_>>());
+            let size = d.get(b"PCOverlaySize").and_then(pdfcraft_cos::Object::as_f64);
+            overlaid = Some((text, at, size));
+        }
+    }
+    let (text, at, size) = overlaid.expect("the stamp stores its overlaid text");
+    assert_eq!(text, date, "the date is filled in");
+    assert!(!text.contains("{date}"), "no unexpanded placeholder");
+    let at = at.expect("the centre is saved");
+    assert_eq!(at.len(), 2);
+    assert!((at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.5).abs() < 1e-9, "the centre is saved: {at:?}");
+    let size = size.expect("the relative size is saved");
+    assert!((size - 0.1).abs() < 1e-9, "the relative size is saved: {size}");
+    // The appearance draws the picture and the overlaid text (no band under the picture).
+    let drawn = doc.scan_objects().any(|(_, o)| match o.as_ref() {
+        pdfcraft_cos::Object::Stream(st) => st.decoded().is_ok_and(|b| {
+            let content = String::from_utf8_lossy(&b);
+            content.contains("/Pic Do") && content.contains("/Helv")
+        }),
+        _ => false,
+    });
+    assert!(drawn, "the appearance draws the picture and the overlaid text");
 }
 
 /// A custom stamp with a line keeps its picture's shape over the line on a turned page: it is
@@ -15270,6 +15548,9 @@ fn a_lined_custom_stamp_keeps_its_layout_on_turned_pages() {
             file: MarkFile { name: "quadrants.png".into(), bytes: bytes.clone(), page: 0 },
             author: "Test".into(),
             line: Some("OK".into()),
+            overlay: None,
+            transparent: true,
+            crop_to_content: false,
         };
         session.apply(id, edit).unwrap();
         let doc = session.get(id).unwrap();
@@ -15396,6 +15677,9 @@ fn restricted_pdf_mark_sources_are_refused() {
             file: file(bytes),
             author: "Test".into(),
             line: None,
+            overlay: None,
+            transparent: true,
+            crop_to_content: false,
         },
     };
     for kind in ["watermark", "background", "stamp"] {

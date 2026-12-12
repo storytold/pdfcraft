@@ -147,6 +147,15 @@ pub fn backdrops_left_off(doc: &Document) -> Vec<usize> {
         .collect()
 }
 
+/// Turn off `page`'s own opaque white backdrop fill, if it has one, with no copy kept for a later
+/// restore (a page imported as something else, such as a stamp, is thrown away afterwards). A
+/// picture backdrop is left alone. Returns whether it did, so a caller can say so.
+pub fn drop_backdrop(doc: &mut Document, page: usize) -> Result<bool, EditError> {
+    let all = pdfcraft_model::pages(doc);
+    let p = all.get(page).ok_or(EditError::NoSuchPage(page))?;
+    replace(doc, p)
+}
+
 /// Replace `page`'s white backdrop fill, if it has one (see the module doc). Returns whether it
 /// did; when it did, `page` no longer matches the document. A picture backdrop is left alone.
 pub(crate) fn replace(doc: &mut Document, page: &pdfcraft_model::Page) -> Result<bool, EditError> {

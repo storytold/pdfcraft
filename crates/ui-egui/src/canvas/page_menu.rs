@@ -17,6 +17,10 @@ use crate::{QuickTool, comments};
 pub(crate) enum PageMenuAction {
     RotateCCW,
     RotateCW,
+    /// Turn the selected pages (or the current one) clockwise.
+    RotatePageCW,
+    /// Turn the selected pages (or the current one) counterclockwise.
+    RotatePageCCW,
     Print,
     SelectTool,
     HandTool,
@@ -132,6 +136,9 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
         rows.push(PageMenuRow::Separator);
     }
     rows.push(PageMenuRow::Icons(vec![
+        // The pages themselves: the selection, or the current page when none is selected.
+        (IconId::new("rotate_ccw"), tl!("Rotate pages counterclockwise").to_string(), perms.can_assemble, A::RotatePageCCW),
+        (IconId::new("rotate_cw"), tl!("Rotate pages clockwise").to_string(), perms.can_assemble, A::RotatePageCW),
         (IconId::new("rotate_ccw"), tl!("Rotate view counterclockwise").to_string(), true, A::RotateCCW),
         (IconId::new("printer"), tl!("Print").to_string(), perms.can_print, A::Print),
         (IconId::new("pointer"), tl!("Select Tool").to_string(), true, A::SelectTool),

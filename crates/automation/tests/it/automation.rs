@@ -14433,6 +14433,41 @@ fn a_custom_stamp_line_is_filled_in_when_placed() {
     assert_eq!(lines[0].chars().count(), 200, "{:?}", lines[0]);
 }
 
+/// A custom stamp's overlaid date is filled in when placed, drawn on the picture (no band under
+/// it) and saved on the stamp's dictionary with its centre.
+#[test]
+fn a_custom_stamp_overlay_is_filled_in_when_placed() {
+    let dir = workdir("stamp_overlay");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(
+        &mut a,
+        "stamp_custom",
+        json!({ "doc": doc, "page": 1, "path": "b.pdf", "file_page": 2, "at": [100, 150], "name": "Logo", "author": "Ada", "overlay": "Received {date} {time}", "overlay_at": [0.5, 0.7], "overlay_size": 0.12, "overlay_color": [0, 0, 0] }),
+    );
+    // The clock is 2023-11-14 22:13:20, taken as local time.
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(text.contains("Received Nov 14, 2023 10:13 pm"), "{text}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "stamped.pdf" }));
+    let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("stamped.pdf")).unwrap())).unwrap();
+    let mut overlay = None;
+    for (_, o) in saved.scan_objects() {
+        let Some(d) = o.as_dict() else { continue };
+        let Some(text) = d.get(b"PCOverlay").and_then(pdfcraft_cos::Object::as_string).map(pdfcraft_cos::PdfString::to_text) else { continue };
+        let at: Vec<f64> = d
+            .get(b"PCOverlayAt")
+            .and_then(pdfcraft_cos::Object::as_array)
+            .map(|a| a.iter().filter_map(pdfcraft_cos::Object::as_f64).collect())
+            .unwrap_or_default();
+        overlay = Some((text, at));
+    }
+    let (text, at) = overlay.expect("the stamp stores its overlaid date");
+    assert!(text.starts_with("Received Nov 14, 2023 10:13 pm"), "{text}");
+    assert!(!text.contains("{date}") && !text.contains("{time}"), "no unexpanded placeholders: {text}");
+    assert_eq!(at.len(), 2);
+    assert!((at[0] - 0.5).abs() < 1e-9 && (at[1] - 0.7).abs() < 1e-9, "the centre is saved: {at:?}");
+}
+
 /// Three paragraphs: Alpha (two rows), Bravo (one row) and Charlie (two rows), at the leading
 /// of #2516. Alpha's last baseline is 35.6 pt above Bravo's; moving Alpha down 21.2 pt leaves
 /// 14.4 pt, Alpha's own leading, so the next read groups the two as one paragraph.

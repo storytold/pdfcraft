@@ -3,6 +3,20 @@ use super::{Dict, ObjRef, appearance};
 
 pub type Rgb = [f64; 3];
 
+/// A custom stamp's dynamic text overlaid on its picture (a date or a name, filled in when the
+/// stamp is placed). `text` is the already-filled text; `at` is its centre in the picture,
+/// normalised so `[0, 0]` is the bottom-left corner and `[1, 1]` the top-right; `size` is the
+/// font height as a share of the picture's height; `color` is its fill colour; `font` its
+/// standard face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StampOverlay {
+    pub text: String,
+    pub at: [f64; 2],
+    pub size: f64,
+    pub color: Rgb,
+    pub font: OverlayFont,
+}
+
 /// Text markup kinds (§12.5.6.10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Markup {
@@ -428,6 +442,7 @@ pub enum Shape {
         image: bool,
         size: (f64, f64),
         line: Option<String>,
+        overlay: Option<StampOverlay>,
     },
     /// A redaction mark (§12.5.6.23) over quadrilaterals (text) or one rectangle as a quad
     /// (areas, pages). `overlay` is the text shown on the box once applied, drawn with `look`.

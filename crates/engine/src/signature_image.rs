@@ -239,6 +239,9 @@ impl SignatureImage {
                 file: MarkFile { name: "signature.png".into(), bytes: self.bytes.clone(), page: 0 },
                 author: author.into(),
                 line: None,
+                overlay: None,
+                transparent: false,
+                crop_to_content: false,
             }],
         })
     }
