@@ -4572,6 +4572,18 @@ evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_dr
 notes = "Atomic CSV export of page, annotation index, type, numeric value, unit, label, author and scale. Quotes embedded delimiters and prefixes spreadsheet formula triggers."
 
 [[feature]]
+id = "comment.measure-centre"
+title = "Centre lines and centre marks"
+area = "E"
+tier = "P3"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["measure_centre_line", "measure_centre_mark"]
+evidence = ["crates/automation/tests/it/automation.rs::centre_lines_and_marks_draw_list_undo_save_and_refuse", "crates/measure/src/centre_tests.rs::parallel_lines_get_a_midline_over_their_overlap_plus_the_overshoot", "crates/measure/src/centre_tests.rs::crossing_lines_get_the_bisector_of_the_picked_angle_from_the_apex", "crates/measure/src/centre_tests.rs::crossing_segments_through_the_apex_keep_to_the_picked_angle", "crates/measure/src/centre_tests.rs::apex_picks_bisect_the_smaller_angle_whichever_way_a_line_runs", "crates/measure/src/centre_tests.rs::a_dash_fitted_under_the_minimum_cycle_is_drawn_solid", "crates/measure/src/centre_tests.rs::on_a_user_unit_page_the_ansi_dash_and_its_minimum_stay_in_points", "crates/automation/tests/it/automation.rs::centre_lengths_are_points_on_a_user_unit_page", "crates/measure/src/centre_tests.rs::a_pick_off_line_b_does_not_move_a_parallel_centre_line", "crates/measure/src/centre_tests.rs::a_fine_dash_is_not_refused_on_a_mark_whose_extension_lines_are_left_out"]
+notes = "Drafting construction geometry through automation: a centre line between two picked lines (midline of parallel lines, bisector of crossing ones, overlap plus overshoot, long-short dash fitted to the length in an ANSI or ISO pattern) and a centre mark cross with optional extension lines. A dash whose fitted cycle would fall under 1 point is drawn solid. Lengths (width, overshoot, radius, fixed sizes, text height) are points on a /UserUnit page and are written in user space; the reported overlap and listed arm are in points, and the width and text-height limits apply in points. Saved as plain Line and Ink annotations tagged /PCMeasureKind; listed by measure_list. No desktop panel, snapping to picked geometry, colour choice or document-wide style defaults yet."
+
+[[feature]]
 id = "comment.geospatial"
 title = "Geospatial location and measuring"
 area = "E"

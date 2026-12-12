@@ -12049,6 +12049,106 @@ fn measurements_bad_arguments_leave_document_and_history_unchanged() {
 }
 
 #[test]
+fn centre_lines_and_marks_draw_list_undo_save_and_refuse() {
+    let dir = workdir("measure-centre");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let line = ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,100],[220,100]],[[60,140],[260,140]]]}));
+    let fit = &line["centre_line"];
+    assert_eq!(fit["relation"], "parallel");
+    // Midway between the two, and longer than the stretch both lines cover.
+    let (from, to) = (fit["from"].as_array().unwrap(), fit["to"].as_array().unwrap());
+    assert!((from[1].as_f64().unwrap() - 120.0).abs() < 1e-6 && (to[1].as_f64().unwrap() - 120.0).abs() < 1e-6, "{fit}");
+    assert!(from[0].as_f64().unwrap() < 60.0 && to[0].as_f64().unwrap() > 220.0, "{fit}");
+    let crossing = ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,20],[120,20]],[[20,20],[20,120]]],"standard":"iso"}));
+    assert_eq!(crossing["centre_line"]["relation"], "angled");
+    let mark = ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[150,250],"radius":40,"extension_lines":true,"line_font":true}));
+    assert_eq!(mark["centre_mark"]["extension_lines_drawn"], true);
+    let all = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let centre = all["centre"].as_array().unwrap();
+    assert_eq!(centre.len(), 3);
+    assert_eq!(all["count"], 0, "centre geometry measures nothing");
+    assert_eq!(centre[2]["kind"], "centre_mark");
+    assert_eq!(centre[2]["points"][0], json!([150.0, 250.0]));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].as_array().unwrap().len(), 2);
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"centred.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"centred.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":reopened}))["centre"], all["centre"]);
+    let before = ok(&mut a, "doc_list", json!({}));
+    for (tool, args) in [
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[150,0],[250,0]]]})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[200,40],[300,40]]]})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[0,40],[100,40]]],"overshoot":-1})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]]]})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[0,40],[100,40]]],"standard":"din"})),
+        ("measure_centre_mark", json!({"doc":doc,"page":1,"centre":[10,10],"radius":0})),
+        ("measure_centre_mark", json!({"doc":doc,"page":1,"centre":[10,10],"radius":5,"size":"fixed:-2"})),
+        ("measure_centre_mark", json!({"doc":doc,"page":1,"centre":[1e100,10],"radius":5})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[0,40],[100,40]]],"line_type_scale":0.01})),
+        ("measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[0,0],[100,0]],[[0,40],[100,40]]],"standard":"iso","width":0.02})),
+        (
+            "measure_centre_mark",
+            json!({"doc":doc,"page":1,"centre":[150,250],"radius":40,"extension_lines":true,"line_font":true,"line_type_scale":0.01}),
+        ),
+    ] {
+        assert!(a.call(tool, &args).is_err(), "{tool} {args}");
+        assert_eq!(ok(&mut a, "doc_list", json!({})), before);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn centre_lengths_are_points_on_a_user_unit_page() {
+    let dir = workdir("measure-centre-user-unit");
+    let mut a = auto(&dir);
+    let source = String::from_utf8(fixture(1)).unwrap();
+    let old = "/Resources << /Font << /F1 3 0 R >> >>";
+    let source = source.replace(old, &format!("{:<width$}", "/UserUnit 2", width = old.len()));
+    std::fs::write(dir.join("big.pdf"), source).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"big.pdf"}))["doc"].as_u64().unwrap();
+    // Display points: the 9-point overshoot reaches 51, not 42, and the overlap is 160 points.
+    let line = ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,100],[220,100]],[[60,140],[260,140]]]}));
+    let fit = &line["centre_line"];
+    assert!((fit["from"][0].as_f64().unwrap() - 51.0).abs() < 1e-6, "{fit}");
+    assert!((fit["overlap"].as_f64().unwrap() - 160.0).abs() < 1e-6, "{fit}");
+    // The lines are 40 points apart, and crossing lines meet where they are drawn.
+    assert!((fit["distance"].as_f64().unwrap() - 40.0).abs() < 1e-6, "{fit}");
+    let crossing = ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,600],[220,600]],[[20,600],[220,700]]]}));
+    let apex = &crossing["centre_line"]["apex"];
+    assert!((apex[0].as_f64().unwrap() - 20.0).abs() < 1e-6 && (apex[1].as_f64().unwrap() - 600.0).abs() < 1e-6, "{crossing}");
+    ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[150,250],"radius":40}));
+    let centre = ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].clone();
+    // Half the 10-point text height, listed in points like the centre beside it.
+    assert!((centre[2]["arm"].as_f64().unwrap() - 5.0).abs() < 1e-6, "{centre}");
+    assert_eq!(centre[2]["points"][0], json!([150.0, 250.0]));
+    // A fixed arm is in points too, and listed as given.
+    ok(&mut a, "measure_centre_mark", json!({"doc":doc,"page":1,"centre":[300,250],"radius":40,"size":"fixed:10"}));
+    let centre = ok(&mut a, "measure_list", json!({"doc":doc}))["centre"].clone();
+    assert!((centre[3]["arm"].as_f64().unwrap() - 10.0).abs() < 1e-6, "{centre}");
+    // So is the radius: a 10-point arm and gap leave no room within 1 point past a 15-point
+    // rim, though 15 units would (30 points); past a 40-point one they are drawn.
+    let mark = |r: u32| json!({"doc":doc,"page":1,"centre":[300,400],"radius":r,"size":"fixed:10","extension":"fixed:1","extension_lines":true});
+    assert_eq!(ok(&mut a, "measure_centre_mark", mark(15))["centre_mark"]["extension_lines_drawn"], false);
+    assert_eq!(ok(&mut a, "measure_centre_mark", mark(40))["centre_mark"]["extension_lines_drawn"], true);
+    // A 2-point width is written as 1 unit; the width limit is 100 points, not 100 units.
+    ok(&mut a, "measure_centre_line", json!({"doc":doc,"page":1,"lines":[[[20,500],[220,500]],[[20,540],[220,540]]],"width":2}));
+    let before = ok(&mut a, "doc_list", json!({}));
+    let wide = json!({"doc":doc,"page":1,"lines":[[[20,500],[220,500]],[[20,540],[220,540]]],"width":150});
+    assert!(a.call("measure_centre_line", &wide).is_err());
+    assert_eq!(ok(&mut a, "doc_list", json!({})), before);
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out.pdf"}));
+    let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("out.pdf")).unwrap())).unwrap();
+    let page = pdfcraft_model::page_at(&d, 0).unwrap();
+    let annots = d.resolve(page.dict.get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let last = d.resolve(annots.last().unwrap()).as_dict().unwrap().clone();
+    let bs = d.resolve(last.get(b"BS").unwrap()).as_dict().unwrap().clone();
+    assert_eq!(bs.get(b"W").and_then(pdfcraft_cos::Object::as_f64), Some(1.0), "{bs:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurement_snap_tool_covers_all_targets() {
     let dir = workdir("measurement-snap");
     let mut a = auto(&dir);

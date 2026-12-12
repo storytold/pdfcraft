@@ -100,7 +100,10 @@ impl Automation {
             .filter(|u| only.is_none_or(|p| u.page == p))
             .map(|u| json!({"page":u.page.saturating_add(1),"index":u.index.saturating_add(1),"reason":u.reason}))
             .collect();
-        Ok(json!({"count":measurements.len(),"measurements":measurements,"unsupported":unsupported,"truncated":all.truncated}))
+        let (centre, centre_truncated) = self.centre_listing(a, only)?;
+        Ok(
+            json!({"count":measurements.len(),"measurements":measurements,"unsupported":unsupported,"truncated":all.truncated || centre_truncated,"centre":centre}),
+        )
     }
     pub(crate) fn measurement_scale(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;

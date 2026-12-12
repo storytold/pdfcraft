@@ -389,6 +389,11 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
     }
+    /// Saved centre lines and marks, and whether the list stopped at its bound.
+    pub fn centre_geometry(&self) -> Result<(Vec<measure::centre::Saved>, bool), String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::centre::list(&e.cos))
+    }
     pub fn measurement_scale(&self, page: usize, at: measure::Point) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at(&e.cos, page, at).map_err(|e| e.to_string())

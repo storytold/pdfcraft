@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod angle;
+pub mod centre;
 pub mod circle;
 pub mod length;
 pub mod number_format;
@@ -26,6 +27,8 @@ pub enum MeasureError {
     /// An angle smaller than [`angle::MIN_DEGREES`], which its label would show as 0.0°.
     #[error("an angle of {degrees:.3}° is under {min}° and would be labelled 0.0°")]
     AngleTooSmall { degrees: f64, min: f64 },
+    #[error(transparent)]
+    Centre(#[from] centre::Refusal),
 }
 type Result<T> = std::result::Result<T, MeasureError>;
 fn invalid(s: &str) -> MeasureError {
