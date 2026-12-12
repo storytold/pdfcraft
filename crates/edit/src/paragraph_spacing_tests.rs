@@ -58,6 +58,23 @@ fn choosing_a_family_keeps_row_steps() {
     assert!(close(&s, &[12.0, 12.0]), "{s:?}");
 }
 
+/// A rewrite gives each row the horizontal scale that keeps its kerned source width, so the rows
+/// of an edited paragraph end up with slightly different scales. They are still one paragraph:
+/// before, each row read back as its own.
+#[test]
+fn an_edited_paragraph_with_kerned_rows_stays_one_paragraph() {
+    let source = "BT /F1 10 Tf 72 700 Td [(The quick )20(brown fox )15(jumps over)] TJ 0 -12 Td [(the lazy )-10(dog and runs far away)] TJ 0 -12 Td [(to the )30(end of )25(the long road.)] TJ ET";
+    for (from, to) in [("quick", "quack"), ("lazy", "hazy"), ("end", "and"), ("quick", "very very quick")] {
+        let mut doc = page(source);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1);
+        let draft = blocks[0].editor_text.replacen(from, to, 1);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+        let after = text::text_blocks(&reopen(&doc), 0).unwrap();
+        assert_eq!(after.len(), 1, "{from} -> {to}: {:?}", after.iter().map(|b| &b.text).collect::<Vec<_>>());
+    }
+}
+
 /// Rows of 10 pt text at baselines 700, 688, 672 and 660: a 12 pt row step, and a 4 pt gap
 /// before the third row (step 16, still one paragraph: a gap of 1.5 rows is the next one). A
 /// 10 pt spacing replaces that gap: the third row moves
