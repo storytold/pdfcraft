@@ -545,6 +545,11 @@ struct Runner<'a, 'b> {
     /// A field embedded in rich text (a floating field) took a new value since the form was
     /// last laid out: the text that shows it is laid out again when the event ends.
     embedded_changed: bool,
+    /// A static form: its own AcroForm fields stand for the template's ([`static_fields`]), and what scripts change in
+    /// its structure is shown on those fields rather than by laying it out again.
+    static_form: bool,
+    /// [`static_fields`], made with `by_som`.
+    static_entries: Vec<(String, String, pdfcraft_cos::ObjRef)>,
 }
 
 impl<'a, 'b> Runner<'a, 'b> {
@@ -552,8 +557,9 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn new(doc: &'a mut pdfcraft_cos::Document, tpl: &'a Template, run: &'a mut XfaRun<'b>, budget_ms: u64) -> Self {
         let data = pdfcraft_xfa::data_of(doc);
         let ov = pdfcraft_xfa::overrides(doc);
+        let static_form = is_static(doc);
         let budget_ms = budget_ms.saturating_mul(u64::from(run.time_scale));
-        Runner {
+        let mut r = Runner {
             doc,
             tpl,
             run,
@@ -583,6 +589,39 @@ impl<'a, 'b> Runner<'a, 'b> {
             changes: Changes::default(),
             numbered: HashSet::new(),
             embedded_changed: false,
+            static_form,
+            static_entries: Vec::new(),
+        };
+        if static_form {
+            r.fill_from_fields();
+        }
+        r
+    }
+
+    /// A static form's fields may hold values its data doesn't (filled in a viewer that writes only the fields): the
+    /// scripts read them too, in this run's copy of the data, written to the file only with what a script changes. A
+    /// radio group is left out: its state is a button's position, not the item it saves.
+    fn fill_from_fields(&mut self) {
+        use pdfcraft_forms::FieldKind as K;
+        self.by_som();
+        let infos = self.fields().clone();
+        let mut filled = false;
+        for (som, name, _) in &self.static_entries {
+            let Some(info) = infos.get(name) else { continue };
+            if matches!(info.kind, K::PushButton | K::Signature | K::Radio) {
+                continue;
+            }
+            let text = data_text(info);
+            let path = pdfcraft_xfa::data_path(self.tpl, som);
+            let data = self.data.get_or_insert_with(Default::default);
+            if text.is_empty() || data.text_at(&path).is_some_and(|t| !t.is_empty()) {
+                continue;
+            }
+            data.apply(&pdfcraft_xfa::DataOp::Value { path, text });
+            filled = true;
+        }
+        if filled {
+            self.invalidate();
         }
     }
 
@@ -648,12 +687,30 @@ impl<'a, 'b> Runner<'a, 'b> {
         if self.by_som.is_none() {
             let mut by_som = HashMap::new();
             self.objects_by_som.clear();
-            for (som, (name, object)) in pdfcraft_xfa::field_objects_by_som(self.doc) {
-                self.objects_by_som.insert(som.clone(), object);
-                by_som.insert(som, name);
+            // Every field bound to each SOM path: a static form's page-master copies share their master's.
+            let mut all: Vec<(String, String)> = Vec::new();
+            if self.static_form {
+                let tpl = self.tpl;
+                let entries = {
+                    let live = self.live();
+                    let live = live.clone();
+                    static_fields(self.doc, tpl, &live)
+                };
+                for (som, name, object) in &entries {
+                    self.objects_by_som.entry(som.clone()).or_insert(*object);
+                    by_som.entry(som.clone()).or_insert_with(|| name.clone());
+                    all.push((som.clone(), name.clone()));
+                }
+                self.static_entries = entries;
+            } else {
+                for (som, (name, object)) in pdfcraft_xfa::field_objects_by_som(self.doc) {
+                    self.objects_by_som.insert(som.clone(), object);
+                    all.push((som.clone(), name.clone()));
+                    by_som.insert(som, name);
+                }
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
-            for (som, name) in &by_som {
+            for (som, name) in &all {
                 by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
             }
             for names in by_path.values_mut() {
@@ -791,9 +848,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             wrote = true;
         }
         if !self.field_changes.is_empty() {
+            // Only a static form's /MaxLen may be Designer's, set where the template sets no maxChars; a laid-out form's
+            // comes from maxChars, which holds its scripts too.
+            let beyond_max_len = self.static_form;
             let changes: Vec<pdfcraft_forms::FieldChange> = std::mem::take(&mut self.field_changes)
                 .into_iter()
-                .map(|(name, value)| pdfcraft_forms::FieldChange { name, value: Some(value), ..Default::default() })
+                .map(|(name, value)| pdfcraft_forms::FieldChange { name, value: Some(value), beyond_max_len, ..Default::default() })
                 .collect();
             pdfcraft_forms::apply_script_changes(self.doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
             self.fields = None;
@@ -806,6 +866,10 @@ impl<'a, 'b> Runner<'a, 'b> {
             // What the packet now holds (a value it could not take is reported above).
             self.data = pdfcraft_xfa::data_of(self.doc);
             self.invalidate();
+            // the reload drops what only a static form's fields hold: the later scripts still read it
+            if self.static_form {
+                self.fill_from_fields();
+            }
         }
         Ok(())
     }
@@ -822,6 +886,11 @@ impl<'a, 'b> Runner<'a, 'b> {
             return Ok(());
         }
         self.relayouts += 1;
+        if self.static_form {
+            // A static form's pages are its own: never laid out again, so no layout:ready rerun.
+            self.flush()?;
+            return self.show_static_overrides();
+        }
         self.laid_out = true;
         self.flush()?;
         // Set before the layout: one that fails part way may already have replaced fields.
@@ -843,13 +912,87 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
+    /// What scripts set on a static form's objects, shown on its own fields: presence as the widget's hidden flag, access
+    /// as the field's read-only flag. Decided from the live form, which holds the template's settings with the scripts':
+    /// a field a script's setting reaches is hidden when it or a container above it is not visible, read-only when it or
+    /// a container is not open, and its flags change only where they differ. A radio group's buttons each take their own
+    /// presence, on their own widget.
+    fn show_static_overrides(&mut self) -> Result<(), String> {
+        self.by_som();
+        let entries = self.static_entries.clone();
+        let (presence, access) = (self.ov.presence.clone(), self.ov.access.clone());
+        // per entry: hidden, read-only, and each radio button's hidden; `None` where no script's setting reaches
+        type Decided = (Option<bool>, Option<bool>, Vec<Option<bool>>);
+        let decided: Vec<Decided> = {
+            let live = self.live();
+            let mut chains = HashMap::new();
+            live_chains(&live.root, &mut Vec::new(), &mut chains, 0);
+            let reached = |map: &std::collections::BTreeMap<String, String>, chain: &[&FormNode]| chain.iter().any(|n| map.contains_key(&n.som));
+            let hides = |chain: &[&FormNode]| reached(&presence, chain).then(|| chain.iter().any(|n| n.presence != "visible"));
+            entries
+                .iter()
+                .map(|(som, _, _)| {
+                    let Some(chain) = chains.get(som.as_str()) else { return (None, None, Vec::new()) };
+                    let read_only = reached(&access, chain).then(|| chain.iter().any(|n| n.access != "open"));
+                    match chain.last().filter(|n| n.kind == Some(NodeKind::ExclGroup)) {
+                        Some(group) => {
+                            let buttons = group.children.iter().filter(|c| c.kind == Some(NodeKind::Field));
+                            (None, read_only, buttons.map(|b| hides(&[chain.as_slice(), &[b]].concat())).collect())
+                        }
+                        None => (hides(chain), read_only, Vec::new()),
+                    }
+                })
+                .collect()
+        };
+        let fields: HashMap<pdfcraft_cos::ObjRef, pdfcraft_forms::Field> = pdfcraft_forms::fields(self.doc).into_iter().map(|f| (f.obj, f)).collect();
+        let mut changes = Vec::new();
+        let mut widget_flags: Vec<(pdfcraft_cos::ObjRef, bool)> = Vec::new();
+        for ((_, name, object), (hidden, read_only, buttons)) in entries.iter().zip(decided) {
+            let Some(f) = fields.get(object) else { continue };
+            for (w, h) in f.widgets.iter().zip(buttons) {
+                if let Some(h) = h.filter(|h| *h != w.hidden) {
+                    widget_flags.push((w.obj, h));
+                }
+            }
+            let display = hidden.filter(|h| f.widgets.iter().any(|w| w.hidden != *h)).map(i32::from);
+            let read_only = read_only.filter(|r| *r != f.read_only());
+            if display.is_none() && read_only.is_none() {
+                continue;
+            }
+            changes.push(pdfcraft_forms::FieldChange { name: name.clone(), object: Some(*object), display, read_only, ..Default::default() });
+        }
+        if !changes.is_empty() {
+            pdfcraft_forms::apply_script_changes(self.doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
+        }
+        for (obj, h) in widget_flags {
+            // the annotation's Hidden flag (ISO 32000-2 Table 167, bit 2)
+            let flags = self.doc.get(obj).as_dict().and_then(|d| d.get(b"F").and_then(|v| self.doc.resolve(v).as_int())).unwrap_or(0);
+            let next = if h { flags | 2 } else { flags & !2 };
+            if next != flags {
+                self.doc.update_dict(obj, |d| d.set(b"F".to_vec(), pdfcraft_cos::Object::Int(next))).map_err(|e| e.to_string())?;
+            }
+        }
+        self.fields = None;
+        self.invalidate();
+        Ok(())
+    }
+
     /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data.
     fn reset(&mut self, names: &[String]) -> Result<(), String> {
         self.flush()?;
         let by_som = self.by_som().clone();
         let targets = (!names.is_empty()).then(|| ResetTargets::new(names));
         let wanted = |som: &str| targets.as_ref().is_none_or(|t| t.matches(som));
-        let listed: Option<Vec<String>> = targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
+        // every field bound to a wanted path: a static form's page-master copies share their master's
+        let listed: Option<Vec<String>> = targets.as_ref().map(|_| {
+            if self.static_form {
+                let mut names: Vec<String> = self.static_entries.iter().filter(|(som, _, _)| wanted(som)).map(|(_, f, _)| f.clone()).collect();
+                names.dedup();
+                names
+            } else {
+                by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect()
+            }
+        });
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
         // script added, before the form is laid out again): their data goes back to the
         // template's default too, or the value would stay and be laid out and saved.
@@ -979,6 +1122,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                         self.invalidate();
                         relayout = true;
                     }
+                }
+                XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } if self.static_form => {
+                    // A static form has a fixed layout: no field to add or take out.
+                    self.console([format!("{} ({}): a static form can't add or remove {som}; ignored", ev.som, ev.activity)]);
                 }
                 XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => {
                     let Some((parent, parent_som, name, index)) = split_instance(self.tpl, som) else { continue };
@@ -1131,15 +1278,29 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// `before` (set again, not clicked).
     fn clicked(&mut self, name: &str, som: &str, before: Option<&Vec<String>>) -> Option<String> {
         use pdfcraft_forms::FieldKind as K;
+        let static_form = self.static_form;
         let f = self.fields().get(name)?;
         if before.is_some_and(|b| *b == f.value) {
             return None;
         }
         match f.kind {
             K::CheckBox => Some(som.to_string()),
-            K::Radio => {
+            K::Radio if !static_form => {
                 let on = f.value.first()?;
                 f.buttons.iter().find(|(state, _)| state == on).map(|(_, button)| button.clone())
+            }
+            K::Radio => {
+                // A static form's widgets carry no SOM path: the button now on is the group's field child at its
+                // widget's position.
+                f.value.first()?;
+                let at = pdfcraft_forms::fields(self.doc)
+                    .into_iter()
+                    .find(|f| f.name == name)?
+                    .widgets
+                    .iter()
+                    .position(|w| w.state.is_some() && w.state == w.on_state)?;
+                let group = find_node(&self.live().root, som, 0).filter(|n| n.kind == Some(NodeKind::ExclGroup))?;
+                group.children.iter().filter(|c| c.kind == Some(NodeKind::Field)).nth(at).map(|c| c.som.clone())
             }
             _ => None,
         }
@@ -1253,6 +1414,31 @@ impl Runner<'_, '_> {
             std::process::abort();
         }
     }
+}
+
+/// Each field and exclusion group of the live form by SOM path, with the nodes from the root down to it.
+fn live_chains<'a>(n: &'a FormNode, above: &mut Vec<&'a FormNode>, out: &mut HashMap<&'a str, Vec<&'a FormNode>>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    above.push(n);
+    if matches!(n.kind, Some(NodeKind::Field | NodeKind::ExclGroup)) {
+        out.entry(n.som.as_str()).or_insert_with(|| above.clone());
+    } else {
+        n.children.iter().for_each(|c| live_chains(c, above, out, depth + 1));
+    }
+    above.pop();
+}
+
+/// The node at SOM path `som` under `n`, searched at most 64 levels deep.
+fn find_node<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a FormNode> {
+    if depth > 64 {
+        return None;
+    }
+    if n.som == som {
+        return Some(n);
+    }
+    n.children.iter().find_map(|c| find_node(c, som, depth + 1))
 }
 
 /// Every field's (SOM, value, presence, access), in document order.
@@ -1480,7 +1666,13 @@ pub(crate) fn on_changes(
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
     for name in names {
-        let som = r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone());
+        // A static form's page-master copies share their master's SOM path under names of their own.
+        let som = if r.static_form {
+            r.by_som();
+            r.static_entries.iter().find(|(_, f, _)| f == name).map(|(s, _, _)| s.clone())
+        } else {
+            r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone())
+        };
         let Some(som) = som else { continue };
         let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
         let clicked = r.clicked(name, &som, done.get(name).or_else(|| before.get(name)));
@@ -1609,6 +1801,144 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     r.finish()
 }
 
+// ── static forms ─────────────────────────────────────────────────────────────────────────
+
+/// A static XFA form keeps its own AcroForm fields, named by the template's SOM steps; PdfCraft did not lay it out.
+fn is_static(doc: &pdfcraft_cos::Document) -> bool {
+    pdfcraft_xfa::existing_layout(doc).is_none()
+}
+
+/// The named steps of a SOM path or a static form's field name, without their indexes: `form1[0].#subform[1].a\.b[2]`
+/// gives `["form1", "a.b"]`. Unnamed containers (`#subform[1]`) are left out, as SOM leaves them out, and so are indexes,
+/// which Designer counts across them.
+fn som_key(name: &str) -> Vec<String> {
+    let mut steps = Vec::new();
+    let mut cur = String::new();
+    let mut escaped = false;
+    for c in name.chars() {
+        if escaped {
+            cur.push(c);
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '.' => steps.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    steps.push(cur);
+    steps.into_iter().filter(|s| !s.starts_with('#')).map(|s| s.split('[').next().unwrap_or_default().to_string()).collect()
+}
+
+/// The fields of the live form a static form's AcroForm fields stand for: `(SOM path, field name, field object)`, in
+/// the fields' order. A field whose name is a live object's path takes that object, when no field of the same named
+/// steps goes through an unnamed subform (where Designer's indices and SOM's differ); any other takes the next live
+/// field or exclusion group of its named steps not yet taken. One on a page master (named from the page set,
+/// `form1[0].#pageSet[0].Page1[1].Print[0]`) takes the master's, which every page's copy shares. Fields with no match
+/// are left out.
+fn static_fields(doc: &pdfcraft_cos::Document, tpl: &Template, live: &LiveForm) -> Vec<(String, String, pdfcraft_cos::ObjRef)> {
+    fn gather(n: &FormNode, out: &mut HashMap<Vec<String>, Vec<String>>, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        match n.kind {
+            Some(NodeKind::Field | NodeKind::ExclGroup) => out.entry(som_key(&n.som)).or_default().push(n.som.clone()),
+            _ => n.children.iter().for_each(|c| gather(c, out, depth + 1)),
+        }
+    }
+    let mut by_key: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+    gather(&live.root, &mut by_key, 0);
+    let areas: HashSet<&str> = tpl.root.page_set.iter().flat_map(|ps| ps.areas.iter().filter_map(|a| a.name.as_deref())).collect();
+    let fields = pdfcraft_forms::fields(doc);
+    // Designer numbers same-named objects inside each unnamed subform, SOM across them: a name's indices are the live
+    // ones only when no field of the same named steps goes through an unnamed subform.
+    let through_unnamed: HashSet<Vec<String>> = fields.iter().filter(|f| f.name.contains('#')).map(|f| som_key(&f.name)).collect();
+    // which live objects of each key are taken, by position (two objects may share a path)
+    let mut used: HashMap<Vec<String>, Vec<bool>> = HashMap::new();
+    // first, every field the live object of exactly its name stands for, so no field matched in order takes it
+    let mut exact: Vec<Option<usize>> = vec![None; fields.len()];
+    for (k, f) in fields.iter().enumerate() {
+        let key = som_key(&f.name);
+        if f.name.contains('#') || through_unnamed.contains(&key) {
+            continue;
+        }
+        let Some(soms) = by_key.get(&key) else { continue };
+        let taken = used.entry(key).or_insert_with(|| vec![false; soms.len()]);
+        if let Some(i) = soms.iter().enumerate().position(|(i, s)| *s == f.name && !taken.get(i).copied().unwrap_or(true)) {
+            if let Some(t) = taken.get_mut(i) {
+                *t = true;
+            }
+            exact[k] = Some(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (k, f) in fields.iter().enumerate() {
+        let key = som_key(&f.name);
+        if let Some(soms) = by_key.get(&key) {
+            // otherwise the next one of its steps not yet taken, in order
+            let taken = used.entry(key).or_insert_with(|| vec![false; soms.len()]);
+            let at = exact.get(k).copied().flatten().or_else(|| {
+                let i = taken.iter().position(|t| !t)?;
+                if let Some(t) = taken.get_mut(i) {
+                    *t = true;
+                }
+                Some(i)
+            });
+            if let Some(som) = at.and_then(|i| soms.get(i)) {
+                out.push((som.clone(), f.name.clone(), f.obj));
+            }
+            continue;
+        }
+        // Page-master content: its steps from the page area on, every copy the master's own.
+        let master = (1..key.len()).find(|i| key.get(*i).is_some_and(|s| areas.contains(s.as_str())));
+        if let Some(som) = master.and_then(|i| by_key.get(&key[i..])).and_then(|soms| soms.first()) {
+            out.push((som.clone(), f.name.clone(), f.obj));
+        }
+    }
+    out
+}
+
+/// What focus and click handling asks of a form's scripts, from one build of its live form: the activities each object
+/// has scripts for, and a static form's fields' SOM paths by field object ([`static_fields`]). Kept per edit generation
+/// ([`crate::Document::xfa_script_index`]), so moving the focus doesn't rebuild the form.
+#[derive(Default)]
+pub(crate) struct ScriptIndex {
+    events: HashSet<(String, String)>,
+    statics: HashMap<pdfcraft_cos::ObjRef, String>,
+}
+
+impl ScriptIndex {
+    /// Does the live form give SOM path `som` an `activity` script?
+    pub(crate) fn has_event(&self, som: &str, activity: &str) -> bool {
+        self.events.contains(&(som.to_string(), activity.to_string()))
+    }
+
+    /// The SOM path a static form's field `field` stands for, which its widgets' focus scripts run under: a radio
+    /// group's buttons share the group's. `None` on a laid-out form.
+    pub(crate) fn static_som(&self, field: &pdfcraft_forms::Field) -> Option<String> {
+        self.statics.get(&field.obj).cloned()
+    }
+}
+
+/// [`ScriptIndex`] of `doc`, built as the runner builds its live form, so the paths are the ones its scripts run under
+/// (page-master copies have a SOM path of their own on each page, `master[1]…`).
+pub(crate) fn script_index(doc: &pdfcraft_cos::Document, tpl: &Template) -> ScriptIndex {
+    #[cfg(test)]
+    crate::test_hooks::record_script_index();
+    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
+    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
+    let events = live.events.iter().map(|e| (e.som.clone(), e.activity.clone())).collect();
+    let statics = if is_static(doc) { static_fields(doc, tpl, &live).into_iter().map(|(som, _, obj)| (obj, som)).collect() } else { HashMap::new() };
+    ScriptIndex { events, statics }
+}
+
+/// The SOM path a static form's field `field` stands for (see [`static_fields`]).
+#[cfg(test)]
+fn static_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field) -> Option<String> {
+    script_index(doc, tpl).static_som(field)
+}
+
 /// The SOM path of widget `widget` of field `field`: each radio button of a group has its own,
 /// and a field's copies on several pages share one. `None` when the field has no widget
 /// `widget`: the field's own path is only for a widget that records none, so a widget index
@@ -1622,27 +1952,22 @@ pub(crate) fn widget_som(doc: &pdfcraft_cos::Document, field: &pdfcraft_forms::F
     som_of(w.obj).or_else(|| som_of(field.obj))
 }
 
-/// Does the live form give SOM path `som` an `activity` script?
-pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str) -> bool {
-    // Page-master copies have a SOM path of their own on each page (`master[1]…`).
-    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
-    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity)
-}
-
 /// The SOM path of a generated field whose template has a click script.
-pub(crate) fn clickable_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field) -> Option<String> {
-    scripted_som(doc, tpl, field, "click")
+pub(crate) fn clickable_som(doc: &pdfcraft_cos::Document, index: &ScriptIndex, field: &pdfcraft_forms::Field) -> Option<String> {
+    scripted_som(doc, index, field, "click")
 }
 
 /// The SOM path of a generated field whose template has an `activity` script.
-pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: &pdfcraft_forms::Field, activity: &str) -> Option<String> {
-    // The field's own SOM path: each page-master copy has one of its own (`master[1]…`).
+pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, index: &ScriptIndex, field: &pdfcraft_forms::Field, activity: &str) -> Option<String> {
+    // The field's own SOM path: each page-master copy has one of its own (`master[1]…`); a static form's field is named
+    // by its template's.
     let object = doc.get(field.obj);
-    let som = object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
-    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
-    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
+    let marked = object.as_dict().and_then(|d| d.get(pdfcraft_xfa::SOM_KEY)).map(|s| doc.resolve(s)).and_then(|s| s.as_string().map(|s| s.to_text()));
+    let som = match marked {
+        Some(som) => som,
+        None => index.static_som(field)?,
+    };
+    index.has_event(&som, activity).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has
@@ -1669,6 +1994,43 @@ pub(crate) fn mark_script_buttons(doc: &pdfcraft_cos::Document, fields: &mut [pd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Designer numbers a field inside each unnamed subform, SOM across them: beside a field of the same name in an unnamed
+    /// subform, a field named `x[0]` is the live `x[1]`. Such names go by order, as Designer lists the fields.
+    #[test]
+    fn a_static_field_beside_an_unnamed_subform_is_matched_in_order() {
+        let doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::static_mixed_shell())).expect("opens");
+        let tpl = pdfcraft_xfa::template_of(&doc).expect("a template");
+        // the live paths of the two `x`, in document order (the same path until unnamed subforms number across)
+        let live = pdfcraft_xfa::form_tree(&tpl, None, &Default::default());
+        fn walk(n: &FormNode, out: &mut Vec<String>) {
+            if n.kind == Some(NodeKind::Field) {
+                out.push(n.som.clone());
+            }
+            n.children.iter().for_each(|c| walk(c, out));
+        }
+        let mut xs = Vec::new();
+        walk(&live.root, &mut xs);
+        let som_of = |name: &str| {
+            let f = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == name).expect("the field");
+            static_som(&doc, &tpl, &f)
+        };
+        assert_eq!(som_of("form1[0].page1[0].#subform[0].x[0]").as_ref(), xs.first());
+        assert_eq!(som_of("form1[0].page1[0].x[0]").as_ref(), xs.get(1));
+    }
+
+    /// A static form's field whose name has no unnamed step is the live object of its indices, whatever order the
+    /// AcroForm lists the fields in, and when only a later instance has a field.
+    #[test]
+    fn a_static_fields_indices_pick_its_instance() {
+        for rows in [&[0, 1][..], &[1, 0], &[1]] {
+            let doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::static_rows_shell(rows))).expect("opens");
+            let tpl = pdfcraft_xfa::template_of(&doc).expect("a template");
+            for f in pdfcraft_forms::fields(&doc) {
+                assert_eq!(static_som(&doc, &tpl, &f).as_deref(), Some(f.name.as_str()), "{rows:?}");
+            }
+        }
+    }
 
     /// A run of resets keeps each name once, in the order first given, and a reset of the whole
     /// form takes in the rest, before or after it.

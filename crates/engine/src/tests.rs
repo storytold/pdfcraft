@@ -13430,6 +13430,213 @@ fn a_field_that_only_reads_the_page_count_keeps_its_scripts_value() {
     assert_eq!(value, vec!["pages: 1".to_string()]);
 }
 
+/// A static XFA form's template scripts run on its own fields, which are named by the template's SOM steps (an unnamed
+/// subform as `#subform[0]`): initialize scripts on opening; a button's click script, whose value, presence and access
+/// changes reach the fields' values, hidden and read-only flags, and whose message shows; a field's exit script when it
+/// takes a value. What they write is in the XFA data a save keeps.
+#[test]
+fn a_static_xfa_forms_template_scripts_run_on_its_own_fields() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell(""));
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, bytes, None).expect("opens");
+    let field = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).cloned().expect("the field");
+    let (total, name, inner) = ("form1[0].page1[0].total[0]", "form1[0].page1[0].name[0]", "form1[0].page1[0].#subform[0].inner[0]");
+    assert_eq!(field(&s, total).value, vec!["init".to_string()], "{:?}", s.take_js_output(id));
+    assert_eq!(field(&s, inner).value, vec!["inner".to_string()], "a field in an unnamed subform is the template's too");
+    let out = s.run_javascript(id, "", Some("form1[0].page1[0].go[0]")).expect("clicks");
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.alerts.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["done"]);
+    assert_eq!(field(&s, total).value, vec!["clicked".to_string()]);
+    assert!(field(&s, name).widgets.iter().all(|w| w.hidden), "presence inactive hides the widget");
+    assert!(field(&s, inner).read_only(), "access readOnly makes the field read-only");
+    s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("Ada".into()) }).expect("fills it");
+    assert_eq!(field(&s, total).value, vec!["exit:Ada".to_string()], "{:?}", s.take_js_output(id));
+    let saved = s.save_bytes(id).expect("saves");
+    let cos = pdfcraft_cos::Document::open(saved).expect("reopens");
+    let data = pdfcraft_xfa::data_of(&cos).expect("the data");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].total[0]")), Some("exit:Ada"));
+    // A check box and a radio button the user sets were clicked: their click scripts run once, reading the new value
+    // (the check box's script appends, so a second run would leave `agree:11`).
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].agree[0]".into(), value: FieldValue::Check(true) }).expect("checks it");
+    assert_eq!(field(&s, total).value, vec!["agree:1".to_string()], "the click script runs once: {:?}", s.take_js_output(id));
+    let large = field(&s, "form1[0].page1[0].size[0]").widgets[1].on_state.clone();
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].size[0]".into(), value: FieldValue::Radio(large) }).expect("picks it");
+    assert_eq!(field(&s, total).value, vec!["size:large".to_string()], "the chosen button's click script runs");
+    // Every copy of a page master's field runs its scripts, though the copies share the master's SOM path.
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].#pageSet[0].front[1].stamp[0]".into(), value: FieldValue::Text("B".into()) })
+        .expect("fills it");
+    assert_eq!(field(&s, total).value, vec!["stamp:B".to_string()], "{:?}", s.take_js_output(id));
+    // A radio button hides on its own widget; a hidden container hides what it holds, whatever their own presence.
+    let hidden = |s: &Session| field(s, "form1[0].page1[0].size[0]").widgets.iter().map(|w| w.hidden).collect::<Vec<_>>();
+    let out = s.run_javascript(id, "", Some("form1[0].page1[0].hide[0]")).expect("clicks");
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(hidden(&s), [false, true], "only the large button");
+    // a targeted reset reaches every copy of a page master's field
+    for copy in ["form1[0].#pageSet[0].front[0].stamp[0]", "form1[0].#pageSet[0].front[1].stamp[0]"] {
+        assert!(field(&s, copy).value.iter().all(|v| v.is_empty()), "{copy}: {:?}", field(&s, copy).value);
+    }
+    s.run_javascript(id, "", Some("form1[0].page1[0].hide[0]")).expect("clicks again");
+    assert_eq!(hidden(&s), [true, true], "the group hides the button set visible in it");
+}
+
+/// A script that shows or opens a static form's subform leaves what the template hides or locks inside it as it is: a
+/// field hidden itself stays hidden and a read-only field stays read-only, while the others show and open. A subform a
+/// script makes read-only makes every field in it read-only.
+#[test]
+fn a_static_xfa_container_a_script_reveals_keeps_its_hidden_and_read_only_fields() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_reveal_shell()), None).expect("opens");
+    let field = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == format!("form1[0].page1[0].details[0].{n}[0]")).cloned().expect("the field")
+    };
+    let hidden = |s: &Session, n: &str| field(s, n).widgets.iter().all(|w| w.hidden);
+    assert!(["helper", "locked", "shown"].iter().all(|n| hidden(&s, n)), "hidden with their subform");
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].reveal[0]".into(), value: FieldValue::Check(true) }).expect("checks it");
+    assert!(hidden(&s, "helper"), "the template hides it: {:?}", s.take_js_output(id));
+    assert!(!hidden(&s, "locked") && !hidden(&s, "shown"));
+    assert!(field(&s, "locked").read_only(), "the template locks it");
+    assert!(!field(&s, "shown").read_only());
+    let out = s.run_javascript(id, "", Some("form1[0].page1[0].lock[0]")).expect("clicks");
+    assert_eq!(out.error, None, "{out:?}");
+    assert!(field(&s, "shown").read_only() && field(&s, "locked").read_only(), "a read-only subform locks its fields");
+    assert!(hidden(&s, "helper") && !hidden(&s, "shown"));
+}
+
+/// A static form's opening scripts read a value its AcroForm field holds without its data having it (filled in a viewer
+/// that writes only the fields).
+#[test]
+fn a_static_xfa_forms_scripts_read_values_only_its_fields_hold() {
+    let mut s = Session::new();
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell_with("", Some("Ada")));
+    let id = s.open("static.pdf", None, bytes, None).expect("opens");
+    let total = s.get(id).unwrap().form.iter().find(|f| f.name == "form1[0].page1[0].total[0]").map(|f| f.value.clone());
+    assert_eq!(total, Some(vec!["init:Ada".to_string()]), "{:?}", s.take_js_output(id));
+    // and still do after a script's changes are written mid-event (a click that hides a field lays the form out again)
+    let inner = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("inner[0]")).map(|f| f.value.clone());
+    assert_eq!(inner(&s), Some(vec!["calc:Ada".to_string()]));
+    s.run_javascript(id, "", Some("form1[0].page1[0].go[0]")).expect("clicks");
+    assert_eq!(inner(&s), Some(vec!["calc:Ada".to_string()]), "{:?}", s.take_js_output(id));
+}
+
+/// A value a static form's script sets reaches a field however long its `/MaxLen` (which limits what a user types), and the
+/// event ends without an error.
+#[test]
+fn a_static_xfa_forms_script_values_are_not_held_to_max_len() {
+    let mut s = Session::new();
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell_max_len("", None, Some(1)));
+    let id = s.open("static.pdf", None, bytes, None).expect("opens");
+    let out = s.take_js_output(id);
+    let total = s.get(id).unwrap().form.iter().find(|f| f.name == "form1[0].page1[0].total[0]").map(|f| (f.value.clone(), f.max_len));
+    assert_eq!(total, Some((vec!["init".to_string()], Some(1))), "{out:?}");
+    assert!(out.errors.is_empty(), "{out:?}");
+    let cos = pdfcraft_cos::Document::open(s.save_bytes(id).expect("saves")).expect("reopens");
+    let data = pdfcraft_xfa::data_of(&cos).expect("the data");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].total[0]")), Some("init"));
+}
+
+/// Moving the focus around a static form whose fields have no SOM key builds its script index once, not on every focus
+/// change; an edit builds it again for the new file.
+#[test]
+fn a_static_forms_focus_reuses_its_script_index_until_an_edit() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("")), None).expect("opens");
+    let (name, total) = ("form1[0].page1[0].name[0]", "form1[0].page1[0].total[0]");
+    crate::test_hooks::take_script_indexes();
+    for field in [name, total, name, total] {
+        assert!(!s.field_focus(id, field, 0, crate::js::FieldFocus::Enter).expect("focuses"), "no enter scripts");
+    }
+    assert_eq!(crate::test_hooks::take_script_indexes(), 1, "one build for the four focus changes");
+    s.apply(id, Edit::SetFieldValue { name: total.into(), value: FieldValue::Text("x".into()) }).expect("fills it");
+    for field in [name, total] {
+        s.field_focus(id, field, 0, crate::js::FieldFocus::Enter).expect("focuses");
+    }
+    assert_eq!(crate::test_hooks::take_script_indexes(), 1, "built again once after the edit");
+    // The index still finds the field's scripts: leaving `name` runs its exit script.
+    s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("Ada".into()) }).expect("fills it");
+    s.field_focus(id, name, 0, crate::js::FieldFocus::Enter).expect("focuses");
+    let value = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == total).map(|f| f.value.clone()).unwrap_or_default();
+    assert_eq!(value(&s), vec!["exit:Ada".to_string()]);
+    s.apply(id, Edit::SetFieldValue { name: total.into(), value: FieldValue::Text("y".into()) }).expect("fills it");
+    assert!(s.field_focus(id, name, 0, crate::js::FieldFocus::Exit).expect("leaves it"), "the exit script runs");
+    assert_eq!(value(&s), vec!["exit:Ada".to_string()]);
+}
+
+/// Opening a static form whose scripts change it keeps the note that its values were taken from its XFA data, beside
+/// the note on what the scripts changed.
+#[test]
+fn a_static_scripted_form_keeps_its_opening_warnings() {
+    let mut s = Session::new();
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("<form1><page1><name>Bob</name></page1></form1>"));
+    let id = s.open("static.pdf", None, bytes, None).expect("opens");
+    let warnings = &s.get(id).unwrap().info.warnings;
+    assert!(warnings.iter().any(|w| w.contains("taken from this form's XFA data")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("scripts changed it on opening")), "{warnings:?}");
+}
+
+/// Importing data into a static form whose template has scripts replaces every value too: a field the file doesn't name
+/// is emptied, and its scripts don't read the old value back from the field.
+#[test]
+fn xfa_data_import_on_a_static_scripted_form_empties_the_fields_it_lacks() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("")), None).expect("opens");
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_default();
+    let (name, inner) = ("form1[0].page1[0].name[0]", "form1[0].page1[0].#subform[0].inner[0]");
+    s.apply(id, Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("Ada".into()) }).expect("fills it");
+    assert_eq!(value(&s, inner), vec!["calc:Ada".to_string()], "{:?}", s.take_js_output(id));
+    let file = b"<form1><page1><total>t</total></page1></form1>".to_vec();
+    s.apply(id, Edit::ImportData { name: "d.xml".into(), bytes: Arc::new(file) }).expect("imports");
+    assert!(value(&s, name).iter().all(String::is_empty), "{:?}: {:?}", value(&s, name), s.take_js_output(id));
+    assert_eq!(value(&s, inner), vec!["inner".to_string()], "the calculation reads no name");
+    let cos = pdfcraft_cos::Document::open(s.save_bytes(id).expect("saves")).expect("reopens");
+    let data = pdfcraft_xfa::data_of(&cos).expect("the data");
+    assert!(data.text_at(&pdfcraft_xfa::som_to_path(name)).is_none_or(str::is_empty));
+}
+
+/// A laid-out XFA form's `/MaxLen` comes from its template's `maxChars`, which holds its scripts' values too: only a
+/// static form's script values pass it.
+#[test]
+fn a_dynamic_xfa_forms_script_values_are_held_to_max_chars() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><field name="total" w="2in" h="0.3in"><ui><textEdit/></ui><value><text maxChars="1"/></value><event activity="initialize"><script contentType="application/x-javascript">this.rawValue = "init";</script></event></field></subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("dynamic.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let out = s.take_js_output(id);
+    let total = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("total")).map(|f| (f.value.clone(), f.max_len)).expect("the field");
+    assert_eq!(total.1, Some(1), "maxChars is the field's /MaxLen");
+    assert_ne!(total.0, vec!["init".to_string()], "the script's value is held to maxChars: {out:?}");
+    assert!(out.errors.iter().any(|e| e.contains("takes at most 1")), "{out:?}");
+}
+
+/// Flattening a static form's fields removes its XFA, and its scripts go with it; an undo brings both back.
+#[test]
+fn a_static_xfa_forms_scripts_go_with_its_xfa() {
+    let mut s = Session::new();
+    let id = s.open("static.pdf", None, Arc::new(pdfcraft_xfa::fixtures::static_scripted_shell("")), None).expect("opens");
+    assert!(s.get(id).unwrap().xfa_template.is_some());
+    s.apply(id, Edit::Flatten { comments: false, fields: true }).expect("flattens");
+    assert!(s.get(id).unwrap().xfa_template.is_none(), "no XFA, no scripts");
+    s.undo(id).expect("undoes");
+    assert!(s.get(id).unwrap().xfa_template.is_some(), "the XFA is back, and its scripts");
+}
+
+/// On a dynamic XFA form too, a check box or radio button the user sets runs its click script after its change scripts,
+/// the chosen radio button's own.
+#[test]
+fn xfa_check_boxes_and_radio_buttons_run_their_click_scripts() {
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::static_scripted_template()));
+    let mut s = Session::new();
+    let id = s.open("dynamic.pdf", None, bytes, None).expect("opens");
+    let named = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(n)).cloned().expect("the field");
+    let total = |s: &Session| named(s, "total").value;
+    let agree = named(&s, "agree");
+    let on = agree.widgets[0].on_state.clone().expect("an on state");
+    s.apply(id, Edit::SetFieldValue { name: agree.name.clone(), value: FieldValue::Check(true) }).expect("checks it");
+    assert_eq!(total(&s), vec!["agree:1".to_string()], "the click script runs once, {on}: {:?}", s.take_js_output(id));
+    let size = named(&s, "size");
+    let large = size.widgets.get(1).and_then(|w| w.on_state.clone());
+    s.apply(id, Edit::SetFieldValue { name: size.name.clone(), value: FieldValue::Radio(large) }).expect("picks it");
+    assert_eq!(total(&s), vec!["size:large".to_string()], "{:?}", s.take_js_output(id));
+}
+
 /// layout:ready scripts run once on opening: the root's turns field highlighting on (only when it
 /// is off), a field's sets a value and a later script reads the new highlight, while page
 /// numbering is left to the layout. form:ready is another event, and runs too.

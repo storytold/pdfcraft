@@ -428,6 +428,7 @@ fn changes(
                 caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
                 options: (a.options != b.options).then(|| a.options.clone()),
                 actions: a.actions.clone(),
+                beyond_max_len: false,
             };
             (c.value.is_some()
                 || c.read_only.is_some()
@@ -943,11 +944,12 @@ impl Session {
             return self.field_trigger_target(id, name, target, widget, trigger);
         };
         let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Ok(false) };
+        let index = doc.xfa_script_index(cos, &tpl);
         let Some(som) = doc
             .form
             .iter()
             .find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))
-            .and_then(|f| crate::xfa::widget_som(cos, f, widget))
+            .and_then(|f| crate::xfa::widget_som(cos, f, widget).or_else(|| index.static_som(f)))
         else {
             return Ok(false);
         };
@@ -955,7 +957,7 @@ impl Session {
             FieldFocus::Enter => "enter",
             FieldFocus::Exit => "exit",
         };
-        if !crate::xfa::has_event(cos, &tpl, &som, activity) {
+        if !index.has_event(&som, activity) {
             doc.xfa_exited.remove(&som);
             return Ok(false);
         }
@@ -1075,7 +1077,7 @@ impl Session {
         let doc = self.get(id)?;
         let (tpl, editor) = (doc.xfa_template.as_ref()?, doc.editor.as_ref()?);
         let f = doc.form.iter().find(|f| f.name == field)?;
-        crate::xfa::scripted_som(&editor.cos, tpl, f, event.activity())
+        crate::xfa::scripted_som(&editor.cos, &doc.xfa_script_index(&editor.cos, tpl), f, event.activity())
     }
 
     /// Run `script` in document `id`, for a button (`target`: the field, event "Mouse Up") or
@@ -1702,7 +1704,7 @@ fn xfa_click_som(doc: &crate::Document, cos: &pdfcraft_cos::Document, target: Op
     if field.kind != crate::FormFieldKind::PushButton {
         return None;
     }
-    crate::xfa::clickable_som(cos, tpl, field)
+    crate::xfa::clickable_som(cos, &doc.xfa_script_index(cos, tpl), field)
 }
 
 /// What an XFA button click did, as a button script's outcome.
