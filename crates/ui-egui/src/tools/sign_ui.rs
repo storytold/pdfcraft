@@ -532,7 +532,10 @@ impl PdfCraftApp {
             // Our own write is not a change on disk to reload (#431).
             #[cfg(not(target_arch = "wasm32"))]
             app.watch.known_now(doc_id, &path);
-            app.session.mark_signed(doc_id, signed, Some(path.to_string_lossy().into_owned())).map_err(|e| e.to_string())?;
+            let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
+            let new_path = path.to_string_lossy().into_owned();
+            app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;
+            app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
             // Then its postSign scripts; what they change is a change after signing, to save.
             // What they say shows once signing is done, after the notice that it was saved.
             // The file is signed and saved by now: a postSign step that fails is said, not a failure.

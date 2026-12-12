@@ -529,6 +529,7 @@ impl PdfCraftApp {
             marks_preview: None,
             attachment_description: None,
             export_draft: Default::default(),
+            export_folders: Default::default(),
             export_status: None,
             signature: None,
             initials: None,
