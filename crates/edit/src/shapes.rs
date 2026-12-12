@@ -506,7 +506,7 @@ impl Walk<'_> {
     /// Record a path painted by `paint` (`S`, `f`, `B` …) in the state `st`, unless it paints
     /// nothing, lies outside the clip, or the page's budget is spent (which marks the result
     /// truncated).
-    fn paint(&mut self, paint: &[u8], subpaths: Vec<Subpath>, bounds: [f64; 4], st: &State) {
+    fn paint(&mut self, paint: &[u8], mut subpaths: Vec<Subpath>, mut bbox: [f64; 4], st: &State) {
         let strokes = matches!(paint, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
         let fills = matches!(paint, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
         let stroke =
@@ -517,9 +517,22 @@ impl Walk<'_> {
         }
         // A stroke's half width can reach past its points into the clip.
         let pad = stroke.map_or(0.0, |s| s.width / 2.0);
-        let padded = [bounds[0] - pad, bounds[1] - pad, bounds[2] + pad, bounds[3] + pad];
-        if !touches(padded, st.clip) {
+        let visible = |b: [f64; 4]| touches([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], st.clip);
+        if !visible(bbox) {
             return;
+        }
+        // A visible mark and a clipped border can share one paint operator. The
+        // combined bounds alone would leave the border available for classification.
+        let [left, bottom, right, top] = st.clip;
+        if subpaths.len() > 1 && (bbox[0] < left || bbox[1] < bottom || bbox[2] > right || bbox[3] > top) {
+            let before = subpaths.len();
+            subpaths.retain(|path| bounds(std::slice::from_ref(path)).is_some_and(visible));
+            if subpaths.len() != before {
+                let Some(kept) = bounds(&subpaths) else { return };
+                // Only retained points count against the budget below.
+                subpaths.shrink_to_fit();
+                bbox = kept;
+            }
         }
         let n: usize = subpaths.iter().map(|s| s.points.len()).sum();
         if self.out.shapes.len() >= MAX_PAGE_SHAPES || self.points.saturating_add(n) > MAX_PAGE_POINTS {
@@ -533,7 +546,7 @@ impl Walk<'_> {
             stroke,
             fill,
             even_odd: matches!(paint, b"f*" | b"B*" | b"b*"),
-            bounds,
+            bounds: bbox,
         });
     }
 }
@@ -582,6 +595,12 @@ pub fn reading_shape_ops(doc: &Document, ops: &[Op], resources: &Dict) -> Readin
 impl visibility::ArtworkReader<'_> {
     /// Read appearance geometry with fresh limits and this document's shared configuration.
     pub fn reading_shape_ops(&self, ops: &[Op], resources: &Dict) -> ReadingShapes {
+        self.reading_shape_ops_in(ops, resources, None)
+    }
+
+    /// Read a widget appearance clipped to its optional `/BBox`, in the stream's
+    /// own coordinates before the appearance matrix fits it to the widget.
+    pub fn reading_shape_ops_in(&self, ops: &[Op], resources: &Dict, bbox: Option<[f64; 4]>) -> ReadingShapes {
         let doc = self.doc;
         let mut walk = Walk {
             visibility: self.visibility(),
@@ -592,7 +611,7 @@ impl visibility::ArtworkReader<'_> {
             forms: Vec::new(),
             budget: crate::text::FormBudget::new(pdfcraft_cos::DecodeBudget::new(0, 0)),
         };
-        let mut state = State::new(Matrix::IDENTITY, [-MAX_COORD, -MAX_COORD, MAX_COORD, MAX_COORD]);
+        let mut state = State::new(Matrix::IDENTITY, bbox.unwrap_or([-MAX_COORD, -MAX_COORD, MAX_COORD, MAX_COORD]));
         walk.ops(ops, resources, &mut state);
         walk.out
     }

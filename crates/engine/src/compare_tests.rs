@@ -559,6 +559,34 @@ fn review_followup_appearance_backgrounds_and_legacy_width() {
     }
 }
 
+#[test]
+fn review_appearance_box_clips_outside_strokes_before_selecting_a_border() {
+    for (data, border) in [
+        ("120 0 100 20 re S", None),
+        ("1 0 0 1 120 0 cm 0 0 100 20 re S", None),
+        ("120 0 100 20 re 1 1 m 99 19 l S", None),
+        ("q 0 0 300 300 re W n 120 0 100 20 re S Q", None),
+        ("1 0 0 RG 120 0 100 20 re S 0 1 0 RG 5 4 90 12 re S", Some([0.0, 1.0, 0.0])),
+    ] {
+        let doc = review_followup_field_doc("/FT /Tx", data);
+        let look = Looks::new(&doc).shape(&doc, ObjRef { num: 6, generation: 0 }).unwrap();
+        assert_eq!(look.border.map(|s| s.color), border, "{data}");
+    }
+}
+
+#[test]
+fn review_an_open_stroke_does_not_replace_a_closed_border() {
+    for (data, border) in [
+        ("1 1 m 99 19 l S", None),
+        ("0 1 0 RG 5 4 90 12 re S 1 0 0 RG 1 1 m 99 19 l S", Some([0.0, 1.0, 0.0])),
+        ("1 1 m 99 19 l S 0 1 0 RG 5 4 90 12 re S", Some([0.0, 1.0, 0.0])),
+    ] {
+        let doc = review_followup_field_doc("/FT /Tx", data);
+        let look = Looks::new(&doc).shape(&doc, ObjRef { num: 6, generation: 0 }).unwrap();
+        assert_eq!(look.border.map(|s| s.color), border, "{data}");
+    }
+}
+
 /// A border drawn in an appearance is as wide on the page as the appearance's box makes it,
 /// wherever in the box it is drawn: the box, through the stream's matrix, is what a viewer fits
 /// to the widget's rectangle.

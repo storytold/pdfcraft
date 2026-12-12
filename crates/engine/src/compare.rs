@@ -768,27 +768,27 @@ impl<'a> Looks<'a> {
             None
         } else {
             let limit = MAX_LOOK_BYTES.min(self.bytes);
-            let data = match &*cos.resolve(&pdfcraft_cos::Object::Ref(r)) {
+            let stream = cos.resolve(&pdfcraft_cos::Object::Ref(r));
+            let data = match &*stream {
                 pdfcraft_cos::Object::Stream(s) => s.decoded_within(limit).ok(),
                 _ => None,
             };
             // A stream that couldn't be read within the limit cost the limit.
             self.bytes = self.bytes.saturating_sub(data.as_ref().map_or(limit, Vec::len));
             data.and_then(|data| {
-                let resources = match &*cos.get(r) {
-                    pdfcraft_cos::Object::Stream(stream) => stream.dict.get(b"Resources").and_then(|r| cos.dict(r)).unwrap_or_default(),
-                    _ => pdfcraft_cos::Dict::new(),
-                };
-                let shapes = self.artwork.reading_shape_ops(&pdfcraft_content::parse(&data).ops, &resources);
+                let dict = stream.as_dict()?;
+                let resources = dict.get(b"Resources").and_then(|r| cos.dict(r)).unwrap_or_default();
+                let bbox = dict.get(b"BBox").and_then(|o| {
+                    with_object(cos, o, |o| {
+                        let [a, b, c, d] = o.as_array()?.as_slice() else { return None };
+                        let number = |n| with_object(cos, n, pdfcraft_cos::Object::as_f64).filter(|v| v.is_finite());
+                        let (x0, y0, x1, y1) = (number(a)?, number(b)?, number(c)?, number(d)?);
+                        Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+                    })
+                });
+                let shapes = self.artwork.reading_shape_ops_in(&pdfcraft_content::parse(&data).ops, &resources, bbox);
                 (!shapes.truncated).then(|| {
                     let mut look = appearance_look(&shapes.shapes);
-                    let stream = cos.get(r);
-                    let bbox = stream.as_dict().and_then(|d| d.get(b"BBox")).and_then(|o| {
-                        with_object(cos, o, |o| {
-                            let [a, b, c, d] = o.as_array()?.as_slice() else { return None };
-                            Some([a.as_f64()?, b.as_f64()?, c.as_f64()?, d.as_f64()?])
-                        })
-                    });
                     if let Some(bbox) = bbox {
                         // Only an outer rectangular fill is a field background, not a selected
                         // dot, check mark or compound fill with holes. Later full fills win.
@@ -803,7 +803,7 @@ impl<'a> Looks<'a> {
                                 (outer && traces_box(&path.points, b)).then_some(color)
                             })
                             .next_back();
-                        let matrix = stream.as_dict().and_then(|d| d.get(b"Matrix")).and_then(|o| {
+                        let matrix = dict.get(b"Matrix").and_then(|o| {
                             with_object(cos, o, |o| {
                                 let [a, b, c, d, e, f] = o.as_array()?.as_slice() else { return None };
                                 Some([a.as_f64()?, b.as_f64()?, c.as_f64()?, d.as_f64()?, e.as_f64()?, f.as_f64()?])
@@ -858,7 +858,7 @@ fn traces_box(points: &[[f64; 2]], b: [f64; 4]) -> bool {
         && path.iter().zip(path.iter().cycle().skip(1)).all(|(p, q)| (p[0] - q[0]).abs() < 0.01 || (p[1] - q[1]).abs() < 0.01)
 }
 
-/// Prefer the largest stroked boundary in page coordinates. Curves in a check mark or the
+/// Prefer the largest closed stroked boundary. Curves in a check mark or the
 /// corners of a rounded rectangle do not turn the widget into an ellipse.
 fn appearance_look(shapes: &[pdfcraft_edit::PageShape]) -> AppearanceLook {
     let mut result = AppearanceLook::default();
@@ -884,11 +884,12 @@ fn appearance_look(shapes: &[pdfcraft_edit::PageShape]) -> AppearanceLook {
                     let y = (2.0 * p[1] - bounds[1] - bounds[3]) / height;
                     (x * x + y * y - 1.0).abs() < 0.12
                 });
-            let rank = (shape.stroke.is_some(), area, !round);
+            let border = shape.stroke.filter(|_| closed);
+            let rank = (border.is_some(), area, !round);
             if rank > largest {
                 largest = rank;
                 result.round = round;
-                result.border = shape.stroke.filter(|_| closed);
+                result.border = border;
                 result.bounds = Some(bounds);
             }
         }
