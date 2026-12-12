@@ -18,8 +18,12 @@
 fn main() {
     use wasm_bindgen::{JsCast, closure::Closure};
 
-    let Ok(scope) = js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() else {
-        return;
+    let scope = match js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
+        Ok(scope) => scope,
+        Err(global) => {
+            web_sys::console::error_2(&"pdfcraft-ocr-worker: not running in a dedicated worker:".into(), &global);
+            return;
+        }
     };
     let reply_to = scope.clone();
     let mut ocr = None;
