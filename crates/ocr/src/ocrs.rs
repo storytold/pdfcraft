@@ -291,7 +291,9 @@ impl Ocr {
                 let mut read = Vec::new();
                 for piece in line_pieces(&words) {
                     let crop = pad_piece(piece, word_height);
-                    for (text, rect) in ppocr.words(&rgb, width, height, frame, crop, preferred)? {
+                    let breaks = piece_breaks(&words, piece, word_height);
+                    let piece_to_read = crate::ppocr::Piece { rect: crop, breaks: &breaks };
+                    for (text, rect) in ppocr.words(&rgb, width, height, frame, piece_to_read, preferred)? {
                         read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, piece)), "ppocr"));
                     }
                 }
@@ -577,6 +579,33 @@ fn pad_piece(piece: [f32; 4], height: f32) -> [f32; 4] {
     [l - along, t - across, r + along, b + across]
 }
 
+/// How wide a gap between two words the detector found on a line must be, in the line's word
+/// heights, to end a word whatever the Latin model reads across it. A space between words is a
+/// fraction of a height; a checkbox between form labels or a tab stop leaves several, and the
+/// model reads no space across those (`CréationModificationDémolition` on the French test sheet
+/// of #9318, with about 4 heights between a label and the next box).
+const BREAK_GAP: f32 = 1.0;
+
+/// The places along a line, in its frame, where a word in `piece` ends whatever the model reads:
+/// the middle of each gap between the detector's words in the piece that is at least
+/// [`BREAK_GAP`] times `height` wide.
+fn piece_breaks(words: &[[f32; 4]], piece: [f32; 4], height: f32) -> Vec<f32> {
+    let mut inside: Vec<[f32; 4]> =
+        words.iter().copied().filter(|w| w.iter().all(|v| v.is_finite()) && w[0] >= piece[0] && w[2] <= piece[2]).collect();
+    inside.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut breaks = Vec::new();
+    let mut reach: Option<f32> = None;
+    for w in inside {
+        if let Some(end) = reach
+            && w[0] - end >= BREAK_GAP * height
+        {
+            breaks.push((end + w[0]) / 2.0);
+        }
+        reach = Some(reach.map_or(w[2], |end| end.max(w[2])));
+    }
+    breaks
+}
+
 /// Gather word boxes into pieces no wider than [`PIECE_ASPECT`] heights. A single word that is
 /// already wider stays one piece, so one long line cannot fail the page.
 fn line_pieces(words: &[[f32; 4]]) -> Vec<[f32; 4]> {
@@ -603,6 +632,22 @@ mod tests {
     use rten_imageproc::{PointF, Vec2};
 
     use super::*;
+
+    /// A gap of a word height or more between two of the detector's words in a piece is a place
+    /// where a word ends; an ordinary space between words, a word that overlaps the one before and
+    /// a word outside the piece are none.
+    #[test]
+    fn only_a_gap_of_a_word_height_or_more_inside_the_piece_ends_a_word() {
+        let h = 10.0;
+        // Box, label, wide gap, box, label; the second label overlaps its box; a word past the piece.
+        let words = [[0.0, 0.0, 9.0, h], [12.0, 0.0, 50.0, h], [90.0, 0.0, 99.0, h], [98.0, 0.0, 150.0, h], [300.0, 0.0, 340.0, h]];
+        let piece = [0.0, 0.0, 150.0, h];
+        let breaks = piece_breaks(&words, piece, h);
+        assert_eq!(breaks.len(), 1, "{breaks:?}");
+        assert!(breaks[0] > 50.0 && breaks[0] < 90.0, "the break lies in the wide gap: {breaks:?}");
+        let spaced = [[0.0, 0.0, 40.0, h], [43.0, 0.0, 80.0, h], [83.0, 0.0, 120.0, h]];
+        assert!(piece_breaks(&spaced, [0.0, 0.0, 120.0, h], h).is_empty(), "ordinary spaces end no word");
+    }
 
     /// A language counts as installed exactly when a recogniser for it loads from the same
     /// folders: the English pair, or the detector beside a PP-OCR model and its dictionary, even
