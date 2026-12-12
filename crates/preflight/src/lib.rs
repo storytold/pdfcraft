@@ -325,6 +325,25 @@ fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
         .collect()
 }
 
+/// Whether `o` is a dictionary whose `/EF` is a dictionary, whatever its `/Type` says.
+fn is_file_spec(doc: &Document, o: &Object) -> bool {
+    matches!(o, Object::Dict(d) if has_embedded_files(doc, d))
+}
+
+/// Whether `d`'s `/EF` is a dictionary.
+fn has_embedded_files(doc: &Document, d: &Dict) -> bool {
+    d.get(b"EF").is_some_and(|ef| doc.resolve(ef).as_dict().is_some())
+}
+
+/// Under PDF/A-3b, sets `/AFRelationship /Unspecified` on file specification dictionary `d` if it has none.
+fn mark_relationship(doc: &Document, level: Level, d: &mut Dict) -> bool {
+    let mark = level == Level::A3b && has_embedded_files(doc, d) && d.get(b"AFRelationship").is_none();
+    if mark {
+        d.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
+    }
+    mark
+}
+
 fn dict_of(o: &Object) -> Option<&Dict> {
     match o {
         Object::Dict(d) => Some(d),
@@ -1089,7 +1108,7 @@ fn check_one_object(
     if let Object::Stream(stream) = object {
         check_stream(doc, stream, subtype, issue);
     }
-    if ty == Some(b"Filespec") && dict.get(b"EF").is_some() {
+    if is_file_spec(doc, object) {
         check_embedded_file(level, dict, issue);
     }
 }
@@ -1426,10 +1445,12 @@ fn fix_annot_or_field(doc: &Document, nd: &mut Dict, is_annot: bool, sub: Option
 
 fn convert_direct_page_annots(
     doc: &mut Document,
+    level: Level,
     page: &pdfcraft_model::Page,
     actions: &mut usize,
     flags: &mut usize,
     removed: &mut usize,
+    files: &mut usize,
 ) -> Result<(), pdfcraft_cos::CosError> {
     let Some(annots) = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) else {
         return Ok(());
@@ -1454,6 +1475,10 @@ fn convert_direct_page_annots(
         }
         if is_annot || nd.get(b"FT").is_some() {
             changed |= fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), actions, flags);
+        }
+        if mark_relationship(doc, level, &mut nd) {
+            *files += 1;
+            changed = true;
         }
         kept.push(Object::Dict(nd));
     }
@@ -1540,7 +1565,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         let mut changed = false;
         doc.update_dict(p.obj, |d| changed = d.remove(b"AA").is_some())?;
         actions += changed as usize;
-        convert_direct_page_annots(doc, &p, &mut actions, &mut flags, &mut removed)?;
+        convert_direct_page_annots(doc, level, &p, &mut actions, &mut flags, &mut removed, &mut files)?;
     }
     let mut forbidden_annots = std::collections::HashSet::new();
     for (r, o) in objects(doc) {
@@ -1559,7 +1584,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         }
         if matches!(&*o, Object::Dict(_)) && (is_annot || d.get(b"FT").is_some()) {
             let mut nd = d.clone();
-            if fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), &mut actions, &mut flags) {
+            let mut changed = fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), &mut actions, &mut flags);
+            if mark_relationship(doc, level, &mut nd) {
+                files += 1;
+                changed = true;
+            }
+            if changed {
                 doc.set_existing(r, Object::Dict(nd))?;
             }
             continue;
@@ -1581,11 +1611,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
             }
             continue;
         }
-        if level == Level::A3b && ty.as_deref() == Some(b"Filespec") && d.get(b"EF").is_some() && d.get(b"AFRelationship").is_none() {
+        if is_file_spec(doc, &o) {
             let mut nd = d.clone();
-            nd.set(b"AFRelationship".to_vec(), Object::name("Unspecified"));
-            doc.set_existing(r, Object::Dict(nd))?;
-            files += 1;
+            if mark_relationship(doc, level, &mut nd) {
+                doc.set_existing(r, Object::Dict(nd))?;
+                files += 1;
+            }
         }
     }
     remove_from_pages(doc, &forbidden_annots)?;
