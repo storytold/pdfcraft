@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
 use pdfcraft_engine::{AddedText, Edit, Session, export};
 use pdfcraft_ui_egui::PdfCraftApp;
@@ -455,6 +455,57 @@ fn ocr_verify_screen_controls_keyboard_and_accept() {
     assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
     let toast = notice(&h);
     assert!(toast.contains("one undoable step"), "{toast}");
+}
+
+/// A reader can identify the page and its live count without guessing what a bare number means.
+#[test]
+fn page_sidebar_names_the_count_and_fits_it_under_the_page() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.correct"));
+    let app = h.state_mut();
+    let id = app.active_ids().unwrap().1;
+    let job = app.session.ocr_job(id, &[0], OcrSettings::default()).unwrap();
+    let mut words = vec![placed("read", 95.0); 54];
+    words.extend([placed("uncertain", 40.0), placed("  ", 40.0)]);
+    let page = OcrPage { already_on_page: 0, page: 0, words, skipped: None, notes: Vec::new() };
+    app.ocr_verify.load(id, job.guard, vec![page]);
+    h.run_steps(3);
+
+    let row = h.get_by(|node| node.role() == egui::accesskit::Role::ListItem && node.label().is_some_and(|name| name.starts_with("Page 1")));
+    let name = row.accesskit_node().label().unwrap();
+    assert!(name.contains("55 words"), "page row has no named live count: {name}");
+    assert!(row.accesskit_node().description().is_some_and(|s| s.contains("1 word(s) to review")));
+    fn painted<'a>(shape: &'a egui::Shape, text: &str) -> Option<&'a egui::epaint::TextShape> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| painted(s, text)),
+            _ => None,
+        }
+    }
+    let line = |text| h.output().shapes.iter().find_map(|s| painted(&s.shape, text)).unwrap();
+    let (page, count) = (line("Page 1"), line("55 words"));
+    assert!(!count.galley.elided && count.galley.rows.len() == 1);
+    assert!(page.visual_bounding_rect().bottom() <= count.visual_bounding_rect().top());
+    let review = line("1 word(s) to review");
+    assert!(count.visual_bounding_rect().bottom() <= review.visual_bounding_rect().top());
+
+    let v = &mut h.state_mut().ocr_verify;
+    v.review.verified_pages.insert(0);
+    v.pages[0].words.truncate(1);
+    h.run_steps(2);
+    assert!(h.query_by(|n| n.label().is_some_and(|s| s.starts_with("Page 1") && s.contains("verified") && s.ends_with("1 word"))).is_some());
+    let page = &mut h.state_mut().ocr_verify.pages[0];
+    page.words.clear();
+    page.skipped = Some("No input".into());
+    h.run_steps(2);
+    assert!(h.query_by(|n| n.label().is_some_and(|s| s.starts_with("Page 1") && s.contains("skipped") && s.ends_with("0 words"))).is_some());
 }
 
 /// F8 with nothing to review is a no-op: the walk never invents a selection. The recognition is
