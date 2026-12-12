@@ -2362,6 +2362,68 @@ fn page_rail_value_is_centred_and_page_size_hint_fits() {
     assert!(!text.1 && area.contains_rect(text.2), "whole size {text:?} inside {area:?}");
 }
 
+fn page_size_badge(h: &Harness<'static, PdfCraftApp>) -> Option<egui::Rect> {
+    let app = h.state();
+    let view = &app.views[0];
+    let page = &app.session.get(view.id).unwrap().info.pages[view.current()];
+    let size = app.units.size(f64::from(page.width), f64::from(page.height));
+    painted_text(h).into_iter().find(|(s, _, _)| s == &size).map(|(_, _, rect)| rect)
+}
+
+#[test]
+fn page_size_hint_stays_visible_under_a_stationary_pointer() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "page-size.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let corner = h.state().views[0].viewport_rect().left_bottom() + egui::vec2(80.0, -80.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(corner)]);
+    let badge = page_size_badge(&h).expect("the badge appears in the bottom-left hover zone");
+    for pointer in [corner, badge.center(), badge.left_center()] {
+        support::input::native_input(&mut h, [egui::Event::PointerMoved(pointer)]);
+        let visible: Vec<_> = (0..10)
+            .map(|_| {
+                support::input::one_frame(&mut h, []);
+                page_size_badge(&h).is_some()
+            })
+            .collect();
+        assert!(visible.iter().all(|&shown| shown), "badge visibility at {pointer:?}: {visible:?}");
+    }
+}
+
+#[test]
+fn page_size_hint_hides_under_a_covering_layer() {
+    let mut app = crate::control::new_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    app.open_bytes(&egui::Context::default(), "page-size.pdf", None, FIXTURE.to_vec()).unwrap();
+    let cover = std::rc::Rc::new(std::cell::Cell::new(None::<egui::Pos2>));
+    let id = egui::Id::unique("cover-page-size-corner");
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_context_setup(support::install_runtime).build_ui_state(
+        {
+            let cover = cover.clone();
+            move |ui, app: &mut PdfCraftApp| {
+                eframe::App::logic(app, ui.ctx(), &mut frame);
+                eframe::App::ui(app, ui, &mut frame);
+                if let Some(corner) = cover.get() {
+                    egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(corner - egui::vec2(20.0, 20.0)).show(ui.ctx(), |ui| {
+                        ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+                    });
+                }
+            }
+        },
+        app,
+    );
+    h.run_steps(4);
+    let corner = h.state().views[0].viewport_rect().left_bottom() + egui::vec2(80.0, -80.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(corner)]);
+    assert!(page_size_badge(&h).is_some());
+
+    cover.set(Some(corner));
+    h.run_steps(4);
+    assert_eq!(h.ctx.layer_id_at(corner), Some(egui::LayerId::new(egui::Order::Foreground, id)));
+    assert!(page_size_badge(&h).is_none(), "the foreground surface covers the hover zone");
+}
+
 /// #3282: in a short window the rail's panel buttons scroll above the page navigation instead of
 /// being drawn under the page number field.
 #[test]
