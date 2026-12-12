@@ -4608,6 +4608,7 @@ fn a_caption_without_a_font_or_a_reserve_takes_room_in_its_fields_font() {
         size,
         color: [0.0; 3],
         underline: false,
+        line_through: 0,
         h_scale: 1.0,
     };
     let courier_room = text::Face { family: crate::text::Family::Courier, ..helvetica(10.0) }.width("Name:") + 2.0;
@@ -5471,6 +5472,27 @@ fn traversal_links_are_parsed() {
     assert_eq!(f.common.traversal, Traversal { first: Some("#draw[2]".into()), next: Some("n[0]".into()) });
 }
 
+/// A run that holds only a tab sets the height of its line by its font size, as a space in that
+/// run does: a large tab after small text makes the line as tall as a large space would.
+#[test]
+fn a_tab_run_counts_its_font_size_in_the_line_height() {
+    let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
+    let height = |runs: Vec<Run>| {
+        let rich = RichText { paragraphs: vec![Paragraph { runs, h_align: None }] };
+        text::measure_height(&rich, 500.0, &Para::default(), &face, &|_, _| String::new())
+    };
+    let run = |t: &str, size: Option<f64>| Run { text: t.into(), size, ..Run::default() };
+    let small = height(vec![run("a", None)]);
+    let with_space = height(vec![run("a", None), run(" ", Some(40.0))]);
+    assert!(with_space > small, "{with_space} {small}");
+    assert_eq!(height(vec![run("a", None), run("	", Some(40.0))]), with_space);
+    // A line holding the tab alone, with tab stops or without.
+    assert_eq!(height(vec![run("	", Some(40.0))]), height(vec![run(" ", Some(40.0))]));
+    let stops = Para { tab_default: Some(72.0), ..Para::default() };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run("a", None), run("	", Some(40.0))], h_align: None }] };
+    assert_eq!(text::measure_height(&rich, 500.0, &stops, &face, &|_, _| String::new()), with_space);
+}
+
 /// A word longer than its line is broken by character in work linear in its length.
 #[test]
 fn a_long_word_breaks_in_linear_work() {
@@ -5692,6 +5714,7 @@ fn faces_measure_text_at_their_standard_14_widths() {
         size: 10.0,
         color: [0.0; 3],
         underline: false,
+        line_through: 0,
         h_scale: 1.0,
     };
     let sample = "Mill Wax 0123 Departure Date";
@@ -7058,6 +7081,80 @@ fn packets_whose_text_grows_past_the_template_limit_are_refused() {
     })
     .unwrap();
     assert!(matches!(read_packets(&doc), Err(XfaError::TooLarge(_))));
+}
+
+/// Lines through text and default tab stops, as the template sets them.
+fn text_marks_template() -> Template {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <draw name="struck" w="3in" h="0.3in"><font typeface="Helvetica" size="12pt" lineThrough="1"/><value><text>Struck</text></value></draw>
+ <field name="value" w="3in" h="0.3in"><ui><textEdit/></ui><font typeface="Helvetica" size="12pt" lineThrough="2"/><caption reserve="1in"><font typeface="Helvetica" size="10pt" lineThrough="0"/><value><text>Own font</text></value></caption></field>
+ <draw name="tabs" w="5in" h="0.3in"><para tabDefault="1in"/><value><text>a	b</text></value></draw>
+ <draw name="plain" w="5in" h="0.3in"><value><text>c	d</text></value></draw>
+ <draw name="grow"><para tabDefault="1in"/><value><text>e	f</text></value></draw>
+ <draw name="struck_tab" w="5in" h="0.3in"><font typeface="Helvetica" size="12pt" lineThrough="1"/><para tabDefault="1in"/><value><text>x	 yz</text></value></draw>
+ <draw name="centred_stop" w="5in" h="0.3in"><para hAlign="center" tabDefault="1in"/><value><text>g	</text></value></draw>
+ <draw name="centred_space" w="5in" h="0.3in"><para hAlign="center"/><value><text>h	</text></value></draw>
+ <draw name="centred" w="5in" h="0.3in"><para hAlign="center"/><value><text>k</text></value></draw>
+ <draw name="right_stop" w="5in" h="0.3in"><para hAlign="right" tabDefault="1in"/><value><text>m	</text></value></draw>
+ <draw name="right" w="5in" h="0.3in"><para hAlign="right"/><value><text>n</text></value></draw>
+ <field name="inherits" w="3in" h="0.3in"><ui><textEdit/></ui><font typeface="Helvetica" size="12pt" lineThrough="1"/><caption reserve="1in"><font typeface="Helvetica" size="10pt" lineThrough="true"/><value><text>Inherited</text></value></caption></field>
+</subform></template>"#;
+    crate::parse(xml).unwrap().0
+}
+
+/// `lineThrough` (XFA 3.3 p. 742) strikes a draw's text once, and a field's value twice (the
+/// widget says so to the forms layer); a caption whose own font sets `lineThrough="0"` is not struck.
+#[test]
+fn template_line_through_strikes_text_and_values() {
+    let form = crate::layout::layout(&text_marks_template(), None).unwrap();
+    let page = &form.pages[0];
+    let span = |t: &str| page.items.iter().find_map(|i| if let Item::Text(s) = i { s.text.contains(t).then(|| s.clone()) } else { None }).unwrap();
+    let through = |s: &crate::text::Span| {
+        page.items.iter().filter(|i| matches!(i, Item::Line { from, to, color, .. } if from.1 == to.1 && *color == s.face.color && (from.0 - s.x).abs() < 0.01 && from.1 < s.baseline && from.1 > s.baseline - s.face.size * 0.6)).count()
+    };
+    assert_eq!(through(&span("Struck")), 1);
+    assert_eq!(through(&span("Own font")), 0);
+    // A value other than 0, 1 or 2 is as if the attribute were absent: the caption keeps the
+    // field's line.
+    assert_eq!(through(&span("Inherited")), 1);
+    // A span that starts with blanks (after a tab here) is struck from its text, not the blanks.
+    let yz = span("yz");
+    let (blank, text) = (yz.face.width(" "), yz.face.width("yz"));
+    let struck = page.items.iter().any(
+        |i| matches!(i, Item::Line { from, to, .. } if from.1 == to.1 && (from.0 - yz.x - blank).abs() < 0.01 && (to.0 - from.0 - text).abs() < 0.01),
+    );
+    assert!(struck, "{yz:?}");
+    let w = widgets(page).into_iter().find(|w| w.som == "form[0].value[0]").unwrap();
+    assert_eq!(w.face.line_through, 2);
+}
+
+/// `para.tabDefault` (XFA 3.3 p. 802): the text after a tab starts at the next tab stop; with
+/// no `tabDefault` a tab is as wide as a space.
+#[test]
+fn template_tabs_go_to_the_default_tab_stops() {
+    let form = crate::layout::layout(&text_marks_template(), None).unwrap();
+    let x_of = |t: &str| {
+        form.pages[0].items.iter().find_map(|i| if let Item::Text(s) = i { (s.text.trim() == t).then_some((s.x, s.face.clone())) } else { None })
+    };
+    let (a, b) = (x_of("a").unwrap(), x_of("b").unwrap());
+    assert!((b.0 - a.0 - 72.0).abs() < 0.01, "{a:?} {b:?}");
+    // No stops: the tab is as wide as a space.
+    let (c, d) = (x_of("c").unwrap(), x_of("d").unwrap());
+    assert!((d.0 - c.0 - c.1.width("c") - c.1.width(" ")).abs() < 0.01, "{c:?} {d:?}");
+    // A box that grows to fit its text is as wide as the tab stop makes it: the text after the
+    // tab stays on the line, at the stop.
+    let baseline_of =
+        |t: &str| form.pages[0].items.iter().find_map(|i| if let Item::Text(s) = i { (s.text.trim() == t).then_some(s.baseline) } else { None });
+    let (e, f) = (x_of("e").unwrap(), x_of("f").unwrap());
+    assert!((f.0 - e.0 - 72.0).abs() < 0.01, "{e:?} {f:?}");
+    assert_eq!(baseline_of("e"), baseline_of("f"));
+    // A tab at the end of a centred or right-aligned line is a trailing blank, like a space:
+    // the line is placed as if it were not there, with or without tab stops.
+    let k = x_of("k").unwrap().0;
+    assert!((x_of("g").unwrap().0 - k).abs() < 0.01, "{:?} {k}", x_of("g"));
+    assert!((x_of("h").unwrap().0 - k).abs() < 0.01, "{:?} {k}", x_of("h"));
+    assert!((x_of("m").unwrap().0 - x_of("n").unwrap().0).abs() < 0.01, "{:?} {:?}", x_of("m"), x_of("n"));
 }
 
 #[test]
