@@ -347,6 +347,43 @@ fn expanding_and_collapsing_all_bookmarks() {
     assert!(shown(&h, "Chapter") && !shown(&h, "Section"));
 }
 
+/// #9406: Bookmark options ▸ Delete all bookmarks removes every bookmark, nested ones too, as one undo step that
+/// brings them all back. With no bookmarks the row is off.
+#[test]
+fn delete_all_bookmarks_from_the_bookmark_options() {
+    use egui_kittest::kittest::NodeT as _;
+    use pdfcraft_engine::Edit;
+    let mut h = harness();
+    let row = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
+        h.run_steps(2);
+        h.get_by_label("Delete all bookmarks").rect()
+    };
+    let off = |h: &Harness<'static, PdfCraftApp>| h.get_by_label("Delete all bookmarks").accesskit_node().is_disabled();
+    row(&mut h);
+    assert!(off(&h), "no bookmarks, nothing to delete");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    for (parent, title) in [(vec![], "Part"), (vec![0], "Chapter"), (vec![0, 0], "Section"), (vec![], "Appendix")] {
+        let ctx_h = h.ctx.clone();
+        let index = if title == "Appendix" { 1 } else { 0 };
+        h.state_mut().apply_edit(&ctx_h, Edit::AddBookmark { parent, index, title: title.into(), page: 0, left: None, top: None });
+    }
+    h.run_steps(3);
+    assert_eq!(outline(&h).len(), 4);
+    row(&mut h);
+    assert!(!off(&h), "on with bookmarks");
+    h.get_by_label("Delete all bookmarks").click();
+    h.run_steps(3);
+    assert!(outline(&h).is_empty(), "every bookmark goes: {:?}", outline(&h));
+    h.get_by_label("This document has no bookmarks.");
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Delete all bookmarks"), "one undo step");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    let titles: Vec<String> = outline(&h).into_iter().map(|(t, ..)| t).collect();
+    assert_eq!(titles, ["Part", "Chapter", "Section", "Appendix"], "Undo brings them all back");
+}
+
 /// #3193: a bookmark's Style and Colour menus make its title bold, italic and coloured
 /// (ISO 32000-2 §12.3.3, Tables 151 and 152), each an undoable edit.
 #[test]
