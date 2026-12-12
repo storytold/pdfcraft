@@ -6694,35 +6694,29 @@ Next: File › Save in a hosted window commits the room (`commit_now`) instead o
 
 `HostedRoom::commit_now`/`HostedReplica::commit_now` put the window's Save on the room loop's own
 commit lock: the room's replica becomes the base at its last accepted version, the journal goes into
-it, and the publication queue takes it to the cabinet after the lock — the path a peer's `Commit`
-and a forced commit take, so Save and the policy cannot make two versions. `save_then` takes it for
+it, and the publication queue takes it to the cabinet after the lock — the path a peer's `Commit` and
+a forced commit take, so Save and the policy cannot make two versions. `save_then` takes it for
 `SaveTarget::InPlace` when the view hosts a room, before the 1.13 cabinet link and the ordinary file
-save; the bytes the document is marked saved at are `Replica::base` (the room's committed base plus
+save; the bytes the document is marked saved at are `Replica::base` (the committed base plus
 journal), never the window's build. `Save As`/`Save a Copy`, a relay replica, a 1.13 cabinet link and
 a single-user window keep their paths. `Committed {version, etag}` is the receipt and clears
-`save_conflict`; an offline Save refuses, leaves the document dirty and writes no file; a `409` is
-the 1.13 conflict surface. `HostedRoom::published` keeps `Idle` honest: an unedited room the cabinet
-never took has no base to publish (its first base is version 1), so that Save is refused, not staged
-as saved.
+`save_conflict`; an offline Save refuses, leaves the document dirty and writes no file; a `409` is the
+1.13 conflict surface. `HostedRoom::published` keeps `Idle` honest: an unedited room the cabinet never
+took has no base to publish (its first base is version 1), so that Save is refused, not staged.
 
 Tests: adapter 100/100 (three new in `hosted.rs`: Save commits version 1 with the base's SHA-256 and
-an empty journal; a Save with the cabinet's port closed is refused twice with the base queued and
-only the room's folder beside the document; an unedited room answers `Idle` and is not `published`);
-ui-egui `it` 1738/1738 with `--features collab` (9 ignored; two new: File › Save in a hosted window
-commits once, marks the document saved and opens no picker, and the offline case keeps it dirty and
-still writes nothing). The standalone file save stays guarded by
-`save_writes_an_incremental_update_and_clears_dirty`.
+an empty journal; a Save with the cabinet's port closed is refused twice with the base queued and only
+the room's folder beside the document; an unedited room answers `Idle`, not `published`); ui-egui `it`
+1738/1738 with `--features collab` (9 ignored; two new: Save in a hosted window commits once, marks
+the document saved and opens no picker, and the offline case stays dirty and writes nothing).
 
 Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`): fmt and `metadata --locked`
-clean, adapter clippy `--all-targets -D warnings`, ui-egui clippy `--features collab --all-targets`,
-wasm32 check of the adapter, `cargo xtask layers` 40 crates OK. Full `cargo xtask ci` is 9 of 11: the
-clippy red is upstream `crates/render/src/text/layout.rs:291` under stable 1.99.1, the test reds are
-the LibreOffice `open_worker` case and `pdfcraft-sign`'s timing bound under the parallel build — all
-three files are `git diff origin/main` empty, i.e. host/environment, not this increment. Drift
-`origin/main` `54001609b` (3) merged as `30f432da7`, `0` behind; `.github` and the `bd573ed6` pin
-untouched. Truth `collab/integration`, fork PR `copoka/pdfcraft#2` (#9753, head
-`feat/collab-adapter-projection`).
+clean, adapter `clippy --all-targets -D warnings`, ui-egui `clippy --features collab`, wasm32 check,
+`cargo xtask layers` 40 crates OK. `cargo xtask ci` is 9 of 11: the reds are upstream
+`crates/render/src/text/layout.rs:291` under stable 1.99.1, the LibreOffice `open_worker` case and
+`pdfcraft-sign`'s timing bound under the parallel build — all three files are `git diff origin/main`
+empty, i.e. environment, not this change. Drift `origin/main` `54001609b` (3) merged as `30f432da7`,
+`0` behind; `.github` and the `bd573ed6` pin untouched. Truth `collab/integration`, PR `#9753`.
 
 Next: a cadence for a queued hosted publication (the daemon's `spawn_publication_retries` has no
-window counterpart yet; today the next Save retries it), then the pin move when `craft-libs#8139`
-lands (still OPEN).
+window counterpart; today the next Save retries it), then the pin move when `#8139` lands.
