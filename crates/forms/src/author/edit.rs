@@ -1,6 +1,8 @@
 use super::join::{check_join, join_radio_group};
 use super::look::{BorderStyle, da_string, patch_da, patch_widget_look, redraw_widgets};
-use super::tree::{ancestor_sets, attach, check_place, child_named, clash, detach, ensure_form, inherited, name_parts, own_inherited};
+use super::tree::{
+    ancestor_sets, attach, check_place, child_named, clash, detach, ensure_form, inherited, listed_inherited, name_parts, own_inherited,
+};
 use super::{Dict, Document, Field, FieldKind, FieldProps, FormError, MIN_FIELD_SIDE, ObjRef, Object, PdfString, fields, flags, invalid};
 
 /// Re-point a choice field's `/I`, positions in `/Opt`, at the new list `exports` after `/Opt` was
@@ -416,7 +418,13 @@ fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props:
             }
             let af = ensure_form(doc)?;
             // Checked before anything changes, so a refused move leaves the field as it was.
-            let add = inherited(doc, f.obj);
+            // A parentless kid takes its `/FT` and other inheritable entries from the owner whose
+            // `/Kids` lists it (the reader gives them, ISO 32000-2 §12.7.4.1); `detach` is about
+            // to drop that listing, so resolve them from the owner before it does.
+            let mut add = inherited(doc, f.obj);
+            if doc.get(f.obj).as_dict().is_some_and(|d| d.reference(b"Parent").is_none()) {
+                add = listed_inherited(doc, f.obj);
+            }
             check_place(doc, af, f.obj, &parts, &add)?;
             // From here a failure (a write that `check_place` couldn't foresee) would leave the
             // field half moved in `doc`. The engine runs every edit on a copy of the document and
