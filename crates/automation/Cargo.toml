@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 pdfcraft-engine = { workspace = true }
 # The framework, through its facade: `craft::atomic` for crash-safe writes.
 craft = { workspace = true, features = ["atomic"] }
@@ -27,6 +28,7 @@ craft-mcp-server = { workspace = true, optional = true }
 
 
 [features]
+wingman = ["pdfcraft-engine/wingman", "pdfcraft-render/wingman"]
 default = ["mcp"]
 # The MCP server module. Opt-in at run time either way; disable to leave it out of the build.
 mcp = ["dep:base64", "dep:craft-jsonrpc", "dep:craft-mcp-server"]

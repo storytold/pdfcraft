@@ -1,6 +1,7 @@
 //! The crate's integration tests, linked into one test binary. `perf.rs` keeps its own process:
 //! its frame-time budgets would charge each measurement for the other tests running beside it.
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod support;
 
 /// Tests that render pixels (`h.render()`) take this first, so only one wgpu device exists at a
@@ -111,3 +112,4 @@ mod view;
 mod viewer;
 mod viewer_prefs;
 mod xfa;
+}} // wingman:host

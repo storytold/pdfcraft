@@ -1,5 +1,6 @@
 //! The crate's integration tests, linked into one test binary.
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 mod action_failures;
 mod attachment_key;
 mod automation;
@@ -29,3 +30,4 @@ mod suggest_outline;
 mod text_copy;
 mod timesheet_compat;
 mod unreadable_objects;
+}} // wingman:host

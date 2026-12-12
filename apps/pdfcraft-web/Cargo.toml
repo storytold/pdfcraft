@@ -25,3 +25,7 @@ serde_json = { workspace = true }
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit"] }
 js-sys = "0.3"
+
+[features]
+default = ["wingman"]
+wingman = ["pdfcraft-ui-egui/wingman"]

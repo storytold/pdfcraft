@@ -9,6 +9,7 @@
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
 
+::core::cfg_select! { craft_wingman => { ::craft_ai_agents::wingman::host!(); } _ => {
 /// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -843,3 +844,4 @@ pub struct PdfCraftApp {
 /// Host hook invoked immediately after eframe writes its native window settings.
 #[cfg(target_os = "windows")]
 pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);
+}} // wingman:host
