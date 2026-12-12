@@ -86,3 +86,29 @@ fn reapplying_paragraph_spacing_replaces_the_gap() {
     let s = steps(&doc);
     assert!(close(&s, &[12.0, 12.0, 12.0]), "none: {s:?}");
 }
+
+/// A word processor can put each body paragraph in a text object, using extra space
+/// between objects or just the short final line of justified text to mark the break.
+#[test]
+fn separate_body_paragraphs_keep_their_neighbour_when_edited() {
+    for (extra, word_spacing) in [(0.0, 0.0), (0.0, 0.6), (3.0, 0.0), (6.0, 0.0)] {
+        let lower = 700.0 - 27.0 - extra;
+        let mut doc = page(&format!(
+            "BT /F1 10 Tf 13.5 TL 72 700 Td {word_spacing} Tw (First body row spans the column.) Tj T* 0 Tw (Short end.) Tj ET \
+             BT /F1 10 Tf 13.5 TL 72 {lower} Td {word_spacing} Tw (Other body row spans the column.) Tj T* 0 Tw (Other end.) Tj ET"
+        ));
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        if extra == 0.0 && word_spacing == 0.0 {
+            // A short row without other evidence is common in left-aligned text.
+            assert_eq!(blocks.len(), 1);
+            continue;
+        }
+        assert_eq!(blocks.len(), 2, "extra spacing {extra}");
+        let neighbour = &blocks[1];
+        text::replace_block(&mut doc, 0, 0, "One row\nTwo rows\nThree rows").unwrap();
+        let saved = text::text_blocks(&reopen(&doc), 0).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[1].text, neighbour.text);
+        assert_eq!(saved[1].rect, neighbour.rect);
+    }
+}
