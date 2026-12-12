@@ -645,6 +645,11 @@ impl PdfCraftApp {
             "view.theme.system" => self.set_theme_preference(ModeChoice::System),
             "view.theme.light" => self.set_theme_preference(ModeChoice::Light),
             "view.theme.dark" => self.set_theme_preference(ModeChoice::Dark),
+            id if id.starts_with("view.page_appearance.") => {
+                if let Some(preset) = crate::PageAppearance::from_command_id(id) {
+                    self.set_page_appearance(preset);
+                }
+            }
             "view.fit_visible" => {
                 if let Some(i) = self.active
                     && let Err(e) = self.fit_visible(i)

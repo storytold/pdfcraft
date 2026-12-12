@@ -74,7 +74,7 @@ use pdfcraft_engine::{DocId, Session};
 pub use app::AppServices;
 #[cfg(not(target_arch = "wasm32"))]
 pub use app::UpdateSource;
-pub use canvas::DocView;
+pub use canvas::{DocView, PageAppearance};
 
 /// Smallest window the shell is laid out for, in egui points (logical pixels, so the OS scale
 /// factor is already applied: 480 points are 600 px at 125 % and 720 px at 150 %). 480 is half of a
@@ -353,6 +353,8 @@ pub struct PdfCraftApp {
     pub(crate) hotbar: hotbar::Hotbar,
     /// Preferences ▸ Appearance: light, dark, or as the system says.
     pub theme_preference: craft::theme::ModeChoice,
+    /// View ▸ Page appearance: screen-only luminance/palette preset for rendered pages.
+    pub page_appearance: PageAppearance,
     /// The suite the Appearance page reads its themes from: an in-memory one, as PdfCraft keeps
     /// its own appearance in its settings rather than in the suite's shared selection.
     pub(crate) suite: craft::theme_store::SuiteClient,
