@@ -531,10 +531,15 @@ impl Automation {
             ("remove_invalid_links", &mut settings.remove_invalid_links),
             ("remove_unreferenced_dests", &mut settings.remove_unreferenced_dests),
             ("discard_external_refs", &mut settings.discard_external_refs),
+            ("flatten_layers", &mut settings.flatten_layers),
+            ("flatten_layers_as_printed", &mut settings.flatten_layers_as_printed),
         ] {
             if let Some(b) = a.opt_bool(key)? {
                 *flag = b;
             }
+        }
+        if settings.flatten_layers_as_printed && !settings.flatten_layers {
+            return Err(ToolError::InvalidArgs(pdfcraft_engine::optimizer::AS_PRINTED_ALONE.into()));
         }
         let discard: Vec<pdfcraft_engine::Hidden> = match a.get("discard") {
             None => Vec::new(),
@@ -655,6 +660,9 @@ impl Automation {
             "unused_xobjects": o.unused_xobjects,
             "merged_objects": r.merged,
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
+            "layers_flattened": r.flattened.visible,
+            "hidden_layers_removed": r.flattened.hidden,
+            "kept_not_printing": r.flattened.not_printing,
         });
         if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
             o.extend(e.iter().map(|(k, v)| (k.clone(), v.clone())));

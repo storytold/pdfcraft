@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{SaveOptions, write_full};
+use pdfcraft_redact::flatten_layers::{FlattenAs, flatten_layers_as};
 
 use crate::{DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
 
@@ -55,6 +56,9 @@ impl OptimizeStage {
 /// The optimized copy's bytes and what was done.
 pub type Optimized = (Arc<Vec<u8>>, OptimizeReport);
 
+/// Why [`optimize::Settings::flatten_layers_as_printed`] without `flatten_layers` is refused.
+pub const AS_PRINTED_ALONE: &str = "flatten_layers_as_printed needs flatten_layers";
+
 /// What an optimization needs, independent of the session.
 pub struct OptimizeJob {
     cos: pdfcraft_cos::Document,
@@ -65,8 +69,12 @@ pub struct OptimizeJob {
 
 impl Session {
     /// Capture what optimizing document `id` with `settings` and the Remove Hidden Information
-    /// `discard` categories needs. A full rewrite: signed documents are refused.
+    /// `discard` categories needs. A full rewrite: signed documents are refused, as are
+    /// `flatten_layers_as_printed` settings without `flatten_layers`.
     pub fn optimize_job(&self, id: DocId, settings: &optimize::Settings, discard: &[Hidden]) -> Result<OptimizeJob, EditError> {
+        if settings.flatten_layers_as_printed && !settings.flatten_layers {
+            return Err(EditError::Invalid(AS_PRINTED_ALONE.into()));
+        }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if doc.is_signed() {
             return Err(EditError::Signed);
@@ -118,6 +126,14 @@ impl OptimizeJob {
                 r => r?,
             }
         };
+        // After discarding (which may already have removed the hidden layers), before optimizing,
+        // so the merged content is what gets optimized.
+        let flattened = if settings.flatten_layers {
+            step(OptimizeStage::Discarding)?;
+            flatten_layers_as(&mut cos, if settings.flatten_layers_as_printed { FlattenAs::Printed } else { FlattenAs::Viewed })?
+        } else {
+            Default::default()
+        };
         let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {
                 optimize::Stage::Reading { done, total } => OptimizeStage::Reading { done, total },
@@ -136,6 +152,6 @@ impl OptimizeJob {
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
         let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded }))
+        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded, flattened }))
     }
 }

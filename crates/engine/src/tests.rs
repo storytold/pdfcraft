@@ -12395,6 +12395,14 @@ fn a_full_rewrite_is_refused_when_the_field_walk_passes_a_signature_over() {
 }
 
 #[test]
+fn optimizing_refuses_flatten_layers_as_printed_without_flatten_layers() {
+    let (s, id) = session_with(1);
+    let settings = optimize::Settings { flatten_layers_as_printed: true, ..optimize::Settings::default() };
+    let refused = s.optimize_job(id, &settings, &[]).err().map(|e| e.to_string());
+    assert_eq!(refused.as_deref(), Some("flatten_layers_as_printed needs flatten_layers"));
+}
+
+#[test]
 fn optimizing_is_refused_when_the_field_walk_passes_a_signature_over() {
     let (s, id) = open_signed_field_named(64 << 10);
     assert!(matches!(s.optimize_job(id, &optimize::Settings::default(), &[]), Err(EditError::Signed)));
