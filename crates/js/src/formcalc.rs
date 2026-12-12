@@ -192,6 +192,37 @@ pub(crate) fn run_formcalc_at(
     out
 }
 
+/// Run the FormCalc handler `script` for `event` inside a script already running on `h` (an
+/// `execEvent` call, XFA 3.3 p. 409: "the handler is executed right away (not queued) and when
+/// it is finished control returns to the calling script"): on the same form and effects, from
+/// the node `h.current` names, within `limits`. Its completion value comes back as text (null
+/// as empty, as [`run_formcalc_at`] gives it), or its error. The caller's time limit covers it,
+/// as it does the rest of the caller.
+pub(crate) fn run_formcalc_inline(h: &mut XHost, script: &str, event: &XfaEvent, limits: Limits) -> Result<Option<String>, String> {
+    if script.len() > crate::MAX_SCRIPT_BYTES {
+        return Err(format!("the script is too long ({} KiB; the limit is {} KiB)", script.len() / 1024, crate::MAX_SCRIPT_BYTES / 1024));
+    }
+    let body = parse(script)?;
+    let mut interp = Interp {
+        h,
+        scopes: vec![HashMap::new()],
+        funcs: HashMap::new(),
+        event: event.clone(),
+        steps: 0,
+        loops_left: limits.loop_iterations,
+        depth: 0,
+        max_depth: limits.recursion.clamp(8, 128),
+        exited: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        deadline: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        out_of_time: false,
+    };
+    let (_, last) = interp.block(&body)?;
+    let last = interp.deref(last);
+    Ok(Some(interp.to_str(&last)))
+}
+
 /// [`run_formcalc`] on its own thread, abandoned after `timeout` (and told to stop itself then).
 pub fn run_formcalc_within(script: &str, event: &XfaEvent, doc: &XfaDoc, root: XfaNode, limits: Limits, timeout: std::time::Duration) -> XfaOutcome {
     let (script, event, doc) = (script.to_string(), event.clone(), doc.clone());

@@ -264,7 +264,8 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         "getAttribute" => node_method(ctx, idx, props::get_attribute),
         "getElement" => node_method(ctx, idx, props::get_element),
         "isPropertySpecified" => node_method(ctx, idx, props::is_property_specified),
-        "setAttribute" | "execEvent" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
+        "execEvent" => node_method(ctx, idx, super::events::exec_event),
+        "setAttribute" | "execInitialize" | "execCalculate" | "execValidate" | "setElement" | "loadXML" | "saveXML" | "clone" => {
             function(ctx, NativeFunction::from_fn_ptr(noop)).into()
         }
         "toString" | "valueOf" | "toJSON" => function(ctx, NativeFunction::from_fn_ptr(node_to_string)).into(),
@@ -273,6 +274,14 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             if let Some(child) = other.strip_prefix('_') {
                 let exists = child_named(&host(ctx)?.borrow(), idx, child).is_some();
                 return if exists { instance_manager(ctx, idx, child) } else { Ok(JsValue::undefined()) };
+            }
+            // An `<event>` by its name (`event__click`), after a child of that name.
+            let event = match child_named(&host(ctx)?.borrow(), idx, other) {
+                Some(_) => None,
+                None => props::named_event(&host(ctx)?.borrow(), idx, other),
+            };
+            if let Some(path) = event {
+                return props::prop_object(ctx, idx, &path);
             }
             // `#border`: the property, whatever the children are called.
             if let Some(prop) = other.strip_prefix('#').filter(|p| props::NODE_PROPS.contains(p)) {
@@ -385,32 +394,41 @@ pub(super) fn resolver(ctx: &mut Context, from: usize, many: bool) -> JsResult<J
     fn resolve(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         let from = key.get(js_string!("from"), ctx)?.to_number(ctx)? as usize;
         let many = key.get(js_string!("many"), ctx)?.to_boolean();
-        let expr = text(&arg(args, 0), ctx)?;
-        let found = resolve_som(&host(ctx)?.borrow(), from, &expr);
-        // An expression that runs into an object's properties (`ui.#textEdit`, `border.edge[1]`),
-        // for some of the objects it names at least: a child named as the property comes first
-        // for each object on its own, in place ((child, "")).
-        let props = props::resolve_into_props(&host(ctx)?.borrow(), from, &expr);
-        if let Some((node, path)) = props.first().cloned() {
-            {
-                // Edges and corners reached past those a border lists come into being.
-                let mut h = host(ctx)?.borrow_mut();
-                let reached = if many { props.as_slice() } else { props.get(..1).unwrap_or_default() };
-                reached.iter().filter(|(_, p)| !p.is_empty()).for_each(|(n, p)| h.instantiate(*n, p));
-            }
-            return match (many, path.is_empty()) {
-                (true, _) => props::list_object(ctx, props),
-                (false, true) => node_object(ctx, node),
-                (false, false) => props::prop_object(ctx, node, &path),
-            };
-        }
-        if many {
-            return list_object(ctx, &found);
-        }
-        match found.first() {
-            Some(i) => node_object(ctx, *i),
-            None => Ok(JsValue::null()),
-        }
+        resolve_from(ctx, from, many, args)
     }
     Ok(function(ctx, NativeFunction::from_copy_closure_with_captures(resolve, key)).into())
+}
+
+/// `resolveNode(som)` (or `resolveNodes` when `many`) with `args`, resolving from node `from`.
+pub(super) fn resolve_from(ctx: &mut Context, from: usize, many: bool, args: &[JsValue]) -> JsResult<JsValue> {
+    let expr = text(&arg(args, 0), ctx)?;
+    let found = resolve_som(&host(ctx)?.borrow(), from, &expr);
+    // An expression that runs into an object's properties (`ui.#textEdit`, `border.edge[1]`),
+    // for some of the objects it names at least: a child named as the property comes first
+    // for each object on its own, in place ((child, "")). Past those, an expression naming
+    // no object may name an `<event>` by its name (`b.event__click.submit`).
+    let mut props = props::resolve_into_props(&host(ctx)?.borrow(), from, &expr);
+    if props.is_empty() && found.is_empty() {
+        props = props::resolve_named_events(&host(ctx)?.borrow(), from, &expr);
+    }
+    if let Some((node, path)) = props.first().cloned() {
+        {
+            // Edges and corners reached past those a border lists come into being.
+            let mut h = host(ctx)?.borrow_mut();
+            let reached = if many { props.as_slice() } else { props.get(..1).unwrap_or_default() };
+            reached.iter().filter(|(_, p)| !p.is_empty()).for_each(|(n, p)| h.instantiate(*n, p));
+        }
+        return match (many, path.is_empty()) {
+            (true, _) => props::list_object(ctx, props),
+            (false, true) => node_object(ctx, node),
+            (false, false) => props::prop_object(ctx, node, &path),
+        };
+    }
+    if many {
+        return list_object(ctx, &found);
+    }
+    match found.first() {
+        Some(i) => node_object(ctx, *i),
+        None => Ok(JsValue::null()),
+    }
 }
