@@ -1,7 +1,7 @@
 //! Compare files: the text differences between two open documents, a report, and the
 //! differences marked as comments in the newer one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use pdfcraft_cos::ObjRef;
@@ -468,9 +468,11 @@ fn export_field(
             comb: f.is_comb().then_some(f.max_len).flatten(),
             max_len: f.max_len.filter(|n| *n > 0),
         },
-        FieldKind::CheckBox => pdfcraft_export::FieldKind::Check { checked: button_on(f, w), on_state: w.on_state.clone().unwrap_or_default() },
+        FieldKind::CheckBox => {
+            pdfcraft_export::FieldKind::Check { checked: prepared.button_on(f, w), on_state: w.on_state.clone().unwrap_or_default() }
+        }
         // A group's buttons are those the export keeps: shown, and on a page.
-        FieldKind::Radio => pdfcraft_export::FieldKind::Radio { checked: button_on(f, w), buttons: prepared.buttons },
+        FieldKind::Radio => pdfcraft_export::FieldKind::Radio { checked: prepared.button_on(f, w), buttons: prepared.buttons },
         FieldKind::Combo | FieldKind::List => pdfcraft_export::FieldKind::Choice {
             value: prepared.shown.join(", "),
             options: f.options.iter().map(|(_, shown)| shown.clone()).collect(),
@@ -533,12 +535,29 @@ fn export_auto_size(field: &pdfcraft_export::Field) -> f64 {
     field.auto_size()
 }
 
-/// Preparation shared by all widgets: borrowed options and at most one formatted text value.
+/// Preparation shared by all widgets of one field.
 struct FieldPreparation<'a> {
     shown: Vec<&'a str>,
     text: Option<String>,
+    button_values: HashSet<&'a str>,
     bytes: Option<usize>,
     buttons: usize,
+}
+
+impl FieldPreparation<'_> {
+    /// Prefer the state the viewer draws (`/AS`). Only a widget without it needs the
+    /// field value, usually a single name, sometimes an array shared by many buttons.
+    fn button_on(&self, f: &pdfcraft_forms::Field, w: &pdfcraft_forms::Widget) -> bool {
+        let Some(on) = w.on_state.as_deref() else { return false };
+        match w.state.as_deref() {
+            Some(state) => state == on,
+            None => match f.value.as_slice() {
+                [] => false,
+                [value] => value == on,
+                _ => self.button_values.contains(on),
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -549,6 +568,7 @@ fn field_preparation(f: &pdfcraft_forms::Field) -> FieldPreparation<'_> {
 fn field_preparation_within<'a>(f: &'a pdfcraft_forms::Field, budget: &mut usize) -> FieldPreparation<'a> {
     let mut shown = Vec::new();
     let mut text = None;
+    let mut button_values = HashSet::new();
     let bytes = (|| {
         let choice = matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List);
         let mut retained = std::mem::size_of::<FieldPreparation<'_>>().checked_add(64)?.checked_add(if choice {
@@ -609,10 +629,17 @@ fn field_preparation_within<'a>(f: &'a pdfcraft_forms::Field, budget: &mut usize
                     shown.push(text);
                 }
             }
-            pdfcraft_forms::FieldKind::CheckBox => {
-                // Different widgets may export different state names; every copy is bounded.
-                let state_bytes = f.widgets.iter().filter_map(|w| w.on_state.as_ref()).map(String::len).max().unwrap_or(0);
-                bytes = cap(bytes.checked_add(state_bytes)?)?;
+            pdfcraft_forms::FieldKind::CheckBox | pdfcraft_forms::FieldKind::Radio => {
+                if f.kind == pdfcraft_forms::FieldKind::CheckBox {
+                    // Different widgets may export different state names; every copy is bounded.
+                    let state_bytes = f.widgets.iter().filter_map(|w| w.on_state.as_ref()).map(String::len).max().unwrap_or(0);
+                    bytes = cap(bytes.checked_add(state_bytes)?)?;
+                }
+                if f.value.len() > 1 && f.widgets.iter().any(|w| w.state.is_none() && w.on_state.is_some()) {
+                    // Bound the borrowed names and hash table before indexing /V once.
+                    retained = cap(retained.checked_add(f.value.len().checked_mul(64)?)?)?;
+                    button_values = f.value.iter().map(String::as_str).collect();
+                }
             }
             _ => {}
         }
@@ -623,7 +650,7 @@ fn field_preparation_within<'a>(f: &'a pdfcraft_forms::Field, budget: &mut usize
         shown.clear();
         text = None;
     }
-    FieldPreparation { shown, text, bytes, buttons: 0 }
+    FieldPreparation { shown, text, button_values, bytes, buttons: 0 }
 }
 
 #[cfg(test)]
@@ -652,17 +679,6 @@ fn visible_widget(w: &pdfcraft_forms::Widget, pages: &[pdfcraft_render::PageInfo
     let c = info.crop.map(f64::from);
     let r = w.rect;
     !w.hidden && r.iter().all(|n| n.is_finite()) && r[0] < r[2] && r[1] < r[3] && r[0] < c[2] && r[2] > c[0] && r[1] < c[3] && r[3] > c[1]
-}
-
-/// Whether a check box or radio button `w` of `f` is on as the page shows it: its widget's
-/// appearance state (`/AS`) is its on state, which is what a PDF viewer draws; for a widget with
-/// no `/AS`, the field's value is.
-fn button_on(f: &pdfcraft_forms::Field, w: &pdfcraft_forms::Widget) -> bool {
-    let Some(on) = w.on_state.as_ref() else { return false };
-    match w.state.as_ref() {
-        Some(state) => state == on,
-        None => f.value.iter().any(|v| v == on),
-    }
 }
 
 /// The base font of the form's default resource font `name` (a field's `/DA` font, `Helv` for

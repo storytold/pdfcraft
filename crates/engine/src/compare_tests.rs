@@ -301,6 +301,44 @@ fn office_regression_choice_preparation_preserves_first_match_and_bounds_values(
 }
 
 #[test]
+fn review_button_fallback_is_budgeted_once_and_explicit_states_win() {
+    let doc = office_regression_single_field("/FT /Btn", "10 10 100 30", "");
+    let mut fields = pdfcraft_forms::fields(&doc);
+    let f = &mut fields[0];
+    f.value = (0..1000).map(|i| i.to_string()).collect();
+    f.widgets[0].on_state = Some("999".into());
+    let mut other = f.widgets[0].clone();
+    other.on_state = Some("missing".into());
+    f.widgets.push(other);
+    for kind in [pdfcraft_forms::FieldKind::CheckBox, pdfcraft_forms::FieldKind::Radio] {
+        f.kind = kind;
+        let checked = |f: &pdfcraft_forms::Field| {
+            let prepared = field_preparation(f);
+            let mut looks = Looks::new(&doc);
+            f.widgets
+                .iter()
+                .map(|w| match export_field(&doc, f, w, &|r| r, 1.0, &mut looks, &prepared).unwrap().kind {
+                    pdfcraft_export::FieldKind::Check { checked, .. } | pdfcraft_export::FieldKind::Radio { checked, .. } => checked,
+                    _ => panic!("expected a button"),
+                })
+                .collect::<Vec<_>>()
+        };
+        for w in &mut f.widgets {
+            w.state = None;
+        }
+        assert_eq!(checked(f), [true, false]);
+        let fallback = prepared_field_bytes(f).unwrap();
+        f.widgets[0].state = Some("Off".into());
+        f.widgets[1].state = Some("missing".into());
+        assert_eq!(checked(f), [false, true]);
+        let explicit = prepared_field_bytes(f).unwrap();
+        assert!(fallback > explicit, "only widgets without /AS need the value index");
+        f.widgets[0].state = None;
+        assert!(field_preparation_within(f, &mut { explicit }).bytes.is_none());
+    }
+}
+
+#[test]
 fn office_regression_retained_form_tracks_edit_undo_and_redo() {
     let doc = office_regression_single_field("/FT /Tx /V (before) /DA (/Helv 10 Tf 0 g)", "10 10 150 30", "");
     let mut session = Session::new();
