@@ -10685,6 +10685,42 @@ fn xfa_scripts_can_remove_rows_twice_and_reset_fields_by_name() {
     assert_eq!(value(&s, "price"), vec!["9".to_string()]);
 }
 
+/// A "clear" button that removes the only instance of a subform with `occur min="0"` and adds
+/// it back starts that section over: the rows added to it go, its fields show the template's
+/// values again, and the data keeps one row (#8890). Removing it without adding it back leaves
+/// a new, empty one on the form, and the console says so.
+#[test]
+fn xfa_scripts_start_an_optional_subform_over() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"<subform name="page1" layout="tb">"#, r#"<subform name="page1" layout="tb"><occur min="0"/>"#)
+        .replace(
+            r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,
+            r#"xfa.form.form._page1.setInstances(0); xfa.form.form._page1.setInstances(1);"#,
+        )
+        .replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, r#"xfa.form.form._page1.setInstances(0);"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("clear.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).expect("opens");
+    let rows = |s: &Session| s.get(id).unwrap().form.iter().filter(|f| f.name.starts_with("amount")).count();
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.clone();
+    s.run_javascript(id, "", Some("addRow")).unwrap();
+    s.run_javascript(id, "", Some("addRow")).unwrap();
+    assert_eq!(rows(&s), 3);
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("9".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "amount".into(), value: FieldValue::Text("7".into()) }).unwrap();
+    let o = s.run_javascript(id, "", Some("removeRow")).unwrap();
+    assert!(o.error.is_none(), "{o:?}");
+    assert_eq!(rows(&s), 1, "{:?}", s.get(id).unwrap().form.iter().map(|f| &f.name).collect::<Vec<_>>());
+    assert!(value(&s, "amount").is_empty(), "{:?}", value(&s, "amount"));
+    assert_eq!(value(&s, "price"), vec!["5".to_string()], "the template's value");
+    let cos = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+    let data = pdfcraft_xfa::data_of(&cos).unwrap();
+    assert!(data.count(&pdfcraft_xfa::som_to_path("form[0].page1[0].table[0]"), "row") <= 1);
+    // Taken away and not added back: the form still has it, and says why.
+    let o = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(o.console.iter().any(|l| l.contains("removed every page1")), "{o:?}");
+    assert_eq!(rows(&s), 1);
+}
+
 /// Streams in `bytes` (every revision) that hold an XFA datasets packet.
 fn datasets_streams(bytes: &Arc<Vec<u8>>) -> usize {
     let cos = pdfcraft_cos::Document::open(bytes.clone()).unwrap();

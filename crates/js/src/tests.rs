@@ -1118,6 +1118,76 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("4/1"));
     }
 
+    /// [`form`] with `page1` optional and single (`<occur min="0"/>`), as forms make the section
+    /// a "clear" button removes and adds back.
+    pub(super) fn optional_page_form() -> XfaNode {
+        let mut f = form();
+        let page = &mut f.children[0];
+        (page.occur_min, page.occur_max, page.repeatable) = (0, Some(1), false);
+        f
+    }
+
+    /// A subform with `occur min="0"` loses its last instance, its instance manager still
+    /// answers, and the instance added back is made from the removed one: its rows back to one,
+    /// its values empty (#8890). A field keeps its one instance.
+    #[test]
+    fn an_optional_subform_can_lose_its_last_instance_and_be_made_again() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let run = |script: &str| run_xfa(script, &ev, &XfaDoc::default(), &optional_page_form(), Limits::default());
+        let o = run("var im = xfa.form.form1._page1; im.setInstances(0); \
+             var gone = [im.count, xfa.form.form1._page1.min, xfa.form.form1._page1.max].join(':'); \
+             xfa.form.form1._page1.setInstances(1); var p = xfa.resolveNode('form1.page1'); \
+             [gone, im.count, p.table._row.count, p.table.row.what.rawValue, p.somExpression].join('/')");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0:0:1/1/1//form1[0].page1[0]"));
+        assert_eq!(
+            o.effects,
+            vec![XfaEffect::RemoveInstance { som: "form1[0].page1[0]".into() }, XfaEffect::AddInstance { som: "form1[0].page1[0]".into() },]
+        );
+        let o = run("var p = xfa.form.form1.page1; p._qty.setInstances(0); p._qty.count");
+        assert_eq!(o.result.as_deref(), Some("1"), "{o:?}");
+        assert!(o.effects.is_empty(), "{o:?}");
+        // An optional subform inside it, removed first, comes back with it: a new instance is
+        // made from the template.
+        let mut f = optional_page_form();
+        let details = &mut f.children[0].children[3];
+        assert_eq!(details.name, "details");
+        (details.occur_min, details.occur_max) = (0, Some(1));
+        let o = run_xfa(
+            "var p = xfa.form.form1.page1; p._details.setInstances(0); var gone = p._details.count; \
+             xfa.form.form1._page1.setInstances(0); xfa.form.form1._page1.setInstances(1); \
+             var q = xfa.resolveNode('form1.page1'); [gone, q._details.count, q.details.note.somExpression].join('/')",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0/1/form1[0].page1[0].details[0].note[0]"));
+    }
+
+    /// A script's bare `_name` reaches the instance manager of an optional, single subform
+    /// too, as FormCalc's does: a "clear" button can say `_page1.setInstances(0)` (#8890).
+    #[test]
+    fn a_bare_name_reaches_an_optional_subforms_instance_manager() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "_page1.setInstances(0); var gone = [_page1.count, _page1.min, _page1.max].join(':');              _page1.setInstances(1); [gone, _page1.count].join('/')",
+            &ev,
+            &XfaDoc::default(),
+            &optional_page_form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0:0:1/1"));
+        // A nearer field that shares only the plain name keeps `page1`, but not the subform's `_page1`.
+        let mut f = optional_page_form();
+        f.children[0].children.push(field("page1", "form1[0].page1[0].page1[0]", "near", false));
+        let o = run_xfa("[page1.rawValue, _page1.count, _page1.max].join('/')", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("near/1/1"));
+    }
+
     /// `xfa.host`, `xfa.layout`, `xfa.event` and `app` calls become effects, and messages keep
     /// their details.
     #[test]
@@ -1472,6 +1542,60 @@ mod formcalc {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
         let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, ..Default::default() };
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    /// FormCalc, too, removes the last instance of a subform with `occur min="0"` and makes it
+    /// again (#8890); with no instance, its manager still gives its limits and is still found
+    /// by its bare `_name`.
+    #[test]
+    fn formcalc_removes_an_optional_subforms_last_instance_and_makes_it_again() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let f = super::xfa_model::optional_page_form();
+        let o = run_formcalc(
+            "xfa.form.form1._page1.setInstances(0)\nvar gone = Concat(_page1.count, \":\", _page1.min, \":\", _page1.max)\n\
+             _page1.setInstances(1)\nConcat(gone, \"/\", _page1.count, \"/\", xfa.form.form1.page1.table._row.count)",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0:0:1/1/1"));
+    }
+
+    /// A bare `_details` is the nearest manager of that name even once a script removed every
+    /// instance there: a live `details` further out doesn't take the name over, so adding one
+    /// back adds it where it was removed.
+    #[test]
+    fn formcalc_keeps_the_nearest_manager_once_its_instances_are_gone() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let mut f = super::xfa_model::optional_page_form();
+        let details = &mut f.children[0].children[3];
+        assert_eq!(details.name, "details");
+        (details.occur_min, details.occur_max) = (0, Some(1));
+        let mut outer = details.clone();
+        outer.som = "form1[0].details[0]".into();
+        outer.children[0].som = "form1[0].details[0].note[0]".into();
+        f.children.push(outer);
+        let o = run_formcalc(
+            "_details.setInstances(0)
+var gone = _details.count
+_details.setInstances(1)
+Concat(gone, \"/\", _details.count, \"/\", xfa.form.form1._details.count)",
+            &ev,
+            &XfaDoc::default(),
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0/1/1"));
+        assert_eq!(
+            o.effects,
+            vec![
+                XfaEffect::RemoveInstance { som: "form1[0].page1[0].details[0]".into() },
+                XfaEffect::AddInstance { som: "form1[0].page1[0].details[0]".into() },
+            ]
+        );
     }
 
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
