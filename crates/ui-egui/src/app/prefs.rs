@@ -4,6 +4,9 @@ use craft::theme::ModeChoice;
 use craft::window::policy::TitleBarPref;
 use pdfcraft_engine::print::names as print_names;
 
+/// PdfCraft's own look, used until a theme is picked in Preferences ▸ Appearance.
+const DEFAULT_THEME: &str = "craft.graphite";
+
 /// [`PdfCraftApp::date_text`] for callers that already borrow other parts of the app.
 pub(crate) fn date_text(session: &Session, fmt: Option<&str>) -> Result<String, String> {
     let lang = session.date_language().unwrap_or(i18n::current().code());
@@ -83,6 +86,8 @@ impl PdfCraftApp {
     pub(crate) fn suite_view(&self) -> craft::theme_store::SuiteView {
         let mut view = self.suite.view();
         view.shown.mode = Some(self.theme_preference);
+        view.shown.theme_light = self.theme_for(false);
+        view.shown.theme_dark = self.theme_for(true);
         view.shown.motion = Some(self.animation_effects);
         view
     }
@@ -95,6 +100,19 @@ impl PdfCraftApp {
         if let Some(motion) = change.motion {
             self.set_motion(motion);
         }
+        if let Some(theme) = change.theme_light {
+            self.theme_light = Some(theme);
+        }
+        if let Some(theme) = change.theme_dark {
+            self.theme_dark = Some(theme);
+        }
+    }
+
+    /// The theme for light (`dark: false`) or dark mode: the one picked in Preferences ▸
+    /// Appearance, else PdfCraft's own Graphite.
+    pub(crate) fn theme_for(&self, dark: bool) -> Option<craft::theme::ThemeId> {
+        let picked = if dark { &self.theme_dark } else { &self.theme_light };
+        picked.clone().or_else(|| craft::theme::ThemeId::parse(DEFAULT_THEME).ok())
     }
 
     /// Hands the preferences to the settings store and writes them if they changed. A write that
@@ -146,6 +164,8 @@ impl PdfCraftApp {
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
+            theme_light: self.theme_light.as_ref().map(ToString::to_string),
+            theme_dark: self.theme_dark.as_ref().map(ToString::to_string),
             scroll_speed: Some(self.scroll_speed),
             invert_middle_drag: Some(self.invert_middle_drag),
             animation_effects: Some(self.animation_effects),
@@ -374,6 +394,13 @@ impl PdfCraftApp {
         }
         if let Some(preference) = s.theme {
             self.set_theme_preference(preference);
+        }
+        // An absent pick keeps the app's; a saved name that is no longer a valid theme id falls back to Graphite.
+        if let Some(id) = s.theme_light.as_deref() {
+            self.theme_light = craft::theme::ThemeId::parse(id).ok();
+        }
+        if let Some(id) = s.theme_dark.as_deref() {
+            self.theme_dark = craft::theme::ThemeId::parse(id).ok();
         }
         if let Some(speed) = s.scroll_speed {
             self.scroll_speed = speed;

@@ -52,6 +52,17 @@ fn click(h: &mut H, label: &str) {
     h.run_steps(3);
 }
 
+/// Clicks the first radio button named `label`, for a choice shown in more than one list.
+fn click_first_radio(h: &mut H, label: &str) {
+    let named = |node: &egui_kittest::kittest::AccessKitNode<'_>| {
+        !node.is_hidden() && node.role() == egui::accesskit::Role::RadioButton && node.label().as_deref() == Some(label)
+    };
+    h.query_all_by(named).next().expect("the radio button").scroll_to_me();
+    h.run_steps(3);
+    h.query_all_by(named).next().expect("the radio button").click();
+    h.run_steps(3);
+}
+
 /// Picks `option` of the choice row `row`: a short choice is a row of segments (a radio group), a long one a
 /// drop-down whose options show once it opens.
 fn choose(h: &mut H, row: &str, option: &str) {
@@ -132,6 +143,17 @@ fn cases() -> Vec<Case> {
                 choose(h, "Animation effects", "Off");
             },
             applied: |a| a.animation_effects == MotionChoice::Off,
+        },
+        Case {
+            // #8919: the picked theme used to be dropped, so the app stayed on Graphite.
+            name: "theme",
+            page: "Appearance",
+            // Appearance lists the themes for light and for dark mode: pick Studio in the first list.
+            edit: |h| click_first_radio(h, "Studio"),
+            applied: |a| {
+                let layout = a.settings_snapshot().layout;
+                [layout.theme_light, layout.theme_dark].iter().flatten().any(|id| id == "craft.studio")
+            },
         },
         Case {
             name: "recent limit truncates",

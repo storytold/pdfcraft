@@ -31,6 +31,9 @@ pub struct Layout {
     pub pinned_folders_collapsed: Option<String>,
     pub pinned_tools: Option<Vec<String>>,
     pub theme: Option<ModeChoice>,
+    /// The theme ids picked in Appearance for light and dark mode; unset keeps Graphite.
+    pub theme_light: Option<String>,
+    pub theme_dark: Option<String>,
     pub scroll_speed: Option<crate::scroll_speed::ScrollSpeed>,
     pub invert_middle_drag: Option<bool>,
     pub animation_effects: Option<MotionChoice>,
@@ -622,6 +625,9 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
             theme,
+            // The old settings file had no theme picks.
+            theme_light: None,
+            theme_dark: None,
             scroll_speed: r.typed("scroll_speed"),
             invert_middle_drag: r.bool("invert_middle_drag"),
             animation_effects,
