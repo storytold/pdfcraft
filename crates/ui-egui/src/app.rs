@@ -400,6 +400,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             reload_request: None,
             #[cfg(not(target_arch = "wasm32"))]
+            reopened: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             pending_opens: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_notice: None,

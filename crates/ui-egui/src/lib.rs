@@ -498,6 +498,10 @@ pub struct PdfCraftApp {
     /// A document whose changed file waits to be reloaded.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) reload_request: Option<DocId>,
+    /// Documents whose file was opened again while their tab was open: the next pass compares
+    /// the file with the version shown and reloads it when they differ.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) reopened: Vec<DocId>,
     /// Opened files read and prepared off the UI thread, by open token.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) opens: Queue<u64, open_worker::ResultKind>,
