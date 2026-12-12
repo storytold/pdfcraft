@@ -1,5 +1,5 @@
 use super::super::interp::TextState;
-use super::grouping::{across, is_centred, row_rect};
+use super::grouping::{across, is_centred, is_right_aligned, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
@@ -2053,6 +2053,8 @@ pub(crate) fn rewrite_styled_block(
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
     let crop = p.crop(doc);
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    // Rows set flush right keep their right edge, as centred ones keep their centre.
+    let right_aligned = !centered && style.width.is_none() && is_right_aligned(block, lines, first.size);
     let source_leading = block
         .rows
         .windows(2)
@@ -2092,7 +2094,13 @@ pub(crate) fn rewrite_styled_block(
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
-        let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
+        let align = asked.unwrap_or(if centered {
+            crate::added::Align::Center
+        } else if right_aligned {
+            crate::added::Align::Right
+        } else {
+            crate::added::Align::Left
+        });
         let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };

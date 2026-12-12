@@ -112,6 +112,52 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
         .is_some_and(|left| (centre - page_centre).abs() < size && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5))
 }
 
+/// Whether a block reads as right-aligned (an address or a title block set flush right), and so
+/// must keep its right edge when it is rewritten. Several rows whose left edges disagree while
+/// their right edges agree are right-aligned; a one row block cannot say so.
+pub(crate) fn is_right_aligned(block: &TextBlock, lines: &[TextLine], size: f64) -> bool {
+    let rows: Vec<[f64; 4]> = block.rows.iter().filter_map(|r| row_rect(r, lines)).collect();
+    let span =
+        |edge: usize| rows.iter().map(|r| r[edge]).fold(f64::NEG_INFINITY, f64::max) - rows.iter().map(|r| r[edge]).fold(f64::INFINITY, f64::min);
+    rows.len() > 1
+        && rows.len() == block.rows.len()
+        && span(0) > size * 0.5
+        && span(2) < size * 0.25
+        && block.lines.iter().all(|i| lines.get(*i).is_some_and(evenly_set))
+        && !starts_mid_line(block, lines, size)
+}
+
+/// Whether `line` is set on an upright text space scaled alike in x and y, without shear, with a
+/// positive horizontal scale (`Tz`) and advancing forward from its origin (a negative `Tc` can draw it
+/// backward): only there do a row's advance and its box agree, which placing rewritten rows against a
+/// right edge relies on.
+fn evenly_set(line: &TextLine) -> bool {
+    let m = pdfcraft_content::Matrix(line.origin.tm).then(&pdfcraft_content::Matrix(line.origin.ctm)).0;
+    let (x, y) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
+    let shear = (m[0] * m[2] + m[1] * m[3]).abs();
+    y > 0.0
+        && (x - y).abs() <= y * 1e-3
+        && shear <= x * y * 1e-3
+        && m[0] * m[3] - m[1] * m[2] > 0.0
+        && line.origin.state.scale > 0.0
+        && m[4] <= line.rect[0] + line.size * y * 0.5
+}
+
+/// Whether other text starts left of the block's first row, on the same line, and ends just before
+/// its start or at most half the size past it (both boxes can take in the space between them): the
+/// block then starts mid-line, as the end of a paragraph does after the sentence before it or a
+/// statement after its label, and its ragged left edge says nothing about alignment.
+fn starts_mid_line(block: &TextBlock, lines: &[TextLine], size: f64) -> bool {
+    let Some(first) = block.rows.first().and_then(|r| row_rect(r, lines)) else { return false };
+    lines.iter().enumerate().any(|(i, l)| {
+        !block.lines.contains(&i)
+            && l.rect[0] < first[0]
+            && l.rect[2] <= first[0] + size * 0.5
+            && l.rect[2] >= first[0] - size * 3.0
+            && l.rect[1].max(first[1]) < l.rect[3].min(first[3])
+    })
+}
+
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
     group_layout(lines, true)
 }

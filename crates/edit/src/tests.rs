@@ -7630,6 +7630,153 @@ fn a_one_row_title_keeps_its_centre_when_it_grows_and_when_it_wraps() {
 }
 
 #[test]
+fn a_right_aligned_paragraph_keeps_its_right_edge_when_rewritten() {
+    // Two rows set flush right at x = 500, as in a title block, the first the shorter.
+    let width = |s: &str| {
+        let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
+        r[2] - r[0]
+    };
+    let (top, bottom) = ("Survey office", "Plans and sections of the site");
+    let src = format!("BT /F1 10 Tf 1 0 0 1 {} 700 Tm ({top}) Tj 1 0 0 1 {} 688 Tm ({bottom}) Tj ET", 500.0 - width(top), 500.0 - width(bottom));
+    // In the source's style (the styled rewrite) and in another face (the single-style rewrite).
+    let styles = [text::BlockStyle::default(), text::BlockStyle { family: Some((added::Family::Times, false, false)), ..Default::default() }];
+    for style in &styles {
+        let mut doc = text_page(&src);
+        let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+        assert_eq!(before.lines.len(), 2, "one paragraph of two rows: {:?}", before.text);
+        let right = before.rect[2];
+        text::rewrite_block(&mut doc, 0, 0, Some("Survey and design office\nPlans of the site"), style).unwrap();
+        // Each row's right end (a row may be drawn in several runs).
+        let mut rows: Vec<(f64, f64)> = Vec::new();
+        for l in text::text_lines(&reopen(&doc), 0).unwrap() {
+            match rows.iter_mut().find(|(y, _)| (*y - l.rect[1]).abs() < 2.0) {
+                Some(row) => row.1 = row.1.max(l.rect[2]),
+                None => rows.push((l.rect[1], l.rect[2])),
+            }
+        }
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        for (y, end) in rows {
+            assert!((end - right).abs() < 1.0, "{:?}: the row at {y} ends at {end}, not {right}", style.family);
+        }
+    }
+}
+
+/// Each row's (left start, right end) after a rewrite (a row may be drawn in several runs).
+fn row_extents(doc: &Document) -> Vec<(f64, f64, f64)> {
+    let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    for l in text::text_lines(&reopen(doc), 0).unwrap() {
+        match rows.iter_mut().find(|(y, _, _)| (*y - l.rect[1]).abs() < 2.0) {
+            Some(row) => {
+                row.1 = row.1.min(l.rect[0]);
+                row.2 = row.2.max(l.rect[2]);
+            }
+            None => rows.push((l.rect[1], l.rect[0], l.rect[2])),
+        }
+    }
+    rows
+}
+
+#[test]
+fn a_right_aligned_paragraph_given_a_width_or_an_overlong_word_or_a_stretched_matrix() {
+    let width = |s: &str| {
+        let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
+        r[2] - r[0]
+    };
+    let (top, bottom) = ("Survey office", "Plans and sections of the site");
+    let src = format!("BT /F1 10 Tf 1 0 0 1 {} 700 Tm ({top}) Tj 1 0 0 1 {} 688 Tm ({bottom}) Tj ET", 500.0 - width(top), 500.0 - width(bottom));
+    let times = text::BlockStyle { family: Some((added::Family::Times, false, false)), ..Default::default() };
+
+    // A width alone (the resize handle) keeps the left-aligned layout, on the styled path as on
+    // the single-style one: the rows share one left edge instead of moving to the new box's right.
+    for family in [None, times.family] {
+        let mut doc = text_page(&src);
+        let style = text::BlockStyle { width: Some(300.0), family, ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("Survey and design office\nPlans of the site"), &style).unwrap();
+        let rows = row_extents(&doc);
+        for (y, start, _) in &rows {
+            assert!((start - rows[0].1).abs() < 1.0, "{family:?}: the row at {y} starts at {start}, the first at {}", rows[0].1);
+        }
+    }
+
+    // A word wider than the box keeps the right edge and runs out on the left.
+    let mut doc = text_page(&src);
+    let right = text::text_blocks(&doc, 0).unwrap()[0].rect[2];
+    text::rewrite_block(&mut doc, 0, 0, Some("Survey\nAbcdefghijklmnopqrstuvwxyzabcdefghijklmnop"), &times).unwrap();
+    for (y, _, end) in row_extents(&doc) {
+        assert!((end - right).abs() < 1.0, "the row at {y} ends at {end}, not {right}");
+    }
+
+    // A text matrix stretched horizontally (2 0 0 1) is not taken for right-aligned: the rows
+    // stay within the old box rather than ending past it.
+    let mut doc = text_page("BT /F2 10 Tf 2 0 0 1 380 700 Tm (aaaaaaaaaaaa) Tj 2 0 0 1 220 688 Tm (aaaaaaaaaaaaaaaaaaaaaaaaaaaa) Tj ET");
+    let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+    assert_eq!(before.lines.len(), 2, "one paragraph of two rows: {:?}", before.text);
+    text::rewrite_block(&mut doc, 0, 0, Some("aaaaaa\naaaaaaaaaaaa"), &times).unwrap();
+    for (y, _, end) in row_extents(&doc) {
+        assert!(end <= before.rect[2] + 1.0, "the row at {y} ends at {end}, past {}", before.rect[2]);
+    }
+}
+#[test]
+fn right_alignment_is_not_inferred_for_sheared_mirrored_or_mid_line_text() {
+    let times = text::BlockStyle { family: Some((added::Family::Times, false, false)), ..Default::default() };
+    let (a12, a28) = ("a".repeat(12), "a".repeat(28));
+    // Sheared rows, and rows drawn right to left by a negative horizontal scale, whose boxes end
+    // at one right edge: rewritten in the source style and in Times, no row ends past that edge.
+    for src in [
+        format!("BT /F2 10 Tf 1 0 0.6 0.8 440 700 Tm ({a12}) Tj 1 0 0.6 0.8 360 688 Tm ({a28}) Tj ET"),
+        format!("BT /F2 10 Tf -100 Tz 1 0 0 1 500 700 Tm ({a12}) Tj 1 0 0 1 500 688 Tm ({a28}) Tj ET"),
+        format!("BT /F2 10 Tf -8 Tc 1 0 0 1 500 700 Tm ({a12}) Tj 1 0 0 1 500 688 Tm ({a28}) Tj ET"),
+    ] {
+        for style in [text::BlockStyle::default(), times.clone()] {
+            let mut doc = text_page(&src);
+            let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+            assert_eq!(before.lines.len(), 2, "{src}: {:?}", before.text);
+            text::rewrite_block(&mut doc, 0, 0, Some("aaaaaa\naaaaaaaaaaaa"), &style).unwrap();
+            for (y, _, end) in row_extents(&doc) {
+                assert!(end <= before.rect[2] + 1.0, "{src} {:?}: the row at {y} ends at {end}, past {}", style.family, before.rect[2]);
+            }
+        }
+    }
+    // The end of a paragraph that starts mid-line, with its last row reaching the margin: after
+    // the sentence before it, or after a label whose box takes in the space and so ends a little
+    // past the paragraph's start (a bold label in pdf.js bug1997343.pdf; a larger size here keeps it a
+    // block of its own). It is not right-aligned, and its first row does not move onto the text before it.
+    let width = |s: &str| {
+        let r = text::text_lines(&text_page(&format!("BT /F1 10 Tf 1 0 0 1 72 700 Tm ({s}) Tj ET")), 0).unwrap()[0].rect;
+        r[2] - r[0]
+    };
+    let (start, next) = ("then the second sentence starts", "and runs on to the next row of the text, which reaches back to the left margin here");
+    let x = 500.0 - width(start);
+    for (before, size, end) in [("End of the first one.", 10.0, x - 20.0), ("Theorem 1. ", 12.0, x + 3.8)] {
+        let src = format!(
+            "BT /F1 {size} Tf 1 0 0 1 {} 700 Tm ({before}) Tj ET BT /F1 10 Tf 1 0 0 1 {x} 700 Tm ({start}) Tj 1 0 0 1 {} 688 Tm ({next}) Tj ET",
+            end - width(before) * size / 10.0,
+            500.0 - width(next)
+        );
+        let mut doc = text_page(&src);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let n = blocks.iter().position(|b| b.text.starts_with("then")).unwrap_or_else(|| panic!("{before}: {blocks:#?}"));
+        assert_eq!(blocks[n].rows.len(), 2, "{before}: {:?}", blocks[n].text);
+        let before_end = blocks.iter().filter(|b| b.text.starts_with(&before[..3])).map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max);
+        text::rewrite_block(
+            &mut doc,
+            0,
+            n,
+            Some(
+                "then the second, rather longer sentence starts and runs on to the next row of the text, which reaches back to the left margin here",
+            ),
+            &times,
+        )
+        .unwrap();
+        // The rewritten text on that line starts after the text before it, not over it.
+        for l in text::text_lines(&reopen(&doc), 0).unwrap() {
+            if (l.rect[1] - 697.5).abs() < 3.0 && !l.text.starts_with(&before[..3]) {
+                assert!(l.rect[0] >= before_end - 5.0, "{before}: {:?} starts at {}, the text before ends at {before_end}", l.text, l.rect[0]);
+            }
+        }
+    }
+}
+#[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
     let style = text::BlockStyle { color: Some([1.0, 0.0, 0.0]), ..Default::default() };
