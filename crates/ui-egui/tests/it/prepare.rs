@@ -894,6 +894,50 @@ fn options_tab_sets_flags_alignment_and_defaults() {
 }
 
 #[test]
+fn fields_panel_discloses_incomplete_inspection() {
+    for (roots, admitted) in [("4 0 R", 0), ("4 0 R 38 0 R", 1)] {
+        let mut objs = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{roots}] >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+        ];
+        // One terminal just beyond the inspector's existing nesting limit.
+        for id in 4..37 {
+            objs.push(format!("<< /T (g) /Kids [{} 0 R] >>", id + 1));
+        }
+        objs.extend(["<< /T (deep) /FT /Tx >>".into(), "<< /T (visible) /FT /Tx >>".into()]);
+        let mut h = harness_with("nested.pdf", pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>()));
+        assert!(h.execute("form.fields"));
+        h.run_steps(3);
+        assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().info.fields.len(), admitted);
+        let panel = h.get_by_role_and_label(Role::TabPanel, "Fields");
+        assert!(panel.query_by_role_and_label(Role::Label, &admitted.to_string()).is_none(), "partial count shown as exact");
+        panel.get_by_label_contains("Field inspection is incomplete.");
+        assert!(panel.query_by_label_contains("This document has no form fields.").is_none());
+        if admitted != 0 {
+            h.get_by_label_contains("This document contains interactive form fields.");
+        }
+        assert!(h.execute("file.properties"));
+        h.run_steps(2);
+        h.get_by_label("Advanced").click();
+        h.run_steps(2);
+        h.get_by_label_contains("Unknown (inspection limit)");
+    }
+}
+
+#[test]
+fn fields_panel_title_counts_fields_not_widgets() {
+    let mut h = harness(); // form.pdf has five fields; its radio field has two widgets.
+    assert!(h.execute("form.fields"));
+    h.run_steps(3);
+    assert_eq!(crate::support::right(h.state()), Some(pdfcraft_ui_egui::RightPanel::Fields));
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Fields");
+    let title = panel.get_by_role_and_label(Role::Label, "Fields").rect();
+    let count = panel.get_by_role_and_label(Role::Label, "5").rect();
+    assert!(count.left() >= title.right() && title.y_range().contains(count.center().y), "the field count belongs beside the heading");
+}
+
+#[test]
 fn the_fields_panel_orders_tabs_manually() {
     let mut h = harness();
     h.execute("form.prepare");

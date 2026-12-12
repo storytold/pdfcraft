@@ -250,7 +250,7 @@ fn every_panel_matches_its_snapshot() {
             RightPanel::Comments => "Comments",
             RightPanel::Bookmarks => "Bookmarks",
             RightPanel::Pages => "Page thumbnails",
-            RightPanel::Fields => "Form fields",
+            RightPanel::Fields => "Fields",
             RightPanel::Layers => "Layers",
             RightPanel::Attachments => "Attachments",
             RightPanel::Signatures => "Signatures",

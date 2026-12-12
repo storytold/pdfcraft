@@ -381,7 +381,7 @@ impl PdfCraftApp {
         rows.extend([
             value("Number of pages", i.pages.len().to_string()),
             value("Tagged PDF", yes(i.tagged)),
-            value("Form fields", i.fields.len().to_string()),
+            value("Form fields", i.field_count.map_or_else(|| tl!("Unknown (inspection limit)").to_string(), |n| n.to_string())),
             value("Comments", i.annotations.len().to_string()),
             value("Layers", i.layers.len().to_string()),
             value("Attachments", i.attachments.len().to_string()),
