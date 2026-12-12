@@ -974,6 +974,83 @@ impl Automation {
         }
     }
 
+    pub(crate) fn doc_export_dxf(&mut self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::export::{DxfOptions, DxfUnits, dxf};
+        let doc = self.doc_to_copy(a)?;
+        let pages = match a.opt_ints("pages")? {
+            Some(_) => self.pages(a, "pages")?,
+            None => (0..doc.info.pages.len()).collect(),
+        };
+        if pages.is_empty() {
+            return Err(failed("the document has no pages"));
+        }
+        let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
+        let src = doc.export_source();
+        let resolved = self.resolve(a.str("path")?, true)?;
+        let opts = DxfOptions {
+            units: match a.opt_str("units")?.unwrap_or("mm") {
+                "mm" => DxfUnits::Millimetres,
+                "in" => DxfUnits::Inches,
+                u => return Err(ToolError::InvalidArgs(format!("unknown units {u:?} (expected mm or in)"))),
+            },
+            scale: a.opt_num("scale")?.unwrap_or(1.0),
+            version: parse_dxf_version(a.opt_str("version")?.unwrap_or("r2000"))?,
+            arc_fitting: a.opt_bool("arc_fitting")?.unwrap_or(true),
+            tolerance: a.opt_num("tolerance")?.unwrap_or(0.25),
+            preserve_layers: a.opt_bool("preserve_layers")?.unwrap_or(true),
+            include_text: a.opt_bool("include_text")?.unwrap_or(false),
+        };
+        let multi = pages.len() > 1 || resolved.is_dir();
+        if multi {
+            std::fs::create_dir_all(&resolved).map_err(|e| failed(format!("{}: {e}", resolved.display())))?;
+        }
+        let mut results = Vec::with_capacity(pages.len());
+        for &p in &pages {
+            let exp = dxf(&src, p, &opts).map_err(failed)?;
+            let out_path = if multi { child(&resolved, &format!("{stem}_page_{}.dxf", p + 1)) } else { resolved.clone() };
+            write_atomic(&out_path, &exp.bytes)?;
+            results.push(json!({
+                "page": p + 1,
+                "path": out_path.to_string_lossy(),
+                "bytes": exp.bytes.len(),
+                "width": exp.width,
+                "height": exp.height,
+                "outcome": exp.outcome,
+            }));
+        }
+        Ok(json!({ "count": results.len(), "files": results }))
+    }
+
+    pub(crate) fn doc_extract_vectors(&mut self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::export::{VectorExtractOptions, extract_vectors};
+        let doc = self.doc_to_copy(a)?;
+        let n = doc.info.pages.len();
+        let page = match a.opt_int("page")? {
+            None => 0,
+            Some(p) if p >= 1 && usize::try_from(p - 1).is_ok_and(|i| i < n) => (p - 1) as usize,
+            Some(p) => return Err(ToolError::InvalidArgs(format!("page {p} is out of range: the document has {n} pages"))),
+        };
+        let max_primitives = match a.opt_int("max_primitives")? {
+            None => 500,
+            Some(v) if (1..=5000).contains(&v) => v as usize,
+            Some(_) => return Err(ToolError::InvalidArgs("max_primitives must be from 1 to 5000".into())),
+        };
+        let opts = VectorExtractOptions {
+            summary_only: a.opt_bool("summary_only")?.unwrap_or(false),
+            max_primitives,
+            include_text: a.opt_bool("include_text")?.unwrap_or(true),
+            arc_fitting: a.opt_bool("arc_fitting")?.unwrap_or(true),
+            tolerance: a.opt_num("tolerance")?.unwrap_or(0.25),
+            ..VectorExtractOptions::default()
+        };
+        let extracted = extract_vectors(&doc.export_source(), page, &opts).map_err(failed)?;
+        let mut out = serde_json::to_value(&extracted).map_err(|e| failed(e.to_string()))?;
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("page".into(), json!(page + 1));
+        }
+        Ok(out)
+    }
+
     pub(crate) fn doc_protect(&mut self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::{Algorithm, Changes, Printing, Protection};
         let d = Protection::default();
@@ -1019,5 +1096,23 @@ impl Automation {
         let mut out = self.apply(a, Edit::Protect(p))?;
         out["security"] = security(self.doc(a)?);
         Ok(out)
+    }
+}
+
+fn parse_dxf_version(s: &str) -> Result<pdfcraft_engine::export::DxfVersion> {
+    use pdfcraft_engine::export::DxfVersion;
+    match s.to_ascii_lowercase().as_str() {
+        "r12" => Ok(DxfVersion::R12),
+        "r13" => Ok(DxfVersion::R13),
+        "r14" => Ok(DxfVersion::R14),
+        "r2000" => Ok(DxfVersion::R2000),
+        "r2004" => Ok(DxfVersion::R2004),
+        "r2007" => Ok(DxfVersion::R2007),
+        "r2010" => Ok(DxfVersion::R2010),
+        "r2013" => Ok(DxfVersion::R2013),
+        "r2018" => Ok(DxfVersion::R2018),
+        other => {
+            Err(ToolError::InvalidArgs(format!("unknown version {other:?} (expected r12, r13, r14, r2000, r2004, r2007, r2010, r2013 or r2018)")))
+        }
     }
 }

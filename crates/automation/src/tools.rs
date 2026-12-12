@@ -1664,6 +1664,30 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_export_text", "Export text", "Write the reading-order text of pages to a .txt file (pages separated by form feeds).")
             .cmd("export.text")
             .with(schema(json!({ "doc": doc(), "path": { "type": "string" }, "pages": pages("to export (default: all)") }), &["doc", "path"])),
+        t("doc_export_dxf", "Export pages to DXF", "Export page vector paths (lines, polylines, circles, circular arcs, splines) to ASCII DXF CAD files. Preserves PDF OCG layers as DXF LAYER entries by default, converts PDF coordinates from points to mm or inches, and optionally emits DXF TEXT entities. Pass a .dxf file path for one page or an output directory path when exporting multiple pages (`<stem>_page_<n>.dxf`).")
+            .with(schema(json!({
+                "doc": doc(),
+                "path": path_arg(),
+                "pages": pages("to export (default: all)"),
+                "units": { "type": "string", "enum": ["mm", "in"], "default": "mm", "description": "Target DXF drawing units ($INSUNITS)." },
+                "scale": { "type": "number", "description": "Positive drawing scale multiplier after unit conversion (default 1.0)." },
+                "version": { "type": "string", "enum": ["r12", "r13", "r14", "r2000", "r2004", "r2007", "r2010", "r2013", "r2018"], "default": "r2000", "description": "Target DXF version." },
+                "preserve_layers": { "type": "boolean", "default": true, "description": "Map PDF Optional Content Group (/OC) layers onto DXF LAYER names." },
+                "include_text": { "type": "boolean", "default": false, "description": "Export PDF text runs as DXF TEXT entities." },
+                "arc_fitting": { "type": "boolean", "default": true, "description": "Fit circular Bezier curves to DXF CIRCLE and ARC entities." },
+                "tolerance": { "type": "number", "description": "Curve fitting tolerance in PDF points (default 0.25)." },
+            }), &["doc", "path"])),
+        t("doc_extract_vectors", "Extract vector geometry and layers", "Extract structured vector primitives (polylines, circles, arcs, splines, optional text) and per-layer entity counts from one page in PDF points (display space, origin bottom-left).")
+            .ro()
+            .with(schema(json!({
+                "doc": doc(),
+                "page": { "type": "integer", "minimum": 1, "description": "1-based page number (default 1)." },
+                "summary_only": { "type": "boolean", "default": false, "description": "Return only page dimensions, layer summary, and entity counts without individual primitives." },
+                "max_primitives": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "Maximum number of primitives returned in `primitives` (default 500)." },
+                "include_text": { "type": "boolean", "default": true, "description": "Include decoded text runs in the extracted vector summary and primitives." },
+                "arc_fitting": { "type": "boolean", "default": true, "description": "Fit circular Bezier curves to circle/arc primitives." },
+                "tolerance": { "type": "number", "description": "Curve fitting tolerance in PDF points (default 0.25)." },
+            }), &["doc"])),
         t(
             "fill_sign_add",
             "Fill & Sign: type text or place a mark",
