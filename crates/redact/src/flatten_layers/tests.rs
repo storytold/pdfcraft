@@ -3,6 +3,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Document, ObjRef, Object, SaveOptions, write_full};
 use pdfcraft_testkit::{Pdf, stream_obj as stream};
 
+use super::membership::MAX_MEMBERS;
 use super::*;
 
 /// One page drawing a line in no layer, one in the layer "Notes" (5) and one in the layer
@@ -978,20 +979,42 @@ fn null_members_are_ignored_and_a_membership_without_layers_shows() {
 
 #[test]
 fn a_membership_that_cant_be_evaluated_refuses() {
-    // An unknown policy, a member no layer list holds, and a deleted member the page pass would
-    // count as on, which here would turn its verdict.
-    for m in ["/OCGs [5 0 R] /P /Most", "/OCGs [8 0 R]", "/OCGs [6 0 R 99 0 R] /P /AllOff"] {
-        let mut doc = membership(&format!("<< /Type /OCMD {m} >>"));
-        if m.contains("8 0 R") {
-            doc = Layered {
-                props: "<< /M 7 0 R >>",
-                contents: stream("", b"/OC /M BDC 0 0 m 7 7 l S EMC"),
-                extra: vec![format!("<< /Type /OCMD {m} >>").into_bytes(), b"<< /Type /OCG /Name (Unlisted) >>".to_vec()],
-                ..Default::default()
-            }
-            .build();
-        }
-        refused_unchanged(doc, |e| matches!(e, RedactError::LayerMembership));
+    // An unknown policy, a member written inline, more members than are read, and a deleted member
+    // the page pass would count as on, which here would turn its verdict.
+    let too_many = format!("/OCGs [{}]", "5 0 R ".repeat(MAX_MEMBERS + 1));
+    for m in ["/OCGs [5 0 R] /P /Most", "/OCGs << /Type /OCG /Name (Inline) >>", &too_many, "/OCGs [6 0 R 99 0 R] /P /AllOff"] {
+        refused_unchanged(membership(&format!("<< /Type /OCMD {m} >>")), |e| matches!(e, RedactError::LayerMembership));
+    }
+}
+
+#[test]
+fn a_membership_naming_a_layer_no_list_holds_refuses() {
+    let doc = Layered {
+        props: "<< /M 7 0 R >>",
+        contents: stream("", b"/OC /M BDC 0 0 m 7 7 l S EMC"),
+        extra: vec![b"<< /Type /OCMD /OCGs [8 0 R] >>".to_vec(), b"<< /Type /OCG /Name (Unlisted) >>".to_vec()],
+        ..Default::default()
+    }
+    .build();
+    refused_unchanged(doc, |e| matches!(e, RedactError::LayerMembership));
+}
+
+#[test]
+fn as_many_members_as_are_read_are_evaluated() {
+    let mut doc = membership(&format!("<< /Type /OCMD /OCGs [{}] /P /AllOn >>", "5 0 R ".repeat(MAX_MEMBERS)));
+    flatten_layers(&mut doc).unwrap();
+    assert!(page_ops(&doc).iter().any(|o| o == "7 7 l"));
+}
+
+#[test]
+fn a_single_deleted_member_is_ignored_where_the_page_pass_agrees() {
+    // The page pass counts it as on, which AnyOn and AllOn read as shown, as a membership without
+    // layers is.
+    for p in ["AnyOn", "AllOn"] {
+        let mut doc = membership(&format!("<< /Type /OCMD /OCGs 99 0 R /P /{p} >>"));
+        flatten_layers(&mut doc).unwrap();
+        let ops = page_ops(&doc);
+        assert!(["7 7 l", "8 8 l"].iter().all(|l| ops.iter().any(|o| o == l)), "{p}: {ops:?}");
     }
 }
 
@@ -1003,7 +1026,7 @@ fn draft_not_printing(rule: bool) -> Layered {
 
 #[test]
 fn all_on_over_two_visible_layers_flattens_and_names_the_layer_not_printing() {
-    let mut doc = membership_in(draft_not_printing(false), "<< /Type /OCMD /OCGs [5 0 R 6 0 R] /P /AllOn >>");
+    let mut doc = membership_in(draft_not_printing(true), "<< /Type /OCMD /OCGs [5 0 R 6 0 R] /P /AllOn >>");
     let done = flatten_layers(&mut doc).unwrap();
     assert_eq!(done.not_printing, ["DraftLayer"], "the kept layer set not to print is named");
     let ops = page_ops(&doc);
@@ -1019,4 +1042,33 @@ fn flattened_as_printed_drops_a_layer_set_not_to_print() {
     let done = flatten_layers_as(&mut printed, FlattenAs::Printed).unwrap();
     assert_eq!((done.hidden, done.not_printing.len()), (1, 0), "{done:?}");
     merged_as_expected(&printed);
+}
+
+#[test]
+fn print_usage_counts_only_through_a_print_rule() {
+    for rule in [false, true] {
+        let mut viewed = draft_not_printing(rule).build();
+        let named: &[&str] = if rule { &["DraftLayer"] } else { &[] };
+        assert_eq!(flatten_layers(&mut viewed).unwrap().not_printing, named, "rule {rule}");
+        let mut printed = draft_not_printing(rule).build();
+        let done = flatten_layers_as(&mut printed, FlattenAs::Printed).unwrap();
+        assert_eq!(done.hidden, usize::from(rule), "rule {rule}: {done:?}");
+        assert_eq!(page_ops(&printed).iter().any(|o| o == "9 9 l"), !rule, "rule {rule}");
+    }
+}
+
+#[test]
+fn printed_applies_the_print_rules_over_what_the_view_rules_show() {
+    // Draft (6) is off by /OFF and its View rule turns it on. Its Print rule then leaves it on (no
+    // PrintState) or turns it off.
+    let d = "<< /OFF [6 0 R] /AS [<< /Event /View /Category [/View] /OCGs [6 0 R] >> << /Event /Print /Category [/Print] /OCGs [6 0 R] >>] >>";
+    for (print, printed_shows) in [("<< /Subtype /Print >>", true), ("<< /PrintState /OFF >>", false)] {
+        let draft = format!("<< /Type /OCG /Name (DraftLayer) /Usage << /View << /ViewState /ON >> /Print {print} >> >>").leak();
+        let mut viewed = Layered { d, draft, ..Default::default() }.build();
+        let done = flatten_layers(&mut viewed).unwrap();
+        assert_eq!((done.hidden, done.not_printing.is_empty()), (0, printed_shows), "{print}: {done:?}");
+        let mut printed = Layered { d, draft, ..Default::default() }.build();
+        flatten_layers_as(&mut printed, FlattenAs::Printed).unwrap();
+        assert_eq!(page_ops(&printed).iter().any(|o| o == "9 9 l"), printed_shows, "{print}");
+    }
 }

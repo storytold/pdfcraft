@@ -6,17 +6,21 @@
 //! Information's page pass (which counts it as on) would read differently, is refused. One written
 //! inline in a page's content whose block that pass removes as hidden is evaluated there, as
 //! Remove Hidden Information evaluates it, and is not refused.
+//!
+//! A layer's state is the default configuration's lists, then its View usage rules, then,
+//! printed, its Print usage rules over those, as a viewer prints (ISO 32000-2 §8.11.4.5). Usage
+//! changes a state only through a rule (`/AS`) that names the layer (§8.11.4.4).
 
 use std::collections::HashSet;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-use super::is_type;
+use super::FlattenAs;
 use crate::RedactError;
-use crate::sanitize::sub;
+use crate::sanitize::{ListedStates, Usage, listed_states, usage_states};
 
 /// The most entries a membership's `/OCGs` may hold.
-const MAX_MEMBERS: usize = 4096;
+pub(super) const MAX_MEMBERS: usize = 4096;
 
 /// The layers' states as flattening reads them.
 pub(super) struct States {
@@ -70,6 +74,14 @@ struct Members {
 }
 
 impl States {
+    /// The states as the document opens, or prints from there (`how`), of the layers `oc`, its
+    /// `/OCProperties`, lists.
+    pub(super) fn at_open(doc: &Document, oc: &Dict, how: FlattenAs) -> Self {
+        let listed =
+            oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default();
+        States { hidden: hidden_at_open(doc, how), listed, hidden_memberships: HashSet::new() }
+    }
+
     /// Whether the `/OC` value `o` hides what it marks.
     pub(super) fn hides(&self, doc: &Document, o: &Object) -> Result<bool, RedactError> {
         if !is_type(doc, o, b"OCMD") {
@@ -128,10 +140,10 @@ impl States {
             match e {
                 Object::Null => {}
                 Object::Ref(r) if self.listed.contains(r) => {
-                    m.layers += 1;
-                    m.on += usize::from(!self.hidden.contains(r));
+                    m.layers = m.layers.saturating_add(1);
+                    m.on = m.on.saturating_add(usize::from(!self.hidden.contains(r)));
                 }
-                Object::Ref(r) if matches!(*doc.get(*r), Object::Null) => m.deleted += 1,
+                Object::Ref(r) if matches!(*doc.get(*r), Object::Null) => m.deleted = m.deleted.saturating_add(1),
                 _ => return None,
             }
         }
@@ -139,18 +151,56 @@ impl States {
     }
 }
 
-/// The names of the layers in `kept` set not to print (`/Usage /Print /PrintState /OFF`), sorted.
+/// The layers hidden as the document opens: those the lists leave off, then each one a View
+/// usage rule names takes its ViewState, then, printed, each one a Print usage rule names its
+/// PrintState.
+fn hidden_at_open(doc: &Document, how: FlattenAs) -> HashSet<ObjRef> {
+    let Some(ListedStates { all, hidden, d }) = listed_states(doc) else { return HashSet::new() };
+    let mut hidden: HashSet<ObjRef> = hidden.into_iter().collect();
+    let mut rules = usage_states(doc, &d, &all, Usage::View, |_| true);
+    if how == FlattenAs::Printed {
+        rules.extend(usage_states(doc, &d, &all, Usage::Print, |_| true));
+    }
+    for (g, on) in rules {
+        if on {
+            hidden.remove(&g);
+        } else {
+            hidden.insert(g);
+        }
+    }
+    hidden
+}
+
+/// The names of the layers in `kept` that a Print usage rule turns off (their `/Usage /Print
+/// /PrintState` is OFF and a rule for the Print event in the Print category names them), sorted.
 pub(super) fn not_printing(doc: &Document, kept: impl Iterator<Item = ObjRef>) -> Vec<String> {
+    let Some(ListedStates { all, d, .. }) = listed_states(doc) else { return Vec::new() };
+    let off: HashSet<ObjRef> = usage_states(doc, &d, &all, Usage::Print, |_| true).into_iter().filter(|(_, on)| !on).map(|(g, _)| g).collect();
     let mut out: Vec<String> = kept
-        .filter_map(|g| {
-            let layer = doc.get(g).as_dict().cloned()?;
-            let print = sub(doc, &sub(doc, &layer, b"Usage")?, b"Print")?;
-            (print.name(b"PrintState") == Some(b"OFF")).then(|| match layer.get(b"Name").map(|n| doc.resolve(n)).as_deref() {
+        .filter(|g| off.contains(g))
+        .map(|g| {
+            let name = doc.get(g).as_dict().and_then(|l| l.get(b"Name").cloned());
+            match name.as_ref().map(|n| doc.resolve(n)).as_deref() {
                 Some(Object::String(s)) => crate::metadata::text_string(s),
                 _ => String::new(),
-            })
+            }
         })
         .collect();
     out.sort();
     out
+}
+
+/// Is `o`, followed through references, a dictionary whose `/Type` is `name`?
+pub(super) fn is_type(doc: &Document, o: &Object, name: &[u8]) -> bool {
+    let o = crate::resolve_chain(doc, o);
+    match &*o {
+        Object::Dict(d) => has_name(doc, d, b"Type", name),
+        Object::Stream(s) => has_name(doc, &s.dict, b"Type", name),
+        _ => false,
+    }
+}
+
+/// Is `d`'s `key`, followed through references, the name `name`?
+pub(super) fn has_name(doc: &Document, d: &Dict, key: &[u8], name: &[u8]) -> bool {
+    d.get(key).is_some_and(|t| crate::resolve_chain(doc, t).as_name() == Some(name))
 }

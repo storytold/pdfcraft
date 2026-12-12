@@ -7,9 +7,9 @@
 //! `/Usage /View /ViewState`, ON or OFF, whatever the lists say (ISO 32000-1 §8.11.4.4). Zoom,
 //! User and Language usage give no state at open. [`flatten_layers_as`] with [`FlattenAs::Printed`]
 //! then applies the rules for the Print event in the Print category, with their `/PrintState`
-//! (§8.11.4.5); otherwise print usage is not read, and a kept layer set not to print
-//! (`/PrintState /OFF`) prints once merged: [`Flattened::not_printing`] names those. Export usage
-//! is not read. A membership dictionary is evaluated by its policy ([`membership`]). Then:
+//! over those, as a viewer prints (§8.11.4.5). Otherwise a kept layer such a rule would turn off
+//! prints once merged: [`Flattened::not_printing`] names those. Usage no rule names is not read,
+//! nor is Export usage. A membership dictionary is evaluated by its policy ([`membership`]). Then:
 //!
 //! - hidden layers' content is removed by Remove Hidden Information's page pass
 //!   ([`crate::sanitize`]), and their marked blocks in every other content stream (forms,
@@ -61,10 +61,10 @@ use pdfcraft_content::{Op, Pieces, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use left::refuse_layer_blocks_left;
-use membership::{States, not_printing};
+use membership::{States, has_name, is_type, not_printing};
 
 use crate::hidden_block::{Residue, is_show};
-use crate::sanitize::{LayerPass, ListedStates, Usage, catalog, content_pass_with, listed_states, sub, usage_states};
+use crate::sanitize::{LayerPass, catalog, content_pass_with, sub};
 use crate::{RedactError, annots_of};
 
 /// What [`flatten_layers`] did.
@@ -74,8 +74,8 @@ pub struct Flattened {
     pub visible: usize,
     /// Layers that were hidden, whose content was removed.
     pub hidden: usize,
-    /// The names of the visible layers kept that were set not to print (`/Usage /Print
-    /// /PrintState /OFF`): their content now prints.
+    /// The names of the visible layers kept that a Print usage rule (`/AS`) turns off when
+    /// printing (`/Usage /Print /PrintState /OFF`): their content now prints.
     pub not_printing: Vec<String>,
 }
 
@@ -85,7 +85,8 @@ pub enum FlattenAs {
     /// Those shown as the document opens on screen.
     #[default]
     Viewed,
-    /// Those shown when it is printed from there.
+    /// Those shown when it is printed from there: a viewer applies the Print usage rules over
+    /// what it shows (ISO 32000-2 §8.11.4.5).
     Printed,
 }
 
@@ -118,9 +119,7 @@ pub fn flatten_layers_as(doc: &mut Document, how: FlattenAs) -> Result<Flattened
 fn flatten(doc: &mut Document, how: FlattenAs) -> Result<Flattened, RedactError> {
     let Some((root, cat)) = catalog(doc) else { return Ok(Flattened::default()) };
     let Some(oc) = sub(doc, &cat, b"OCProperties") else { return Ok(Flattened::default()) };
-    let listed: HashSet<ObjRef> =
-        oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default();
-    let mut states = States { hidden: hidden_at_open(doc, how), listed, hidden_memberships: HashSet::new() };
+    let mut states = States::at_open(doc, &oc, how);
     states.read_memberships(doc)?;
     let hidden = &states;
     let listed = &states.listed;
@@ -147,41 +146,6 @@ fn flatten(doc: &mut Document, how: FlattenAs) -> Result<Flattened, RedactError>
     refuse_layer_blocks_left(doc)?;
     doc.require_full_save_with_new_id();
     Ok(done)
-}
-
-/// The layers hidden as the document opens (module docs): those the lists leave off, then each
-/// one a View usage rule names takes its ViewState, then, printed, each one a Print usage rule
-/// names its PrintState.
-fn hidden_at_open(doc: &Document, how: FlattenAs) -> HashSet<ObjRef> {
-    let Some(ListedStates { all, hidden, d }) = listed_states(doc) else { return HashSet::new() };
-    let mut hidden: HashSet<ObjRef> = hidden.into_iter().collect();
-    let mut rules = usage_states(doc, &d, &all, Usage::View, |_| true);
-    if how == FlattenAs::Printed {
-        rules.extend(usage_states(doc, &d, &all, Usage::Print, |_| true));
-    }
-    for (g, on) in rules {
-        if on {
-            hidden.remove(&g);
-        } else {
-            hidden.insert(g);
-        }
-    }
-    hidden
-}
-
-/// Is `o`, followed through references, a dictionary whose `/Type` is `name`?
-fn is_type(doc: &Document, o: &Object, name: &[u8]) -> bool {
-    let o = crate::resolve_chain(doc, o);
-    match &*o {
-        Object::Dict(d) => has_name(doc, d, b"Type", name),
-        Object::Stream(s) => has_name(doc, &s.dict, b"Type", name),
-        _ => false,
-    }
-}
-
-/// Is `d`'s `key`, followed through references, the name `name`?
-fn has_name(doc: &Document, d: &Dict, key: &[u8], name: &[u8]) -> bool {
-    d.get(key).is_some_and(|t| crate::resolve_chain(doc, t).as_name() == Some(name))
 }
 
 /// Is `o` a layer or a membership: a dictionary of `/Type /OCG` or `/OCMD`, or one `/OCGs` lists?

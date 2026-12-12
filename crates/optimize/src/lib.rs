@@ -243,7 +243,7 @@ pub struct Settings {
     /// hidden information; [`optimize`] alone leaves layers as they are.
     pub flatten_layers: bool,
     /// With [`Settings::flatten_layers`], keep the layers shown when printing instead of on
-    /// screen (their print usage applied), so a layer set not to print is removed.
+    /// screen (the Print usage rules applied over those), so a layer they turn off is removed.
     pub flatten_layers_as_printed: bool,
 }
 

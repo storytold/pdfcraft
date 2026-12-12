@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{SaveOptions, write_full};
+use pdfcraft_redact::flatten_layers::{FlattenAs, flatten_layers_as};
 
 use crate::{DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
 
@@ -122,7 +123,6 @@ impl OptimizeJob {
         // so the merged content is what gets optimized.
         let flattened = if settings.flatten_layers {
             step(OptimizeStage::Discarding)?;
-            use pdfcraft_redact::flatten_layers::{FlattenAs, flatten_layers_as};
             flatten_layers_as(&mut cos, if settings.flatten_layers_as_printed { FlattenAs::Printed } else { FlattenAs::Viewed })?
         } else {
             Default::default()
