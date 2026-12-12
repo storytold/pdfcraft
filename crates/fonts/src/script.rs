@@ -139,6 +139,89 @@ pub fn face_has(bytes: &[u8], ch: char) -> bool {
     FontRef::new(bytes).is_ok_and(|font| font.charmap().map(ch).is_some())
 }
 
+/// The characters the face in `bytes` draws ink for: those of its character map whose glyph has an
+/// outline. A subset keeps character-map entries for glyphs it dropped, and those draw nothing.
+/// Looks at no more than `limit` entries; empty when `bytes` is not a font.
+pub fn face_inked_chars(bytes: &[u8], limit: usize) -> std::collections::HashSet<char> {
+    /// Whether an outline draws any segment.
+    struct Ink(bool);
+    impl OutlinePen for Ink {
+        fn move_to(&mut self, _: f32, _: f32) {}
+        fn line_to(&mut self, _: f32, _: f32) {
+            self.0 = true;
+        }
+        fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {
+            self.0 = true;
+        }
+        fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
+            self.0 = true;
+        }
+        fn close(&mut self) {}
+    }
+    let Ok(font) = FontRef::new(bytes) else { return std::collections::HashSet::new() };
+    let outlines = font.outline_glyphs();
+    font.charmap()
+        .mappings()
+        .take(limit)
+        .filter_map(|(code, gid)| {
+            let ch = char::from_u32(code)?;
+            let mut ink = Ink(false);
+            outlines.get(gid)?.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut ink).ok()?;
+            ink.0.then_some(ch)
+        })
+        .collect()
+}
+
+/// A kind of character a stand-in face is fitted for. A face of another design draws its letters
+/// and digits at another height for the same font size, so a stand-in glyph set at the size of
+/// the text around it stands taller or shorter than its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FitKind {
+    Hebrew,
+    Digit,
+}
+
+impl FitKind {
+    /// The kind `ch` is, if a stand-in for it is fitted.
+    pub fn of(ch: char) -> Option<Self> {
+        match ch {
+            '0'..='9' => Some(Self::Digit),
+            '\u{05D0}'..='\u{05EA}' => Some(Self::Hebrew),
+            _ => None,
+        }
+    }
+
+    /// The characters whose tops say how tall the kind stands: every digit, and the Hebrew letters
+    /// but lamed, which rises above the others.
+    pub fn references(self) -> impl Iterator<Item = char> {
+        let (first, last) = match self {
+            Self::Digit => ('0', '9'),
+            Self::Hebrew => ('\u{05D0}', '\u{05EA}'),
+        };
+        (first..=last).filter(|c| *c != 'ל')
+    }
+}
+
+/// How far above the baseline the outline of `ch` reaches in the face in `bytes`, in ems. `None`
+/// for a character the face has no outline for.
+pub fn glyph_top(bytes: &[u8], ch: char) -> Option<f64> {
+    let glyph = glyph_in_face(bytes, ch).ok().filter(|glyph| !glyph.contours.is_empty())?;
+    Some(glyph.bbox[3]).filter(|top| top.is_finite() && *top > 0.0)
+}
+
+/// The least and most a stand-in is scaled: past these the tops read are not two designs of one
+/// letter, and the stand-in is left as it is.
+const FIT_RANGE: std::ops::RangeInclusive<f64> = 0.5..=2.0;
+
+/// The scale at which the face in `stand_in` draws characters of `kind` as tall as the text they
+/// stand in, whose fonts draw a character up to `source_top` ems: the middle one of the ratios of
+/// the characters both draw. 1 when they share none.
+pub fn stand_in_fit(kind: FitKind, source_top: impl Fn(char) -> Option<f64>, stand_in: &[u8]) -> f64 {
+    let mut ratios: Vec<f64> = kind.references().filter_map(|c| Some(source_top(c)? / glyph_top(stand_in, c)?)).filter(|r| r.is_finite()).collect();
+    ratios.sort_by(f64::total_cmp);
+    ratios.get(ratios.len() / 2).copied().filter(|fit| FIT_RANGE.contains(fit)).unwrap_or(1.0)
+}
+
 /// Return one glyph of `face` (a craft-fonts face), bounded so hostile replacement text cannot
 /// allocate unbounded outline data.
 pub fn craft_glyph(face: &crate::EmbeddedFace, ch: char) -> Result<GlyphOutline, GlyphError> {
@@ -272,6 +355,29 @@ pub fn script_outline(text: &str) -> ScriptOutline {
 
 #[cfg(test)]
 mod tests {
+    /// A character the character map lists but whose glyph draws nothing (as a subset leaves the
+    /// glyphs it dropped) is not inked; a letter with an outline is.
+    #[test]
+    fn a_mapped_glyph_without_an_outline_draws_no_ink() {
+        let inked = super::face_inked_chars(crate::INTER_REGULAR, usize::MAX);
+        assert!(super::face_has(crate::INTER_REGULAR, ' '), "the space is mapped");
+        assert!(!inked.contains(&' ') && inked.contains(&'A') && inked.contains(&'8'), "{} inked", inked.len());
+        assert!(super::face_inked_chars(b"not a font", usize::MAX).is_empty());
+    }
+
+    /// A stand-in face is scaled by how much shorter the text's own digits stand than its own, and
+    /// left as it is where the two share no character to compare.
+    #[test]
+    fn a_stand_in_is_fitted_to_the_height_of_the_text_it_stands_in() {
+        use super::{FitKind, glyph_top, stand_in_fit};
+        let own = |c: char| glyph_top(crate::INTER_REGULAR, c);
+        let same = stand_in_fit(FitKind::Digit, own, crate::INTER_REGULAR);
+        let shorter = stand_in_fit(FitKind::Digit, |c| own(c).map(|top| top * 0.75), crate::INTER_REGULAR);
+        assert!((same - 1.0).abs() < 1e-9 && shorter < same && shorter > 0.5, "{same} {shorter}");
+        assert_eq!(stand_in_fit(FitKind::Digit, |_| None, crate::INTER_REGULAR), 1.0);
+        assert_eq!(glyph_top(crate::INTER_REGULAR, ' '), None);
+    }
+
     #[test]
     fn long_names_keep_every_glyph_with_bounded_outline_work() {
         let text = "Alexandria Catherine Elizabeth Montgomery-Wellington";

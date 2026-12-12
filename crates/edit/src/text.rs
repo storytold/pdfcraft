@@ -52,8 +52,8 @@ use blocks::{kept_words, paragraph_separator, row_break};
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
 use editor::{builtin_thai_choice, layout_draft};
 use fallback::{
-    MAX_TYPE3_GLYPHS, Type3Glyph, fallback_face, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font, source_encodes,
-    source_family, source_program, source_show, source_space, source_width, type3_faces, type3_glyph, write_type3_glyphs,
+    MAX_TYPE3_GLYPHS, Type3Glyph, fallback_face, needs_type3, no_fallback_font, no_glyph_for, same_base_font, same_font, source_draws,
+    source_encodes, source_family, source_program, source_show, source_space, source_width, type3_faces, type3_glyph, write_type3_glyphs,
 };
 #[cfg(test)]
 pub(crate) use fallback::{SOURCE_SPACE_CALLS, take_source_character_measurements};
@@ -400,5 +400,30 @@ mod tests {
         other.set(b"Subtype".to_vec(), Object::name("Type3"));
         other.set(b"Name".to_vec(), Object::name("PCHebrewX"));
         assert!(!is_type3_fallback(&other));
+    }
+
+    /// A generated font's box encloses every glyph it draws, a stand-in drawn larger or wider than
+    /// its face has it included (ISO 32000-2 §9.6.4).
+    #[test]
+    fn a_generated_font_box_encloses_each_glyph() {
+        static HEBR: &[&str] = &["Hebr"];
+        let face = EmbeddedFace { family: "FakeHebrew", style: "Regular", scripts: HEBR, index: 0, bytes: b"", role: None };
+        let glyph = |code, ch, d1: &str| Type3Glyph { code, ch, path: format!("{d1} d1\nf\n").into_bytes(), width: 0.5 };
+        let mut doc = Document::new_empty();
+        let mut fonts = Dict::new();
+        let boxes = [[-40.0, -20.0, 1150.0, 300.0], [0.0, -420.0, 300.0, 1260.5]];
+        let name = add_type3_font(
+            &mut doc,
+            &mut fonts,
+            &face,
+            true,
+            vec![glyph(1, 'א', "1100 0 -40 -20 1150 300"), glyph(2, 'ב', "300 0 0 -420 300 1260.5")],
+        );
+        let font = fonts.get(name.as_bytes()).and_then(Object::as_dict).cloned().unwrap_or_default();
+        let bbox: Vec<f64> = font.get(b"FontBBox").and_then(Object::as_array).into_iter().flatten().filter_map(Object::as_f64).collect();
+        let [l, b, r, t] = bbox[..] else { panic!("{bbox:?}") };
+        for [gl, gb, gr, gt] in boxes {
+            assert!(l <= gl && b <= gb && r >= gr && t >= gt, "{bbox:?} does not enclose {:?}", [gl, gb, gr, gt]);
+        }
     }
 }
