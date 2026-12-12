@@ -2785,3 +2785,112 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
 }
+
+/// #9550: Undo and Redo while typing in a form field step through the focused field's own typing
+/// before reaching previously committed fields in the document history.
+#[test]
+fn undo_and_redo_while_typing_in_a_form_field_act_on_the_field_first() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (first) /Rect [20 340 260 362] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (second) /Rect [20 290 260 312] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (third) /Rect [20 240 260 262] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]);
+    let mut h = harness_with_bytes("three-fields.pdf", bytes);
+
+    click_field(&mut h, "first", 0);
+    h.event(egui::Event::Text("Alice".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(value(&h, "first"), ["Alice"]);
+
+    h.event(egui::Event::Text("Bob".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(value(&h, "second"), ["Bob"]);
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("third"));
+
+    h.event(egui::Event::Text("Charlie".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Charli"));
+
+    // First Undo restores the deleted character in `third`; earlier fields stay intact.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| (f.name.as_str(), f.text.as_str())), Some(("third", "Charlie")));
+    assert_eq!((value(&h, "first"), value(&h, "second")), (vec!["Alice".to_string()], vec!["Bob".to_string()]));
+
+    // Second Undo reverts the typed run in `third` back to empty; earlier fields still stay intact.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| (f.name.as_str(), f.text.as_str())), Some(("third", "")));
+    assert_eq!((value(&h, "first"), value(&h, "second")), (vec!["Alice".to_string()], vec!["Bob".to_string()]));
+
+    // Redo (keyboard and menu) restores the in-box steps without touching document history.
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Charlie"));
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+    assert!(h.execute("edit.redo"), "Redo is enabled for the field's own undone step");
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Charli"));
+
+    // Undoing past the field's initial text steps into document history and undoes `second`.
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(""));
+    assert_eq!(value(&h, "second"), ["Bob"]);
+
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!(value(&h, "second").is_empty(), "once the open field has no typing left to undo, Undo reaches the earlier field");
+    assert_eq!(value(&h, "first"), ["Alice"]);
+    assert!(h.state().views[0].session.forms.focus.is_none(), "document Undo closes the untouched field editor");
+
+    assert!(h.execute("edit.redo"));
+    h.run_steps(3);
+    assert_eq!(value(&h, "second"), ["Bob"], "Redo then restores the undone field rather than stale in-box typing");
+}
+
+/// #9550: Edit ▸ Undo and Edit ▸ Redo are enabled and act on a form field's own typing even when
+/// the document itself has no committed edits yet, and edits refused by MaxLen add no empty step.
+#[test]
+fn menu_undo_redo_and_max_len_refusal_in_a_form_field() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (code) /MaxLen 3 /Rect [20 340 260 362] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]);
+    let mut h = harness_with_bytes("max-len.pdf", bytes);
+
+    click_field(&mut h, "code", 0);
+    h.event(egui::Event::Text("abc".into()));
+    h.run_steps(2);
+    // Refused by MaxLen: must not record a bogus undo step.
+    h.event(egui::Event::Text("d".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("abc"));
+
+    // Move focus away as clicking the menu bar does.
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
+    assert!(h.execute("edit.undo"), "Undo is enabled for unapplied field typing");
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(""));
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), None);
+
+    assert!(h.execute("edit.redo"), "Redo is enabled for the field's undone typing");
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("abc"));
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_redo(), None);
+}

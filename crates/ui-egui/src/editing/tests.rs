@@ -345,6 +345,7 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
         text: "4500".into(),
         picked: Vec::new(),
         selection: Default::default(),
+        history: crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of("4500".into(), None, Vec::new())),
         list_open: false,
         calendar_open: false,
     });
