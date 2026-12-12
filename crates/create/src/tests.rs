@@ -117,6 +117,9 @@ fn images_made_into_pages_are_held_one_file_at_a_time_however_many_there_are() {
     let (few, many) = (most_held(2), most_held(16));
     assert!(few > 0, "the counter sees the images read");
     assert_eq!(many, few, "sixteen pages hold no more decoded images at once than two");
+    // Equal peaks alone would pass with two files buffered: each one-image PNG is added before
+    // the next is decoded, so no more than one is ever held.
+    assert_eq!(many, 1, "more than one file's pixels were held at once");
 }
 
 #[test]
