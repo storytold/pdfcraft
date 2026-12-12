@@ -1,4 +1,4 @@
-//! Preferences rows apply as they change and persist when the window closes.
+//! Preferences rows wait in the window's draft: OK applies them, Escape drops them.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -11,7 +11,7 @@ const PDF: &[u8] = include_bytes!("../data/form.pdf");
 
 type H = Harness<'static, PdfCraftApp>;
 
-/// One row edit and the app state it must produce immediately.
+/// One row edit and the app state it must produce once applied.
 struct Case {
     name: &'static str,
     page: &'static str,
@@ -45,7 +45,7 @@ fn preferences_shown(h: &H) -> bool {
 }
 
 fn click(h: &mut H, label: &str) {
-    // Preferences is one scrolling page: bring the row into view first.
+    // The shown page scrolls: bring the row into view first.
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).scroll_to_me();
     h.run_steps(3);
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).click();
@@ -69,7 +69,8 @@ fn choose(h: &mut H, row: &str, option: &str) {
 
 /// Replaces the text of the field named `label` through the keyboard, as a user would.
 fn type_into(h: &mut H, label: &str, text: &str) {
-    let role = if label == "Recent files to keep" { egui::accesskit::Role::SpinButton } else { egui::accesskit::Role::TextInput };
+    let spin = ["Recent files to keep", "Custom zoom (%)"].contains(&label);
+    let role = if spin { egui::accesskit::Role::SpinButton } else { egui::accesskit::Role::TextInput };
     h.get_by_role_and_label(role, label).scroll_to_me();
     h.run_steps(3);
     h.get_by_role_and_label(role, label).click();
@@ -159,15 +160,16 @@ fn edited(case: &Case) -> H {
     let mut h = harness();
     h.state_mut().open_preferences();
     h.run_steps(4);
+    crate::support::preferences_page(&mut h, case.page);
     (case.edit)(&mut h);
     h
 }
 
 #[test]
-fn preference_rows_apply_live_and_survive_closing() {
+fn preference_rows_apply_on_ok_and_escape_drops_them() {
     for case in cases() {
         let mut h = edited(&case);
-        assert!((case.applied)(h.state()), "{} ({}): a row applies immediately", case.name, case.page);
+        assert!(!(case.applied)(h.state()), "{} ({}): a row waits for OK", case.name, case.page);
         click(&mut h, "OK");
         h.run_steps(3);
         assert!(!preferences_shown(&h), "{}: OK closes the window", case.name);
@@ -177,6 +179,82 @@ fn preference_rows_apply_live_and_survive_closing() {
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert!(!preferences_shown(&h), "{}: Escape closes the window", case.name);
-        assert!((case.applied)(h.state()), "{}: Escape keeps the change", case.name);
+        assert!(!(case.applied)(h.state()), "{}: Escape drops the change", case.name);
     }
+}
+
+/// Opens Preferences on the Documents and view page, in full screen when `full_screen`.
+fn documents_preferences(full_screen: bool) -> H {
+    let mut h = harness();
+    if full_screen {
+        h.state_mut().set_full_screen(true);
+        h.run_steps(3);
+        assert!(h.state().views[0].presenting());
+    }
+    h.state_mut().open_preferences();
+    h.run_steps(4);
+    crate::support::preferences_page(&mut h, "Documents and view");
+    h
+}
+
+/// The fit and zoom the active document returns to: its saved normal display in full screen, else its own view.
+fn normal_fit_and_zoom(h: &H) -> (pdfcraft_ui_egui::canvas::Fit, f64) {
+    let v = &h.state().views[0];
+    if v.presenting() { (v.normal_display().fit, v.normal_display().zoom) } else { (v.fit(), v.zoom()) }
+}
+
+#[test]
+fn the_last_of_a_zoom_and_a_fit_edit_wins_on_ok() {
+    use pdfcraft_ui_egui::canvas::Fit;
+    for full_screen in [false, true] {
+        // A custom zoom, then a fit: OK keeps the fit.
+        let mut h = documents_preferences(full_screen);
+        type_into(&mut h, "Custom zoom (%)", "150");
+        choose(&mut h, "Default zoom", "Zoom to page level");
+        click(&mut h, "OK");
+        assert_eq!(h.state().view_defaults.fit, Fit::Page, "full screen {full_screen}: the fit is the default");
+        assert_eq!(normal_fit_and_zoom(&h).0, Fit::Page, "full screen {full_screen}: the document takes the fit, not the zoom");
+
+        // A fit, then a custom zoom: OK keeps the zoom.
+        let mut h = documents_preferences(full_screen);
+        choose(&mut h, "Default zoom", "Zoom to page level");
+        type_into(&mut h, "Custom zoom (%)", "150");
+        click(&mut h, "OK");
+        assert_eq!(h.state().view_defaults.fit, Fit::None, "full screen {full_screen}: the custom zoom is the default");
+        assert_eq!(normal_fit_and_zoom(&h), (Fit::None, 1.5), "full screen {full_screen}: the document takes the zoom");
+
+        // A custom zoom, then the saved fit again: the defaults end unchanged in fit, and OK still sets it.
+        let mut h = harness();
+        let saved_fit = h.state().view_defaults.fit;
+        assert_eq!(saved_fit, Fit::Width);
+        h.state_mut().set_option(&egui::Context::default(), "zoom", "50").unwrap();
+        h.run_steps(2);
+        if full_screen {
+            h.state_mut().set_full_screen(true);
+            h.run_steps(3);
+        }
+        assert_eq!(normal_fit_and_zoom(&h).0, Fit::None, "full screen {full_screen}: the document starts on a custom zoom");
+        h.state_mut().open_preferences();
+        h.run_steps(4);
+        crate::support::preferences_page(&mut h, "Documents and view");
+        type_into(&mut h, "Custom zoom (%)", "150");
+        choose(&mut h, "Default zoom", "Fit to width");
+        click(&mut h, "OK");
+        assert_eq!(normal_fit_and_zoom(&h).0, Fit::Width, "full screen {full_screen}: the document takes the saved fit");
+    }
+}
+
+#[test]
+fn apply_keeps_the_window_open_and_cancel_keeps_what_it_applied() {
+    let mut h = documents_preferences(false);
+    let before = h.state().view_defaults;
+    click(&mut h, "Continuous scrolling");
+    click(&mut h, "Apply");
+    assert!(preferences_shown(&h), "Apply keeps the window open");
+    assert_ne!(h.state().view_defaults.continuous, before.continuous, "Apply takes the edit");
+    click(&mut h, "Show gaps between pages");
+    click(&mut h, "Cancel");
+    assert!(!preferences_shown(&h), "Cancel closes the window");
+    assert_ne!(h.state().view_defaults.continuous, before.continuous, "Cancel keeps what Apply took");
+    assert_eq!(h.state().view_defaults.page_gaps, before.page_gaps, "Cancel drops the edit made after Apply");
 }

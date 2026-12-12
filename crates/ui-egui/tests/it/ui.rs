@@ -214,8 +214,9 @@ fn posted_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 /// list's.
 fn pick_preference(h: &mut Harness<'static, PdfCraftApp>, page: Option<&str>, row: &str, option: &str) {
     use egui::accesskit::Role;
-    // Preferences is one scrolling page: `page` needs no opening.
-    let _ = page;
+    if let Some(page) = page {
+        crate::support::preferences_page(h, page);
+    }
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();
         h.run_steps(4);

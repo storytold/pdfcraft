@@ -1,6 +1,7 @@
 //! Preferences ▸ Date format: the pattern Fill & Sign dates use.
 
 use crate::support::AppHarness as _;
+use crate::support::preferences_page;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, pos2};
 use egui_kittest::Harness;
@@ -23,13 +24,6 @@ fn shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
 /// What the Pattern box holds, valid or not.
 fn pattern(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
     h.get_by_role_and_label(Role::TextInput, "Pattern").value()
-}
-
-/// Opens the Preferences page `page`: its entry in the dialog's list, the first thing the dialog names so (the
-/// window's own "Fill & Sign" names another thing, and the open page its heading).
-fn preferences_page(h: &mut Harness<'static, PdfCraftApp>, page: &str) {
-    h.get_by_role(Role::Dialog).query_all_by_label(page).next().expect("the page's entry").click();
-    h.run_steps(3);
 }
 
 fn retype(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
@@ -58,7 +52,7 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
     });
     h.run_steps(4);
     assert_eq!(h.state().session.date_format(), "m/d/yyyy");
-    // The window applies valid changes live and opens again for the next step.
+    // The window applies valid changes on OK and opens again for the next step.
     fn reopen(h: &mut Harness<'static, PdfCraftApp>) {
         h.state_mut().open_preferences();
         h.run_steps(4);
@@ -69,9 +63,9 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
         h.run_steps(3);
     }
     preferences_page(&mut h, "Fill & Sign");
-    // A valid pattern shows a preview of today and applies while it is typed.
+    // A valid pattern shows a preview of today and waits for OK.
     retype(&mut h, "d \\de mmmm yyyy");
-    assert_eq!(h.state().session.date_format(), "d \\de mmmm yyyy", "typing applies the pattern");
+    assert_eq!(h.state().session.date_format(), "m/d/yyyy", "typing alone leaves the pattern in use");
     h.get_by_label_contains("Today: ");
     ok(&mut h);
     assert_eq!(h.state().session.date_format(), "d \\de mmmm yyyy");
@@ -155,6 +149,8 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
         }
     });
     h.run_steps(3);
+    let cs = pdfcraft_ui_egui::i18n::Lang::from_code("cs").unwrap();
+    preferences_page(&mut h, pdfcraft_ui_egui::i18n::tr(cs, "Fill & Sign"));
     let text = |h: &Harness<'static, PdfCraftApp>| h.state().date_text(None).unwrap();
     assert_eq!(text(&h), h.state().session.today_text(None, Some("cs")).unwrap(), "follows the interface (Czech)");
     // The picker offers following the interface first, then the interface languages.
@@ -164,6 +160,7 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
     h.run_steps(2);
     assert_eq!(h.state().session.date_language(), Some("es"), "open live Preferences must not reapply the previous language");
     assert_eq!(text(&h), h.state().session.today_text(None, Some("es")).unwrap());
+    // The open window shows a language set from outside it, so OK keeps it rather than the one it opened with.
     assert!(shows(&h, "Español"));
     h.set_option("date-format", "dd mmmm yyyy").unwrap();
     h.run_steps(2);
@@ -207,6 +204,7 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
         }
     });
     h.run_steps(3);
+    preferences_page(&mut h, "Fill & Sign");
     h.get_by_label_contains("can't be written into the PDF yet");
 
     h.set_option("dialog", "none").unwrap();

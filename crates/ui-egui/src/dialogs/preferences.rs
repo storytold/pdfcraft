@@ -1,4 +1,7 @@
-//! Preferences: the draft the window edits and the model that applies each change to the app.
+//! Preferences: the draft the window edits and the model that applies it to the app.
+//!
+//! The window is staged: edits stay in the draft until OK or Apply, and Cancel or Escape drops them. The
+//! interface language is the one edit shown at once, as a preview; `cancel` installs the saved language again.
 
 use std::sync::{Arc, Mutex};
 
@@ -223,7 +226,7 @@ impl PreferencesSession {
     }
 }
 
-/// Every setting the window edits, copied from the app when the window opens and applied as it changes.
+/// Every setting the window edits, copied from the app when the window opens and applied on OK or Apply.
 #[derive(Clone, PartialEq)]
 struct PrefsDraft {
     language: String,
@@ -368,6 +371,11 @@ impl PdfCraftApp {
         }
     }
 
+    /// The language the interface is drawn in: the open window's pick, which it previews, else the saved one.
+    pub(crate) fn drawn_language(&self) -> Lang {
+        Lang::from_pref(self.preferences.as_ref().map_or(&self.language, |prefs| &prefs.draft.language))
+    }
+
     /// Reflect an external format update without replacing the draft's language.
     pub(crate) fn sync_open_date_format(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
@@ -419,10 +427,11 @@ impl PdfCraftApp {
                 prefs.agents = agents.as_mut();
             }
             PreferencesWindow::new(Bind::bound(state))
-                .mode(PreferencesMode::Live)
-                .layout(PreferencesLayout::Cards)
-                // Production applies each row as it changes, and Escape closes the window with the typing kept.
-                .escape_keeps_typing()
+                // OK, Apply and Cancel: edits wait in the draft, so Cancel and Escape leave the app as it was. Escape
+                // closes the window with a field's typing dropped, which is what a staged window wants.
+                .mode(PreferencesMode::Staged)
+                // A page list beside the shown page, as in the other Craft apps.
+                .layout(PreferencesLayout::Paged)
                 .remember(SaveKey::new("pdfcraft.preferences"))
                 .show(ui, &mut prefs)
         };
@@ -1161,15 +1170,13 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             saved.continuous = defaults.continuous;
         }
-        if changes.always_reset || changes.fit {
+        // A staged window compares only its final draft with the saved defaults, so a zoom edit followed by a fit
+        // choice can leave the fit unchanged: either change sets the final fit, and the zoom only with a custom zoom.
+        if changes.always_reset || changes.fit || changes.zoom {
             saved.fit = defaults.fit;
             if defaults.fit == Fit::None {
                 saved.zoom = defaults.zoom;
             }
-        }
-        if changes.zoom {
-            saved.fit = Fit::None;
-            saved.zoom = defaults.zoom;
         }
     } else {
         // The page view's next pass takes the display, fit and zoom from its state and keeps the current page in view.
@@ -1180,15 +1187,12 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         if changes.always_reset || changes.continuous {
             shown.continuous = defaults.continuous;
         }
-        if changes.always_reset || changes.fit {
+        // As above: either change sets the final fit, and the zoom only with a custom zoom.
+        if changes.always_reset || changes.fit || changes.zoom {
             shown.fit = defaults.fit;
             if defaults.fit == Fit::None {
                 shown.zoom = defaults.zoom;
             }
-        }
-        if changes.zoom {
-            shown.fit = Fit::None;
-            shown.zoom = defaults.zoom;
         }
     }
 }

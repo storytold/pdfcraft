@@ -2955,10 +2955,11 @@ fn the_security_notice_can_be_turned_off_for_good() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::CheckBox, "Show a notice when a document is secured").click();
     h.run_steps(2);
-    assert!(h.state().show_secured_notice);
-    h.key_press(Key::Escape);
+    assert!(!h.state().show_secured_notice, "the row waits for OK");
+    h.get_by_label("OK").click();
     h.run_steps(2);
-    assert!(h.state().dialogs.is_empty(), "Escape closes Preferences");
+    assert!(h.state().show_secured_notice);
+    assert!(h.state().dialogs.is_empty(), "OK closes Preferences");
     h.get_by_label_contains("This document is secured");
     // Scriptable, with a clear refusal for anything else.
     let app = h.state_mut();

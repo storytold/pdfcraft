@@ -241,6 +241,7 @@ fn document_scripts_and_preferences() {
     h.run_steps(2);
     h.state_mut().open_preferences();
     h.run_steps(2);
+    crate::support::preferences_page(&mut h, "JavaScript");
     h.get_by_label("Enable Acrobat JavaScript").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Enable Acrobat JavaScript").click();

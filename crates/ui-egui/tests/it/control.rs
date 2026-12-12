@@ -991,13 +991,20 @@ fn german_preferences_and_search_keep_command_ids() {
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
+    h.run_steps(2);
+    // Preferences is staged: the pick previews the interface and Apply takes it, keeping the window open.
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "en", "the pick previews English");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de", "the pick waits for Apply");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Apply" }));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "en");
     let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "English" }));
     let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
     click_center(&mut h, &c, combo);
     ok(&mut h, &c, "ui.click", json!({ "label": "Deutsch" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "de", "the pick previews German");
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
     for query in ["Dokument teilen", "Split document", "page.split"] {
         ok(&mut h, &c, "ui.command", json!({ "id": "view.palette" }));
         ok(&mut h, &c, "ui.type", json!({ "text": query }));
@@ -1008,6 +1015,34 @@ fn german_preferences_and_search_keep_command_ids() {
         ok(&mut h, &c, "ui.key", json!({ "key": "Escape" }));
     }
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["name"], "doc.pdf");
+}
+
+/// Cancel after a language pick puts back the language that was drawn before and the fonts it
+/// was drawn with, not only the saved language code.
+#[test]
+fn cancel_after_a_language_pick_restores_the_language_and_its_fonts() {
+    if crate::support::skip_without_catalogs("cancel_after_a_language_pick_restores_the_language_and_its_fonts") {
+        return;
+    }
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "ja" }));
+    h.run_steps(2);
+    let stack = |h: &Harness<'static, PdfCraftApp>| h.ctx.fonts(|fonts| fonts.definitions().families[&egui::FontFamily::Proportional].clone());
+    let before = stack(&h);
+    ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
+    h.run_steps(2);
+    let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "日本語" }));
+    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
+    click_center(&mut h, &c, combo);
+    scroll_list_to(&mut h, "English");
+    ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "en", "the pick previews English");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Cancel" }));
+    h.run_steps(2);
+    assert_eq!(pdfcraft_ui_egui::i18n::current().code(), "ja", "Cancel draws the earlier language again");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja", "the saved language never changed");
+    assert_eq!(stack(&h), before, "the earlier language's font order is back");
 }
 
 /// In a Ukrainian interface, Preferences and dialogs show Ukrainian labels, the command palette
@@ -1100,18 +1135,20 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
         click_center(&mut h, &c, combo);
         scroll_list_to(&mut h, next);
         ok(&mut h, &c, "ui.click", json!({ "label": next }));
-        assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
+        h.run_steps(2);
+        // Preferences is staged: each pick previews the interface; OK takes the last one.
+        assert_eq!(pdfcraft_ui_egui::i18n::current().code(), code);
         if code == "zh-hans" {
-            h.run_steps(2);
             h.ctx.fonts(|fonts| {
                 let stack = &fonts.definitions().families[&egui::FontFamily::Proportional];
                 let hans = stack.iter().position(|name| chinese.contains(name)).expect("Chinese fallback");
                 let jpan = stack.iter().position(|name| name.starts_with("BIZ UDPGothic")).expect("Japanese fallback");
-                assert!(hans < jpan, "the new interface language leads the font fallback order: {stack:?}");
+                assert!(hans < jpan, "the previewed interface language leads the font fallback order: {stack:?}");
             });
         }
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja");
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "表示言語" }));
     assert!(prefs["count"].as_u64().unwrap() > 0, "{prefs}");

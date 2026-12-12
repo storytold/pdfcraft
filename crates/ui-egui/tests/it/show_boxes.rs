@@ -130,13 +130,16 @@ fn preferences_turn_the_boxes_on_and_the_choice_is_remembered() {
     let ctx = h.ctx.clone();
     h.state_mut().set_option(&ctx, "dialog", "preferences").unwrap();
     h.run_steps(2);
-    // This category is already selected when Preferences opens; its panel and sidebar
-    // label share the same accessible name.
+    // The row is on the Documents and view page, and Preferences is staged: OK takes the choice.
+    crate::support::preferences_page(&mut h, "Documents and view");
     let checkbox = egui::accesskit::Role::CheckBox;
     h.get_by_role_and_label(checkbox, "Show art, trim and bleed boxes").scroll_to_me();
     h.run_steps(4);
     h.get_by_role_and_label(checkbox, "Show art, trim and bleed boxes").click();
     h.run_steps(2);
+    assert!(!h.state().show_page_boxes, "the choice waits for OK");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
     assert!(h.state().show_page_boxes);
     let saved = h.state().settings_snapshot();
     let mut next = crate::control::new_app();
@@ -152,7 +155,11 @@ fn control_page_box_change_survives_another_open_preference_edit() {
     h.run_steps(2);
     h.state_mut().set_option(&ctx, "page-boxes", "on").unwrap();
     h.run_steps(2);
+    // Preferences is staged: the other edit is taken with OK, which writes the whole draft back.
+    crate::support::preferences_page(&mut h, "Documents and view");
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show form field reminder").click();
     h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
     assert!(h.state().show_page_boxes, "the unrelated preference must not overwrite the control change");
 }
