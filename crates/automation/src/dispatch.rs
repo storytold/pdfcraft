@@ -728,6 +728,7 @@ impl Automation {
                 out["security"] = security(self.doc(&a)?);
                 out
             }
+            "doc_unlock" => self.doc_unlock(&a)?,
             "form_fields" => self.form_fields(&a)?,
             "form_fill" => self.form_fill(&a)?,
             "form_focus" => self.form_focus(&a)?,

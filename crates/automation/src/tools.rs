@@ -1213,6 +1213,19 @@ pub fn tools() -> Vec<ToolDef> {
             .cmd("protect.remove")
             .destructive()
             .with(schema(json!({ "doc": doc() }), &["doc"])),
+        t(
+            "doc_unlock",
+            "Unlock permissions",
+            "Enter the permissions (owner) password of an open restricted document to lift its restrictions for this session. Not an edit (leaves unsaved state and undo history unchanged, and saving keeps owner rights). Unencrypted documents and documents already opened as owner succeed unchanged. Passwords are never echoed back.",
+        )
+        .cmd("protect.unlock")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "password": { "type": "string", "description": "The document's permissions (owner) password." },
+            }),
+            &["doc", "password"],
+        )),
         t("page_replace", "Replace pages", "Replace the content of pages with pages of another PDF (same count). Links, comments, form fields and bookmarks on the original pages stay, as in Acrobat. Undoable.")
             .cmd("page.replace")
             .with(schema(json!({ "doc": doc(), "pages": pages("to replace"), "path": path_arg(), "from_pages": pages("of the other file, in order (default: its first pages)") }), &["doc", "pages", "path"])),
