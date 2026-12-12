@@ -21,7 +21,8 @@
 //! `--control <PORT>` enables the UI control channel (off by default): the app listens on
 //! 127.0.0.1:<PORT> (`0` picks a free one) and asks for the token `--control-token <TOKEN>` or
 //! `--control-token-file <FILE>` gives (or `PDFCRAFT_CONTROL_PORT`, `PDFCRAFT_CONTROL_TOKEN`,
-//! `PDFCRAFT_CONTROL_TOKEN_FILE`). The app doesn't start if it can't listen.
+//! `PDFCRAFT_CONTROL_TOKEN_FILE`). The app doesn't start if it can't listen; once it listens it
+//! prints `pdfcraft: control server listening on 127.0.0.1:<PORT>` to standard error.
 //! Agents then drive it with `pdfcraft-cli ui …`.
 //!
 // PLAN: apps/pdfcraft/Cargo.toml needs `craft = { workspace = true, features = ["automation", "window", "platform", "settings", "host", "ui"] }`; the manifest is not in this set's Files table.
@@ -169,7 +170,7 @@ Options:
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
   --create-images [images…]   put the images in one PDF and ask for the page DPI
   --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
-  --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port)
+  --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
   --page N, --zoom 150, --layout continuous, --theme dark, …
                               view settings applied once the files are open
@@ -761,6 +762,8 @@ fn app_creator<'a>(
             let (requests, listening) =
                 craft::automation::server::listen(*port, token.clone(), host).map_err(|e| format!("--control {port}: {e}"))?;
             launched_control = Some(listening.addr.port());
+            // The bound address, so a caller of `--control 0` learns the port the system picked (#9158).
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: control server listening on {}\n", listening.addr));
             app.attach_control(craft::automation::ControlChannel::new(requests), Some(listening));
         }
         // A nightly lets no agents into the window, nor does a run without a settings folder.
