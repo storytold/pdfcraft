@@ -4577,6 +4577,19 @@ fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
     assert_eq!(at(&page, 5, 5), [255, 255, 255, 255], "kept, the white backdrop paints the page");
 }
 
+/// A scaled page draws its background inside the content placed first, where a new background
+/// is refused: the sheet still loses its backdrop and keeps that background.
+#[test]
+fn the_pages_on_glass_replace_backdrops_on_a_page_with_a_scaled_background() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let page = s.get(id).unwrap().pages_on_glass(None, true).unwrap().render_page(0, 1.0).unwrap();
+    let i = (((page.height - 1 - 5) * page.width + 5) * 4) as usize;
+    assert_eq!(page.rgba[i..i + 4], [255, 0, 0, 255], "the background shows, its backdrop gone");
+}
+
 /// #5785: Update of one header and footer previews the page without that one alone, so a second
 /// header and footer on the same page, which OK keeps, is still drawn in the preview.
 #[test]
@@ -15475,6 +15488,97 @@ fn a_batch_that_applies_redactions_and_copies_a_page_is_refused() {
     // Copying before the redaction is applied puts the mark on the copy too, and both are checked.
     s.apply(id, Edit::Batch { label: "y".into(), edits: vec![copy, apply] }).unwrap();
     assert!(page_texts(&s, id).iter().all(|t| !t.contains("SECRET42")), "{:?}", page_texts(&s, id));
+}
+
+/// A batch that applies redactions and then scales a page is refused whole: the marks are in the
+/// old geometry, so checking them against the scaled page would miss what is under them.
+#[test]
+fn a_batch_that_applies_redactions_and_scales_a_page_is_refused() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let page = one_line_page_with("/Font << /F1 4 0 R >>", "", "BT /F1 16 Tf 20 150 Td (Public words then SECRET42) Tj ET");
+    let id = s.open("batch.pdf", None, Arc::new(page), None).unwrap();
+    mark_shown_text(&mut s, id, "SECRET42");
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let edits = vec![Edit::ApplyRedactions { pages: None }, Edit::ScalePages { pages: vec![0], request }];
+    let refused = s.apply(id, Edit::Batch { label: "x".into(), edits });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("scale pages")), "{refused:?}");
+    assert!(page_texts(&s, id)[0].contains("SECRET42"), "nothing changed");
+    assert_eq!(s.get(id).unwrap().redaction_marks(), 1);
+}
+
+/// Scaling changes the pages' content, so a document that allows page changes alone refuses it,
+/// while still allowing them; its undo label counts the pages scaled, not the entries asked for.
+#[test]
+fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let scale = Edit::ScalePages { pages: vec![0, 0], request };
+    let pages_only = pdfcraft_cos::Permissions { bits: 1 << 10, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &pages_only), Err(EditError::NotPermitted("changes to the document")));
+    assert_eq!(check_permission(&Edit::RotatePages { pages: vec![0], degrees: 90 }, &pages_only), Ok(()));
+    assert_eq!(scale.label().as_str(), "Scale page");
+}
+
+/// A scaling that would leave a page's measuring scale with factors no scale can hold is refused
+/// whole; one that keeps them in range goes ahead.
+#[test]
+fn scaling_that_would_leave_a_measuring_scale_unreadable_is_refused() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 612 300] /Measure << /Type /Measure /Subtype /RL          /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+            .to_string(),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream".to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let request = |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request: request(306.0, 150.0) });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    assert_eq!(s.get(id).unwrap().info.pages[0].width, 612.0, "nothing changed");
+    s.apply(id, Edit::ScalePages { pages: vec![0], request: request(1224.0, 600.0) }).unwrap();
+}
+
+/// An added item on a scaled page becomes page content, drawn where the page now puts it, rather
+/// than staying listed at its old place; the repair log says so. Other pages keep theirs.
+#[test]
+fn scaling_a_page_makes_its_added_items_page_content() {
+    let (mut s, id) = session_with(2);
+    for page in [0, 1] {
+        let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+        s.apply(id, Edit::AddText { page, text }).unwrap();
+    }
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "only the unscaled page's item is still listed");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the text is still on the page");
+    assert!(d.repair_log().iter().any(|l| l.contains("added item")), "{:?}", d.repair_log());
+}
+
+/// An added item whose stream an unscaled page also draws stays listed, and editable, there when
+/// another page drawing it is scaled; the scaled page still shows it, as page content.
+#[test]
+fn scaling_a_page_keeps_an_added_item_it_shares_with_an_unscaled_page() {
+    let (mut s, id) = session_with(2);
+    let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+    s.apply(id, Edit::AddText { page: 0, text }).unwrap();
+    let mut cos = pdfcraft_cos::Document::open(s.save_full_bytes(id).unwrap()).unwrap();
+    let item = pdfcraft_edit::list_added(&cos)[0].obj;
+    let second = &pdfcraft_model::pages(&cos)[1];
+    let (page, own) = (second.obj, second.dict.get(b"Contents").cloned().unwrap());
+    let shared = pdfcraft_cos::Object::Array(vec![own, pdfcraft_cos::Object::Ref(item)]);
+    cos.update_dict(page, |d| d.set(b"Contents".to_vec(), shared)).unwrap();
+    let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("shared.pdf", None, Arc::new(bytes), None).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![0, 1], "both pages draw the item");
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "the unscaled page keeps its item");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the scaled page still shows it");
 }
 
 /// A reset in an opening script reaches a field of a row an earlier opening script added, before

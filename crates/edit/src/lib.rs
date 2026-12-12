@@ -39,7 +39,7 @@ pub enum EditError {
 pub type Rgb = [f64; 3];
 
 pub mod backdrop;
-pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops};
+pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops, replace_backdrops};
 pub use text::strip_subset_tag;
 mod background;
 pub use background::page_background;
