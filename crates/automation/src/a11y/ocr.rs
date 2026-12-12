@@ -334,7 +334,7 @@ impl Automation {
                     .words
                     .iter()
                     .map(|w| {
-                        let suspect = pdfcraft_engine::ocr::is_suspect(w.confidence);
+                        let suspect = pdfcraft_engine::ocr::is_suspect_word(&w.text, w.confidence);
                         if suspect {
                             suspects += 1;
                         }

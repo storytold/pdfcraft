@@ -16,7 +16,7 @@ use craft::ui::primitives::textures::TextureState;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::text::{RunWord, TextField, WordRun, WordState};
 use egui::Rect;
-use pdfcraft_engine::ocr::{OcrPage, is_suspect};
+use pdfcraft_engine::ocr::{OcrPage, is_suspect_word};
 
 use super::screen::Intents;
 use super::{source, suggestions};
@@ -62,7 +62,7 @@ pub(super) fn pages(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
         .show_items(ui, &rows, &mut |key, _| {
             let Some(pg) = v.pages.iter().find(|pg| pg.page == *key) else { return ListRow::spacer() };
             let live = pg.words.iter().filter(|w| !w.text.trim().is_empty()).count();
-            let suspects = pg.words.iter().filter(|w| !w.text.trim().is_empty() && is_suspect(w.confidence)).count();
+            let suspects = pg.words.iter().filter(|w| !w.text.trim().is_empty() && is_suspect_word(&w.text, w.confidence)).count();
             let marked = if pg.skipped.is_some() {
                 format!(" · {}", tl!("skipped"))
             } else if v.review.verified_pages.contains(&pg.page) {

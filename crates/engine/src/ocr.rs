@@ -19,7 +19,7 @@ pub use pdfcraft_ocr::addon_manifest;
 pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
-    StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
+    StrategyOutcome, Word, band_for, is_suspect, is_suspect_word, lines_from_json, low_confidence,
 };
 
 use crate::{DocId, Edit, EditError, Session};
@@ -241,12 +241,13 @@ impl OcrPage {
         (n > 0).then_some((sum / n as f64) as f32)
     }
 
-    /// The words to flag for review: their confidence is in the Low band ([`band_for`]).
+    /// The words to flag for review: their confidence is in the Low band ([`band_for`]), or
+    /// they have no confidence and carry a stand-in `?` ([`is_suspect_word`]).
     /// Excluded are words the caller wants gone — removed words, words in the user dictionary,
     /// skipped words — which is review state, so this reports the indices and the reviewer
     /// filters them.
     pub fn suspects(&self) -> Vec<usize> {
-        self.words.iter().enumerate().filter(|(_, w)| pdfcraft_ocr::is_suspect(w.confidence)).map(|(i, _)| i).collect()
+        self.words.iter().enumerate().filter(|(_, w)| pdfcraft_ocr::is_suspect_word(&w.text, w.confidence)).map(|(i, _)| i).collect()
     }
 }
 
