@@ -9,6 +9,13 @@ rust-version = "1.95"
 [lints]
 workspace = true
 
+[features]
+default = []
+# The live desktop room (RFC-0020, increment 1.24): the window hosts its document on a loopback
+# socket and publishes the room's commits to the cabinet over HTTP. Off by default; without it the
+# app is the single-user editor it was and opens no room.
+collab = []
+
 [dependencies]
 # The framework facade with the crates the UI uses (owed by pdf-hub-w1, which owns this manifest).
 craft = { workspace = true, features = ["ui", "ui-app","draw", "pages", "print", "review", "docpath", "font-catalog", "text", "text-font-picker", "text-find", "font-manager", "theme-store", "imaging", "window", "settings", "platform", "platform-clipboard", "atomic", "automation", "keymap", "menu", "quit", "web-host"] }

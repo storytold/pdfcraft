@@ -1,0 +1,422 @@
+//! The desktop shell's own room: the socket other participants dial and the cabinet they publish to.
+//!
+//! Increments 1.21–1.23 gave the adapter a room loop, its two host transports and the cabinet's
+//! HTTP endpoint, but nothing opened them for a document a person had on screen. This module is
+//! that opening: [`HostConfig`] is what the shell reads from its environment, and [`HostedRoom`]
+//! is one document's room — the loop over a real [`SocketHost`] whose commits [`HttpCabinet`]
+//! posts to the cabinet.
+//!
+//! The room starts from the document the window opened, as a [`Seed`] with no cabinet copy named:
+//! the first commit publishes version 1 with no `expectedVersion`, and a cabinet that already
+//! holds a different copy answers `409`, which the room records as a conflict instead of
+//! publishing over it. A room directory that already has a committed base reopens its own state
+//! and ignores the seed, exactly like the daemon's restart.
+//!
+//! Nothing here runs a timer: [`HostedRoom::pump`] is what the shell calls once per frame, and its
+//! clock is the object's own. The window's local edits are not submitted into the room yet — this
+//! increment opens the room and publishes what its participants committed; the local edit path is
+//! the replica of increment 1.15 and joins the same room in a later increment.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crate::apply::AdapterError;
+use crate::commit::CabinetError;
+use crate::host::{HostDriver, HostTransport, PeerId, Served, SocketHost};
+use crate::http::HttpCabinet;
+use crate::room::{RoomLoop, Seed};
+
+/// The socket the shell hosts the room on, e.g. `127.0.0.1:8790`. Unset means the feature is off.
+pub const LISTEN_VAR: &str = "PDFCRAFT_COLLAB_LISTEN";
+/// The cabinet's identifier of the document, its `fileId`.
+pub const FILE_VAR: &str = "PDFCRAFT_COLLAB_FILE";
+/// Where the room's durable state lives (`CURRENT`, the base, `journal.jsonl`, `CABINET`).
+pub const DATA_VAR: &str = "PDFCRAFT_COLLAB_DATA";
+/// The cabinet's commit endpoint, plain `http://host[:port]/path`.
+pub const CABINET_VAR: &str = "PDFCRAFT_CABINET_URL";
+/// The cabinet's bearer token, when its endpoint asks for one. Never logged.
+pub const TOKEN_VAR: &str = "PDFCRAFT_CABINET_TOKEN";
+
+/// What a shell was configured with: where its room listens, which document it is, where its state
+/// lives, and which cabinet its commits go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostConfig {
+    pub listen: SocketAddr,
+    pub file: String,
+    pub data_dir: PathBuf,
+    pub cabinet_url: String,
+    pub cabinet_token: Option<String>,
+}
+
+impl HostConfig {
+    /// The shell's environment. `None` when [`LISTEN_VAR`] is unset — the feature is off and the
+    /// app keeps its single-user path — and an error naming the variable when it is set but
+    /// incomplete or malformed.
+    pub fn from_env() -> Result<Option<Self>, AdapterError> {
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+
+    /// [`from_env`](Self::from_env) over a supplied lookup, so a test names the variables without
+    /// touching the process's own.
+    pub fn from_vars(mut var: impl FnMut(&str) -> Option<String>) -> Result<Option<Self>, AdapterError> {
+        let Some(listen) = var(LISTEN_VAR).filter(|value| !value.trim().is_empty()) else { return Ok(None) };
+        let listen =
+            listen.parse::<SocketAddr>().map_err(|error| AdapterError::Invalid(format!("{LISTEN_VAR} `{listen}` is not an address: {error}")))?;
+        let file = required(&mut var, FILE_VAR)?;
+        let cabinet_url = required(&mut var, CABINET_VAR)?;
+        let data_dir = match var(DATA_VAR) {
+            Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+            _ => std::env::temp_dir().join("pdfcraft-collab"),
+        };
+        let cabinet_token = var(TOKEN_VAR).filter(|token| !token.is_empty());
+        Ok(Some(Self { listen, file, data_dir, cabinet_url, cabinet_token }))
+    }
+
+    /// The directory of this document's room under [`data_dir`](Self::data_dir): one directory per
+    /// `fileId`, with anything outside the portable set replaced so a cabinet's identifier cannot
+    /// name a path outside the data directory.
+    pub fn room_dir(&self) -> PathBuf {
+        self.data_dir.join(room_slug(&self.file))
+    }
+}
+
+fn required(var: &mut impl FnMut(&str) -> Option<String>, name: &str) -> Result<String, AdapterError> {
+    match var(name) {
+        Some(value) if !value.trim().is_empty() => Ok(value),
+        _ => Err(AdapterError::Invalid(format!("{LISTEN_VAR} is set but {name} is not"))),
+    }
+}
+
+fn room_slug(file: &str) -> String {
+    let mut slug = String::with_capacity(file.len());
+    for character in file.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_') {
+            slug.push(character);
+        } else {
+            slug.push('_');
+        }
+    }
+    if slug.is_empty() || slug == "." || slug == ".." { "document".to_owned() } else { slug }
+}
+
+/// The cabinet's endpoint as `HttpCabinet` hands it to the room, with the bearer token when the
+/// environment named one.
+fn endpoint(config: &HostConfig) -> Result<HttpCabinet, AdapterError> {
+    let cabinet = match HttpCabinet::new(&config.cabinet_url) {
+        Ok(cabinet) => cabinet,
+        Err(CabinetError::Unavailable(reason)) => {
+            return Err(AdapterError::Live(format!("the cabinet endpoint `{}` is not usable: {reason}", config.cabinet_url)));
+        }
+        Err(CabinetError::Stale { .. }) => {
+            return Err(AdapterError::Live("the cabinet endpoint answered a stale copy before any commit".to_owned()));
+        }
+    };
+    Ok(match &config.cabinet_token {
+        Some(token) => cabinet.with_token(token.clone()),
+        None => cabinet,
+    })
+}
+
+/// One document's room as the desktop shell owns it: the socket peers dial, the cabinet the base
+/// goes to, and the clock the forced-commit policy runs on.
+///
+/// The shell calls [`pump`](Self::pump) once per frame; [`address`](Self::address) is what an
+/// invitation names, and [`conflict`](Self::conflict) / [`pending`](Self::pending) are what the
+/// window shows about the publication.
+pub struct HostedRoom {
+    driver: HostDriver<HttpCabinet, SocketHost>,
+    started: Instant,
+    file: String,
+    address: SocketAddr,
+}
+
+impl HostedRoom {
+    /// Open `config`'s room, seeded with the bytes of the document the window opened.
+    ///
+    /// The socket binds first, so a taken address fails before any state is written. The room's
+    /// directory is created by the store; a directory that already has a committed base reopens
+    /// that state and does not re-seed.
+    pub fn open(config: &HostConfig, document: Vec<u8>) -> Result<Self, AdapterError> {
+        let host = SocketHost::listen(config.listen)?;
+        let address = host.local_addr()?;
+        let cabinet = endpoint(config)?;
+        let seed = Seed { bytes: document, etag: None, cabinet_version: None };
+        let room = RoomLoop::open(cabinet, config.file.clone(), config.room_dir(), Some(seed))?;
+        Ok(Self { driver: HostDriver::new(room, host), started: Instant::now(), file: config.file.clone(), address })
+    }
+
+    /// The address peers dial.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// The cabinet's identifier of the document.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    /// The last accepted version.
+    pub fn version(&self) -> u64 {
+        self.driver.room().version()
+    }
+
+    /// The epoch of the committed base.
+    pub fn epoch(&self) -> u64 {
+        self.driver.room().epoch()
+    }
+
+    /// The participants still connected.
+    pub fn peers(&self) -> Vec<PeerId> {
+        self.driver.transport().peers()
+    }
+
+    /// The last refused publication, when the cabinet answered `409`: the window shows the room as
+    /// dirty until an operator resolves the copy.
+    pub fn conflict(&self) -> Option<&str> {
+        self.driver.room().conflict()
+    }
+
+    /// Whether a base waits for the cabinet.
+    pub fn pending(&self) -> bool {
+        self.driver.room().pending()
+    }
+
+    /// Why the room stopped accepting changes, when a journal write failed after an apply.
+    pub fn poisoned(&self) -> Option<&str> {
+        self.driver.room().poisoned()
+    }
+
+    /// Milliseconds since the room opened: the host's own clock for the forced-commit policy.
+    pub fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Serve what the socket has now and tick the forced-commit policy on the room's own clock.
+    pub fn pump(&mut self) -> Result<Served, AdapterError> {
+        self.pump_at(self.elapsed_ms())
+    }
+
+    /// [`pump`](Self::pump) at a supplied millisecond count, so a test drives the clock.
+    pub fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
+        self.driver.pump(now_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::host::{AccessWire, PeerMessage, Publication, RoomMessage};
+    use crate::store::scratch_dir;
+    use crate::tests::{fixture, note};
+
+    fn config(dir: &std::path::Path, cabinet_url: &str) -> HostConfig {
+        HostConfig {
+            listen: "127.0.0.1:0".parse().expect("the loopback address parses"),
+            file: "file-1".to_owned(),
+            data_dir: dir.to_path_buf(),
+            cabinet_url: cabinet_url.to_owned(),
+            cabinet_token: Some("token-1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn the_host_config_reads_its_variables_and_stays_off_without_a_listen() {
+        let none = HostConfig::from_vars(|_| None).expect("an empty environment is not an error");
+        assert!(none.is_none(), "no listen variable means the feature is off");
+
+        let full = HostConfig::from_vars(|name| match name {
+            LISTEN_VAR => Some("127.0.0.1:8790".to_owned()),
+            FILE_VAR => Some("file-7".to_owned()),
+            CABINET_VAR => Some("http://127.0.0.1:8080/cabinet/commit".to_owned()),
+            TOKEN_VAR => Some("secret".to_owned()),
+            _ => None,
+        })
+        .expect("a complete environment parses")
+        .expect("the feature is on");
+        assert_eq!(full.listen, "127.0.0.1:8790".parse::<SocketAddr>().expect("the address parses"));
+        assert_eq!(full.file, "file-7");
+        assert_eq!(full.cabinet_url, "http://127.0.0.1:8080/cabinet/commit");
+        assert_eq!(full.cabinet_token.as_deref(), Some("secret"));
+        assert!(full.data_dir.ends_with("pdfcraft-collab"), "without a data variable the default folder is used");
+        assert_eq!(full.room_dir(), full.data_dir.join("file-7"));
+
+        let missing_file = HostConfig::from_vars(|name| (name == LISTEN_VAR).then(|| "127.0.0.1:8790".to_owned()));
+        assert!(matches!(missing_file, Err(AdapterError::Invalid(ref message)) if message.contains(FILE_VAR)), "an incomplete setup names the gap");
+
+        let broken = HostConfig::from_vars(|name| match name {
+            LISTEN_VAR => Some("not-an-address".to_owned()),
+            FILE_VAR => Some("file-7".to_owned()),
+            CABINET_VAR => Some("http://127.0.0.1:8080/commit".to_owned()),
+            _ => None,
+        });
+        assert!(matches!(broken, Err(AdapterError::Invalid(ref message)) if message.contains(LISTEN_VAR)));
+    }
+
+    #[test]
+    fn a_cabinet_file_id_cannot_name_a_path_outside_the_data_folder() {
+        assert_eq!(room_slug("../../etc/passwd"), ".._.._etc_passwd");
+        assert_eq!(room_slug(".."), "document");
+        assert_eq!(room_slug(""), "document");
+        assert_eq!(room_slug("file-7"), "file-7");
+    }
+
+    /// A cabinet endpoint answering one prepared response, and the callback body it read.
+    fn cabinet_stub(status: u16, body: &'static str) -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the cabinet stub listens");
+        let address = listener.local_addr().expect("the stub has an address");
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> = std::sync::Arc::default();
+        let recorded = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the stub accepts");
+            let request = read_request(&mut stream);
+            if let Ok(value) = serde_json::from_slice(&request) {
+                recorded.lock().expect("the stub's record opens").push(value);
+            }
+            let response =
+                format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(response.as_bytes()).expect("the stub answers");
+        });
+        (address, seen)
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            if let Some(split) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buffer[..split]);
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-Length:").and_then(|value| value.trim().parse::<usize>().ok()))
+                    .unwrap_or(0);
+                if buffer.len() >= split + 4 + length {
+                    return buffer[split + 4..split + 4 + length].to_vec();
+                }
+            }
+            let read = stream.read(&mut chunk).expect("the request arrives");
+            if read == 0 {
+                return Vec::new();
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        }
+    }
+
+    /// One dialled peer speaking the socket host's length-prefixed frames.
+    struct Client {
+        stream: std::net::TcpStream,
+        buffer: Vec<u8>,
+    }
+
+    impl Client {
+        fn connect(addr: SocketAddr) -> Self {
+            let stream = std::net::TcpStream::connect(addr).expect("the peer dials the room");
+            stream.set_nonblocking(true).expect("the peer reads without blocking");
+            Self { stream, buffer: Vec::new() }
+        }
+
+        fn write(&mut self, message: &PeerMessage) {
+            let body = serde_json::to_vec(message).expect("the message writes");
+            let mut frame = Vec::with_capacity(4 + body.len());
+            frame.extend_from_slice(&u32::try_from(body.len()).expect("the frame fits").to_be_bytes());
+            frame.extend_from_slice(&body);
+            self.stream.write_all(&frame).expect("the frame is dialled");
+        }
+
+        fn next(&mut self) -> Option<RoomMessage> {
+            let mut chunk = [0u8; 8 * 1024];
+            loop {
+                match self.stream.read(&mut chunk) {
+                    Ok(0) => return None,
+                    Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => break,
+                    Err(_) => return None,
+                }
+            }
+            if self.buffer.len() < 4 {
+                return None;
+            }
+            let len = u32::from_be_bytes([self.buffer[0], self.buffer[1], self.buffer[2], self.buffer[3]]) as usize;
+            if self.buffer.len() < 4 + len {
+                return None;
+            }
+            let body: Vec<u8> = self.buffer[4..4 + len].to_vec();
+            self.buffer.drain(..4 + len);
+            serde_json::from_slice(&body).ok()
+        }
+    }
+
+    fn settle(room: &mut HostedRoom, now: u64) {
+        for _ in 0..40 {
+            room.pump_at(now).expect("the socket pump runs");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_hosted_room_serves_the_socket_and_publishes_the_base_over_the_callback() {
+        let (cabinet, seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-room");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let mut room = HostedRoom::open(&config, fixture(1)).expect("the room opens on the document");
+        assert_eq!(room.file(), "file-1");
+        let address = room.address();
+        assert_ne!(address.port(), 0, "a free loopback port was chosen");
+
+        let mut ada = Client::connect(address);
+        ada.write(&PeerMessage::Join);
+        settle(&mut room, 1_000);
+        let Some(RoomMessage::Joined { version, base, tail, .. }) = ada.next() else {
+            panic!("the join is answered over the socket");
+        };
+        assert_eq!((version, tail.len()), (0, 0), "the seed is the committed base and there is no tail");
+        assert!(base.starts_with("JVBERi0"), "the base is the document, base64");
+        assert_eq!(room.peers().len(), 1, "the dialled peer is a participant");
+
+        ada.write(&PeerMessage::Submit { actor: "ada".to_owned(), access: AccessWire::Edit, change: note("hello", "first", "ada").to_value() });
+        settle(&mut room, 2_000);
+        assert!(matches!(ada.next(), Some(RoomMessage::Accepted { version: 1, published: None })), "the change is accepted and not yet forced");
+        assert_eq!(room.version(), 1);
+
+        ada.write(&PeerMessage::Commit);
+        settle(&mut room, 3_000);
+        assert!(
+            matches!(ada.next(), Some(RoomMessage::Published { answer: Publication::Committed { version: 1, .. } })),
+            "the commit is published through the real HTTP callback"
+        );
+        assert!(!room.pending(), "the queue drained");
+
+        let seen = seen.lock().expect("the stub's record opens");
+        assert_eq!(seen.len(), 1, "one callback per published base");
+        assert_eq!(seen[0]["fileId"], "file-1");
+        assert_eq!(seen[0]["version"], 1);
+        assert!(seen[0].get("expectedVersion").is_none(), "the room starts without a copy the cabinet named");
+        assert!(dir.join("file-1").join(crate::store::CURRENT).exists(), "the room keeps its state under the data folder");
+    }
+
+    #[test]
+    fn a_reopened_room_keeps_its_committed_base_and_ignores_the_new_seed() {
+        let (cabinet, seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-reopen");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let mut first = HostedRoom::open(&config, fixture(1)).expect("the room opens the first time");
+        let address = first.address();
+        let mut ada = Client::connect(address);
+        ada.write(&PeerMessage::Submit { actor: "ada".to_owned(), access: AccessWire::Edit, change: note("hello", "first", "ada").to_value() });
+        settle(&mut first, 1_000);
+        ada.write(&PeerMessage::Commit);
+        settle(&mut first, 2_000);
+        assert_eq!(first.version(), 1);
+        drop(first);
+
+        // The same directory opens its own base and journal; the seed the window would hand it is
+        // not applied and the cabinet is not asked again.
+        let reopened = HostedRoom::open(&config, fixture(1)).expect("the room reopens");
+        assert_eq!(reopened.version(), 1, "the committed base is the room's, not the window's new bytes");
+        assert!(!reopened.pending(), "nothing waits for the cabinet after a clean commit");
+        assert_eq!(seen.lock().expect("the stub's record opens").len(), 1, "the reopen published nothing");
+    }
+}

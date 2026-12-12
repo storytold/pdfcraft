@@ -816,3 +816,44 @@ untouched; `origin/main` `217586c32` is merged (`0` behind).
 
 Next: attach the desktop host and the HTTP cabinet in the app's `room_tick` behind the `collab`
 feature, then the pin move when `#8139` lands (still OPEN).
+
+## Increment 1.24: the desktop room in the app's `room_tick` (2026-12-12)
+
+`crates/collab-adapter/src/hosted.rs` opens the room a window owns. `HostConfig::from_env` reads
+`PDFCRAFT_COLLAB_LISTEN` (the loopback address; unset means the feature is off), `PDFCRAFT_COLLAB_FILE`
+(the cabinet's `fileId`), `PDFCRAFT_COLLAB_DATA` (the state folder, default
+`$TMPDIR/pdfcraft-collab`), `PDFCRAFT_CABINET_URL` and the optional `PDFCRAFT_CABINET_TOKEN`; a
+`fileId` is slugged into one directory under the data folder, so it cannot name a path outside it.
+`HostedRoom::open` binds the socket first, builds `HttpCabinet` (token included) and opens the
+`RoomLoop` with the window's own bytes as the `Seed`: the first commit publishes version 1 with no
+`expectedVersion`, and a room directory that already has a committed base reopens that state and
+ignores the new seed, exactly like the daemon's restart. `pump`/`pump_at` run the one loop of 1.21
+on the room's own clock, and `conflict`/`pending`/`poisoned`/`version`/`peers` are what a window
+shows.
+
+The app wires it behind a new `collab` feature (off by default, passed through by
+`apps/pdfcraft`): `DocView` gained `hosted: Option<HostedRoom>` with `attach_hosted_room` and
+`hosted_room`/`hosted_address`, and `PdfCraftApp::room_tick` calls `hosted_room_tick`, which reads
+the environment once, opens the active document's room once from `Session::save_full_bytes`, then
+pumps every hosted room per frame; a cabinet `409` lands in the same `save_conflict` field a hosted
+Save shows, and the room's cadence keeps the frames coming. A failure to open is recorded in
+`hosted_error` and not retried per frame. Without the feature no field exists, no socket opens and
+the window is the single-user editor it was. The window's own edits are not submitted into the room
+yet: this increment opens it and publishes what its participants committed; the local edit path is
+1.15's replica joining the same room in a later increment.
+
+Tests: adapter 94/94 (the config's on/off/incomplete/broken cases and the `fileId` slug; the hosted
+room serving a dialled socket peer with the join's base, an accepted edit and a commit published to
+a real loopback HTTP endpoint, with the callback body's `fileId`/`version` and no `expectedVersion`;
+a reopened directory keeping its committed base and ignoring the new seed while publishing nothing
+again); ui-egui `it` 1734/1734 with `--features collab` (9 ignored, 1743 cases in all) — the two new cases drive the
+window's `room_tick`: a dialled participant joins, submits and commits, the cabinet's stub receives
+one base, `hosted_room().version()` counts it, and a window with no room attached stays single-user.
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`): `fmt --all -- --check` and
+`metadata --locked` clean, `clippy -p pdfcraft-collab-adapter --all-targets --no-deps -D warnings`
+and `clippy -p pdfcraft-ui-egui --features collab --no-deps -D warnings` green, the wasm32 check of
+the adapter green, `cargo xtask layers` 40 crates OK. `.github` and the `bd573ed6` pin are
+untouched; `origin/main` is `0` behind.
+
+Next: submit the window's own edits into the hosted room (the local replica path over
+`HostDriver`), then the pin move when `#8139` lands (still OPEN).

@@ -187,6 +187,12 @@ pub struct DocView {
     /// through the replica before it is applied, and its entries are applied to the window. `None`
     /// keeps the single-user edit path unchanged (increment 1.15).
     pub(crate) replica: Option<Box<dyn pdfcraft_collab_adapter::Replica>>,
+    /// The desktop room this window hosts, when the `collab` feature opened one: the loop over the
+    /// document's own loopback socket, publishing its commits to the cabinet over HTTP. `room_tick`
+    /// serves it once a frame and its conflict feeds `save_conflict`. `None` for a single-user
+    /// document, so the window is exactly the editor it was (increment 1.24).
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted: Option<pdfcraft_collab_adapter::HostedRoom>,
     /// Frames since the replica last read what the relay accepted; the in-process relay has no
     /// push channel, so the app probes on a slower cadence than presence.
     pub(crate) replica_ticks: u8,
@@ -653,6 +659,26 @@ impl DocView {
         self.replica.as_deref()
     }
 
+    /// Host this document's own room (increment 1.24): `room_tick` serves the loopback socket once
+    /// a frame, lets the room's clock tick its forced commit, and publishes each base to the
+    /// cabinet over HTTP. A document without one keeps the single-user app exactly as before.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub fn attach_hosted_room(&mut self, room: pdfcraft_collab_adapter::HostedRoom) {
+        self.hosted = Some(room);
+    }
+
+    /// The room this window hosts, when the `collab` feature opened one.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub fn hosted_room(&self) -> Option<&pdfcraft_collab_adapter::HostedRoom> {
+        self.hosted.as_ref()
+    }
+
+    /// The address this window's room listens on, when it hosts one.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub fn hosted_address(&self) -> Option<std::net::SocketAddr> {
+        self.hosted.as_ref().map(pdfcraft_collab_adapter::HostedRoom::address)
+    }
+
     /// The cabinet's last `409` for this session's Save: the room is dirty and the cabinet holds
     /// another copy. `None` when the last Save was accepted or nothing was refused.
     pub fn save_conflict(&self) -> Option<&str> {
@@ -711,6 +737,8 @@ impl DocView {
             session_save: None,
             room_base: None,
             replica: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            hosted: None,
             replica_ticks: 0,
             save_conflict: None,
             save_ticks: 0,

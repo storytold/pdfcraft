@@ -57,7 +57,7 @@ fn other_fixture() -> Vec<u8> {
 }
 
 /// A small PDF with `pages` pages, each showing `Page N`.
-fn fixture(pages: usize) -> Vec<u8> {
+pub(crate) fn fixture(pages: usize) -> Vec<u8> {
     let kids: Vec<String> = (0..pages).map(|page| format!("{} 0 R", 4 + 2 * page)).collect();
     let mut pdf = Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
@@ -131,7 +131,7 @@ fn note_on(name: &str, page: usize, contents: &str, author: &str) -> PdfChange {
     }
 }
 
-fn note(name: &str, contents: &str, author: &str) -> PdfChange {
+pub(crate) fn note(name: &str, contents: &str, author: &str) -> PdfChange {
     note_on(name, 0, contents, author)
 }
 

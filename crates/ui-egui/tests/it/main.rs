@@ -53,6 +53,8 @@ mod folders;
 mod fonts;
 mod form_reminder;
 mod forms;
+#[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+mod hosted;
 mod identity;
 mod javascript;
 mod layer_actions;

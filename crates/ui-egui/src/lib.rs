@@ -839,6 +839,17 @@ pub struct PdfCraftApp {
     pub pending_window: Option<viewer_prefs::PendingWindow>,
     /// An absolute GoToR target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
+    /// The room this window hosts (increment 1.24): what the environment named, read once, and
+    /// whether that read has happened. Both are absent without the `collab` feature, so the app
+    /// opens no socket and the desktop's single-user path is unchanged.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_config: Option<pdfcraft_collab_adapter::HostConfig>,
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_config_read: bool,
+    /// Why the hosted room could not be opened, as the window would show it; `None` once it opened
+    /// or when hosting is off.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_error: Option<String>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

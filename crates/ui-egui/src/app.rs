@@ -559,6 +559,12 @@ impl PdfCraftApp {
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            hosted_config: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            hosted_config_read: false,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            hosted_error: None,
         }
     }
 
@@ -940,6 +946,9 @@ impl PdfCraftApp {
     /// room on the pump's cadence, and hand it to the presence pane. A single-user document has
     /// no pump and this does nothing, so its frames are unchanged.
     fn room_tick(&mut self, ctx: &egui::Context) {
+        // The desktop's own room (increment 1.24), when the `collab` feature opened one.
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        let hosting = self.hosted_room_tick(ctx);
         let elapsed = ctx.input(|input| std::time::Duration::from_secs_f32(input.stable_dt));
         let mut shared = false;
         let mut publishing = false;
@@ -984,6 +993,57 @@ impl PdfCraftApp {
             // document or a waiting publication is open. A single-user app still sleeps between frames.
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
         }
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        if hosting {
+            // The hosted room serves a socket it cannot be woken by: frames keep arriving while it
+            // is open, exactly as for the presence pump.
+            ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
+        }
+    }
+
+    /// The desktop room the environment named (increment 1.24): read once, opened for the active
+    /// document once, then served once a frame. The room starts from the document's own bytes; a
+    /// room directory that already has a committed base reopens that state instead. A failure is
+    /// recorded rather than retried every frame — the next session reopens with the same
+    /// environment, and a failed bind or a refused document wants the same look.
+    ///
+    /// Returns whether a room is being served, so the caller keeps the frame cadence alive.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    fn hosted_room_tick(&mut self, ctx: &egui::Context) -> bool {
+        if !self.hosted_config_read {
+            self.hosted_config_read = true;
+            match pdfcraft_collab_adapter::HostConfig::from_env() {
+                Ok(config) => self.hosted_config = config,
+                Err(error) => self.hosted_error = Some(error.to_string()),
+            }
+        }
+        let active = self.active.and_then(|index| self.views.get(index).map(|view| (index, view.id)));
+        if let (Some(config), Some((index, id))) = (self.hosted_config.clone(), active) {
+            let hosting = self.views.iter().any(|view| view.hosted_room().is_some());
+            if !hosting && self.hosted_error.is_none() {
+                match self.session.save_full_bytes(id) {
+                    Ok(bytes) => match pdfcraft_collab_adapter::HostedRoom::open(&config, bytes.as_ref().clone()) {
+                        Ok(room) => self.views[index].attach_hosted_room(room),
+                        Err(error) => self.hosted_error = Some(error.to_string()),
+                    },
+                    Err(error) => self.hosted_error = Some(error.to_string()),
+                }
+            }
+        }
+        let mut served = false;
+        for view in &mut self.views {
+            let Some(room) = view.hosted.as_mut() else { continue };
+            served = true;
+            if let Err(error) = room.pump() {
+                view.presence.sync_failed(error.to_string());
+            }
+            // The cabinet's last refusal is the same conflict surface a hosted Save shows.
+            view.save_conflict = room.conflict().map(str::to_owned);
+        }
+        if served {
+            ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
+        }
+        served
     }
 
     fn ui_unguarded(&mut self, ui: &mut egui::Ui) {

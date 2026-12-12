@@ -53,6 +53,10 @@
 //! - [`http`] — the cabinet's commit endpoint over plain HTTP as a [`Cabinet`] (increment 1.23), so
 //!   a shell attaches [`HostDriver`](host::HostDriver) to a real publication target instead of a
 //!   test double; TLS and the page's `fetch` stay `craft-cloud`'s half.
+//! - [`hosted`] — the desktop shell's own room (increment 1.24): [`HostConfig`](hosted::HostConfig)
+//!   reads the environment, and [`HostedRoom`](hosted::HostedRoom) opens one document's room over
+//!   a real [`SocketHost`](host::SocketHost) with [`HttpCabinet`](http::HttpCabinet) publishing
+//!   its commits, so the app's `room_tick` serves participants and the cabinet from one object.
 //!
 //! Two properties are the whole `Texts` surface here (adapters.md §3): a comment body
 //! (`annotation.set_contents`) and a form-field value (`field.set_value`). Both are edited through
@@ -68,6 +72,8 @@ pub mod change;
 pub mod commit;
 pub mod control;
 pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 pub mod hub;
@@ -90,6 +96,8 @@ pub use host::{
     AccessWire, BridgeHost, BridgePeer, HostDriver, HostFrame, HostLink, HostTransport, MAX_FRAME_BYTES, PeerId, PeerMessage, Publication,
     RoomMessage, Served, TailChange,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use hosted::{HostConfig, HostedRoom};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};
