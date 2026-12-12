@@ -2908,6 +2908,37 @@ fn the_security_notice_unlocks_with_the_permissions_password() {
     assert!(!h.state().session.get(h.state().active_ids().unwrap().1).unwrap().dirty, "unlocking is not an edit");
 }
 
+/// The open password is not the permissions password. Opening with it leaves the file restricted,
+/// and entering it again at Unlock… must say what is needed instead of "Incorrect password".
+#[test]
+fn entering_the_open_password_says_which_password_is_needed() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path = temp_path(&format!("open-password-{nonce}.pdf"));
+    std::fs::write(&path, protected("reader", "owner", 0b0100)).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app
+        }
+    });
+    h.run_steps(2);
+    h.state_mut().open_path(path.to_str().unwrap());
+    support::wait_until(&mut h, "password prompt", |app| app.password_prompt.is_some());
+    h.state_mut().submit_password(&egui::Context::default(), Some("reader".into()));
+    support::wait_until(&mut h, "opened", |app| app.views.len() == 1);
+    h.get_by_label("Unlock…").click();
+    h.run_steps(2);
+    type_password(&mut h, "not-the-open-password");
+    h.get_by_label("Incorrect password. Try again.");
+    assert!(h.state().unlock_prompt.is_some(), "the prompt stays open");
+    type_password(&mut h, "reader");
+    h.get_by_label_contains("That is the document's open password");
+    assert!(h.state().unlock_prompt.is_some(), "the prompt stays open");
+    std::fs::remove_file(path).unwrap();
+}
+
 /// #4035: the secured-document notice can be turned off for good. "Don't show again" hides it
 /// in every document, the choice is kept in the settings and turned back on in Preferences (or
 /// `--secured-notice`); the document stays restricted and Properties ▸ Security still opens.

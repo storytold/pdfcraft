@@ -885,11 +885,22 @@ impl PdfCraftApp {
         self.unlock_prompt = Some(UnlockPrompt::new(doc, then));
     }
 
+    /// What the permissions prompt says after a wrong entry. Entering the password that opened the
+    /// file is not a typo: changing security needs the owner (permissions) password.
+    fn wrong_unlock_message(open_password_entered: bool) -> &'static str {
+        if open_password_entered {
+            "That is the document's open password. Changing security needs its permissions password."
+        } else {
+            "Incorrect password. Try again."
+        }
+    }
+
     /// Answer the permissions password prompt (`None` cancels).
     pub fn submit_unlock(&mut self, ctx: &egui::Context, password: Option<String>) {
         let Some(mut p) = self.unlock_prompt.take() else { return };
         let Some(mut pw) = password else { return };
         let unlocked = self.session.unlock(p.doc, &pw);
+        let open_password_entered = self.session.get(p.doc).and_then(|d| d.password.as_deref()) == Some(pw.as_str());
         zeroize::Zeroize::zeroize(&mut pw);
         match unlocked {
             // Carry on with what asked for the password, if its document is still the one shown.
@@ -900,7 +911,7 @@ impl PdfCraftApp {
                 _ => self.notify_tr("Restrictions lifted"),
             },
             Err(pdfcraft_engine::EditError::WrongPassword) => {
-                p.error = Some("Incorrect password. Try again.".to_string());
+                p.error = Some(Self::wrong_unlock_message(open_password_entered).to_string());
                 self.unlock_prompt = Some(p);
             }
             Err(e) => self.notify_fmt("Couldn't unlock {name}: {e}", &[("name", &p.name), ("e", &e.to_string())]),
@@ -1248,4 +1259,15 @@ impl PdfCraftApp {
 /// Whether `bytes` are a PDF: a `%PDF-` header within the first 1024 bytes, as readers accept.
 fn looks_like_pdf(bytes: &[u8]) -> bool {
     bytes.get(..1024).unwrap_or(bytes).windows(5).any(|w| w == b"%PDF-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PdfCraftApp;
+
+    #[test]
+    fn the_open_password_is_named_as_such() {
+        assert!(PdfCraftApp::wrong_unlock_message(true).contains("open password"));
+        assert_eq!(PdfCraftApp::wrong_unlock_message(false), "Incorrect password. Try again.");
+    }
 }
