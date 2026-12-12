@@ -6715,9 +6715,13 @@ still writes nothing). The standalone file save stays guarded by
 
 Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`): fmt and `metadata --locked`
 clean, adapter clippy `--all-targets -D warnings`, ui-egui clippy `--features collab --all-targets`,
-wasm32 check of the adapter, `cargo xtask layers` 40 crates OK. `.github` and the `bd573ed6` pin
-untouched; `origin/main` `f9578e1e8` is `0` behind. Truth `collab/integration`, fork PR
-`copoka/pdfcraft#2` (#9753, head `feat/collab-adapter-projection`).
+wasm32 check of the adapter, `cargo xtask layers` 40 crates OK. Full `cargo xtask ci` is 9 of 11: the
+clippy red is upstream `crates/render/src/text/layout.rs:291` under stable 1.99.1, the test reds are
+the LibreOffice `open_worker` case and `pdfcraft-sign`'s timing bound under the parallel build — all
+three files are `git diff origin/main` empty, i.e. host/environment, not this increment. Drift
+`origin/main` `54001609b` (3) merged as `30f432da7`, `0` behind; `.github` and the `bd573ed6` pin
+untouched. Truth `collab/integration`, fork PR `copoka/pdfcraft#2` (#9753, head
+`feat/collab-adapter-projection`).
 
 Next: a cadence for a queued hosted publication (the daemon's `spawn_publication_retries` has no
 window counterpart yet; today the next Save retries it), then the pin move when `craft-libs#8139`
