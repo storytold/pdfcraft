@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use craft::behavior::PressStart;
+use craft::keymap::Mods;
 use craft::review::AnnotationEdit;
 use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
 
@@ -139,6 +141,10 @@ pub struct CommentView {
     /// it was picked under: Delete acts on it while that group stays selected, as Acrobat deletes
     /// the member clicked ([`Self::target`]).
     pub(crate) member: Option<((usize, usize), (usize, usize))>,
+    /// The press a comment's page part took and the modifiers it went down with, which its click selects with: its
+    /// release can reach the page a frame or two late, held behind its press, when Shift is up already
+    /// ([`super::part_pressed`]).
+    pub(crate) part_down: Option<(PressStart, Mods)>,
     /// Drawings just released: shown from their points until the page raster that includes the
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,

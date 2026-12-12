@@ -287,6 +287,9 @@ pub struct PdfCraftApp {
     /// The active document during the previous frame, so a deferred keyboard Save from that frame
     /// never saves a different document that became active before the next frame's `before_input`.
     pub(crate) last_frame_active: Option<DocId>,
+    /// The press that came with the pointer's arrival and the events after it, waiting for the next frame
+    /// (`app::frame`).
+    landing: Vec<egui::Event>,
     /// A field refused the typing committed this frame: the shortcuts pressed in the same frame
     /// (⌘S right after Enter), which fire at the start of the next, don't run behind the refusal.
     pub(crate) typing_refused: bool,

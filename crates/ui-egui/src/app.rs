@@ -304,6 +304,7 @@ impl PdfCraftApp {
             rename_returned: rename_ui::Returned::default(),
             active: None,
             last_frame_active: None,
+            landing: Vec::new(),
             typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
