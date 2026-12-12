@@ -411,3 +411,31 @@ fn a_widget_rect_saved_back_as_integers_is_a_form_fill() {
     let moved = save(Some(20.5));
     assert_eq!(verdict(&moved, signed.open(), Some(2)), Modification::Disallowed(vec![super::kind::PAGE_CONTENT]));
 }
+
+/// From review: a value many widgets inherit from their field is compared once, not once per
+/// widget, so a large value on a field with many rewritten kids costs no more to judge than one
+/// kid would. Counted, not timed: each comparison of two values would otherwise read the whole
+/// value again.
+#[test]
+fn a_value_many_widgets_inherit_is_compared_once() {
+    const WIDGETS: u32 = 100;
+    let widget = |state: &str| format!("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 20 40 40] /P 3 0 R /AS /{state} >>");
+    let kids: String = (0..WIDGETS).map(|i| format!("{} 0 R ", 10 + i)).collect();
+    let mut rows = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_string()),
+        (2, PAGES.to_string()),
+        (3, page(&format!("/Annots [{kids}]"))),
+        (4, page("/Annots []")),
+        (5, format!("<< /FT /Tx /T (Name) /V (old) /Kids [{kids}] >>")),
+    ];
+    rows.extend((0..WIDGETS).map(|i| (10 + i, widget("Off"))));
+    let signed = File::new().revision(&rows.iter().map(|(n, o)| (*n, Row::Obj(0, 0, o))).collect::<Vec<_>>());
+    let mut rewritten = vec![(5, format!("<< /FT /Tx /T (Name) /V (new) /Kids [{kids}] >>"))];
+    rewritten.extend((0..WIDGETS).map(|i| (10 + i, widget("On"))));
+    let filled = signed.clone().revision(&rewritten.iter().map(|(n, o)| (*n, Row::Obj(0, 0, o))).collect::<Vec<_>>());
+    super::changes::VALUES_COMPARED.with(|n| n.set(0));
+    let verdict = classify_changes(&filled.open(), Some(signed.open()), Some(2));
+    let compared = super::changes::VALUES_COMPARED.with(std::cell::Cell::get);
+    assert_eq!(verdict, Modification::Allowed(vec![super::kind::FORM_FILL]));
+    assert!(compared < WIDGETS as usize, "{compared} comparisons for {WIDGETS} widgets sharing one value");
+}

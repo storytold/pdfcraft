@@ -352,3 +352,60 @@ fn choosing_a_list_box_option_changes_its_indices_and_is_a_form_fill() {
     let indices = edit_after(&signed, |doc| doc.update_dict(r(5), |w| w.set(b"I".to_vec(), Object::Array(vec![Object::Int(1)]))).unwrap());
     assert_refused("a list box's indices changed without its value", &indices, kind::COMMENTS);
 }
+
+/// A list box of twenty options with three rows showing (5), a rich-text field (6) and a plain
+/// text field (7), all merged with their widgets on page 3 and drawn in Helvetica.
+fn fill_form() -> Vec<u8> {
+    let options: String = (0..20).map(|i| format!("(o{i}) ")).collect();
+    write_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 8 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R 6 0 R 7 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>",
+        &format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Ch /T (Pick) /DA (/Helv 12 Tf 0 g) /Opt [{options}] /V (o0) /I [0] /Rect [20 240 120 282] /P 3 0 R >>"
+        ),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 33554432 /T (Note) /DA (/Helv 10 Tf 0 g) /V (old) /RV (<body><p>old</p></body>) /Rect [20 200 200 220] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /DA (/Helv 10 Tf 0 g) /V (Ann) /Rect [20 170 200 190] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+/// From review: PdfCraft's own fill writes more than the value and its appearance on a field
+/// merged with its widget. Picking a list box option below the rows showing scrolls it (`/TI`),
+/// a plain value replaces a rich-text field's rich text (`/RV` removed), and a value Helvetica
+/// can't draw marks the widget (`PCUndrawn`). Each is still a form fill under P=2.
+#[test]
+fn pdfcrafts_own_fill_keeps_a_p2_certification() {
+    use pdfcraft_forms::{FieldValue, set_value};
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let opts = SignOptions {
+        page: 1,
+        rect: Some([20.0, 20.0, 220.0, 60.0]),
+        date: "D:20261002120000+01'00'".into(),
+        certify: Some(2),
+        ..SignOptions::default()
+    };
+    let signed = pdfcraft_sign::sign(&open(&fill_form()), &id, &opts).unwrap();
+    let entry = |bytes: &[u8], num: u32, key: &[u8]| open(bytes).get(r(num)).as_dict().and_then(|d| d.get(key).cloned());
+    let cases: [(&str, u32, FieldValue, &[u8], bool); 3] = [
+        ("Pick", 5, FieldValue::Choice(vec!["o15".into()]), b"TI", true),
+        ("Note", 6, FieldValue::Text("new".into()), b"RV", false),
+        ("Name", 7, FieldValue::Text("签名 Ann".into()), b"PCUndrawn", true),
+    ];
+    for (name, num, value, key, written) in cases {
+        let filled = edit_after(&signed, |doc| set_value(doc, name, &value).unwrap());
+        let what = String::from_utf8_lossy(key);
+        // The fill made the change this case is about.
+        assert_eq!(entry(&filled, num, key).is_some(), written, "{name}: /{what} after the fill");
+        assert_ne!(entry(&filled, num, key), entry(&signed, num, key), "{name}: /{what} unchanged");
+        assert_eq!(verdict(&filled), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "{name}: /{what}");
+    }
+    // Rich text is only dropped: a fill that writes new rich text, which a viewer may show
+    // instead of the value, is no fill.
+    let rich = edit_after(&signed, |doc| {
+        set_value(doc, "Name", &FieldValue::Text("Bob".into())).unwrap();
+        doc.update_dict(r(7), |w| w.set(b"RV".to_vec(), PdfString::text("<body><p>Eve</p></body>"))).unwrap();
+    });
+    assert_refused("rich text written with a new value", &rich, kind::COMMENTS);
+}
