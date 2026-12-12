@@ -1,5 +1,7 @@
 //! Preferences: the draft the window edits and the model that applies each change to the app.
 
+mod hidden_prompts;
+
 use std::sync::{Arc, Mutex};
 
 use craft::behavior::DockSide;
@@ -640,6 +642,7 @@ impl PreferencesModel for Prefs<'_> {
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut pages = vec![
             self.general_page(),
+            self.hidden_prompts_page(),
             self.appearance_page(),
             self.documents_page(),
             self.comment_page(),
@@ -741,6 +744,9 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_row(&mut self, ui: &mut Ui, key: &str) -> bool {
+        if key.starts_with("prompts.") {
+            return self.prompt_row(ui, key);
+        }
         if key != "fill.date_pattern" {
             return false;
         }
@@ -788,6 +794,10 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn reset_page(&mut self, page: &str) {
+        if page == "hidden_prompts" {
+            self.restore_all_prompts();
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if page == crate::agents::PAGE
             && let Some(agents) = self.agents.as_deref_mut()
@@ -912,6 +922,11 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
+        if self.app.show_secured_notice != d.show_secured_notice {
+            for view in &mut self.app.views {
+                view.defer_secured_notice = false;
+            }
+        }
         self.app.show_secured_notice = d.show_secured_notice;
         self.app.recent_limit = d.recent_limit;
         self.app.recent.truncate(d.recent_limit);
@@ -927,6 +942,11 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
         self.app.full_screen_escape_exits = d.full_screen_escape_exits;
+        if self.app.show_form_field_reminder != d.show_form_field_reminder {
+            for view in &mut self.app.views {
+                view.defer_form_reminder = false;
+            }
+        }
         self.app.show_form_field_reminder = d.show_form_field_reminder;
         self.app.highlight_fields = d.highlight_fields;
         self.app.always_default_view = d.always_default_view;

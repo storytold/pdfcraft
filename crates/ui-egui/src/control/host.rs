@@ -141,6 +141,7 @@ impl crate::PdfCraftApp {
             "mode": format!("{:?}", self.mode),
             "default_mode": self.default_mode,
             "show_form_field_reminder": self.show_form_field_reminder,
+            "hidden_prompts": {"secured": !self.show_secured_notice, "form": !self.show_form_field_reminder, "signature": !self.ask_to_lock_signatures},
             "hotbar": { "tools": self.hotbar.tools },
             "comment_tool_pinned": self.comment_prefs.pinned,
             // Home's pinned folders, in order, and whether each is folded down to its heading.
