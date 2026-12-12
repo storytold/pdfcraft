@@ -11812,6 +11812,191 @@ fn a_clipping_copy_on_the_same_baseline_is_refused() {
     assert_eq!(text::text_lines(&doc, 0).unwrap().len(), 2, "refused means untouched");
 }
 
+/// #2098: the Central European letters the standard fonts carry but WinAnsi has no code for
+/// (č ć đ ł ő …) are added in those fonts, through an `/Encoding` whose `/Differences` names
+/// them. Two items with different letters get different font entries, so neither redraws the
+/// other's codes; the text reads back as typed; the comma-accent letters, which aren't among the
+/// extra letters yet, are still refused.
+#[test]
+fn central_european_letters_on_several_lines_keep_their_codes() {
+    // Review on #3076: the line separator counted as a letter no standard font has, so text on
+    // two lines got no codes for its extra letters and they were written as `?`.
+    assert!(pdfcraft_fonts::LatinEncoding::for_text("č\nć").is_some());
+    let mut doc = fixture();
+    let item = AddedText { rect: [72.0, 600.0, 500.0, 700.0], text: "Đakovo čćđ\nŁódź ťuk".into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+    let doc = reopen(&doc);
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    for want in ["Đakovo čćđ", "Łódź ťuk"] {
+        assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
+    }
+}
+
+/// Review on #3076, checked in a widely used viewer: a font with extra letters carries their
+/// widths and their text by code (`/FirstChar 0 /LastChar 255 /Widths`, `/ToUnicode`), as that
+/// viewer took neither from the glyph names. That viewer's stand-in for Courier draws boxes for
+/// them, so Courier text with them is set in the bundled Inter face (#9016) instead.
+#[test]
+fn central_european_letters_carry_widths_and_text_and_courier_draws_them_in_the_bundled_face() {
+    let mut doc = fixture();
+    let item = AddedText { rect: [72.0, 600.0, 500.0, 700.0], text: "Đakovo čć".into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(item)).unwrap();
+    let doc = reopen(&doc);
+    let page = page_list(&doc).swap_remove(0);
+    let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap();
+    let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap();
+    let font =
+        fonts.iter().find_map(|(k, v)| k.starts_with(b"PCFHelveticaL").then(|| doc.resolve(v).as_dict().cloned()).flatten()).expect("the font");
+    assert_eq!((font.get(b"FirstChar").and_then(Object::as_int), font.get(b"LastChar").and_then(Object::as_int)), (Some(0), Some(255)));
+    let widths = font.get(b"Widths").map(|o| doc.resolve(o)).and_then(|o| o.as_array().map(Vec::len));
+    assert_eq!(widths, Some(256));
+    let cmap = font.get(b"ToUnicode").map(|o| doc.resolve(o)).expect("a ToUnicode CMap");
+    let Object::Stream(cmap) = &*cmap else { panic!("not a stream") };
+    let cmap = String::from_utf8(cmap.decoded().unwrap().to_vec()).unwrap();
+    assert!(cmap.contains("<0110>") && cmap.contains("<010D>") && cmap.contains("<0107>"), "{cmap}");
+
+    let mut doc = fixture();
+    let courier =
+        AddedText { rect: [72.0, 600.0, 500.0, 700.0], text: "Đakovo".into(), size: 14.0, family: Family::Courier, ..AddedText::default() };
+    assert_eq!(first_undrawable(&courier), None);
+    add_content(&mut doc, 0, &Content::Text(courier)).unwrap();
+    let doc = reopen(&doc);
+    let item = added_stream(&doc, 0).expect("the added item's stream");
+    assert!(item.contains("PCFull"), "Courier's Đ is drawn with the bundled face: {item}");
+    assert!(!font_names(&doc).iter().any(|k| k.starts_with("PCFCourier")), "{:?}", font_names(&doc));
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|l| l.text == "Đakovo"));
+    let mut doc = fixture();
+    let plain =
+        AddedText { rect: [72.0, 600.0, 500.0, 700.0], text: "Zagreb šuma".into(), size: 14.0, family: Family::Courier, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(plain)).unwrap();
+    assert!(font_names(&reopen(&doc)).iter().any(|k| k == "PCFCourier"), "WinAnsi text stays in Courier");
+}
+
+/// The font resource names on page 0.
+fn font_names(doc: &Document) -> Vec<String> {
+    let page = page_list(doc).swap_remove(0);
+    let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    fonts.iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect()
+}
+
+/// #2098 with #9016: the Central European letters Helvetica and Times carry are drawn in the
+/// chosen face through `/Differences`, with nothing embedded; Greek and Cyrillic, which no
+/// standard font has, go to the bundled Inter face. An item is drawn in one face: one that mixes
+/// both is set whole in the Inter face, which draws all of it.
+#[test]
+fn central_european_letters_stay_in_the_chosen_face_and_the_rest_goes_to_the_bundled_face() {
+    let item =
+        |text: &str, family: Family| AddedText { rect: [72.0, 600.0, 500.0, 700.0], text: text.into(), size: 14.0, family, ..AddedText::default() };
+    let added = |t: AddedText| {
+        let mut doc = fixture();
+        assert_eq!(first_undrawable(&t), None, "{:?}", t.text);
+        add_content(&mut doc, 0, &Content::Text(t.clone())).unwrap();
+        let doc = reopen(&doc);
+        assert!(text::text_lines(&doc, 0).unwrap().iter().any(|l| l.text == t.text), "{:?} reads back", t.text);
+        let stream = added_stream(&doc, 0).expect("the added item's stream");
+        (font_names(&doc), stream)
+    };
+    for (text, family, face) in [("Łódź čł", Family::Helvetica, "PCFHelveticaL"), ("Plzeň ťuk", Family::Times, "PCFTimesRomanL")] {
+        let (names, stream) = added(item(text, family));
+        assert!(names.iter().any(|k| k.starts_with(face)), "{text:?} in the chosen face: {names:?}");
+        assert!(!names.iter().any(|k| k.starts_with("PCFull")), "{text:?} embeds nothing: {names:?}");
+        assert!(!stream.contains("PCFull"), "{stream}");
+    }
+    for text in ["Αθήνα", "Москва", "Brașov"] {
+        let (names, stream) = added(item(text, Family::Helvetica));
+        assert!(stream.contains("PCFull"), "{text:?} in the bundled face: {stream}");
+        assert!(!names.iter().any(|k| k.starts_with("PCFHelveticaL")), "{names:?}");
+    }
+    let (names, stream) = added(item("Łódź Αθήνα", Family::Helvetica));
+    assert!(stream.contains("PCFull"), "the mixed item is in the bundled face: {stream}");
+    assert!(!names.iter().any(|k| k.starts_with("PCFHelvetica")), "nothing of it in Helvetica: {names:?}");
+    // The same letters reuse one font entry, also after a save and reopen (when the widths read
+    // back as integers), rather than piling up a new one per item.
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(item("Łódź", Family::Helvetica))).unwrap();
+    let mut doc = reopen(&doc);
+    add_content(&mut doc, 0, &Content::Text(AddedText { rect: [72.0, 400.0, 500.0, 500.0], ..item("Łź", Family::Helvetica) })).unwrap();
+    let names = font_names(&reopen(&doc));
+    assert_eq!(names.iter().filter(|k| k.starts_with("PCFHelveticaL")).count(), 1, "{names:?}");
+}
+
+#[test]
+fn central_european_letters_are_added_in_the_standard_fonts() {
+    // Review on #3076: more extra letters than the codes the text leaves to spare is refused,
+    // naming the letter that would be written as `?`, rather than written with it.
+    let mut doc = fixture();
+    let all: String = ('\u{100}'..='\u{17F}').filter(|c| pdfcraft_fonts::extra_letter(*c).is_some()).collect();
+    let high: String = ('\u{A1}'..='\u{FF}').collect();
+    let crowded = AddedText { rect: [72.0, 100.0, 560.0, 760.0], text: format!("{all}{high}"), size: 8.0, ..AddedText::default() };
+    assert!(pdfcraft_fonts::LatinEncoding::first_without_code(&crowded.text).is_some(), "the codes run out");
+    // With #9016 such text is set whole in the bundled Inter face, which draws every letter.
+    assert_eq!(first_undrawable(&crowded), None);
+    add_content(&mut doc, 0, &Content::Text(crowded.clone())).unwrap();
+    let stream = added_stream(&reopen(&doc), 0).expect("the added item's stream");
+    assert!(stream.contains("PCFull") && !stream.contains("PCFHelveticaL"), "{stream}");
+
+    let mut doc = fixture();
+    let item = |text: &str, top: f64| AddedText { rect: [72.0, top - 40.0, 500.0, top], text: text.into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(item("Đakovo: čćđ ČĆĐ", 700.0))).unwrap();
+    add_content(&mut doc, 0, &Content::Text(item("Łódź, Győr, Plzeň, ťuk", 640.0))).unwrap();
+    add_content(&mut doc, 0, &Content::Text(item("Zagreb šuma", 580.0))).unwrap();
+    let doc = reopen(&doc);
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    for want in ["Đakovo: čćđ ČĆĐ", "Łódź, Győr, Plzeň, ťuk", "Zagreb šuma"] {
+        assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
+    }
+    let page = page_list(&doc).swap_remove(0);
+    let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap();
+    let fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap();
+    let ours: Vec<(Vec<u8>, Dict)> = fonts
+        .iter()
+        .filter(|(k, _)| k.starts_with(b"PCFHelvetica"))
+        .filter_map(|(k, v)| doc.resolve(v).as_dict().cloned().map(|d| (k.clone(), d)))
+        .collect();
+    // Plain WinAnsi text keeps the plain font; each set of extra letters has its own.
+    assert_eq!(ours.len(), 3, "{:?}", ours.iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>());
+    let encoding = |name: &[u8]| ours.iter().find(|(k, _)| k == name).map(|(_, d)| doc.resolve(d.get(b"Encoding").unwrap()));
+    assert_eq!(encoding(b"PCFHelvetica").and_then(|e| e.as_name().map(<[u8]>::to_vec)), Some(b"WinAnsiEncoding".to_vec()));
+    let names: Vec<Vec<String>> = ours
+        .iter()
+        .filter(|(k, _)| k != b"PCFHelvetica")
+        .map(|(_, d)| {
+            let e = doc.resolve(d.get(b"Encoding").unwrap());
+            let e = e.as_dict().unwrap();
+            assert_eq!(e.name(b"BaseEncoding"), Some(&b"WinAnsiEncoding"[..]));
+            let diffs = doc.resolve(e.get(b"Differences").unwrap());
+            diffs.as_array().unwrap().iter().filter_map(|o| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned())).collect()
+        })
+        .collect();
+    assert!(
+        names.iter().any(|n| n.contains(&"dcroat".to_string()) && n.contains(&"Dcroat".to_string()) && n.contains(&"cacute".to_string())),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.contains(&"Lslash".to_string()) && n.contains(&"ohungarumlaut".to_string()) && n.contains(&"tcaron".to_string())),
+        "{names:?}"
+    );
+    // Retyped with other letters, an item reads back as typed and the other items are unchanged.
+    let mut doc = doc;
+    update_content(&mut doc, 0, 0, &Content::Text(item("Kraków: ąę żź", 700.0))).unwrap();
+    let doc = reopen(&doc);
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    for want in ["Kraków: ąę żź", "Łódź, Győr, Plzeň, ťuk", "Zagreb šuma"] {
+        assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
+    }
+    // Measured with the letters' standard widths (Helvetica ď is 643/1000 em), so wrapping and
+    // alignment place them right.
+    let wide = AddedText { text: "ďďďď".into(), size: 10.0, ..AddedText::default() };
+    assert!((crate::added::text_width(&wide) - 25.72).abs() < 1e-9, "{}", crate::added::text_width(&wide));
+    // A comma accent (Romanian ș), which the standard fonts lack, is drawn with the bundled
+    // Inter face (#9016) and reads back as typed.
+    let mut doc = doc;
+    add_content(&mut doc, 0, &Content::Text(item("Brașov", 520.0))).unwrap();
+    let doc = reopen(&doc);
+    assert!(text::text_lines(&doc, 0).unwrap().iter().any(|l| l.text == "Brașov"));
+}
+
 /// `'` moves to the next line before it shows its text, and `"` also sets the word and character
 /// spacing (ISO 32000-2 §9.4.3, Table 107). Rewriting a paragraph drawn with them drops the
 /// operator but must keep what it did: text after it, positioned from that line or using that
@@ -14632,6 +14817,23 @@ fn styled_existing_justification_is_refused_instead_of_silently_left_aligning() 
     assert!(error.to_string().contains("justification"));
     assert_eq!(page_content_bytes(&doc, 0), before);
     assert_eq!(page_content_bytes(&reopen(&doc), 0), before);
+}
+
+/// Review on #3076: Thai text is laid out by `draw_shaped`, whose Latin runs have no
+/// `/Differences` codes, so a Central European letter beside Thai is drawn with the bundled Inter
+/// face (#9016) rather than saved as `?`; on its own the same letter stays in Helvetica (#2098).
+#[test]
+fn central_european_letters_beside_thai_are_drawn_with_the_bundled_face() {
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        return;
+    }
+    let t = AddedText { rect: [20.0, 100.0, 250.0, 300.0], text: "ทดสอบ čć".into(), size: 16.0, ..AddedText::default() };
+    assert_eq!(first_undrawable(&t), None);
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(t.clone())).unwrap();
+    let stream = added_stream(&reopen(&doc), 0).expect("the added item's stream");
+    assert!(stream.contains("PCFull") && !stream.contains("(??"), "{stream}");
+    assert_eq!(first_undrawable(&AddedText { text: "čć".into(), ..t }), None);
 }
 
 /// Ungroup renames every kind of resource a content stream names, where the page already uses
