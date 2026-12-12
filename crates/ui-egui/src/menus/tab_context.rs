@@ -15,6 +15,8 @@ pub(crate) enum Action {
     CloseToRight(u64),
     /// Duplicate this tab as a second view of the document.
     Duplicate(u64),
+    /// Move the live document into a native window of its own.
+    Detach(u64),
     /// Toggle pinned state of this tab.
     TogglePin(u64),
     /// Create a new group and add this tab to it.
@@ -75,6 +77,13 @@ impl crate::PdfCraftApp {
 
     pub(crate) fn tab_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
+            Action::Detach(tab) => {
+                // Portable native-host tests exercise the same action without a registered command.
+                #[cfg(any(test, target_os = "windows", target_os = "macos"))]
+                self.execute_detach_tab(tab);
+                #[cfg(not(any(test, target_os = "windows", target_os = "macos")))]
+                let _ = tab;
+            }
             Action::Close(tab) => {
                 if let Some(i) = self.tab_with_key(tab) {
                     self.request_close_tab(ctx, i);

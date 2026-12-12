@@ -1258,11 +1258,11 @@ title = "Multiple windows; drag a tab out into a window"
 area = "B"
 tier = "P1"
 milestone = "M14"
-status = "planned"
-commands = []
+status = "partial"
+commands = ["file.detach_tab"]
 tools = []
-evidence = []
-notes = ""
+evidence = ["crates/ui-egui/src/tab_windows.rs::moving_a_tab_keeps_the_live_document_history_and_view", "crates/ui-egui/src/tab_windows.rs::dragging_out_requests_a_new_window_and_escape_cancels", "crates/ui-egui/src/tab_windows.rs::keyboard_tab_menu_moves_the_focused_tab", "crates/ui-egui/src/tab_windows.rs::native_menu_actions_follow_the_detached_document_after_the_original_closes", "crates/ui-egui/src/tab_windows.rs::application_quit_reaches_a_dirty_detached_document_and_cancel_stops_other_windows", "crates/ui-egui/src/tab_windows.rs::unavailable_native_windows_refuse_commands_and_queued_moves_without_losing_views"]
+notes = "Windows and macOS: dragging a tab away from the strip or File / tab menu > Move Tab to New Window moves its live document into a native window, preserving edits, history, page, zoom and recovery ownership. Closing the original window leaves detached windows running. On macOS, the native menu follows the focused document; Quit checks each window's save guard and Cancel stops the remaining operation. macOS fullscreen/unavailable native hosts refuse new moves; an original window with detached documents leaves full screen before their windows are mounted again. Native macOS pointer capture, AppKit transitions, Apple Quit delivery and VoiceOver still need platform testing. Windows and macOS UI automation run file.detach_tab. Linux/web, moving tabs between existing windows and restoring window arrangements remain unsupported; see docs/tab-windows.md and docs/macos-tab-windows.md."
 
 [[feature]]
 id = "view.split-window"

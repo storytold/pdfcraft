@@ -228,6 +228,20 @@ impl DocumentCopyJob {
     }
 }
 
+/// A follow-up command retains its own caller's scope when pending opens are joined.
+#[derive(Clone)]
+pub(crate) struct OpenCommand {
+    pub(crate) name: &'static str,
+    pub(crate) scope: Option<crate::agent_scope::Guard>,
+}
+
+impl OpenCommand {
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self { name, scope: crate::agent_scope::current() }
+    }
+}
+
 pub struct PasswordPrompt {
     pub name: String,
     pub path: Option<String>,
@@ -235,14 +249,15 @@ pub struct PasswordPrompt {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
     pub error: Option<String>,
+    /// The attachment that will own the view if the document opens.
+    pub(crate) from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
     /// The bytes are a recovery snapshot: once the document is open it takes the snapshot's
     /// path and recovery entry. Cancelling the prompt drops the association with it (#813).
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    /// The tool that asked for this file (a tool chosen with no document open): it runs once
-    /// the document is unlocked.
-    pub(crate) then: Option<&'static str>,
+    /// Commands requested for this file, in order; run once the document is unlocked.
+    pub(crate) then: Vec<OpenCommand>,
     /// A link destination to apply after the linked PDF is unlocked.
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     /// A launch-time display override, applied only after this PDF is unlocked.
@@ -261,7 +276,7 @@ pub(crate) struct OpenRequest {
     pub(crate) activate: bool,
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    pub(crate) then: Option<&'static str>,
+    pub(crate) then: Vec<OpenCommand>,
     /// Where the open waits in the worker's queue: a file the user named goes before files
     /// reopened from the last session.
     pub(crate) priority: craft::host::queue::Priority,

@@ -109,6 +109,8 @@ const FILE: &[&str] = &[
     SEP,
     "file.close",
     "file.close_all",
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    "file.detach_tab",
     SEP,
     "optimize.reduce",
     "optimize.advanced",
@@ -327,6 +329,7 @@ impl PdfCraftApp {
         let mut used: Vec<&str> = Vec::new();
         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
             ids.iter()
+                .filter(|&&id| id != "file.detach_tab" || self.managed_windows)
                 .map(|&id| {
                     if id == SEP {
                         return Node::Separator;
@@ -537,14 +540,19 @@ impl PdfCraftApp {
         craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
     }
 
+    pub(crate) fn has_native_menu(&self) -> bool {
+        self.native_menu_available || self.native_menu.is_some()
+    }
+
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
     /// AppKit refused it: the in-window bar stays.
     #[cfg(target_os = "macos")]
     pub fn install_native_menu(&mut self, ctx: &egui::Context) -> bool {
         crate::i18n::set_current(crate::i18n::Lang::from_pref(&self.language));
         let bar = self.native_bar(ctx).bar;
-        // The Window menu lists the open documents itself, so AppKit's window list stays off.
-        self.native_menu = craft::menu::mac::install_with(ctx, &bar, craft::menu::mac::MacOptions::default().window_list(false));
+        // Document tabs are listed by the app; AppKit also lists the native document windows.
+        self.native_menu = craft::menu::mac::install_with(ctx, &bar, craft::menu::mac::MacOptions::default());
+        self.native_menu_available = self.native_menu.is_some();
         self.native_menu.is_some()
     }
 }
@@ -615,7 +623,10 @@ mod tests {
 
     #[test]
     fn every_menu_command_is_listed_once_with_its_shortcut() {
-        let (app, ctx) = app(&["a.pdf"]);
+        let (mut app, ctx) = app(&["a.pdf"]);
+        let detach = CommandRef::new("file.detach_tab");
+        assert!(linux(&app, &ctx).find(&detach).is_none(), "a single-window app does not offer tab tear-off");
+        app.managed_windows = true;
         let bar = linux(&app, &ctx);
         let items = bar.items();
         let mut keys: Vec<String> = items.iter().map(|it| it.command.key()).collect();

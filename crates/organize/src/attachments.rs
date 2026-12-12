@@ -14,6 +14,12 @@ pub fn attachment_keys(doc: &Document) -> Vec<String> {
     entries(doc).into_iter().map(|(k, _)| PdfString::literal(k).to_text()).collect()
 }
 
+/// Document-level attachment keys and their file specifications, retaining indirect
+/// references in this editable graph's namespace (which a full serialization can change).
+pub fn attachment_specs(doc: &Document) -> Vec<(String, Object)> {
+    entries(doc).into_iter().map(|(key, spec)| (PdfString::literal(key).to_text(), spec)).collect()
+}
+
 /// Attach `bytes` to the document under `name` (a file name; any folder part is dropped). The
 /// name tree's key is the name, made unique with " (2)", " (3)"… when it is already taken, and
 /// is returned so the caller can find the attachment again. `date` is a PDF date string for the

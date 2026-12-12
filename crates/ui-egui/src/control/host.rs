@@ -177,6 +177,9 @@ impl crate::PdfCraftApp {
     pub(crate) fn command(&mut self, ctx: &egui::Context, id: &str) -> Result<Value, String> {
         let spec = pdfcraft_engine::commands::command(id).ok_or_else(|| format!("unknown command {id:?} (see ui.commands)"))?;
         if !self.command_enabled(spec) {
+            if id == "file.detach_tab" {
+                return Err(self.disabled_reason(spec));
+            }
             return Err(format!("{id} is disabled right now"));
         }
         self.execute(ctx, id);

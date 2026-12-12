@@ -350,6 +350,19 @@ impl PdfCraftApp {
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
+            managed_windows: false,
+            document_windows_available: true,
+            document_window_count: 1,
+            open_document_window_count: 1,
+            window_close_requested: false,
+            window_close_ready: false,
+            detach_request: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_open_requests: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            window_open_paths: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            watch_changes: Vec::new(),
             pending_lock: None,
             lock_answered: None,
             fill_text_size: fill_sign::TEXT_SIZE,
@@ -426,6 +439,8 @@ impl PdfCraftApp {
             progress_requests: Vec::new(),
             progress_cards: Default::default(),
             password_prompt: None,
+            open_commands: Default::default(),
+            running_open_commands: false,
             unlock_prompt: None,
             screen_mode: Default::default(),
             screen_mode_before_full_screen: Default::default(),
@@ -505,6 +520,7 @@ impl PdfCraftApp {
             recovered_paths: Default::default(),
             attachment_zones: Default::default(),
             native_menu: None,
+            native_menu_available: false,
             window_menu_bar: Default::default(),
             window_title: String::new(),
             page_title: String::new(),
@@ -815,21 +831,28 @@ impl eframe::App for PdfCraftApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
-        embed::before_ui(ui.ctx(), frame);
-        #[cfg(target_os = "macos")]
-        self.metal_fullscreen.apply(ui.ctx(), frame);
+        if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            embed::before_ui(ui.ctx(), frame);
+            #[cfg(target_os = "macos")]
+            self.metal_fullscreen.apply(ui.ctx(), frame);
+        }
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
         // The native file panels the host's file service asked for, over this window.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(panels) = self.file_panels.as_mut() {
-            panels.pump_with(&mut self.dialogs, Some(&*frame));
+            // eframe's Frame holds the original window's handle. A detached window must
+            // not attach its file picker to that window, which may already be hidden.
+            let parent = (ui.ctx().viewport_id() == egui::ViewportId::ROOT).then_some(&*frame);
+            panels.pump_with(&mut self.dialogs, parent);
         }
         let ctx = ui.ctx().clone();
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
-        self.settle_agent_input(&ctx);
+        if !self.managed_windows {
+            self.settle_agent_input(&ctx);
+        }
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
@@ -932,6 +955,7 @@ impl PdfCraftApp {
         }
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
+        self.resume_open_commands(ctx);
         self.sync_titles(ctx);
     }
 
@@ -988,7 +1012,10 @@ impl PdfCraftApp {
         // pass's own copies, which replace it).
         self.drain_text_copies(&ctx);
         // The native menu bar (macOS): its clicks fire as commands and it takes this pass's command states, last.
-        crate::menus::frame(self, &ctx);
+        // A document window's sizing pass cannot fire commands, so it must not drain native clicks.
+        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx) {
+            crate::menus::frame(self, &ctx);
+        }
         // Screenshots are issued only after a settled pass that really drew the window.
         self.control_ui_pass(&ctx);
         // Addresses `open_url` queued: the runtime opens them in the browser.
