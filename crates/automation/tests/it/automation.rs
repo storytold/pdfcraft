@@ -11804,6 +11804,44 @@ fn custom_pages_per_sheet_prints_the_grid_as_given() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Measurement groups: a group made and filled through the tools is in the saved file, a group
+/// with measurements is not deleted out from under them, and each change is one undo step.
+#[test]
+fn measurement_groups_are_saved_with_their_members() {
+    let dir = workdir("measure-groups");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let second = json!({"page": list["measurements"][1]["page"], "index": list["measurements"][1]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    let typo = json!({"page": second["page"], "index": second["index"], "indx": 1});
+    let refused = a.call("measure_group_assign", &json!({"doc":doc,"group":group,"members":[typo]}));
+    assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "a member with an unknown key is refused: {refused:?}");
+    assert_eq!(ok(&mut a, "measure_groups", json!({"doc":doc}))["groups"][0]["count"], 2, "the refused move moved nothing");
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[second]}));
+    assert!(a.call("measure_group_delete", &json!({"doc":doc,"group":group})).is_err(), "a group with members needs move_to");
+    ok(&mut a, "measure_group_rename", json!({"doc":doc,"group":0,"name":"Details"}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    let groups = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    assert_eq!(groups["groups"][0]["name"], "Default", "undo took back the rename alone");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"grouped.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"grouped.pdf"}))["doc"].as_u64().unwrap();
+    let after = ok(&mut a, "measure_groups", json!({"doc":reopened}));
+    let site = after["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["name"], "Site plan");
+    assert_eq!(site["members"], json!([second]));
+    assert_eq!(after["groups"][0]["count"], 1);
+    ok(&mut a, "measure_group_delete", json!({"doc":reopened,"group":group,"move_to":0}));
+    assert_eq!(ok(&mut a, "measure_groups", json!({"doc":reopened}))["groups"][0]["count"], 2);
+    let tools = pdfcraft_automation::tools();
+    let delete = tools.iter().find(|t| t.name == "measure_group_delete").unwrap();
+    assert!(delete.destructive && !delete.read_only, "deleting a group removes it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
     let dir = workdir("measure-circle");

@@ -4536,6 +4536,17 @@ evidence = ["crates/measure/src/tests.rs::viewport_precedence_first_point_user_u
 notes = "Persistent rectangular viewports with last-containing-viewport precedence, numeric scale and two-point calibration. The real distance can be typed as a drawing writes it (measure_scale distance as text: 55 5/8\", 4'-7 1/2\", 12', 1200mm), its unit becoming the scale's; feet and inches calibrate a decimal-feet scale. The panel's real-distance field still takes a number. First vertex selects the scale; prior annotations retain theirs. Partial: single-unit decimal rectilinear scales only; compound (ft-in), fractional and differing distance units can't be authored or imported as a compound scale, no viewport editing/removal UI, and interop with Acrobat's scale ratio dialog and its saved viewports is untested."
 
 [[feature]]
+id = "comment.measure-groups"
+title = "Measurement groups"
+area = "E"
+tier = "P3"
+milestone = "M12"
+status = "partial"
+tools = ["measure_groups", "measure_group_add", "measure_group_rename", "measure_group_delete", "measure_group_assign"]
+evidence = ["crates/measure/src/groups_tests.rs::groups_and_membership_survive_a_save", "crates/measure/src/groups_tests.rs::deleting_a_group_with_measurements_needs_somewhere_to_put_them", "crates/measure/src/groups_tests.rs::a_newer_record_is_read_but_not_rewritten", "crates/measure/src/groups_tests.rs::a_measurement_inside_the_annotation_list_is_listed_and_refused_by_name", "crates/measure/src/groups_tests.rs::the_id_of_the_highest_deleted_group_is_not_given_again", "crates/measure/src/groups_tests.rs::next_group_is_written_only_when_a_deleted_id_needs_it", "crates/measure/src/groups_tests.rs::a_new_record_without_a_date_takes_the_documents_or_is_refused", "crates/measure/src/groups_tests.rs::keys_this_build_does_not_use_in_the_private_record_are_kept", "crates/measure/src/groups_tests.rs::an_edit_that_would_overfill_the_record_is_refused_at_the_limit_not_before", "crates/measure/src/groups_tests.rs::geometry_past_the_budget_stays_unlisted_and_moving_it_is_refused", "crates/measure/src/groups_tests.rs::no_measurement_id_is_given_twice", "crates/measure/src/groups_tests.rs::a_measurement_without_readable_geometry_gets_no_entry_and_cant_be_moved", "crates/measure/src/groups_tests.rs::a_listed_measurement_moves_with_its_stored_shape_even_when_the_annotation_has_none", "crates/automation/tests/it/automation.rs::measurement_groups_are_saved_with_their_members"]
+notes = "Named groups of measurements saved in the document (catalog /PieceInfo, private data), measurements moved between them, a default group for the rest. Each measurement keeps its own standard /Measure for other readers. Partial: a group has no scale of its own yet, so changing a group does not re-measure its members, and there is no panel; other applications drop the grouping (not the measurements) when they don't keep private data; a measurement written inside its page's annotation list, or whose shape can't be read, stays in the default group. Groups find measurements by their /IT, so one measure_list can't read is still listed in a group. One edit adds at most 2^20 coordinates of new shapes to the record: measurements not yet listed wait in the default group past that, and a move past it is refused. The record's /LastModified takes the edit's date, else the stored one, else the document's /ModDate or /CreationDate; with none the edit is refused."
+
+[[feature]]
 id = "comment.measure-snap"
 title = "Snap to paths, endpoints, midpoints and intersections"
 area = "E"
