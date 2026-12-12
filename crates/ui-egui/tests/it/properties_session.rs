@@ -43,6 +43,24 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
+#[test]
+fn reverting_the_last_property_edit_restores_close_without_an_undo_step() {
+    let mut h = harness();
+    let (_, id) = h.state().active_ids().unwrap();
+    let generation = h.state().session.get(id).unwrap().edit_generation();
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Document Properties");
+    assert!(dialog.query_by_role_and_label(Role::Button, "OK").is_some());
+    assert!(dialog.query_by_role_and_label(Role::Button, "Cancel").is_some());
+    set_field(&mut h, "title", json!(""));
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Document Properties");
+    assert!(dialog.query_by_role_and_label(Role::Button, "Cancel").is_none());
+    dialog.get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(3);
+    assert!(h.state().dialogs.is_empty());
+    assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation);
+}
+
 /// Reproduce the baseline stale commit; a guarded dialog has already dismissed itself.
 fn confirm_if_still_open(h: &mut Harness<'static, PdfCraftApp>) {
     // On the baseline this commits the stale text. A guarded dialog has already closed.
