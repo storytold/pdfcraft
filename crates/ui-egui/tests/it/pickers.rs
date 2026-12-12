@@ -1189,6 +1189,8 @@ fn closing_an_attachments_tab_forgets_its_zone() {
 
 /// Windows: the folder picker doesn't stop the app, so an attachment's tab can close while Split
 /// or Extract waits for its folder; the files then written still carry the tab's zone (#7888).
+/// Split's folder already holds files of the parts' names: those stay as they were, and each part
+/// is written under the next free number, with the zone too (#7997).
 #[cfg(windows)]
 #[test]
 fn files_written_after_an_attachments_tab_closes_carry_its_zone() {
@@ -1208,7 +1210,10 @@ fn files_written_after_an_attachments_tab_closes_carry_its_zone() {
         h.state_mut().attachment_action(&ctx, parent, 0, true);
         h.steps(2);
         let tab = h.state().active.unwrap();
-        assert_ne!(h.state().views[tab].id, parent, "{writer}: the attachment's tab is in front");
+        let inner = h.state().views[tab].id;
+        assert_ne!(inner, parent, "{writer}: the attachment's tab is in front");
+        let name = h.state().session.get(inner).unwrap().name.clone();
+        let stem = name.strip_suffix(".pdf").or_else(|| name.strip_suffix(".PDF")).unwrap_or(&name).to_owned();
         if writer == "split" {
             h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
         } else {
@@ -1221,9 +1226,31 @@ fn files_written_after_an_attachments_tab_closes_carry_its_zone() {
 
         let folder = dir.0.join(writer);
         std::fs::create_dir(&folder).unwrap();
+        // Files already in Split's folder under both parts' names, without a zone.
+        let sentinels: Vec<(std::path::PathBuf, Vec<u8>)> = if writer == "split" {
+            (1..=2).map(|page| (folder.join(format!("{stem} (page {page}).pdf")), format!("already here {page}").into_bytes())).collect()
+        } else {
+            Vec::new()
+        };
+        for (path, bytes) in &sentinels {
+            std::fs::write(path, bytes).unwrap();
+        }
         h.answer(Picked::Paths(vec![folder.clone()]));
-        let written = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+        for (path, bytes) in &sentinels {
+            assert_eq!(std::fs::read(path).unwrap(), *bytes, "{writer}: {path:?} was replaced");
+            assert_eq!(zone_of(path), None, "{writer}: {path:?} was given a zone");
+        }
+        let mut written = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+        written.retain(|p| sentinels.iter().all(|(s, _)| s != p));
+        written.sort();
         assert!(!written.is_empty(), "{writer}: the pick still writes once the tab is closed");
+        if writer == "split" {
+            let expected: Vec<_> = (1..=2).map(|page| folder.join(format!("{stem} (page {page}) (2).pdf"))).collect();
+            assert_eq!(written, expected, "split: the parts take the next free number");
+            for part in &written {
+                assert!(std::fs::read(part).unwrap().starts_with(b"%PDF"), "split: {part:?} holds a part");
+            }
+        }
         for file in &written {
             assert_eq!(zone_of(file).as_deref(), Some(zone.as_bytes()), "{writer} wrote {file:?}");
         }
@@ -1235,6 +1262,20 @@ fn files_written(h: &Rig) -> Vec<std::path::PathBuf> {
     let mut out = h.files.written();
     out.sort();
     out.dedup();
+    out
+}
+
+/// Every file under `dir`, at any depth, sorted.
+fn files_on_disk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { folders.push(path) } else { out.push(path) }
+        }
+    }
+    out.sort();
     out
 }
 
@@ -1257,7 +1298,9 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         let ctx_h = h.ctx.clone();
         h.state_mut().split_active(&ctx_h, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
         h.answer(Picked::Paths(vec![out.clone()]));
-        let written = files_written(&h);
+        // Split makes its parts on disk with an exclusive create (#7997), not through the file
+        // service: every file now anywhere in the test folder is one of them.
+        let written = files_on_disk(&dir.0);
         assert_eq!(written.len(), 2, "{name}: two split parts, got {written:?}");
         assert!(written.iter().all(|p| p.parent() == Some(out.as_path())), "{name}: {written:?}");
         // Extract writes page 1 under the name Split gave it.
@@ -1265,7 +1308,9 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         confirm_extract(&mut h);
         h.answer(Picked::Paths(vec![out.clone()]));
         assert!(support::shown_notice(&h).is_some(), "{name}: Extract reports what it wrote");
-        assert_eq!(files_written(&h), written, "{name}");
+        // Extract writes through the file service, only under names Split gave.
+        let extracted = files_written(&h);
+        assert!(!extracted.is_empty() && extracted.iter().all(|p| written.contains(p)), "{name}: {extracted:?} vs {written:?}");
         std::fs::remove_dir_all(dir.0.join("a")).unwrap();
     }
 }

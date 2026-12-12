@@ -79,6 +79,12 @@ fn queue_pick(paths: &[&std::path::Path]) {
     });
 }
 
+/// What Split wrote to `path`: Split makes its parts on disk with an exclusive create (#7997), not
+/// through the file service.
+fn split_part(path: &std::path::Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 /// What a save wrote to `path`.
 fn saved_file(path: &std::path::Path) -> Vec<u8> {
     FILES.with(|f| f.file(path)).expect("file written")
@@ -2387,7 +2393,7 @@ fn split_dialog_writes_one_file_per_part() {
     h.run_steps(3);
     let names = ["doc (page 1).pdf", "doc (page 2).pdf", "doc (page 3).pdf"];
     for name in names {
-        let info = pdfcraft_render::inspect(std::sync::Arc::new(saved_file(&dir.join(name))), None).unwrap();
+        let info = pdfcraft_render::inspect(std::sync::Arc::new(split_part(&dir.join(name))), None).unwrap();
         assert_eq!(info.pages.len(), 1);
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -2415,7 +2421,7 @@ fn split_at_bookmarks_with_equal_titles_keeps_every_part() {
     h.get_all_by_label("Split").last().unwrap().click();
     h.run_steps(3);
     for name in ["doc - Same (2).pdf", "doc - Same.pdf", "doc - same (3).pdf"] {
-        saved_file(&dir.join(name));
+        split_part(&dir.join(name));
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -2437,7 +2443,7 @@ fn split_from_organize_grid_context_menu() {
     h.get_all_by_label("Split").last().unwrap().click();
     h.run_steps(3);
     for name in ["doc (pages 1-2).pdf", "doc (pages 3-4).pdf"] {
-        saved_file(&dir.join(name));
+        split_part(&dir.join(name));
     }
     let _ = std::fs::remove_dir_all(dir);
 }
