@@ -10194,6 +10194,12 @@ fn ocr_tools_make_a_scan_searchable() {
     let mut a = auto(&dir);
     let status = ok(&mut a, "ocr_status", json!({}));
     assert_eq!(status["languages"][0]["code"], "en");
+    // The status' language list is the union of the available engines' languages: every
+    // code `all_languages` offers is listed (a machine with `slv` lists Slovenian, #7463).
+    let listed: Vec<&str> = status["languages"].as_array().expect("languages").iter().map(|l| l["code"].as_str().expect("code")).collect();
+    for (code, _) in pdfcraft_engine::ocr::all_languages() {
+        assert!(listed.contains(&code.as_str()), "{code:?} missing from {listed:?}");
+    }
     assert_eq!(status["engines"][0]["id"], "ocrs", "{status}");
     assert!(status["engines"][1]["id"] == "tesseract" && status["engines"][1]["available"].is_boolean(), "{status}");
     if status["available"] != true {

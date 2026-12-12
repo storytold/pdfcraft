@@ -85,10 +85,11 @@ fn schema(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
-/// The language codes the engines read, as the `language` enum — from the engine's own table,
-/// so the schema and the validator can never disagree.
+/// The languages the available engines read, as the `language` enum — the engine's union of
+/// the engines' own tables (ocrs, and Tesseract when it answers), so the schema and the
+/// validator can never disagree.
 fn language_enum() -> Value {
-    Value::Array(pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, _)| json!(code)).collect())
+    Value::Array(pdfcraft_engine::ocr::all_languages().into_iter().map(|(code, _)| json!(code)).collect())
 }
 
 struct T {
@@ -1641,7 +1642,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
-        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), its languages, and the engines: ocrs (built in, models) and tesseract (an installed program, with its path).")
+        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), the languages the available engines read (ocrs' always, plus the installed Tesseract's when it answers), and the engines: ocrs (built in, models) and tesseract (an installed program, with its path).")
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
