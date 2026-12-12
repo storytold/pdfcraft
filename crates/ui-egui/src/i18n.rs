@@ -389,6 +389,10 @@ fn candidates(tag: &str) -> Vec<String> {
         // it rather than English; last, so a catalog of their own would win.
         out.push("nb".to_string());
     }
+    if primary == "iw" {
+        // Legacy ISO 639-1 Hebrew tag (`iw`, `iw_IL.UTF-8`) maps to `he`.
+        out.push("he".to_string());
+    }
     out
 }
 
