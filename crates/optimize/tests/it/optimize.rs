@@ -194,6 +194,44 @@ fn images_are_measured_where_drawn_and_downsampled() {
 }
 
 #[test]
+fn a_picture_with_a_one_bit_soft_mask_is_downsampled_with_it() {
+    let mut doc = Document::new_empty();
+    // A cut-out as page layout programs write it: one bit, 1 meaning transparent (`[1 0]`).
+    let (w, h) = (800u32, 800u32);
+    let stride = (w as usize).div_ceil(8);
+    let row: Vec<u8> = (0..stride).map(|i| if i < stride / 2 { 0xFF } else { 0x00 }).collect();
+    let bits: Vec<u8> = row.iter().cycle().take(stride * h as usize).copied().collect();
+    let mut md = Dict::new();
+    md.set(b"Type".to_vec(), Object::name("XObject"));
+    md.set(b"Subtype".to_vec(), Object::name("Image"));
+    md.set(b"Width".to_vec(), Object::Int(w as i64));
+    md.set(b"Height".to_vec(), Object::Int(h as i64));
+    md.set(b"BitsPerComponent".to_vec(), Object::Int(1));
+    md.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    md.set(b"Decode".to_vec(), Object::Array(vec![1.into(), 0.into()]));
+    let mask = doc.add(Object::Stream(Stream::flate(md, &bits)));
+    let picture = image(&mut doc, w, h, 3, false, Some(mask));
+    // 800 px drawn at 72 pt: 800 ppi.
+    page(&mut doc, &[("A", picture)], "q 72 0 0 72 36 36 cm /A Do Q");
+
+    let report = optimize(&mut doc, &Settings::default()).unwrap();
+    assert_eq!(report.images_resampled, 1, "{report:?}");
+    let p = stream(&doc, picture);
+    let m = stream(&doc, mask);
+    let size = |s: &Stream| (s.dict.int(b"Width").unwrap(), s.dict.int(b"Height").unwrap());
+    assert!(size(&p).0 < i64::from(w), "the picture was downsampled");
+    assert_eq!(size(&m), size(&p), "the mask follows its picture");
+    assert_eq!(m.dict.get(b"Decode"), None, "its alpha is stored as drawn");
+    let (mw, mh) = size(&m);
+    let (mw, mh) = (mw as usize, mh as usize);
+    let alpha = decoded_image(&doc, &m).unwrap();
+    assert_eq!(alpha.len(), mw * mh, "eight bits a sample");
+    // Left half transparent, right half opaque, as before.
+    let mid = mh / 2 * mw;
+    assert_eq!((alpha[mid + mw / 10], alpha[mid + mw - mw / 10]), (0, 255));
+}
+
+#[test]
 fn an_identity_decode_array_does_not_stop_reduce() {
     // Office scanners write /Decode [0 1 0 1 0 1] (no change) on their page images (#490).
     let with_decode = |doc: &mut Document, r: ObjRef, decode: Vec<Object>| {
