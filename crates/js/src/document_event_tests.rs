@@ -32,3 +32,22 @@ fn document_and_page_events_keep_the_live_document_target() {
     assert_eq!(second.result.as_deref(), Some("true|second.pdf"));
     assert_eq!(second.changed.iter().find(|field| field.name == "qty").map(|field| &field.value), Some(&vec![String::from("7")]));
 }
+
+// The English-date retry runs the document scripts and Format in a fresh context.
+#[test]
+fn a_fresh_format_run_restores_the_document_before_switching_to_the_field() {
+    let fields = vec![FieldState::new("prefix", FieldType::Text, vec!["Blue".into()]), FieldState::new("stamp", FieldType::Text, vec!["18".into()])];
+    let out = crate::run_shared_calculations(
+        "if (event.target === getField('stamp')) event.value = prefix + ':' + event.value;",
+        &Event::field("Format", "stamp", "18"),
+        &DocInfo::default(),
+        Arc::new(fields),
+        &["calculateNow(); var prefix = event.target.getField('prefix').value;".into()],
+        &[(0, "throw new Error('missing input');".into())],
+        Default::default(),
+    );
+    assert!(out.console.iter().any(|line| line.contains("missing input")));
+    assert!(out.doc_errors.is_empty(), "{:?}", out.doc_errors);
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, "Blue:18");
+}
