@@ -186,6 +186,9 @@ pub struct DocView {
     pub spacing: Option<PageSpacing>,
     /// The document area on screen in the last pass (written by [`document_area_at`]).
     viewport: Rect,
+    /// The frame and view rotation of the page geometry, so the control channel can distinguish a
+    /// visible page from the last one drawn before switching to a different workspace.
+    page_frame: Option<(u64, u16)>,
     /// The canvas view of the last pass (written by [`document_area_at`]), for the zoom field between frames.
     canvas: Option<CanvasView>,
     /// A latched or held middle-button scroll ran in the last pass (written by [`document_area_at`]).
@@ -617,6 +620,7 @@ impl DocView {
             textures: TextureStatistics::default(),
             spacing: None,
             viewport: Rect::NOTHING,
+            page_frame: None,
             canvas: None,
             middle_scrolling: false,
             organize: false,
@@ -1975,6 +1979,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.textures = out.textures;
     view.spacing = Some(out.spacing);
     view.viewport = rect;
+    view.page_frame = Some((ui.ctx().cumulative_frame_nr(), view.view.rotation));
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
     if let Some(outer) = ruler_outer {
