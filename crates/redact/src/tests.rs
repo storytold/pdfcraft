@@ -7345,6 +7345,42 @@ fn screen_and_field_primary_actions_are_removed() {
     assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
+/// A Movie annotation's `/A` says whether its movie plays, not what to do: the actions scan doesn't
+/// count it and removing actions keeps it, beside the `/AA` that goes, so `/A false` doesn't turn
+/// playback on (#9437).
+#[test]
+fn a_movie_annotations_play_setting_is_no_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let movies = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R << /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>] >>"
+            )
+            .into_bytes(),
+            stream("", b""),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>").into_bytes(),
+        ])
+    };
+    let count = |doc: &Document| scan(doc).into_iter().find(|(h, _)| *h == Hidden::LinksActionsScripts).map_or(0, |(_, n)| n);
+    let mut doc = movies("/A false");
+    assert_eq!(count(&doc), count(&movies("")), "a play setting counts as no action");
+
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let page = doc.get(ObjRef::new(3, 0)).as_dict().cloned().unwrap();
+    let direct = page.get(b"Annots").and_then(Object::as_array).and_then(|a| a.get(2)).and_then(Object::as_dict).cloned().unwrap();
+    for (what, d) in [
+        ("indirect", doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap()),
+        ("with /AA", doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap()),
+        ("direct", direct),
+    ] {
+        assert_eq!(d.get(b"A"), Some(&Object::Bool(false)), "the {what} movie lost its play setting");
+        assert!(!d.contains(b"AA"), "the {what} movie keeps its additional actions");
+    }
+}
+
 /// A field written in place in `/Fields` has no object to update: its `/A` is cleared where it
 /// sits, so the script leaves the file, and it counts like an indirect field.
 #[test]
