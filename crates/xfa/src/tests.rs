@@ -833,6 +833,52 @@ fn form_text_the_standard_fonts_cannot_draw_is_reported() {
     assert!(!render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("standard fonts")));
 }
 
+/// Thai in a dynamic form's own text is drawn from the Thai face, as PdfCraft's other text is:
+/// Type 3 glyphs with a ToUnicode map beside the standard font, with no `?` and no warning. A
+/// Thai sentence longer than its box breaks between letters, never before a vowel or tone mark.
+/// A build without a Thai face reports the text, as any text the standard fonts can't draw.
+#[test]
+fn thai_form_text_is_drawn_from_the_thai_face() {
+    let sentence = "กรุณากรอกข้อมูลให้ครบถ้วนก่อนยื่นคำร้อง";
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<draw w="3in" h="0.3in"><value><text>ชื่อ Name น้ำ</text></value></draw><draw w="0.6in" h="2in"><value><text>{sentence}</text></value></draw>
+</subform></template></xdp:xdp>"##
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let warned = report.warnings.iter().any(|w| w.contains("standard fonts can't draw"));
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        assert!(warned, "{:?}", report.warnings);
+        return;
+    }
+    assert!(!warned, "{:?}", report.warnings);
+    let root = doc.get(doc.root().unwrap());
+    let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
+    let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
+    let page = doc.resolve(&kid).as_dict().unwrap().clone();
+    let contents = doc.resolve(page.get(b"Contents").unwrap());
+    let Object::Stream(c) = &*contents else { panic!("a content stream") };
+    let ops = String::from_utf8_lossy(&c.decoded().unwrap()).into_owned();
+    assert!(ops.contains("/PCTh") && ops.contains("Name") && !ops.contains("(?"), "{ops}");
+    let res = doc.resolve(page.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let thai: Vec<Dict> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCTh")).map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone()).collect();
+    assert_eq!(thai.len(), 1, "one set of Thai fonts for the page");
+    assert_eq!(thai[0].name(b"Subtype"), Some(&b"Type3"[..]));
+    let Object::Stream(map) = &*doc.resolve(thai[0].get(b"ToUnicode").unwrap()) else { panic!("a ToUnicode stream") };
+    let mapped = String::from_utf8_lossy(&map.decoded().unwrap()).into_owned();
+    // น้ำ copies as typed.
+    assert!(mapped.contains("<0E190E490E33>"), "{mapped}");
+    // The sentence is laid out over several lines, each starting on a letter.
+    let form = layout_xml(&xdp).unwrap();
+    let lines: Vec<String> = texts(&form.pages[0]).into_iter().filter(|t| !t.contains("Name")).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.concat(), sentence);
+    assert!(lines.iter().all(|l| !l.starts_with(pdfcraft_fonts::shaped_text::joins_previous)), "{lines:?}");
+}
+
 /// A template whose page shows objects only on screen (`relevant="-print"`), only in print
 /// (`presence="invisible" relevant="+print"`) and everywhere, as fields and as draws, some of
 /// them inside a screen-only subform. `others` is put in the catalog (its own layers).
