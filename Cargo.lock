@@ -6325,7 +6325,9 @@ version = "0.23.1"
 dependencies = [
  "craft-image-codecs",
  "craft-jpeg",
+ "craft-opc",
  "craft-tiff",
+ "craft-xml",
  "encoding_rs",
  "hayro-ccitt",
  "hayro-syntax",
@@ -6336,6 +6338,7 @@ dependencies = [
  "pdfcraft-model",
  "pdfcraft-xfa",
  "rustix 1.1.6",
+ "skrifa 0.44.0",
  "thiserror 2.0.21",
 ]
 
@@ -6375,6 +6378,7 @@ dependencies = [
  "craft-docpath",
  "craft-font-catalog",
  "craft-image-codecs",
+ "craft-opc",
  "craft-tiff",
  "getrandom 0.4.3",
  "icu_properties",

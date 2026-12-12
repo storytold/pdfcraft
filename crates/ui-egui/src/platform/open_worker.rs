@@ -89,6 +89,8 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
         Some(SourceKind::Image | SourceKind::Text) => return ResultKind::Conversion(bytes),
         // LibreOffice takes seconds: it runs here, and the frame thread only opens the result.
         Some(SourceKind::Office) => return ResultKind::Converted(pdfcraft_engine::office_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),
+        // So can a large OpenXPS document: convert it here too.
+        Some(SourceKind::Xps) => return ResultKind::Converted(pdfcraft_engine::xps_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),
         Some(SourceKind::Pdf) | None => {}
     }
     let password = job.password.as_deref().map(String::as_str);

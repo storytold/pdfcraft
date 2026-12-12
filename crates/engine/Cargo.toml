@@ -64,6 +64,8 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 # Synthetic printer profiles for the app-managed print colour tests.
 craft-cms = { workspace = true }
 craft-tiff = { workspace = true }
+# OpenXPS packages built in the conversion test.
+craft-opc = { workspace = true }
 pdfcraft-testkit = { workspace = true }
 # JBIG2 fixtures (`encode_jbig2_generic`).
 pdfcraft-filters = { workspace = true }

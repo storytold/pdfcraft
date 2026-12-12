@@ -279,6 +279,13 @@ impl PdfCraftApp {
                 Ok(()) => {
                     if let Some(idx) = self.active {
                         self.attach_tab_to_target_group(idx, pending.target_group);
+                        // A converted open is still an open: keep the requested display.
+                        if let Some((layout, continuous)) = pending.display_override
+                            && let Some(view) = self.views.get_mut(idx)
+                        {
+                            (view.view.display, view.view.continuous) = (layout, continuous);
+                            self.launch_display_target = Some(view.id);
+                        }
                     }
                     if let Some(command) = pending.then {
                         self.execute(ctx, command);
@@ -1124,6 +1131,7 @@ impl PdfCraftApp {
         let mut filters = vec![FileFilter::new("PDF", &["pdf"]), FileFilter::new(tl!("Images").to_string(), &pdfcraft_engine::IMAGE_EXTENSIONS)];
         #[cfg(not(target_arch = "wasm32"))]
         filters.push(FileFilter::new(tl!("Office documents").to_string(), pdfcraft_engine::OFFICE_EXTENSIONS));
+        filters.push(FileFilter::new(tl!("XPS documents").to_string(), &pdfcraft_engine::XPS_EXTENSIONS));
         filters.push(FileFilter::new(tl!("Text").to_string(), &pdfcraft_engine::TEXT_EXTENSIONS));
         #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
         filters.push(FileFilter::new(tl!("All files").to_string(), &["*"]));

@@ -1500,6 +1500,43 @@ fn mixed_files_convert_and_combine_in_order() {
     assert_eq!(outline_titles(&s.get(id).unwrap().info.outline), ["notes→1", "a→2", "scan→3"]);
 }
 
+/// An OpenXPS document (XML fixed pages in an OPC package) converts to a PDF that opens and
+/// renders.
+#[test]
+fn open_xps_converts_to_a_pdf() {
+    let mut package = craft_opc::PackageOut::default();
+    let mut root = craft_opc::RelsOut::default();
+    root.add("fixedrepresentation", "FixedDocumentSequence.fdseq", false);
+    package.rels("", &root);
+    package.xml_part(
+        "FixedDocumentSequence.fdseq",
+        "application/vnd.ms-package.xps-fixeddocumentsequence+xml",
+        br##"<FixedDocumentSequence xmlns="http://schemas.microsoft.com/xps/2005/06"><DocumentReference Source="/Documents/1/FixedDocument.fdoc"/></FixedDocumentSequence>"##.to_vec(),
+    );
+    package.xml_part(
+        "Documents/1/FixedDocument.fdoc",
+        "application/vnd.ms-package.xps-fixeddocument+xml",
+        br##"<FixedDocument xmlns="http://schemas.microsoft.com/xps/2005/06"><PageContent Source="Pages/1.fpage"/></FixedDocument>"##.to_vec(),
+    );
+    package.xml_part(
+        "Documents/1/Pages/1.fpage",
+        "application/vnd.ms-package.xps-fixedpage+xml",
+        br##"<FixedPage xmlns="http://schemas.microsoft.com/xps/2005/06" Width="816" Height="1056"><Path Fill="#FF0000" Data="M 96,96 L 192,96 192,192 96,192 z"/><Glyphs FontUri="../Resources/Fonts/Inter.ttf" FontRenderingEmSize="24" OriginX="96" OriginY="300" UnicodeString="Hi" Fill="#000000"/></FixedPage>"##.to_vec(),
+    );
+    package.binary(
+        "Documents/1/Resources/Fonts/Inter.ttf",
+        "application/vnd.ms-opentype",
+        include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec(),
+    );
+    let oxps = Arc::new(package.finish().unwrap());
+    let mut s = Session::new();
+    let (kind, pdf) = s.convert_to_pdf("page.oxps", &oxps).unwrap();
+    assert_eq!(kind, SourceKind::Xps);
+    assert!(pdf.starts_with(b"%PDF-"));
+    let id = s.open_new("page.pdf", pdf).unwrap();
+    assert_eq!(page_texts(&s, id), ["Hi"], "one page, its glyph run extracted");
+}
+
 #[test]
 fn utf16_and_code_page_text_files_convert_to_their_text() {
     let mut s = Session::new();
@@ -1673,7 +1710,7 @@ fn files_that_cannot_be_converted_are_refused_clearly() {
     assert_eq!(
         err,
         EditError::Source(
-            "archive.zip: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file".into()
+            "archive.zip: this file type can't be converted; use a PDF, an image, a .txt file, an OpenXPS document or a Word, Excel or PowerPoint file".into()
         )
     );
     assert!(matches!(s.convert_to_pdf("empty", &Arc::new(Vec::new())), Err(EditError::Source(_))));

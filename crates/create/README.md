@@ -49,8 +49,22 @@ sections, pictures and external cell references point at a local listener made n
 with or without the Writer and Calc settings (LibreOffice 26.8.1, Windows, 2026-10-26), so the settings are a
 second line of defence rather than a measured fix.
 
-`IMAGE_EXTENSIONS`, `TEXT_EXTENSIONS` and `OFFICE_EXTENSIONS` are what the app's file pickers
+`IMAGE_EXTENSIONS`, `TEXT_EXTENSIONS`, `XPS_EXTENSIONS` and `OFFICE_EXTENSIONS` are what the app's file pickers
 offer, so detection and pickers agree.
+
+OpenXPS documents (`.xps`, `.oxps`; ECMA-388, "Open XML Paper Specification") are read natively
+in `xps/`: an OPC package (`craft-opc`) of XML fixed pages (`craft-xml`), converted to a new PDF
+with one page per `<FixedPage>`, at 1/96 inch scaled to points. Supported: `Path` (all geometry
+forms and the abbreviated syntax, fills, strokes, dashes, caps and joins), `Glyphs` with the
+embedded fonts (`.odttf` de-obfuscated per §9.1.7.3; `UnicodeString` and `Indices`), `Canvas`
+with `RenderTransform` and `Clip`, `SolidColorBrush`, `ImageBrush` of JPEG, PNG or TIFF images,
+resource dictionaries and `{StaticResource}` references, and `Opacity` on `Path` and `Glyphs`
+(a `Canvas` with a fractional `Opacity` is refused: a group needs a transparency group). A
+construct that would change how a page looks and is not supported yet (`LinearGradientBrush`,
+`RadialGradientBrush`, `VisualBrush`, tiled brushes, `OpacityMask`, sideways text, JPEG XR
+images, `ContextColor` colours) is an error naming the page and the element, never silently
+dropped. The package is bounded like any other input: 16 384 ZIP entries, 64 MiB per part,
+512 MiB in all.
 
 Image export and Save Image As apply each lossless image's Decode pair before converting its color components.
 JBIG2 images and masks are decoded through `pdfcraft_cos::ImageBudget` (`pdfcraft_filters::decode_jbig2_within`), behind

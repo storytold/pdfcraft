@@ -25,6 +25,14 @@ pub fn office_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, E
     Ok(pdf)
 }
 
+/// Convert the OpenXPS document `bytes` named `name` to PDF, and check the result opens.
+pub fn xps_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
+    let doc = pdfcraft_create::xps_to_pdf(name, bytes)?;
+    let pdf = Arc::new(pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?);
+    open_source(name, &pdf)?;
+    Ok(pdf)
+}
+
 /// Parse another PDF to copy pages from.
 pub(crate) fn open_source(name: &str, bytes: &Arc<Vec<u8>>) -> Result<pdfcraft_cos::Document, EditError> {
     open_source_with(name, bytes, None)
