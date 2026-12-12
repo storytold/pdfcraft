@@ -36,7 +36,7 @@ use changes::only_grew;
 pub(crate) use listing::MAX_FIELD_NAME_BYTES;
 #[cfg(test)]
 use listing::{DISCOVERY_CACHE_LIMIT, Field, MAX_ENTRIES, MAX_FIELDS, MAX_NAME_BYTES, is_document_timestamp, sig_fields};
-pub use listing::{DigestCache, list, list_cached};
+pub use listing::{DigestCache, list, list_cached, list_cached_at};
 pub(crate) use listing::{walk_sig_fields, widget_shown};
 pub(crate) use signing::fmt;
 pub use signing::{Appearance, AppearanceLabels, SignOptions, display_date, has_signatures, sign, sign_with_timestamp, timestamp_document};

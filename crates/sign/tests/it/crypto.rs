@@ -339,7 +339,7 @@ fn crl(issuer: &pkcs12::DigitalId, revoked_serial: Option<(&[u8], Time)>, this: 
 }
 
 /// A self-issued OCSP response from `issuer` answering for its own serial.
-fn ocsp(issuer: &pkcs12::DigitalId, status: RevocationStatus, this: Time, next: Time) -> Vec<u8> {
+pub(crate) fn ocsp(issuer: &pkcs12::DigitalId, status: RevocationStatus, this: Time, next: Time) -> Vec<u8> {
     let cert_id = der::seq(&[
         &DigestAlg::Sha1.algorithm(),
         &der::octets(&DigestAlg::Sha1.digest(&[&issuer.certificate.issuer.raw])),

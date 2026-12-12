@@ -5946,6 +5946,25 @@ fn signing_saving_trusting_and_commenting_afterwards() {
     assert!(!s.get(id).unwrap().dirty && s.get(id).unwrap().can_undo().map(str::to_owned) == before);
 }
 
+/// A signature no trusted timestamp covers is judged at the session's clock, not the system's: a
+/// session whose time is after the signer's certificate expired does not call it valid (#7929).
+#[test]
+fn signatures_are_judged_at_the_sessions_clock() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    // Inside the test certificate's validity (October 2026 to 2036), and after it (2040).
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("fixture.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let signed = s.sign(id, &digital_id, SignOptions { page: 0, ..SignOptions::default() }).unwrap();
+    let status = |mut s: Session| {
+        let id = s.open("signed.pdf", None, signed.clone(), None).unwrap();
+        s.set_trusted_certificates(vec![digital_id.certificate.clone()]);
+        s.get(id).unwrap().signatures[0].status
+    };
+    assert_eq!(status(Session::new().with_clock(|| 1_800_000_000)), SignatureStatus::Valid);
+    assert_ne!(status(Session::new().with_clock(|| 2_208_988_800)), SignatureStatus::Valid);
+}
+
 #[test]
 fn validated_signatures_without_layers_keep_their_appearance() {
     let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
@@ -11372,7 +11391,7 @@ fn cli_display_makes_no_copy_when_no_state_could_be_drawn() {
     let signed = Arc::new(sign_prepared(&mut doc, &id, "D:20261002120000+01'00'"));
     let cos = pdfcraft_cos::Document::open(signed.clone()).unwrap();
     let trust = pdfcraft_sign::TrustStore::default();
-    let signatures = crate::doc_state::signatures_of(&cos, &signed, &trust, &pdfcraft_sign::DigestCache::default());
+    let signatures = crate::doc_state::signatures_of(&cos, &signed, &trust, &pdfcraft_sign::DigestCache::default(), None);
     assert!(pdfcraft_sign::has_status_layers(&cos, &signatures), "the layers are recognised");
     assert!(Arc::ptr_eq(&display_bytes_for(signed.clone(), None), &signed), "nothing was drawn, so there is no copy");
 }

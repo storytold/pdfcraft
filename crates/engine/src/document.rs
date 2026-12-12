@@ -45,6 +45,10 @@ pub struct Document {
     /// [`Session::set_signature_captions`](crate::Session::set_signature_captions)).
     pub(crate) captions: Arc<StatusCaptions>,
     pub(crate) sig_cache: Arc<pdfcraft_sign::DigestCache>,
+    /// The session's clock, when it has one of its own
+    /// ([`Session::with_clock`](crate::Session::with_clock)): signatures no trusted timestamp
+    /// covers are judged at its time.
+    pub(crate) clock: Option<fn() -> i64>,
     pub(crate) editor: Option<Editor>,
     pub(crate) config: RenderConfig,
     /// What field scripts printed or asked for (see [`Session::take_js_output`]).
@@ -979,7 +983,7 @@ pub(crate) fn info_fields<'a>(info: &'a mut DocInfo, cos: &pdfcraft_cos::Documen
 pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec<u8>> {
     guard(|| {
         let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).ok()?;
-        let mut signatures = signatures_of(&cos, &bytes, &TrustStore::default(), &pdfcraft_sign::DigestCache::default());
+        let mut signatures = signatures_of(&cos, &bytes, &TrustStore::default(), &pdfcraft_sign::DigestCache::default(), None);
         let layered = pdfcraft_sign::has_status_layers(&cos, &signatures);
         let (mut display, added) = match as_displayed(&cos) {
             Some(display) => (display, true),

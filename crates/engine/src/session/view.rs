@@ -52,6 +52,11 @@ impl Session {
         self.now().unwrap_or(0)
     }
 
+    /// The clock injected with [`Session::with_clock`] or [`Session::with_wall_clock`], if any.
+    pub(crate) fn clock(&self) -> Option<fn() -> i64> {
+        self.clock
+    }
+
     pub(crate) fn now(&self) -> Option<i64> {
         if let Some(c) = self.clock {
             return Some(c());

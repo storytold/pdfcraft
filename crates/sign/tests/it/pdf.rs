@@ -1165,11 +1165,12 @@ fn what_was_removed_before_signing_is_not_signed() {
 fn an_embedded_verified_revocation_invalidates_the_signature() {
     use pdfcraft_sign::dss::{self, Evidence};
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
-    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
-    // The signer's own CRL (self-signed test identity) revokes its certificate, in a window
-    // that covers now: without a trusted timestamp, that is when the evidence is judged.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
+    // The signer's own CRL (self-signed test identity) revokes its certificate on 1 June, in a
+    // window (August 2026) that covers the claimed signing time but has closed by now, when a
+    // signature without a trusted timestamp is judged: the revocation it states still counts.
     let (this, next) =
-        (Time { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 }, Time { year: 9999, month: 1, day: 1, hour: 0, minute: 0, second: 0 });
+        (Time { year: 2026, month: 8, day: 1, hour: 0, minute: 0, second: 0 }, Time { year: 2026, month: 9, day: 1, hour: 0, minute: 0, second: 0 });
     let alg = id.key.signature_algorithm(pdfcraft_sign::DigestAlg::Sha256);
     let tbs = der::seq(&[
         &der::int(1),
@@ -2344,7 +2345,13 @@ fn a_revocation_behind_many_dss_entries_is_not_reported_valid() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
     let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
-    let crl = self_crl(&id, t(2026), t(9999), Time { year: 2026, month: 6, day: 1, hour: 8, minute: 0, second: 0 });
+    // A window that closed before now, when the signature is judged.
+    let crl = self_crl(
+        &id,
+        Time { month: 6, day: 2, ..t(2026) },
+        Time { month: 7, ..t(2026) },
+        Time { year: 2026, month: 6, day: 1, hour: 8, minute: 0, second: 0 },
+    );
     let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
     let trust = TrustStore { certs: vec![anchor], ..TrustStore::default() };
     // `/CRLs`: the revoking CRL after `benign` other entries; `repeated` lists one stream for all of them.
@@ -2417,6 +2424,85 @@ fn the_signers_claimed_time_does_not_save_an_expired_or_revoked_certificate() {
         let s = judged(&ltv, &trust);
         assert_eq!(s.status, Status::Invalid, "{date:?}: {:?}", s.details);
         assert!(s.details.iter().any(|d| d.message.contains("revoked")), "{date:?}: {:?}", s.details);
+    }
+}
+
+/// A revocation the `/DSS` evidence states counts once the evidence's window has closed: the
+/// window says how long its "not revoked" holds, not whether its revocations happened. A signature
+/// without a trusted timestamp is judged now, usually after the window (#7929).
+#[test]
+fn a_revocation_the_evidence_states_counts_after_its_window_closes() {
+    use crate::crypto::ocsp;
+    use pdfcraft_sign::dss::{self, Evidence};
+    use pdfcraft_sign::revocation::RevocationStatus;
+    let t = |year, month, day| Time { year, month, day, hour: 0, minute: 0, second: 0 };
+    let judged =
+        |bytes: &[u8], trust: &TrustStore| signatures(&open(bytes), bytes, trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+    let id = signer_id(t(2020, 1, 1), t(9999, 1, 1));
+    let tsa = TestTsa { id: tsa_id(), time: t(2026, 10, 15) };
+    let trust = TrustStore { certs: vec![id.certificate.clone(), tsa.id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
+    // Revoked on 1 June; the evidence was current in August.
+    let crl = Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![self_crl(&id, t(2026, 8, 1), t(2026, 9, 1), t(2026, 6, 1))] };
+    let revoked = RevocationStatus::Revoked { at: t(2026, 6, 1) };
+    let ocsp = Evidence { certs: Vec::new(), ocsps: vec![ocsp(&id, revoked, t(2026, 8, 1), t(2026, 9, 1))], crls: Vec::new() };
+    for (what, evidence) in [("CRL", &crl), ("OCSP", &ocsp)] {
+        let ltv = dss::embed(&open(&signed), evidence).unwrap();
+        let s = judged(&ltv, &trust);
+        assert_eq!(s.status, Status::Invalid, "{what}: {:?}", s.details);
+        assert!(s.details.iter().any(|d| d.message.contains("revoked")), "{what}: {:?}", s.details);
+        // Judged at a trusted document timestamp later than the revocation, it still counts.
+        let stamped = pdfcraft_sign::timestamp_document(&open(&ltv), &tsa, "D:20261015000000Z").unwrap();
+        let s = judged(&stamped, &trust);
+        assert_eq!(s.status, Status::Invalid, "{what}, stamped: {:?}", s.details);
+    }
+    // A revocation dated after the trusted time the signature is judged at does not count.
+    let stamped = pdfcraft_sign::timestamp_document(&open(&signed), &tsa, "D:20261015000000Z").unwrap();
+    let late = Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![self_crl(&id, t(2026, 11, 2), t(2026, 11, 15), t(2026, 11, 1))] };
+    let ltv = dss::embed(&open(&stamped), &late).unwrap();
+    let s = judged(&ltv, &trust);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+}
+
+/// A signature that a trusted document timestamp covers is judged at that timestamp's time (the
+/// earliest, when several cover it): it proves the signature existed then, so a certificate that
+/// has expired since does not make the signature unknown (#7929).
+#[test]
+fn a_trusted_document_timestamp_sets_the_time_a_signature_is_judged_at() {
+    let t = |month, day| Time { year: 2026, month, day, hour: 0, minute: 0, second: 0 };
+    let judged =
+        |bytes: &[u8], trust: &TrustStore| signatures(&open(bytes), bytes, trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+    // Valid in October 2026 only; expired by now.
+    let id = signer_id(t(10, 3), t(11, 1));
+    let mut tsa = TestTsa { id: tsa_id(), time: t(10, 15) };
+    let trusted = TrustStore { certs: vec![id.certificate.clone(), tsa.id.certificate.clone()], ..TrustStore::default() };
+    let signer_only = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20261010120000Z".into(), ..opts() }).unwrap();
+    let stamped = pdfcraft_sign::timestamp_document(&open(&signed), &tsa, "D:20261015000000Z").unwrap();
+    let before = pdfcraft_sign::sign(
+        &open(&pdfcraft_sign::timestamp_document(&open(&fixture()), &tsa, "D:20261015000000Z").unwrap()),
+        &id,
+        &SignOptions { date: "D:20261020120000Z".into(), ..opts() },
+    )
+    .unwrap();
+    let s = judged(&stamped, &trusted);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("earliest trusted document timestamp")), "{:?}", s.details);
+    // A later timestamp, after the certificate expired, does not move the time.
+    tsa.time = t(11, 15);
+    let twice = pdfcraft_sign::timestamp_document(&open(&stamped), &tsa, "D:20261115000000Z").unwrap();
+    let s = judged(&twice, &trusted);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    // Alone, it is the time: the certificate was not valid then.
+    let only_late = pdfcraft_sign::timestamp_document(&open(&signed), &tsa, "D:20261115000000Z").unwrap();
+    let s = judged(&only_late, &trusted);
+    assert_ne!(s.status, Status::Valid, "{:?}", s.details);
+    // An untrusted authority's timestamp proves nothing, and one made before the signature does
+    // not cover it: the signature is judged now.
+    for (what, bytes, trust) in [("untrusted", &stamped, &signer_only), ("before", &before, &trusted)] {
+        let s = judged(bytes, trust);
+        assert_ne!(s.status, Status::Valid, "{what}: {:?}", s.details);
+        assert!(s.details.iter().any(|d| d.message.contains("is not valid now")), "{what}: {:?}", s.details);
     }
 }
 

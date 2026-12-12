@@ -16,6 +16,7 @@ use crate::{
 #[derive(Clone)]
 pub struct OpenContext {
     now: Option<i64>,
+    clock: Option<fn() -> i64>,
     js_off: bool,
     trust: Arc<TrustStore>,
     highlight: bool,
@@ -69,6 +70,7 @@ impl Session {
     pub fn open_context(&self) -> OpenContext {
         OpenContext {
             now: self.now(),
+            clock: self.clock(),
             js_off: self.js_off,
             trust: self.trust.clone(),
             highlight: self.field_highlight,
@@ -337,7 +339,7 @@ impl Session {
             Err(_) => (None, Some("the document structure could not be read for editing".into())),
         };
         let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
-        let mut signatures = editor.as_ref().map(|e| editor_signatures(e, &bytes, &context.trust, &sig_cache)).unwrap_or_default();
+        let mut signatures = editor.as_ref().map(|e| editor_signatures(e, &bytes, &context.trust, &sig_cache, context.clock)).unwrap_or_default();
         // Only a signed file needs keeping as it was read.
         if !signatures.iter().any(|s| s.signed)
             && let Some(e) = editor.as_mut()
@@ -395,6 +397,7 @@ impl Session {
             trust: context.trust.clone(),
             captions: context.captions.clone(),
             sig_cache,
+            clock: context.clock,
             editor,
             config,
             js_output: Default::default(),
