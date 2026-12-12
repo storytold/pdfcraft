@@ -297,6 +297,57 @@ impl Session {
         // every calculation (and a reset recalculates). They read the data, so it is brought up
         // to date first. The fields whose exit scripts ran are noted once the edit is kept.
         let mut exited: Vec<String> = Vec::new();
+        /// The fields edit `e` (and the edits it batches) gives new values, and whether it
+        /// resets the form. `changed`: the fields typed into, whose scripts run. `written`: every
+        /// field given a value, typed or set by a script change, in the order the edit applies
+        /// them, for sharing among copies; kept apart so script changes run no extra scripts.
+        fn collect(e: &Edit, changed: &mut Vec<String>, written: &mut Vec<String>, reset: &mut bool) {
+            match e {
+                Edit::SetFieldValue { name, .. } => {
+                    changed.push(name.clone());
+                    written.push(name.clone());
+                }
+                Edit::ApplyScriptChanges { changes } => {
+                    written.extend(changes.iter().filter(|c| c.value.is_some()).map(|c| c.name.clone()));
+                }
+                // A reset gives its fields their defaults, in batch order: a named one shares the
+                // default it gave; a whole-form one undoes every value the batch gave before it.
+                Edit::ResetForm { names } => {
+                    *reset = true;
+                    match names {
+                        Some(names) => written.extend(names.iter().cloned()),
+                        None => written.clear(),
+                    }
+                }
+                Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, written, reset)),
+                _ => {}
+            }
+        }
+        let mut changed: Vec<String> = Vec::new();
+        let mut written: Vec<String> = Vec::new();
+        let mut reset = false;
+        collect(&edit, &mut changed, &mut written, &mut reset);
+        // Copies of a field that share one data node (`match="global"`) take the value the edit
+        // gave one of them, before every field's value is written into the data (where an
+        // unchanged copy would put the old value back) and before scripts read it. Scripts on or
+        // off: the binding is the form's, not a script's, so a form without scripts (whose
+        // template `xfa::template` leaves out) parses its template once, kept only if a field
+        // shares a node, so the edits after skip the parse.
+        if is_xfa && !written.is_empty() {
+            let tpl = cx.xfa.clone().or_else(|| doc.xfa_template.clone()).or_else(|| {
+                doc.xfa_shared_template
+                    .get_or_insert_with(|| pdfcraft_xfa::template_of(&next).ok().filter(pdfcraft_xfa::has_shared_bindings).map(std::sync::Arc::new))
+                    .clone()
+            });
+            if let Some(tpl) = tpl {
+                let datasets = &mut cx.xfa_datasets;
+                let notes = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, &tpl, &written, datasets))
+                    .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
+                    .map_err(EditError::Write)
+                    .inspect_err(|_| discard_edit_callbacks(&cx))?;
+                cx.xfa_out.errors.extend(notes);
+            }
+        }
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
                 let datasets = &mut cx.xfa_datasets;
@@ -305,19 +356,6 @@ impl Session {
                     .map_err(EditError::Write)?;
                 cx.xfa_out.errors.extend(notes);
             }
-            /// The fields edit `e` (and the edits it batches) gives new values, and whether it
-            /// resets the form.
-            fn collect(e: &Edit, changed: &mut Vec<String>, reset: &mut bool) {
-                match e {
-                    Edit::SetFieldValue { name, .. } => changed.push(name.clone()),
-                    Edit::ResetForm { .. } => *reset = true,
-                    Edit::Batch { edits, .. } => edits.iter().for_each(|e| collect(e, changed, reset)),
-                    _ => {}
-                }
-            }
-            let mut changed: Vec<String> = Vec::new();
-            let mut reset = false;
-            collect(&edit, &mut changed, &mut reset);
             if !changed.is_empty() || reset {
                 let highlight = cx.highlight();
                 let mut run = xfa::XfaRun {
