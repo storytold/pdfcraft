@@ -712,6 +712,11 @@ impl PdfCraftApp {
             "page.copy" => self.copy_pages(ctx, false),
             "page.cut" => self.copy_pages(ctx, true),
             "page.paste" => self.paste_pages(ctx),
+            "page.duplicate_before" => {
+                if let Some(at) = targets.iter().copied().min() {
+                    self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: Some(at) });
+                }
+            }
             "page.duplicate" => {
                 self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: None });
             }

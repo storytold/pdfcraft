@@ -120,6 +120,12 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             if MenuItem::new(tl!("Paste after")).enabled(editable).show(ui).ran {
                 view.pending_action = Some(crate::canvas::ViewAction::PastePages);
             }
+            if MenuItem::new(tl!("Duplicate & insert before")).enabled(editable).show(ui).ran {
+                result.command = Some("page.duplicate_before");
+            }
+            if MenuItem::new(tl!("Duplicate & insert after")).enabled(editable).show(ui).ran {
+                result.command = Some("page.duplicate");
+            }
             // Never every page: a document keeps at least one.
             let some_left = view.target_pages().len() < count;
             if MenuItem::new(tl!("Delete pages")).enabled(editable && some_left).show(ui).ran {
