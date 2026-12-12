@@ -1067,6 +1067,35 @@ mod tests {
         }
     }
 
+    /// From review: "Add to trusted certificates" trusts a signer. On an Unknown document
+    /// timestamp that would add signer trust and leave the timestamp Unknown, so the panel offers
+    /// it on an Unknown signature only.
+    #[test]
+    fn the_signer_trust_action_is_not_offered_on_a_document_timestamp() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/rsa-aes.p12");
+        let cert = sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate;
+        let offered = |doc_timestamp: bool| {
+            let sig = SignatureInfo { certificate: Some(cert.clone()), doc_timestamp, ..signature(None, SignatureStatus::Unknown) };
+            let mut expanded = vec![sig.field.clone()];
+            let mut fonts = false;
+            let mut h = Harness::builder().with_size(egui::vec2(480.0, 600.0)).build_ui(move |ui| {
+                // The app's fonts (the panel's semibold headings) take effect from the next frame.
+                if !fonts {
+                    ui.ctx().set_fonts(theme::font_definitions());
+                    fonts = true;
+                    return;
+                }
+                let t = Tokens::get(ui.ctx());
+                let _ = panel(ui, &t, std::slice::from_ref(&sig), &mut expanded);
+            });
+            h.run_steps(3);
+            h.query_by_label("Add to trusted certificates").is_some()
+        };
+        assert!(offered(false), "an Unknown signature offers its signer");
+        assert!(!offered(true), "an Unknown document timestamp offers no signer trust");
+    }
+
     /// A valid certification doesn't hide a later signature that is invalid or can't be checked:
     /// the message bar names the problem, and says "Certified by" only when all are valid.
     #[test]

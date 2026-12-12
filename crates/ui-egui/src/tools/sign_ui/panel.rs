@@ -189,9 +189,12 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, sigs: &[SignatureInfo], expan
                 // Trust exactly the signer shown above (s.certificate), not the chain top the
                 // document embedded, and as a signer only: it vouches for no certificate it
                 // issued (#6758). Trusting an issuer or root is a separate, explicit step in the
-                // Certificate Viewer's Trust tab, which names that certificate.
+                // Certificate Viewer's Trust tab, which names that certificate. Not offered on a
+                // document timestamp: its certificate is a timestamp authority's, and trusting it
+                // as a signer would leave the timestamp Unknown.
                 if let Some(c) = s.certificate.as_ref()
                     && s.status == SignatureStatus::Unknown
+                    && !s.doc_timestamp
                     && ui.button(tl!("Add to trusted certificates")).clicked()
                 {
                     action = Some(PanelAction::Trust(Box::new(c.clone())));
