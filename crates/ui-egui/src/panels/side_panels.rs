@@ -547,6 +547,9 @@ impl DockPanels<PanelId> for Panels<'_> {
                         .label(crate::commands::control_label("tools.expand"))
                         .show(ui);
                 }
+                if self.app.left == LeftPanel::Tool("edit") && !crate::organize_panel::showing(self.app) {
+                    IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
+                }
             }
             PanelId::Bookmarks => super::bookmarks::header(self.app, ui),
             PanelId::Comments => self.comments_header(ui),
