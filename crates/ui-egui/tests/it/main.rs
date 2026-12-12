@@ -106,6 +106,7 @@ mod text_select;
 mod theme;
 mod trust_signer;
 mod ui;
+mod untagged_artifact;
 mod updates;
 mod view;
 mod viewer;
