@@ -48,6 +48,7 @@ const FRAMEWORK_EDIT: &[&str] = &["edit.copy", "edit.paste"];
 
 static CATALOG_WIN: OnceLock<Option<AppCatalog>> = OnceLock::new();
 static CATALOG_MAC: OnceLock<Option<AppCatalog>> = OnceLock::new();
+static CATALOG_OTHER: OnceLock<Option<AppCatalog>> = OnceLock::new();
 
 /// What a command is to the keymap: a toggle or a radio choice for the ones that carry a checked state.
 fn kind_of(id: &str) -> CommandKind {
@@ -69,9 +70,9 @@ fn kind_of(id: &str) -> CommandKind {
     }
 }
 
-/// The catalog's rows, for the chords of macOS (`mac`) or of the other platforms. A row an earlier one already
+/// The catalog's rows, for the chords of macOS (`mac`), of Windows (`windows`) or of the other platforms. A row an earlier one already
 /// has the id of is left out, so the catalog never refuses two defs of one id.
-pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
+pub(crate) fn catalog(mac: bool, windows: bool) -> Result<AppCatalog, CommandDefError> {
     let mut defs: Vec<CommandDef> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut push = |def: CommandDef, chords: Vec<Chord>| {
@@ -96,7 +97,10 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
         push(def, chords);
     }
     for (id, label, shortcut) in EXTRA.iter().filter(|(id, ..)| !FRAMEWORK_EDIT.contains(id)) {
-        push(CommandDef::new(CommandRef::new(*id), *label, Scope::app()), shortcut.and_then(menus::chord).into_iter().collect());
+        push(
+            CommandDef::new(CommandRef::new(*id), *label, Scope::app()),
+            menus::extra_shortcut(id, *shortcut, windows).and_then(menus::chord).into_iter().collect(),
+        );
     }
     for (id, label, icon) in CATALOG_ONLY {
         let mut def = CommandDef::new(CommandRef::new(*id), *label, Scope::app()).with_icon(*icon);
@@ -107,7 +111,7 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
         push(def, Vec::new());
     }
     // The platform catalogs have different bindings, so switching between them rebuilds the keymap.
-    AppCatalog::new(defs, u64::from(mac))
+    AppCatalog::new(defs, u64::from(mac) | (u64::from(windows) << 1))
 }
 
 /// The chords a registry command takes beside its own shortcut: Alt+← / Alt+→ (⌥ on macOS) go back and forward
@@ -125,9 +129,15 @@ fn second_chords(id: &str) -> Vec<Chord> {
 }
 
 /// The catalog for this platform's chords, built once.
-pub(crate) fn shared_catalog(mac: bool) -> Option<AppCatalog> {
-    let cell = if mac { &CATALOG_MAC } else { &CATALOG_WIN };
-    cell.get_or_init(|| catalog(mac).ok()).clone()
+pub(crate) fn shared_catalog(mac: bool, windows: bool) -> Option<AppCatalog> {
+    let cell = if mac {
+        &CATALOG_MAC
+    } else if windows {
+        &CATALOG_WIN
+    } else {
+        &CATALOG_OTHER
+    };
+    cell.get_or_init(|| catalog(mac, windows).ok()).clone()
 }
 
 /// The command state for this frame: the gate, the catalog and a state row for every command. The rows go into the
@@ -143,7 +153,7 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     let organize = app.active.and_then(|i| app.views.get(i)).is_some_and(|v| v.organize);
     let reads_clipboard = !organize && !app.is_preparing();
     let mut input = CommandInput::new().gate(CommandGate::new(gated, |gated, _| !*gated)).paste_reads_clipboard(reads_clipboard);
-    if let Some(catalog) = shared_catalog(super::mac_shortcuts(ctx)) {
+    if let Some(catalog) = shared_catalog(super::mac_shortcuts(ctx), super::windows_shortcuts(ctx)) {
         input = input.catalog(catalog);
     }
     let mut commands: Vec<CommandRef> = engine::COMMANDS.iter().map(|s| CommandRef::new(s.id)).collect();

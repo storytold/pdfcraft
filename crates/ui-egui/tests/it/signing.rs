@@ -93,6 +93,8 @@ fn field<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kitte
 #[test]
 fn ctrl_alt_q_types_an_email_without_quitting() {
     let mut h = harness(dir());
+    // States the default explicitly: Linux binds Ctrl+Q to Quit, so the key must be kept from it (Windows binds nothing, #9227).
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
     h.execute("sign.digital");
     let (a, b) = (at(&h, 40.0, 90.0), at(&h, 220.0, 40.0));
     drag(&mut h, a, b);

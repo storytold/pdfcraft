@@ -261,6 +261,12 @@ pub(crate) fn chord(s: Shortcut) -> Option<Chord> {
     Some(Chord::new(Mods { cmd: s.command, ctrl: s.mac_ctrl, alt: false, shift: s.shift }, key))
 }
 
+/// The shortcut a menu-only item shows and binds. Quit has ⌘Q on macOS and Ctrl+Q on Linux; Exit on Windows
+/// (`windows`) has no shortcut (#9227).
+pub(crate) fn extra_shortcut(id: &str, shortcut: Option<Shortcut>, windows: bool) -> Option<Shortcut> {
+    if id == QUIT && windows { None } else { shortcut }
+}
+
 fn extra(id: &str) -> Option<&'static (&'static str, &'static str, Option<Shortcut>)> {
     EXTRA.iter().find(|(e, ..)| *e == id)
 }
@@ -324,6 +330,7 @@ impl PdfCraftApp {
     /// modal dialog doesn't grey anything here; the command gate there does.
     pub fn menu_bar(&self, ctx: &egui::Context) -> MenuBar {
         let mac = crate::commands::mac_shortcuts(ctx);
+        let windows = crate::commands::windows_shortcuts(ctx);
         let mut used: Vec<&str> = Vec::new();
         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
             ids.iter()
@@ -332,7 +339,7 @@ impl PdfCraftApp {
                         return Node::Separator;
                     }
                     used.push(id);
-                    self.menu_item(id, None, mac)
+                    self.menu_item(id, None, mac, windows)
                 })
                 .collect()
         };
@@ -343,7 +350,7 @@ impl PdfCraftApp {
                 // Optimize and Close.
                 let recent = matches!(&node, Node::Item(it) if it.command.id == "file.open_recent");
                 if recent {
-                    nodes.push(self.recent_menu(mac));
+                    nodes.push(self.recent_menu(mac, windows));
                     continue;
                 }
                 let after = match &node {
@@ -377,7 +384,7 @@ impl PdfCraftApp {
             FILL.iter()
                 .map(|&(id, label)| {
                     used.push(id);
-                    self.menu_item(id, Some(tl!(label)), mac)
+                    self.menu_item(id, Some(tl!(label)), mac, windows)
                 })
                 .collect(),
         )];
@@ -407,7 +414,7 @@ impl PdfCraftApp {
         view.extend(list(MODES, &mut used));
         view.push(Node::submenu(tl!("Display theme"), list(THEMES, &mut used)));
         view.push(Node::Separator);
-        view.push(Node::submenu(tl!("Tools"), self.tools_menu(&used, mac)));
+        view.push(Node::submenu(tl!("Tools"), self.tools_menu(&used, mac, windows)));
         view.extend(list(&["view.palette"], &mut used));
         for nodes in [&mut file, &mut edit, &mut view, &mut sign, &mut help] {
             craft::menu::tidy(nodes);
@@ -433,14 +440,14 @@ impl PdfCraftApp {
 
     /// One item: a registry command with its live label (Undo names the edit) and shortcut, or a
     /// menu-only one. Radio items get their kind here, their state from the command.
-    fn menu_item(&self, id: &'static str, label: Option<&str>, mac: bool) -> Node {
+    fn menu_item(&self, id: &'static str, label: Option<&str>, mac: bool, windows: bool) -> Node {
         let (english, shortcut) = match commands::command(id) {
             Some(spec) => {
                 let current = commands::current_label(spec, &self.session, self.active_ids().map(|(_, doc)| doc));
                 (crate::i18n::menu_label(id, &current), spec.shortcut_for(mac).or((id == "edit.copy").then_some(crate::commands::COPY)))
             }
             None => match extra(id) {
-                Some((_, label, shortcut)) => (tl!(label).to_owned(), *shortcut),
+                Some((_, label, shortcut)) => (tl!(label).to_owned(), extra_shortcut(id, *shortcut, windows)),
                 None => (id.to_owned(), None),
             },
         };
@@ -455,7 +462,7 @@ impl PdfCraftApp {
     }
 
     /// File ▸ Open Recent: the recent files, newest first, then Clear Recent Files.
-    fn recent_menu(&self, mac: bool) -> Node {
+    fn recent_menu(&self, mac: bool, windows: bool) -> Node {
         let mut items: Vec<Node> = self
             .recent
             .iter()
@@ -463,10 +470,10 @@ impl PdfCraftApp {
             .map(|(index, r)| Item::new(CommandRef::with_params("file.open_recent", serde_json::json!({ "index": index })), r.name.clone()).into())
             .collect();
         if items.is_empty() {
-            items.push(self.menu_item(NO_RECENT, None, mac));
+            items.push(self.menu_item(NO_RECENT, None, mac, windows));
         } else {
             items.push(Node::Separator);
-            items.push(self.menu_item("file.clear_recent", Some(tl!("Clear Recent Files")), mac));
+            items.push(self.menu_item("file.clear_recent", Some(tl!("Clear Recent Files")), mac, windows));
         }
         let label = commands::command("file.open_recent").map_or("Open Recent", |c| c.label);
         Node::submenu(crate::i18n::menu_label("file.open_recent", label), items).enabled(!self.recent.is_empty())
@@ -474,7 +481,7 @@ impl PdfCraftApp {
 
     /// View ▸ Tools: the All tools groups, each a submenu of its ready tools that no other menu
     /// lists, sections apart.
-    fn tools_menu(&self, used: &[&str], mac: bool) -> Vec<Node> {
+    fn tools_menu(&self, used: &[&str], mac: bool, windows: bool) -> Vec<Node> {
         TOOL_GROUPS
             .iter()
             .filter(|g| g.availability == Availability::Ready)
@@ -491,7 +498,7 @@ impl PdfCraftApp {
                             }
                             seen.push(id);
                             let label = if tool.actions.is_empty() { Some(tl!(tool.label)) } else { None };
-                            nodes.push(self.menu_item(id, label, mac));
+                            nodes.push(self.menu_item(id, label, mac, windows));
                         }
                     }
                 }
@@ -667,5 +674,22 @@ mod tests {
         let bar = linux(&app, &ctx);
         assert!(bar.find(&CommandRef::new(NO_RECENT)).is_some(), "an empty list shows a placeholder");
         assert!(bar.find(&CommandRef::new("file.clear_recent")).is_none());
+    }
+    /// #9227: File > Exit on Windows shows no shortcut and binds none; Linux and macOS keep the registry's Quit shortcut.
+    #[test]
+    fn exit_has_no_shortcut_on_windows_only() {
+        let (app, ctx) = app(&["a.pdf"]);
+        let quit = CommandRef::new(QUIT);
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let windows = craft::menu::layout(&app.menu_bar(&ctx), Target::Windows, &layout_options()).bar;
+        assert_eq!(item(&windows, &quit).shortcut, None, "Exit shows no shortcut on Windows");
+        ctx.set_os(egui::os::OperatingSystem::Nix);
+        let linux = craft::menu::layout(&app.menu_bar(&ctx), Target::Linux, &layout_options()).bar;
+        let expected = extra(QUIT).and_then(|(_, _, s)| s.and_then(chord));
+        assert!(expected.is_some(), "the registry gives Quit a shortcut");
+        assert_eq!(item(&linux, &quit).shortcut, expected, "Quit keeps the registry's shortcut on Linux");
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mac = craft::menu::mac_layout(&app.menu_bar(&ctx), &layout_options()).bar;
+        assert_eq!(item(&mac, &quit).shortcut, expected, "Quit keeps the registry's shortcut on macOS");
     }
 }
