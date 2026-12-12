@@ -1015,6 +1015,16 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
         .collect()
 }
 
+/// The number of `sourceSet` packets in the XFA packets that carry plain-text `<user>` or
+/// `<password>` elements. These are never shown or logged; only their presence is reported.
+pub fn source_set_credentials(doc: &Document) -> usize {
+    let Ok(Some(packets)) = pdfcraft_xfa::read_packets(doc) else {
+        return 0;
+    };
+    // The sourceSet is in the template (xdp) packet.
+    if packets.xdp.contains("<user") || packets.xdp.contains("<password") { 1 } else { 0 }
+}
+
 /// [`crate::globals::unshare`] for what left without marks: past `images` it is refused as finding
 /// what shares the dictionaries is, since the error redaction gives (redact fewer pages at a time)
 /// means nothing when no page was chosen.

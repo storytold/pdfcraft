@@ -8440,6 +8440,87 @@ fn a_widget_border_split_over_three_pages_is_closed_round_every_piece() {
     assert!(near_all(&last, &[36.25, 107.75]), "the last piece, closed at its top: {last:?}");
 }
 
+/// A template that declares an `exObject` warns that it is not run.
+#[test]
+fn an_exobject_template_warns() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front" id="front"><occur min="1" max="1"/>
+  <contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/>
+  <medium stock="letter" short="8.5in" long="11in"/>
+ </pageArea></pageSet>
+ <exObject name="ext" href="https://example.com/ext.xml"/>
+</subform>
+</template>
+</xdp:xdp>"##;
+    let form = layout_xml(xdp).unwrap();
+    assert!(form.warnings.iter().any(|w| w.contains("exObject")), "expected an exObject warning, got: {:?}", form.warnings);
+}
+
+/// A paragraph with `hyphenate="1"` breaks long words with a hyphen.
+#[test]
+fn a_hyphenating_paragraph_breaks_long_words() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front" id="front"><occur min="1" max="1"/>
+  <contentArea x="0.5in" y="0.5in" w="2in" h="10in"/>
+  <medium stock="letter" short="8.5in" long="11in"/>
+ </pageArea></pageSet>
+ <draw name="d" w="2in" h="1in"><value><text>supercalifragilisticexpialidocious</text></value><para hyphenate="1"/></draw>
+</subform>
+</template>
+</xdp:xdp>"##;
+    let form = layout_xml(xdp).unwrap();
+    let texts: Vec<String> =
+        form.pages.iter().flat_map(|p| p.items.iter()).filter_map(|i| if let Item::Text(s) = i { Some(s.text.clone()) } else { None }).collect();
+    assert!(texts.iter().any(|t| t.contains('-')), "expected a hyphen in the text, got: {texts:?}");
+}
+
+/// A datasets packet with `xenc:EncryptedData` warns that the data can't be shown.
+#[test]
+fn an_encrypted_dataset_warns() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front" id="front"><occur min="1" max="1"/>
+  <contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/>
+  <medium stock="letter" short="8.5in" long="11in"/>
+ </pageArea></pageSet>
+</subform>
+</template>
+<datasets xmlns="http://www.xfa.org/schema/xfa-data/1.0/">
+<data xmlns:xenc="http://www.w3.org/2001/04/xmlenc#">
+ <xenc:EncryptedData><xenc:CipherData><xenc:CipherValue>encrypted</xenc:CipherValue></xenc:CipherData></xenc:EncryptedData>
+</data>
+</datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xdp).unwrap();
+    assert!(form.warnings.iter().any(|w| w.contains("xenc:EncryptedData")), "expected an xenc warning, got: {:?}", form.warnings);
+}
+
+/// A datasets packet with a non-empty `xsl` attribute warns that the data is loaded untransformed.
+#[test]
+fn an_xsl_dataset_warns() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front" id="front"><occur min="1" max="1"/>
+  <contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/>
+  <medium stock="letter" short="8.5in" long="11in"/>
+ </pageArea></pageSet>
+</subform>
+</template>
+<datasets xmlns="http://www.xfa.org/schema/xfa-data/1.0/">
+<data xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:xsl="https://example.com/transform.xsl">
+</data>
+</datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xdp).unwrap();
+    assert!(form.warnings.iter().any(|w| w.contains("XSLT")), "expected an XSLT warning, got: {:?}", form.warnings);
+}
+
 /// #5525 review: a bordered section round an empty field split over three pages keeps its
 /// border on every page, even when what is left of the field draws nothing there (no widget
 /// border or fill): the middle page and the last still hold a part of the section. With or
