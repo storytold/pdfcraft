@@ -3027,3 +3027,68 @@ fn rulers_toggle_reserves_space_and_reports_state() {
     assert!((restored.min.x - before.min.x).abs() < 0.5 && (restored.min.y - before.min.y).abs() < 0.5);
     assert!((restored.width() - before.width()).abs() < 0.5 && (restored.height() - before.height()).abs() < 0.5);
 }
+
+/// The see-through fills painted inside `page` this frame, with their colour, groups of shapes included.
+fn fills_on(h: &Harness<'static, PdfCraftApp>, page: egui::Rect) -> Vec<(egui::Color32, egui::Rect)> {
+    fn walk(shape: &egui::Shape, page: egui::Rect, out: &mut Vec<(egui::Color32, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, page, out)),
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.fill.a() < 255 && page.contains_rect(r.rect) => out.push((r.fill, r.rect)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| walk(&s.shape, page, &mut out));
+    out
+}
+
+#[test]
+fn select_all_while_scrolling_continuously_paints_the_selection() {
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    assert!(h.state().views[0].continuous(), "the document scrolls continuously");
+    // Wait for page 1's text, then select all of it: its painted lines are what Select All must paint there.
+    let mut glyphs = 0;
+    for _ in 0..3000 {
+        h.run_steps(2);
+        glyphs = (0..64).take_while(|&g| h.state().views[0].glyph_screen_rect(0, g).is_some()).count();
+        if glyphs > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(glyphs > 0, "page 1's text is read");
+    let page = h.state().views[0].page_screen_rect(0).expect("page 1 is shown");
+    let before = fills_on(&h, page);
+    h.state_mut().views[0].select_text(0, 0, glyphs - 1);
+    h.run_steps(2);
+    let selected: Vec<_> = fills_on(&h, page).into_iter().filter(|fill| !before.contains(fill)).collect();
+    assert!(!selected.is_empty(), "a page's text selection is painted");
+    let color = selected[0].0;
+    assert!(before.iter().all(|(c, _)| *c != color), "nothing was painted selected before");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
+    let painted: Vec<_> = fills_on(&h, page).into_iter().filter(|(c, _)| *c == color).map(|(_, r)| r).collect();
+    for (_, line) in &selected {
+        assert!(
+            painted.iter().any(|r| (r.min - line.min).length() < 1.0 && (r.max - line.max).length() < 1.0),
+            "page 1's line {line:?} is painted selected: {painted:?}"
+        );
+    }
+
+    // A press on the page ends it, and its marks go.
+    let at = page.center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    assert!(!h.state().views[0].all_text_active(), "a press on the page ends Select All");
+    // The press starts the Select tool's own selection under it; Select All's whole lines must be gone already.
+    let shown = fills_on(&h, page);
+    assert!(selected.iter().all(|line| !shown.contains(line)), "the press's own frame paints no line of Select All: {shown:?}");
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+    assert!(fills_on(&h, page).iter().all(|(c, _)| *c != color), "no selection is painted after the press");
+}

@@ -11,7 +11,8 @@ use std::sync::Arc;
 use craft::behavior::{CanvasView, PointerButton, PressPhase, Selection};
 use craft::host::queue::{JobQueue, QueueOptions};
 use craft::pages::ui::{
-    GoToPlace, PageBody, PageView, PageViewOutput, PageViewState, PlacedPage, TextMark, TextMarks, TextSelectState, TextSelection,
+    GoToPlace, MarkArea, MarkKind, PageBody, PageTexts as _, PageView, PageViewOutput, PageViewState, PlacedPage, TextMark, TextMarks,
+    TextSelectState, TextSelection,
 };
 use craft::review::ui::annotate::AnnotateWords;
 use craft::ui::canvas::{ContextRequest, Momentary, NavigationOptions, PageBorder, PasteboardColor, ToolHost};
@@ -939,7 +940,18 @@ struct PageBodyCx<'a> {
     units: crate::units::Unit,
     shown_boxes: &'a [[Option<[f64; 4]>; 3]],
     find_marks: &'a [TextMark],
+    /// Select All of the document applies ([`DocView::all_text_active`]): every placed page's text is painted selected.
+    all_text: bool,
     table_preview: Option<&'a crate::field_table_ui::Preview>,
+}
+
+/// Select All of the document's marks: the lines of every placed page's text read so far, in page points.
+fn all_text_areas(pages: &[PlacedPage], texts: &selection::DocTexts<'_>) -> Vec<MarkArea> {
+    pages
+        .iter()
+        .filter_map(|placed| texts.page(placed.page).map(|text| (placed.page, text)))
+        .flat_map(|(page, text)| text.line_rects(0..text.glyph_count()).into_iter().map(move |rect| MarkArea::new(page, rect, MarkKind::Selection)))
+        .collect()
 }
 
 impl PageBodyCx<'_> {
@@ -1585,7 +1597,10 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     // The find marks under any tool, and the text selection where the Select tool is not the one painting it.
     let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes);
     let paints_selection = !page_tools::tool_selects_text(cx.tool, cx.preparing);
-    let marks = TextMarks::new(body.pages, &texts, cx.find_marks);
+    // Select All of the document holds no page selection: each placed page's text is painted as selected (#9397).
+    // `session.all_text` is read too, since a press this pass may already have ended it.
+    let all_text: Vec<MarkArea> = if cx.all_text && session.all_text { all_text_areas(body.pages, &texts) } else { Vec::new() };
+    let marks = TextMarks::new(body.pages, &texts, cx.find_marks).areas(&all_text);
     let marks = match session.text.selection.filter(|_| paints_selection) {
         Some(selection) => marks.selection(selection),
         None => marks,
@@ -1811,6 +1826,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         _ => None,
     };
     let view_key = view.view_key();
+    let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
@@ -1882,6 +1898,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         units: app.units,
         shown_boxes: &shown_boxes,
         find_marks: &find_marks,
+        all_text,
         table_preview: table_preview.as_ref(),
     };
     let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
