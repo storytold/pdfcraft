@@ -202,6 +202,52 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
     ));
 }
 
+/// The files an imported comment brought into the document (an FDF file-attachment comment
+/// carries its file), in the repair log as one line: the file is kept, and said, not slipped in.
+fn note_attachments(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+    if report.attachments.is_empty() && report.attachments_unlisted == 0 {
+        return;
+    }
+    let shown: Vec<String> = report
+        .attachments
+        .iter()
+        .take(5)
+        .map(|a| {
+            format!(
+                "\"{}\" ({} bytes{}) in comment \"{}\"",
+                skipped_text(&a.file),
+                a.size,
+                if a.stored { " as stored" } else { "" },
+                skipped_text(&a.comment)
+            )
+        })
+        .collect();
+    let total = report.attachments.len() + report.attachments_unlisted;
+    let more = total.saturating_sub(shown.len());
+    let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+    doc.note_repair(format!(
+        "imported {total} embedded file{} the file's comments carry into the document: {}{more}",
+        if total == 1 { "" } else { "s" },
+        shown.join("; ")
+    ));
+}
+
+/// The comments whose actions an import did not carry in (an action can run code or open a file),
+/// in the repair log as one line of their own: the comments themselves were imported.
+fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+    let count = report.actions_dropped.len();
+    if count == 0 {
+        return;
+    }
+    let shown: Vec<String> = report.actions_dropped.iter().take(5).map(|s| skipped_text(s)).collect();
+    let more = if count > shown.len() { format!("; and {} more", count - shown.len()) } else { String::new() };
+    doc.note_repair(format!(
+        "didn't import the actions of {count} comment{} (an action can run code or open a file): {}{more}",
+        if count == 1 { "" } else { "s" },
+        shown.join("; ")
+    ));
+}
+
 /// Up to the first five of `names`, quoted and joined, then how many more there are.
 fn listed_names(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(5).map(|n| format!("\"{}\"", skipped_text(n))).collect();
@@ -657,6 +703,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Invalid("the clipboard holds no comments".into()));
             }
             note_skipped(doc, &report);
+            note_actions_dropped(doc, &report);
         }
         Edit::AddCustomStamp { page, rect, name, file, author, line } => {
             let src = mark_source(doc, file)?;
@@ -1124,6 +1171,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                                 return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
                             }
                             note_skipped(&mut data, &report);
+                            note_attachments(&mut data, &report);
+                            note_actions_dropped(&mut data, &report);
                             note_rejected(&mut data, &report);
                             *doc = data;
                         }
