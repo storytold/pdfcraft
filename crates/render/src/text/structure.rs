@@ -1,0 +1,334 @@
+//! Page-local layout roles from the PDF structure parent tree (ISO 32000-2 §14.7).
+//! The interpreter exposes the MCID but currently has no stream-entry callback, so
+//! structure lookup is limited to pages where the drawing context is unambiguous.
+
+use std::collections::{HashMap, HashSet};
+
+use craft_pdf::syntax::object::{Array, Dict, MaybeRef, Name, ObjectIdentifier, Stream};
+use craft_pdf::syntax::page::Page;
+
+use super::graph::Zone;
+use super::{Pdf, RegionKind};
+
+const MAX_TREE_NODES: usize = 4096;
+const MAX_PARENT_DEPTH: usize = 32;
+const MAX_MCID: usize = 65_536;
+const TAG_ZONE_BASE: usize = crate::vision::MAX_REGIONS;
+pub(super) const RULE_ZONE_BASE: usize = TAG_ZONE_BASE + MAX_MCID;
+/// Zones of recognized tables follow those of ruled grids (one per horizontal rule at most).
+pub(super) const MODEL_TABLE_ZONE_BASE: usize = RULE_ZONE_BASE + super::ruled::MAX_RULES + 1;
+const MAX_TABLE_ROWS: usize = 512;
+const MAX_TABLE_COLUMNS: usize = 64;
+const MAX_TABLE_ENTRIES: usize = 65_536;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CellAddress {
+    pub row: usize,
+    pub column: usize,
+    pub row_span: usize,
+    pub column_span: usize,
+    pub header: bool,
+    pub grid_size: Option<[usize; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Tag {
+    pub zone: Zone,
+    pub cell: Option<CellAddress>,
+}
+
+type Table = HashMap<ObjectIdentifier, CellAddress>;
+
+struct Tables<'a> {
+    pdf: &'a Pdf,
+    layouts: HashMap<ObjectIdentifier, Option<Table>>,
+    budget: usize,
+}
+
+pub(super) fn page_zones(pdf: &Pdf, page: &Page<'_>) -> HashMap<i32, Tag> {
+    let Some(parent_id) = page.raw().get::<i32>(b"StructParents").filter(|&id| id >= 0) else { return HashMap::new() };
+    let Some(catalog) = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()) else { return HashMap::new() };
+    let Some(root) = catalog.get::<Dict<'_>>(b"StructTreeRoot") else { return HashMap::new() };
+    let Some(tree) = root.get::<Dict<'_>>(b"ParentTree") else { return HashMap::new() };
+    let Some(resources) = page_resources(page) else { return HashMap::new() };
+    // Marked content in Forms and tiling patterns has a namespace of its own, and the interpreter does not say which
+    // stream a sequence was drawn from: a page drawing such marks keeps its tags out of layout.
+    if foreign_marks(&resources, 0, &mut (MAX_SCOPE_STREAMS, MAX_SCOPE_BYTES), &mut HashSet::new()) {
+        return HashMap::new();
+    }
+    let Some(parents) = parent_entry(pdf, tree, parent_id) else { return HashMap::new() };
+    let page_id = page.raw().obj_id();
+    let roles = root.get::<Dict<'_>>(b"RoleMap").unwrap_or_default();
+    let mut groups = HashMap::new();
+    let mut out = HashMap::new();
+    let mut resolved = HashMap::new();
+    let mut tables = Tables { pdf, layouts: HashMap::new(), budget: MAX_TABLE_ENTRIES };
+    for (mcid, parent) in parents.raw_iter().enumerate() {
+        if mcid == MAX_MCID {
+            return HashMap::new();
+        }
+        let Some(reference) = parent.as_obj_ref() else { continue };
+        let result = resolved.entry(ObjectIdentifier::from(reference)).or_insert_with(|| {
+            let first = pdf.xref().get::<Dict<'_>>(reference.into())?;
+            structural_role(first, page_id, &roles, &mut tables)
+        });
+        if let Some((id, kind, cell)) = *result {
+            let next = TAG_ZONE_BASE + groups.len();
+            let zone = *groups.entry(id).or_insert(Zone { id: next, kind, body: false });
+            out.insert(mcid as i32, Tag { zone, cell });
+        }
+    }
+    out
+}
+
+/// Form XObjects and tiling patterns a page's tag check opens at most, and their decoded bytes.
+const MAX_SCOPE_STREAMS: usize = 256;
+const MAX_SCOPE_BYTES: usize = 4 << 20;
+/// Forms drawn within forms, followed this deep at most.
+const MAX_SCOPE_DEPTH: usize = 8;
+
+/// Whether the Form XObjects or tiling patterns of `resources`, or those they draw in turn, mark content with an MCID:
+/// in their content or in a property list of their resources. A stream that cannot be read within the bounds counts
+/// as marked. Images and shadings draw no marked content.
+fn foreign_marks(resources: &Dict<'_>, depth: usize, budget: &mut (usize, usize), seen: &mut HashSet<ObjectIdentifier>) -> bool {
+    if depth > MAX_SCOPE_DEPTH {
+        return true;
+    }
+    for kind in [b"XObject".as_slice(), b"Pattern"] {
+        let Some(objects) = resources.get::<Dict<'_>>(kind) else { continue };
+        for key in objects.keys() {
+            let Some(stream) = objects.get::<Stream<'_>>(key.as_ref()) else { continue };
+            let dict = stream.dict();
+            if dict.get::<Name<'_>>(b"Subtype").is_some_and(|name| name.as_ref() == b"Image") || dict.obj_id().is_some_and(|id| !seen.insert(id)) {
+                continue;
+            }
+            let Some(streams) = budget.0.checked_sub(1) else { return true };
+            let Ok(content) = stream.decoded_within(budget.1) else { return true };
+            *budget = (streams, budget.1.saturating_sub(content.len()));
+            let inner = dict.get::<Dict<'_>>(b"Resources");
+            let properties = inner.as_ref().and_then(|r| r.get::<Dict<'_>>(b"Properties"));
+            let marked_property =
+                properties.is_some_and(|p| p.keys().any(|k| p.get::<Dict<'_>>(k.as_ref()).is_some_and(|d| d.contains_key(b"MCID"))));
+            if content.windows(4).any(|w| w == b"MCID") || marked_property || inner.is_some_and(|r| foreign_marks(&r, depth + 1, budget, seen)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn page_resources<'a>(page: &Page<'a>) -> Option<Dict<'a>> {
+    let mut node = page.raw().clone();
+    for _ in 0..MAX_PARENT_DEPTH {
+        if let Some(resources) = node.get::<Dict<'_>>(b"Resources") {
+            return Some(resources);
+        }
+        node = node.get::<Dict<'_>>(b"Parent")?;
+    }
+    None
+}
+
+fn parent_entry<'a>(pdf: &'a Pdf, root: Dict<'a>, expected: i32) -> Option<Array<'a>> {
+    let mut stack = vec![root];
+    let mut result = None;
+    let mut budget = MAX_MCID;
+    let mut seen = HashSet::new();
+    for _ in 0..MAX_TREE_NODES {
+        let Some(node) = stack.pop() else { return result };
+        if node.obj_id().is_some_and(|id| !seen.insert(id)) {
+            return None;
+        }
+        if let Some(limits) = node.get::<Array<'_>>(b"Limits") {
+            let mut limits = limits.iter::<i32>();
+            if let (Some(first), Some(last)) = (limits.next(), limits.next())
+                && (expected < first || expected > last)
+            {
+                continue;
+            }
+        }
+        if let Some(nums) = node.get::<Array<'_>>(b"Nums") {
+            let mut nums = nums.raw_iter();
+            while let Some(key) = nums.next() {
+                budget = budget.checked_sub(1)?;
+                let value = nums.next()?;
+                let MaybeRef::NotRef(key) = key else { return None };
+                if key.into_i32() == Some(expected) {
+                    if result.is_some() {
+                        return None;
+                    }
+                    let parents = match value {
+                        MaybeRef::Ref(reference) => pdf.xref().get::<Array<'a>>(reference.into())?,
+                        MaybeRef::NotRef(array) => array.into_array()?,
+                    };
+                    result = Some(parents);
+                }
+            }
+        }
+        if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
+            for kid in kids.raw_iter() {
+                if stack.len() == MAX_TREE_NODES {
+                    return None;
+                }
+                stack.push(pdf.xref().get::<Dict<'a>>(kid.as_obj_ref()?.into())?);
+            }
+        }
+    }
+    None
+}
+
+fn structural_role(
+    mut node: Dict<'_>,
+    page_id: Option<ObjectIdentifier>,
+    roles: &Dict<'_>,
+    tables: &mut Tables<'_>,
+) -> Option<(ObjectIdentifier, RegionKind, Option<CellAddress>)> {
+    let mut seen = HashSet::new();
+    let mut best = None;
+    let mut cell = None;
+    for _ in 0..MAX_PARENT_DEPTH {
+        let id = node.obj_id()?;
+        if !seen.insert(id) || node.get_ref(b"Pg").is_some_and(|r| Some(r.into()) != page_id) {
+            return None;
+        }
+        if let Some(role) = mapped_role(&node, roles) {
+            if matches!(role.as_ref(), b"TD" | b"TH") {
+                cell.get_or_insert(id);
+            }
+            let kind = match role.as_ref() {
+                b"Title" => Some(RegionKind::Title),
+                b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" => Some(RegionKind::Heading),
+                b"L" => Some(RegionKind::List),
+                b"TOC" => Some(RegionKind::Contents),
+                b"Table" => Some(RegionKind::Table),
+                b"Caption" => Some(RegionKind::Caption),
+                b"Note" | b"FENote" => Some(RegionKind::Footnote),
+                b"Formula" => Some(RegionKind::Formula),
+                _ => None,
+            };
+            // An enclosing table owns text inside its cells, including headings and lists.
+            let table_found = best.is_some_and(|(_, kind, _)| kind == RegionKind::Table);
+            if kind == Some(RegionKind::Table) && !table_found || best.is_none() {
+                best = kind.map(|kind| {
+                    let cell = cell.filter(|_| kind == RegionKind::Table).and_then(|cell| {
+                        tables
+                            .layouts
+                            .entry(id)
+                            .or_insert_with(|| read_table(tables.pdf, &node, roles, page_id, &mut tables.budget))
+                            .as_ref()?
+                            .get(&cell)
+                            .copied()
+                    });
+                    (id, kind, cell)
+                });
+            }
+        }
+        let Some(parent) = node.get_raw::<Dict<'_>>(b"P") else { return best };
+        if !matches!(parent, MaybeRef::Ref(_)) {
+            return None;
+        }
+        node = node.get::<Dict<'_>>(b"P")?;
+    }
+    None
+}
+
+fn mapped_role<'a>(node: &Dict<'a>, roles: &Dict<'a>) -> Option<Name<'a>> {
+    let mut role = node.get::<Name<'a>>(b"S")?;
+    for _ in 0..8 {
+        match roles.get::<Name<'a>>(role.as_ref()) {
+            Some(alias) => role = alias,
+            None => return Some(role),
+        }
+    }
+    None
+}
+
+fn children<'a>(pdf: &'a Pdf, parent: &Dict<'a>, limit: usize, budget: &mut usize) -> Option<Vec<Dict<'a>>> {
+    if let Some(list) = parent.get::<Array<'a>>(b"K") {
+        let mut children = Vec::new();
+        for object in list.raw_iter() {
+            *budget = budget.checked_sub(1)?;
+            if children.len() == limit {
+                return None;
+            }
+            children.push(pdf.xref().get::<Dict<'a>>(object.as_obj_ref()?.into())?);
+        }
+        return Some(children);
+    }
+    *budget = budget.checked_sub(1)?;
+    let child = parent.get::<Dict<'a>>(b"K")?;
+    (limit > 0).then(|| vec![child])
+}
+
+fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, page_id: Option<ObjectIdentifier>, budget: &mut usize) -> Option<Table> {
+    let mut rows = Vec::new();
+    let children_of_table = children(pdf, table, MAX_TABLE_ROWS, budget)?;
+    for child in children_of_table {
+        match mapped_role(&child, roles)?.as_ref() {
+            b"TR" => rows.push(child),
+            b"THead" | b"TBody" | b"TFoot" => {
+                let section = children(pdf, &child, MAX_TABLE_ROWS.checked_sub(rows.len())?, budget)?;
+                rows.extend(section);
+            }
+            _ => return None,
+        }
+        if rows.len() > MAX_TABLE_ROWS {
+            return None;
+        }
+    }
+    let mut cells = HashMap::new();
+    let mut page_local = page_id.is_some();
+    // For each column, the first row not still occupied by an earlier spanning cell.
+    let mut until = [0; MAX_TABLE_COLUMNS];
+    for (row, node) in rows.iter().enumerate() {
+        if mapped_role(node, roles)?.as_ref() != b"TR" {
+            return None;
+        }
+        let mut column = 0;
+        let children = children(pdf, node, MAX_TABLE_COLUMNS, budget)?;
+        for cell in children {
+            // A structure table can continue on another page. Only materialize
+            // empty rows and columns when every cell is explicitly on this page.
+            page_local &= cell.get_ref(b"Pg").map(ObjectIdentifier::from) == page_id;
+            let header = match mapped_role(&cell, roles)?.as_ref() {
+                b"TH" => true,
+                b"TD" => false,
+                _ => return None,
+            };
+            while until.get(column).is_some_and(|&end| end > row) {
+                column += 1;
+            }
+            let attributes = cell
+                .get::<Dict<'_>>(b"A")
+                .filter(is_table_attributes)
+                .or_else(|| cell.get::<Array<'_>>(b"A")?.iter::<Dict<'_>>().take(16).find(is_table_attributes));
+            let span = |key| -> Option<usize> {
+                usize::try_from(attributes.as_ref().and_then(|dict| dict.get::<i32>(key)).unwrap_or(1)).ok().filter(|&n| n != 0)
+            };
+            let row_span = span(b"RowSpan".as_slice())?;
+            let column_span = span(b"ColSpan".as_slice())?;
+            let row_end = row.checked_add(row_span)?;
+            let column_end = column.checked_add(column_span)?;
+            let occupancy = until.get_mut(column..column_end)?;
+            if row_end > rows.len() || occupancy.iter().any(|&end| end > row) {
+                return None;
+            }
+            occupancy.fill(row_end);
+            let tagged = CellAddress { row, column, row_span, column_span, header, grid_size: None };
+            if cells.insert(cell.obj_id()?, tagged).is_some() {
+                return None;
+            }
+            column = column_end;
+        }
+    }
+    if page_local {
+        let columns = until.iter().rposition(|&end| end != 0)? + 1;
+        for cell in cells.values_mut() {
+            cell.grid_size = Some([rows.len(), columns]);
+        }
+    }
+    Some(cells)
+}
+
+fn is_table_attributes(attributes: &Dict<'_>) -> bool {
+    attributes.get::<Name<'_>>(b"O").is_some_and(|owner| owner.as_ref() == b"Table")
+}

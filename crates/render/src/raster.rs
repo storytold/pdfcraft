@@ -61,6 +61,26 @@ impl Stopwatch {
     }
 }
 
+/// Millisecond phase traces are enabled explicitly by the selection benchmark.
+pub(crate) struct SelectionTimer(#[cfg(not(target_arch = "wasm32"))] Option<std::time::Instant>);
+
+impl SelectionTimer {
+    pub(crate) fn start() -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self(log::log_enabled!(target: "pdfcraft::selection::timing", log::Level::Trace).then(std::time::Instant::now));
+        #[cfg(target_arch = "wasm32")]
+        return Self();
+    }
+
+    pub(crate) fn phase(&mut self, _name: &str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(start) = self.0 {
+            log::trace!(target: "pdfcraft::selection::timing", "{}\t{:.3}", _name, start.elapsed().as_secs_f64() * 1000.0);
+            self.0 = Some(std::time::Instant::now());
+        }
+    }
+}
+
 /// Per-document rendering configuration.
 #[derive(Clone, Debug, Default)]
 pub struct RenderConfig {
@@ -583,8 +603,170 @@ impl PageRenderer {
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
     }
 
+    /// Build the native text and graph used together by the viewer's text consumers.
+    /// Optional model evidence is fused during extraction, before line reconstruction.
+    pub fn selection_page(
+        &mut self,
+        page: usize,
+        vision: Option<&crate::vision::VisionLayout>,
+    ) -> Result<(crate::PageText, crate::PageLayout), String> {
+        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+        catch_unwind(AssertUnwindSafe(|| crate::text::extract_selection_page(pdf, page, &self.settings, vision)))
+            .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+    }
+
+    /// Extract page text and preserve interpreter draw evidence in the same glyph index space.
+    pub fn text_snapshot(&mut self, page: usize) -> Result<crate::text::NativePageText, String> {
+        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+        catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_snapshot(pdf, page, &self.settings)))
+            .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+    }
+
+    /// Interpret native glyphs with page-space model boundaries before line reconstruction.
+    /// The returned provenance and text refer to the same glyphs.
+    pub fn text_snapshot_with_layout(&mut self, page: usize, vision: &crate::vision::VisionLayout) -> Result<crate::text::NativePageText, String> {
+        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+        catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_with_layout(pdf, page, &self.settings, vision)))
+            .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+    }
+
+    /// Detect layout evidence on one bounded, whole-page raster. Quads are returned in the same
+    /// displayed page points as native glyphs, with the displayed crop and page rotation applied.
+    /// Call on a background worker; this renders the page and may run CPU inference.
+    pub fn detect_layout(
+        &mut self,
+        page: usize,
+        provider: &(impl crate::vision::LayoutProvider + ?Sized),
+    ) -> Result<Vec<crate::vision::VisionRegion>, crate::vision::VisionError> {
+        Ok(self.analyze_layout(page, provider)?.regions)
+    }
+
+    /// The full prediction in displayed page points, including any reading-order edges.
+    pub fn analyze_layout(
+        &mut self,
+        page: usize,
+        provider: &(impl crate::vision::LayoutProvider + ?Sized),
+    ) -> Result<crate::vision::VisionLayout, crate::vision::VisionError> {
+        use crate::vision::{MAX_RASTER_SIDE, MAX_REGIONS, VisionError, VisionImage, opaque_rgb};
+
+        let mut timer = SelectionTimer::start();
+        let pdf = self.pdf.as_ref().ok_or(VisionError::Raster)?;
+        let dimensions = catch_unwind(AssertUnwindSafe(|| pdf.pages().get(page).map(|p| p.render_dimensions())));
+        let (width, height) = dimensions.ok().flatten().ok_or(VisionError::Raster)?;
+        if !width.is_finite() || !height.is_finite() || width < 0.5 || height < 0.5 {
+            return Err(VisionError::Raster);
+        }
+        let scale = effective_scale(width, height, MAX_RASTER_SIDE as f32 / width.max(height));
+        let raster = self.render_with_policy(RenderRequest { page, scale, ..RenderRequest::default() }, true);
+        timer.phase("raster");
+        if raster.error.is_some() || !raster.warnings.is_empty() {
+            return Err(VisionError::Raster);
+        }
+        let rgb = opaque_rgb(raster.width, raster.height, &raster.rgba)?;
+        timer.phase("raster-rgb");
+        let mut layout = provider.analyze(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
+        if layout.regions.len() > MAX_REGIONS || layout.successors.len() > MAX_REGIONS * MAX_REGIONS {
+            return Err(VisionError::Output);
+        }
+        for region in &mut layout.regions {
+            for corner in &mut region.quad {
+                corner[0] /= scale;
+                corner[1] /= scale;
+            }
+        }
+        // The provider records its own internal phases.
+        Ok(layout)
+    }
+
+    /// Recognize the grid of each confident table region of `layout` ([`Self::analyze_layout`]) on a crop of its own,
+    /// rendered with its longer side at the recognizer's input size, and add it to `layout.tables` in displayed page
+    /// points. Only the eight most confident table regions are looked at. A crop that renders incompletely, or whose
+    /// objects make no grid, adds nothing. Call on a background worker.
+    pub fn analyze_tables(
+        &mut self,
+        page: usize,
+        layout: &mut crate::vision::VisionLayout,
+        provider: &(impl crate::vision::TableProvider + ?Sized),
+    ) -> Result<(), crate::vision::VisionError> {
+        use crate::vision::{
+            LayoutClass, MAX_TABLE_CROPS, STRUCTURAL_CONFIDENCE, TABLE_EDGE, TABLE_MARGIN, VisionError, VisionImage, VisionTable, opaque_rgb,
+        };
+
+        let pdf = self.pdf.as_ref().ok_or(VisionError::Raster)?;
+        let dimensions = catch_unwind(AssertUnwindSafe(|| pdf.pages().get(page).map(|p| p.render_dimensions())));
+        let (width, height) = dimensions.ok().flatten().ok_or(VisionError::Raster)?;
+        let mut candidates: Vec<(usize, f32, [f32; 4])> = layout
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.class == LayoutClass::Table && r.confidence >= STRUCTURAL_CONFIDENCE)
+            .map(|(i, r)| {
+                let b = r.quad.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, p| {
+                    [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+                });
+                (
+                    i,
+                    r.confidence,
+                    [
+                        (b[0] - TABLE_MARGIN).max(0.0),
+                        (b[1] - TABLE_MARGIN).max(0.0),
+                        (b[2] + TABLE_MARGIN).min(width),
+                        (b[3] + TABLE_MARGIN).min(height),
+                    ],
+                )
+            })
+            .filter(|(_, _, b)| b.iter().all(|v| v.is_finite()) && b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0)
+            .collect();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        candidates.truncate(MAX_TABLE_CROPS);
+        let edge = provider.max_input_side().min(TABLE_EDGE) as f32;
+        if edge < 1.0 {
+            return Err(VisionError::Raster);
+        }
+        for (region, _, [x0, y0, x1, y1]) in candidates {
+            let mut timer = SelectionTimer::start();
+            let scale = edge / (x1 - x0).max(y1 - y0);
+            let tile = Tile {
+                x: (x0 * scale).floor() as u32,
+                y: (y0 * scale).floor() as u32,
+                w: ((x1 - x0) * scale).ceil().clamp(1.0, edge) as u32,
+                h: ((y1 - y0) * scale).ceil().clamp(1.0, edge) as u32,
+            };
+            let raster = self.render_with_policy(RenderRequest { page, scale, tile: Some(tile), ..RenderRequest::default() }, true);
+            timer.phase("table-raster");
+            if raster.error.is_some() || !raster.warnings.is_empty() {
+                continue;
+            }
+            let Ok(rgb) = opaque_rgb(raster.width, raster.height, &raster.rgba) else { continue };
+            let objects = provider.recognize(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
+            // Crop pixels to displayed page points.
+            let to_page = |o: crate::vision::TableObject| crate::vision::TableObject {
+                bounds: [
+                    (o.bounds[0] + tile.x as f32) / scale,
+                    (o.bounds[1] + tile.y as f32) / scale,
+                    (o.bounds[2] + tile.x as f32) / scale,
+                    (o.bounds[3] + tile.y as f32) / scale,
+                ],
+                ..o
+            };
+            let objects: Vec<_> = objects.into_iter().map(to_page).collect();
+            if let Some(table) = VisionTable::from_objects(region, &objects) {
+                layout.tables.push(table);
+            }
+            timer.phase("table-grid");
+        }
+        Ok(())
+    }
+
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
+        self.render_with_policy(req, false)
+    }
+
+    fn render_with_policy(&mut self, req: RenderRequest, recognition: bool) -> RenderedPage {
         let start = Stopwatch::start();
         if self.pdf.is_some() {
             self.stats.render_requests += 1;
@@ -604,8 +786,11 @@ impl PageRenderer {
         };
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
-        let settings = warning_settings(&self.settings, warnings.clone());
-        let r = render_page(pdf, &cache, &settings, &self.config, req);
+        let analysis = recognition.then(|| RenderConfig { system_fonts: false, reading_colors: Default::default(), ..self.config.clone() });
+        let config = analysis.as_ref().unwrap_or(&self.config);
+        let analysis_settings = analysis.as_ref().map(RenderConfig::settings);
+        let settings = warning_settings(analysis_settings.as_ref().unwrap_or(&self.settings), warnings.clone());
+        let r = render_page(pdf, &cache, &settings, config, req);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {
             self.pdf = parse(&self.bytes, self.config.password.as_deref());
