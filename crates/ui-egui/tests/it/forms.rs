@@ -1372,7 +1372,7 @@ fn a_value_the_validate_action_rejects_reverts_and_tab_moves_on() {
     assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "and nothing else is left to undo");
 }
 
-fn pdf_from_objects(objs: &[&str]) -> Vec<u8> {
+pub(crate) fn pdf_from_objects(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {

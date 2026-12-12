@@ -3,7 +3,7 @@
 
 use std::ops::RangeInclusive;
 
-use craft::behavior::{SelectionChange, Value, keyed};
+use craft::behavior::{Mixed, SelectionChange, Value, keyed};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
@@ -279,8 +279,27 @@ fn options_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
             }
             if let Some(style) = d.check_style.as_mut() {
                 let styles = entries(&pdfcraft_engine::CheckStyle::ALL, |s| tl!(s.label()).to_string());
-                let label = if d.kind == FormFieldKind::CheckBox { tl!("Check Box Style:") } else { tl!("Button Style:") };
-                select_row(ui, "check-style", label, style, &styles);
+                let check_box = d.kind == FormFieldKind::CheckBox;
+                let label = if check_box { tl!("Check Box Style:") } else { tl!("Button Style:") };
+                // Each widget has its own mark (#6682): widgets that differ show Mixed and keep their
+                // marks until a style is chosen, which then reaches every widget.
+                let mut shown = if d.check_mixed { Mixed::Mixed } else { Mixed::Same(*style) };
+                Field::new(label.to_owned()).id_salt("check-style").show(ui, |ui, _| {
+                    Select::new(label.to_owned(), Bind::bound_mixed(&mut shown), &styles).show(ui);
+                });
+                if let Mixed::Same(chosen) = shown {
+                    (*style, d.check_mixed) = (chosen, false);
+                }
+                if d.check_mixed {
+                    note(
+                        ui,
+                        if check_box {
+                            tl!("This check box's widgets have different styles. Choosing one gives it to every widget.")
+                        } else {
+                            tl!("The buttons have different styles. Choosing one gives it to every button.")
+                        },
+                    );
+                }
             }
             if d.kind == FormFieldKind::Radio {
                 flag_box(ui, d, ff::RADIOS_IN_UNISON, false, tl!("Buttons with the same name and value are selected in unison"));
