@@ -21,6 +21,7 @@ mod accessibility;
 mod actions;
 mod agents;
 mod animate;
+mod arabic_selection;
 mod attach_picker_target;
 mod attachment_row;
 mod bates_files;

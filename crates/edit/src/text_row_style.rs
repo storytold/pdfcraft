@@ -35,9 +35,11 @@ pub(super) fn compatible(previous: &[usize], next: &[usize], lines: &[TextLine])
     match (representative(previous), representative(next)) {
         (Some(previous), Some(next)) => {
             // A row in one of the generated fallback faces holds characters the paragraph's own
-            // font lacks; the edit chose that face, so it is no change of family.
+            // font lacks; the edit chose that face, so it is no change of family. The shaped Arabic
+            // fallback (`PCEdArabic` resources) is one of them.
+            let fallback = |line: &TextLine| line.face.is_some() || line.font.starts_with("PCEdArabic");
             previous.size.min(next.size) >= previous.size.max(next.size) * 0.65
-                && (previous.face.is_some() || next.face.is_some() || family(previous) == family(next))
+                && (fallback(previous) || fallback(next) || family(previous) == family(next))
         }
         _ => false,
     }
