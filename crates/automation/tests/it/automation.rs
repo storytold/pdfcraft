@@ -5780,6 +5780,46 @@ fn fill_and_sign_through_tools() {
     assert!(matches!(a.call("fill_sign_add", &json!({ "doc": doc, "page": 1, "type": "text", "at": [1, 1] })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// #7812: a comment's text box and Fill & Sign text take `Ø` and refuse the mathematical diameter
+/// sign (U+2300) with advice that names `Ø`, leaving the document as it was.
+#[test]
+fn comment_and_fill_sign_diameter_signs_through_tools() {
+    let dir = workdir("diameter-sign");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let count = |a: &mut Automation| ok(a, "comment_list", json!({ "doc": doc }))["count"].as_u64().unwrap();
+    let base = count(&mut a);
+    // `Ø` is WinAnsi 0xD8: stored as typed by both tools.
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [20, 200, 180, 240], "contents": "Ø6.01" }));
+    ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 140], "text": "Ø6.01" }));
+    assert_eq!(count(&mut a), base + 2);
+    let listed = ok(&mut a, "comment_list", json!({ "doc": doc }));
+    let kept = listed["comments"].as_array().unwrap().iter().filter(|c| c["contents"] == "Ø6.01").count();
+    assert_eq!(kept, 2, "both tools store Ø as typed: {listed}");
+    // The tool harness reaches the engine session, so a refusal can be checked against the edit
+    // state and not only the comment count.
+    let state = |a: &Automation| {
+        let d = a.session().get(pdfcraft_engine::DocId(doc)).expect("the document is open");
+        (d.edit_generation(), d.dirty, d.can_undo().map(str::to_owned))
+    };
+    let before_refusal = state(&a);
+    for (tool, args) in [
+        ("comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [20, 80, 180, 120], "contents": "⌀6.01" })),
+        ("fill_sign_add", json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 60], "text": "⌀6.01" })),
+    ] {
+        match a.call(tool, &args) {
+            Err(ToolError::Failed(m)) => assert!(m.contains("U+2300") && m.contains("Ø"), "{tool}: {m}"),
+            other => panic!("{tool} must refuse U+2300, got {other:?}"),
+        }
+        assert_eq!(count(&mut a), base + 2, "{tool}: a refusal adds nothing");
+        assert_eq!(state(&a), before_refusal, "{tool}: a refusal is not an edit: no generation, dirty flag or undo step");
+    }
+    for _ in 0..2 {
+        ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    }
+    assert_eq!(count(&mut a), base, "the two additions are undone");
+}
+
 #[test]
 fn fill_sign_text_font_size_is_saved_and_validated() {
     let dir = workdir("fill-sign-text-size");

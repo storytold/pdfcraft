@@ -4,7 +4,7 @@
 use craft::pages::ui::view::GoTo;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
 use crate::gpu;
@@ -462,6 +462,44 @@ fn text_the_standard_fonts_cant_draw_stays_in_the_editor() {
     h.get_by_label("Done adding text").click();
     h.run_steps(3);
     assert_eq!(texts(&h), ["Hello world"]);
+}
+
+/// #7812: Add text writes `Ø` (WinAnsi 0xD8) and refuses the mathematical diameter sign `⌀`
+/// (U+2300) with a warning that names the supported character.
+#[test]
+fn the_diameter_sign_is_added_and_the_math_sign_is_refused_with_advice() {
+    let _gpu = gpu();
+    let mut h = harness();
+    // The embedded interface fonts have no U+2300 glyph. The policy is set explicitly (Tofu),
+    // rather than relying on the framework default, so a typed ⌀ in the draft draws a box;
+    // the refusal does not depend on the glyph.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 300.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("Ø6.01".into()));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("can't draw").is_none(), "Ø is drawable, so there is no warning");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["Ø6.01"]);
+
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 40.0, 150.0);
+    click(&mut h, p);
+    h.event(egui::Event::Text("⌀6.01".into()));
+    h.run_steps(2);
+    let warning = h.get_by_label_contains("U+2300");
+    let shown = warning.accesskit_node().label().unwrap_or_default();
+    assert!(shown.contains("Ø"), "the warning suggests Ø: {shown:?}");
+    assert!(!shown.contains('\u{2300}'), "the warning names the code point, not the sign it can't draw: {shown:?}");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["Ø6.01"], "the refused text was not written to the page");
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert_eq!(draft.as_deref(), Some("⌀6.01"), "the refused text is kept in the editor");
 }
 
 /// Text kept because it can't be drawn goes with its page when the page is deleted, so nothing

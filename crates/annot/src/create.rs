@@ -526,12 +526,14 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     }
     // A redaction's overlay text becomes page content when it is applied, where `?` would be there
     // for good: refused before anything is added. A comment's own text is stored as typed and
-    // drawn with `?` for what the standard fonts can't draw (marked, see `draw_appearance`).
+    // drawn with `?` for what the standard fonts can't draw (marked, see `draw_appearance`), except
+    // the math diameter sign in a new text box, callout or Fill & Sign text (`refuse_math_diameter`).
     if d.name(b"Subtype") == Some(b"Redact")
         && let Some((what, c)) = appearance::undrawable_text(&d)
     {
         return Err(AnnotError::Undrawable(pdfcraft_fonts::undrawable_message(what, c)));
     }
+    refuse_math_diameter(&new.shape, &new.contents)?;
     refuse_undrawable_thai(d.name(b"Subtype") == Some(b"FreeText"), &new.contents)?;
     let r = doc.add(Object::Dict(d.clone()));
     draw_appearance(doc, r)?;
@@ -541,6 +543,18 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     add_popup(doc, r, popup, &mut list)?;
     change_annots(doc, page, list)?;
     Ok(index)
+}
+
+/// [`add_annotation`] refuses the mathematical diameter sign in a new text box, callout or Fill &
+/// Sign text: the standard fonts have no glyph for it, so it would be drawn as `?` in every viewer.
+/// It names the supported character instead. Other undrawable comment text keeps the store-and-mark
+/// warning behaviour (`draw_appearance`).
+fn refuse_math_diameter(shape: &Shape, contents: &str) -> Result<(), AnnotError> {
+    let free_text = matches!(shape, Shape::TextBox { .. } | Shape::Typewriter { .. } | Shape::Callout { .. });
+    if free_text && contents.contains('\u{2300}') {
+        return Err(AnnotError::Undrawable("the standard fonts can't draw the diameter sign (U+2300) in a text box; use Ø (U+00D8) instead".into()));
+    }
+    Ok(())
 }
 
 /// Text box `tb` (user space; its text upright on a page turned by `turn`), grown down as displayed

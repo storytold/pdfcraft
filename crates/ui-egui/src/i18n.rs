@@ -304,9 +304,10 @@ impl Lang {
     }
 
     /// The name to show in the language picker: the native name when the current fonts can draw
-    /// it, otherwise the English name. With egui 0.37's default `MissingGlyphPolicy::Panic`, a
-    /// native name whose script has no face (for example Hindi in a build without a Devanagari
-    /// face and with installed fonts turned off) would otherwise abort while the list opens.
+    /// it, otherwise the English name. The pinned egui fork's `MissingGlyphPolicy` defaults to
+    /// `Tofu`, so a native name whose script has no face (for example Hindi in a build without a
+    /// Devanagari face and with installed fonts turned off) would draw boxes instead of reading as
+    /// its language. The picker still checks drawability because a tofu name is unreadable.
     pub fn picker_name(self, drawable: impl FnOnce(&str) -> bool) -> &'static str {
         if drawable(self.name()) { self.name() } else { self.english_name() }
     }
