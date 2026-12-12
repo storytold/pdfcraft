@@ -221,6 +221,23 @@ fn note_body_end(ui: &egui::Ui, footer_top: f32) {
     }
 }
 
+fn preview_top_id(layer: egui::LayerId) -> egui::Id {
+    layer.id.with("page.boxes.preview_top")
+}
+
+/// Where the preview's row starts on screen. The sizing pass that measures the row lays the body out away from the
+/// screen, so the row is measured from the top the last pass that drew it found, or has no top (and so its least
+/// height) before one has.
+fn preview_top(ui: &egui::Ui) -> f32 {
+    let id = preview_top_id(ui.layer_id());
+    if ui.is_sizing_pass() {
+        return ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(f32::NEG_INFINITY);
+    }
+    let top = ui.cursor().top();
+    ui.ctx().data_mut(|d| d.insert_temp(id, top));
+    top
+}
+
 /// Whether the body's end moved from `before` by enough to change the preview's slot, which is in whole points.
 fn body_end_moved(before: Option<f32>, end: f32) -> bool {
     before.is_none_or(|before| (before - end).abs() >= 0.5)
@@ -275,7 +292,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
                         // A row is laid out at the size it measured, so the room left is read from where the footer
                         // of the last pass found the body's end.
                         let end = ui.ctx().data(|d| d.get_temp::<f32>(body_end_id(ui.layer_id())));
-                        let left = end.map_or(f32::INFINITY, |end| end - ui.cursor().top());
+                        let left = end.map_or(f32::INFINITY, |end| end - preview_top(ui));
                         let aspect = preview_slot(ui.available_width(), left);
                         Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
                             .extent(PictureSize::Fill)

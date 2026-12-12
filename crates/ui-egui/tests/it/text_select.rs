@@ -502,6 +502,10 @@ fn a_selection_drag_keeps_scrolling_over_the_gap_and_the_next_page() {
     assert!(over_gap && over_next, "the pointer crossed the gap ({over_gap}) onto the next page ({over_next})");
     // The next page's text layer may still be on its way: the selection reaches it once read.
     crate::support::wait_until(&mut h, "page 2's text layer", |app| app.views[0].glyph_screen_pos(1, 0).is_some());
+    // A move to the pointer's last position does not stir a pass, so the pointer moves a pixel and
+    // back, as a hand on the mouse does, for the drag to reach the page under it.
+    h.hover_at(to + egui::vec2(1.0, 0.0));
+    h.run_steps(1);
     h.hover_at(to);
     h.run_steps(2);
     let held = h.state().views[0].selected_text().expect("still selected");

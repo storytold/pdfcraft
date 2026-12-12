@@ -570,7 +570,7 @@ mod review13_ui_tests {
         let ctx = &egui::Context::default();
         for request in ["", "app.execMenuItem('SaveAs');", "print();"] {
             let saved = PathBuf::from("/scripted/source.pdf");
-            let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![saved.clone()])]));
+            let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: saved.clone(), file_type: None }]));
             let (mut app, old) = app_over(ctx, files.clone());
             app.views.iter_mut().find(|v| v.id == old).unwrap().view.current = 1;
             let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();

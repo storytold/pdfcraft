@@ -1384,7 +1384,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let dir = Dir(std::env::temp_dir().join(format!("pdfcraft-title-dirty-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // The Save pick is answered with b.pdf's own name, so the title changes only by the mark.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
     assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
@@ -2204,9 +2204,13 @@ fn in_panel_view(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> bool {
 }
 
 /// Whether page `n`'s thumbnail is wholly in the Pages panel's view. The panel builds only the thumbnails near its
-/// view, so one it has not built is out of sight.
+/// view, so one it has not built is out of sight. The platform reports a node the view cuts off down to the view's
+/// edge (none at all for one scrolled wholly out), so a thumbnail shorter than the tallest one built is cut off.
 fn thumbnail_in_view(h: &Harness<'static, PdfCraftApp>, n: usize) -> bool {
-    h.query_all_by_label(&format!("Page {n}")).find(is_thumbnail).is_some_and(|node| in_panel_view(h, node.rect()))
+    let tallest = h.query_all_by_role(egui::accesskit::Role::ListItem).map(|node| node.rect().height()).fold(0.0, f32::max);
+    h.query_all_by_label(&format!("Page {n}"))
+        .find(is_thumbnail)
+        .is_some_and(|node| in_panel_view(h, node.rect()) && node.rect().height() >= tallest - 0.5)
 }
 
 #[test]
