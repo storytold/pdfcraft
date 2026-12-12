@@ -37,8 +37,15 @@ impl ReadingColors {
     pub const GREEN_ON_BLACK: Self =
         Self { params: Some(ReadingParams { text: [0x00, 0xff, 0x00], background: [0x00, 0x00, 0x00], only_black: false, line_art: true }) };
 
+    /// Dark text on a softly tinted blue page.
+    pub const SOFT_BLUE: Self =
+        Self { params: Some(ReadingParams { text: [25, 38, 51], background: [231, 241, 250], only_black: false, line_art: true }) };
+    /// Dark text on a softly tinted green page.
+    pub const SOFT_GREEN: Self =
+        Self { params: Some(ReadingParams { text: [25, 43, 31], background: [230, 243, 232], only_black: false, line_art: true }) };
+
     /// Parses tool/settings input. `mode` is one of `off | black-on-white | white-on-black |
-    /// yellow-on-black | green-on-black | custom`; `custom` needs `text` and `background` as
+    /// yellow-on-black | green-on-black | soft-blue | soft-green | custom`; `custom` needs `text` and `background` as
     /// `#rrggbb`; the flags override the preset defaults when given. `off` ignores colours.
     /// Errors are actionable strings.
     pub fn parse(mode: &str, text: Option<&str>, background: Option<&str>, only_black: Option<bool>, line_art: Option<bool>) -> Result<Self, String> {
@@ -61,6 +68,8 @@ impl ReadingColors {
             "white-on-black" => Ok(with_flags(Self::WHITE_ON_BLACK)),
             "yellow-on-black" => Ok(with_flags(Self::YELLOW_ON_BLACK)),
             "green-on-black" => Ok(with_flags(Self::GREEN_ON_BLACK)),
+            "soft-blue" => Ok(with_flags(Self::SOFT_BLUE)),
+            "soft-green" => Ok(with_flags(Self::SOFT_GREEN)),
             "custom" => match (text, background) {
                 (None, None) => Err("custom needs text and background as #rrggbb".into()),
                 (None, Some(_)) => Err("custom needs text as #rrggbb".into()),
@@ -74,9 +83,9 @@ impl ReadingColors {
                     }),
                 })),
             },
-            other => {
-                Err(format!("unknown mode {other:?}; expected one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, custom"))
-            }
+            other => Err(format!(
+                "unknown mode {other:?}; expected one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, soft-blue, soft-green, custom"
+            )),
         }
     }
 
@@ -93,6 +102,10 @@ impl ReadingColors {
                     "yellow-on-black"
                 } else if Some(params) == Self::GREEN_ON_BLACK.params {
                     "green-on-black"
+                } else if Some(params) == Self::SOFT_BLUE.params {
+                    "soft-blue"
+                } else if Some(params) == Self::SOFT_GREEN.params {
+                    "soft-green"
                 } else {
                     "custom"
                 }
@@ -186,7 +199,7 @@ mod tests {
     fn parse_rejects_unknown_mode() {
         assert_eq!(
             ReadingColors::parse("nope", None, None, None, None),
-            Err("unknown mode \"nope\"; expected one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, custom".to_string())
+            Err("unknown mode \"nope\"; expected one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, soft-blue, soft-green, custom".to_string())
         );
     }
 

@@ -629,6 +629,15 @@ impl PdfCraftApp {
                 self.set_full_screen(on);
             }
             "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
+            "view.reading_colors" => {
+                let colors = if self.reading_colors.params.is_some() {
+                    pdfcraft_render::ReadingColors::default()
+                } else {
+                    pdfcraft_render::ReadingColors { params: self.last_reading_colors.or(pdfcraft_render::ReadingColors::WHITE_ON_BLACK.params) }
+                };
+                self.set_reading_colors(colors);
+                self.save_settings();
+            }
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
             "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),

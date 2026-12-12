@@ -60,6 +60,7 @@ fn kind_of(id: &str) -> CommandKind {
         | "view.layout.cover"
         | "view.full_screen"
         | "view.full_screen_with_menu_bar"
+        | "view.reading_colors"
         | "view.read_mode"
         | "view.side_panel"
         | "view.tools_pane"
@@ -253,6 +254,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.layout.cover" => view.is_some_and(|v| v.cover),
         "view.full_screen" => app.full_screen(),
         "view.full_screen_with_menu_bar" => app.screen_mode == craft::ui::shell::ScreenMode::FullScreenWithMenuBar,
+        "view.reading_colors" => app.reading_colors.params.is_some(),
         "view.read_mode" => app.mode == Mode::Read,
         "view.rulers" => app.show_rulers,
         "view.side_panel" => app.right().is_some(),

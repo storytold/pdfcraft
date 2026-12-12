@@ -13678,6 +13678,15 @@ fn reading_colors_through_tools() {
     let no_mode = a.call("view_reading_colors", &json!({ "doc": doc }));
     assert!(matches!(&no_mode, Err(ToolError::InvalidArgs(m)) if m.contains("mode")), "{no_mode:?}");
 
+    for mode in ["soft-blue", "soft-green"] {
+        let reply = ok(&mut a, "view_reading_colors", json!({ "doc": doc, "mode": mode }));
+        assert_eq!(reply["mode"], mode);
+        let page = render(&mut a, 1);
+        let background = pixel(&page, 10, 290);
+        assert_ne!(background, pixel(&page1_off, 10, 290));
+        assert_ne!(background, pixel(&page1_on, 10, 290));
+    }
+
     // Back off: the render matches the original one again.
     assert_eq!(
         ok(&mut a, "view_reading_colors", json!({ "doc": doc, "mode": "off" })),

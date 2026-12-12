@@ -267,6 +267,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             "monitor",
         )
     },
+    c("view.reading_colors", "Reading colours", VIEW, None, Document, "contrast"),
     c("view.read_mode", "Read mode", VIEW, Some(Shortcut { command: true, shift: false, mac_ctrl: true, key: "H" }), Document, "book-open"),
     // Split view (Acrobat's Window ▸ Split): the current document in two panes, or back to one;
     // a tab's right-click menu also splits right or down with any tab.
