@@ -306,7 +306,7 @@ pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
 /// `after`, as [`open_focus`] would, unless the person has typed there already (the draft no
 /// longer holds `before`), whose typing then stays theirs to commit.
 pub(crate) fn refresh_draft(focus: &mut Focus, before: (&str, &[String]), after: (String, &[String])) {
-    if focus.picked.as_slice() == before.1 && focus.text == before.0 {
+    if focus.picked.as_slice() == before.1 && focus.text == before.0 && (focus.text != after.0 || focus.picked.as_slice() != after.1) {
         focus.text = after.0;
         focus.picked = after.1.to_vec();
         focus.history.restart(Typed::of(focus.text.clone(), None, Vec::new()));
@@ -1059,6 +1059,17 @@ mod tests {
         combo.text = "Apple".into();
         refresh_draft(&mut combo, ("Apple", &["a".to_string()]), ("Banana".into(), &["b".to_string()]));
         assert_eq!((combo.text.as_str(), combo.picked.as_slice()), ("Banana", ["b".to_string()].as_slice()));
+        // A refresh that leaves this field unchanged keeps its typing history (e.g. an undone edit
+        // waiting to be redone while a script changed a different field).
+        let mut undone = draft(&[]);
+        undone.history.record(craft::text::ui::editor::EditKind::Typed, Typed::of("abc".into(), None, Vec::new()));
+        let mut now = Typed::of("abc".into(), None, Vec::new());
+        assert!(undone.history.step(&mut now, craft::behavior::edit_history::Step::Undo));
+        assert!(undone.history.can_redo());
+        refresh_draft(&mut undone, ("", &[]), (String::new(), &[]));
+        assert!(undone.history.can_redo(), "unchanged refresh preserves Redo");
+        refresh_draft(&mut undone, ("", &[]), ("script".into(), &["script".to_string()]));
+        assert!(!undone.history.can_redo(), "a real value change restarts history");
     }
 
     #[test]
