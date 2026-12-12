@@ -1196,10 +1196,10 @@ fn a_removed_comment_another_reference_keeps_refuses_the_redaction() {
         ],
     );
     mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
-    let before = marks(&doc).len();
+    let before = saved(&doc);
     let refused = apply(&mut doc, None);
     assert!(matches!(refused, Err(RedactError::StillReferred { removed: 7, by: Some(8) })), "{refused:?}");
-    assert_eq!(marks(&doc).len(), before, "a refused redaction changes nothing");
+    assert!(saved(&doc) == before, "a refused redaction changes nothing");
 }
 
 /// A field the form lists names the redacted field as its `/Parent`, though that field's `/Kids`
@@ -1219,12 +1219,12 @@ fn a_deleted_field_a_surviving_field_names_as_parent_does_not_stay() {
         ],
     );
     mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
-    let before = marks(&doc).len();
+    let before = saved(&doc);
     match apply(&mut doc, None) {
         Ok(_) => assert!(!full_save_holds(&doc, b"PARENTSECRETV"), "the survivor's /Parent kept the redacted field"),
         Err(refused) => {
             assert!(matches!(refused, RedactError::StillReferred { removed: 7, by: Some(9) }), "{refused:?}");
-            assert_eq!(marks(&doc).len(), before, "a refused redaction changes nothing");
+            assert!(saved(&doc) == before, "a refused redaction changes nothing");
         }
     }
 }
@@ -1365,4 +1365,169 @@ fn a_tagged_field_left_without_kids_leaves_the_saved_file() {
     for secret in [b"TAGGEDSECRETONE".as_slice(), b"TAGGEDSECRETTWO", b"TAGGEDSECRETV", b"TAGGEDSECRETTIP"] {
         assert!(!full_save_holds(&doc, secret), "{} stayed in the saved file", String::from_utf8_lossy(secret));
     }
+}
+
+/// The bytes of a full save of `doc`: equal before and after a refused redaction, which changes
+/// nothing.
+fn saved(doc: &Document) -> Vec<u8> {
+    write_full(doc, &SaveOptions::default()).unwrap()
+}
+
+/// A reset button the mark misses runs a chain of reset actions that reset only the redacted
+/// field, each running the next one twice, the last a list of other actions (#7885). Cleaned, the
+/// chain would grow to more actions than any memory holds: the redaction is refused, and nothing
+/// changes.
+#[test]
+fn a_chain_of_dropped_actions_that_multiplies_refuses_the_redaction() {
+    const LEVELS: u32 = 24;
+    let first = 10;
+    let leaf = first + LEVELS;
+    let mut extra = vec![
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (CHAINSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (reset) /Rect [200 200 250 220] /P 3 0 R /A {first} 0 R >>").into_bytes(),
+        b"<< /S /Named /N /NextPage >>".to_vec(),
+    ];
+    for n in first..leaf {
+        let next = if n + 1 == leaf { (0..16).map(|_| "9 0 R ").collect::<String>() } else { format!("{0} 0 R {0} 0 R", n + 1) };
+        extra.push(format!("<< /S /ResetForm /Fields [7 0 R] /Next [{next}] >>").into_bytes());
+    }
+    let mut doc = page_with(b"", "/AcroForm << /Fields [7 0 R 8 0 R] >>", "", "/Annots [7 0 R 8 0 R]", extra);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    let before = saved(&doc);
+    let refused = apply(&mut doc, None);
+    assert!(matches!(&refused, Err(RedactError::Refused(reason)) if reason.contains("chain")), "{refused:?}");
+    assert!(saved(&doc) == before, "a refused redaction changes nothing");
+}
+
+/// The reset action the redaction drops runs a list after it whose entries before the last one
+/// are not actions. The button runs that last action in its place: what isn't an action is passed
+/// over, in one reading of the list.
+#[test]
+fn a_dropped_actions_next_list_passes_over_what_is_not_an_action() {
+    let junk: String = (0..1_000).map(|i| format!("{i} ")).collect();
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R] >>",
+        "",
+        "/Annots [7 0 R 8 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (LISTSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (then) /Rect [200 200 250 220] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R] /Next [{junk} << /S /Named /N /NextPage >>] >> >>"
+            )
+            .into_bytes(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    let fields = pdfcraft_forms::fields(&doc);
+    let button = fields.iter().find(|f| f.name == "then").map(|f| f.button.clone());
+    assert_eq!(button, Some(Some(pdfcraft_forms::af::ButtonAction::Named("NextPage".into()))), "the action after the list runs in its place");
+    assert!(!full_save_holds(&doc, b"LISTSECRETV"), "the reset action kept the redacted field");
+}
+
+/// A group holds a value but no field type, and its only kid, under the mark, names no `/Parent`
+/// (#7885). The form doesn't list the group as a field, but left without kids it still holds the
+/// value the kid inherited: it goes too.
+#[test]
+fn an_emptied_group_the_form_does_not_list_leaves_the_saved_file() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R] >>",
+        "",
+        "/Annots [8 0 R]",
+        vec![
+            b"<< /T (grp) /V (EMPTIEDSECRETV) /Kids [8 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"EMPTIEDSECRETV"), "the emptied group kept its value");
+}
+
+/// A group holds two fields; the one under the mark names the group as `/Parent`, the one the
+/// mark misses doesn't (#7885). The group keeps that field in its `/Kids`, so it stays, and the
+/// redaction succeeds.
+#[test]
+fn a_group_whose_surviving_kid_names_no_parent_stays() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R] >>",
+        "",
+        "/Annots [8 0 R 9 0 R]",
+        vec![
+            b"<< /T (grp) /Kids [8 0 R 9 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /V (KIDSECRETV) /Parent 7 0 R /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (b) /V (KIDKEPTV) /Rect [200 200 250 220] /P 3 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    assert!(!full_save_holds(&doc, b"KIDSECRETV"), "the redacted field stayed in the saved file");
+    assert!(full_save_holds(&doc, b"KIDKEPTV"), "the field the mark misses stays");
+}
+
+/// The form lists both a field and its widget, which lies under the mark (#7885): the widget's
+/// entry in `/Fields` goes with it, and the redaction succeeds.
+#[test]
+fn a_widget_the_forms_fields_list_names_leaves_with_its_field() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R] >>",
+        "",
+        "/Annots [8 0 R]",
+        vec![
+            b"<< /FT /Tx /T (ssn) /V (LISTEDSECRETV) /Kids [8 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"LISTEDSECRETV"), "the redacted field stayed in the saved file");
+}
+
+/// A structure element tags a field separate from its widget through an object reference
+/// (`/OBJR`, #7885): the reference goes with the field, and the redaction succeeds.
+#[test]
+fn a_tagged_field_separate_from_its_widget_leaves_the_saved_file() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R] >> /StructTreeRoot 10 0 R /MarkInfo << /Marked true >>",
+        "",
+        "/Annots [8 0 R]",
+        vec![
+            b"<< /FT /Tx /T (ssn) /V (SEPARATESECRETV) /Kids [8 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /StructElem /S /Form /P 10 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 7 0 R /Pg 3 0 R >> >>".to_vec(),
+            b"<< /Type /StructTreeRoot /K [9 0 R] >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert!(report.tags > 0, "the field's tag counts among the structure-tree changes");
+    assert!(!full_save_holds(&doc, b"SEPARATESECRETV"), "the field's tag kept it in the saved file");
+}
+
+/// Two pages draw one image; a figure written in place tags it on the second page, with a
+/// description (#7885). Redacting the image on the first page leaves it in the file for the
+/// second, so its tag and description stay, and the element written in place doesn't refuse.
+#[test]
+fn an_image_another_page_still_draws_keeps_its_tag() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R /MarkInfo << /Marked true >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 6 0 R /Resources 7 0 R >>".to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Im Do Q"),
+        stream("", b"q 50 0 0 50 200 200 cm /Im Do Q"),
+        b"<< /XObject << /Im 8 0 R >> >>".to_vec(),
+        stream("/Type /XObject /Subtype /Image /Width 11 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"IMAGESECRET"),
+        b"<< /Type /StructTreeRoot /K [<< /Type /StructElem /S /Figure /P 9 0 R /Pg 4 0 R /Alt (SHAREDFIGUREALT) /K << /Type /OBJR /Obj 8 0 R /Pg 4 0 R >> >>] >>"
+            .to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 120.0, 120.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().images_removed, 1);
+    assert!(full_save_holds(&doc, b"IMAGESECRET"), "the second page still draws the image");
+    assert!(full_save_holds(&doc, b"SHAREDFIGUREALT"), "the second page's figure keeps its description");
 }

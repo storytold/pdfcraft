@@ -168,20 +168,27 @@ This limits appearance generation; it is not a limit on the input PDF or the who
 
 Structure cleanup resolves named MCIDs and indirect content references. Form content
 references are updated to the cleaned copy; unchanged sibling descriptions remain. The structure
-tree's object references (`/OBJR`) to the annotations, form fields, images and forms `apply` removes
-are dropped, as Sanitize drops them, so a full rewrite of a tagged PDF can't keep a removed comment,
-field value or image. A tree where that can't be done (an element written in place, or one too large
-to walk) makes `apply` fail with `RedactError::Tags` rather than leave the annotation reachable.
+tree's object references (`/OBJR`) to the annotations and form fields `apply` removes (a field
+separate from its widgets included), and to the images and forms it removes that nothing draws any
+more, are dropped, as Sanitize drops them, so a full rewrite of a tagged PDF can't keep a removed
+comment, field value or image. An image or form another page still draws stays in the file, and so
+do its tags and their descriptions. A tree where that can't be done (an element written in place,
+or one too large to walk) makes `apply` fail with `RedactError::Tags` rather than leave the
+annotation reachable.
 
 Form actions name what they act on by reference: a ResetForm or SubmitForm action's `/Fields` and a
 Hide action's `/T` lose the annotations and fields `apply` removes, wherever the action is (an
 annotation's `/A` or `/AA`, a page or the document, a `/Next` chain). A reset or submit action that
 named only removed fields goes, and the actions after it run in its place: an empty `/Fields` would
-read as every field. A field's `/Kids` loses them too (a widget or field that names no `/Parent`, or a
-field that is itself a widget outside the marks), and a field left with no kids goes with them, as an
-ancestor left without kids does, and so do the structure tree's object references to it. Any other reference that would still keep a removed annotation or
-field in a full save makes `apply` fail with `RedactError::StillReferred`, which names the object
-holding it.
+read as every field. Gathering those actions stops at 65,536 actions and `/Next` entries read; a
+chain that needs more makes `apply` fail with `RedactError::Refused`. A field's `/Kids`, the form's
+`/Fields` and `/CO` and a page's `/Annots` lose them too (a widget or field that names no
+`/Parent`, or a field that is itself a widget outside the marks). A field left with no kids goes
+with them, whether or not the form lists it as a field, as an ancestor left without kids does, and
+so do the structure tree's object references to it; a field that still lists a surviving kid in
+`/Kids` stays. Any other reference that would still keep a removed annotation or field in a full
+save makes `apply` fail with `RedactError::StillReferred`, which names an object that holds it and
+is not removed itself.
 
 Replacement descriptions (`/Alt`, `/ActualText`, `/E`) are removed from marked-content spans
 changed by cleanup, from every structure element above them (found through both `/P` and `/K`),

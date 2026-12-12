@@ -825,14 +825,16 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
-    // 3a. A tagged PDF's structure tree still points at the removed comments and widgets
+    // 3a. A tagged PDF's structure tree still points at the removed comments, widgets and fields
     // (`/OBJR`, #2874): drop those references, or a full rewrite keeps them reachable, the
-    // comment text and the field value included. Widgets of a removed field on other pages count.
-    // The images and forms the rewrite dropped or replaced count too: a figure's `/OBJR` would keep
-    // the original's samples or text (#7885).
+    // comment text and the field value included. Widgets of a removed field on other pages count,
+    // and so does a field separate from its widgets (#7885).
     let gone: HashSet<ObjRef> = listed_before.difference(&listed_annotations(doc)).copied().collect();
-    let untagged: HashSet<ObjRef> = gone.iter().chain(&doomed_xobjects).copied().collect();
-    report.tags += tags::drop_object_refs(doc, &untagged)?;
+    // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is.
+    let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() { HashSet::new() } else { kept_by_form(doc) };
+    let removed: HashSet<ObjRef> =
+        gone.into_iter().chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f))).collect();
+    report.tags += tags::drop_object_refs(doc, &removed)?;
 
     // 3b. An XFA form mirrors its field values in the /XFA datasets packet, and a relayout
     // rebuilds fields and pages from that packet, so deleting the AcroForm field alone leaves the
@@ -850,11 +852,9 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // references go, and any other reference that would keep a removed annotation or field in a
     // full save refuses the redaction. Images and forms aren't checked here: one another page
     // still draws stays on purpose.
-    // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is.
-    let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() { HashSet::new() } else { kept_by_form(doc) };
-    let removed: HashSet<ObjRef> =
-        gone.into_iter().chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f))).collect();
-    report.tags += reachable::drop_references(doc, &removed)?;
+    let dropped = reachable::drop_references(doc, &removed)?;
+    report.tags += dropped.tags;
+    report.fields += dropped.fields;
 
     // 4. The boxes.
     for (pi, content) in overlays {
@@ -866,6 +866,16 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
+    // An image or form the rewrite dropped or replaced that nothing draws any more stays only
+    // through the structure tree: a figure's `/OBJR` would keep the original's samples or text
+    // (#7885), so those references go. One another page still draws stays in the file whatever
+    // its tags say, and so do its tags and their descriptions.
+    if !doomed_xobjects.is_empty() {
+        let doomed: HashSet<u32> = doomed_xobjects.iter().map(|r| r.num).collect();
+        let drawn = reachable::kept_past_tags(doc, &doomed);
+        let undrawn: HashSet<ObjRef> = doomed_xobjects.iter().filter(|r| !drawn.contains(&r.num)).copied().collect();
+        report.tags += tags::drop_object_refs(doc, &undrawn)?;
+    }
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
 
@@ -928,13 +938,26 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     Ok(report)
 }
 
-/// The fields the form keeps: each one it still lists, and the ancestors above it whose `/Kids`
-/// list the one below. A `/Parent` alone keeps nothing: a field the form still lists can name a
-/// deleted field as its parent, which would otherwise keep that field and its value out of the
-/// cleanup and in the saved file (#7885). Each parent's `/Kids` is read once, however many of its
-/// kids the form lists.
+/// The fields the form keeps: those its `/Fields` reach down through `/Kids`, each one it still
+/// lists (some only through the pages), and the ancestors above that one whose `/Kids` list the
+/// one below. A `/Parent` alone keeps nothing: a field the form still lists can name a deleted
+/// field as its parent, which would otherwise keep that field and its value out of the cleanup
+/// and in the saved file (#7885). A kid that names no `/Parent` still keeps the field whose
+/// `/Kids` list it. Each parent's `/Kids` is read once, however many of its kids the form lists.
 fn kept_by_form(doc: &Document) -> HashSet<ObjRef> {
     let mut kept = HashSet::new();
+    let refs = |o: Option<&Object>| -> Vec<ObjRef> {
+        o.map(|o| doc.resolve(o)).and_then(|o| o.as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
+    };
+    let form = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"AcroForm").map(|a| doc.resolve(a))));
+    let mut todo: Vec<(ObjRef, usize)> =
+        refs(form.as_deref().and_then(Object::as_dict).and_then(|f| f.get(b"Fields"))).into_iter().map(|r| (r, 0)).collect();
+    while let Some((field, depth)) = todo.pop() {
+        if depth > 64 || !kept.insert(field) {
+            continue;
+        }
+        todo.extend(refs(doc.get(field).as_dict().and_then(|d| d.get(b"Kids"))).into_iter().map(|r| (r, depth + 1)));
+    }
     // The object numbers each parent's `/Kids` lists.
     let mut kids_of: HashMap<ObjRef, HashSet<u32>> = HashMap::new();
     for f in pdfcraft_forms::fields(doc) {
