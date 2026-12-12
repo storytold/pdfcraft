@@ -739,6 +739,60 @@ fn document_info_edits_leave_files_without_usable_xmp_alone() {
     assert_eq!(xmp_stream(&doc).unwrap().decoded().unwrap(), latin1);
 }
 
+/// [`doc_with_xmp`] made an XFA form whose XDP carries `xmp` as its own `xmpmeta` packet, as
+/// Designer writes it beside the catalog's.
+fn xfa_form_with_xmp(xmp: &str) -> Document {
+    let mut doc = doc_with_xmp(xmp.as_bytes());
+    let packet = |doc: &mut Document, text: &str| Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), text.as_bytes()))));
+    let name = |n: &str| Object::String(pdfcraft_cos::PdfString::text(n));
+    let template = packet(&mut doc, "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\"/></template>");
+    let meta = packet(&mut doc, xmp);
+    let mut acro = Dict::new();
+    acro.set(b"Fields".to_vec(), Object::Array(Vec::new()));
+    acro.set(b"XFA".to_vec(), Object::Array(vec![name("template"), template, name("xmpmeta"), meta]));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+    full_roundtrip(&doc)
+}
+
+/// The text of the XFA form's `xmpmeta` packet.
+fn form_xmp_text(doc: &Document) -> String {
+    let acro = doc.resolve(catalog(doc).get(b"AcroForm").unwrap()).as_dict().cloned().unwrap();
+    let xfa = doc.resolve(acro.get(b"XFA").unwrap()).as_array().cloned().unwrap();
+    let at = xfa.iter().position(|o| o.as_string().is_some_and(|s| s.to_text() == "xmpmeta")).unwrap();
+    let Object::Stream(s) = &*doc.resolve(&xfa[at + 1]) else { panic!("the xmpmeta packet is a stream") };
+    String::from_utf8(s.decoded().unwrap()).unwrap()
+}
+
+/// An XFA form states its title and author a third time, in the XDP's own `xmpmeta` packet,
+/// which tools that read the XDP show. It kept the old values after an edit, so the file
+/// disagreed with itself (#8328); it now changes with `/Info` and the catalog's packet, also
+/// when it is the only XMP the file has.
+#[test]
+fn document_info_edits_update_an_xfa_forms_own_xmp_packet() {
+    let mut doc = xfa_form_with_xmp(LIBREOFFICE_XMP);
+    set_info(&mut doc, "Title", "Annual leave & <travel>").unwrap();
+    set_info(&mut doc, "Author", "Human Resources").unwrap();
+    set_info(&mut doc, "Subject", "").unwrap();
+    let doc = save_and_reopen(&doc);
+    let (form, catalog) = (form_xmp_text(&doc), xmp_text(&doc).unwrap());
+    for name in ["dc:title", "dc:creator", "dc:description", "pdf:Producer"] {
+        assert_eq!(xmp_values(&form, name), xmp_values(&catalog, name), "{name} agrees:\n{form}\n{catalog}");
+    }
+    assert_eq!(xmp_values(&form, "dc:title"), ["Annual leave &amp; &lt;travel&gt;"]);
+    assert!(xmp_values(&form, "dc:description").is_empty(), "{form}");
+    assert!(form.starts_with("<?xpacket begin=") && form.ends_with("<?xpacket end=\"w\"?>"), "{form}");
+    // A form whose only XMP is its own packet.
+    let mut doc = xfa_form_with_xmp(LIBREOFFICE_XMP);
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        c.remove(b"Metadata");
+    })
+    .unwrap();
+    set_info(&mut doc, "Title", "Expense claim").unwrap();
+    assert_eq!(xmp_values(&form_xmp_text(&save_and_reopen(&doc)), "dc:title"), ["Expense claim"]);
+}
+
 /// Acrobat keeps each custom property in the XMP packet too, as `pdfx:<name>` (the
 /// http://ns.adobe.com/pdfx/1.3/ schema), so tools that read XMP see the same properties as
 /// Document Properties ▸ Custom.

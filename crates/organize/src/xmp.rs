@@ -15,6 +15,10 @@
 //! (other schemas, padding, unknown properties) stays byte for byte. A file without XMP gets
 //! none, and a packet this can't edit safely (not UTF-8, no `rdf:RDF`, too large to decode) is
 //! left as it was.
+//!
+//! An XFA form carries another copy in its XDP, the `xmpmeta` packet, which tools that read the
+//! XDP take as the form's metadata. It gets the same edit (#8328): see
+//! [`pdfcraft_xfa::edit_xmp_packet`] for which packet that is and when it is left as it was.
 
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
@@ -151,9 +155,17 @@ fn remove_all(xmp: &str, names: &[impl AsRef<str>]) -> Option<String> {
     out
 }
 
-/// Rewrite the catalog's XMP packet with `edit` (`None`: unchanged); whether it changed. Files
-/// without XMP and packets that can't be edited safely are left alone.
-fn edit_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, OrganizeError> {
+/// Rewrite the document's XMP packets with `edit` (`None`: unchanged), the catalog's and an XFA
+/// form's own, so the two keep agreeing; whether either changed. Files without XMP and packets
+/// that can't be edited safely are left alone.
+fn edit_packet(doc: &mut Document, edit: impl Fn(&str) -> Option<String>) -> Result<bool, OrganizeError> {
+    let catalog = edit_catalog_packet(doc, &edit)?;
+    let form = pdfcraft_xfa::edit_xmp_packet(doc, &edit);
+    Ok(catalog || form)
+}
+
+/// Rewrite the catalog's XMP packet with `edit` (`None`: unchanged); whether it changed.
+fn edit_catalog_packet(doc: &mut Document, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool, OrganizeError> {
     let Some(root) = doc.root() else { return Ok(false) };
     // A metadata stream is always indirect (§7.3.8); anything else is left alone.
     let Some(r) = doc.get(root).as_dict().and_then(|c| c.reference(b"Metadata")) else { return Ok(false) };
@@ -226,7 +238,8 @@ fn get_property(xmp: &str, name: &str, shape: Shape) -> Option<String> {
         if element.get(..open_end)?.ends_with('/') {
             return None;
         }
-        let inner = element.get(open_end + 1..)?.strip_suffix(&format!("</{name}>"))?;
+        // Up to its end tag, which may have whitespace before its `>`.
+        let inner = element.get(open_end + 1..last_end_tag(element, name)?)?;
         let items = list_items(inner);
         if items.is_empty() {
             // An empty `<rdf:Alt/>` or `<rdf:Seq></rdf:Seq>` has no value, not its markup.
@@ -251,15 +264,21 @@ fn text_value(text: &str) -> Option<String> {
     (!text.contains('<')).then(|| unescape(text))
 }
 
-/// The `rdf:li` items of a property's content: each one's `xml:lang` (if any) and its text.
+/// The `rdf:li` items of a property's content: each one's `xml:lang` (if any) and its text. Only
+/// real tags count: an `rdf:li` written inside a comment, CDATA section or processing instruction
+/// is text (see [`tag_starts`]).
 fn list_items(inner: &str) -> Vec<(Option<String>, &str)> {
+    const OPEN: &str = "<rdf:li";
     let mut items = Vec::new();
-    let mut rest = inner;
-    while let Some(i) = rest.find("<rdf:li") {
-        let Some(after) = rest.get(i + "<rdf:li".len()..) else { break };
+    // Where the last item ended: a tag inside an item's text is that item's, not a new one.
+    let mut from = 0;
+    for i in tag_starts(inner) {
+        if i < from {
+            continue;
+        }
+        let Some(after) = inner.get(i..).and_then(|s| s.strip_prefix(OPEN)) else { continue };
         // `<rdf:li` must end there: not `<rdf:link`.
         if !after.starts_with(|c: char| c == '>' || c == '/' || c.is_whitespace()) {
-            rest = after;
             continue;
         }
         let Some(tag_end) = after.find('>') else { break };
@@ -270,15 +289,16 @@ fn list_items(inner: &str) -> Vec<(Option<String>, &str)> {
             let v = v.get(1..)?;
             Some(v.get(..v.find(quote)?)?.to_string())
         });
-        let Some(body) = after.get(tag_end + 1..) else { break };
+        let body_at = i + OPEN.len() + tag_end + 1;
+        let Some(body) = inner.get(body_at..) else { break };
         if tag.ends_with('/') {
             items.push((lang, ""));
-            rest = body;
+            from = body_at;
             continue;
         }
-        let Some(close) = body.find("</rdf:li>") else { break };
+        let Some((close, _)) = end_tag(body, "rdf:li") else { break };
         items.push((lang, body.get(..close).unwrap_or_default()));
-        rest = body.get(close..).unwrap_or_default();
+        from = body_at + close;
     }
     items
 }
@@ -367,7 +387,7 @@ fn set_property(xmp: &str, name: &str, ns: &str, shape: Shape, value: &str) -> O
 /// description of the packet.
 fn insert_description(xmp: &str, name: &str, ns: &str, element: &str) -> Option<String> {
     let prefix = name.split(':').next()?;
-    let at = xmp.rfind("</rdf:RDF>")?;
+    let at = last_end_tag(xmp, "rdf:RDF")?;
     // Every description of a packet describes the same resource (XMP: one `rdf:about` value).
     let about = attribute_span(xmp, "rdf:about").and_then(|(_, s, e, _)| xmp.get(s..e)).unwrap_or_default().replace('"', "&quot;");
     let mut out = String::with_capacity(xmp.len() + element.len() + 128);
@@ -380,25 +400,78 @@ fn insert_description(xmp: &str, name: &str, ns: &str, element: &str) -> Option<
 /// Where the element `name` is in `xmp`, from its `<` to past its end tag (or past `/>`).
 fn element_span(xmp: &str, name: &str) -> Option<(usize, usize)> {
     let open = format!("<{name}");
-    let mut from = 0;
-    while let Some(i) = xmp.get(from..).and_then(|s| s.find(&open)).map(|i| i + from) {
-        let after = i + open.len();
-        from = after;
+    for i in tag_starts(xmp) {
+        let Some(after_name) = xmp.get(i..).and_then(|s| s.strip_prefix(open.as_str())) else { continue };
         // `<dc:title` must end there: not `<dc:titles`.
-        match xmp.get(after..).and_then(|s| s.chars().next()) {
+        match after_name.chars().next() {
             Some('>' | '/') => {}
             Some(c) if c.is_whitespace() => {}
             _ => continue,
         }
-        let tag_end = after + xmp.get(after..)?.find('>')?;
+        let after = i + open.len();
+        let tag_end = after + after_name.find('>')?;
         if xmp.get(..tag_end)?.ends_with('/') {
             return Some((i, tag_end + 1));
         }
-        let close = format!("</{name}>");
-        let end = tag_end + xmp.get(tag_end..)?.find(&close)? + close.len();
-        return Some((i, end));
+        let (close, close_len) = end_tag(xmp.get(tag_end..)?, name)?;
+        return Some((i, tag_end + close + close_len));
     }
     None
+}
+
+/// The first end tag of `name` in `s`: where it starts and how long it is.
+fn end_tag(s: &str, name: &str) -> Option<(usize, usize)> {
+    end_tags(s, name).next()
+}
+
+/// Where the last end tag of `name` in `xmp` starts.
+fn last_end_tag(xmp: &str, name: &str) -> Option<usize> {
+    end_tags(xmp, name).last().map(|(i, _)| i)
+}
+
+/// The end tags of `name` in `s`, in order: where each starts and how long it is. XML allows
+/// whitespace before the `>` (`</dc:title` and a line break, then `>`), which some Designer forms
+/// write. One pass over `s`: each candidate is checked where it stands.
+fn end_tags<'a>(s: &'a str, name: &str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let close = format!("</{name}");
+    tag_starts(s).filter_map(move |i| {
+        let after = s.get(i..)?.strip_prefix(close.as_str())?;
+        let gap = after.len() - after.trim_start().len();
+        after.get(gap..)?.starts_with('>').then_some((i, close.len() + gap + 1))
+    })
+}
+
+/// Comments, CDATA sections and processing instructions: their text is not markup, so a tag
+/// written inside one (`<!-- </dc:title> -->`) is not a tag.
+const NOT_MARKUP: [(&str, &str); 3] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")];
+
+/// Where each tag in `s` starts: every `<` outside [`NOT_MARKUP`]. One that is never closed runs to
+/// the end of `s`, so nothing after it counts as a tag.
+fn tag_starts(s: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        loop {
+            #[cfg(test)]
+            let start = from;
+            let Some(i) = s.get(from..).and_then(|r| r.find('<')).map(|i| i + from) else {
+                #[cfg(test)]
+                crate::work(s.len().saturating_sub(start));
+                from = s.len();
+                return None;
+            };
+            let rest = s.get(i..).unwrap_or_default();
+            let skipped = NOT_MARKUP.iter().find(|(open, _)| rest.starts_with(open));
+            from = match skipped {
+                Some((open, end)) => rest.get(open.len()..).and_then(|r| r.find(end)).map_or(s.len(), |e| i + open.len() + e + end.len()),
+                None => i + 1,
+            };
+            #[cfg(test)]
+            crate::work(from - start);
+            if skipped.is_none() {
+                return Some(i);
+            }
+        }
+    })
 }
 
 /// Where the attribute `name` is in `xmp`: its start (including the whitespace before it), the
@@ -580,8 +653,96 @@ mod tests {
     }
 
     #[test]
+    fn end_tags_with_whitespace_before_their_close_are_found() {
+        // The layout some Designer forms write: every tag closes on the next line.
+        let packet = concat!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"\n><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n>",
+            "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n>",
+            "<dc:title\n><rdf:Alt\n><rdf:li xml:lang=\"x-default\"\n>Old</rdf:li\n></rdf:Alt\n></dc:title\n>",
+            "</rdf:Description\n></rdf:RDF\n></x:xmpmeta\n>",
+        );
+        let out = set_property(packet, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+        assert!(out.contains(">New</rdf:li>") && !out.contains("Old"), "{out}");
+        assert!(out.ends_with("</rdf:Description\n></rdf:RDF\n></x:xmpmeta\n>"), "{out}");
+        // A property the packet lacks goes in a description of its own, inside rdf:RDF.
+        let out = set_property(packet, "pdf:Keywords", PDF, Shape::Text, "k").unwrap();
+        let added = out.find("<pdf:Keywords>k</pdf:Keywords>").unwrap();
+        assert!(added < out.find("</rdf:RDF\n>").unwrap(), "{out}");
+        // A name that only starts the same is not its end tag.
+        assert_eq!(end_tag("</dc:titles></dc:title >", "dc:title"), Some((12, 12)));
+        assert_eq!(last_end_tag("</rdf:RDF\t></rdf:RDFx>", "rdf:RDF"), Some(0));
+        // The value reads back from that layout too.
+        let out = set_property(packet, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+        assert_eq!(
+            get_property(&out.replace("</rdf:li>", "</rdf:li\n>").replace("</dc:title>", "</dc:title\n>"), "dc:title", Shape::LangAlt).as_deref(),
+            Some("New")
+        );
+    }
+
+    #[test]
+    fn tags_inside_comments_cdata_and_processing_instructions_are_not_tags() {
+        for (open, close) in NOT_MARKUP {
+            // An end tag written inside the title's value does not end it early.
+            let packet = format!(
+                "<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\" xmlns:dc=\"{DC}\"><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Old{open} </dc:title > {close}</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+            );
+            let out = set_property(&packet, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+            assert!(out.contains(">New</rdf:li></rdf:Alt></dc:title></rdf:Description>") && !out.contains("Old"), "{out}");
+            assert_eq!(out.matches("</dc:title").count(), 1, "{out}");
+            // A title written out in one before the real one is not the element.
+            let decoy = format!("{open} <dc:title>x</dc:title> {close}");
+            let packet = packet.replace("<dc:title>", &format!("{decoy}<dc:title>"));
+            let out = set_property(&packet, "dc:title", DC, Shape::LangAlt, "New").unwrap();
+            assert!(out.contains(&format!("{decoy}<dc:title><rdf:Alt>")) && !out.contains("Old"), "{out}");
+            // An `rdf:RDF` end tag written in one after the real one does not take a new property.
+            let packet = format!("<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\"/></rdf:RDF>{open} </rdf:RDF> {close}</x:xmpmeta>");
+            let out = set_property(&packet, "pdf:Keywords", PDF, Shape::Text, "k").unwrap();
+            assert!(out.find("<pdf:Keywords>").unwrap() < out.find("</rdf:RDF>").unwrap(), "{out}");
+            // One never closed hides everything after it.
+            assert_eq!(end_tag(&format!("{open} </dc:title>"), "dc:title"), None);
+        }
+    }
+
+    #[test]
+    fn list_items_inside_comments_cdata_and_processing_instructions_are_not_items() {
+        for (open, close) in NOT_MARKUP {
+            // A decoy item, with an end tag XML would accept, written out before the real one.
+            let packet = format!(
+                "<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\" xmlns:dc=\"{DC}\"><dc:title><rdf:Alt>{open} <rdf:li xml:lang=\"x-default\">Decoy</rdf:li > {close}<rdf:li xml:lang=\"x-default\">Real</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+            );
+            assert_eq!(get_property(&packet, "dc:title", Shape::LangAlt).as_deref(), Some("Real"), "{packet}");
+        }
+    }
+
+    #[test]
+    fn end_tag_search_scans_the_packet_once() {
+        // A property the packet lacks, and thousands of `rdf:RDF` end-tag lookalikes after the real
+        // one: each is checked where it stands, not by searching on from it.
+        let lookalikes = "</rdf:RDF \n x>".repeat(5_000);
+        let packet = format!("<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\"/></rdf:RDF>{lookalikes}</x:xmpmeta>");
+        crate::take_work();
+        assert_eq!(last_end_tag(&packet, "rdf:RDF"), packet.find("</rdf:RDF>"));
+        let work = crate::take_work();
+        assert!(work <= 2 * packet.len(), "{work} bytes scanned in a {}-byte packet", packet.len());
+    }
+
+    #[test]
     fn hostile_packets_do_not_panic() {
-        for packet in ["", "<", "<dc:title", "<dc:title>", "<dc:title x='", " dc:title=", "<a dc:title=\"", "</rdf:RDF>", "é<dc:title é>"] {
+        for packet in [
+            "",
+            "<",
+            "<dc:title",
+            "<dc:title>",
+            "<dc:title x='",
+            " dc:title=",
+            "<a dc:title=\"",
+            "</rdf:RDF>",
+            "é<dc:title é>",
+            "<!--",
+            "<![CDATA[",
+            "<?",
+            "<dc:title><!--</dc:title>",
+        ] {
             for value in ["", "v"] {
                 let _ = set_property(packet, "dc:title", DC, Shape::LangAlt, value);
                 let _ = set_property(packet, "pdf:Keywords", PDF, Shape::Text, value);

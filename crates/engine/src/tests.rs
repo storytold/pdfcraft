@@ -8849,6 +8849,73 @@ fn static_xfa_forms_take_their_values_from_the_datasets_and_write_them_back() {
     assert!(!d2.info.warnings.iter().any(|w| w.contains("taken from this form's XFA data")), "nothing was rewritten");
 }
 
+/// A static XFA form whose one XDP stream also carries the form's XMP metadata, titled "Leave
+/// request".
+fn static_form_with_xmp_packet() -> Arc<Vec<u8>> {
+    let meta = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">                <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">                <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Leave request</rdf:li></rdf:Alt></dc:title>                </rdf:Description></rdf:RDF></x:xmpmeta>";
+    let mut cos =
+        pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name></page1></form1>"))).unwrap();
+    let xdp_ref = {
+        let catalog = cos.get(cos.root().unwrap());
+        let acro = cos.resolve(catalog.as_dict().unwrap().get(b"AcroForm").unwrap());
+        acro.as_dict().unwrap().reference(b"XFA").unwrap()
+    };
+    let xdp = pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp.replace("</xdp:xdp>", &format!("{meta}</xdp:xdp>"));
+    cos.set(xdp_ref, pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), xdp.as_bytes())));
+    Arc::new(pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap())
+}
+
+/// The title the XDP's own `xmpmeta` packet in `bytes` gives, and the XDP.
+fn title_in_xdp(bytes: Arc<Vec<u8>>) -> (String, String) {
+    let xdp = pdfcraft_xfa::read_packets(&pdfcraft_cos::Document::open(bytes).unwrap()).unwrap().unwrap().xdp;
+    let li = &xdp[xdp.find("<dc:title>").expect("a dc:title")..];
+    let li = &li[li.find("<rdf:li").unwrap()..];
+    (li[li.find('>').unwrap() + 1..li.find("</rdf:li>").unwrap()].to_string(), xdp)
+}
+
+/// A static XFA form whose one XDP stream also carries the form's XMP metadata: a title change
+/// reaches that `xmpmeta` packet as well as `/Info` (#8328), a field edit rewriting the same
+/// stream keeps it, and Undo takes it back.
+#[test]
+fn a_title_change_reaches_the_xmp_packet_of_a_static_xfa_forms_xdp() {
+    let original = static_form_with_xmp_packet();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("leave.pdf", None, original, None).expect("opens");
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Annual leave request".into() }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].name[0]".into(), value: FieldValue::Text("Grace".into()) }).unwrap();
+    let (title, xdp) = title_in_xdp(s.save_bytes(id).unwrap());
+    assert_eq!(title, "Annual leave request");
+    assert_eq!(s.get(id).unwrap().info.title.as_deref(), Some(title.as_str()), "the XDP agrees with /Info");
+    let data = pdfcraft_xfa::parse_datasets(&xdp).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].name[0]")), Some("Grace"), "the field edit kept its place too");
+
+    s.undo(id).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!(title_in_xdp(s.save_bytes(id).unwrap()).0, "Leave request");
+}
+
+/// On a signed XFA form a title change leaves the form's own XMP packet as it was signed:
+/// `/Info` and the catalog's metadata are changes every signature allows, the XDP stream is not,
+/// so the signature stays valid.
+#[test]
+fn a_title_change_leaves_a_signed_xfa_forms_xmp_packet_alone() {
+    let (digital_id, anchor) = test_identity();
+    // After the test certificate's start date (2026-10-02).
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    s.set_trusted_certificates(vec![anchor]);
+    let id = s.open("leave.pdf", None, static_form_with_xmp_packet(), None).expect("opens");
+    let signed = s.sign(id, &digital_id, SignOptions { page: 0, rect: Some([20.0, 20.0, 180.0, 60.0]), ..SignOptions::default() }).unwrap();
+    let id = s.open("signed-leave.pdf", None, signed, None).expect("opens");
+    assert_eq!(s.get(id).unwrap().signatures[0].status, SignatureStatus::Valid);
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Annual leave request".into() }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(title_in_xdp(saved.clone()).0, "Leave request", "the signed XDP is not rewritten");
+    let id = s.open("retitled.pdf", None, saved, None).expect("opens");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.title.as_deref(), Some("Annual leave request"));
+    assert_eq!(doc.signatures[0].status, SignatureStatus::Valid, "{:?}", doc.signatures[0]);
+}
+
 /// A static XFA exclusion group laid out as a radio group with `/Opt [(1) (2)]` and on states
 /// named by position (`/0`, `/1`; ISO 32000-2 Table 230): the data's item `1` is the first
 /// button, not the second one's state `/1`, and a click stores the clicked button's item.
