@@ -181,6 +181,32 @@ fn a_non_interactive_field_is_measured_at_the_scale_its_text_is_drawn() {
     assert!((narrow_gap - full_gap).abs() < 0.01, "the field shrinks with its text: gap {narrow_gap} vs {full_gap}");
 }
 
+/// A synthetic growing field uses its bound text for both layout and drawing.
+#[test]
+fn a_non_interactive_field_draws_the_value_it_measures() {
+    let template = one_area_form(
+        r#"layout="tb""#,
+        r#"<field name="note" w="100pt" access="nonInteractive"><ui><textEdit multiLine="1"/></ui>
+<value><text>DEFAULT TEXT wraps onto several lines so that it needs space before the next draw.</text></value></field>
+<draw w="100pt" h="20pt"><value><text>AFTER</text></value></draw>"#,
+    );
+    let layout = |data: &str| {
+        let xdp = template.replace(
+            "</xdp:xdp>",
+            &format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{data}</form></xfa:data></xfa:datasets></xdp:xdp>"#),
+        );
+        layout_xml(&xdp).unwrap()
+    };
+    let empty = layout("<note/>");
+    assert_eq!(texts(&empty.pages[0]), ["AFTER"]);
+    let bound = layout("<note>BOUND</note>");
+    assert_eq!(texts(&bound.pages[0]), ["BOUND", "AFTER"]);
+    let missing = layout("");
+    let missing_text = texts(&missing.pages[0]);
+    assert!(missing_text.join(" ").contains("DEFAULT TEXT"), "{missing_text:?}");
+    assert_eq!(missing_text.last().map(String::as_str), Some("AFTER"));
+}
+
 /// Condensed text is written with `Tz` inside a `q`/`Q` pair of its own, and full-width text
 /// sets no scale, so none carries over from the text before it.
 #[test]
@@ -1671,6 +1697,91 @@ fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
 }
 
+/// A synthetic form with room for a PDF417 symbol at one point per module.
+fn pdf417_fixture(value: &str, picture: &str, sizing: &str) -> Form {
+    layout_xml(&format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea><contentArea w="500pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <field name="code" w="400pt" h="200pt">
+  <value><text>{value}</text></value>{picture}
+  <ui><barcode type="pdf417" errorCorrectionLevel="0" moduleWidth="1pt" moduleHeight="3pt" {sizing}/></ui>
+ </field>
+</subform></template>"#
+    ))
+    .unwrap()
+}
+
+fn pdf417_symbol(form: &Form) -> Option<&crate::barcode::Pdf417Symbol> {
+    form.pages[0].items.iter().find_map(|item| if let Item::Barcode(symbol) = item { Some(symbol.as_ref()) } else { None })
+}
+
+#[test]
+fn pdf417_follows_fixed_columns_and_pads_to_an_explicit_ratio() {
+    // Compare each sizing rule with an explicitly sized symbol carrying the same payload.
+    for (sizing, columns, rows) in [
+        (r#"dataColumnCount="4""#, 4, 3),
+        (r#"dataColumnCount="4" dataRowCount="11" rowColumnRatio="10""#, 4, 11),
+        (r#"rowColumnRatio="10""#, 1, 10),
+        (r#"dataColumnCount="2" rowColumnRatio="10""#, 2, 20),
+    ] {
+        let form = pdf417_fixture("ABCDEF", "", sizing);
+        let reference = pdf417_fixture("ABCDEF", "", &format!(r#"dataColumnCount="{columns}" dataRowCount="{rows}""#));
+        let expected = pdf417_symbol(&reference).expect("the explicitly sized barcode was drawn");
+        assert!(pdf417_symbol(&form) == Some(expected), "{sizing} should produce {rows} rows and {columns} columns");
+    }
+}
+
+#[test]
+fn pdf417_zero_dimensions_match_omitted_automatic_dimensions() {
+    for (sizing, reference) in [
+        (r#"dataRowCount="0""#, ""),
+        (r#"dataColumnCount="0""#, ""),
+        (r#"dataRowCount="0" dataColumnCount="0""#, ""),
+        (r#"dataRowCount="0" dataColumnCount="4""#, r#"dataColumnCount="4""#),
+        (r#"dataRowCount="0" dataColumnCount="0" rowColumnRatio="10""#, r#"rowColumnRatio="10""#),
+        (r#"dataRowCount="0" dataColumnCount="2" rowColumnRatio="10""#, r#"dataColumnCount="2" rowColumnRatio="10""#),
+    ] {
+        let form = pdf417_fixture("ABCDEF", "", sizing);
+        let reference = pdf417_fixture("ABCDEF", "", reference);
+        let expected = pdf417_symbol(&reference).expect("the equivalent barcode was drawn");
+        assert!(pdf417_symbol(&form) == Some(expected), "{sizing} should match omitted automatic dimensions");
+    }
+
+    // Zero is special, but invalid dimensions and unsupported fixed rows alone still fall back.
+    for sizing in [
+        r#"dataRowCount="4" dataColumnCount="0""#,
+        r#"dataRowCount="1" dataColumnCount="4""#,
+        r#"dataRowCount="0" dataColumnCount="31""#,
+        r#"dataRowCount="0" dataColumnCount="-1""#,
+        r#"dataRowCount="invalid" dataColumnCount="0""#,
+    ] {
+        let form = pdf417_fixture("ABCDEF", "", sizing);
+        assert!(pdf417_symbol(&form).is_none(), "{sizing} should not produce a barcode");
+        assert!(texts(&form.pages[0]).iter().any(|text| text == "ABCDEF"), "{sizing} should preserve the text fallback");
+    }
+}
+
+#[test]
+fn pdf417_requires_display_pictures_to_format_the_value_before_encoding() {
+    let unsupported = pdf417_fixture("2025550142", "<format><picture>text{999.999.9999}</picture></format>", "");
+    assert!(pdf417_symbol(&unsupported).is_none());
+    assert!(texts(&unsupported.pages[0]).iter().any(|text| text == "2025550142"));
+    assert!(unsupported.warnings.iter().any(|w| w.contains("PDF417 barcode value could not be formatted")));
+    for (picture, expected) in [
+        ("date{YYYYMMDD}", "20261020"),
+        ("date{YYYY-MM-DD}", "2026-10-20"),
+        ("date{ YYYYMMDD}", " 20261020"),
+        ("date{YYYYMMDD }", "20261020 "),
+        ("date{  YYYYMMDD }", "  20261020 "),
+    ] {
+        let form = pdf417_fixture("2026-10-20", &format!("<format><picture>{picture}</picture></format>"), "");
+        let reference = pdf417_fixture(expected, "", "");
+        let expected_barcode = pdf417_symbol(&reference).expect("the reference barcode was drawn");
+        assert!(pdf417_symbol(&form) == Some(expected_barcode), "{picture} should encode {expected}");
+    }
+}
+
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
 /// picture; a field without one has none.
 #[test]
@@ -1754,6 +1865,25 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&later), "form[0].page[0].due[0]"), Some(true));
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-19"));
+}
+
+/// Synthetic datasets distinguish a cleared field from a missing value in both script snapshots.
+#[test]
+fn scripts_read_an_explicitly_empty_dataset_field_as_empty() {
+    let xml = one_area_form("", r#"<field name="note"><ui><textEdit/></ui><value><text>DEFAULT</text></value></field>"#);
+    let (tpl, _) = parse(&xml).unwrap();
+    let cleared = parse_datasets(r#"<datasets><data><form><note/></form></data></datasets>"#).unwrap();
+    let missing = parse_datasets(r#"<datasets><data><form/></data></datasets>"#).unwrap();
+    let som = "form[0].note[0]";
+    let value = |live: &crate::script::FormNode| node_at(live, som).unwrap().value.clone();
+    let build = |data: &crate::data::DataNode| form_tree(&tpl, Some(data), &Overrides::default()).root;
+    let mut live = build(&missing);
+    assert_eq!(value(&live), "DEFAULT");
+    assert!(value(&build(&cleared)).is_empty(), "scripts initially see the cleared field");
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&cleared), som), Some(true));
+    assert!(value(&live).is_empty(), "an in-place refresh keeps the field cleared");
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&missing), som), Some(true));
+    assert_eq!(value(&live), "DEFAULT");
 }
 
 /// The node of `live` at `som`.

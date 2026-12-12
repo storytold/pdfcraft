@@ -632,6 +632,8 @@ pub enum Access {
 pub struct Field {
     pub common: Common,
     pub ui: Ui,
+    /// Supported settings for a PDF417 barcode; other barcode fields fall back to text.
+    pub pdf417: Option<crate::barcode::Pdf417Options>,
     /// The border drawn by the widget itself (`<ui><textEdit><border>`), inside the field.
     pub ui_border: Option<Border>,
     pub ui_margin: Margin,
@@ -689,6 +691,11 @@ impl Field {
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
+    }
+
+    /// Whether layout draws the bound text that determines the field's height.
+    pub(crate) fn draws_growing_text(&self) -> bool {
+        self.access == Access::NonInteractive && self.grows_with_text()
     }
 
     /// Whether a page break may split the field (XFA 3.3 pp. 291–292): text splits between its
@@ -901,6 +908,8 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The data paths of fields whose bound values are drawn directly on the page.
+    pub drawn_field_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

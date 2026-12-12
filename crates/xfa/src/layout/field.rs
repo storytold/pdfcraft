@@ -1,13 +1,13 @@
-use super::common::{button_action, date_pattern};
+use super::common::{button_action, date_pattern, format_barcode_display_date};
 use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
-    Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views,
-    XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
+    Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_BARCODE_MODULES, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui,
+    VAlign, Value, Views, XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
 impl Layouter<'_> {
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
-    /// widget, or its value as plain text when it is non-interactive, a barcode, or a text field
+    /// widget, barcode, or its value as plain text when it is non-interactive or a text field
     /// taller than its content area. `radio` is set for a group's radio button; `sib` is its SOM index.
     pub(super) fn draw_field(
         &mut self,
@@ -106,32 +106,57 @@ impl Layouter<'_> {
                 // Then the field itself, which clicking gives a new picture.
             }
             Ui::Barcode => {
-                // The value as text, where the bars would be.
-                self.warn_once("barcode fields show their value as text, not as bars");
                 let value = self
                     .data
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
-                if !value.trim().is_empty() {
-                    let mut para = fctx.para.clone();
-                    para.h_align = HAlign::Center;
-                    self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;
+                if value.is_empty() {
+                    return Ok(());
                 }
-                return Ok(());
+                let picture = f.display_picture.as_deref();
+                let formatted = picture.and_then(|picture| format_barcode_display_date(picture, &value));
+                let format_failed = picture.is_some() && formatted.is_none();
+                let value = formatted.unwrap_or(value);
+                let field_box = ui.inset(&f.ui_margin);
+                match f.pdf417 {
+                    Some(_) if format_failed => {
+                        self.warn_once("a PDF417 barcode value could not be formatted; its value is shown as text");
+                    }
+                    Some(options) => {
+                        let symbol = (self.barcode_modules < MAX_BARCODE_MODULES).then(|| options.encode(&value, field_box)).flatten();
+                        if let Some(symbol) = symbol {
+                            let modules = self.barcode_modules + symbol.module_count();
+                            if modules <= MAX_BARCODE_MODULES {
+                                self.barcode_modules = modules;
+                                return self.push(Item::Barcode(Box::new(symbol)));
+                            }
+                            self.barcode_modules = MAX_BARCODE_MODULES;
+                        }
+                        if self.barcode_modules == MAX_BARCODE_MODULES {
+                            self.warn_once("the form exceeds the barcode drawing limit; the remaining barcode values are shown as text");
+                        } else {
+                            self.warn_once("a PDF417 barcode could not fit its data or field; its value is shown as text");
+                        }
+                    }
+                    None => self.warn_once("unsupported barcode types or settings are shown as text"),
+                }
+                let mut para = fctx.para.clone();
+                para.h_align = HAlign::Center;
+                return self.draw_value_text(&Value::Text(value), field_box, &fctx.font, &para, &fctx.som);
             }
             _ => {}
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
-            // Shown as text, not as a field.
-            return self.draw_value_text(&f.value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            // A growing field draws the bound value its height was measured from.
+            let bound = if f.draws_growing_text() { self.bound_field_text(f, &som_path()).map(Value::Text) } else { None };
+            return self.draw_value_text(bound.as_ref().unwrap_or(&f.value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+            let value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).or_else(|| f.value.plain());
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -160,9 +185,8 @@ impl Layouter<'_> {
         let name = self.unique_name(f.common.name.as_deref().unwrap_or("field"), f.common.name.is_none());
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
-        // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        // An empty data value clears the widget; a missing node uses the template's default.
+        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());

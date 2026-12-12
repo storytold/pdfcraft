@@ -16,7 +16,7 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "c0cd7347f4c596dc01ac7fdc4aca323b6ba97385eb399bc5dd40e460bacf247d"
+sha256 = "053bfe525f72b1a76db0d39884b31359ae1f6a7f141a84aaaf23be1e1b1a9331"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"
@@ -118,6 +118,13 @@ licences = ["MIT"]
 destination = "licenses/prc-rs-LICENSE.txt"
 sha256 = "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58"
 origin = "https://raw.githubusercontent.com/ralovich/prc-rs/287b671bb5b31b05efb5ec1b98f7c359b9e4dd7d/LICENSE"
+
+[[document]]
+source = "licenses/rxing-LICENSE.txt"
+licences = ["Apache-2.0"]
+destination = "licenses/rxing-LICENSE.txt"
+sha256 = "865b180617725f20be71aa305e82efaa8e56b3c6936d68089bc63cf91cb23087"
+origin = "https://static.crates.io/crates/rxing/rxing-0.9.4.crate#LICENSE"
 
 [[document]]
 source = "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE"
@@ -292,6 +299,18 @@ crate = "icu_segmenter_data"
 path = "data/segmenter_dictionary_extended_v1.rs.data"
 licence = "Unicode-3.0"
 documents = ["licenses/ICU4X-LICENSE.txt"]
+
+[[bundled]]
+crate = "rxing"
+path = "src/pdf417/encoder/pdf_417.rs"
+licence = "Apache-2.0"
+documents = ["licenses/rxing-LICENSE.txt"]
+
+[[bundled]]
+crate = "rxing"
+path = "src/pdf417/encoder/pdf_417_error_correction.rs"
+licence = "Apache-2.0"
+documents = ["licenses/rxing-LICENSE.txt"]
 
 [[bundled]]
 crate = "craft-prc"

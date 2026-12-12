@@ -542,9 +542,9 @@ struct Runner<'a, 'b> {
     /// it): while layout:ready scripts run, a value written to one is dropped, so each page keeps
     /// the number the layout gave it.
     numbered: HashSet<String>,
-    /// A field embedded in rich text (a floating field) took a new value since the form was
-    /// last laid out: the text that shows it is laid out again when the event ends.
-    embedded_changed: bool,
+    /// A barcode or a floating field took a new value. Its page content needs to be
+    /// laid out again when the event ends.
+    drawn_value_changed: bool,
 }
 
 impl<'a, 'b> Runner<'a, 'b> {
@@ -582,7 +582,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             session: None,
             changes: Changes::default(),
             numbered: HashSet::new(),
-            embedded_changed: false,
+            drawn_value_changed: false,
         }
     }
 
@@ -720,9 +720,8 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn set_value(&mut self, som: &str, value: &str) -> bool {
         use pdfcraft_forms::FieldKind as K;
         let path = pdfcraft_xfa::data_path(self.tpl, som);
-        // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
-        // pp. 221–222): a page area's, or one another field shares, as well.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+        // Some page content draws directly from the data node, including shared bindings.
+        let drawn = pdfcraft_xfa::path_affects_page_content(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -772,7 +771,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         if changed {
             self.changes.values += 1;
-            self.embedded_changed |= embedded;
+            self.drawn_value_changed |= drawn;
         }
         changed
     }
@@ -826,7 +825,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.flush()?;
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
-        self.embedded_changed = false;
+        self.drawn_value_changed = false;
         let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
@@ -908,7 +907,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
-                    self.embedded_changed = true;
+                    self.drawn_value_changed = true;
                     self.data_op(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
                     self.changes.values += 1;
                 }
@@ -922,7 +921,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+            self.drawn_value_changed |= pdfcraft_xfa::path_affects_page_content(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -1181,9 +1180,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
-    /// Lay the form out once more if a capped relayout is owed.
+    /// Lay the form out once more if a capped relayout is owed or drawn values changed.
     fn owed_relayout(&mut self) -> Result<(), String> {
-        if self.relayouts_skipped || self.relayout_owed || self.embedded_changed {
+        if self.relayouts_skipped || self.relayout_owed || self.drawn_value_changed {
             self.relayouts = 0;
             self.relayouts_skipped = false;
             self.relayout_owed = false;
@@ -1269,11 +1268,9 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
     }
 }
 
-/// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list or check box is embedded in rich text (a floating field, whose value that text
-/// shows). The datasets must
-/// already hold the final values, including calculation results. Fixed-height fields keep
-/// their existing geometry; forms without scripts parse their template only when needed.
+/// Reflow a laid-out XFA form when an edited multiline field can grow or the edit changes data
+/// drawn as a barcode or floating text. The datasets must already hold the final values,
+/// including calculation results. Forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
 pub(crate) fn relayout_changed_text(
     doc: &mut pdfcraft_cos::Document,
@@ -1288,7 +1285,7 @@ pub(crate) fn relayout_changed_text(
         .iter()
         .filter(|f| {
             use pdfcraft_forms::FieldKind as K;
-            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox)
+            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio)
         })
         .filter_map(|f| {
             let object = current.get(f.obj);
@@ -1306,7 +1303,7 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
-    let reflow = changed.any(|som| pdfcraft_xfa::field_grows_with_text(&template, &som) || pdfcraft_xfa::field_is_embedded(&template, &som));
+    let reflow = changed.any(|som| pdfcraft_xfa::field_grows_with_text(&template, &som) || pdfcraft_xfa::field_affects_page_content(&template, &som));
     drop(changed);
     if !reflow {
         return Ok(None);
