@@ -91,6 +91,18 @@ impl Seg {
         (self.bbox[1] + self.bbox[3]) / 2.0
     }
 
+    /// Whether any run, including one merged into the segment, carries right-to-left script.
+    pub(super) fn has_rtl(&self, glyphs: &[&TextGlyph]) -> bool {
+        self.runs().flat_map(|run| run.range()).filter_map(|i| glyphs.get(i)).any(|glyph| glyph.text.chars().any(is_rtl))
+    }
+
+    /// The text of its glyphs, left to right by their boxes: a merged run may be drawn out of order.
+    pub(super) fn text(&self, glyphs: &[&TextGlyph]) -> String {
+        let mut drawn: Vec<&TextGlyph> = self.runs().flat_map(|run| run.range()).filter_map(|i| glyphs.get(i).copied()).collect();
+        drawn.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+        drawn.iter().map(|glyph| glyph.text.as_str()).collect()
+    }
+
     fn runs(&self) -> impl Iterator<Item = Run> + '_ {
         std::iter::once(self.first).chain(self.extra.iter().flat_map(|e| e.more.iter().copied()))
     }
