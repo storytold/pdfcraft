@@ -2487,6 +2487,147 @@ fn remove_image_crop(doc: &mut Document, p: &pdfcraft_model::Page, all: &[Conten
     Ok(())
 }
 
+/// The XObject names used by `Do` in what draws with the page's resources besides the page's own
+/// content: the Form XObjects, tiling patterns, Type 3 glyphs (of fonts under `/Font` or selected
+/// by an ExtGState) and soft-mask groups the page's resources hold, those the resources of each of them hold in turn, and the page's annotation
+/// appearances. Such content that doesn't bind a name itself looks it up in the resources it is
+/// drawn with, down to the page's: a form without `/Resources` does so in any reader, and the
+/// bundled renderer does even for one with resources of its own. A name it uses must stay unbound
+/// on the page, or binding it there would make that content draw an image too. Names the content
+/// binds itself count as well, which costs only a suffix. Each object is read once (a cycle ends),
+/// within one page's [`pdfcraft_cos::DecodeBudget`]: past it an error, as content left unread may
+/// use any name. A stream that doesn't decode draws nothing and uses none. A table many places
+/// share by reference (a resource category, glyph procedures, appearance states) is looked
+/// through once for each use it has, so the walk is as long as the file, not its square.
+fn inherited_xobject_names(doc: &Document, page: &Dict) -> Result<std::collections::HashSet<Vec<u8>>, EditError> {
+    struct Walk<'a> {
+        doc: &'a Document,
+        budget: pdfcraft_cos::DecodeBudget,
+        names: std::collections::HashSet<Vec<u8>>,
+        /// Resource dictionaries still to look through.
+        pending: Vec<Object>,
+        /// The shared objects already looked through, with what they were read as.
+        read_as: std::collections::HashSet<(ObjRef, &'static [u8])>,
+    }
+    impl Walk<'_> {
+        /// Whether `o` is a reference already walked; from the first time on, it is.
+        fn seen(&mut self, o: &Object) -> bool {
+            o.as_ref().is_some_and(|r| !self.budget.first_visit(r))
+        }
+        /// Whether `o` is to be looked through as `what`: a direct object always, a reference the
+        /// first time it is read as that.
+        fn first(&mut self, o: &Object, what: &'static [u8]) -> bool {
+            o.as_ref().is_none_or(|r| self.read_as.insert((r, what)))
+        }
+        /// The values of dictionary `o` read as `what`; none when it was already read as that.
+        fn entries(&mut self, o: Option<&Object>, what: &'static [u8]) -> Vec<Object> {
+            let Some(o) = o.filter(|o| self.first(o, what)) else { return Vec::new() };
+            let entries: Vec<Object> = self.doc.resolve(o).as_dict().map(|d| d.iter().map(|(_, o)| o.clone()).collect()).unwrap_or_default();
+            #[cfg(test)]
+            INHERITED_NAME_ENTRIES.with(|n| n.set(n.get() + entries.len()));
+            entries
+        }
+        /// Read stream `o` for its names when `content` says it is content, and queue its
+        /// resources.
+        fn read(&mut self, o: &Object, content: impl Fn(&Dict) -> bool) -> Result<(), EditError> {
+            let resolved = self.doc.resolve(o);
+            // Content is checked before the stream counts as walked: it may be used another way too.
+            let Object::Stream(s) = &*resolved else { return Ok(()) };
+            if !content(&s.dict) || self.seen(o) {
+                return Ok(());
+            }
+            let too_much = || {
+                EditError::Invalid("the page draws too much nested content to tell which image names are free, so the image isn't replaced".into())
+            };
+            if !self.budget.enter_form() {
+                return Err(too_much());
+            }
+            match self.budget.decode_with_damage(self.doc, s, usize::MAX) {
+                Ok((data, _)) => self.names.extend(parse(&data).ops.iter().filter(|op| op.is("Do")).filter_map(Op::last_name).map(<[u8]>::to_vec)),
+                Err(_) if self.budget.remaining() == 0 => return Err(too_much()),
+                Err(_) => {}
+            }
+            self.pending.extend(s.dict.get(b"Resources").cloned());
+            Ok(())
+        }
+    }
+    let value = |d: &Dict, key: &[u8]| d.get(key).map(|v| doc.resolve(v));
+    let name_is = |d: &Dict, key: &[u8], want: &[u8]| value(d, key).is_some_and(|v| v.as_name() == Some(want));
+    let any = |_: &Dict| true;
+    let mut walk = Walk {
+        doc,
+        budget: pdfcraft_cos::DecodeBudget::page(),
+        names: Default::default(),
+        pending: page.get(b"Resources").cloned().into_iter().collect(),
+        read_as: Default::default(),
+    };
+    let annots = value(page, b"Annots");
+    for annot in annots.as_deref().and_then(Object::as_array).into_iter().flatten() {
+        if !walk.first(annot, b"Annot") {
+            continue;
+        }
+        let annot = doc.resolve(annot);
+        let Some(ap) = annot.as_dict().and_then(|a| a.get(b"AP")).filter(|ap| walk.first(ap, b"AP")) else { continue };
+        let ap = doc.resolve(ap);
+        let Some(normal) = ap.as_dict().and_then(|ap| ap.get(b"N")) else { continue };
+        // One appearance, or one for each state.
+        if matches!(&*doc.resolve(normal), Object::Dict(_)) {
+            for o in walk.entries(Some(normal), b"N") {
+                walk.read(&o, any)?;
+            }
+        } else {
+            walk.read(normal, any)?;
+        }
+    }
+    while let Some(o) = walk.pending.pop() {
+        if walk.seen(&o) {
+            continue;
+        }
+        let resources = doc.resolve(&o);
+        let Some(resources) = resources.as_dict() else { continue };
+        for o in walk.entries(resources.get(b"XObject"), b"XObject") {
+            walk.read(&o, |d| name_is(d, b"Subtype", b"Form"))?;
+        }
+        for o in walk.entries(resources.get(b"Pattern"), b"Pattern") {
+            walk.read(&o, |d| value(d, b"PatternType").is_some_and(|t| t.as_int() == Some(1)))?;
+        }
+        // The fonts `Tf` selects, then those `gs` does: an ExtGState's `/Font` is `[font size]`.
+        // A font in both is read once.
+        let mut fonts = walk.entries(resources.get(b"Font"), b"Font");
+        for o in walk.entries(resources.get(b"ExtGState"), b"ExtGState") {
+            if !walk.first(&o, b"gs") {
+                continue;
+            }
+            let gs = doc.resolve(&o);
+            let Some(gs) = gs.as_dict() else { continue };
+            let mask = value(gs, b"SMask");
+            if let Some(group) = mask.as_deref().and_then(Object::as_dict).and_then(|m| m.get(b"G")) {
+                walk.read(group, any)?;
+            }
+            let font = value(gs, b"Font");
+            fonts.extend(font.as_deref().and_then(Object::as_array).and_then(|a| a.first()).cloned());
+        }
+        for o in fonts {
+            let font = doc.resolve(&o);
+            let Some(font) = font.as_dict().filter(|f| name_is(f, b"Subtype", b"Type3")) else { continue };
+            if walk.seen(&o) {
+                continue;
+            }
+            walk.pending.extend(font.get(b"Resources").cloned());
+            for o in walk.entries(font.get(b"CharProcs"), b"CharProcs") {
+                walk.read(&o, any)?;
+            }
+        }
+    }
+    Ok(walk.names)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many table values [`inherited_xobject_names`] looked through on this thread.
+    pub(crate) static INHERITED_NAME_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Change image `index` (from [`page_images`]) on `page`.
 pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &ImageChange) -> Result<(), EditError> {
     let images = page_images(doc, page)?;
@@ -2541,9 +2682,27 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
                     "grouped Form artwork can be moved, resized, rotated, flipped or deleted; replacing it with a bitmap is not supported".into(),
                 ));
             }
-            let name = format!("PCImg{}", r.num);
             let mut res = p.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
             let mut xo = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+            let base = format!("PCImg{}", r.num);
+            let mut name = base.clone();
+            let mut suffix = 0usize;
+            // An unbound Do must stay invisible, on the page or in what looks names up in its
+            // resources: giving its name a resource would draw an unrelated placement. Collect
+            // once rather than rescan every operation per suffix.
+            let mut used = inherited_xobject_names(doc, &p.dict)?;
+            used.extend(
+                ops.iter().enumerate().filter(|(index, op)| *index != img.op && op.is("Do")).filter_map(|(_, op)| op.last_name()).map(<[u8]>::to_vec),
+            );
+            // Resource names need not match object numbers. Only an existing binding to this
+            // replacement can be reused, even when other operations use the name too.
+            while match xo.get(name.as_bytes()) {
+                Some(o) => o.as_ref() != Some(*r),
+                None => used.contains(name.as_bytes()),
+            } {
+                suffix = suffix.saturating_add(1);
+                name = format!("{base}{suffix}");
+            }
             xo.set(name.clone().into_bytes(), Object::Ref(*r));
             res.set(b"XObject".to_vec(), Object::Dict(xo));
             resources = Some(res);
