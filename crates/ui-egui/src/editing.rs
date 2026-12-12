@@ -732,8 +732,9 @@ impl PdfCraftApp {
     }
 
     /// Ask before deleting `pages` (0-based) of the document in view `index` via a page's
-    /// right-click menu: the confirmation dialog queues the edit when confirmed. A deletion
-    /// that would leave the document without a page is refused silently.
+    /// right-click menu: the confirmation dialog queues the edit when confirmed. After "Don't show
+    /// again", the deletion runs without the dialog until the app closes. A deletion that would leave
+    /// the document without a page is refused silently.
     pub fn request_delete_pages(&mut self, index: usize, pages: Vec<usize>) {
         let Some(id) = self.views.get(index).map(|v| v.id) else { return };
         let Some(doc) = self.session.get(id) else { return };
@@ -744,31 +745,35 @@ impl PdfCraftApp {
             return;
         }
         self.delete_pages_draft = Some(crate::DeletePagesDraft { doc: id, generation: doc.edit_generation(), pages: pages.clone() });
-        self.ask_delete_pages(&pages);
+        // After "Don't show again", the next prompts pass deletes without asking.
+        if !self.delete_pages_unasked {
+            self.ask_delete_pages(&pages);
+        }
     }
 
     /// The confirmation's Delete: queue the deletion the draft holds. A document changed since
     /// the dialog opened (another edit ran behind it) deletes nothing, so the pages those
-    /// indices named are not the pages deleted.
-    pub fn confirm_delete_pages(&mut self, ctx: &egui::Context) {
+    /// indices named are not the pages deleted. Returns whether the pages were deleted.
+    pub fn confirm_delete_pages(&mut self, ctx: &egui::Context) -> bool {
         if let Some(dialog) = self.prompts.delete_pages.take() {
             self.dialogs.cancel_by_id(ctx, dialog);
         }
-        let Some(d) = self.delete_pages_draft.take() else { return };
+        let Some(d) = self.delete_pages_draft.take() else { return false };
         let still_there =
             self.active_ids().is_some_and(|(_, id)| id == d.doc) && self.session.get(d.doc).is_some_and(|doc| doc.edit_generation() == d.generation);
         if !still_there {
             self.notify_tr("The document changed while the dialog was open, so nothing was changed. Delete the pages again.");
-            return;
+            return false;
         }
-        let Some((i, id)) = self.active_ids() else { return };
-        let Some(doc) = self.session.get(id) else { return };
+        let Some((i, id)) = self.active_ids() else { return false };
+        let Some(doc) = self.session.get(id) else { return false };
         let n = doc.info.pages.len();
         let current = self.views.get(i).map(|v| v.current()).unwrap_or(0);
         let before = d.pages.iter().filter(|p| **p < current).count();
         let target_current = current.saturating_sub(before).min(n.saturating_sub(d.pages.len() + 1));
 
-        if self.apply_edit(ctx, Edit::DeletePages { pages: d.pages }) {
+        let deleted = self.apply_edit(ctx, Edit::DeletePages { pages: d.pages });
+        if deleted {
             // The view keeps the page it showed, or the one after the deleted run, as the
             // right-click delete did before it asked: pages deleted before it shift it up, and a page
             // deleted itself is replaced by what followed the deleted run (or the last page).
@@ -777,6 +782,7 @@ impl PdfCraftApp {
                 v.clear_page_selection(None);
             }
         }
+        deleted
     }
 
     /// Organize ▸ Copy / Cut: remember the selected pages (the document as it is now); Cut also
