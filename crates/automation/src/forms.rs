@@ -2,7 +2,7 @@
 //! prepare a form (add fields one at a time or as a table, change and delete them).
 
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format, NOTATION_NOT_STORABLE, Validate, notation_storable};
-use pdfcraft_engine::{CalculationIssue, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags};
+use pdfcraft_engine::{CalculationIssue, DocId, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, field_flags};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError, failed};
@@ -884,17 +884,34 @@ impl Automation {
         let page = self.page(a)?;
         let doc = self.doc(a)?;
         let name = a.str("field")?.to_owned();
-        if !doc.form.iter().any(|f| f.name == name) {
+        let from = match a.opt_int("from")? {
+            Some(from) => Some(DocId(u64::try_from(from).map_err(|_| bad("from must be positive"))?)).filter(|from| *from != doc.id),
+            None => None,
+        };
+        let source = match from {
+            Some(from) => self.session.get(from).ok_or_else(|| failed(format!("no open document with id {} (see doc_list)", from.0)))?,
+            None => doc,
+        };
+        if !source.form.iter().any(|f| f.name == name) {
             return Err(failed(format!("there is no field named {name:?} (see form_fields)")));
         }
+        let clip = from.map(|_| source.copy_fields(vec![(name.clone(), Vec::new())])).transpose().map_err(|e| failed(e.to_string()))?;
         let (dx, dy) = (a.opt_num("dx")?.unwrap_or(0.0), a.opt_num("dy")?.unwrap_or(0.0));
         // Points right and down on the displayed page → a move in user space.
         let p = doc.info.pages.get(page).ok_or_else(|| failed(format!("page {} does not exist", page + 1)))?;
         let (o, m) = (p.view_to_user_f64(0.0, 0.0), p.view_to_user_f64(dx, dy));
         let offset = [m[0] - o[0], m[1] - o[1]];
         let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
-        let mut out = self.apply(a, Edit::PasteField { name, widgets: Vec::new(), page, offset })?;
+        let left_out = clip.as_ref().map(|c| c.left_out());
+        let edit = match clip {
+            Some(clip) => Edit::PasteFields { page, clip: std::sync::Arc::new(clip), offset },
+            None => Edit::PasteField { name, widgets: Vec::new(), page, offset },
+        };
+        let mut out = self.apply(a, edit)?;
         out["field"] = json!(self.doc(a)?.form.iter().map(|f| &f.name).find(|n| !before.contains(n)));
+        if let Some(l) = left_out {
+            out["left_out"] = json!({ "actions": l.actions, "layer": l.layer });
+        }
         Ok(out)
     }
 

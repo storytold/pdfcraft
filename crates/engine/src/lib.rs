@@ -32,6 +32,7 @@ mod document;
 mod edit;
 mod error;
 pub mod export;
+mod field_clip;
 pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
@@ -115,9 +116,10 @@ pub use pdfcraft_edit::{
 };
 pub use pdfcraft_forms::{
     BorderStyle, CalculatedField, CalculationIssue, CalculationOrder, CheckStyle, Field as FormField, FieldAction, FieldChange, FieldFont,
-    FieldKind as FormFieldKind, FieldProps, FieldValue, Look as FieldLook, LookPatch as FieldLookPatch, NewField, TabOrder, Trigger as FieldTrigger,
-    Widget as FormWidget, af as form_scripts, appearance as form_appearance, appearance::auto_text_size_by as field_auto_text_size_by,
-    appearance::comb_auto_text_size as field_comb_auto_text_size, calculations_changed as form_calculations_changed, flags as field_flags,
+    FieldKind as FormFieldKind, FieldProps, FieldValue, LeftOut as PasteLeftOut, Look as FieldLook, LookPatch as FieldLookPatch, NewField, TabOrder,
+    Trigger as FieldTrigger, Widget as FormWidget, af as form_scripts, appearance as form_appearance,
+    appearance::auto_text_size_by as field_auto_text_size_by, appearance::comb_auto_text_size as field_comb_auto_text_size,
+    calculations_changed as form_calculations_changed, flags as field_flags,
 };
 
 pub use pdfcraft_a11y as a11y;
@@ -125,6 +127,7 @@ pub use pdfcraft_edit::{Backdrop, BlockKey, BlockStyle, PageImage, RangeStyle, T
 pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;
 
+pub use field_clip::{FieldClip, FieldClipboard};
 pub use object_clip::{ObjectClip, ObjectClipboard};
 pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
 

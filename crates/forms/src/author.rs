@@ -15,6 +15,7 @@ mod edit;
 mod join;
 mod lifecycle;
 mod look;
+mod paste;
 mod tree;
 
 pub(crate) use tree::ancestor_sets;
@@ -28,6 +29,7 @@ pub(crate) use look::redraw_field_object;
 pub use look::{
     BorderStyle, CheckStyle, FieldFont, Look, LookPatch, check_style, look, redraw_field, redraw_fields, set_button_icon, set_button_icon_target,
 };
+pub use paste::{Carry, LeftOut, left_out, paste_field_from};
 pub(crate) use tree::{ensure_form, form_fonts_as_objects};
 
 /// The smallest width and height of a field's widget, in points: a smaller one is refused.

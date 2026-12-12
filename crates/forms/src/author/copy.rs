@@ -8,15 +8,22 @@ use std::collections::HashMap;
 
 use super::{Dict, Document, Field, FieldKind, FormError, ObjRef, Object, PdfString, Widget, fields, invalid, page_refs};
 
-/// Keys a copy never takes from its source: what ties a field into the tree, names it, or binds
-/// it to a structure element or an XFA template node.
-pub(super) const COPY_DROPS: [&[u8]; 8] = [b"Kids", b"Parent", b"T", b"NM", b"StructParent", b"PCSom", b"PCXfaNode", b"PCItems"];
+/// Keys a copy never takes from its source: what ties a field into the tree or onto its page
+/// (the copy is put on its own, [`put`]), names it, or binds it to a structure element or an XFA
+/// template node. A pasted widget keeping its `/P` would carry the source's whole page tree.
+pub(super) const COPY_DROPS: [&[u8]; 9] = [b"Kids", b"Parent", b"P", b"T", b"NM", b"StructParent", b"PCSom", b"PCXfaNode", b"PCItems"];
 
 /// Give widget `w` a look of its own: every stream its `/AP` reaches (`/N`, `/D`, `/R`, directly
 /// or per state) is added again as a new object, and an indirect `/MK` or `/BS` becomes direct,
 /// so redrawing or restyling the copy can't change the source. Resources the streams use stay
 /// shared.
 pub(super) fn own_look(doc: &mut Document, w: &mut Dict) {
+    direct_style(doc, w);
+    own_streams(doc, w, &mut |_| false);
+}
+
+/// An indirect `/MK` or `/BS` of widget `w` as a direct dictionary, as `doc` holds it.
+pub(super) fn direct_style(doc: &Document, w: &mut Dict) {
     for key in [&b"MK"[..], b"BS"] {
         if let Some(value) = w.get(key).filter(|v| Object::as_ref(v).is_some())
             && let Some(dict) = doc.resolve(value).as_dict().cloned()
@@ -24,18 +31,23 @@ pub(super) fn own_look(doc: &mut Document, w: &mut Dict) {
             w.set(key.to_vec(), Object::Dict(dict));
         }
     }
+}
+
+/// Every stream widget `w`'s `/AP` reaches added again as a new object, except those `mine`
+/// says are the widget's own already.
+pub(super) fn own_streams(doc: &mut Document, w: &mut Dict, mine: &mut dyn FnMut(ObjRef) -> bool) {
     let Some(ap) = w.get(b"AP").and_then(|o| doc.resolve(o).as_dict().cloned()) else { return };
     let mut fresh = Dict::new();
     for (key, look) in ap.iter() {
         let owned = match &*doc.resolve(look) {
-            Object::Stream(_) => own_stream(doc, look),
+            Object::Stream(_) => own_stream(doc, look, mine),
             Object::Dict(states) => {
-                let mut mine = Dict::new();
+                let mut own = Dict::new();
                 for (state, stream) in states.iter() {
-                    let value = own_stream(doc, stream);
-                    mine.set(state.clone(), value);
+                    let value = own_stream(doc, stream, mine);
+                    own.set(state.clone(), value);
                 }
-                Object::Dict(mine)
+                Object::Dict(own)
             }
             _ => look.clone(),
         };
@@ -44,10 +56,11 @@ pub(super) fn own_look(doc: &mut Document, w: &mut Dict) {
     w.set(b"AP".to_vec(), Object::Dict(fresh));
 }
 
-/// A new object holding the stream `look` refers to; anything else as it is.
-fn own_stream(doc: &mut Document, look: &Object) -> Object {
+/// A new object holding the stream `look` refers to, unless `mine` says it is the copy's own;
+/// anything else as it is.
+fn own_stream(doc: &mut Document, look: &Object, mine: &mut dyn FnMut(ObjRef) -> bool) -> Object {
     match Object::as_ref(look) {
-        Some(r) if matches!(&*doc.get(r), Object::Stream(_)) => {
+        Some(r) if matches!(&*doc.get(r), Object::Stream(_)) && !mine(r) => {
             let stream = (*doc.get(r)).clone();
             Object::Ref(doc.add(stream))
         }
@@ -93,7 +106,7 @@ fn renumber_states(doc: &Document, w: &mut Dict, moved: &HashMap<usize, usize>) 
 }
 
 /// "Check Box1" → "Check Box", "address.city" → "city": what a copy's name counts up from.
-fn copy_base(name: &str) -> &str {
+pub(super) fn copy_base(name: &str) -> &str {
     let leaf = name.rsplit('.').next().unwrap_or(name);
     let base = leaf.trim_end_matches(|c: char| c.is_ascii_digit());
     if base.trim().is_empty() { "Field" } else { base }
@@ -139,13 +152,13 @@ pub fn paste_field(doc: &mut Document, name: &str, widgets: &[usize], page: usiz
 
 /// Where a copied widget goes: its page, and how far it moves in user space.
 #[derive(Clone, Copy)]
-struct Place {
-    page: ObjRef,
-    offset: [f64; 2],
+pub(super) struct Place {
+    pub(super) page: ObjRef,
+    pub(super) offset: [f64; 2],
 }
 
 /// The widgets of `f` at `widgets` (each once), or every widget when `widgets` is empty.
-fn pick_widgets<'a>(f: &'a Field, widgets: &[usize]) -> Result<Vec<&'a Widget>, FormError> {
+pub(super) fn pick_widgets<'a>(f: &'a Field, widgets: &[usize]) -> Result<Vec<&'a Widget>, FormError> {
     let mut picked: Vec<&Widget> = Vec::new();
     for i in widgets {
         let w = f.widgets.get(*i).ok_or_else(|| FormError::Invalid(format!("{} has no widget {i}", f.name)))?;
@@ -163,7 +176,7 @@ fn pick_widgets<'a>(f: &'a Field, widgets: &[usize]) -> Result<Vec<&'a Widget>, 
 }
 
 /// The copy's field dictionary, without `/T`, and how its buttons' `/Opt` positions moved.
-fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dict, HashMap<usize, usize>) {
+pub(super) fn field_half(doc: &Document, f: &Field, own: &Dict, picked: &[&Widget]) -> (Dict, HashMap<usize, usize>) {
     let mut field = Dict::new();
     for (k, v) in own.iter() {
         if !COPY_DROPS.contains(&k.as_slice()) && !WIDGET_KEYS.contains(&k.as_slice()) {
@@ -230,6 +243,15 @@ fn widget_half(
     moved: &HashMap<usize, usize>,
     place: Place,
 ) -> Result<Dict, FormError> {
+    let mut d = widget_dict(doc, f, own, w, signature, moved);
+    own_look(doc, &mut d);
+    put(&mut d, w, place)?;
+    Ok(d)
+}
+
+/// Widget `w`'s keys as its copy starts out: without what ties it into the tree, its on states
+/// renamed after `moved`, and without a signature's look.
+pub(super) fn widget_dict(doc: &Document, f: &Field, own: &Dict, w: &Widget, signature: bool, moved: &HashMap<usize, usize>) -> Dict {
     let mut d = if w.obj == f.obj {
         let mut d = Dict::new();
         for k in WIDGET_KEYS {
@@ -250,7 +272,11 @@ fn widget_half(
         d.remove(b"AS");
     }
     renumber_states(doc, &mut d, moved);
-    own_look(doc, &mut d);
+    d
+}
+
+/// Put widget copy `d` of `w` on `place.page`, moved by `place.offset`.
+pub(super) fn put(d: &mut Dict, w: &Widget, place: Place) -> Result<(), FormError> {
     d.set(b"P".to_vec(), Object::Ref(place.page));
     let (r, o) = (w.rect, place.offset);
     let rect = [r[0] + o[0], r[1] + o[1], r[2] + o[0], r[3] + o[1]];
@@ -258,11 +284,11 @@ fn widget_half(
         return invalid("the offset moves the field out of range");
     }
     d.set(b"Rect".to_vec(), Object::Array(rect.iter().map(|v| Object::Real(*v)).collect()));
-    Ok(d)
+    Ok(())
 }
 
 /// Adds the copy to the document and to `page_ref`'s annotations. Returns its top object.
-fn attach(doc: &mut Document, page_ref: ObjRef, mut field: Dict, mut kids: Vec<Dict>) -> Result<ObjRef, FormError> {
+pub(super) fn attach(doc: &mut Document, page_ref: ObjRef, mut field: Dict, mut kids: Vec<Dict>) -> Result<ObjRef, FormError> {
     match kids.pop() {
         // One widget: field and widget in one dictionary, as added fields are.
         Some(only) if kids.is_empty() => {

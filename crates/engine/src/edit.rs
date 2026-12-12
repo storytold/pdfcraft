@@ -386,6 +386,13 @@ pub enum Edit {
         rect: [f64; 4],
         name: String,
     },
+    /// Paste fields copied in another document ([`Document::copy_fields`](crate::Document::copy_fields)):
+    /// each a new field of this one with what it refers to, on `page`, moved by `offset` (user space).
+    PasteFields {
+        page: usize,
+        clip: Arc<crate::FieldClip>,
+        offset: [f64; 2],
+    },
     DeleteField {
         name: String,
     },

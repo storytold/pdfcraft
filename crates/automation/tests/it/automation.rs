@@ -16477,6 +16477,36 @@ fn copying_a_field_through_tools() {
     assert!(matches!(a.call("form_copy_field", &json!({ "doc": doc, "field": "Dropdown1", "page": 9 })), Err(ToolError::InvalidArgs(_))));
 }
 
+#[test]
+fn copying_a_field_into_another_document_through_tools() {
+    let dir = workdir("copy-field-across");
+    let mut a = auto(&dir);
+    let from = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let to = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    for doc in [from, to] {
+        ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "combo", "rect": [20, 60, 180, 82], "options": ["Red", "Green"] }));
+    }
+    ok(&mut a, "form_fill", json!({ "doc": from, "values": { "Dropdown1": "Green" } }));
+    let r = ok(&mut a, "form_copy_field", json!({ "doc": to, "from": from, "field": "Dropdown1", "page": 2, "dx": 10, "dy": 30 }));
+    assert_eq!(r["field"], "Dropdown2", "doc already has a Dropdown1");
+    assert_eq!(r["left_out"], json!({ "actions": 0, "layer": false }), "a plain combo loses nothing");
+    let fields = |a: &mut Automation, doc| ok(a, "form_fields", json!({ "doc": doc }))["fields"].as_array().unwrap().clone();
+    let (src, dst) = (fields(&mut a, from), fields(&mut a, to));
+    assert_eq!(src.len(), 1, "the source is unchanged");
+    assert_eq!(
+        dst.iter().map(|f| (f["name"].as_str().unwrap(), f["page"].as_u64().unwrap())).collect::<Vec<_>>(),
+        [("Dropdown1", 1), ("Dropdown2", 2)]
+    );
+    assert_eq!((dst[1]["value"].clone(), dst[1]["options"].clone()), (src[0]["value"].clone(), src[0]["options"].clone()));
+    assert!(dst[0]["value"] != dst[1]["value"], "the target's own field keeps its value");
+    ok(&mut a, "edit_undo", json!({ "doc": to }));
+    assert_eq!(fields(&mut a, to).len(), 1, "undoable");
+    let same = ok(&mut a, "form_copy_field", json!({ "doc": to, "from": to, "field": "Dropdown1", "page": 1 }));
+    assert_eq!((same["field"].as_str(), same.get("left_out")), (Some("Dropdown2"), None), "from doc itself: a copy within it");
+    assert!(matches!(a.call("form_copy_field", &json!({ "doc": to, "from": 99, "field": "Dropdown1", "page": 1 })), Err(ToolError::Failed(_))));
+    assert!(matches!(a.call("form_copy_field", &json!({ "doc": to, "from": from, "field": "nope", "page": 1 })), Err(ToolError::Failed(_))));
+}
+
 /// #3273: images became pages as large as their pixels, so a set of photos gave pages of several
 /// sizes and none of them paper. `page_size` puts them all on one sheet, scaled to fit.
 #[test]
