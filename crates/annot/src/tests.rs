@@ -4924,9 +4924,9 @@ fn a_hostile_callout_line_is_never_rewritten_into_another_shape() {
         assert!(same(&doc), "{what}: refused, so unchanged");
         let s = summaries(&doc).into_iter().find(|s| s.index == c).unwrap();
         assert_eq!((s.points.len(), s.text_box), (0, None), "{what}: nothing to drag");
-        let _ = set_rect(&mut doc, 0, c, [300.0, 580.0, 520.0, 640.0], &meta("r"));
+        set_rect(&mut doc, 0, c, [300.0, 580.0, 520.0, 640.0], &meta("r")).unwrap_err();
         assert!(same(&doc), "{what}: resizing leaves it as it was");
-        let _ = move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m"));
+        move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m")).unwrap();
         assert_eq!(list(&doc, 0)[c].get(b"CL").and_then(Object::as_array).map(Vec::len), len, "{what}: moved in place");
         reopen(&doc);
     }
