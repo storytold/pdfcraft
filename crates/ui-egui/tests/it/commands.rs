@@ -745,3 +745,49 @@ fn command_w_closes_empty_macos_window_but_not_an_empty_windows_window() {
         assert_eq!(close_requested(&h), should_close, "{os:?}: only an empty macOS window should close");
     }
 }
+
+#[test]
+fn close_last_document_preference_only_closes_an_empty_window() {
+    for (enabled, combine, should_close) in [(false, false, false), (true, false, true), (true, true, false)] {
+        let mut h = harness();
+        let ctx = h.ctx.clone();
+        let mut saved = new_app();
+        saved.set_option(&ctx, "close_window_on_last_document", if enabled { "true" } else { "false" }).unwrap();
+        h.state_mut().apply_settings(&saved.settings_snapshot());
+        if combine {
+            h.state_mut().open_combine_tab();
+        }
+        h.state_mut().open_bytes(&ctx, "second.pdf", None, fixture(1)).unwrap();
+        run_command(&mut h, "file.close");
+        h.step();
+        assert_eq!(h.state().views.len(), 1);
+        assert!(!close_requested(&h), "another document is still open");
+        h.state_mut().request_close_tab(&ctx, 0);
+        h.step();
+        assert!(h.state().views.is_empty());
+        assert_eq!(close_requested(&h), should_close, "enabled={enabled}, combine={combine}");
+    }
+}
+
+#[test]
+fn close_last_document_preference_waits_for_the_unsaved_answer() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "close_window_on_last_document", "true").unwrap();
+    assert!(h.execute("page.insert_blank"));
+    run_command(&mut h, "file.close");
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 1);
+    assert!(!close_requested(&h));
+    run_command(&mut h, "file.close");
+    h.run_steps(3);
+    h.get_by_label("Don't save").click();
+    let mut closed = false;
+    for _ in 0..4 {
+        h.step();
+        closed |= close_requested(&h);
+    }
+    assert!(closed && h.state().views.is_empty(), "discarding the final document closes the window");
+}

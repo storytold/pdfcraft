@@ -234,6 +234,7 @@ struct PrefsDraft {
     controls_top: bool,
     animation: MotionChoice,
     reopen_last_session: bool,
+    close_window_on_last_document: bool,
     restore_last_view: bool,
     reload_changed_files: bool,
     update_check_at_start: bool,
@@ -275,6 +276,7 @@ impl PrefsDraft {
             controls_top: app.rail_controls_top,
             animation: app.animation_effects,
             reopen_last_session: app.reopen_last_session,
+            close_window_on_last_document: app.close_window_on_last_document,
             restore_last_view: app.restore_last_view,
             reload_changed_files: app.reload_changed_files,
             update_check_at_start: app.update_check_at_start,
@@ -320,6 +322,7 @@ impl PrefsDraft {
             controls_top: false,
             animation: MotionChoice::System,
             reopen_last_session: false,
+            close_window_on_last_document: false,
             restore_last_view: true,
             reload_changed_files: true,
             update_check_at_start: true,
@@ -668,6 +671,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.rail_controls", PrefValue::Choice(id)) => d.controls_top = lookup(&controls_table(), &id).unwrap_or(d.controls_top),
             ("general.animation", PrefValue::Choice(id)) => d.animation = lookup(&animation_table(), &id).unwrap_or(d.animation),
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
+            ("general.close_last", PrefValue::Bool(v)) => d.close_window_on_last_document = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
@@ -807,6 +811,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.controls_top = fresh.controls_top;
                 d.animation = fresh.animation;
                 d.reopen_last_session = fresh.reopen_last_session;
+                d.close_window_on_last_document = fresh.close_window_on_last_document;
                 d.restore_last_view = fresh.restore_last_view;
                 d.reload_changed_files = fresh.reload_changed_files;
                 d.update_check_at_start = fresh.update_check_at_start;
@@ -909,6 +914,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.rail_controls_top = d.controls_top;
         self.app.animation_effects = d.animation;
         self.app.reopen_last_session = d.reopen_last_session;
+        self.app.close_window_on_last_document = d.close_window_on_last_document;
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
@@ -1000,6 +1006,11 @@ impl Prefs<'_> {
                 "general.reopen",
                 tl!("Reopen the files that were open when PdfCraft last closed"),
                 RowKind::Bool(d.reopen_last_session),
+            ));
+            rows.push(RowSpec::new(
+                "general.close_last",
+                tl!("Close the window when the last document closes"),
+                RowKind::Bool(d.close_window_on_last_document),
             ));
             rows.push(RowSpec::new(
                 "general.restore_view",

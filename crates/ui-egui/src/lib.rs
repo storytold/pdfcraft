@@ -454,6 +454,8 @@ pub struct PdfCraftApp {
     pub recent_sort: craft::ui::shell::RecentSort,
     /// Preferences: reopen the files that were open when PdfCraft last closed (#442).
     pub reopen_last_session: bool,
+    /// Close the desktop window when its last document tab is closed.
+    pub close_window_on_last_document: bool,
     /// Restore last view settings when reopening documents (Preferences ▸ Documents and view;
     /// #1767): the page, zoom and page display a file was last shown with. On by default.
     pub restore_last_view: bool,

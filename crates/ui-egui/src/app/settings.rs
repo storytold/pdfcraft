@@ -17,6 +17,7 @@ use std::path::PathBuf;
 #[serde(default)]
 pub struct Layout {
     pub reopen_last_session: Option<bool>,
+    pub close_window_on_last_document: Option<bool>,
     pub restore_last_view: Option<bool>,
     /// JSON text: the per-file view memory.
     pub last_views: Option<String>,
@@ -611,6 +612,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         let combine_columns = r.value("combine_columns").and_then(crate::combine_ui::columns_from_legacy);
         Layout {
             reopen_last_session: r.bool("reopen_last_session"),
+            close_window_on_last_document: None,
             restore_last_view: r.bool("restore_last_view"),
             last_views: r.text("last_views"),
             system_title_bar: r.bool("system_title_bar"),

@@ -31,8 +31,28 @@ impl PdfCraftApp {
             }
             self.begin_close(ctx, CloseScope::Close, vec![id]);
         } else {
-            self.close_tab(index);
+            self.finish_tab_close(ctx, index);
         }
+    }
+
+    /// Finish an explicit document close before deciding whether the window has anything left.
+    fn finish_tab_close(&mut self, ctx: &egui::Context, index: usize) {
+        if index >= self.views.len() {
+            return;
+        }
+        self.close_tab(index);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.close_window_on_last_document
+            && self.views.is_empty()
+            && !self.combine_tab.open
+            && self.pending_opens.is_empty()
+            && self.password_prompt.is_none()
+            && !self.quitting()
+        {
+            close_root_window(ctx);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
     }
 
     /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
@@ -43,7 +63,7 @@ impl PdfCraftApp {
         }
         for i in (0..self.views.len()).rev() {
             if !self.has_unsaved_work(i) {
-                self.close_tab(i);
+                self.finish_tab_close(ctx, i);
             }
         }
         let dirty = self.dirty_documents();
@@ -325,7 +345,7 @@ impl PdfCraftApp {
                 }
                 return;
             }
-            self.close_tab(i);
+            self.finish_tab_close(ctx, i);
         }
         if !current {
             return;
@@ -346,7 +366,7 @@ impl PdfCraftApp {
         if self.hold_close_for_ocr_review(index) {
             return true;
         }
-        self.close_tab(index);
+        self.finish_tab_close(ctx, index);
         false
     }
 
