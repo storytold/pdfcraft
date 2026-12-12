@@ -13,11 +13,20 @@ use super::{
 /// fonts' cleanup, an allowance of its own when no Type 3 font is listed), the walk passes
 /// 2,000,000 operators, or the parser can't read all of such a form or of `content`.
 /// Corrupt data in such a form is read, tolerantly, up to the damage, which may be nothing.
-pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, replaced: &[Vec<u8>], content: &[Vec<u8>]) -> Result<(), RedactError> {
+/// `states` are the ExtGStates beside `xo`: the group of a soft mask that `content` selects with
+/// `gs` draws through `xo` too when it has no /Resources of its own (#7884).
+pub(crate) fn prune(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    xo: &mut Dict,
+    states: &Dict,
+    replaced: &[Vec<u8>],
+    content: &[Vec<u8>],
+) -> Result<(), RedactError> {
     if replaced.is_empty() {
         return Ok(());
     }
-    let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo.clone()))]);
+    let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo.clone())), (b"ExtGState".to_vec(), Object::Dict(states.clone()))]);
     let ops = resource_ops(doc, budget, &res, content)?;
     let drawn: HashSet<&[u8]> = ops.iter().filter(|op| op.is("Do")).filter_map(Op::last_name).collect();
     for n in replaced {
@@ -674,6 +683,43 @@ pub(crate) fn selected_states(doc: &Document, budget: &mut DecodeBudget, res: &D
 /// Whether the ExtGState `state` has a soft mask whose group is one of `groups`.
 pub(crate) fn masks_with(doc: &Document, state: &Object, groups: &HashSet<ObjRef>) -> bool {
     soft_mask_group(doc, state).is_some_and(|g| groups.contains(&g))
+}
+
+/// The soft-mask groups the pages can still draw (#7884): each that a graphics state names as its
+/// soft mask's group, in a page's resources (inherited ones included), or in the /Resources of a
+/// form, tiling pattern, Type 3 font or group those list, however deep. [`unlink_doomed`] has
+/// taken from those what nothing selects any more. A group held only from elsewhere -- a kept
+/// annotation's appearance, a private key -- is not among them, as object numbers.
+pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
+    let mut groups = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut pending: Vec<Dict> =
+        pdfcraft_model::pages(doc).iter().filter_map(|p| p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned())).collect();
+    while let Some(res) = pending.pop() {
+        let mut holders: Vec<ObjRef> = Vec::new();
+        for (_, state) in res_dict(doc, &res, b"ExtGState").iter() {
+            if let Some(g) = soft_mask_group(doc, state) {
+                groups.insert(g.num);
+                holders.push(g);
+            }
+        }
+        holders.extend(res_dict(doc, &res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()));
+        holders.extend(res_dict(doc, &res, b"Pattern").iter().filter_map(|(_, v)| v.as_ref()));
+        holders.extend(res_dict(doc, &res, b"Font").iter().filter_map(|(_, v)| v.as_ref()));
+        for r in holders {
+            if !seen.insert(r.num) {
+                continue;
+            }
+            let held = doc.resolve(&Object::Ref(r));
+            let dict = match &*held {
+                Object::Stream(s) => &s.dict,
+                Object::Dict(d) => d,
+                _ => continue,
+            };
+            pending.extend(dict.get(b"Resources").and_then(|o| doc.resolve(o).as_dict().cloned()));
+        }
+    }
+    groups
 }
 
 /// The group of the soft mask a graphics state sets, when it names one by reference, through any

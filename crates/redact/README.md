@@ -64,6 +64,17 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
 - **vectors**: covered paths are removed; partly covered paths and shadings are clipped so
   nothing paints inside the areas;
 - **form XObjects**: rewritten recursively into new objects (pages sharing the original keep it);
+- **soft masks' groups** (an ExtGState's `/SMask /G`): walked as a form drawn at the `gs`, from
+  the initial graphics state, and rewritten into a copy the page's `gs` selects instead (#7884).
+  What a group draws shapes the mask wherever it reaches, so removing a whole path or image there
+  would change what shows outside the mark too. A filled rectangle (`re`, under a CTM that keeps
+  the axes) is cut around the marks instead, and an image or path that lies under the marks
+  wherever it can show is removed. Apply refuses the page (`RedactError::PageRefused`, saying
+  why) for anything else in a group under a mark that it can't remove without that change: a
+  path that isn't such a rectangle, an image it can't clear, an XObject it can't read, text shown
+  before the group selects a font, or a group named through too many references. The original
+  group stays only while a page can still draw it; held from anywhere else (a kept annotation's
+  appearance that lists its state, say), Apply fails with `RedactError::Residue`;
 - **annotations** whose rectangle overlaps (with their pop-ups and their replies, `/IRT`), and **form fields** with a
   widget under a mark. On a selected page, a non-popup annotation with no readable `/Rect`
   (exactly four finite numbers, including referenced coordinates) refuses the entire operation

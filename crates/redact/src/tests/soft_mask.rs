@@ -483,9 +483,12 @@ fn mask_paths(paths: &[u8]) -> Document {
 #[test]
 fn a_path_in_a_soft_mask_group_reaching_past_a_mark_refuses_the_page() {
     // Removed whole, the page-sized white fill would leave the black backdrop and hide the stroke.
-    let mut doc = mask_paths(b"1 g 0 0 300 300 re f");
+    // Drawn with lines it can't be cut, as a rectangle is (see below): the page is refused, and
+    // the refusal says why.
+    let mut doc = mask_paths(b"1 g 0 0 m 300 0 l 300 300 l 0 300 l h f");
     mark(&mut doc, 0, &[MARK], "");
-    assert!(apply(&mut doc, None).is_err(), "the fill went, and with it what the mask lets paint outside the mark");
+    let err = apply(&mut doc, None).expect_err("the fill went, and with it what the mask lets paint outside the mark");
+    assert!(matches!(&err, RedactError::PageRefused { page: 1, reason } if reason.contains("soft mask")), "{err}");
 
     // A path all under the mark still goes, and the white fill clear of it stays.
     let mut doc = mask_paths(b"1 g 150 150 150 150 re f 0 g 10 97 20 10 re f");
@@ -598,4 +601,131 @@ fn a_surviving_and_a_redacted_mask_group_sharing_inherited_resources() {
     };
     assert_ne!(pixel(210, 210), [255, 255, 255], "the fill does not show where group 8 draws the image");
     assert_eq!(pixel(240, 240), [255, 255, 255], "the fill shows where no mask group draws");
+}
+
+/// Renders page 1 of `bytes` and tells whether the point (`x`, `y` up from the bottom) is dark.
+fn dark_at(bytes: Vec<u8>, x: u32, y_up: u32) -> bool {
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let out = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(out.error.is_none(), "the page renders: {:?}, warnings {:?}", out.error, out.warnings);
+    let i = (((out.height - 1 - y_up) * out.width + x) * 4) as usize;
+    out.rgba[i..i + 3].iter().all(|&c| c < 128)
+}
+
+/// The rectangles a group's content fills, in its own space.
+fn filled_rects(group: &[u8]) -> Vec<[f64; 4]> {
+    pdfcraft_content::parse(group)
+        .ops
+        .iter()
+        .filter(|op| op.is("re"))
+        .filter_map(|op| op.nums::<4>())
+        .map(|[x, y, w, h]| [x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)])
+        .collect()
+}
+
+#[test]
+fn a_rectangle_in_a_soft_mask_group_reaching_past_a_mark_is_cut_around_it() {
+    // The page-sized white fill, which lets the stroke show, keeps doing so everywhere but under
+    // the mark, under a CTM that scales and flips it too.
+    for (paths, scale) in
+        [(&b"1 g 0 0 300 300 re f"[..], 1.0), (b"1 g -1 0 0 -2 300 300 cm 0 0 300 150 re f", 1.0), (b"1 g 2 0 0 2 0 0 cm 0 0 150 150 re f", 2.0)]
+    {
+        let before = write_full(&mask_paths(paths), &SaveOptions::default()).unwrap();
+        assert!(dark_at(before, 240, 240), "the stroke shows through the mask before apply");
+
+        let mut doc = mask_paths(paths);
+        mark(&mut doc, 0, &[MARK], "");
+        let r = apply(&mut doc, None).unwrap_or_else(|e| panic!("{}: {e}", String::from_utf8_lossy(paths)));
+        assert!(r.paths_removed > 0, "{r:?}");
+
+        let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+        assert!(dark_at(bytes.clone(), 240, 240), "{}: the stroke still shows through the mask", String::from_utf8_lossy(paths));
+        let saved = Document::open(Arc::new(bytes)).unwrap();
+        let page = pdfcraft_model::pages(&saved).swap_remove(0);
+        let res = saved.resolve(page.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+        let states = saved.resolve(res.get(b"ExtGState").unwrap()).as_dict().cloned().unwrap();
+        let (_, state) = states.iter().next().expect("a state is listed");
+        let mask = saved.resolve(saved.resolve(state).as_dict().unwrap().get(b"SMask").unwrap()).as_dict().cloned().unwrap();
+        let Object::Stream(group) = &*saved.get(mask.get(b"G").and_then(Object::as_ref).unwrap()) else { panic!("the group is a stream") };
+        let rects = filled_rects(&group.decoded().unwrap());
+        assert!(!rects.is_empty(), "the fill is kept outside the mark");
+        let ctm = if paths.contains(&b'-') {
+            pdfcraft_content::Matrix([-1.0, 0.0, 0.0, -2.0, 300.0, 300.0])
+        } else {
+            pdfcraft_content::Matrix([scale, 0.0, 0.0, scale, 0.0, 0.0])
+        };
+        for r in rects {
+            let b = ctm.bbox(r);
+            let inside = b[0].max(MARK[0]) < b[2].min(MARK[2]) - 1e-6 && b[1].max(MARK[1]) < b[3].min(MARK[3]) - 1e-6;
+            assert!(!inside, "a piece {b:?} still fills under the mark");
+        }
+    }
+}
+
+#[test]
+fn an_appearance_listing_the_original_mask_state_refuses_the_redaction() {
+    // A kept annotation's appearance (object 8) lists the page's state in /Resources of its own,
+    // so nothing that walks the pages unlinks it: a full save would write the original group.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+        b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+    );
+    let look = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Resources << /ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>",
+        b"q /GS0 gs 0 g 0 0 20 20 re f Q",
+    );
+    let annot = b"<< /Type /Annot /Subtype /Square /Rect [250 250 270 270] /AP << /N 8 0 R >> >>".to_vec();
+    let mut doc = one_page(
+        b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q",
+        "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >>",
+        vec![group, look, annot],
+    );
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(9, 0))]))).unwrap();
+    mark(&mut doc, 0, &[MARK], "");
+    match apply(&mut doc, None) {
+        Err(e) => assert!(matches!(e, RedactError::Residue(_)), "{e}"),
+        Ok(_) => {
+            let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+            assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "apply succeeded, and the original group's text survived the save");
+        }
+    }
+}
+
+#[test]
+fn an_image_a_resourceless_mask_group_draws_elsewhere_keeps_its_page_resource() {
+    // The page draws /Im1 under the mark, which removes that drawing; the group, with no
+    // /Resources of its own, draws the same image through the page's, far from the mark.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>",
+        b"q 50 0 0 50 200 200 cm /Im1 Do Q",
+    );
+    let image = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\xff");
+    let mut doc = one_page(
+        b"q 10 0 0 10 10 97 cm /Im1 Do Q q /GS1 gs 0 0 0 RG 2 w 200 200 m 280 280 l S Q",
+        "/XObject << /Im1 8 0 R >> /ExtGState << /GS1 << /SMask << /S /Luminosity /BC [0] /G 7 0 R >> >> >>",
+        vec![group, image],
+    );
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(dark_at(before, 240, 240), "the stroke shows where the group draws the image");
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.images_removed > 0, "{r:?}");
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(dark_at(bytes, 240, 240), "the group lost the image it draws outside the mark");
+}
+
+#[test]
+fn text_in_a_soft_mask_group_shown_before_any_font_refuses_the_page() {
+    // A viewer that lets the group inherit the page's font may draw it; where can't be told.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+        b"1 g BT 10 100 Td (SMASKSECRET) Tj ET",
+    );
+    let mut doc =
+        one_page(b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q", "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >>", vec![group]);
+    assert!(under(&mut doc, 0, &[MARK]) > 0, "verification counts it");
+    mark(&mut doc, 0, &[MARK], "");
+    let err = apply(&mut doc, None).expect_err("the text may show under the mark");
+    assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("font")), "{err}");
 }
