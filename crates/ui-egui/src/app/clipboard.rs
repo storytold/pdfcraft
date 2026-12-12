@@ -544,8 +544,9 @@ mod review_tests {
         egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::GREEN)))
     }
 
-    /// One frame's paste events offered, then Paste run as its command; the images on page 1.
+    /// One frame's paste events offered in Edit mode, then Paste run as its command; the images on page 1.
     fn paste(app: &mut PdfCraftApp, events: Vec<egui::Event>) -> usize {
+        app.mode = crate::Mode::Edit;
         let mut content = craft::ui::runtime::commands::ClipContent::default();
         for event in events {
             match event {
@@ -574,7 +575,9 @@ mod review_tests {
         let mut pasted = craft::ui::runtime::commands::ClipContent::default();
         pasted.text = Some("from the focused seat".into());
         app.paste_from_clipboard_at(&egui::Context::default(), 0, Some(&pasted), None);
-        assert!(app.session.get(app.views[0].id).unwrap().page_images(0).is_empty());
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert!(doc.page_images(0).is_empty());
+        assert!(doc.info.annotations.is_empty());
     }
 
     /// The clipboard holds one paste at a time: an image offered with text pastes, with the
