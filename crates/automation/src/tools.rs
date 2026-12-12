@@ -757,7 +757,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "doc_remove_hidden",
             "Remove hidden information / Sanitize",
-            "Remove the listed categories (see doc_hidden_info), or every category when none are listed (Sanitize Document). Fails when the listed categories hold nothing. Form fields are flattened so their values stay visible, and the page templates a form keeps off its pages (/Names /Templates) are removed with them. The next save rewrites the whole file. Undoable until saved.",
+            "Remove the listed categories (see doc_hidden_info), or every category when none are listed (Sanitize Document). Fails when the listed categories hold nothing. Form fields are flattened so the values on the pages stay visible, and the page templates a form keeps off its pages (/Names /Templates, or /Names /Pages naming a page outside the page tree) are deleted with the values on them, along with the named destinations, bookmark and link destinations and structure-tree object references that lead to them; one something else still names (a structure element's /Pg) makes the removal fail. The next save rewrites the whole file. Undoable until saved.",
         )
         .destructive()
         .with(schema(

@@ -95,6 +95,12 @@ pub enum RedactError {
         "the document has {0} page template(s) kept off its pages, which redaction can't reach, so what the marks remove could stay in the file on them; nothing was changed. Remove hidden information (Form fields) removes them; then apply again"
     )]
     HiddenTemplates(usize),
+    /// Removing form fields took a page template off the form's trees, but object `by` (the
+    /// trailer when `None`) still refers to it or to one of its annotations, through a reference
+    /// that isn't cleaned (a structure element's `/Pg`, say), so a full save would keep the template
+    /// and what it holds (#7919).
+    #[error("{}", template_kept_text(*template, *by))]
+    TemplateKept { template: u32, by: Option<u32> },
     #[error(
         "page {0} has vertical-writing text while a redaction mark is pending, and PdfCraft cannot tell whether that text lies under the mark yet, so nothing was changed"
     )]
@@ -160,6 +166,14 @@ pub enum RedactError {
     Form(#[from] pdfcraft_forms::FormError),
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
+}
+
+/// [`RedactError::TemplateKept`]'s text, which says what keeps the template.
+fn template_kept_text(template: u32, by: Option<u32>) -> String {
+    let holder = by.map_or_else(|| "the document trailer".to_string(), |by| format!("object {by}"));
+    format!(
+        "a page template (object {template}) or one of its annotations is still referred to by {holder}, which removing form fields doesn't clean (a structure element that names the template's page, for example), so a saved file would keep the template and what it holds; nothing was removed"
+    )
 }
 
 /// What a `DecodeBudget` said when it refused: a filter's message as it stands, another error as
