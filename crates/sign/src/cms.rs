@@ -33,7 +33,8 @@ pub struct SignerInfo {
     pub content_type: Option<String>,
     pub signing_time: Option<Time>,
     /// The certificate each ESS signing-certificate(-v2) attribute names (CAdES), in the order
-    /// of the attributes: the first ESSCertID(v2) of each. Empty when there is none.
+    /// of the attributes: the first ESSCertID(v2) of each. At most one of each kind (a second is
+    /// refused); empty when there is none.
     pub signing_certificate: Vec<EssCertId>,
     pub scheme: Scheme,
     /// The digest named by the signature algorithm, when it names one.
@@ -345,16 +346,21 @@ fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, SignError> {
         *t = tag::SET;
     }
     let (mut message_digest, mut content_type, mut signing_time, mut signing_certificate) = (None, None, None, Vec::new());
-    let (mut seen_type, mut seen_digest) = (false, false);
+    let (mut seen_type, mut seen_digest, mut seen_cert, mut seen_cert_v2) = (false, false, false, false);
     for a in attrs.children()? {
         let p = a.children()?;
         let Some(o) = p.first().and_then(|o| o.oid().ok()) else { continue };
         let values = p.get(1).and_then(|v| v.children().ok()).unwrap_or_default();
         // RFC 5652 §11.1 and §11.2: one content-type and one message-digest attribute, each
-        // with one value. With a second one, two readers could each take a different value.
+        // with one value. With a second one, two readers could each take a different value. The
+        // same holds for the signing-certificate attributes, one of each kind (RFC 2634 §5.4,
+        // RFC 5035 §3); each also costs a hash of the certificate it is checked against, so
+        // repeats would let a file ask for any amount of hashing.
         let (seen, what) = match o.as_str() {
             CONTENT_TYPE => (Some(&mut seen_type), "content type"),
             MESSAGE_DIGEST => (Some(&mut seen_digest), "message digest"),
+            SIGNING_CERT => (Some(&mut seen_cert), "signing certificate"),
+            SIGNING_CERT_V2 => (Some(&mut seen_cert_v2), "signing certificate v2"),
             _ => (None, ""),
         };
         if let Some(seen) = seen
