@@ -6060,6 +6060,55 @@ fn image_signature_preview_layers_are_read_only_and_survive_encrypted_save() {
 }
 
 #[test]
+fn image_signature_preview_refuses_copy_restricted_documents() {
+    let dir = workdir("signature-preview-copy");
+    let rgba: Vec<u8> = (0..40)
+        .flat_map(|y| (0..120).flat_map(move |x| if (40..80).contains(&x) && (10..30).contains(&y) { [20, 40, 60, 255] } else { [0, 0, 0, 0] }))
+        .collect();
+    let png = encode_png(120, 40, craft_image_codecs::ChannelLayout::Rgba, rgba);
+    std::fs::write(dir.join("signature.png"), png).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "signature", "at": [20, 40], "path": "signature.png" }));
+
+    // Unrestricted document: the image layer preview hands back a PNG.
+    let open = a.call("comment_image_preview", &json!({ "doc": doc, "page": 1, "index": 1, "layer": "image" })).unwrap();
+    assert!(open.iter().any(|c| matches!(c, Content::Png { .. })), "an unrestricted preview must return a PNG: {open:?}");
+    let objects = ok(&mut a, "object_list", json!({ "doc": doc, "page": 1 }));
+    assert!(objects.to_string().contains("Page"), "an unrestricted object list keeps the text: {objects}");
+
+    // Lock the document down so copying is forbidden.
+    ok(
+        &mut a,
+        "doc_protect",
+        json!({
+            "doc": doc,
+            "open_password": "open",
+            "permissions_password": "boss",
+            "changes": "any-except-extract",
+        }),
+    );
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
+    let locked = ok(&mut a, "doc_open", json!({ "path": "locked.pdf", "password": "open" }))["doc"].as_u64().unwrap();
+
+    // Restricted document: the image layer preview is refused, with no image.
+    match a.call("comment_image_preview", &json!({ "doc": locked, "page": 1, "index": 1, "layer": "image" })) {
+        Err(ToolError::Failed(m)) => assert!(m.contains("don't allow copying"), "{m}"),
+        other => panic!("a restricted preview must return no image: {other:?}"),
+    }
+
+    // The background layer is still rendered.
+    let background = a.call("comment_image_preview", &json!({ "doc": locked, "page": 1, "index": 1 })).unwrap();
+    assert!(background.iter().any(|c| matches!(c, Content::Png { .. })), "the background layer must still render: {background:?}");
+
+    // Objects are still listed, but the page text is withheld.
+    let objects = ok(&mut a, "object_list", json!({ "doc": locked, "page": 1 }));
+    let text = objects.to_string();
+    assert!(!text.contains("Page"), "page text must be withheld: {text}");
+}
+
+#[test]
 fn creating_and_reducing_through_tools() {
     let dir = workdir("create");
     std::fs::write(dir.join("notes.txt"), "Meeting notes\nAction items").unwrap();
