@@ -87,7 +87,8 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
     let mut row = ListRow::new(tl!(g.label).to_owned()).icon(IconSpec::svg(IconId::new(g.icon)));
     row = row.hue(data_hue(g), HueTarget::Icon);
     if let Some(b) = g.badge {
-        row = row.trailing_named(tl!(b).to_owned(), tl!(b).to_owned());
+        let badge = Badge::new(tl!(b).to_owned()).variant(Variant::look(Emphasis::Soft, Tone::Info));
+        row = row.trailing_field(badge, |_| {});
     }
     let pin_name = if pinned { tl!("Unpin from Home") } else { tl!("Pin to Home") }.to_owned();
     let face = TrailingFace::Icon(IconSpec::svg(IconId::new("pin")));
