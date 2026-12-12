@@ -1384,7 +1384,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let dir = Dir(std::env::temp_dir().join(format!("pdfcraft-title-dirty-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // The Save pick is answered with b.pdf's own name, so the title changes only by the mark.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
     assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
@@ -2198,9 +2198,13 @@ fn thumbnail_rect(h: &Harness<'static, PdfCraftApp>, n: usize) -> egui::Rect {
     h.get_all_by_label(&format!("Page {n}")).find(is_thumbnail).expect("the Pages panel thumbnail").rect()
 }
 
-/// Whether `r` lies wholly in the part of the Pages panel in view.
+/// Whether `r`, a thumbnail's bounds, lies wholly in the part of the Pages panel in view. A node's bounds are what shows
+/// of it, so a thumbnail cut off by the panel's edge is shorter than a whole one (with no height once it is out of
+/// sight). The tests' pages share one size, so the tallest thumbnail shown is a whole one.
 fn in_panel_view(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> bool {
-    h.state().views[0].pages_panel.expect("the Pages panel is shown").contains_rect(r)
+    let clip = h.state().views[0].pages_panel.expect("the Pages panel is shown");
+    let whole = h.query_all_by_role(egui::accesskit::Role::ListItem).map(|n| n.rect().height()).fold(0.0, f32::max);
+    clip.contains_rect(r) && r.height() > 0.0 && r.height() >= whole - 0.5
 }
 
 /// Whether page `n`'s thumbnail is wholly in the Pages panel's view. The panel builds only the thumbnails near its

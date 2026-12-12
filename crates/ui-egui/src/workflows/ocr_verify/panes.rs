@@ -14,7 +14,7 @@ use craft::ui::list::{List, ListRow, ThumbAspect};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::textures::TextureState;
 use craft::ui::runtime::focus::FocusRequest;
-use craft::ui::text::{RunWord, TextField, WordRun, WordState};
+use craft::ui::text::{RunWord, TextField, WordRange, WordRun, WordState};
 use egui::Rect;
 use pdfcraft_engine::ocr::{OcrPage, is_suspect};
 
@@ -74,7 +74,7 @@ pub(super) fn pages(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
             if suspects > 0 { row.detail(crate::i18n::fmt(tl!("{n} word(s) to review"), &[("n", &suspects.to_string())])) } else { row }
         });
     for event in out.events {
-        if let CollectionEvent::Selection(change) = event {
+        if let CollectionEvent::Selection { change, .. } = event {
             match change {
                 SelectionChange::Set(keys) => n.select_page = keys.last().copied().or(n.select_page),
                 SelectionChange::Toggle(key) => n.select_page = Some(key),
@@ -98,26 +98,27 @@ pub(super) fn text(app: &PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
         Text::new(tl!("OCR complete — no text recognized on this page.")).shade(Shade::Muted).role(TypeRole::Caption).show(ui);
         return;
     }
-    let words: Vec<RunWord<(usize, usize)>> = pg
+    // The run holds one page's words, so a word's index on the page keys it (and names it to automation).
+    let words: Vec<RunWord<usize>> = pg
         .words
         .iter()
         .enumerate()
         .map(|(wi, w)| {
-            let key = (pg.page, wi);
-            let state = if v.is_removed(key) {
+            let state = if v.is_removed((pg.page, wi)) {
                 WordState::Struck
-            } else if v.is_corrected(key) {
+            } else if v.is_corrected((pg.page, wi)) {
                 WordState::Underlined
             } else {
                 WordState::Normal
             };
-            RunWord { key, text: w.text.clone(), state }
+            RunWord { key: wi, text: w.text.clone(), state }
         })
         .collect();
+    let selected = v.selected.filter(|(page, _)| *page == pg.page).map(|(_, wi)| WordRange::new(wi, wi));
     // A long page scrolls inside the pane, as production capped it, so the inspector under it stays in view.
     Stack::new().scroll(craft::ui::contract::Scroll::vertical()).room_height(TEXT_ROOM).show(ui, |ui, _| {
-        if let Some(key) = WordRun::new(tl!("Recognized text"), &words, Bind::given(v.selected)).show(ui).picked {
-            n.select_word = Some(key);
+        if let Some(wi) = WordRun::new(tl!("Recognized text"), &words, Bind::given(selected.clone())).show(ui).picked {
+            n.select_word = Some((pg.page, wi));
         }
     });
 }

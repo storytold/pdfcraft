@@ -9,6 +9,7 @@ use craft::theme::Srgba;
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::dialog::DialogResult;
+use craft::ui::dialog::StackDialog;
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows,
 };
@@ -498,7 +499,7 @@ impl PdfCraftApp {
     /// colour picker, and on OK applies the edits (one undo step) and Make Properties Default.
     pub fn comment_props_pass(&mut self, ctx: &egui::Context) {
         let Some(id) = self.comment_props.as_ref().map(|d| d.id) else { return };
-        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::pick_color);
+        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(StackDialog::take_color_request);
         if let Some(request) = requested {
             let key = request.key.clone();
             self.open_colour_picker(PickerHost::App, request, move |app, _: &egui::Context, color: Srgba| {

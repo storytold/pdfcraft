@@ -319,7 +319,7 @@ fn verify_dirty_snapshot_close(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2);
     assert!(h.query_all_by_label("Save changes to “contract_signed (signed version).pdf” before closing?").next().is_some());
-    let discard = "Don't save";
+    let discard = "Don't Save";
     h.query_all_by_label(discard).last().expect("the question has a Don't Save / No button").click();
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1);
@@ -384,7 +384,7 @@ fn save_as_keeps_a_signed_document_incremental() {
     let signed = s.sign(id, &digital_id, opts).unwrap();
     let out = dir().join("copy.pdf");
     let (bytes, cert) = (signed.to_vec(), digital_id.certificate.clone());
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let app_files = files.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -442,7 +442,7 @@ fn save_as_appends_to_a_document_whose_field_walk_passes_a_signature_over() {
     // treat the document as signed and append to it, or that signature would no longer cover it.
     let bytes = signature_past_the_field_walk();
     let (original, out) = (bytes.clone(), dir().join("copy.pdf"));
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let app_files = files.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);

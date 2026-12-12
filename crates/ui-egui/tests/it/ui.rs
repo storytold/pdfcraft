@@ -54,11 +54,22 @@ fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
         app.dock = Arc::new(serde_json::from_str(&saved).expect("restore the old dock"));
     });
     let select = h.get_by_role_and_label(Role::Button, "Select").rect();
-    let plate = h.output().shapes.iter().find(|clipped| {
-        matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0)
-    });
-    let plate = plate.expect("the selected tool is painted");
-    assert!(plate.clip_rect.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {:?}", plate.clip_rect);
+    // Every rect painted, with the clip it is painted under: a paint chunk's shapes keep their own clips.
+    fn rects(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::epaint::RectShape, egui::Rect)>) {
+        match shape {
+            egui::Shape::Rect(rect) => out.push((rect.clone(), clip)),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| rects(shape, clip, out)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| rects(&clipped.shape, clipped.clip_rect, out)),
+            _ => {}
+        }
+    }
+    let mut painted = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| rects(&clipped.shape, clipped.clip_rect, &mut painted));
+    let plate = painted
+        .iter()
+        .find(|(shape, _)| shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0);
+    let (_, clip) = plate.expect("the selected tool is painted");
+    assert!(clip.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {clip:?}");
 }
 
 /// A wide saved toolbar fits its rows, then fits a full column when narrowed.
@@ -159,8 +170,8 @@ fn page_controls_full_screen_button_enters_full_screen() {
     let zoom_out = h.get_by_label("Zoom out").rect();
     let full_screen = h.get_by_label("Full screen mode");
     assert!(full_screen.rect().top() >= zoom_out.bottom(), "the full-screen button sits below Zoom out");
-    // The pinned icon toggle omits the AccessKit property in its unpressed state.
-    assert_eq!(full_screen.accesskit_node().toggled(), None);
+    // The icon toggle reports its unpressed state.
+    assert_eq!(full_screen.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
     full_screen.click();
     h.run_steps(2);
     assert!(h.state().full_screen());
@@ -305,6 +316,12 @@ fn tools_dock(height: f32) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// Whether nothing of `r`, a node's bounds, shows in the dock: a node's bounds are what shows of it, so one below the
+/// fold has no height (or lies past the dock's end).
+fn below_the_fold(r: egui::Rect, dock: egui::Rect) -> bool {
+    r.height() <= 0.0 || r.top() >= dock.bottom()
+}
+
 fn tool_row<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kittest::Node<'a> {
     h.get_by(move |node| {
         node.role() == egui::accesskit::Role::ListItem
@@ -401,7 +418,7 @@ fn short_tools_dock_wheel_reaches_view_more_and_the_last_tool() {
     let header = h.get_by_label("Close All tools").rect();
     let row = tool_row(&h, "Export a PDF").rect();
     let over = row.center();
-    assert!(h.get_by_label("View more").rect().top() >= dock.bottom(), "the collapsed list starts below the fold");
+    assert!(below_the_fold(h.get_by_label("View more").rect(), dock), "the collapsed list starts below the fold");
     wheel_down_tools(&mut h, over, dock.height() * 2.0);
     assert!(dock.contains_rect(h.get_by_label("View more").rect()), "the wheel reaches View more in the short dock");
     let collapsed_row = tool_row(&h, "Use a certificate").rect();
@@ -431,7 +448,7 @@ fn short_tools_dock_reveals_the_row_focused_by_the_keyboard() {
     let dock = tools_dock_rect(&h);
     let first = pdfcraft_engine::catalog::TOOL_GROUPS.first().unwrap().label;
     let target = "Redact a PDF";
-    assert!(tool_row(&h, target).rect().top() >= dock.bottom(), "the target starts below the fold");
+    assert!(below_the_fold(tool_row(&h, target).rect(), dock), "the target starts below the fold");
     tool_row(&h, first).focus();
     h.run_steps(2);
     assert!(tool_row(&h, first).is_focused());
@@ -1944,7 +1961,7 @@ fn closing_tabs_keeps_the_selected_document_or_selects_its_neighbor() {
         );
         assert_eq!(app.session.docs().len(), 2);
         assert!(app.session.get(ids[removed]).is_none());
-        assert!(h.query_by_label("Don't save").is_none(), "clean tabs close without a prompt");
+        assert!(h.query_by_label("Don't Save").is_none(), "clean tabs close without a prompt");
         for doc in app.session.docs() {
             assert_eq!(doc.bytes.as_slice(), FIXTURE);
             assert!(!doc.dirty);
@@ -1979,7 +1996,7 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
     h.run_steps(3);
     h.get_by_label("middle.pdf").click();
     h.run_steps(3);
-    let discard = "Don't save";
+    let discard = "Don't Save";
     close_named_tab(&mut h, "first.pdf, modified");
     h.get_by_label(discard);
     h.get_by_label("Cancel").click();

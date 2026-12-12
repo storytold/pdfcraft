@@ -48,7 +48,7 @@ fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFile
 /// Answers the open Save picker with `path`, and lets the app take the answer on later passes and run the
 /// jobs it starts for the write.
 fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFiles, jobs: &ManualJobs, path: &Path) {
-    assert!(files.answer(Picked::Paths(vec![path.to_path_buf()])).is_some(), "a Save picker was open");
+    assert!(files.answer(Picked::Saved { path: path.to_path_buf(), file_type: None }).is_some(), "a Save picker was open");
     for _ in 0..6 {
         jobs.run_all();
         h.run_steps(1);

@@ -172,7 +172,7 @@ impl Signature {
         if self.pad_coordinates != Some(true)
             && !is_nightly()
             && [&slots.signature, &slots.initials].into_iter().any(|s| matches!(s, Some(craft::review::SavedSignature::Drawn(_))))
-            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files())
+            && let Some((previous, _, _)) = craft::settings::migrate::import_legacy(&craft::settings::DiskFiles, &legacy_files(), &mut Vec::new())
             && let Some(source) = previous.signature.signatures
         {
             let mut repaired = slots;
@@ -404,18 +404,23 @@ fn legacy_search_respects_the_selected_profile() {
     assert_eq!(resolve(Rule::Platform, Some(profile.clone())).first(), Some(&profile));
 }
 
-/// The `app.ron` of each folder, a PdfCraft entry then a PrintCraft entry, in folder order.
+/// The `app.ron` of each folder, in folder order: its PdfCraft entry, else its PrintCraft entry.
 pub fn legacy_files_in(folders: &[PathBuf]) -> Vec<LegacyFile<PdfCraftSettings>> {
-    folders
-        .iter()
-        .flat_map(|folder| {
-            let path = folder.join("app.ron");
-            [LegacyFile { path: path.clone(), parse: parse_app_ron_pdfcraft }, LegacyFile { path, parse: parse_app_ron_printcraft }]
-        })
-        .collect()
+    folders.iter().map(|folder| LegacyFile { paths: vec![folder.join("app.ron")], parse: parse_app_ron_slot }).collect()
 }
 
 type Parsed = Result<(PdfCraftSettings, Vec<SectionError>), String>;
+
+/// A folder's `app.ron` (its one slot): the PdfCraft entry, else the PrintCraft entry. One import per file, so a
+/// file holding only one of the two reports no error for the other; a file with neither reports the PdfCraft one.
+fn parse_app_ron_slot(slots: &[craft::settings::migrate::LegacyInput<'_>]) -> Parsed {
+    let bytes = match slots.first() {
+        Some(Ok(Some(bytes))) => *bytes,
+        Some(Err(error)) => return Err(error.to_string()),
+        Some(Ok(None)) | None => return Err("no app.ron".to_owned()),
+    };
+    parse_app_ron_pdfcraft(bytes).or_else(|error| parse_app_ron_printcraft(bytes).map_err(|_| error))
+}
 
 /// An `app.ron` written by PdfCraft: the JSON string under `pdfcraft`.
 fn parse_app_ron_pdfcraft(bytes: &[u8]) -> Parsed {

@@ -273,15 +273,15 @@ fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], asked: &
             });
         for event in out.events {
             match event {
-                CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     d.selected = keys.last().copied().filter(|&i| ids.get(i).is_some_and(|e| e.unusable.is_none()));
                     d.confirm_remove = None;
                 }
-                CollectionEvent::Selection(SelectionChange::Toggle(key)) => {
+                CollectionEvent::Selection { change: SelectionChange::Toggle(key), .. } => {
                     d.selected = (d.selected != Some(key)).then_some(key);
                     d.confirm_remove = None;
                 }
-                CollectionEvent::Selection(SelectionChange::Clear) => d.selected = None,
+                CollectionEvent::Selection { change: SelectionChange::Clear, .. } => d.selected = None,
                 CollectionEvent::Activate(key) if ids.get(key).is_some_and(|e| e.unusable.is_none()) => {
                     d.selected = Some(key);
                     d.step = SignStep::SignAs;

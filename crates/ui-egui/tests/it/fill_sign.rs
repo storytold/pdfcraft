@@ -110,7 +110,9 @@ fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui
 fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
-        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
+        // The rows check the tool in use, so they may be check-box items.
+        matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio | egui::accesskit::Role::MenuItemCheckBox)
+            && n.label().as_deref() == Some(command.as_str())
     })
 }
 
@@ -2042,7 +2044,8 @@ fn drag_frame(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32,
     let area = h.get_by_label("Photo").rect();
     let mut view = craft::behavior::CanvasView::new(area, craft::behavior::kurbo::Point::ORIGIN, 1.0);
     let target = craft::ui::canvas::ViewTarget::new(craft::behavior::kurbo::Size::new(800.0, 600.0));
-    craft::ui::canvas::ViewCommands::FitOnScreen.apply(&mut view, &target, None, h.ctx.pixels_per_point());
+    // The pad's canvas zooms in the environment's scheme, the framework's default.
+    craft::ui::canvas::ViewCommands::FitOnScreen.apply(&mut view, &target, None, h.ctx.pixels_per_point(), &craft::behavior::ZoomScheme::PHOTOSHOP);
     let to_screen = |p: (f32, f32)| view.to_screen(craft::behavior::kurbo::Point::new(f64::from(p.0), f64::from(p.1)));
     let (a, b) = (to_screen(from), to_screen(to));
     h.hover_at(a);
@@ -2295,7 +2298,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
     // The save after the answer doesn't ask twice in a row, but the failed one left the signature
     // unsaved: the next save asks again.
     // The refused file stays refused, so the retry is a Save As, answered with a file that writes.
-    files.queue(Picked::Paths(vec![good.clone()]));
+    files.queue(Picked::Saved { path: good.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::As), "asks again");
     h.run_steps(2);
@@ -2596,10 +2599,12 @@ fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&
     h.state_mut().views[0].view.go_to_fraction(0, 0.0);
     h.run_steps(4);
     let top = page(h).top();
+    // A node's bounds are what shows of it, and under the tabs nothing does: measure it in view and move it with the page.
+    let in_view = what(h);
     let fraction = f64::from((top - (tabs - y)) / page(h).height());
     h.state_mut().views[0].view.go_to_fraction(0, fraction);
     h.run_steps(4);
-    let under = what(h);
+    let under = in_view.translate(egui::vec2(0.0, page(h).top() - top));
     for label in ["All tools", "Edit", "Convert", "E-Sign"] {
         let at = mode_tab(h, label).center();
         assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");

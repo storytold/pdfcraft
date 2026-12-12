@@ -129,7 +129,7 @@ fn leftovers(dir: &Path) -> Vec<craft::platform::autosave::RecoveryEntry> {
 /// The label of the question's "don't save" button on this platform.
 fn dont_save() -> &'static str {
     // PLAN: the words come from `DialogWords` (`unsaved_dont_save` on macOS, `unsaved_no` elsewhere); literal here as the catalog's English.
-    "Don't save"
+    "Don't Save"
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn saving_or_closing_clears_the_entry_and_nothing_is_written_for_clean_documents
     h.state_mut().autosave_now();
     assert_eq!(files_in(&dir), 2);
     let out = std::env::temp_dir().join(format!("pdfcraft-recovery-saved-{}.pdf", std::process::id()));
-    rig.files.queue(Picked::Paths(vec![out.clone()]));
+    rig.files.queue(Picked::Saved { path: out.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::InPlace);
     settle(&mut h, &rig, "the save clearing the entry", |_| files_in(&dir) == 0);
@@ -267,7 +267,7 @@ fn quitting_cleanly_leaves_nothing_behind() {
     h.state_mut().apply_edit(&ctx_h, Edit::RotatePages { pages: vec![0], degrees: 90 });
     h.state_mut().autosave_now();
     assert_eq!(files_in(&dir), 2);
-    // The window's close → the question → "Don't save" → the app closes and the autosave is removed.
+    // The window's close → the question → "Don't Save" → the app closes and the autosave is removed.
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     h.run_steps(2);
     h.get_by_label(dont_save()).click();

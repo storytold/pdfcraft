@@ -57,12 +57,12 @@ fn save_answer() -> &'static str {
 
 /// The unsaved-changes question's Don't Save answer in the platform's words.
 fn dont_save() -> &'static str {
-    "Don't save"
+    "Don't Save"
 }
 
 /// The next Save's picker answers `path`.
 fn queue_save(path: &std::path::Path) {
-    FILES.with(|f| f.queue(craft::host::Picked::Paths(vec![path.to_path_buf()])));
+    FILES.with(|f| f.queue(craft::host::Picked::Saved { path: path.to_path_buf(), file_type: None }));
 }
 
 /// The next picker answers `paths`; a file among them is also put in the file service's memory, for what
@@ -1582,8 +1582,8 @@ fn combine_lists_size_and_warns_before_combining() {
         );
     });
     h.run_steps(3);
-    h.get_by_label("File name");
-    h.get_by_label("Warnings");
+    h.get_by_role_and_label(Role::ColumnHeader, "File name");
+    h.get_by_role_and_label(Role::ColumnHeader, "Warnings");
     h.get_by_label("Its security settings don't allow copying pages");
     h.get_by_label("Password-protected");
     h.get_by_label("2 files need attention");
@@ -1637,14 +1637,14 @@ fn combine_of(names: &[(&str, usize)]) -> Harness<'static, PdfCraftApp> {
 #[test]
 fn column_headings_sort_the_list_and_flip_on_the_second_click() {
     let mut h = combine_of(&[("scan10.pdf", 1), ("Scan2.pdf", 3), ("a.pdf", 2)]);
-    h.get_by_label("File name").click();
+    h.get_by_role_and_label(Role::ColumnHeader, "File name").click();
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["a.pdf", "Scan2.pdf", "scan10.pdf"], "case-insensitive, numbers by value");
-    h.get_by_label("File name").click();
+    h.get_by_role_and_label(Role::ColumnHeader, "File name").click();
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["scan10.pdf", "Scan2.pdf", "a.pdf"]);
     // The Pages heading: the Pages panel shares its name.
-    let heading = h.get_by_label("File name").accesskit_node().role();
+    let heading = h.get_by_role_and_label(Role::ColumnHeader, "File name").accesskit_node().role();
     h.get_by_role_and_label(heading, "Pages").click();
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["scan10.pdf", "a.pdf", "Scan2.pdf"]);
@@ -1706,9 +1706,9 @@ fn undo_and_redo_restore_the_combine_list() {
     // The toolbar's buttons do the same; undo also reverses a sort and the files' addition.
     h.get_by_label("Undo").click();
     h.run_steps(2);
-    h.get_by_label("File name").click();
+    h.get_by_role_and_label(Role::ColumnHeader, "File name").click();
     h.run_steps(2);
-    h.get_by_label("File name").click();
+    h.get_by_role_and_label(Role::ColumnHeader, "File name").click();
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["c.pdf", "b.pdf", "a.pdf"]);
     h.get_by_label("Undo").click();
@@ -1754,7 +1754,7 @@ fn protected_files_that_can_be_combined_are_flagged() {
 fn the_whole_heading_sorts_and_dragging_it_moves_the_column() {
     let mut h = combine_of(&[("b.pdf", 1), ("a.pdf", 3)]);
     // A click in the empty right part of the heading cell, away from its text.
-    let cell = h.get_by_label("File name").rect();
+    let cell = h.get_by_role_and_label(Role::ColumnHeader, "File name").rect();
     let spot = egui::pos2(cell.right() - 30.0, cell.center().y);
     h.hover_at(spot);
     h.run_steps(1);
@@ -1764,20 +1764,20 @@ fn the_whole_heading_sorts_and_dragging_it_moves_the_column() {
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["a.pdf", "b.pdf"]);
     // Drag Size before File name.
-    let size = h.get_by_label("Size").rect().center();
-    let name = h.get_by_label("File name").rect();
+    let size = h.get_by_role_and_label(Role::ColumnHeader, "Size").rect().center();
+    let name = h.get_by_role_and_label(Role::ColumnHeader, "File name").rect();
     drag(&mut h, size, egui::pos2(name.left() + 10.0, name.center().y));
     let order = ["size", "name", "pages", "modified", "warnings"].map(craft::behavior::ColumnKey::new);
     assert_eq!(h.state().combine_columns.order, order);
     assert_eq!(combine_names(&h), ["a.pdf", "b.pdf"], "moving a column doesn't sort");
-    let (size, name) = (h.get_by_label("Size").rect(), h.get_by_label("File name").rect());
+    let (size, name) = (h.get_by_role_and_label(Role::ColumnHeader, "Size").rect(), h.get_by_role_and_label(Role::ColumnHeader, "File name").rect());
     assert!(size.left() < name.left(), "Size now shows first");
 }
 
 #[test]
 fn columns_resize_and_the_layout_is_kept_in_the_settings() {
     let mut h = combine_of(&[("a.pdf", 1), ("b.pdf", 1)]);
-    let size = h.get_by_label("Size").rect();
+    let size = h.get_by_role_and_label(Role::ColumnHeader, "Size").rect();
     // The separator after Size: drag it right by 60 points.
     let edge = egui::pos2(size.right() - 2.0, size.center().y);
     drag(&mut h, edge, edge + egui::vec2(60.0, 0.0));
@@ -6374,9 +6374,10 @@ fn a_paragraph_rewraps_from_the_outer_half_of_its_edge_handles() {
     assert!((block(&h).rect[0] - (before.rect[0] + f64::from(inward))).abs() < 1.5, "{:?} → {:?}", before.rect, block(&h).rect);
 }
 
-/// The Pages panel, in a window tall enough to show every thumbnail of a short fixture.
+/// The Pages panel, in a window tall enough to show every thumbnail of a short fixture (six pages). Only what shows of a
+/// thumbnail is in the accessibility tree, so a thumbnail below the panel's end has no node to click.
 fn pages_panel(pages: usize) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 2300.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -10762,7 +10763,8 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     }
     use egui::accesskit::Role;
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
-    assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
+    // The field reads its value with its unit.
+    assert_eq!(size_node.value().as_deref(), Some("12 pt"), "size text input value is 12 pt");
 
     // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
     // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
@@ -10785,8 +10787,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     // Heading is Helvetica and Paragraph is Times.
     h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
     h.run_steps(2);
+    // The framework's font search field shows a mixed family as an empty field.
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
-    assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
+    assert_eq!(font_node.value().as_deref(), Some(""), "whole block has mixed fonts");
 
     // Apply Times to the whole block
     font_node.click();

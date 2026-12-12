@@ -287,7 +287,8 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn checker_shows_a_figure_finding_on_its_page() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    // Tall enough to show the whole report: a row below the panel's end has no node to click.
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -439,7 +440,8 @@ fn tags_panel_marks_a_leaf_tag_as_an_artifact() {
 
 #[test]
 fn checker_finding_opens_its_structure_tag() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    // Tall enough to show the whole report: a row below the panel's end has no node to click.
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();

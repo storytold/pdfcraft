@@ -195,7 +195,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     };
     for event in &out.events {
         match event {
-            CollectionEvent::Selection(change) => {
+            CollectionEvent::Selection { change, .. } => {
                 if preparing {
                     let current = rows.rows.iter().filter(|r| is_selected(r)).map(|r| r.key.clone()).collect();
                     let keys: Vec<(String, usize)> =
