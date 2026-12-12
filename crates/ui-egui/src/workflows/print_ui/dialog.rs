@@ -276,6 +276,7 @@ impl PdfCraftApp {
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
         let pages = DocPages::new(&self.session, id);
         let input = SheetInput {
+            doc: id,
             d: &self.print_draft,
             sizes: &sizes,
             labels: &labels,
@@ -285,6 +286,10 @@ impl PdfCraftApp {
             paper_px,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
+        self.print_preview_pictures = match &sheet.content {
+            craft::print::ui::SheetContent::Pages(placed) => placed.iter().map(|p| p.picture).collect(),
+            _ => Vec::new(),
+        };
         // Print waits while the page range or another setting names no job.
         let settings_valid = settings_result.is_ok();
         let d = &self.print_draft;

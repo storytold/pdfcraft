@@ -792,6 +792,9 @@ pub struct PdfCraftApp {
     /// Remove hidden information, while it is open.
     pub hidden_draft: Option<HiddenDraft>,
     pub print_draft: PrintDraft,
+    /// The picture each page placed on the print preview's sheet is drawn with, last pass. Tests read it to check that
+    /// a document's preview shows its own pages (#9169).
+    pub print_preview_pictures: Vec<Option<egui::TextureId>>,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
     /// PDF font resource names are local to a document and page.
