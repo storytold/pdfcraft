@@ -1348,8 +1348,27 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             crate::forms_ui::field_focused(session, cx.form, owner);
             true
         }
+        // Focus arrived on a link: the open field closes, as it does when focus moves to another field. Under the Link
+        // tool the link with the focus is the selected one, so Delete removes it.
+        Some((owner @ (Owner::Link { .. } | Owner::TextLink { .. }), page)) => {
+            crate::forms_ui::commit(session, cx.form);
+            if let (Owner::Link { index }, QuickTool::Link) = (owner, cx.tool) {
+                crate::link_ui::link_edit_press(&mut session.links, &LinkEvent::Select { page: *page, index: *index, clicks: 1 });
+            }
+            false
+        }
         _ => false,
     };
+    // Enter on a focused link does what a click does under Select (follows it), and a double click under the Link tool
+    // (edits it).
+    if let Some((owner, page)) = parts_out.activated
+        && let Some(event) = links_of(session, cx, body).activate(owner, page)
+    {
+        match event {
+            LinkEvent::Follow { target, javascript } => out.link = Some((target, javascript)),
+            LinkEvent::Select { .. } | LinkEvent::Context { .. } => crate::link_ui::link_edit_press(&mut session.links, &event),
+        }
+    }
     if let Some((Owner::Field { .. }, forward)) = &parts_out.tab {
         if let Some(edit) = crate::forms_ui::field_tab(session, cx.info, cx.form, *forward, cx.geometry(body)) {
             session.pending_edit = Some(edit);

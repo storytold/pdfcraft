@@ -103,6 +103,69 @@ fn drawing_editing_and_deleting_links() {
     assert!(links(&h).is_empty());
 }
 
+/// Under the Link tool a link is a Tab stop: the focus selects it, Enter opens Link Properties as a double click does,
+/// and Delete removes it.
+#[test]
+fn the_link_tool_selects_edits_and_deletes_a_link_from_the_keyboard() {
+    let mut h = harness();
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
+    draw_web_link(&mut h, a, b);
+    assert_eq!(links(&h).len(), 1);
+    // A click on free page space puts the keyboard on the page and leaves no link selected.
+    let free = at(&h, 250.0, 20.0);
+    h.hover_at(free);
+    h.run_steps(1);
+    h.drag_at(free);
+    h.step();
+    h.drop_at(free);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Link Properties").is_none());
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Link Properties");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Link Properties").is_none());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(links(&h).is_empty(), "Delete removes the link the focus selected");
+}
+
+/// Under the Link tool, Tab alone selects a link: Delete then removes it, with no Enter first. Escape on the page
+/// clears that selection, so a Delete after it leaves the link.
+#[test]
+fn the_link_tools_tab_selects_a_link_and_escape_on_the_page_lets_it_go() {
+    let mut h = harness();
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
+    draw_web_link(&mut h, a, b);
+    let free = at(&h, 250.0, 20.0);
+    let click_free = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.hover_at(free);
+        h.run_steps(1);
+        h.drag_at(free);
+        h.step();
+        h.drop_at(free);
+        h.run_steps(3);
+    };
+    click_free(&mut h);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Link Properties").is_none());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(links(&h).len(), 1, "Escape on the page cleared the selection");
+    click_free(&mut h);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert!(links(&h).is_empty(), "Tab selected the link, so Delete removes it");
+}
+
 #[test]
 fn link_properties_sets_the_page_view_zoom() {
     use pdfcraft_engine::LinkZoom;

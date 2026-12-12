@@ -259,7 +259,8 @@ impl PagePart {
         self
     }
 
-    /// The part is a Tab stop, in the order the parts are given (a form's fields in the PDF's tab order).
+    /// The part is a Tab stop, in the order the parts are given (the links a click follows, then a form's fields in
+    /// the PDF's tab order).
     #[must_use]
     pub(crate) fn focusable(mut self) -> Self {
         self.focusable = true;
@@ -328,6 +329,8 @@ pub(crate) struct PagePartsOutput {
     pub(crate) key: Option<(Owner, Intent)>,
     /// Tab (`true`) or Shift+Tab (`false`) pressed while a focusable field part held focus.
     pub(crate) tab: Option<(Owner, bool)>,
+    /// A link part activated from the keyboard (Enter on its Tab stop), and its page: it acts as a click on it would.
+    pub(crate) activated: Option<(Owner, usize)>,
     /// The part under the pointer this pass, and its page.
     pub(crate) hovered: Option<(Owner, usize)>,
     /// The part focus arrived on this pass (Tab, a focus request or a click): a form field opens on it.
@@ -362,6 +365,7 @@ struct Report {
     context: Option<egui::Pos2>,
     key: Option<(Owner, Intent)>,
     tab: Option<(Owner, bool)>,
+    activated: Option<(Owner, usize)>,
     hovered: Option<(Owner, usize)>,
     focused: Option<(Owner, usize)>,
 }
@@ -453,7 +457,7 @@ impl Component for PageParts<'_> {
             if part.focusable {
                 builder.focusable();
             } else {
-                builder.pointer_only("the comments, links and fields panels and the selected object's commands reach page content");
+                builder.pointer_only("the comments and fields panels and the selected object's commands reach page content");
             }
         }
     }
@@ -502,7 +506,12 @@ impl Component for PageParts<'_> {
                     .filter(|owner| matches!(owner, Owner::Field { .. }))
                     .map(|owner| (cx.active_part(), owner))
             });
-        if let Some((active, owner)) = field_owner {
+        // A focused link takes Enter alone: Tab goes on to the next stop in the order the parts are given.
+        if let Some((Some(active), owner @ (Owner::Link { .. } | Owner::TextLink { .. }))) = field_owner {
+            if cx.part_activated(active) == Some(FireSource::Key) {
+                self.report.activated = self.part_named(active).map(|part| (owner, part.page));
+            }
+        } else if let Some((active, owner)) = field_owner {
             cx.claim(TAB);
             cx.claim(SHIFT_TAB);
             if cx.take_claimed(TAB) {
@@ -521,7 +530,7 @@ impl Component for PageParts<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> PagePartsOutput {
-        let Report { press, context, key, tab, hovered, focused } = self.report;
-        PagePartsOutput { response: cx.response.clone(), press, context, key, tab, hovered, focused }
+        let Report { press, context, key, tab, activated, hovered, focused } = self.report;
+        PagePartsOutput { response: cx.response.clone(), press, context, key, tab, activated, hovered, focused }
     }
 }
