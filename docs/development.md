@@ -157,6 +157,28 @@ The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|
 option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
 reports the persistent choice even with no document open.
 
+## Turning off update checks for all users
+
+On managed machines (RDS servers, domain-joined PCs, centrally deployed workstations), an
+administrator can disable update checks and startup update prompts machine-wide. Only the Windows
+registry value keeps standard users from re-enabling them; the environment variable is a per-process
+setting that a user who starts PdfCraft with a different environment can override:
+
+- **Windows policy registry:** create `REG_DWORD` value `DisableUpdateCheck` set to a non-zero
+  value (for example `1`) under `HKEY_LOCAL_MACHINE\SOFTWARE\Policies\PdfCraft`. A
+  missing key, read error or `0` leaves the policy unset.
+- **All native platforms (environment variable):** set `PDFCRAFT_DISABLE_UPDATE_CHECK` to `1` or `true`
+  (case-insensitive) for every user (for example via Group Policy, Intune, `/etc/environment` or
+  `launchd`). `0`, empty or unrecognised values leave the policy unset. PdfCraft reads it from its own
+  process environment, so it is a default rather than a lock. The browser build does not read it.
+
+PdfCraft reads the policy once at startup. While it is active, no startup update check or prompt
+runs, **Preferences ▸ General & Interface ▸ Check for updates when PdfCraft starts** is shown off
+and cannot be edited, **Help ▸ Check for updates** informs the user that updates are managed by
+their administrator without contacting the server, and `ui.set` refuses changes to
+`update_check_at_start`. Each user's own saved `update_check_at_start` preference is left
+untouched so removing the policy restores their choice on the next launch.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -170,6 +192,7 @@ reports the persistent choice even with no document open.
 | `WGPU_DX12_PRESENTATION_SYSTEM` | Windows, Direct3D 12: `hwnd` presents through a swap chain on the window itself, which Windows stretches while the window is resized (#2738); unset or `visual`, PdfCraft presents through a DirectComposition visual |
 | `WGPU_VALIDATION_INDIRECT_CALL` | `1` turns wgpu's check of indirect draw arguments back on. PdfCraft draws nothing indirectly and turns it off, since the compute shader the check needs fails to compile on some drivers (Metal on an Intel Iris Pro), which lost the device at start-up |
 | `PDFCRAFT_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start (see [Renderer fallback](#renderer-fallback)) |
+| `PDFCRAFT_DISABLE_UPDATE_CHECK` | `1` or `true` (case-insensitive) disables startup and manual update checks for all users, locking the Preferences checkbox off without altering the user's saved preference (see [Turning off update checks for all users](#turning-off-update-checks-for-all-users)) |
 | `PDFCRAFT_TITLEBAR` | Linux: `app` draws PdfCraft's own title bar (window buttons in the tab strip, in the order of GNOME's `button-layout`, and resize edges); `system` keeps the frame winit or the desktop draws; unset, PdfCraft draws its own when the Wayland compositor draws no frames (GNOME), and leaves it to the desktop otherwise (KDE, Sway, Hyprland, X11). Where PdfCraft draws it, Preferences ▸ Use system title bar switches back to winit's frame without a restart; `system` also hides that option |
 | `PDFCRAFT_BUILD_LABEL` | Build time: a label for a local or patched build (letters, digits, inner dots), shown after the version in `--version`, About and the log (`0.7.1 (titlebar)`). `packaging/linux/package.sh` also puts it in the file names and the .rpm/.deb release (`1.titlebar`), which upgrades over the release of the same version |
 | `PDFCRAFT_BUILD_SHA` | Build time: the commit the build was made from. The app crates read it (`option_env!`, so the engine isn't rebuilt per commit); it is shown, cut to 8 characters, in About ▸ Copy version info. The macOS Info.plist records it as `PdfCraftBuildCommit`: `packaging/macos/package.sh` writes it (`unknown` when the variable is empty, for example in a source tarball where `git rev-parse` fails), and nightly bundles get it from `packaging/macos/nightly.sh` through `nightly_plist.py`. Session health and the nightly source checks use it for nightly builds only. Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows) |
