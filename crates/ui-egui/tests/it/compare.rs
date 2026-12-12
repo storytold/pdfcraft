@@ -350,3 +350,20 @@ fn compare_panel_says_how_many_pages_were_not_scored() {
     h.run_steps(3);
     assert!(h.query_by_label_contains("were not scored").is_some() || h.query_by_label_contains("was not scored").is_some());
 }
+
+/// The older file need not be open in a tab: its extra pages still count as not scored.
+#[test]
+fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
+    let (_, v2) = two_page_versions();
+    let ctx = egui::Context::default();
+    let mut app = crate::control::new_app();
+    let lines = (1..=200).map(|n| format!("Clause {n} of the agreement stands.")).collect::<Vec<_>>().join("\n");
+    let long = app.session.create_from_text("t", &lines).unwrap();
+    let old = app.session.open("long.pdf", None, long, None).unwrap();
+    app.open_bytes(&ctx, "v2.pdf", None, v2).unwrap();
+    assert!(app.views.iter().all(|v| v.id != old), "the older file has no tab");
+    app.compare_old = Some(old);
+    app.run_compare(&ctx);
+    let c = app.compare.as_ref().unwrap();
+    assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
+}

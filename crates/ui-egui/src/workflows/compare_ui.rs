@@ -285,7 +285,7 @@ impl PdfCraftApp {
                 let scored = self.session.compare_visual_pages(old, new, 72.0, &pages).unwrap_or_default();
                 let visual: Vec<(usize, [f64; 4])> = scored.iter().flat_map(|p| p.regions.iter().map(move |r| (p.page, *r))).collect();
                 let similarity: Vec<(usize, f64)> = scored.iter().filter_map(|p| Some((p.page, p.similarity?))).collect();
-                let old_pages = self.views.iter().find(|v| v.id == old).map_or(0, |v| v.page_count());
+                let old_pages = self.session.get(old).map_or(0, |d| d.info.pages.len());
                 let expected = if pages.is_empty() { old_pages.max(count) } else { pages.len() };
                 let unscored = expected.saturating_sub(similarity.len());
                 let n = result.changes.len();
