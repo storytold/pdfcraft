@@ -25,6 +25,12 @@ pub struct Find {
     /// Find and replace (in Edit text mode): the Replace row shows, with what replaces a match.
     pub replacing: bool,
     pub replacement: String,
+    /// Where the find bar was drawn last pass: a click on its arrows reaches the app as a command, and split view
+    /// sends it to the pane whose bar the pointer was on.
+    pub bar_rect: Option<egui::Rect>,
+    /// The pass [`Find::bar_rect`] was drawn in: a tab in the background keeps the rect from when it was last shown,
+    /// so only the bars drawn in the latest pass take a click.
+    pub bar_pass: u64,
 }
 
 impl Find {
@@ -179,6 +185,7 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     let Some(find) = view.find.as_mut() else { return };
     // The Search panel shows this search.
     if find.in_panel {
+        find.bar_rect = None;
         return;
     }
     // One id per pane, so two panes' bars do not share a field id (and so the focus).
@@ -194,6 +201,8 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
             })
         })
         .inner;
+    find.bar_rect = Some(shown.response.rect);
+    find.bar_pass = ui.ctx().cumulative_pass_nr();
     let Some(out) = shown.inner else { return };
     if out.closed {
         view.find = None;

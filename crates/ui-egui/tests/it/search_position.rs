@@ -375,3 +375,106 @@ fn a_scroll_by_hand_after_a_step_lets_the_match_go() {
         v.viewport_rect().center()
     );
 }
+
+/// #9529 / #9465: clicking the find bar's down and up arrows steps through the matches, as F3 and Enter do.
+#[test]
+fn the_find_bars_arrows_step_through_the_matches() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    let current = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].find.as_ref().unwrap().matches.current();
+    let click = |h: &mut Harness<'static, PdfCraftApp>, label: &str| {
+        let p = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("the {label} arrow")).rect().center();
+        h.hover_at(p);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.run_steps(3);
+    };
+    let start = current(&h).expect("a current match");
+    click(&mut h, "Find Next");
+    click(&mut h, "Find Next");
+    assert_eq!(current(&h), Some(start + 2), "two clicks on the down arrow move two matches on");
+    click(&mut h, "Find Previous");
+    assert_eq!(current(&h), Some(start + 1), "the up arrow moves one back");
+    assert_match_shown(&h, "after the arrows");
+    // F3 goes to the bar itself, not through the app as the arrows' clicks do: it still moves one match, not two.
+    h.key_press(egui::Key::F3);
+    h.run_steps(3);
+    assert_eq!(current(&h), Some(start + 2), "F3 moves one match on");
+}
+
+/// Split view: the down arrow of the second pane's find bar steps that pane's matches, whichever pane was in use
+/// before the click (#9535 review).
+#[test]
+fn a_find_arrow_steps_its_own_pane() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Backslash);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 2, "the document is split");
+    {
+        let v = &mut h.state_mut().views[1];
+        v.open_find();
+        v.find.as_mut().unwrap().query = NEEDLE.into();
+        v.rerun_find();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && h.state().views[1].find.as_ref().unwrap().matches.len() < needles() {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    settle(&mut h);
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    let current = |h: &Harness<'static, PdfCraftApp>, i: usize| h.state().views[i].find.as_ref().unwrap().matches.current();
+    let (first, second) = (current(&h, 0), current(&h, 1));
+    // The second pane is the right-hand one: its arrow is the rightmost "Find Next".
+    let p = h.query_all_by_label("Find Next").map(|n| n.rect().center()).max_by(|a, b| a.x.total_cmp(&b.x)).expect("two find bars");
+    h.hover_at(p);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    assert_eq!(current(&h, 0), first, "the first pane's match stays");
+    assert_eq!(current(&h, 1), second.map(|c| c + 1), "the second pane's match moves on");
+}
+
+/// A tab in the background keeps its find bar's rect from when it last showed: a click on the shown tab's arrow
+/// steps the shown tab's search, not the hidden one's (#9529).
+#[test]
+fn a_find_arrow_steps_the_shown_tab_not_a_hidden_one() {
+    use egui_kittest::kittest::Queryable as _;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, fixture()).expect("opens");
+    h.run_steps(4);
+    settle(&mut h);
+    assert_eq!(h.state().views.len(), 2, "two tabs");
+    let shown = h.state().active.expect("a tab is active");
+    let hidden = 1 - shown;
+    {
+        let v = &mut h.state_mut().views[shown];
+        v.open_find();
+        v.find.as_mut().unwrap().query = NEEDLE.into();
+        v.rerun_find();
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline && h.state().views[shown].find.as_ref().unwrap().matches.len() < needles() {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    settle(&mut h);
+    let current = |h: &Harness<'static, PdfCraftApp>, i: usize| h.state().views[i].find.as_ref().unwrap().matches.current();
+    let (before_hidden, before_shown) = (current(&h, hidden), current(&h, shown));
+    let p = h.get_by_label("Find Next").rect().center();
+    h.hover_at(p);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    assert_eq!(current(&h, hidden), before_hidden, "the hidden tab's match stays");
+    assert_eq!(current(&h, shown), before_shown.map(|c| c + 1), "the shown tab's match moves on");
+}
