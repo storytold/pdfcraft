@@ -173,6 +173,27 @@ fn search_finds_collapsed_bookmarks_and_keeps_original_paths() {
 }
 
 #[test]
+fn the_clear_button_stays_at_the_end_of_an_empty_bookmark_search() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    add(&mut h, "Chapter one");
+    let field = h.get_by_role_and_label(Role::TextInput, "Search").rect();
+    let clear = h.get_by_role_and_label(Role::Button, "Clear");
+    assert!(clear.rect().left() >= field.right(), "clear has its own hit target after the search field");
+    h.get_by_label("Search").click();
+    h.run_steps(1);
+    h.get_by_label("Search").type_text("missing");
+    h.run_steps(2);
+    h.get_by_label("No matches.");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.get_by_label("Chapter one");
+    assert!(h.get_by_label("Search").is_focused());
+    h.get_by_role_and_label(Role::Button, "Clear");
+}
+
+#[test]
 fn bookmark_search_is_per_document() {
     let mut h = harness();
     add(&mut h, "First document");

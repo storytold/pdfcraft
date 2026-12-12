@@ -1,7 +1,7 @@
 use super::right::PanelResult;
 use super::{Nav, PdfCraftApp};
 use craft::behavior::IconId;
-use craft::behavior::{DisplayOrder, GesturePhase, ItemSource, Mixed, Selection};
+use craft::behavior::{DisplayOrder, Flow, GesturePhase, ItemSource, Selection};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
@@ -11,7 +11,6 @@ use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
-use craft::ui::text::TextField;
 use pdfcraft_render::OutlineItem;
 
 /// What the user asked to do with a bookmark (applied after the panel is drawn).
@@ -210,6 +209,56 @@ impl DisplayOrder<Vec<usize>> for Rows<'_> {
 
 impl ItemSource<Vec<usize>> for Rows<'_> {}
 
+/// The search row fills the panel, leaving a separate clear target at the reading-order end.
+fn search_row(ui: &mut egui::Ui, doc: pdfcraft_engine::DocId) -> String {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let height = env.tokens.size.control.md;
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let (button, field) = Flow::new(row, env.direction.is_rtl()).take_end(height);
+    let id = ui.make_persistent_id(("bookmark-search", doc.0));
+    let value_id = id.with("query");
+    let mut query = ui.data(|d| d.get_temp::<String>(value_id)).unwrap_or_default();
+    // egui releases focus for Escape before running the widget. With text, Escape clears the
+    // filter and leaves the caret here. A second Escape follows normal focus handling.
+    if !query.is_empty() && ui.memory(|m| m.had_focus_last_frame(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        query.clear();
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let label = tl!("Search");
+    let rect = field.rect();
+    // Search is the only visible label on the empty row. Give it the normal text contrast.
+    let old_hint = ui.visuals().weak_text_color;
+    let [r, g, b, a] = env.tokens.color.text.normal.0;
+    let ink = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    ui.visuals_mut().weak_text_color = Some(ink);
+    let edit = ui.place(
+        rect,
+        egui::TextEdit::singleline(&mut query)
+            .id(id)
+            .hint_text(label)
+            .text_color(ink)
+            .frame(egui::Frame::NONE)
+            .align(if env.direction.is_rtl() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER })
+            .min_size(rect.size())
+            .desired_width(rect.width()),
+    );
+    ui.visuals_mut().weak_text_color = old_hint;
+    if edit.has_focus() {
+        ui.painter().line_segment([rect.left_bottom(), rect.right_bottom()], ui.visuals().selection.stroke);
+    }
+    if IconButton::new(IconId::new("close")).id_salt(id.with("clear")).label(tl!("Clear")).show_at(ui, button).clicks > 0 {
+        query.clear();
+        edit.request_focus();
+    }
+    // A clear click occurs after the field is drawn. Expose the resulting value on this same pass.
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_label(label);
+        node.set_value(query.as_str());
+    });
+    ui.data_mut(|d| d.insert_temp(value_id, query.clone()));
+    query
+}
+
 /// The Bookmarks panel body: the search field, then the outline as a tree. Navigation goes in `nav`, the actions in
 /// `bookmark`.
 pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
@@ -234,16 +283,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         return result;
     }
 
-    // The query is the search field's kept value, inside the document's id scope so each document keeps its own.
-    let query = ui
-        .push_id(view.id.0, |ui| {
-            // A kept binding raises no event: the shown value after the pass is the query.
-            match TextField::search(tl!("Search"), Bind::<String>::kept()).show(ui).shown {
-                Some(Mixed::Same(text)) => text.as_str().to_owned(),
-                _ => String::new(),
-            }
-        })
-        .inner;
+    let query = search_row(ui, view.id);
     let searching = !query.trim().is_empty();
 
     // While searching every group lists open without writing the outline's open state, so the filter sees every
