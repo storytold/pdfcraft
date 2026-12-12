@@ -553,3 +553,49 @@ fn an_image_another_selected_mask_group_draws_keeps_its_page_resource() {
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(bytes.windows(KEPT.len()).any(|w| w == KEPT), "group 8 lost the image it draws outside the mark");
 }
+
+/// A redacted group and a surviving group share the page tree's inherited resources: neither has
+/// `/Resources`, so both draw `/Im0` (and group 7 its font) through what the page inherits.
+/// Group 7 draws the text and the image under the mark; group 8 draws the image far from it.
+/// After a full save and reopen, the surviving group still draws the image (it shows through
+/// group 8's mask) and verification finds nothing under the mark.
+#[test]
+fn a_surviving_and_a_redacted_mask_group_sharing_inherited_resources() {
+    const KEPT: &[u8; 16] = b"KEEP-MASK-PIXELS";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 9 0 R >> /ExtGState << /GA << /SMask << /S /Luminosity /G 7 0 R >> >> /GB << /SMask << /S /Luminosity /G 8 0 R >> >> >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"q /GA gs 0 0 0.6 rg 200 200 50 50 re f Q q /GB gs 0 0 0.6 rg 200 200 50 50 re f Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>",
+            b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET q 20 0 0 10 10 97 cm /Im0 Do Q",
+        ),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>", b"q 20 0 0 20 200 200 cm /Im0 Do Q"),
+        stream("/Type /XObject /Subtype /Image /Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", KEPT),
+    ]);
+    assert!(under(&mut doc, 0, &[MARK]) > 0, "the text is under the mark before apply");
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.glyphs > 0, "{r:?}");
+
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "the redacted group's text survived the save");
+    assert!(bytes.windows(KEPT.len()).any(|w| w == KEPT), "the surviving group lost the image it draws outside the mark");
+    let mut saved = Document::open(Arc::new(bytes.clone())).unwrap();
+    assert_eq!(under(&mut saved, 0, &[MARK]), 0, "verification finds marked content after the reopen");
+
+    // Group 8's mask lets the page's fill show where it draws the image, (200, 200) to (220, 220),
+    // and nowhere else: the image still renders through the reopened file's resources.
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let out = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(out.error.is_none(), "the page renders: {:?}, warnings {:?}", out.error, out.warnings);
+    let pixel = |x: u32, y_up: u32| {
+        let i = (((out.height - 1 - y_up) * out.width + x) * 4) as usize;
+        [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
+    };
+    assert_ne!(pixel(210, 210), [255, 255, 255], "the fill does not show where group 8 draws the image");
+    assert_eq!(pixel(240, 240), [255, 255, 255], "the fill shows where no mask group draws");
+}
