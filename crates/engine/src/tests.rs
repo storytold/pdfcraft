@@ -16901,6 +16901,19 @@ fn a_comment_imported_without_its_appearance_is_said_in_the_repair_log() {
     assert_eq!(said(&s, id), 1, "{:?}", s.get(id).unwrap().repair_log());
 }
 
+/// A comment whose action was dropped is said in its own repair-log line, not as one imported
+/// without its appearance.
+#[test]
+fn a_dropped_comment_action_is_said_in_its_own_repair_log_line() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /Contents (hi) /A << /S /Launch /F (calc.exe) >> >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.to_vec()) }).unwrap();
+    let log = s.get(id).unwrap().repair_log();
+    let actions: Vec<_> = log.iter().filter(|l| l.contains("actions of 1 comment") && l.contains("t1")).collect();
+    assert_eq!(actions.len(), 1, "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("without the appearance")), "{log:?}");
+}
+
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
 /// holding a line break stays on that line, and a long name is cut short.
 #[test]
