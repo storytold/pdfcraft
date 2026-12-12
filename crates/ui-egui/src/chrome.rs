@@ -52,15 +52,25 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |ui, _, app: &mut PdfCraftApp| show_fallback_rail(app, ui),
         )
         .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut PdfCraftApp| {
-            view_rail::show(app, ui)
+            show_fallback_rail(app, ui)
         })
         .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
     app.set_screen_mode(out.screen_mode);
+}
+
+fn show_fallback_rail(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    // The title bar can switch documents after the shell reserved this slot. The dock uses
+    // the new tab, so let it draw the navigation controls if it has an anchor now.
+    if app.hidden_interface().window_ui || side_panels::rail_anchor(app).is_some() {
+        ui.ctx().request_repaint();
+        return;
+    }
+    view_rail::show(app, ui);
 }
 
 /// The dock, under the veil that shows files held over the window. Files dropped on the window open as
