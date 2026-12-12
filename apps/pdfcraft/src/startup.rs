@@ -13,6 +13,8 @@ pub(super) struct Arguments {
     /// `--control-token-file <PATH>`: a file that holds the token.
     pub control_token_file: Option<String>,
     pub create_images: bool,
+    /// A folder whose images and text files each become a separate PDF.
+    pub convert_folder: Option<String>,
     /// `--combine`: the files go to the Combine files tab.
     pub combine: bool,
     pub new_window: bool,
@@ -25,7 +27,13 @@ impl Arguments {
     /// Whether the files may go to a running PdfCraft. A launch with a control port keeps its own
     /// window: the channel it was asked to open belongs to this process.
     pub fn may_hand_off(&self) -> bool {
-        !self.new_window && !self.files.is_empty() && self.options.is_empty() && self.control_port.is_none() && !self.create_images && !self.two_paged
+        !self.new_window
+            && !self.files.is_empty()
+            && self.options.is_empty()
+            && self.control_port.is_none()
+            && self.convert_folder.is_none()
+            && !self.create_images
+            && !self.two_paged
     }
 
     /// Launcher-provided filenames follow a delimiter, not the ordinary option parser. Direct
@@ -59,6 +67,7 @@ impl Arguments {
                 "--control-token" => parsed.control_token = args.next(),
                 "--control-token-file" => parsed.control_token_file = args.next(),
                 "--create-images" => parsed.create_images = true,
+                "--convert-folder" => parsed.convert_folder = Some(args.next().unwrap_or_default()),
                 // File Explorer's "Combine files in PdfCraft" (#585): the files go to the Combine
                 // files tab, of the running PdfCraft when there is one.
                 "--combine" => parsed.combine = true,
