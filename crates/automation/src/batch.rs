@@ -327,20 +327,27 @@ impl Automation {
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+    let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
+    let candidates = std::iter::once(target.to_path_buf()).chain((2..=10_000).map(|n| dir.join(format!("{stem} ({n}).pdf"))));
+    publish_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
+}
+
+/// Writes `bytes` atomically to the first of `candidates` (each in `dir`) that is free when it is
+/// written, never replacing an entry, one another writer makes in between included: a taken name
+/// moves on to the next. `None` when every candidate is taken.
+pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
     std::fs::create_dir_all(dir).map_err(failed)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
-    let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
-    for n in 1..=10_000 {
-        let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
+    for candidate in candidates {
         match temp.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
+            Ok(_) => return Ok(Some(candidate)),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => temp = e.file,
             Err(e) => return Err(failed(e.error)),
         }
     }
-    Err(failed("all 10000 output names are occupied"))
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -353,6 +360,23 @@ mod tests {
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, 0).unwrap_err().to_string().contains("10000"));
         discovery.visited = 0;
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, MAX_DEPTH + 1).unwrap_err().to_string().contains("64"));
+    }
+
+    /// A name another writer takes after it was found free, right before the write, is not
+    /// replaced: the output goes to the next name (#9427).
+    #[test]
+    fn a_name_taken_in_between_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("a (2).pdf"));
+        // The other writer makes `a.pdf` just as it is handed out.
+        let candidates = [first.clone(), second.clone()].into_iter().inspect(|p| {
+            if *p == first {
+                std::fs::write(p, b"theirs").unwrap();
+            }
+        });
+        assert_eq!(publish_first(dir.path(), candidates, b"mine").unwrap(), Some(second.clone()));
+        assert_eq!(std::fs::read(&first).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&second).unwrap(), b"mine");
     }
 
     #[test]

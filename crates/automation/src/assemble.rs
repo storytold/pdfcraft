@@ -1,6 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, read_input, read_input_bytes, unused, write_atomic};
+use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -252,13 +252,12 @@ impl Automation {
             });
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
-                // every numbered name taken is this file's failure, not the whole call's
-                Ok((_, stem, pdf)) => match unused(&dir, &stem) {
-                    Ok(target) => {
-                        write_atomic(&target, &pdf)?;
-                        json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() })
-                    }
-                    Err(e) => json!({ "path": p, "error": e.to_string() }),
+                // Written to the first name still free when it is written, so a name another writer
+                // takes after a check is never replaced (#9427); every numbered name taken is this
+                // file's failure, not the whole call's.
+                Ok((_, stem, pdf)) => match crate::batch::publish_first(&dir, output_names(&dir, &stem), &pdf)? {
+                    Some(target) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
+                    None => json!({ "path": p, "error": no_unused_name(&dir, &stem).to_string() }),
                 },
                 Err(e) => json!({ "path": p, "error": e }),
             });
