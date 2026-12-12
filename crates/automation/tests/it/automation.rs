@@ -5135,6 +5135,65 @@ fn replacing_text_through_tools() {
 }
 
 #[test]
+fn emptying_a_text_line_does_not_report_its_neighbour() {
+    let dir = workdir("empty-text-line");
+    let mut source = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let marks = b"BT /F1 12 Tf 20 200 Td (Erase this line) Tj 0 -26 Td (Keep this line) Tj ET";
+    source.set(pdfcraft_cos::ObjRef::new(5, 0), pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), marks)));
+    std::fs::write(dir.join("lines.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "lines.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "text_lines", json!({ "doc": doc, "page": 1 }));
+    assert_eq!(before["count"], 2);
+    assert_eq!(before["lines"][0]["text"], "Erase this line");
+    assert_eq!(before["lines"][1]["text"], "Keep this line");
+
+    let edited = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 1, "text": "" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "after.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "after.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(page_text(&mut a, reopened), ["Keep this line"]);
+    assert!(edited.get("line").is_none(), "there is no edited line to report after removal: {edited}");
+
+    std::fs::write(dir.join("whitespace.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let whitespace_doc = ok(&mut a, "doc_open", json!({ "path": "whitespace.pdf" }))["doc"].as_u64().unwrap();
+    let whitespace = ok(&mut a, "text_edit", json!({ "doc": whitespace_doc, "page": 1, "line": 1, "text": "   " }));
+    assert!(whitespace.get("line").is_none(), "whitespace-only text removes the line: {whitespace}");
+    assert_eq!(page_text(&mut a, whitespace_doc), ["Keep this line"]);
+
+    std::fs::write(dir.join("em-space.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let em_space_doc = ok(&mut a, "doc_open", json!({ "path": "em-space.pdf" }))["doc"].as_u64().unwrap();
+    let em_space = ok(&mut a, "text_edit", json!({ "doc": em_space_doc, "page": 1, "line": 1, "text": "\u{2003}" }));
+    assert!(em_space.get("line").is_none(), "Helvetica's em-space edit removes this line, so there is no line result: {em_space}");
+    assert_eq!(page_text(&mut a, em_space_doc), ["Keep this line"], "the em-space edit removes its source line");
+
+    let split_marks =
+        b"BT /F1 12 Tf 0 g 20 200 Td (AAAAAAAAAA) Tj 1 0 0 rg (B) Tj 1 0 0 1 108.044 200 Tm (C) Tj 1 0 0 1 20 174 Tm (Neighbour unchanged) Tj ET";
+    source.set(pdfcraft_cos::ObjRef::new(5, 0), pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), split_marks)));
+    std::fs::write(dir.join("split.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let split_doc = ok(&mut a, "doc_open", json!({ "path": "split.pdf" }))["doc"].as_u64().unwrap();
+    let split_before = ok(&mut a, "text_lines", json!({ "doc": split_doc, "page": 1 }));
+    assert_eq!(split_before["count"], 3, "the synthetic page has A, BC and its neighbour: {split_before}");
+    assert_eq!(split_before["lines"][0]["text"], "AAAAAAAAAA");
+    assert_eq!(split_before["lines"][1]["text"], "BC");
+    let split_edit = ok(&mut a, "text_edit", json!({ "doc": split_doc, "page": 1, "line": 1, "text": "" }));
+    let split_after = ok(&mut a, "text_lines", json!({ "doc": split_doc, "page": 1 }));
+    assert_eq!(
+        split_after["count"], split_before["count"],
+        "the pen-relative B and absolute-position C split into rows without changing the line count: {split_after}"
+    );
+    ok(&mut a, "doc_save", json!({ "doc": split_doc, "path": "split-after.pdf" }));
+    let split_reopened = ok(&mut a, "doc_open", json!({ "path": "split-after.pdf" }))["doc"].as_u64().unwrap();
+    let split_saved = ok(&mut a, "text_lines", json!({ "doc": split_reopened, "page": 1 }));
+    let saved_texts: Vec<&str> = split_saved["lines"].as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap()).collect();
+    assert!(
+        saved_texts.contains(&"B") && saved_texts.contains(&"C") && saved_texts.contains(&"Neighbour unchanged"),
+        "B, C and the neighbouring text survive save/reopen: {split_saved}"
+    );
+    assert!(split_edit.get("line").is_none(), "the removed A line must not report B at its old box: {split_edit}");
+}
+
+#[test]
 fn editing_existing_text_through_tools() {
     let dir = workdir("edit-text");
     let mut a = auto(&dir);

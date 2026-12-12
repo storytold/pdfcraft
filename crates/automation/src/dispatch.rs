@@ -997,9 +997,14 @@ impl Automation {
                     .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
             });
         let shown = exact.is_some();
-        let found = exact
-            .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
-            .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)));
+        // Empty edits report only a surviving blank line; never label a neighbour as the removed line.
+        let found = if wanted.is_empty() {
+            exact
+        } else {
+            exact
+                .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+                .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)))
+        };
         if let Some((i, l)) = found {
             // `index`: the edited line's 1-based number on the page as it is now.
             out["line"] = json!({ "font": l.base_font, "index": i + 1 });
