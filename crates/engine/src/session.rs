@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod editing;
+pub(crate) use editing::prepare_ocr_text_edit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use editing::{BegunEdit, run_checked_edit};
 mod files;
