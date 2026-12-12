@@ -3362,6 +3362,165 @@ fn a_named_opening_destination_is_kept_while_it_still_holds() {
     }
 }
 
+/// Whether `o` is, or refers to, a JavaScript action with a script.
+fn is_js_action(doc: &Document, o: Option<&Object>) -> bool {
+    let Some(o) = o else { return false };
+    let o = doc.resolve(o);
+    o.as_dict().is_some_and(|d| d.name(b"S") == Some(b"JavaScript") && d.get(b"JS").is_some())
+}
+
+/// The script of `o`, when it is, or refers to, a JavaScript action.
+fn js_text(doc: &Document, o: Option<&Object>) -> Option<String> {
+    let Some(o) = o else { return None };
+    let o = doc.resolve(o);
+    o.as_dict().and_then(|d| d.get(b"JS")).and_then(|j| doc.resolve(j).as_string().map(|s| s.to_text()))
+}
+
+/// The open action's `/Next`, resolved.
+fn open_action_next(doc: &Document) -> Option<Object> {
+    let root = doc.root().unwrap();
+    doc.get(root).as_dict().unwrap().get(b"OpenAction").and_then(|o| {
+        let g = doc.resolve(o);
+        g.as_dict().and_then(|g| g.get(b"Next")).map(|n| n.clone())
+    })
+}
+
+/// #8733: a document whose `/OpenAction` is a JavaScript action. Setting an opening page or
+/// magnification used to replace the script with a destination; the view now goes to a GoTo
+/// action the script is chained after with `/Next`, so the script still runs on opening and
+/// the view read back is the destination set.
+#[test]
+fn setting_the_initial_view_keeps_a_javascript_open_action_chained() {
+    use crate::view::Magnification;
+    let js = || {
+        let mut js = pdfcraft_cos::Dict::new();
+        js.set(b"S".to_vec(), Object::name("JavaScript"));
+        js.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text("app.alert('hi')"));
+        Object::Dict(js)
+    };
+    for (page, magnification, kind) in
+        [(1usize, Magnification::Default, "XYZ"), (1, Magnification::FitPage, "Fit"), (2, Magnification::Percent(150.0), "XYZ")]
+    {
+        for indirect in [false, true] {
+            let mut doc = open(fixture());
+            let root = doc.root().unwrap();
+            let open_action = if indirect { Object::Ref(doc.add(js())) } else { js() };
+            doc.update_dict(root, |c| c.set(b"OpenAction".to_vec(), open_action)).unwrap();
+            crate::set_initial_view(&mut doc, &crate::InitialView { page, magnification, ..Default::default() }).unwrap();
+            let catalog = doc.get(root).as_dict().cloned().unwrap();
+            let open = doc.resolve(catalog.get(b"OpenAction").unwrap());
+            let g = open.as_dict().unwrap();
+            assert_eq!(g.name(b"S"), Some(b"GoTo".as_slice()), "{page:?} {magnification:?} indirect={indirect}");
+            let d = g.get(b"D").unwrap().as_array().unwrap();
+            let page_obj = if page == 1 { Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)) } else { Object::Ref(pdfcraft_cos::ObjRef::new(6, 0)) };
+            assert_eq!(d.first(), Some(&page_obj), "{page:?} indirect={indirect}");
+            let k = doc.resolve(d.get(1).unwrap());
+            assert_eq!(k.as_name(), Some(kind.as_bytes()), "{page:?} indirect={indirect}");
+            assert!(is_js_action(&doc, g.get(b"Next")), "the script is chained after the GoTo: {page:?} indirect={indirect}");
+            assert_eq!(js_text(&doc, g.get(b"Next")), Some("app.alert('hi')".to_string()), "{page:?} indirect={indirect}");
+            // The view read back is the destination set, before and after a save.
+            assert_eq!(
+                (crate::initial_view(&doc).page, crate::initial_view(&doc).magnification),
+                (page, magnification),
+                "{page:?} indirect={indirect}"
+            );
+            let reopened = save_and_reopen(&doc);
+            assert_eq!(
+                (crate::initial_view(&reopened).page, crate::initial_view(&reopened).magnification),
+                (page, magnification),
+                "{page:?} indirect={indirect}"
+            );
+            assert!(
+                is_js_action(&reopened, open_action_next(&reopened).as_ref()),
+                "the script is still chained after a save: {page:?} indirect={indirect}"
+            );
+        }
+    }
+}
+
+/// #8733: a GoTo open action with a `/Next` chain is kept too: a changed view updates its
+/// destination in place, and page 1 at the default magnification promotes the chain to the
+/// open action.
+#[test]
+fn setting_the_initial_view_keeps_a_go_to_open_action_chain() {
+    use crate::view::Magnification;
+    let page3 = Object::Ref(pdfcraft_cos::ObjRef::new(6, 0));
+    let mut goto = pdfcraft_cos::Dict::new();
+    goto.set(b"S".to_vec(), Object::name("GoTo"));
+    goto.set(b"D".to_vec(), Object::Array(vec![Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)), Object::name("Fit")]));
+    goto.set(b"Next".to_vec(), {
+        let mut js = pdfcraft_cos::Dict::new();
+        js.set(b"S".to_vec(), Object::name("JavaScript"));
+        js.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text("app.alert('hi')"));
+        Object::Dict(js)
+    });
+    let mut doc = open(fixture());
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"OpenAction".to_vec(), Object::Dict(goto))).unwrap();
+    // The read-back view is the GoTo's destination.
+    let v = crate::initial_view(&doc);
+    assert_eq!((v.page, v.magnification), (1, Magnification::FitPage));
+    // A changed view updates the destination; the chain stays.
+    crate::set_initial_view(&mut doc, &crate::InitialView { page: 2, magnification: Magnification::FitHeight, ..Default::default() }).unwrap();
+    let open = doc.resolve(doc.get(root).as_dict().unwrap().get(b"OpenAction").unwrap());
+    let g = open.as_dict().unwrap();
+    assert_eq!(g.name(b"S"), Some(b"GoTo".as_slice()));
+    let d = g.get(b"D").unwrap().as_array().unwrap();
+    assert_eq!(d.first(), Some(&page3));
+    let k = doc.resolve(d.get(1).unwrap());
+    assert_eq!(k.as_name(), Some(b"FitV".as_slice()));
+    assert!(is_js_action(&doc, g.get(b"Next")));
+    assert_eq!((crate::initial_view(&doc).page, crate::initial_view(&doc).magnification), (2, Magnification::FitHeight));
+    // Page 1 at the default magnification: the chain becomes the open action.
+    crate::set_initial_view(&mut doc, &crate::InitialView::default()).unwrap();
+    assert!(is_js_action(&doc, doc.get(root).as_dict().unwrap().get(b"OpenAction")));
+    assert_eq!((crate::initial_view(&doc).page, crate::initial_view(&doc).magnification), (0, Magnification::Default));
+}
+
+/// #8733: the view read back finds a destination anywhere in the open action's `/Next`
+/// chain, so a document that opens with a script chained before a GoTo shows where it opens.
+#[test]
+fn the_initial_view_reads_a_destination_in_the_open_action_chain() {
+    use crate::view::Magnification;
+    let page3 = Object::Ref(pdfcraft_cos::ObjRef::new(6, 0));
+    let mut goto = pdfcraft_cos::Dict::new();
+    goto.set(b"S".to_vec(), Object::name("GoTo"));
+    goto.set(b"D".to_vec(), Object::Array(vec![page3, Object::name("XYZ"), Object::Null, Object::Null, Object::Real(1.5)]));
+    let mut js = pdfcraft_cos::Dict::new();
+    js.set(b"S".to_vec(), Object::name("JavaScript"));
+    js.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text("app.alert('hi')"));
+    js.set(b"Next".to_vec(), Object::Dict(goto));
+    let mut doc = open(fixture());
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"OpenAction".to_vec(), Object::Dict(js))).unwrap();
+    let v = crate::initial_view(&doc);
+    assert_eq!((v.page, v.magnification), (2, Magnification::Percent(150.0)));
+    // And a save keeps it.
+    let reopened = save_and_reopen(&doc);
+    let v = crate::initial_view(&reopened);
+    assert_eq!((v.page, v.magnification), (2, Magnification::Percent(150.0)));
+}
+
+/// A cyclic `/Next` chain cannot loop the read-back or the write.
+#[test]
+fn a_cyclic_open_action_chain_terminates() {
+    use crate::view::Magnification;
+    let mut doc = open(fixture());
+    let root = doc.root().unwrap();
+    let a = doc.add(Object::Dict(pdfcraft_cos::Dict::new()));
+    doc.update_dict(a, |d| {
+        d.set(b"S".to_vec(), Object::name("GoTo"));
+        d.set(b"D".to_vec(), Object::Array(vec![Object::Ref(pdfcraft_cos::ObjRef::new(5, 0)), Object::name("Fit")]));
+        d.set(b"Next".to_vec(), Object::Ref(a));
+    })
+    .unwrap();
+    doc.update_dict(root, |c| c.set(b"OpenAction".to_vec(), Object::Ref(a))).unwrap();
+    let v = crate::initial_view(&doc);
+    assert_eq!((v.page, v.magnification), (1, Magnification::FitPage));
+    crate::set_initial_view(&mut doc, &crate::InitialView { page: 2, magnification: Magnification::FitHeight, ..Default::default() }).unwrap();
+    assert_eq!((crate::initial_view(&doc).page, crate::initial_view(&doc).magnification), (2, Magnification::FitHeight));
+}
+
 // ── Split / Extract keep only the resources the part draws (#204) ──────────────────────────────
 
 /// A content stream with no text operators (an image draw).
