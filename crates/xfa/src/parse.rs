@@ -839,12 +839,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     };
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
-    let validate_message = validate_el
-        .and_then(|v| child(v, "message"))
-        .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
-        .map(text_of)
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+    let validate_message = validation_message(validate_el);
     Field {
         common: parse_common(n, warnings),
         ui: kind,
@@ -883,6 +878,32 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     }
 }
 
+fn validation_message(validate_el: Option<XmlNode>) -> Option<String> {
+    validate_el
+        .and_then(|v| child(v, "message"))
+        .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
+        .map(text_of)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// Container properties run alongside event handlers. A subform's calculation is for its side
+/// effects and an exclusion group's calculation supplies its selected value.
+fn container_scripts(n: XmlNode) -> Vec<Script> {
+    let mut scripts = parse_events(n);
+    if let Some(script) = child(n, "calculate").and_then(|c| child(c, "script")) {
+        scripts.push(parse_script(script, "calculate"));
+    }
+    if let Some(v) = child(n, "validate").filter(|v| v.attribute("scriptTest") != Some("disabled"))
+        && let Some(script) = child(v, "script")
+    {
+        let mut handler = parse_script(script, "validate");
+        handler.message = validation_message(Some(v)).map(Into::into);
+        scripts.push(handler);
+    }
+    scripts
+}
+
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
 /// (`warning` only recommends it, and `disabled`, the default, leaves it optional).
 fn must_be_filled(validate: Option<XmlNode>) -> bool {
@@ -891,7 +912,12 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
 
 fn parse_script(s: XmlNode, activity: &str) -> Script {
     let ct = s.attribute("contentType").unwrap_or("");
-    Script { activity: activity.to_string(), text: text_of(s).trim().to_string(), formcalc: !ct.to_ascii_lowercase().contains("javascript") }
+    Script {
+        message: None,
+        activity: activity.to_string(),
+        text: text_of(s).trim().to_string(),
+        formcalc: !ct.to_ascii_lowercase().contains("javascript"),
+    }
 }
 
 /// `<event activity="…"><script>…</script></event>` children.
@@ -1041,7 +1067,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         common,
         layout,
         children: children_out,
-        scripts: parse_events(n),
+        scripts: container_scripts(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
         break_before_page: break_to_page("breakBefore")
@@ -1091,7 +1117,7 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             layout: Layout::parse(c.attribute("layout")),
             fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-            scripts: parse_events(c),
+            scripts: container_scripts(c),
             required: must_be_filled(child(c, "validate")),
         })),
         _ => return None,

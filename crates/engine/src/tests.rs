@@ -10214,6 +10214,46 @@ fn a_page_master_script_of_a_page_gone_does_not_hide_the_form() {
     }
 }
 
+/// An original two-choice form with scripts only on the enclosing section and radio group.
+#[test]
+fn xfa_container_scripts_recalculate_and_validate_the_edited_section() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="section" layout="tb">
+  <field name="input" w="150pt" h="24pt"><ui><textEdit/></ui></field>
+  <field name="echo" w="150pt" h="24pt"><ui><textEdit/></ui></field>
+  <calculate><script contentType="application/x-javascript">echo.rawValue = input.rawValue; "not a section value";</script></calculate>
+  <validate><script contentType="application/x-javascript">input.rawValue !== "review"</script><message><text name="scriptTest">Review this section</text></message></validate>
+  <exclGroup name="decision" layout="tb">
+   <field name="first" w="32pt" h="20pt"><ui><checkButton/></ui><items><text>A</text></items></field>
+   <field name="second" w="32pt" h="20pt"><ui><checkButton/></ui><items><text>B</text></items></field>
+   <calculate><script contentType="application/x-javascript">input.rawValue === "review" ? "B" : "A"</script></calculate>
+   <validate><script contentType="application/x-javascript">this.rawValue !== "B"</script><message><text name="scriptTest">Review the choice</text></message></validate>
+  </exclGroup>
+ </subform>
+ <subform name="other" layout="tb"><field name="unrelated" w="150pt" h="24pt"><ui><textEdit/></ui></field>
+  <validate><script>0</script><message><text name="scriptTest">Unrelated section</text></message></validate></subform>
+</subform></template></xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("sections.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    let value = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(value(&session, "decision"), ["A"]);
+    session.take_js_output(id);
+    session.apply(id, Edit::SetFieldValue { name: "input".into(), value: FieldValue::Text("review".into()) }).unwrap();
+    assert_eq!(value(&session, "echo"), ["review"]);
+    assert_eq!(value(&session, "decision"), ["B"]);
+    let out = session.take_js_output(id);
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!(out.alerts.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Review the choice", "Review this section"]);
+    let saved = session.save_bytes(id).unwrap();
+    let doc = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::data_of(&doc).unwrap();
+    let section = data.get(&[("form".into(), 0), ("section".into(), 0)]).expect("the section is still a data group");
+    assert!(section.text.is_empty(), "a subform must not store its calculation's return value");
+    assert_eq!(section.text_at(&[("input".into(), 0)]), Some("review"));
+}
+
 /// An XFA form's scripts initialize, calculate, validate, show subforms and add and remove rows,
 /// with undo and save/reopen.
 #[test]
