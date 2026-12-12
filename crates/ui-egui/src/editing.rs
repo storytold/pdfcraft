@@ -27,7 +27,7 @@ struct ScrollTarget {
 enum ScrollCommit {
     Settled,
     Refused,
-    Reopen(crate::forms_ui::Focus),
+    Reopen(Box<crate::forms_ui::Focus>),
 }
 
 /// Keep the draft on its widget if it can still take focus, otherwise use the next available field stop.
@@ -1213,7 +1213,7 @@ impl PdfCraftApp {
             ScrollCommit::Settled => false,
             ScrollCommit::Refused => true,
             ScrollCommit::Reopen(draft) => {
-                self.reopen_scroll_draft(i, draft, true);
+                self.reopen_scroll_draft(i, *draft, true);
                 true
             }
         };
@@ -1669,7 +1669,7 @@ impl PdfCraftApp {
         if e.is_rejected_value() || !reopen {
             return ScrollCommit::Refused;
         }
-        ScrollCommit::Reopen(draft)
+        ScrollCommit::Reopen(Box::new(draft))
     }
 
     /// Restore a rejected draft after the pass edit and its scripts can no longer change widget eligibility.
