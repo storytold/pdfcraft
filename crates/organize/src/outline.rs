@@ -22,7 +22,7 @@ use crate::{OrganizeError, walk};
 pub(crate) const LIST_DEPTH: usize = 32;
 
 /// Deepest name-tree node read when looking up named destinations.
-const NAME_TREE_DEPTH: usize = 32;
+pub(crate) const NAME_TREE_DEPTH: usize = 32;
 
 /// Deepest chain of indirect or named destinations followed for one bookmark.
 const DEST_DEPTH: u8 = 8;
@@ -202,51 +202,155 @@ impl Targets {
 
     /// The named destination `key`: its name-tree entry, else its entry in the `/Dests` dictionary.
     fn named(&mut self, doc: &Document, key: &[u8]) -> Option<Object> {
-        let names = self.names.get_or_insert_with(|| name_tree(doc));
+        let names = self.names.get_or_insert_with(|| {
+            let mut names = HashMap::new();
+            for (key, value) in name_tree(doc).entries {
+                names.entry(key).or_insert(value);
+            }
+            names
+        });
         names.get(key).cloned().or_else(|| dests_dict(doc, key))
     }
 }
 
-/// Every entry of the catalog's `/Names /Dests` name tree, by name. The first entry of a name wins.
-/// Iterative, and nodes deeper than `NAME_TREE_DEPTH` are skipped.
-fn name_tree(doc: &Document) -> HashMap<Vec<u8>, Object> {
-    let mut out = HashMap::new();
-    let Some(root) = doc.root() else { return out };
-    let Some(names) = doc.get(root).as_dict().and_then(|c| c.get(b"Names").cloned()) else { return out };
-    let names = doc.resolve(&names);
-    let Some(tree) = names.as_dict().and_then(|n| n.get(b"Dests").cloned()) else { return out };
-    // Nodes still to read, with their depth. Kids go on the stack in reverse, so they are read in order.
-    let mut stack = vec![(tree, 0usize)];
-    let mut seen: HashSet<ObjRef> = HashSet::new();
-    while let Some((raw, depth)) = stack.pop() {
-        if depth > NAME_TREE_DEPTH {
-            continue;
-        }
-        if let Object::Ref(r) = raw
-            && !seen.insert(r)
-        {
-            continue;
-        }
-        let node = doc.resolve(&raw);
-        let Some(d) = node.as_dict() else { continue };
-        let pairs = d.get(b"Names").map(|n| doc.resolve(n));
-        if let Some(pairs) = pairs.as_deref().and_then(Object::as_array) {
-            for pair in pairs.chunks(2) {
-                if let [k, v] = pair
-                    && let Some(key) = name_key(doc, k)
-                {
-                    out.entry(key).or_insert_with(|| v.clone());
+struct NameTreeRead {
+    entries: Vec<(Vec<u8>, Object)>,
+    complete: bool,
+}
+
+/// Every entry of the catalog's `/Names /Dests` name tree, in order. The first duplicate wins.
+/// Iterative, and nodes deeper than `NAME_TREE_DEPTH` are left out and mark the read incomplete.
+fn name_tree(doc: &Document) -> NameTreeRead {
+    let Some(root) = doc.root() else { return NameTreeRead { entries: Vec::new(), complete: false } };
+    let catalog = doc.get(root);
+    let Some(catalog) = catalog.as_dict() else { return NameTreeRead { entries: Vec::new(), complete: false } };
+    let mut complete = true;
+    let names = match catalog.get(b"Names") {
+        Some(names) => {
+            let names = doc.resolve(names);
+            match names.as_dict() {
+                Some(names) => names.get(b"Dests").cloned(),
+                None => {
+                    return NameTreeRead { entries: Vec::new(), complete: false };
                 }
             }
         }
-        let kids = d.get(b"Kids").map(|k| doc.resolve(k));
-        if let Some(kids) = kids.as_deref().and_then(Object::as_array) {
-            for kid in kids.iter().rev() {
-                stack.push((kid.clone(), depth + 1));
+        None => None,
+    };
+    let Some(tree) = names else { return NameTreeRead { entries: Vec::new(), complete } };
+    // Enter/leave events keep this iterative and distinguish a shared node from a back-edge cycle.
+    let mut stack = vec![(tree, 0usize, false)];
+    let mut active: HashSet<ObjRef> = HashSet::new();
+    let mut finished: HashSet<ObjRef> = HashSet::new();
+    let mut out = Vec::new();
+    let mut keys = HashSet::new();
+    while let Some((raw, depth, leave)) = stack.pop() {
+        let reference = match &raw {
+            Object::Ref(r) => Some(*r),
+            _ => None,
+        };
+        if leave {
+            if let Some(r) = reference {
+                active.remove(&r);
+                finished.insert(r);
+            }
+            continue;
+        }
+        if depth > NAME_TREE_DEPTH {
+            complete = false;
+            continue;
+        }
+        if let Some(r) = reference {
+            if active.contains(&r) {
+                complete = false;
+                continue;
+            }
+            if finished.contains(&r) {
+                continue;
+            }
+            active.insert(r);
+            stack.push((raw.clone(), depth, true));
+        }
+        let node = doc.resolve(&raw);
+        let Some(d) = node.as_dict() else {
+            complete = false;
+            continue;
+        };
+        if let Some(pairs) = d.get(b"Names") {
+            let pairs = doc.resolve(pairs);
+            if let Some(pairs) = pairs.as_array() {
+                for pair in pairs.chunks(2) {
+                    if let [k, v] = pair
+                        && let Some(key) = name_key(doc, k)
+                    {
+                        if keys.insert(key.clone()) {
+                            out.push((key, v.clone()));
+                        }
+                    } else {
+                        complete = false;
+                    }
+                }
+                if pairs.len() % 2 != 0 {
+                    complete = false;
+                }
+            } else {
+                complete = false;
+            }
+        }
+        if let Some(kids) = d.get(b"Kids") {
+            let kids = doc.resolve(kids);
+            if let Some(kids) = kids.as_array() {
+                for kid in kids.iter().rev() {
+                    stack.push((kid.clone(), depth + 1, false));
+                }
+            } else {
+                complete = false;
             }
         }
     }
-    out
+    NameTreeRead { entries: out, complete }
+}
+
+/// Named destinations read from the editor's object graph. `complete` is false if a tree node,
+/// key or child was malformed, unresolved, cyclic or beyond [`NAME_TREE_DEPTH`].
+#[derive(Clone, Debug)]
+pub struct NamedDestinations {
+    /// Raw name bytes and their destination objects, tree entries first and legacy `/Dests` next.
+    pub entries: Vec<(Vec<u8>, Object)>,
+    pub complete: bool,
+}
+
+/// Read the catalog's `/Names /Dests` tree and PDF 1.1 `/Dests` dictionary from an open object
+/// graph. Tree order is preserved, with first occurrence winning. A missing destination structure
+/// is a complete empty result; malformed structures and bounded-walk omissions are incomplete.
+pub fn named_destinations(doc: &Document) -> NamedDestinations {
+    let mut tree = name_tree(doc);
+    let Some(root) = doc.root() else {
+        return NamedDestinations { entries: tree.entries, complete: false };
+    };
+    let catalog = doc.get(root);
+    let Some(catalog) = catalog.as_dict() else {
+        return NamedDestinations { entries: tree.entries, complete: false };
+    };
+    if let Some(legacy) = catalog.get(b"Dests") {
+        let legacy = doc.resolve(legacy);
+        if let Some(dests) = legacy.as_dict() {
+            let mut keys: HashSet<Vec<u8>> = tree.entries.iter().map(|(key, _)| key.clone()).collect();
+            for (key, value) in dests.iter() {
+                if keys.insert(key.clone()) {
+                    tree.entries.push((key.clone(), value.clone()));
+                }
+            }
+        } else {
+            tree.complete = false;
+        }
+    }
+    NamedDestinations { entries: tree.entries, complete: tree.complete }
+}
+
+/// Resolve an object that names a destination to its explicit destination array.
+pub fn resolve_destination(doc: &Document, dest: &Object) -> Option<Vec<Object>> {
+    resolve_dest(doc, dest)
 }
 
 /// The bytes of a name-tree key, which is a string or a name.

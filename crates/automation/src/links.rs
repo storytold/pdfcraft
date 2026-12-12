@@ -18,10 +18,12 @@ pub(crate) fn destination_report(doc: &pdfcraft_engine::Document, destination: R
     let (name, page, view) = match destination {
         RemoteDestination::Default => return (true, json!({ "kind": "default" }), None),
         RemoteDestination::Page { page, view } => (None, page, view),
-        RemoteDestination::Named(name) => match pdfcraft_render::named_destination(doc.bytes.clone(), doc.password.as_deref(), &name) {
-            Some((page, view)) => (Some(name), page, view),
-            None => return (false, json!({ "kind": "named", "name": name }), Some("The PDF opened, but the named destination was not applied.")),
-        },
+        RemoteDestination::Named(name) => {
+            match pdfcraft_render::named_destination(doc.bytes.clone(), doc.password.as_deref(), &name).or_else(|| doc.named_destination(&name)) {
+                Some((page, view)) => (Some(name), page, view),
+                None => return (false, json!({ "kind": "named", "name": name }), Some("The PDF opened, but the named destination was not applied.")),
+            }
+        }
     };
     let mut value = json!({ "kind": "page", "page": page.saturating_add(1), "view": dest_view_value(view) });
     if let Some(name) = name {

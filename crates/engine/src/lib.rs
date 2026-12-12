@@ -43,6 +43,7 @@ pub mod links;
 mod live_scripts;
 mod mark_picture;
 pub mod model3d;
+mod named_destinations;
 mod object_clip;
 pub mod ocr;
 mod open;
