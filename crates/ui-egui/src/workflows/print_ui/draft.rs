@@ -31,11 +31,8 @@ pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintDraft {
-    pub printers: Vec<spool::Printer>,
     /// The unit the sheet size is shown in (Preferences).
     pub units: crate::units::Unit,
-    /// The printers are still being listed in the background (see [`PrinterSource`]).
-    pub printers_loading: bool,
     /// The user chose the printer, so a list arriving late doesn't move it to the default.
     pub printer_picked: bool,
     /// `None` = Save as PDF.
@@ -108,12 +105,8 @@ pub struct PrintDraft {
     /// The printer whose options are being read in the background (CUPS runs `lpoptions`,
     /// which a stuck CUPS can hold up; #1818). The panel says so meanwhile.
     pub driver_options_loading: Option<String>,
-    /// Properties… asked for this printer's options; the app starts the read on the next frame.
-    pub read_options_for: Option<String>,
     /// The printer whose papers and default paper are being read in the background.
     pub papers_loading: Option<String>,
-    /// A printer change requested reading papers; the app starts the read on the next frame.
-    pub read_papers_for: Option<String>,
     /// Whether each printer's driver takes two-sided settings, as read in the background for
     /// the printer picked (see [`TwoSidedSource`](super::TwoSidedSource)); `None` when it couldn't be read.
     pub two_sided: std::collections::BTreeMap<String, Option<bool>>,
@@ -125,9 +118,7 @@ pub struct PrintDraft {
 impl Default for PrintDraft {
     fn default() -> Self {
         PrintDraft {
-            printers: Vec::new(),
             units: Default::default(),
-            printers_loading: false,
             printer_picked: false,
             printer: None,
             copies: 1,
@@ -176,9 +167,7 @@ impl Default for PrintDraft {
             crops: Vec::new(),
             crop_pages: None,
             driver_options_loading: None,
-            read_options_for: None,
             papers_loading: None,
-            read_papers_for: None,
             two_sided: Default::default(),
             setups: Vec::new(),
         }
@@ -206,7 +195,7 @@ impl PrintDraft {
     /// printer's media sizes and default paper are still being read in the background off the GUI thread.
     pub fn papers_loading(&self) -> bool {
         let Some(p) = self.printer.as_deref() else { return false };
-        !self.paper_overridden && (self.papers_loading.as_deref() == Some(p) || self.read_papers_for.as_deref() == Some(p))
+        !self.paper_overridden && self.papers_loading.as_deref() == Some(p)
     }
 
     /// Reset an automatically selected custom paper to a standard preset on printer change.
@@ -393,23 +382,30 @@ impl PrintDraft {
         }
     }
 
-    /// Remember this draft's paper, sizing and two-sided choice for its printer, after printing
-    /// to it (#2001). Save as PDF has none to remember.
+    /// Remember this draft's paper, sizing, two-sided and Reverse pages choices for its printer,
+    /// after printing to it (#2001). Save as PDF has none to remember.
     pub fn remember_setup(&mut self) {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
         let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
         // By name, so a custom paper is found again however the list changes.
-        let setup =
-            PrinterSetup { paper: self.paper_name_at(paper).to_string(), size: self.size, custom_scale: self.custom_scale, duplex: self.duplex };
+        let setup = PrinterSetup {
+            paper: self.paper_name_at(paper).to_string(),
+            size: self.size,
+            custom_scale: self.custom_scale,
+            duplex: self.duplex,
+            reverse: self.reverse,
+        };
         setups::record(&mut self.setups, &printer, setup);
     }
 
     /// Bring back what the chosen printer was last printed with, when it has been printed to
-    /// (#2001); a printer never printed to keeps the dialog's choices. While Label holds the
-    /// label stock, the printer's paper is what leaving Label gives back. A custom paper taken
-    /// off the list since leaves the paper as it is.
+    /// (#2001); a printer never printed to keeps the dialog's choices, except that it prints
+    /// in order: Reverse pages is the printer's own, so it doesn't follow the last printer to
+    /// the next. While Label holds the label stock, the printer's paper is what leaving Label
+    /// gives back. A custom paper taken off the list since leaves the paper as it is.
     pub fn apply_setup(&mut self) {
+        self.reverse = self.remembered_reverse();
         let Some(printer) = self.printer.as_deref() else { return };
         let Some(setup) = self.setups.iter().find(|(name, _)| name == printer).map(|(_, s)| s.clone()) else { return };
         self.size = setup.size;
@@ -428,8 +424,22 @@ impl PrintDraft {
         self.sheet = 0;
     }
 
+    /// Bring back only Reverse pages, for a dialog that opens on the printer it had last time:
+    /// the other remembered choices carry over from the session, but this one starts over with
+    /// each job, so the printer's own is what it opens with.
+    pub fn apply_setup_reverse(&mut self) {
+        self.reverse = self.remembered_reverse();
+    }
+
+    /// Whether the chosen printer was last printed with its pages reversed. A printer never
+    /// printed to, and Save as PDF, print in order.
+    fn remembered_reverse(&self) -> bool {
+        let Some(printer) = self.printer.as_deref() else { return false };
+        self.setups.iter().any(|(name, setup)| name == printer && setup.reverse)
+    }
+
     /// The printer printed to last, while `printers` still lists it (#2001).
-    pub fn last_printer<'a>(&self, printers: &'a [spool::Printer]) -> Option<&'a spool::Printer> {
+    pub fn last_printer<'a>(&self, printers: &'a [craft::print::ui::Printer]) -> Option<&'a craft::print::ui::Printer> {
         let (last, _) = self.setups.first()?;
         printers.iter().find(|p| p.name == *last)
     }
@@ -523,8 +533,7 @@ impl PrintDraft {
     /// knows; on Windows it lists the queues without asking their drivers (#3554), and the answer
     /// for the printer picked arrives in [`PrintDraft::two_sided`].
     pub fn printer_two_sided(&self) -> Option<bool> {
-        let p = self.printers.iter().find(|p| self.printer.as_ref() == Some(&p.name))?;
-        p.two_sided.or_else(|| self.two_sided.get(&p.name).copied().flatten())
+        self.two_sided.get(self.printer.as_ref()?).copied().flatten()
     }
 
     /// The Two-sided choice as the chosen printer can take it: long or short edge is left out for

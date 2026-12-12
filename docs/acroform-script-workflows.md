@@ -40,6 +40,8 @@ Undo/Redo and completed Save As, without reinitializing script globals.
 
 ## Fields, appearances and icons
 
+- A value a script assigns with `field.value` is drawn through the field's Format script, as a
+  calculated value is; the field keeps the value as assigned.
 - `buttonGetCaption()` reads the first widget. An unindexed `buttonSetCaption()` updates every
   child widget, including when the first already has the requested text. An unchanged uniform
   caption does not create an edit. Only normal face `0` is implemented.
