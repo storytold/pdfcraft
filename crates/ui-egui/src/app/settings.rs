@@ -237,6 +237,9 @@ impl Hotbar {
 pub struct Session {
     /// JSON text of a [`craft::platform::session::Session`]; kept only while reopening is on.
     pub last_session: Option<String>,
+    /// JSON text of the files open when an update restart began; read once at the next launch,
+    /// whatever the reopening preference says.
+    pub update_session: Option<String>,
 }
 
 impl Session {
@@ -761,7 +764,8 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         }
     };
 
-    let session = Session { last_session: root.get("last_session").and_then(session_text) };
+    let session =
+        Session { last_session: root.get("last_session").and_then(session_text), update_session: root.get("update_session").and_then(session_text) };
 
     (PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }, errors)
 }
