@@ -127,6 +127,56 @@ fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     }
 }
 
+/// #9418: a cover drawn as many thin strips side by side in one fill hides the words as one
+/// box does, however many strips there are. Each strip alone covers too little of a word.
+#[test]
+fn a_cover_of_a_hundred_thin_strips_is_found() {
+    let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n".to_vec();
+    for i in 0..100 {
+        content.extend_from_slice(format!("{} 688 2.25 32 re\n", 100.0 + 2.25 * f64::from(i)).as_bytes());
+    }
+    content.extend_from_slice(b"f\n");
+    let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"), "covered_text was {:?}", findings[0].covered_text);
+}
+
+/// The join is a sweep, not a pass over every pair: tens of thousands of strips in a row join at
+/// once, and so do rows of strips stacked into one block.
+#[test]
+fn touching_rectangles_join_in_rows_and_then_columns() {
+    let row = |y: f64, n: usize| (0..n).map(move |i| [i as f64, y, i as f64 + 1.0, y + 1.0]);
+    let started = std::time::Instant::now();
+    assert_eq!(crate::cover::join_touching(row(0.0, 60_000).collect()), [[0.0, 0.0, 60_000.0, 1.0]]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "a sweep, not every pair");
+    // Ten rows of ten unit squares: rows first, then the rows of equal width into one block.
+    let block: Vec<_> = (0..10).flat_map(|y| row(f64::from(y), 10)).collect();
+    assert_eq!(crate::cover::join_touching(block), [[0.0, 0.0, 10.0, 10.0]]);
+    // Thirteen pieces of a 6 x 6 square join into it pair by pair; sweeping rows and columns
+    // alone would leave six pieces here, so a fill this small is joined pair by pair as before.
+    let pieces = [
+        [3, 5, 4, 6],
+        [0, 0, 2, 4],
+        [2, 0, 3, 6],
+        [0, 4, 1, 6],
+        [4, 4, 5, 5],
+        [5, 1, 6, 6],
+        [5, 0, 6, 1],
+        [4, 0, 5, 1],
+        [1, 4, 2, 6],
+        [4, 1, 5, 3],
+        [3, 0, 4, 5],
+        [4, 3, 5, 4],
+        [4, 5, 5, 6],
+    ];
+    let pieces = pieces.iter().map(|r| r.map(f64::from)).collect();
+    assert_eq!(crate::cover::join_touching(pieces), [[0.0, 0.0, 6.0, 6.0]]);
+    // Overlapping and touching join; a gap, or a different height, does not.
+    let mut kept = crate::cover::join_touching(vec![[0.0, 0.0, 2.0, 1.0], [1.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
+    kept.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+    assert_eq!(kept, [[0.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
+}
+
 #[test]
 fn clean_document_has_no_findings() {
     let content = b"BT /F1 24 Tf 100 700 Td (nothing hidden here) Tj ET\n";
