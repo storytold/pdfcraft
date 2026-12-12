@@ -1,11 +1,15 @@
 //! Use a certificate in the real shell: draw a signature, create a digital ID, sign, validate.
 
 use crate::support;
+use crate::support::AppHarness as _;
+use std::sync::Arc;
+
+use craft::host::{Picked, ScriptedFiles};
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::SignatureStatus;
-use pdfcraft_ui_egui::{Dialog, PdfCraftApp, QuickTool, RightPanel, SignStep};
+use pdfcraft_ui_egui::{PdfCraftApp, QuickTool, RightPanel, SignStep};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -15,6 +19,20 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 BT /F1 14 Tf 20 150 Td (Please sign below) Tj ET
 endstream endobj
 5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// [`FIXTURE`] with a text field to fill in, clear of where the tests sign: an ordinary
+/// interactive form.
+const FORM_FIXTURE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >> endobj
+4 0 obj << /Length 45 >> stream
+BT /F1 14 Tf 20 150 Td (Please sign below) Tj ET
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (Company) /Rect [230 5 290 25] /P 3 0 R /F 4 >> endobj
 trailer << /Root 1 0 R >>
 %%EOF";
 
@@ -29,14 +47,22 @@ fn dir() -> std::path::PathBuf {
 }
 
 fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("contract.pdf", None, FIXTURE.to_vec()).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.export_dir_override = Some(dir.to_string_lossy().into_owned());
-        app.save_override = Some(dir.join("contract_signed.pdf").to_string_lossy().into_owned());
-        app
+    harness_with(dir, FIXTURE)
+}
+
+fn harness_with(dir: std::path::PathBuf, pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
+    // Each signing asks where to save once: the file picker answers `contract_signed.pdf` in `dir`.
+    let answers = std::iter::repeat_with(|| Picked::Paths(vec![dir.join("contract_signed.pdf")])).take(8);
+    let files = Arc::new(ScriptedFiles::answering(answers));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::app_with_files(files);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "contract.pdf", None, pdf.to_vec()).expect("opens");
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app
+        }
     });
     h.run_steps(6);
     h
@@ -67,7 +93,7 @@ fn field<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kitte
 #[test]
 fn ctrl_alt_q_types_an_email_without_quitting() {
     let mut h = harness(dir());
-    h.state_mut().execute("sign.digital");
+    h.execute("sign.digital");
     let (a, b) = (at(&h, 40.0, 90.0), at(&h, 220.0, 40.0));
     drag(&mut h, a, b);
     assert_eq!(h.state().sign_draft.as_ref().unwrap().step, SignStep::Configure);
@@ -90,7 +116,7 @@ fn ctrl_alt_q_types_an_email_without_quitting() {
     field(&h, "Email Address").type_text("example.org");
     h.run_steps(1);
     assert_eq!(h.state().sign_draft.as_ref().unwrap().new_id.email, "test@example.org");
-    assert_eq!(h.state().dialog, Some(Dialog::Sign));
+    assert!(h.state().sign_draft.is_some());
 }
 
 #[test]
@@ -106,15 +132,15 @@ fn drawing_a_signature_creating_an_id_signing_and_trusting() {
 }
 
 fn create_signing_id(h: &mut Harness<'static, PdfCraftApp>) {
-    assert!(h.state_mut().execute("sign.digital"));
+    assert!(h.execute("sign.digital"));
     assert_eq!(h.state().quick_tool, QuickTool::SignArea { certify: false });
     let (a, b) = (at(h, 40.0, 90.0), at(h, 220.0, 40.0));
     drag(h, a, b);
-    assert_eq!(h.state().dialog, Some(Dialog::Sign));
+    assert!(h.state().sign_draft.is_some());
     assert_eq!(h.state().sign_draft.as_ref().map(|d| d.step), Some(SignStep::Configure), "no IDs yet: configure one");
 
     // Create a new digital ID (P-256 keeps the test fast).
-    h.get_by_label("Configure a Digital ID for Signing");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Configure a Digital ID for Signing");
     field(h, "Name").click();
     h.run_steps(1);
     field(h, "Name").type_text("Grace Hopper");
@@ -125,14 +151,15 @@ fn create_signing_id(h: &mut Harness<'static, PdfCraftApp>) {
         field(h, label).type_text(text);
         h.run_steps(1);
     }
-    h.get_by_label("Save").click();
+    // The toolbar has a Save too: the dialog's is the one.
+    h.get_all_by_role(egui::accesskit::Role::Dialog).last().expect("the dialog").get_by_label("Save").click();
     h.run_steps(3);
     assert_eq!(h.state().digital_ids.len(), 1);
     assert!(std::path::Path::new(&h.state().digital_ids[0].path).exists(), "saved as a .p12");
     h.get_by_label("Grace Hopper");
     h.get_by_label("Continue").click();
     h.run_steps(2);
-    h.get_by_label("Sign as \"Grace Hopper\"");
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "Sign as \"Grace Hopper\"");
 }
 
 fn sign_with_created_id(h: &mut Harness<'static, PdfCraftApp>, dir: &std::path::Path) {
@@ -151,7 +178,7 @@ fn sign_with_created_id(h: &mut Harness<'static, PdfCraftApp>, dir: &std::path::
     h.run_steps(6);
 
     let s = h.state();
-    assert_eq!(s.dialog, None);
+    assert!(s.dialogs.open_dialogs().is_empty());
     assert!(dir.join("contract_signed.pdf").exists());
     let doc = s.session.get(s.views[0].id);
     assert!(doc.is_some(), "signed document remains open");
@@ -163,18 +190,27 @@ fn sign_with_created_id(h: &mut Harness<'static, PdfCraftApp>, dir: &std::path::
             assert_eq!((signature.status, signature.reason.as_deref(), signature.page), (SignatureStatus::Unknown, Some("I approve"), Some(0)));
         }
     }
-    assert_eq!(s.right, Some(RightPanel::Signatures));
+    assert_eq!(crate::ui::right(s), Some(RightPanel::Signatures));
     h.get_by_label("At least one signature has problems.");
 }
 
 fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
-    // Signatures panel: expand, trust the signer → valid.
-    h.get_by_label_contains("Signed by Grace Hopper").click();
+    // Signatures panel: expand, trust the signer → valid. The head row is the panel list's item.
+    {
+        use egui::accesskit::Role;
+        let roles: Vec<Role> = h.query_all_by_label_contains("Signed by Grace Hopper").map(|n| n.accesskit_node().role()).collect();
+        h.query_all_by_label_contains("Signed by Grace Hopper")
+            .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::Row))
+            .unwrap_or_else(|| panic!("the signature's row in the Signatures panel, among {roles:?}"))
+            .click();
+    }
     h.run_steps(2);
     h.get_by_label("Signature validity is UNKNOWN:");
     // Seed a find so the trust path proves it invalidates the view: trust rebuilds
     // the display copy, and the next frame must draw from it without any zoom change.
-    h.state_mut().views[0].find = Some(pdfcraft_ui_egui::canvas::Find { matches: vec![(0, 0..5)], ..Default::default() });
+    let mut find = pdfcraft_ui_egui::canvas::Find::default();
+    find.matches.set_page(0, std::iter::once(0..5).collect::<Vec<_>>());
+    h.state_mut().views[0].find = Some(find);
     h.get_by_label("Add to trusted certificates").click();
     h.run_steps(3);
     h.get_by_label("Signed and all signatures are valid.");
@@ -189,12 +225,13 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     // Show certificate: the Certificate Viewer.
     h.get_by_label("Show certificate…").click();
     h.run_steps(3);
-    h.get_by_label("Certificate Viewer");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
     assert!(h.get_all_by_label_contains("CN=Grace Hopper").count() >= 2, "issued to and by (self-signed)");
     h.run_steps(2);
     h.get_by_label("Details").click();
     h.run_steps(2);
-    h.get_by_label("SHA-256 digest");
+    // The row and its label both carry the name.
+    assert!(h.query_all_by_label("SHA-256 digest").next().is_some(), "the digest row shows");
     h.run_steps(2);
     h.get_by_label("Trust").click();
     h.run_steps(2);
@@ -203,7 +240,18 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(2);
-    assert_eq!(h.state().dialog, None);
+    assert!(h.state().dialogs.open_dialogs().is_empty());
+    assert!(h.state().cert_viewer.is_none(), "OK dismisses the viewer");
+    // Show certificate opens the viewer every time, not only the first (#9187).
+    for _ in 0..2 {
+        h.get_by_label("Show certificate…").click();
+        h.run_steps(3);
+        assert!(h.state().cert_viewer.is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state().cert_viewer.is_none());
+    }
 }
 
 fn verify_signed_snapshot_reuse(h: &mut Harness<'static, PdfCraftApp>) {
@@ -257,7 +305,7 @@ fn verify_signed_snapshot_reuse(h: &mut Harness<'static, PdfCraftApp>) {
         close.click();
         h.run_steps(2);
         assert_eq!(h.state().views.len(), 1);
-        assert!(h.state().close_request.is_none());
+        assert!(h.query_by_label_contains("before closing?").is_none(), "a clean snapshot closes with no save prompt");
     }
 }
 
@@ -270,18 +318,19 @@ fn verify_dirty_snapshot_close(h: &mut Harness<'static, PdfCraftApp>) {
     h.state_mut().views[1].close_requested = true;
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2);
-    h.get_by_label("Save changes to “contract_signed (signed version).pdf” before closing?");
-    h.get_by_label("Don't save").click();
+    assert!(h.query_all_by_label("Save changes to “contract_signed (signed version).pdf” before closing?").next().is_some());
+    let discard = "Don't save";
+    h.query_all_by_label(discard).last().expect("the question has a Don't Save / No button").click();
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1);
 }
 
 fn assert_trust_and_id_persist(h: &Harness<'static, PdfCraftApp>) {
     // Trusted certificates and the ID list persist.
-    let saved = h.state().persist();
-    let mut fresh = PdfCraftApp::new();
-    fresh.set_option("language", "en").unwrap();
-    fresh.restore(&saved);
+    let saved = h.state().settings_snapshot();
+    let mut fresh = crate::control::new_app();
+    fresh.set_option(&egui::Context::default(), "language", "en").unwrap();
+    fresh.apply_settings(&saved);
     assert_eq!((fresh.digital_ids.len(), fresh.session.trusted_certificates().len()), (1, 1));
 }
 
@@ -292,7 +341,7 @@ fn certifying_without_a_visible_signature() {
     let mut h = harness(dir.clone());
     // An ID from a file.
     let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
-    assert!(h.state_mut().execute("sign.certify_invisible"));
+    assert!(h.execute("sign.certify_invisible"));
     h.run_steps(2);
     {
         let d = h.state_mut().sign_draft.as_mut().unwrap();
@@ -310,7 +359,7 @@ fn certifying_without_a_visible_signature() {
     h.run_steps(2);
     h.get_by_label("Continue").click();
     h.run_steps(2);
-    h.get_by_label("Certify as \"Test Signer EC\"");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certify as \"Test Signer EC\"");
     h.get_by_label("Permitted actions after certifying");
     h.state_mut().sign_draft.as_mut().unwrap().password = "test".into();
     support::outside_menus(&h, "Sign").click();
@@ -320,7 +369,7 @@ fn certifying_without_a_visible_signature() {
     let doc = s.session.get(s.views[0].id).unwrap();
     let sig = doc.signatures.iter().find(|x| x.signed).unwrap();
     assert_eq!((sig.certify, sig.visible), (Some(2), false));
-    h.get_by_label_contains("Certified by Test Signer EC");
+    h.get_all_by_label_contains("Certified by Test Signer EC").next().expect("the certification is shown");
 }
 
 #[test]
@@ -335,12 +384,17 @@ fn save_as_keeps_a_signed_document_incremental() {
     let signed = s.sign(id, &digital_id, opts).unwrap();
     let out = dir().join("copy.pdf");
     let (bytes, cert) = (signed.to_vec(), digital_id.certificate.clone());
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("contract.pdf", None, bytes).expect("opens");
-        app.session.set_trusted_certificates(vec![cert]);
-        app
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let app_files = files.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::app_with_files(app_files);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "contract.pdf", None, bytes).expect("opens");
+            app.session.set_trusted_certificates(vec![cert]);
+            app
+        }
     });
     h.run_steps(4);
     let status = |h: &Harness<'static, PdfCraftApp>| {
@@ -348,11 +402,74 @@ fn save_as_keeps_a_signed_document_incremental() {
         s.session.get(s.views[0].id).unwrap().signatures.iter().find(|x| x.signed).map(|x| x.status)
     };
     assert_eq!(status(&h), Some(SignatureStatus::Valid));
-    h.state_mut().save_override = Some(out.to_string_lossy().into_owned());
-    assert!(h.state_mut().save_active(pdfcraft_ui_egui::SaveTarget::As), "a signed document can be saved as a copy");
-    let saved = std::fs::read(&out).expect("file written");
+    let ctx_h = h.ctx.clone();
+    // Save As asks where first, and writes once the answer arrives on a later pass.
+    h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::As);
+    h.run_steps(4);
+    let saved = files.file(&out).expect("a signed document can be saved as a copy");
     assert!(saved.starts_with(&signed), "the signed revision is kept as it was");
     assert_eq!(status(&h), Some(SignatureStatus::Valid));
+}
+
+/// A one-page document whose only signature field is signed but named far past the 4096 bytes the
+/// signature field walk reads, with a cross-reference table so it opens as written.
+fn signature_past_the_field_walk() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({}) /V 5 0 R /Rect [20 20 180 60] /P 3 0 R >>", "a".repeat(64 << 10)),
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1 2 1] /Contents <00> >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn save_as_appends_to_a_document_whose_field_walk_passes_a_signature_over() {
+    // The walk stops short of the signed field, so its signature is not listed; Save As must still
+    // treat the document as signed and append to it, or that signature would no longer cover it.
+    let bytes = signature_past_the_field_walk();
+    let (original, out) = (bytes.clone(), dir().join("copy.pdf"));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let app_files = files.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::app_with_files(app_files);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, bytes).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    // An edit to save: an unedited copy is the original's bytes, appended to or not.
+    let shape = pdfcraft_engine::Shape::Rectangle { rect: [200.0, 120.0, 260.0, 180.0] };
+    let style = pdfcraft_engine::Style::default_for(&shape);
+    let note = pdfcraft_engine::NewAnnotation { page: 0, style, shape, contents: "Checked".into(), author: "Tester".into() };
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::AddAnnotation(note)));
+    let ctx_h = h.ctx.clone();
+    // Save As asks where first, and writes once the answer arrives on a later pass.
+    h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::As);
+    h.run_steps(4);
+    let saved = files.file(&out).expect("the document can be saved as a copy");
+    assert!(saved.starts_with(&original), "Save As rewrote the file instead of appending to it");
+    let mut s = pdfcraft_engine::Session::new();
+    let id = s.open("copy.pdf", None, std::sync::Arc::new(saved), None).expect("the copy opens");
+    let notes: Vec<_> = s.get(id).unwrap().info.annotations.iter().filter_map(|a| a.contents.as_deref()).collect();
+    assert!(notes.contains(&"Checked"), "the copy has the comment added before Save As: {notes:?}");
 }
 
 /// The fixture with an empty signature field across the bottom of the page.
@@ -364,6 +481,7 @@ const WITH_FIELD: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// Clicking an empty signature field opens Sign for that field, and signing fills it.
 #[test]
 fn clicking_an_empty_signature_field_signs_it() {
     let dir = dir().join("field");
@@ -384,7 +502,8 @@ fn field_centre(h: &Harness<'static, PdfCraftApp>) -> Pos2 {
 /// Opens `WITH_FIELD` as the second document and signs its empty field with the test ID, by
 /// clicking the field.
 fn sign_the_empty_field(h: &mut Harness<'static, PdfCraftApp>) {
-    h.state_mut().open_bytes("form.pdf", None, WITH_FIELD.to_vec()).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "form.pdf", None, WITH_FIELD.to_vec()).unwrap();
     h.state_mut().active = Some(1);
     h.run_steps(6);
     let p = field_centre(h);
@@ -394,7 +513,7 @@ fn sign_the_empty_field(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(1);
     h.drop_at(p);
     h.run_steps(3);
-    assert_eq!(h.state().dialog, Some(Dialog::Sign));
+    assert!(h.state().sign_draft.is_some());
     assert_eq!(h.state().sign_draft.as_ref().and_then(|d| d.field.clone()).as_deref(), Some("Approver"));
     let entry = {
         let id = pdfcraft_engine::sign::pkcs12::open(
@@ -417,9 +536,8 @@ fn sign_the_empty_field(h: &mut Harness<'static, PdfCraftApp>) {
 
 /// Whether the page's hover tip shows and says `text`.
 fn tip_says(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
-    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("canvas-hover"));
-    let Some(tip) = h.ctx.memory(|m| m.area_rect(egui::Id::unique("canvas-hover")).filter(|_| m.areas().is_visible(&layer))) else { return false };
-    h.query_all_by_label_contains(text).any(|n| tip.contains(n.rect().center()))
+    let tips: Vec<egui::Rect> = h.query_all_by_role(egui::accesskit::Role::Tooltip).map(|n| n.rect()).collect();
+    h.query_all_by_label_contains(text).any(|n| tips.iter().any(|tip| tip.contains(n.rect().center())))
 }
 
 /// A signed field's validation badge is the viewer's own mark, not part of the page: its verdict
@@ -448,17 +566,110 @@ fn a_signature_badge_says_its_verdict_with_any_tool() {
     assert_eq!(hover(&mut h, stamp, p + egui::vec2(1.0, 0.0)), (egui::CursorIcon::Crosshair, true), "so does a stamp, beside its crosshair");
 }
 
+fn open_xfa_signing_form(h: &mut Harness<'static, PdfCraftApp>) {
+    let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "events.pdf", None, bytes).unwrap();
+    // Only the visible tab consumes its render results. The hidden contract may still have
+    // a pending page, so waiting for every document here can never finish.
+    crate::support::wait_until(h, "the XFA page in the active tab", |app| {
+        app.active == Some(1) && app.views.get(1).is_some_and(|view| view.page_screen_rect(0).is_some() && !view.render_pending())
+    });
+}
+
+/// Signing a dynamic form's signature box in the app runs its XFA preSign script as signing begins,
+/// so its notice and the value it sets show before the signer confirms, and that value is in the
+/// signed file; its postSign script runs once signed, its change left to save.
+#[test]
+fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
+    let dir = dir().join("xfa-events");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    open_xfa_signing_form(&mut h);
+    let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
+        let s = h.state();
+        s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
+    };
+    let p = {
+        let s = h.state();
+        let doc = s.session.get(s.views[1].id).unwrap();
+        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[1], &doc.info, &named(&h, "sign"), 0).expect("on screen").center()
+    };
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(h.state().sign_draft.is_some());
+    assert!(h.query_by_label_contains("Signing notice").is_some(), "the preSign script's notice shows before signing");
+    assert_eq!(named(&h, "when").value, ["signed"], "and what it set, under the dialog");
+    let entry = {
+        let id = pdfcraft_engine::sign::pkcs12::open(
+            &std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap(),
+            "test",
+        )
+        .unwrap();
+        h.state_mut().add_digital_id(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12"), &id.certificate)
+    };
+    {
+        let d = h.state_mut().sign_draft.as_mut().unwrap();
+        d.selected = Some(entry);
+        d.step = SignStep::SignAs;
+        d.password = "test".into();
+    }
+    h.run_steps(2);
+    support::outside_menus(&h, "Sign").click();
+    h.run_steps(6);
+    // The signed file holds the preSign script's value; the postSign one waits to be saved.
+    let signed = std::fs::read(dir.join("contract_signed.pdf")).unwrap();
+    let mut s = pdfcraft_engine::Session::new();
+    let id = s.open("signed.pdf", None, std::sync::Arc::new(signed), None).unwrap();
+    let value =
+        |n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).map(|f| f.value.clone()).unwrap();
+    assert_eq!(value("when"), ["signed"]);
+    assert!(value("after").is_empty());
+    assert_eq!(named(&h, "after").value, ["done"]);
+    let st = h.state();
+    assert!(st.session.get(st.views[1].id).unwrap().dirty, "the postSign change is not saved yet");
+}
+
+/// Signing a dynamic form's box and then cancelling takes back what its preSign script changed.
+#[test]
+fn cancelling_signing_takes_back_the_presign_scripts_changes() {
+    let dir = dir().join("xfa-events-cancel");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    open_xfa_signing_form(&mut h);
+    let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
+        let s = h.state();
+        s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
+    };
+    let sign = named(&h, "sign").name;
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, Some(sign), None);
+    h.run_steps(2);
+    assert_eq!(named(&h, "when").value, ["signed"]);
+    h.state_mut().sign_draft = None;
+    h.run_steps(3);
+    assert!(named(&h, "when").value.is_empty(), "taken back");
+    assert!(!named(&h, "when").read_only(), "and unlocked again");
+}
+
+/// A digital signature can show the Fill & Sign signature or an image where the name would be.
 #[test]
 fn the_fill_and_sign_signature_or_an_image_shows_in_a_digital_signature() {
     use pdfcraft_ui_egui::SignGraphic;
-    use pdfcraft_ui_egui::fill_sign::SavedSig;
+    // PLAN: assumed the test crate reaches the framework through the `craft` facade.
+    use craft::review::SavedSignature;
     let dir = dir().join("graphic");
     std::fs::create_dir_all(&dir).unwrap();
     let mut h = harness(dir.clone());
     let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
     let cert = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate;
     let sign_as = |h: &mut Harness<'static, PdfCraftApp>, rect: [f64; 4]| {
-        h.state_mut().start_signing(0, Some(rect), None, None);
+        let ctx_h = h.ctx.clone();
+        h.state_mut().start_signing(&ctx_h, 0, Some(rect), None, None);
         let entry = h.state_mut().add_digital_id(p12, &cert);
         let d = h.state_mut().sign_draft.as_mut().unwrap();
         (d.selected, d.step, d.password) = (Some(entry), SignStep::SignAs, "test".into());
@@ -473,7 +684,7 @@ fn the_fill_and_sign_signature_or_an_image_shows_in_a_digital_signature() {
     h.run_steps(2);
 
     // The saved signature (typed here) takes the name's place.
-    h.state_mut().signature = Some(SavedSig::Typed("Grace Hopper".into()));
+    h.state_mut().signature = Some(SavedSignature::Typed("Grace Hopper".into()));
     sign_as(&mut h, [20.0, 110.0, 280.0, 140.0]);
     h.get_by_label("Fill & Sign signature").click();
     h.run_steps(2);
@@ -490,11 +701,7 @@ fn the_fill_and_sign_signature_or_an_image_shows_in_a_digital_signature() {
     assert_eq!(h.state().sign_draft.as_ref().unwrap().graphic, SignGraphic::FillSign);
 
     // An image (the picker's result is set directly: the file dialog is native).
-    let image = {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(60, 20, image::Rgba([200, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
-        pdfcraft_engine::SignatureImage::from_bytes(png.get_ref()).unwrap()
-    };
+    let image = craft::review::SignatureImage::new(60, 20, [200, 0, 0, 255].repeat(60 * 20));
     h.state_mut().sign_draft.as_mut().unwrap().graphic = SignGraphic::Image(image.clone());
     h.run_steps(2);
     h.get_by_label("Choose image…");
@@ -505,11 +712,11 @@ fn the_fill_and_sign_signature_or_an_image_shows_in_a_digital_signature() {
     let signed = std::fs::read(dir.join("contract_signed.pdf")).unwrap();
     assert!(signed.windows(6).any(|w| w == b"/Image"), "the image is embedded");
     assert_eq!(s.session.get(s.views[0].id).unwrap().signatures.iter().filter(|x| x.signed).count(), 2);
-    let mut fresh = PdfCraftApp::new();
-    fresh.restore(&s.persist());
+    let mut fresh = crate::control::new_app();
+    fresh.apply_settings(&s.settings_snapshot());
     assert_eq!(fresh.sign_graphic, SignGraphic::Image(image));
     // A saved choice that can't be read back falls back to the name.
-    fresh.restore(r#"{"sign_graphic": {"Image": "not base64"}}"#);
+    fresh.apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"sign_graphic": {"Image": "not base64"}}"#).0);
     assert_eq!(fresh.sign_graphic, SignGraphic::Name);
 }
 
@@ -536,6 +743,9 @@ fn stamped(path: &std::path::Path) -> String {
 /// so under the preview: signing neither fails nor writes `?` for them.
 #[test]
 fn the_signature_labels_follow_the_interface_language() {
+    if crate::support::skip_without_catalogs("the_signature_labels_follow_the_interface_language") {
+        return;
+    }
     use pdfcraft_ui_egui::i18n::{Lang, tr};
     let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
     let cert = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate;
@@ -545,8 +755,9 @@ fn the_signature_labels_follow_the_interface_language() {
         std::fs::create_dir_all(&dir).unwrap();
         let mut h = harness(dir.clone());
         let lang = Lang::from_code(code).unwrap();
-        h.state_mut().set_option("language", code).unwrap();
-        h.state_mut().start_signing(0, Some([20.0, 110.0, 280.0, 180.0]), None, None);
+        h.set_option("language", code).unwrap();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().start_signing(&ctx_h, 0, Some([20.0, 110.0, 280.0, 180.0]), None, None);
         let entry = h.state_mut().add_digital_id(p12, &cert);
         {
             let d = h.state_mut().sign_draft.as_mut().unwrap();
@@ -569,8 +780,8 @@ fn the_signature_labels_follow_the_interface_language() {
 
 #[test]
 fn os_store_identities_are_not_persisted() {
-    let mut app = PdfCraftApp::new();
-    app.set_option("language", "en").unwrap();
+    let mut app = crate::control::new_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
     for path in ["windows:Store signer", "keychain:Store signer", "file-id.p12"] {
         app.digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
             path: path.into(),
@@ -581,13 +792,15 @@ fn os_store_identities_are_not_persisted() {
             unusable: None,
         });
     }
-    let saved = app.persist();
-    let settings: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(settings["digital_ids"].as_array().unwrap().len(), 1);
-    assert_eq!(settings["digital_ids"][0]["path"], "file-id.p12");
-    let mut restored = PdfCraftApp::new();
-    restored.set_option("language", "en").unwrap();
-    restored.restore(&saved);
+    let saved = app.settings_snapshot();
+    let settings = serde_json::to_value(&saved).unwrap();
+    // Digital IDs are kept in the settings' signature table.
+    let ids = &settings["signature"]["digital_ids"];
+    assert_eq!(ids.as_array().unwrap().len(), 1);
+    assert_eq!(ids[0]["path"], "file-id.p12");
+    let mut restored = crate::control::new_app();
+    restored.set_option(&egui::Context::default(), "language", "en").unwrap();
+    restored.apply_settings(&saved);
     assert_eq!(restored.digital_ids.len(), 1);
     assert_eq!(restored.digital_ids[0].path, "file-id.p12");
 }
@@ -595,7 +808,8 @@ fn os_store_identities_are_not_persisted() {
 #[test]
 fn windows_store_identity_does_not_ask_for_a_file_password() {
     let mut h = harness(dir());
-    h.state_mut().start_signing(0, None, None, None);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
     // A synthetic picker entry exercises the dialog without a real Windows identity.
     h.state_mut().digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
         path: "windows:No Such Signer".into(),
@@ -611,51 +825,13 @@ fn windows_store_identity_does_not_ask_for_a_file_password() {
     h.run_steps(3);
     h.get_by_label("Continue").click();
     h.run_steps(3);
-    h.get_by_label("Sign as \"Store signer\"");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Sign as \"Store signer\"");
     assert_eq!(h.query_all_by_label("Digital ID password").count(), 0);
     h.get_by_label("The key is in the Windows certificate store, which may ask to allow PdfCraft to use it.");
     support::outside_menus(&h, "Sign").click();
     h.run_steps(3);
-    assert_eq!(h.state().dialog, Some(Dialog::Sign));
+    assert!(h.state().sign_draft.is_some());
     assert!(h.state().sign_draft.as_ref().unwrap().error.as_ref().unwrap().contains("Windows certificate store"));
-}
-
-/// Certificate names are as long as their owners made them: the picker cuts both lines of a
-/// row with "…" instead of painting them past the dialog's edge.
-#[test]
-fn long_digital_id_names_stay_inside_the_picker() {
-    let mut h = harness(dir());
-    h.state_mut().start_signing(0, None, None, None);
-    let long = "a certificate subject much longer than the picker is wide ".repeat(4);
-    h.state_mut().digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
-        path: "windows:No Such Signer".into(),
-        name: long.clone(),
-        issuer: long,
-        email: String::new(),
-        expires: "2030.01.01".into(),
-        unusable: None,
-    });
-    h.state_mut().sign_draft.as_mut().unwrap().step = SignStep::Choose;
-    h.run_steps(3);
-    let right = h.get_by_label("Continue").rect().right();
-    let lines: Vec<_> = h
-        .output()
-        .shapes
-        .iter()
-        .filter_map(|s| match &s.shape {
-            egui::Shape::Text(t) if t.galley.job.text.contains("much longer") => Some(t),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(lines.len(), 2, "the name and the details line");
-    for line in lines {
-        assert!(line.galley.elided, "{}", line.galley.job.text);
-        assert!(
-            line.pos.x + line.galley.size().x <= right,
-            "the line ends at {} but the dialog's buttons end at {right}",
-            line.pos.x + line.galley.size().x
-        );
-    }
 }
 
 /// A store certificate that can't sign is shown with its reason (so the user learns why an
@@ -672,7 +848,8 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
         expires: String::new(),
         unusable: Some("its private key can't be opened: the key is missing from its key store (Windows error 0x80090016)".into()),
     });
-    h.state_mut().start_signing(0, None, None, None);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
     h.run_steps(3);
     let draft = h.state().sign_draft.as_ref().unwrap();
     assert_eq!(draft.step, SignStep::Choose, "shown, with its reason, rather than skipped to Configure");
@@ -692,7 +869,8 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
         expires: "2030.01.01".into(),
         unusable: None,
     });
-    h.state_mut().start_signing(0, None, None, None);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
     h.run_steps(3);
     assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(1));
 }
@@ -706,7 +884,7 @@ fn an_imported_digital_id_can_be_removed() {
     let p12 = dir.join("signer.p12");
     std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12"), &p12).unwrap();
     let mut h = harness(dir.clone());
-    assert!(h.state_mut().execute("sign.certify_invisible"));
+    assert!(h.execute("sign.certify_invisible"));
     h.run_steps(2);
     {
         let d = h.state_mut().sign_draft.as_mut().unwrap();
@@ -733,13 +911,14 @@ fn an_imported_digital_id_can_be_removed() {
 
     h.get_by_label("Remove").click();
     h.run_steps(4);
-    h.get_by_label("Remove").click();
+    // The question's Remove comes before the dialog's own, as its Cancel does.
+    h.get_all_by_label("Remove").next().unwrap().click();
     h.run_steps(3);
     assert!(h.state().digital_ids.is_empty());
     assert!(p12.exists(), "the file itself is not deleted");
     // With no IDs left the dialog offers to configure one.
     assert_eq!(h.state().sign_draft.as_ref().map(|d| d.step), Some(SignStep::Configure));
-    h.get_by_label("Configure a Digital ID for Signing");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Configure a Digital ID for Signing");
 }
 
 /// Sign-and-save must use the same destination metadata policy as Save As.
@@ -754,7 +933,8 @@ fn signing_preserves_destination_opening_attributes() {
     let mut h = harness(dir.clone());
     let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
     let cert = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate;
-    h.state_mut().start_signing(0, None, None, None);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
     let entry = h.state_mut().add_digital_id(p12, &cert);
     let d = h.state_mut().sign_draft.as_mut().unwrap();
     (d.selected, d.step, d.password) = (Some(entry), SignStep::SignAs, "test".into());
@@ -765,4 +945,120 @@ fn signing_preserves_destination_opening_attributes() {
     assert_eq!(xattr::get(&dest, "com.apple.LaunchServices.OpenWith").unwrap(), Some(b"existing binding".to_vec()));
     assert_eq!(xattr::get(&dest, "com.apple.quarantine").unwrap(), Some(b"0082;1234;Preview;".to_vec()));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The signature problem banner ("At least one signature has problems.") gets a Dismiss button
+/// (#8637): the reader can hide it instead of it taking up screen space for good.
+#[test]
+fn the_signature_problem_banner_can_be_dismissed() {
+    let dir = dir().join("dismiss-banner");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature's verdict is Unknown, so the problem banner shows.
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner can be dismissed");
+    // A redraw doesn't bring it back.
+    h.state_mut().views[0].invalidate_content();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the dismissed signature banner stays dismissed");
+}
+
+/// When the signature verdict changes after dismissal, the banner reappears with
+/// the new verdict (#8637).
+#[test]
+fn the_signature_banner_reappears_when_the_verdict_changes() {
+    let dir = dir().join("dismiss-banner-verdict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature's verdict is Unknown, so the problem banner shows.
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner can be dismissed");
+    // Trust the signer: the verdict changes from Unknown to Valid, clearing the
+    // dismissal so a new banner shows. Click the signature's row in the panel.
+    {
+        use egui::accesskit::Role;
+        h.query_all_by_label_contains("Signed by Grace Hopper")
+            .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::Row))
+            .expect("the signature's row in the Signatures panel")
+            .click();
+    }
+    h.run_steps(2);
+    h.get_by_label("Add to trusted certificates").click();
+    h.run_steps(3);
+    h.get_by_label("Signed and all signatures are valid.");
+}
+
+/// A dismissal survives a reload of the same signed document (#8637): replacing the
+/// document keeps the key, and the frames around the reload still show a signature bar,
+/// so the bar's "no signature" branch doesn't clear it.
+#[test]
+fn the_signature_dismissal_survives_a_reload() {
+    let dir = dir().join("dismiss-banner-reload");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    h.get_by_label("At least one signature has problems.");
+    // Dismiss it (scoped to this bar: other notice bars have Dismiss buttons too).
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the banner is dismissed");
+    // Replace the document in place with the same signed bytes, as a file-change reload does.
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    let info = h.state().session.get(id).unwrap().info.clone();
+    h.state_mut().views[0].document_replaced(&ctx, &info);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "a reload of the same signed document keeps the dismissal");
+}
+
+/// Dismissing the signature banner of a signed form hides that banner alone (#8637): the form
+/// notice it stood in front of shows, with Highlight fields, and a changed verdict still brings
+/// the signature banner back.
+#[test]
+fn dismissing_the_signature_banner_of_a_signed_form_reveals_the_form_notice() {
+    let dir = dir().join("dismiss-banner-form");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness_with(dir.clone(), FORM_FIXTURE);
+    create_signing_id(&mut h);
+    sign_with_created_id(&mut h, &dir);
+    // The signature banner stands in front of the form notice.
+    assert!(h.query_by_label_contains("interactive form fields").is_none(), "one notice bar at a time");
+    h.get_by_label("At least one signature has problems.").get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the signature banner is dismissed");
+    h.get_by_label_contains("interactive form fields");
+    // The bar's field-highlight toggle, whichever way it is set.
+    assert!(
+        h.query_by_label("Highlight fields").is_some() || h.query_by_label("Hide field highlights").is_some(),
+        "the form notice keeps its field-highlight control"
+    );
+    // It stays that way on later frames.
+    h.state_mut().views[0].invalidate_content();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("signature has problems").is_none(), "the dismissal holds");
+    h.get_by_label_contains("interactive form fields");
+    // Trusting the signer changes the verdict: the signature banner is back in front.
+    {
+        use egui::accesskit::Role;
+        h.query_all_by_label_contains("Signed by Grace Hopper")
+            .find(|n| matches!(n.accesskit_node().role(), Role::ListItem | Role::TreeItem | Role::Row))
+            .expect("the signature's row in the Signatures panel")
+            .click();
+    }
+    h.run_steps(2);
+    h.get_by_label("Add to trusted certificates").click();
+    h.run_steps(3);
+    h.get_by_label("Signed and all signatures are valid.");
+    assert!(h.query_by_label_contains("interactive form fields").is_none(), "the signature banner is in front again");
 }

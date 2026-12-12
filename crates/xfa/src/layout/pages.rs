@@ -2,9 +2,48 @@
 use super::EMBED_COPIED;
 use super::items::{Item, Page, UNDERLINE_DROP};
 use super::{
-    Block, Border, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, PAGE_COUNT_MARK, PageRole, Para, Rc, Rect,
-    SomIndices, XfaError, text,
+    Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
+    PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
+
+/// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
+#[derive(Clone, Copy)]
+pub(super) struct TargetKeys<'a> {
+    raw: &'a str,
+    leaf: &'a str,
+    /// The last part is an `#id` (`#PA1`, `pageSet.#PA1`): only an `id` matches. In
+    /// `#pageSet.Page3[0]` the `#` starts a SOM path and the last part is a name.
+    by_id: bool,
+}
+
+impl<'a> TargetKeys<'a> {
+    pub(super) fn of(target: &'a str) -> Option<Self> {
+        let raw = target.trim().trim_start_matches('#');
+        let last = target.trim().rsplit('.').next().unwrap_or(raw).trim();
+        let by_id = last.starts_with('#');
+        let leaf = last.split('[').next().unwrap_or(last).trim().trim_start_matches('#');
+        (!leaf.is_empty()).then_some(TargetKeys { raw, leaf, by_id })
+    }
+
+    /// Whether an object with this `name` and `id` is the one named. A plain name also matches
+    /// an `id`, as a name-only lookup would miss an object that has only an id.
+    pub(super) fn names(&self, name: Option<&str>, id: Option<&str>) -> bool {
+        [self.leaf, self.raw].iter().any(|k| id == Some(k) || (!self.by_id && name == Some(k)))
+    }
+}
+
+/// Where a break moves the flow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Dest {
+    /// The next content area, or a new page after the last.
+    Next,
+    /// A new page, of the page area untargeted pages use.
+    Page,
+    /// A new page of page area `0`.
+    PageOf(usize),
+    /// Content area `1` of page area `0`: later on this page when it is one, else a new page.
+    Content(usize, usize),
+}
 
 impl Layouter<'_> {
     pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
@@ -14,17 +53,43 @@ impl Layouter<'_> {
         }
     }
 
+    /// Say once when `c`'s `relevant` names a view other than print, which is drawn as if it
+    /// didn't: for drawn objects, flowed subforms and table rows alike.
+    pub(super) fn warn_other_views(&mut self, c: &Common) {
+        if let Some(other) = &c.relevant_other {
+            self.warn_once(format!("the form limits some objects to views other than print (relevant \"{other}\"); they are drawn as if it didn't"));
+        }
+    }
+
     fn page_no(&self) -> usize {
         self.pages.len()
     }
 
     /// The text an embedded field `id` shows, at most `max` bytes of a field value (the page
-    /// number and count are a few bytes; the text layout cuts them).
+    /// number and count are a few bytes; the text layout cuts them): its first instance's.
     pub(super) fn embed(&self, id: &str, max: usize) -> String {
+        self.embed_in(id, max, "")
+    }
+
+    /// [`Self::embed`] in text laid out at `scope` (the SOM of what holds it): a field in a
+    /// repeating subform shows the value of the instance the text is in, the one whose data path
+    /// takes the instance numbers `scope` gives the same names.
+    pub(super) fn embed_in(&self, id: &str, max: usize, scope: &str) -> String {
         let v = match self.tpl.page_roles.iter().find(|(i, _)| i == id).map(|(_, r)| *r) {
             Some(PageRole::Number) => self.page_no().to_string(),
             Some(PageRole::Count) => PAGE_COUNT_MARK.to_string(),
-            None => self.values.get(id).map(|v| text::prefix(v, max).to_string()).unwrap_or_default(),
+            None => match self.values.get(id) {
+                None => String::new(),
+                Some(src) => {
+                    let at = super::common::instance_path(&src.path, &data_path(self.tpl, scope));
+                    let shown = if at == src.path {
+                        std::borrow::Cow::Borrowed(src.value.as_str())
+                    } else {
+                        std::borrow::Cow::Owned(src.shown(super::common::data_value(self.data, &at)))
+                    };
+                    text::prefix(&shown, max).to_string()
+                }
+            },
         };
         #[cfg(test)]
         EMBED_COPIED.with(|c| c.set(c.get().saturating_add(v.len() as u64)));
@@ -39,12 +104,33 @@ impl Layouter<'_> {
         Ok(())
     }
 
+    /// `TooLarge` once the draw phase has laid out far more text than a real form does.
+    pub(super) fn check_drawn_chars(&self) -> Result<(), XfaError> {
+        if self.drawn_chars.get() > MAX_DRAW_CHARS {
+            return Err(XfaError::TooLarge("the form draws far more text than the reader lays out".into()));
+        }
+        Ok(())
+    }
+
+    /// Put `item` on the last page, shown where what it is inside is shown ([`Self::views`]): a
+    /// field's widget carries that itself, anything else drawn only on screen or only in print
+    /// goes in an [`Item::Only`], and what shows nowhere isn't put at all.
     pub(super) fn push(&mut self, item: Item) -> Result<(), XfaError> {
         self.check_measures()?;
         self.items += 1;
         if self.items > MAX_ITEMS {
             return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
         }
+        let views = self.views;
+        let item = match item {
+            Item::Widget(mut w) => {
+                w.views = views;
+                Item::Widget(w)
+            }
+            other if views == Views::ALL => other,
+            _ if !views.any() => return Ok(()),
+            other => Item::Only { views, item: Box::new(other) },
+        };
         if let Some(p) = self.pages.last_mut() {
             p.items.push(item);
         }
@@ -67,10 +153,79 @@ impl Layouter<'_> {
 
     // ───────────────────────────────────────────────────────────────────────── pages
 
+    /// Find the `pageArea` index matching a `target` attribute (by `name` or `#id`, or the final
+    /// SOM segment), preferring an area whose `occur_max` is not yet exhausted.
+    pub(super) fn find_page_area(&self, target: &str) -> Option<usize> {
+        let keys = TargetKeys::of(target)?;
+        (0..self.areas.len()).find(|&i| {
+            let Some(area) = self.areas.get(i) else { return false };
+            keys.names(area.name.as_deref(), area.id.as_deref()) && self.area_left(i)
+        })
+    }
+
+    /// Whether page area `idx` may start another page (its `occur max` is not used up).
+    pub(super) fn area_left(&self, idx: usize) -> bool {
+        self.areas.get(idx).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(idx).is_some_and(|u| *u < m)))
+    }
+
+    /// Remember an explicit break target for later untargeted pages. A later explicit break
+    /// replaces it. An `overflow` target may hide it while that subform is open; it returns
+    /// afterwards unless a later explicit break replaced the overflow.
+    pub(super) fn select_break_area(&mut self, idx: usize) {
+        self.preferred_area = Some(idx);
+        self.preferred_epoch = self.preferred_epoch.saturating_add(1);
+    }
+
     pub(super) fn new_page(&mut self) -> Result<(), XfaError> {
-        let idx =
-            (0..self.areas.len()).find(|&i| self.areas[i].occur_max.is_none_or(|m| self.uses[i] < m)).unwrap_or(self.areas.len().saturating_sub(1));
+        let idx = self
+            .preferred_area
+            .filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
+            .or_else(|| {
+                (0..self.areas.len())
+                    .find(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
+            })
+            .unwrap_or(self.areas.len().saturating_sub(1));
         self.new_page_of(idx)
+    }
+
+    /// Replace the current page when nothing from the flow has been placed on it yet and a
+    /// subform's `breakBefore` targets a different `pageArea` `idx`, entering its content area
+    /// `content` before the open subforms take their top margins there.
+    pub(super) fn switch_empty_page(&mut self, idx: usize, content: usize) -> Result<(), XfaError> {
+        if let Some(c) = &self.cur
+            && let Some(u) = self.uses.get_mut(c.area)
+        {
+            *u = u.saturating_sub(1);
+        }
+        if let Some(old) = self.pages.pop() {
+            self.items = self.items.saturating_sub(old.items.len());
+        }
+        self.fields = self.page_fields;
+        for name in self.page_taken.drain(..) {
+            self.taken.remove(&name);
+        }
+        for (name, previous) in self.page_names.drain() {
+            if let Some(count) = previous {
+                self.names.insert(name, count);
+            } else {
+                self.names.remove(&name);
+            }
+        }
+        self.new_page_of(idx)?;
+        if content > 0 {
+            self.enter_content(content);
+        }
+        let (rect, y, _) = self.cursor();
+        let mut room = (rect.bottom() - y).max(0.0);
+        for i in 0..self.frames.len() {
+            let Some(mark) = self.flow_mark() else { break };
+            let Some(f) = self.frames.get_mut(i) else { break };
+            f.part = mark;
+            let top = f.margin.top.max(0.0).min(room);
+            room = (room - top).max(0.0);
+            self.advance(top);
+        }
+        Ok(())
     }
 
     /// Once the body has been laid out, give every page area that has been used fewer times than
@@ -87,6 +242,7 @@ impl Layouter<'_> {
 
     /// Start a page from page area `idx`.
     fn new_page_of(&mut self, idx: usize) -> Result<(), XfaError> {
+        let old_area = self.cursor().0;
         if self.pages.len() >= MAX_PAGES {
             return Err(XfaError::TooLarge(format!("the form lays out to more than {MAX_PAGES} pages")));
         }
@@ -97,30 +253,74 @@ impl Layouter<'_> {
         if let Some(u) = self.uses.get_mut(idx) {
             *u += 1;
         }
-        self.pages.push(Page { width: area.width, height: area.height, items: Vec::new() });
+        self.pages.push(Page { width: area.width, height: area.height, items: Vec::new(), area: area.name.clone() });
         let content = area.content.first().copied().unwrap_or(Rect::new(0.0, 0.0, area.width, area.height));
         self.cur = Some(Cursor { area: idx, content: 0, rect: content, y: content.y, placed: false });
-        // Master page content: positioned draws and fields.
-        let ctx = Ctx { font: Font::default(), para: Para::default(), som: area.name.clone().map(|n| format!("{n}[0]")).unwrap_or_default() };
+        self.refresh_frame_widths(old_area);
+        self.page_fields = self.fields;
+        self.page_names.clear();
+        self.page_taken.clear();
+        // Master page content: positioned draws and fields. The page area's own SOM index counts
+        // the pages made from it, so a field repeated on each page (a page number, an office-use
+        // box) has a path of its own per page rather than every page sharing `[0]`.
+        let instance = self.uses.get(idx).map_or(0, |u| u.saturating_sub(1));
+        let ctx =
+            Ctx { font: Font::default(), para: Para::default(), som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default() };
         let page_rect = Rect::new(0.0, 0.0, area.width, area.height);
-        let sibs = SomIndices::of(&area.items);
-        for (i, item) in area.items.iter().enumerate() {
-            self.draw_positioned_child(item, page_rect, &ctx, 1, sibs.at(i))?;
-        }
-        Ok(())
+        // What scripts set on this page's master content (a button hidden on this page only) goes
+        // on a copy of it for this page; other pages keep the template's.
+        let prefix = format!("{}.", ctx.som);
+        let copy =
+            self.overrides.filter(|ov| !ctx.som.is_empty() && ov.presence.keys().chain(ov.access.keys()).any(|k| k.starts_with(&prefix))).map(|ov| {
+                let mut copy = area.items.clone();
+                crate::script::apply_overrides_to(&mut copy, &ctx.som, ov, 1);
+                let copy = Rc::new(copy);
+                self.master_copies.push(Rc::clone(&copy));
+                copy
+            });
+        let items: &[Node] = copy.as_deref().map_or(&area.items, Vec::as_slice);
+        let sibs = SomIndices::of(items);
+        // The master page's own objects: shown where they say, whatever the body was drawing
+        // when it needed this page.
+        let body = std::mem::replace(&mut self.views, Views::ALL);
+        let drawn = items.iter().enumerate().try_for_each(|(i, item)| self.draw_positioned_child(item, page_rect, &ctx, 1, sibs.at(i)));
+        self.views = body;
+        drawn
     }
 
     /// Move to the next content area, or the next page.
     pub(super) fn next_area(&mut self) -> Result<(), XfaError> {
-        if let Some(c) = &self.cur
-            && let Some(area) = self.areas.get(c.area)
-            && let Some(next) = area.content.get(c.content + 1).copied()
-        {
-            let i = c.content + 1;
-            self.cur = Some(Cursor { area: c.area, content: i, rect: next, y: next.y, placed: false });
+        let next = self.cur.as_ref().map(|c| c.content.saturating_add(1));
+        if next.is_some_and(|i| self.enter_content(i)) {
             return Ok(());
         }
         self.new_page()
+    }
+
+    /// Move to content area `i` of the current page, from its top; `false` when the page has no
+    /// such area.
+    pub(super) fn enter_content(&mut self, i: usize) -> bool {
+        let Some(c) = &self.cur else { return false };
+        let Some(next) = self.areas.get(c.area).and_then(|a| a.content.get(i)).copied() else { return false };
+        let old_area = c.rect;
+        self.cur = Some(Cursor { area: c.area, content: i, rect: next, y: next.y, placed: false });
+        self.refresh_frame_widths(old_area);
+        true
+    }
+
+    /// Refresh outer frames before their children, preserving each parent's available width
+    /// and margins. A fixed-width frame keeps its position. Raw area moves (a split block) keep
+    /// their existing lost-border bookkeeping.
+    fn refresh_frame_widths(&mut self, old_area: Rect) {
+        let area = self.cursor().0;
+        if area == old_area {
+            return;
+        }
+        let mut available = (area.x, area.w);
+        for frame in &mut self.frames {
+            frame.fit_width(available);
+            available = frame.inner_width();
+        }
     }
 
     /// The current content area, how far down it the flow is, and whether anything has been
@@ -139,7 +339,7 @@ impl Layouter<'_> {
     }
 
     /// Whether the flow is still in the content area `m` was taken in.
-    fn on_area(&self, m: &FlowMark) -> bool {
+    pub(super) fn on_area(&self, m: &FlowMark) -> bool {
         self.pages.len() == m.page && self.cur.as_ref().is_some_and(|c| c.area == m.area && c.content == m.content)
     }
 
@@ -157,10 +357,24 @@ impl Layouter<'_> {
     /// otherwise run past its bottom, out of its border. `to_page` moves to a new page instead (a
     /// child's own page break), which breaks the subforms around it the same way.
     pub(super) fn break_frames(&mut self, need: f64, to_page: bool) -> Result<(), XfaError> {
+        self.break_frames_to(need, to_page, None)
+    }
+
+    pub(super) fn break_frames_to(&mut self, need: f64, to_page: bool, target_area: Option<usize>) -> Result<(), XfaError> {
+        let dest = match target_area {
+            Some(idx) => Dest::PageOf(idx),
+            None if to_page => Dest::Page,
+            None => Dest::Next,
+        };
+        self.break_frames_into(need, dest)
+    }
+
+    /// [`Self::break_frames`] to `dest`.
+    pub(super) fn break_frames_into(&mut self, need: f64, dest: Dest) -> Result<(), XfaError> {
         let (rect, mut y, _) = self.cursor();
         let page = self.pages.len().saturating_sub(1);
         let here: Vec<bool> = self.frames.iter().map(|f| self.on_area(&f.part)).collect();
-        let filled: Vec<bool> = self.frames.iter().map(|f| self.has_items_from(page, f.part.items)).collect();
+        let filled: Vec<bool> = self.frames.iter().map(|f| f.held || self.has_items_from(page, f.part.items)).collect();
         for ((f, here), filled) in self.frames.iter_mut().zip(here).zip(filled).rev() {
             y = (y + f.margin.bottom).min(rect.bottom());
             if !here {
@@ -169,23 +383,47 @@ impl Layouter<'_> {
                 f.parts.push((page, f.part.items, Rect::new(f.x, f.part.y, f.w, y - f.part.y)));
             }
         }
-        if to_page {
-            self.new_page()?;
-        } else {
-            self.next_area()?;
-        }
+        self.move_to(dest)?;
         let (rect, y, _) = self.cursor();
         let mut room = (rect.bottom() - y - need).max(0.0);
         for i in 0..self.frames.len() {
             let Some(mark) = self.flow_mark() else { break };
             let Some(f) = self.frames.get_mut(i) else { break };
             f.part = mark;
+            f.held = false;
             // `max` before `min`: a NaN margin counts as none and leaves `room` a number.
             let top = f.margin.top.max(0.0).min(room);
             room = (room - top).max(0.0);
             self.advance(top);
         }
         Ok(())
+    }
+
+    /// Move the flow to `dest`, leaving frames as they are.
+    pub(super) fn move_to(&mut self, dest: Dest) -> Result<(), XfaError> {
+        match dest {
+            Dest::Next => self.next_area(),
+            Dest::Page => self.new_page(),
+            Dest::PageOf(idx) => self.new_page_of(idx),
+            Dest::Content(idx, i) => {
+                let later_here = self.cur.as_ref().is_some_and(|c| c.area == idx && i > c.content);
+                if !(later_here && self.enter_content(i)) {
+                    self.new_page_of(idx)?;
+                    // A page area's first content area is where a new page starts already.
+                    if i > 0 {
+                        self.enter_content(i);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The bottom margins of the flowed subforms being laid out, which a break leaves below their
+    /// content ([`Self::break_frames`]).
+    pub(super) fn frames_bottom(&self) -> f64 {
+        // `max` first: a NaN margin counts as none.
+        self.frames.iter().map(|f| f.margin.bottom.max(0.0)).sum()
     }
 
     /// Close flowed subform `f` once its content is placed: its last part ends where the flow
@@ -204,7 +442,7 @@ impl Layouter<'_> {
         let page = self.pages.len().saturating_sub(1);
         if !self.on_area(&f.part) {
             f.lost = true;
-        } else if self.has_items_from(page, f.part.items) && end - f.part.y >= 0.01 {
+        } else if (f.held || self.has_items_from(page, f.part.items)) && end - f.part.y >= 0.01 {
             f.parts.push((page, f.part.items, Rect::new(f.x, f.part.y, f.w, end - f.part.y)));
         }
         if f.lost {
@@ -220,7 +458,7 @@ impl Layouter<'_> {
 
     /// Draw border `b` round `rect` on page `page` (an index), under what that page got from item
     /// `at` on.
-    fn insert_border(&mut self, b: &Border, rect: Rect, page: usize, at: usize) -> Result<(), XfaError> {
+    pub(super) fn insert_border(&mut self, b: &Border, rect: Rect, page: usize, at: usize) -> Result<(), XfaError> {
         let before = self.pages.last().map_or(0, |p| p.items.len());
         self.draw_border(b, rect)?;
         let drawn: Vec<Item> = match self.pages.last_mut() {
