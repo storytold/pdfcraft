@@ -173,7 +173,8 @@ pub(crate) fn sign_tab_on_page(field: Rect, page: Rect, label_width: f32) -> Opt
     sign_tab_layout(field.intersect(page), label_width)
 }
 
-/// Run a push button's action (the ones that need no JavaScript engine).
+/// Run a push button's action (the ones that need no JavaScript engine). `keys` are the modifier
+/// keys the click was made with, which a script reads.
 pub(super) fn run_button(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -181,6 +182,7 @@ pub(super) fn run_button(
     name: &str,
     identity: u64,
     action: pdfcraft_engine::form_scripts::ButtonAction,
+    keys: pdfcraft_engine::js::Keys,
 ) {
     use pdfcraft_engine::form_scripts::ButtonAction as B;
     let pages = app.session.get(app.views[index].id).map_or(0, |d| d.info.pages.len());
@@ -260,7 +262,7 @@ pub(super) fn run_button(
         B::ImportIcon => app.choose_field_image_target(app.views[index].id, name, Some(identity)),
         B::Script(js) => {
             let id = app.views[index].id;
-            app.run_button_script_target(ctx, id, name, Some(identity), &js);
+            app.run_button_script_target(ctx, id, name, Some(identity), &js, keys);
         }
     }
 }

@@ -523,7 +523,7 @@ impl PdfCraftApp {
             && generation(self) == before
             && let Some(view) = self.views.get_mut(i)
         {
-            view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
+            view.session.forms.triggers.retain(|(_, t, _)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
         }
         // After the queued edit: a value typed into the field the focus left has been taken (and
         // its change has run the field's exit) before the focus scripts run.
@@ -928,13 +928,13 @@ impl PdfCraftApp {
         let Some(view) = self.views.get_mut(i) else { return };
         let triggers = std::mem::take(&mut view.session.forms.triggers);
         let id = view.id;
-        for ((name, object, widget), trigger) in triggers {
+        for ((name, object, widget), trigger, keys) in triggers {
             // The field being edited as it was, so a script changing it shows in its editor
             // while a draft the user already typed into is kept (as `run_focus_scripts` does).
             let before: Option<(String, Vec<String>)> = self.views.get(i).and_then(|v| v.session.forms.focus.as_ref()).and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            match self.session.field_trigger_target(id, &name, Some(object), widget, trigger) {
+            match self.session.field_trigger_target(id, &name, Some(object), widget, trigger, keys) {
                 Ok(changed) => {
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
@@ -1751,7 +1751,7 @@ mod revert_draft_tests {
             let text = if typed { "typed" } else { "old" };
             app.views[0].session.forms.focus = Some(Focus { text: text.into(), picked: vec!["old".into()], ..focus("") });
             let hot = ("hot".to_string(), pdfcraft_engine::js::field_object_id(hot), 0);
-            app.views[0].session.forms.triggers.push((hot, pdfcraft_engine::FieldTrigger::MouseEnter));
+            app.views[0].session.forms.triggers.push((hot, pdfcraft_engine::FieldTrigger::MouseEnter, Default::default()));
             app.run_field_triggers(&egui::Context::default(), 0);
             assert_eq!(app.views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(shown), "typed: {typed}");
         }

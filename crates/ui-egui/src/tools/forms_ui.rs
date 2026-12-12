@@ -78,7 +78,7 @@ pub struct FormView {
     /// A message for the app to show (e.g. "buttons run JavaScript").
     pub notice: Option<FormNotice>,
     /// A push button was clicked: (its field name, exact PDF identity, what it does).
-    pub button: Option<(String, u64, pdfcraft_engine::form_scripts::ButtonAction)>,
+    pub button: Option<(String, u64, pdfcraft_engine::form_scripts::ButtonAction, pdfcraft_engine::js::Keys)>,
     /// The field and widget that had focus when it was last looked at: when the focus moves, the
     /// one it left runs its XFA exit scripts and the one it reached its enter scripts
     /// (`PdfCraftApp::run_focus_scripts`).
@@ -91,9 +91,9 @@ pub struct FormView {
     /// one left runs its Mouse Exit JavaScript and the one reached its Mouse Enter (#269).
     pub(crate) hovered: Option<WidgetRef>,
     /// Pointer triggers waiting to run their widget's JavaScript, in order (field name, widget,
-    /// trigger): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
+    /// trigger, modifier keys held): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
     /// box's Mouse Up sees the value its click just stored (#247).
-    pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
+    pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger, pdfcraft_engine::js::Keys)>,
 }
 
 /// A form message for the app to show, with document data kept separate so the visible
@@ -365,10 +365,10 @@ pub(crate) fn hover_moved(session: &mut PageSession, now: Option<WidgetRef>) {
     }
     let left = std::mem::replace(&mut session.forms.hovered, now.clone());
     if let Some(w) = left {
-        session.forms.triggers.push((w, pdfcraft_engine::FieldTrigger::MouseExit));
+        session.forms.triggers.push((w, pdfcraft_engine::FieldTrigger::MouseExit, Default::default()));
     }
     if let Some(w) = now {
-        session.forms.triggers.push((w, pdfcraft_engine::FieldTrigger::MouseEnter));
+        session.forms.triggers.push((w, pdfcraft_engine::FieldTrigger::MouseEnter, Default::default()));
     }
 }
 
@@ -457,7 +457,7 @@ pub(crate) fn field_press(
         PressPhase::Down { start, .. } => {
             // The press runs the widget's Mouse Down JavaScript, as in Acrobat (#269).
             if usable {
-                session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseDown));
+                session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseDown, click_keys(press.mods)));
             }
             if f.kind == FormFieldKind::Text && usable {
                 if session.forms.focus.as_ref().is_none_or(|x| !x.is_on(f, wi)) {
@@ -478,15 +478,38 @@ pub(crate) fn field_press(
                 }
             }
         }
-        PressPhase::Release { pos, click: true, .. } => clicked(session, doc, info, allowed, (f, w, wi), (press.page, *pos, press.mods), geo),
+        PressPhase::Release { pos, click: true, .. } => {
+            let mods = release_mods(ctx, press.mods);
+            clicked(session, doc, info, allowed, (f, w, wi), (press.page, *pos, mods), geo);
+        }
         _ => {}
     }
 }
 
-/// Presses the push button `f` (its widget `w`): queues its action, or says it has none.
-fn press_button(session: &mut PageSession, f: &FormField, w: &FormWidget) {
+/// A click's modifiers: its release's own, not those `held` when the frame runs (#6159), so Shift
+/// let go just after a Shift-click keeps it one. `held` when the frame has no release.
+fn release_mods(ctx: &egui::Context, mut held: Mods) -> Mods {
+    let released = ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+            _ => None,
+        })
+    });
+    if let Some(m) = released {
+        (held.shift, held.cmd) = (m.shift, m.command);
+    }
+    held
+}
+
+/// The modifier keys a press was made with, as its scripts read them (`event.shift`, #6159).
+fn click_keys(mods: Mods) -> pdfcraft_engine::js::Keys {
+    pdfcraft_engine::js::Keys { shift: mods.shift, modifier: mods.cmd }
+}
+
+/// Presses the push button `f` (its widget `w`) with `keys` held: queues its action, or says it has none.
+fn press_button(session: &mut PageSession, f: &FormField, w: &FormWidget, keys: pdfcraft_engine::js::Keys) {
     match &f.button {
-        Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone())),
+        Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone(), keys)),
         // Its press already ran its mouse-down action.
         None if w.mouse_down => {}
         None => session.forms.notice = Some(FormNotice::NoAction(f.name.clone())),
@@ -518,7 +541,7 @@ fn clicked(
                 session.forms.focus = Some(open_focus(f, wi));
             }
             session.forms.refocus = true;
-            press_button(session, f, w);
+            press_button(session, f, w, click_keys(mods));
         }
         FormFieldKind::Text if let Some(script) = &w.mouse_up_script => {
             // Close the editor so the script can replace its value without a stale draft.
@@ -527,6 +550,7 @@ fn clicked(
                 f.name.clone(),
                 pdfcraft_engine::js::field_object_id(f.obj),
                 pdfcraft_engine::form_scripts::ButtonAction::Script(script.clone()),
+                click_keys(mods),
             ));
         }
         FormFieldKind::Signature => session.sign.field = Some(f.name.clone()),
@@ -545,7 +569,7 @@ fn clicked(
                 (first, toggle) => first.or(toggle),
             };
             // The click's Mouse Up JavaScript runs once the toggle is stored, so it reads the new value (#247).
-            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp, click_keys(mods)));
         }
         // The press already committed the previous field and opened this one.
         FormFieldKind::Text => {}
@@ -556,7 +580,7 @@ fn clicked(
                 session.forms.refocus = true;
             }
             // A combo box's click runs its Mouse Up JavaScript (#269).
-            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp, click_keys(mods)));
         }
         FormFieldKind::List => {
             let Some(xf) = session.page_xform(page, geo) else { return };
@@ -613,7 +637,7 @@ fn clicked(
                 }
             }
             // A list box's click runs its Mouse Up JavaScript after the pick is stored (#269).
-            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp, click_keys(mods)));
         }
     }
 }
@@ -647,7 +671,7 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
         // Space or Enter presses the focused push button, as a click's release does.
         Intent::Activate | Intent::Space if !read_only && f.kind == FormFieldKind::PushButton => {
             if let Some(w) = f.widgets.get(widget) {
-                press_button(session, f, w);
+                press_button(session, f, w, Default::default());
             }
             None
         }
@@ -1013,6 +1037,26 @@ mod tests {
             list_open: false,
             calendar_open: false,
         }
+    }
+
+    /// #6159: a click has its release's own keys, not those held by the time the frame runs; only a
+    /// frame without a release reads the keys held.
+    #[test]
+    fn a_clicks_keys_are_its_releases_own() {
+        use egui::Modifiers as M;
+        let click = |held: Mods, release: Option<M>| {
+            let event =
+                |modifiers| egui::Event::PointerButton { pos: pos2(10.0, 10.0), button: egui::PointerButton::Primary, pressed: false, modifiers };
+            let input = egui::RawInput { events: release.map(event).into_iter().collect(), ..Default::default() };
+            let mut keys = None;
+            let ctx = egui::Context::default();
+            ctx.run_ui(input, |ui| keys = Some(click_keys(release_mods(ui.ctx(), held)))).drop_without_applying_deltas();
+            keys.map(|k| (k.shift, k.modifier)).expect("the frame ran")
+        };
+        assert_eq!(click(Mods::NONE, Some(M::SHIFT)), (true, false), "Shift let go after the release");
+        assert_eq!(click(Mods::SHIFT, Some(M::NONE)), (false, false), "Shift pressed after the release");
+        assert_eq!(click(Mods::NONE, Some(M::COMMAND)), (false, true));
+        assert_eq!(click(Mods::SHIFT, None), (true, false), "no release in the frame");
     }
 
     /// An untouched draft takes the value a script gave the field; typing is kept.

@@ -7,7 +7,7 @@
 //! off, scripts don't run and AF calls keep working natively.
 
 use pdfcraft_forms::{Field, FieldChange, FieldEvent, FieldKind, FieldProps, ScriptResult, Scripts};
-pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
+pub use pdfcraft_js::{Keys, Limits, Message, MessageButtons, MessageIcon, Outcome, Panel, Request};
 
 use crate::{DocId, Edit, EditError, Session};
 
@@ -940,7 +940,7 @@ impl Session {
                 FieldFocus::Enter => pdfcraft_forms::Trigger::OnFocus,
                 FieldFocus::Exit => pdfcraft_forms::Trigger::OnBlur,
             };
-            return self.field_trigger_target(id, name, target, widget, trigger);
+            return self.field_trigger_target(id, name, target, widget, trigger, Keys::default());
         };
         let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Ok(false) };
         let Some(som) = doc
@@ -964,7 +964,7 @@ impl Session {
             return Ok(false);
         }
         let before = doc.generation;
-        self.apply(id, Edit::XfaEvent { som, activity: activity.into() })?;
+        self.apply(id, Edit::XfaEvent { som, activity: activity.into(), keys: Keys::default() })?;
         Ok(self.get(id).is_some_and(|d| d.generation != before))
     }
 
@@ -980,11 +980,12 @@ impl Session {
     /// Nothing runs on an XFA form (its own events run instead), with JavaScript off, or for a
     /// widget with no JavaScript for the trigger.
     pub fn field_trigger(&mut self, id: DocId, name: &str, widget: usize, trigger: pdfcraft_forms::Trigger) -> Result<bool, EditError> {
-        self.field_trigger_target(id, name, None, widget, trigger)
+        self.field_trigger_target(id, name, None, widget, trigger, Keys::default())
     }
 
     /// [`Session::field_trigger`] for the field object `target` ([`field_object_id`]) when given:
-    /// of fields sharing `name`, the one the pointer is on runs its own script.
+    /// of fields sharing `name`, the one the pointer is on runs its own script. `keys` are the
+    /// modifier keys held for a press or release (`event.shift`, #6159).
     pub fn field_trigger_target(
         &mut self,
         id: DocId,
@@ -992,6 +993,7 @@ impl Session {
         target: Option<u64>,
         widget: usize,
         trigger: pdfcraft_forms::Trigger,
+        keys: Keys,
     ) -> Result<bool, EditError> {
         use pdfcraft_forms::Trigger;
         if self.js_off {
@@ -1018,12 +1020,14 @@ impl Session {
             Trigger::OnBlur => "Blur",
             other => other.label(),
         };
+        // Only a press or release is made with keys; focus and hover come unasked.
+        let keys = if matches!(trigger, Trigger::MouseUp | Trigger::MouseDown) { keys } else { Keys::default() };
         let before = doc.generation;
         let mut out = JsOutput::default();
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
         for script in scripts {
-            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), false) {
+            let o = match self.run_javascript_job(id, &script, (Some(name), target_id, keys), &[], Some(event), false) {
                 Ok(o) => o,
                 Err(e) => {
                     out.errors.push(e.to_string());
@@ -1057,7 +1061,7 @@ impl Session {
             return Err(EditError::NoDocument);
         }
         let Some(som) = self.sign_event_som(id, field, event) else { return Ok(false) };
-        self.apply(id, Edit::XfaEvent { som, activity: event.activity().into() })?;
+        self.apply(id, Edit::XfaEvent { som, activity: event.activity().into(), keys: Keys::default() })?;
         Ok(true)
     }
 
@@ -1093,13 +1097,14 @@ impl Session {
         target: Option<&str>,
         answers: &[Option<String>],
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_answers_target(id, script, target, None, answers)
+        self.run_javascript_answers_target(id, script, target, None, answers, Keys::default())
     }
     /// Run with an optional exact PDF field identity; name-only callers keep first-match behavior.
     pub fn run_javascript_target(&mut self, id: DocId, script: &str, target: Option<&str>, target_id: Option<u64>) -> Result<Outcome, EditError> {
-        self.run_javascript_answers_target(id, script, target, target_id, &[])
+        self.run_javascript_answers_target(id, script, target, target_id, &[], Keys::default())
     }
-    /// Exact-target counterpart of run_javascript_answers, including deterministic prompt replies.
+    /// Exact-target counterpart of run_javascript_answers, including deterministic prompt replies,
+    /// for a click made with modifier keys `keys` held (`event.shift`, #6159).
     pub fn run_javascript_answers_target(
         &mut self,
         id: DocId,
@@ -1107,12 +1112,13 @@ impl Session {
         target: Option<&str>,
         target_id: Option<u64>,
         answers: &[Option<String>],
+        keys: Keys,
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (target, target_id), answers, None, false)
+        self.run_javascript_job(id, script, (target, target_id, keys), answers, None, false)
     }
 
     pub(crate) fn run_opening_javascript(&mut self, id: DocId) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, "", (None, None), &[], None, true)
+        self.run_javascript_job(id, "", (None, None, Keys::default()), &[], None, true)
     }
 
     /// Opening document `id`: its document-level scripts run once, then the catalog
@@ -1163,7 +1169,14 @@ impl Session {
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {
         let mut out = JsOutput::default();
         for script in scripts {
-            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), event == DocumentScriptEvent::CatalogOpen) {
+            match self.run_javascript_job(
+                id,
+                script,
+                (None, None, Keys::default()),
+                &[],
+                Some(event.name()),
+                event == DocumentScriptEvent::CatalogOpen,
+            ) {
                 Ok(o) => out.absorb(&o),
                 Err(e) => out.errors.push(format!("{} script: {e}", event.name())),
             }
@@ -1174,7 +1187,7 @@ impl Session {
 
     /// Run an explicitly dispatched PDF document action in the document's retained runtime.
     pub fn run_document_script_event(&mut self, id: DocId, event: DocumentScriptEvent, script: &str) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), false)
+        self.run_javascript_job(id, script, (None, None, Keys::default()), &[], Some(event.name()), false)
     }
 
     /// Route generated XFA clicks to the XFA engine, or run a synchronous AcroForm job and apply its outcome.
@@ -1182,7 +1195,7 @@ impl Session {
         &mut self,
         id: DocId,
         script: &str,
-        (target, target_id): (Option<&str>, Option<u64>),
+        (target, target_id, keys): (Option<&str>, Option<u64>, Keys),
         answers: &[Option<String>],
         event_name: Option<&'static str>,
         opening: bool,
@@ -1200,7 +1213,7 @@ impl Session {
         {
             self.xfa_answers = Some(crate::xfa::XfaAnswers { given: answers.to_vec(), ..Default::default() });
             // The click returns only the output of its own edit; output from opening or from earlier edits stays.
-            let ran = self.with_own_js_output(id, |s| s.apply(id, Edit::XfaEvent { som, activity: "click".into() }));
+            let ran = self.with_own_js_output(id, |s| s.apply(id, Edit::XfaEvent { som, activity: "click".into(), keys }));
             // Not taken when the edit stopped before it ran the event: no later edit takes it.
             self.xfa_answers = None;
             let ((), out) = ran?;
@@ -1213,7 +1226,9 @@ impl Session {
         let fields = pdfcraft_forms::fields(&cos);
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
-            Some(t) => pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
+            Some(t) => {
+                pdfcraft_js::Event { will_commit: false, target_id, keys, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") }
+            }
             None => pdfcraft_js::Event::doc(event_name.unwrap_or("Console")),
         };
         let calculations = calculation_scripts(&cos, &fields);
@@ -1871,6 +1886,18 @@ impl Session {
         target: Option<&str>,
         target_id: Option<u64>,
     ) -> Result<PendingScript, EditError> {
+        self.start_javascript_click(id, script, target, target_id, Keys::default())
+    }
+    /// [`Session::start_javascript_target`] for a click made with modifier keys `keys` held
+    /// (`event.shift`, #6159).
+    pub fn start_javascript_click(
+        &mut self,
+        id: DocId,
+        script: &str,
+        target: Option<&str>,
+        target_id: Option<u64>,
+        keys: Keys,
+    ) -> Result<PendingScript, EditError> {
         if self.js_off {
             return Err(EditError::Invalid("JavaScript is disabled".into()));
         }
@@ -1879,7 +1906,7 @@ impl Session {
         let fields = pdfcraft_forms::fields(cos);
         validate_script_target(target, target_id, &fields)?;
         if let Some(som) = xfa_click_som(doc, cos, target, target_id) {
-            return self.start_xfa_click(id, som);
+            return self.start_xfa_click(id, som, keys);
         }
         let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
@@ -1890,7 +1917,7 @@ impl Session {
             script: script.into(),
             event: target.map_or_else(
                 || pdfcraft_js::Event::doc("Console"),
-                |t| pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field("Mouse Up", t, "") },
+                |t| pdfcraft_js::Event { will_commit: false, target_id, keys, ..pdfcraft_js::Event::field("Mouse Up", t, "") },
             ),
             doc: runner.doc,
             fields: states.clone(),
@@ -1918,10 +1945,10 @@ impl Session {
     /// as a prompt, and the script waits for the answer with its clock stopped. Once the worker
     /// is done, [`Session::finish_javascript`] keeps the click as one undo step, as
     /// [`Session::apply`] would, unless the document changed meanwhile.
-    fn start_xfa_click(&mut self, id: DocId, som: String) -> Result<PendingScript, EditError> {
+    fn start_xfa_click(&mut self, id: DocId, som: String, keys: Keys) -> Result<PendingScript, EditError> {
         let (prompts, receiver) = std::sync::mpsc::channel();
         self.xfa_answers = Some(crate::xfa::XfaAnswers { prompts: Some(prompts.clone()), ..Default::default() });
-        let begun = self.begin_edit(id, Edit::XfaEvent { som, activity: "click".into() });
+        let begun = self.begin_edit(id, Edit::XfaEvent { som, activity: "click".into(), keys });
         // Not taken when the edit stopped before it began.
         self.xfa_answers = None;
         let begun = begun?;

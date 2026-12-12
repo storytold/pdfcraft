@@ -792,7 +792,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
             None => pdfcraft_forms::apply_script_changes(doc, changes, &mut pdfcraft_forms::NoScripts)?,
         },
-        Edit::XfaEvent { som, activity } => {
+        Edit::XfaEvent { som, activity, keys } => {
             let tpl = cx.xfa.clone().ok_or_else(|| EditError::Invalid("this is not a laid-out XFA form, or JavaScript is off".into()))?;
             let highlight = cx.highlight();
             let mut run = xfa::XfaRun {
@@ -808,7 +808,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let ran = if matches!(activity.as_str(), "enter" | "exit") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
             } else {
-                xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)
+                xfa::on_event(doc, &tpl, som, activity, *keys, &mut run).map(|()| false)
             };
             cx.xfa_datasets = run.datasets;
             cx.xfa_ran_away |= run.ran_away;

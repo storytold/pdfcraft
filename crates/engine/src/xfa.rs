@@ -545,6 +545,9 @@ struct Runner<'a, 'b> {
     /// A field embedded in rich text (a floating field) took a new value since the form was
     /// last laid out: the text that shows it is laid out again when the event ends.
     embedded_changed: bool,
+    /// The modifier keys the user held for the event being run (a Shift-click); none for the
+    /// calculations that follow it.
+    keys: pdfcraft_js::Keys,
 }
 
 impl<'a, 'b> Runner<'a, 'b> {
@@ -583,6 +586,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             changes: Changes::default(),
             numbered: HashSet::new(),
             embedded_changed: false,
+            keys: pdfcraft_js::Keys::default(),
         }
     }
 
@@ -1062,6 +1066,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             new_text: new_text.to_string(),
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
+            keys: self.keys,
         };
         let tpl = self.tpl;
         let root = match &self.js_root {
@@ -1571,17 +1576,31 @@ pub(crate) fn typed_date(
     pdfcraft_xfa::typed_date(tpl, &som, text).map(pdfcraft_forms::FieldValue::Text)
 }
 
-/// A button's click script (or any event, by SOM path and activity), then calculations.
-pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<(), String> {
+/// A button's click script (or any event, by SOM path and activity), then calculations. `keys`
+/// are the modifier keys the user held (`xfa.event.shift` in the event's scripts, #6159).
+pub(crate) fn on_event(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    som: &str,
+    activity: &str,
+    keys: pdfcraft_js::Keys,
+    run: &mut XfaRun,
+) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
     }
+    // Only a click is made with keys held: no other event's scripts see any.
+    if activity == "click" {
+        r.keys = keys;
+    }
     for ev in events {
         r.run(&ev, "")?;
     }
-    // The calculations that follow get a budget of their own.
+    // The calculations that follow get a budget of their own, and no keys: the user didn't make
+    // them happen.
+    r.keys = pdfcraft_js::Keys::default();
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
     r.finish().map(|_| ())

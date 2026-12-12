@@ -340,20 +340,29 @@ impl PdfCraftApp {
 
     /// Run a push button's JavaScript (its Mouse Up action).
     pub fn run_button_script(&mut self, ctx: &egui::Context, id: DocId, field: &str, script: &str) {
-        self.run_button_script_target(ctx, id, field, None, script);
+        self.run_button_script_target(ctx, id, field, None, script, Default::default());
     }
-    /// Run the action of the exact clicked button, preserving legacy name-only entry points.
-    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
+    /// Run the action of the exact clicked button, preserving legacy name-only entry points. `keys`
+    /// are the modifier keys of the click, which the script reads (`event.shift`, #6159).
+    pub fn run_button_script_target(
+        &mut self,
+        ctx: &egui::Context,
+        id: DocId,
+        field: &str,
+        identity: Option<u64>,
+        script: &str,
+        keys: pdfcraft_engine::js::Keys,
+    ) {
         // A script reads the fields: include what's still being typed in one (#166).
         if !self.commit_form_typing(ctx) {
             return;
         }
         // On a worker, so its questions can be asked: an XFA button's click too (#4291).
         #[cfg(not(target_arch = "wasm32"))]
-        self.start_ui_script(id, script, Some(field), identity);
+        self.start_ui_script(id, script, Some(field), identity, keys);
         // The web build has no worker: the script runs here, and nobody can be asked.
         #[cfg(target_arch = "wasm32")]
-        match self.session.run_javascript_target(id, script, Some(field), identity) {
+        match self.session.run_javascript_answers_target(id, script, Some(field), identity, &[], keys) {
             Ok(o) => {
                 if let Some(i) = self.views.iter().position(|v| v.id == id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
