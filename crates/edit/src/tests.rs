@@ -8,6 +8,8 @@ use super::*;
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
+#[path = "reflow_tests.rs"]
+mod reflow;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
