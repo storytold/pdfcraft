@@ -211,3 +211,18 @@ fn replacements_commit_all_selected_pages_and_preserve_other_marks_and_shared_re
         }
     }
 }
+
+#[test]
+fn a_blank_header_slot_is_not_checked_during_font_preparation() {
+    let mut doc = fixture();
+    let mut settings = HeaderFooter::default();
+    // The invalid start field contains Thai but is dropped by the template expansion.
+    settings.text[0] = "<<Bates Number#6#ก#ACME#>>".into();
+    // The painter skips this slot completely, although WinAnsi cannot draw the em space.
+    settings.text[1] = "\u{2003}".into();
+
+    add_header_footer(&mut doc, &[0], &settings, false, &cx()).expect("only the expanded Bates header is painted");
+    let drawn = streams(&reopen(&doc), 0).concat();
+    assert!(drawn.contains("ACME000001"), "{drawn}");
+    assert!(!drawn.contains("(?"), "{drawn}");
+}
