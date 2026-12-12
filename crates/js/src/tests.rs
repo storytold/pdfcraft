@@ -2886,6 +2886,91 @@ mod af_simple_calculate {
         assert_eq!(outcome.error, None);
         assert_eq!(outcome.value, "16.5", "a string names its fields between commas");
     }
+
+    #[test]
+    fn comma_separated_selector_string_matches_array_semantics() {
+        let f = fields();
+        let event = Event::field("Calculate", "total", "old");
+        for (op, array_arg, string_arg) in [
+            ("SUM", "['items.first', 'items.second']", "' items.first , , items.second , '"),
+            ("PRD", "['items.first', 'items.second']", "'items.first, items.second'"),
+            ("AVG", "['items.first', 'items.second']", "'items.first, items.second'"),
+            ("MIN", "['items.first', 'items.second']", "'items.first, items.second'"),
+            ("MAX", "['items.first', 'items.second']", "'items.first, items.second'"),
+            ("SUM", "['items', 'items.first']", "'items, items.first'"),
+            ("SUM", "[]", "' , , '"),
+            ("PRD", "[]", "''"),
+            ("UNKNOWN", "['items.first', 'items.second']", "'items.first, items.second'"),
+        ] {
+            let from_array = run(&format!("AFSimple_Calculate('{op}', {array_arg});"), &event, &DocInfo::default(), &f, &[], Limits::default());
+            let from_string = run(&format!("AFSimple_Calculate('{op}', {string_arg});"), &event, &DocInfo::default(), &f, &[], Limits::default());
+            assert_eq!(from_string.error, from_array.error, "{op} {string_arg}");
+            assert_eq!(from_string.result, from_array.result, "{op} {string_arg}");
+            assert_eq!(from_string.value, from_array.value, "{op} {string_arg}");
+            assert_eq!(from_string.value_set, from_array.value_set, "{op} {string_arg}");
+        }
+        let validate = run(
+            "AFSimple_Calculate('SUM', 'items.first, items.second');",
+            &Event::field("Validate", "total", "5"),
+            &DocInfo::default(),
+            &f,
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(validate.error, None);
+        assert_eq!(validate.result.as_deref(), Some("16.5"));
+        assert_eq!(validate.value, "5");
+        assert!(!validate.value_set);
+    }
+
+    #[test]
+    fn comma_separated_selector_string_honours_the_array_selector_limit() {
+        let calc = Event::field("Calculate", "total", "old");
+        let one_field = [FieldState::new("a", FieldType::Text, vec!["1".into()])];
+        for script in ["AFSimple_Calculate('SUM', new Array(1 << 20));", "AFSimple_Calculate('SUM', 'a,'.repeat(1024).repeat(1024));"] {
+            let outcome = run(script, &calc, &DocInfo::default(), &[], &[], Limits::default());
+            assert_eq!(outcome.error, None, "{script}");
+            assert_eq!(outcome.value, "0", "{script}");
+            assert!(outcome.value_set, "{script}");
+        }
+        for script in ["AFSimple_Calculate('SUM', new Array((1 << 20) + 1));", "AFSimple_Calculate('SUM', 'a,'.repeat(1024).repeat(1024) + 'a');"] {
+            for fields in [&[][..], &one_field[..]] {
+                let outcome = run(script, &calc, &DocInfo::default(), fields, &[], Limits::default());
+                assert!(
+                    outcome.error.as_deref().is_some_and(|e| e.starts_with("TypeError: array length exceeds 1048576")),
+                    "{script}: {:?}",
+                    outcome.error
+                );
+                assert_eq!(outcome.value, "old", "{script}");
+                assert!(!outcome.value_set, "{script}");
+                assert!(!outcome.calculation_limit_exceeded, "{script}");
+            }
+        }
+        let many_fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];
+        let work_exceeded = run("AFSimple_Calculate('SUM', 'n,'.repeat(4096));", &calc, &DocInfo::default(), &many_fields, &[], Limits::default());
+        assert!(work_exceeded.error.as_deref().is_some_and(|e| e.contains("calculation field lookup exceeds")), "{:?}", work_exceeded.error);
+        assert!(work_exceeded.calculation_limit_exceeded);
+        assert_eq!(work_exceeded.value, "old");
+        assert!(!work_exceeded.value_set);
+    }
+
+    #[test]
+    fn bounded_comma_selector_stats_stops_immediately_past_the_limit() {
+        use crate::globals::{bounded_selector_stats, comma_selectors};
+
+        assert_eq!(bounded_selector_stats(comma_selectors(" , , "), 2), Some((0, 0)));
+        assert_eq!(bounded_selector_stats(comma_selectors(" a , , bb , "), 2), Some((2, 3)));
+
+        let mut visited = 0usize;
+        let over = bounded_selector_stats(
+            comma_selectors("a, b, c, d, e, f").inspect(|_| {
+                visited += 1;
+            }),
+            2,
+        );
+        assert_eq!(over, None);
+        assert_eq!(visited, 3, "selector counting must stop at limit + 1 without scanning the rest");
+    }
 }
 
 #[test]

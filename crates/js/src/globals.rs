@@ -393,42 +393,32 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     result.and(restored)
 }
 
-/// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
-/// `AFSimple_Calculate(op, names)`, with the semantics of the native Simple calculation
-/// (`pdfcraft_forms::af::calculate`), so a total read right after `calculateNow()` is the one the
-/// commit path writes: a name also stands for every field under it (`b` sums `b.c` and `b.d`),
-/// each field counts its first value, and values are read as `AFMakeNumber` reads typed text
-/// (currency, `%`, group separators, a comma decimal separator), anything else counting as 0.
-fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let op = text(&arg(args, 0), ctx)?;
-    let list = arg(args, 1);
-    let mut names = strings(&list, ctx)?;
-    // A list given as one string names its fields between commas, as PdfCraft's native reader of
-    // calculation scripts (`parse_calculate`) takes it.
-    if list.is_string() {
-        names = names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+pub(crate) fn comma_selectors(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split(',').map(str::trim).filter(|name| !name.is_empty())
+}
+
+/// Count selectors and their byte total, stopping immediately past `max_selectors` without
+/// allocating a split list.
+pub(crate) fn bounded_selector_stats<'a>(selectors: impl Iterator<Item = &'a str>, max_selectors: usize) -> Option<(usize, usize)> {
+    let mut count = 0usize;
+    let mut bytes = 0usize;
+    for name in selectors {
+        if count >= max_selectors {
+            return None;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(name.len());
     }
-    let fields = host(ctx)?.borrow().fields.clone();
-    // Charge selector comparisons before group expansion; the iterator keeps memory independent
-    // of how often selectors overlap or duplicate the same field.
-    let selector_bytes = names.iter().fold(0usize, |n, s| n.saturating_add(s.len()));
-    let work = fields.len().saturating_mul(names.len().saturating_add(selector_bytes));
-    let shared = host(ctx)?;
-    let mut h = shared.borrow_mut();
-    h.calculation_work = h.calculation_work.saturating_add(work);
-    let exhausted = h.calculation_work > 1 << 24;
-    h.calculation_limit_exceeded |= exhausted;
-    drop(h);
-    if exhausted {
-        return Err(error("calculation field lookup exceeds its work limit"));
-    }
-    let mut values = names
-        .iter()
-        .flat_map(|name| fields.iter().filter(move |f| f.name == *name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'))))
+    Some((count, bytes))
+}
+
+fn fold_af_simple<'a>(op: &str, selectors: impl Iterator<Item = &'a str>, fields: &[super::model::FieldState]) -> Option<f64> {
+    let mut values = selectors
+        .flat_map(|name| fields.iter().filter(move |f| f.name == name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'))))
         .filter_map(|field| field.value.first())
         .map(|v| make_number(v).unwrap_or(0.0))
         .peekable();
-    let result = match op.as_str() {
+    let result = match op {
         "SUM" => values.sum(),
         "PRD" if values.peek().is_none() => 0.0,
         "PRD" => values.product(),
@@ -440,9 +430,54 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         "MAX" => values.reduce(f64::max).unwrap_or(0.0),
         // An unknown operation has no result to assign. Keep the fallback for callers that
         // use the return value, without replacing the field's value with it.
-        _ => return Ok(s("0")),
+        _ => return None,
     };
-    let result = if result.is_finite() { result } else { 0.0 };
+    Some(if result.is_finite() { result } else { 0.0 })
+}
+
+/// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
+/// `AFSimple_Calculate(op, names)`, with the semantics of the native Simple calculation
+/// (`pdfcraft_forms::af::calculate`), so a total read right after `calculateNow()` is the one the
+/// commit path writes: a name also stands for every field under it (`b` sums `b.c` and `b.d`),
+/// each field counts its first value, and values are read as `AFMakeNumber` reads typed text
+/// (currency, `%`, group separators, a comma decimal separator), anything else counting as 0.
+fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let op = text(&arg(args, 0), ctx)?;
+    let list = arg(args, 1);
+    let raw_names = strings(&list, ctx)?;
+    // A list given as one string names its fields between commas, as PdfCraft's native reader of
+    // calculation scripts (`parse_calculate`) takes it. Enforce the same selector-count limit as
+    // array inputs without allocating a split list.
+    let comma_raw = list.is_string().then(|| raw_names.first().map_or("", String::as_str));
+    let (selector_count, selector_bytes) = match comma_raw {
+        Some(raw) => {
+            let max_selectors = usize::try_from(super::run::MAX_ARRAY_LENGTH).unwrap_or(usize::MAX);
+            bounded_selector_stats(comma_selectors(raw), max_selectors)
+                .ok_or_else(|| error(format!("array length exceeds {}", super::run::MAX_ARRAY_LENGTH)))?
+        }
+        None => (raw_names.len(), raw_names.iter().fold(0usize, |n, s| n.saturating_add(s.len()))),
+    };
+    let fields = host(ctx)?.borrow().fields.clone();
+    // Charge selector comparisons before group expansion; the iterator keeps memory independent
+    // of how often selectors overlap or duplicate the same field.
+    let work = fields.len().saturating_mul(selector_count.saturating_add(selector_bytes));
+    let shared = host(ctx)?;
+    let mut h = shared.borrow_mut();
+    h.calculation_work = h.calculation_work.saturating_add(work);
+    let exhausted = h.calculation_work > 1 << 24;
+    h.calculation_limit_exceeded |= exhausted;
+    drop(h);
+    if exhausted {
+        return Err(error("calculation field lookup exceeds its work limit"));
+    }
+    let result = match comma_raw {
+        Some(_) if selector_count == 0 => fold_af_simple(&op, std::iter::empty(), &fields),
+        Some(raw) => fold_af_simple(&op, comma_selectors(raw), &fields),
+        None => fold_af_simple(&op, raw_names.iter().map(String::as_str), &fields),
+    };
+    let Some(result) = result else {
+        return Ok(s("0"));
+    };
     // AFSimple_Calculate is a complete Calculate script (public Forms API, SetJavaScriptAction),
     // so in a Calculate event its result must reach the event. Other events keep their value:
     // it is what the field commits (Keystroke, Validate) or shows (Format).
