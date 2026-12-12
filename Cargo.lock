@@ -6323,10 +6323,12 @@ dependencies = [
 name = "pdfcraft-create"
 version = "0.23.1"
 dependencies = [
+ "chrono",
  "craft-image-codecs",
  "craft-jpeg",
  "craft-tiff",
  "encoding_rs",
+ "flate2",
  "hayro-ccitt",
  "hayro-syntax",
  "image",
@@ -6335,6 +6337,7 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-model",
  "pdfcraft-xfa",
+ "roxmltree 0.21.2",
  "rustix 1.1.6",
  "thiserror 2.0.21",
 ]

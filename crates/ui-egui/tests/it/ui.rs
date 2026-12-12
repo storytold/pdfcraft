@@ -1589,7 +1589,8 @@ fn a_file_combine_does_not_take_is_left_out_of_a_drop_and_named() {
     let path = std::env::temp_dir().join(format!("pdfcraft-combine-drop-{}.zip", std::process::id()));
     std::fs::write(&path, b"PK\x03\x04").unwrap();
     let dropped: [egui::DroppedFileHandle; 4] = [
-        std::sync::Arc::new(Dropped { path: "report.docx".into(), bytes: b"PK\x03\x04".to_vec() }),
+        // An OpenDocument file needs LibreOffice, which Combine can't wait for on the frame thread.
+        std::sync::Arc::new(Dropped { path: "report.odt".into(), bytes: b"PK\x03\x04".to_vec() }),
         std::sync::Arc::new(Dropped { path: "one.pdf".into(), bytes: FIXTURE.to_vec() }),
         std::sync::Arc::new(Dropped { path: path.clone(), bytes: Vec::new() }),
         // A PDF without the name of one is still a PDF.
@@ -1601,7 +1602,7 @@ fn a_file_combine_does_not_take_is_left_out_of_a_drop_and_named() {
     assert_eq!(combine_names(&h), ["first.pdf", "one.pdf", "scan"]);
     let zip = path.file_name().unwrap().to_string_lossy().into_owned();
     let notice = posted_notices(&h).join("; ");
-    assert!(notice.contains("report.docx") && notice.contains(&zip), "the refused names are told: {notice:?}");
+    assert!(notice.contains("report.odt") && notice.contains(&zip), "the refused names are told: {notice:?}");
 }
 
 #[test]

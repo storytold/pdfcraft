@@ -77,8 +77,10 @@ fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
         FilePurpose::TextFont { .. } => request.filter("TrueType / OpenType font", &["ttf", "otf"]),
         FilePurpose::RedactWords => request.filter(tl!("Text"), &["txt"]),
         FilePurpose::CreateMultiple | FilePurpose::CreateMultipleSeparate | FilePurpose::InsertPages | FilePurpose::Combine => {
-            let all: Vec<&str> = std::iter::once("pdf").chain(pdfcraft_engine::CONVERTIBLE).collect();
-            request.filter(tl!("PDF, images and text"), &all).filter("PDF", &["pdf"])
+            // Word, PowerPoint and Excel files convert natively here; other Office formats need
+            // LibreOffice, which only File ▸ Open runs (off the frame thread).
+            let all: Vec<&str> = std::iter::once("pdf").chain(pdfcraft_engine::CONVERTIBLE).chain(pdfcraft_engine::OOXML_EXTENSIONS).collect();
+            request.filter(tl!("PDF, images, text and Office documents"), &all).filter("PDF", &["pdf"])
         }
         _ => request.filter("PDF", &["pdf"]),
     }
@@ -437,7 +439,7 @@ impl PdfCraftApp {
         self.pick_files(FilePurpose::ReplacePages, false);
     }
 
-    /// Insert the pages of `files` (PDFs, images, text), in order, at the gap a "+" in the page
+    /// Insert the pages of `files` (PDFs, images, text, Word, PowerPoint and Excel files), in order, at the gap a "+" in the page
     /// grid chose, or else after the selection (or the current page); then select them.
     pub fn insert_files(&mut self, ctx: &egui::Context, files: Vec<(String, Vec<u8>)>) {
         self.insert_each(ctx, files.into_iter().map(Ok));
@@ -463,13 +465,24 @@ impl PdfCraftApp {
                     continue;
                 }
             };
-            match self.session.insert_source_inline(id, &name, &Arc::new(bytes)) {
-                Ok((pages, bytes)) => {
+            let converted = if pdfcraft_engine::source_kind(&name, &bytes) == Some(pdfcraft_engine::SourceKind::Office) {
+                self.session.convert_to_pdf_inline_reported(&name, &Arc::new(bytes)).and_then(|(_, pdf, report)| {
+                    let notice = report.as_ref().and_then(|report| crate::office_note(&name, report));
+                    Ok((self.session.page_count_of(&name, &pdf)?, pdf, notice))
+                })
+            } else {
+                self.session.insert_source_inline(id, &name, &Arc::new(bytes)).map(|(pages, pdf)| (pages, pdf, None))
+            };
+            match converted {
+                Ok((pages, bytes, notice)) => {
                     if self.apply_edit(
                         ctx,
                         Edit::InsertPagesFrom { name, bytes, pages: None, at, field_conflicts: pdfcraft_engine::FieldConflicts::Rename },
                     ) {
                         at = at.saturating_add(pages);
+                        if let Some(notice) = notice {
+                            self.notify(notice);
+                        }
                     }
                 }
                 Err(e) => self.notify_error(e),

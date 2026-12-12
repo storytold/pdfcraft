@@ -300,6 +300,21 @@ fn a_chosen_tool_runs_on_converted_text_only_after_native_preparation_commits() 
     chosen_tool_runs_after_preparation("txt", b"Synthetic text input for the selected export tool".to_vec());
 }
 
+/// A Word file is converted in the open worker (natively where LibreOffice isn't installed), off
+/// the UI thread, and opens as a new unsaved PDF before the chosen tool runs on it. The .docx is made here by PdfCraft's own Word
+/// export, so no Office file is committed.
+#[test]
+#[allow(clippy::expect_used)]
+fn a_chosen_tool_runs_on_a_converted_word_file_only_after_native_preparation_commits() {
+    let text = "Synthetic Word input for the selected export tool";
+    let mut session = pdfcraft_engine::Session::new();
+    let pdf = session.create_from_text("word", text).expect("a text PDF");
+    let id = session.open("word.pdf", None, pdf, None).expect("open the text PDF");
+    let docx = session.get(id).expect("the text PDF").export_office(pdfcraft_engine::compare::OfficeFormat::Docx);
+    assert!(docx.starts_with(b"PK"), "a Word package");
+    chosen_tool_runs_after_preparation("docx", docx);
+}
+
 #[test]
 fn a_chosen_tool_survives_wrong_password_retry_and_runs_after_unlock() {
     let mut rig = Rig::empty();
@@ -690,9 +705,9 @@ fn a_repeated_waiting_open_keeps_the_tool_it_brings() {
     assert!(rig.export_open(), "the second open keeps the tool the first one brought");
 }
 
-/// File ▸ Open of a Word document: LibreOffice runs as a queue job, never on the frame thread,
-/// and the result opens as a new, unsaved PDF. Without LibreOffice the user is told it is needed,
-/// rather than that the file is a broken PDF.
+/// File ▸ Open of a Word document: LibreOffice, or without it the native converter, runs as a
+/// queue job, never on the frame thread, and the result opens as a new, unsaved PDF. A conversion
+/// that fails says why, rather than that the file is a broken PDF.
 #[test]
 fn file_open_converts_an_office_document_on_the_worker() {
     let mut rig = Rig::empty();
@@ -709,6 +724,25 @@ fn file_open_converts_an_office_document_on_the_worker() {
     } else {
         assert!(rig.notice_says("LibreOffice, which isn't installed"), "the failure names the missing dependency");
     }
+}
+
+/// A Word file opened with a launch layout (`--layout two-up`) opens in that layout, as a PDF
+/// does: the conversion's result takes the pending open's display override.
+#[test]
+fn an_office_file_opened_with_a_launch_layout_uses_it() {
+    let mut rig = Rig::empty();
+    // The native converter, LibreOffice or not, so the result is the same on every machine.
+    let session = std::mem::take(&mut rig.h.state_mut().session);
+    rig.h.state_mut().session = session.without_libreoffice();
+    let mut source = pdfcraft_engine::Session::new();
+    let pdf = source.create_from_text("Report", "Native DOCX import").expect("a text PDF");
+    let id = source.open_new("report.pdf", pdf).expect("open the text PDF");
+    let docx = source.get(id).expect("the text PDF").export_office(pdfcraft_engine::compare::OfficeFormat::Docx);
+    let file = TempFile::new("office-layout", "docx", &docx);
+    rig.h.state_mut().open_path_with_display(&file.path(), PageDisplay::TwoUp, false);
+    rig.release();
+    let converted = file.name().replace(".docx", ".pdf");
+    assert_eq!(rig.layout_of(&converted), Some((PageDisplay::TwoUp, false)), "the converted Word file takes the launch layout");
 }
 
 fn synthetic_docx() -> Vec<u8> {

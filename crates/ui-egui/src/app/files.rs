@@ -275,17 +275,33 @@ impl PdfCraftApp {
                 Some(Err(error)) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
                 None => {}
             },
-            open_worker::ResultKind::Converted(created) => match self.open_converted_pdf(&pending.name, created) {
-                Ok(()) => {
-                    if let Some(idx) = self.active {
-                        self.attach_tab_to_target_group(idx, pending.target_group);
+            open_worker::ResultKind::Converted(created) => {
+                let (created, report) = match created {
+                    Ok((pdf, report)) => (Ok(pdf), report),
+                    Err(error) => (Err(error), None),
+                };
+                match self.open_converted_pdf(&pending.name, created) {
+                    Ok(()) => {
+                        if let Some(idx) = self.active {
+                            self.attach_tab_to_target_group(idx, pending.target_group);
+                        }
+                        // A launch layout applies to the converted document as to a PDF.
+                        if let Some((layout, continuous)) = pending.display_override
+                            && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
+                        {
+                            (view.view.display, view.view.continuous) = (layout, continuous);
+                            self.launch_display_target = Some(view.id);
+                        }
+                        if let Some(note) = report.as_ref().and_then(|report| crate::office_note(&pending.name, report)) {
+                            self.notify(note);
+                        }
+                        if let Some(command) = pending.then {
+                            self.execute(ctx, command);
+                        }
                     }
-                    if let Some(command) = pending.then {
-                        self.execute(ctx, command);
-                    }
+                    Err(error) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
                 }
-                Err(error) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
-            },
+            }
             open_worker::ResultKind::Prepared { bytes, result, named } => match *result {
                 Ok(prepared) => match self.finish_open(ctx, &pending.name, pending.path.clone(), bytes.len(), prepared, pending.activate) {
                     Ok(id) => {
@@ -1117,13 +1133,17 @@ impl PdfCraftApp {
     }
 
     /// The File ▸ Open picker's file types, in order; the first, PDF, is the default. Images, text
-    /// and (on the desktop, through LibreOffice) Office documents open as new, unsaved PDFs.
+    /// and Office documents (through LibreOffice on the desktop where it is installed, natively
+    /// for Word, PowerPoint and Excel files otherwise) open as new, unsaved PDFs.
     /// No "All files" in the browser or on macOS, whose panel merges every type into one list
     /// rather than offering a choice.
     pub(crate) fn open_filters() -> Vec<FileFilter> {
         let mut filters = vec![FileFilter::new("PDF", &["pdf"]), FileFilter::new(tl!("Images").to_string(), &pdfcraft_engine::IMAGE_EXTENSIONS)];
+        // The web build has no LibreOffice: only the Office files it converts natively.
         #[cfg(not(target_arch = "wasm32"))]
         filters.push(FileFilter::new(tl!("Office documents").to_string(), pdfcraft_engine::OFFICE_EXTENSIONS));
+        #[cfg(target_arch = "wasm32")]
+        filters.push(FileFilter::new(tl!("Office documents").to_string(), &pdfcraft_engine::OOXML_EXTENSIONS));
         filters.push(FileFilter::new(tl!("Text").to_string(), &pdfcraft_engine::TEXT_EXTENSIONS));
         #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
         filters.push(FileFilter::new(tl!("All files").to_string(), &["*"]));
