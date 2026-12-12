@@ -303,6 +303,24 @@ fn box_controls(
         .session_arrows(false)
         .show_at(ui, body.rect);
     let to_user = |p: Point| screen_to_user(xf, info, page, view.to_screen(p));
+    let snap_quad = |after_quad: [Point; 4]| -> ([Point; 4], Vec<crate::tools::snap_guides::GuideLine>) {
+        let d0 = [after_quad[0].x - quad[0].x, after_quad[0].y - quad[0].y];
+        let is_pure_move = (1..4).all(|k| ((after_quad[k].x - quad[k].x) - d0[0]).abs() < 0.5 && ((after_quad[k].y - quad[k].y) - d0[1]).abs() < 0.5)
+            && (d0[0].hypot(d0[1]) > 0.5);
+        let shift = ui.input(|i| i.modifiers.shift);
+        if !is_pure_move || shift {
+            return (after_quad, Vec::new());
+        }
+        let moving = Rect::from_points(&after_quad.map(|p| view.to_screen(p)));
+        let page_images = doc.page_images(page);
+        let other_images =
+            page_images.iter().enumerate().filter(|(idx, _)| *idx != index).map(|(_, im)| Rect::from_points(&picture_quad(xf, info, page, im)));
+        let text_targets = doc.text_blocks(page).into_iter().map(|l| xf.user_rect(info, page, l.rect.map(|v| v as f32)));
+        let targets = other_images.chain(text_targets).chain(std::iter::once(placed.rect));
+        let snap = crate::tools::snap_guides::snap_rect(moving, targets, crate::tools::snap_guides::SNAP_THRESHOLD);
+        let snapped = if snap.offset == egui::Vec2::ZERO { after_quad } else { after_quad.map(|p| view.to_doc(view.to_screen(p) + snap.offset)) };
+        (snapped, snap.guides)
+    };
     let mut edit = None;
     for event in shown.edit.events.iter() {
         match event {
@@ -315,11 +333,12 @@ fn box_controls(
                 }
             }
             EditEvent::Commit { after, .. } => {
-                edit = picture_edit(page, index, image.matrix, image.rect, quad, after.quad, &to_user);
+                let (snapped_quad, _) = snap_quad(after.quad);
+                edit = picture_edit(page, index, image.matrix, image.rect, quad, snapped_quad, &to_user);
                 if let Some(s) = session.image_selection.as_mut() {
                     let from = s.settled.map_or_else(|| norm_rect(view, xf, bounds), |(from, _)| from);
                     if edit.is_some() {
-                        s.settled = Some((from, norm_rect(view, xf, bounds_of(&after.quad))));
+                        s.settled = Some((from, norm_rect(view, xf, bounds_of(&snapped_quad))));
                     }
                     if s.settled.is_none() {
                         s.preview = None;
@@ -357,7 +376,12 @@ fn box_controls(
     let Some(textures) = s.preview.as_ref() else { return edit };
     let from = s.settled.map_or(quad, |(from, _)| corners_of(doc_rect(view, xf, from)));
     let to = if shown.held.is_some() {
-        shown.edit.shown.as_ref().and_then(|m| m.same()).map_or(quad, |state| state.quad)
+        let raw = shown.edit.shown.as_ref().and_then(|m| m.same()).map_or(quad, |state| state.quad);
+        let (snapped, guides) = snap_quad(raw);
+        if !guides.is_empty() {
+            crate::tools::snap_guides::paint_guides(ui.painter(), &guides, Some(placed.rect));
+        }
+        snapped
     } else {
         s.settled.map_or(quad, |(_, to)| corners_of(doc_rect(view, xf, to)))
     };

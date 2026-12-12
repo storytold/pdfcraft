@@ -217,6 +217,7 @@ pub struct ContentView {
     /// Done was pressed on the open box: the page body returns to Select ([`ContentView::take_done`]).
     done: bool,
     preview: Option<Preview>,
+    snap_guides: Vec<crate::tools::snap_guides::GuideLine>,
     drawn: Option<DraftPaint>,
     undrawable: UndrawableMemo,
     layout: Option<(AddedText, f32, f64, [f64; 4])>,
@@ -474,6 +475,30 @@ pub(crate) fn page_parts(session: &PageSession, doc: &Document, page: usize, pla
 /// if any.
 // PLAN: A-2 gives `added_press(view, doc, press)`; the placement is a parameter so no page geometry is
 // carried between passes (caller: pdf-canvas-w9's `page_tools.rs`, with `body.pages`).
+fn snap_added_move(
+    frame: &PageFrame,
+    page_rect: Rect,
+    items: &[(usize, &Added)],
+    index: usize,
+    raw: [f64; 4],
+    shift: bool,
+) -> ([f64; 4], Vec<crate::tools::snap_guides::GuideLine>) {
+    if shift {
+        return (raw, Vec::new());
+    }
+    let moving = frame.screen_rect(raw);
+    let targets =
+        items.iter().filter(|(i, _)| *i != index).map(|(_, other)| frame.screen_rect(other.content.rect())).chain(std::iter::once(page_rect));
+    let snap = crate::tools::snap_guides::snap_rect(moving, targets, crate::tools::snap_guides::SNAP_THRESHOLD);
+    if snap.offset == egui::Vec2::ZERO {
+        return (raw, snap.guides);
+    }
+    let snapped = moving.translate(snap.offset);
+    let p0 = frame.display(snapped.min);
+    let p1 = frame.display(snapped.max);
+    ([p0[0].min(p1[0]), p0[1].min(p1[1]), p0[0].max(p1[0]), p0[1].max(p1[1])], snap.guides)
+}
+
 pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[PlacedPage], press: &PagePress, edit_on_click: bool) -> Option<Edit> {
     let page = press.page;
     let added = doc.added();
@@ -481,28 +506,33 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
         sync_image_selection(session, page, &doc.page_images(page), added);
         return None;
     };
-    let (_, item) = on_page(added, page).into_iter().find(|(i, _)| *i == index)?;
+    let placed = pages.iter().find(|p| p.page == page)?;
+    let items = on_page(added, page);
+    let (_, item) = items.iter().copied().find(|(i, _)| *i == index)?;
     let AddedContent::Text(text) = &item.content else { return None };
-    let frame = PageFrame::of_page(pages, &doc.info, page)?;
+    let frame = PageFrame::of(placed, &doc.info)?;
     let cv = &mut session.content;
     match press.phase {
         PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
             cv.selected = Some((page, index));
-            let rect = frame.moved(text.rect, start.origin, pos);
+            let (rect, guides) = snap_added_move(&frame, placed.rect, &items, index, frame.moved(text.rect, start.origin, pos), press.mods.shift);
             cv.preview = Some(Preview { page, index, rect, resizing: false });
+            cv.snap_guides = guides;
             None
         }
         PressPhase::Release { start, pos, click: false, .. } => {
             cv.preview = None;
+            cv.snap_guides.clear();
             if (pos - start.origin).length() < 1.0 {
                 return None;
             }
             // A moved text box keeps its size, so its top edge moves with it (its height follows its lines).
-            let rect = frame.moved(text.rect, start.origin, pos);
+            let (rect, _) = snap_added_move(&frame, placed.rect, &items, index, frame.moved(text.rect, start.origin, pos), press.mods.shift);
             Some(Edit::UpdateContent { page, index, content: item.content.with_rect(rect) })
         }
         PressPhase::Release { start, click: true, .. } => {
             cv.preview = None;
+            cv.snap_guides.clear();
             cv.selected = Some((page, index));
             if start.clicks < 2 && !edit_on_click {
                 return None;
@@ -520,6 +550,7 @@ pub(crate) fn added_press(session: &mut PageSession, doc: &Document, pages: &[Pl
         }
         PressPhase::Cancel { .. } => {
             cv.preview = None;
+            cv.snap_guides.clear();
             None
         }
         _ => None,
@@ -707,7 +738,7 @@ pub(crate) fn content_controls(
     for placed in body.pages {
         let Some(frame) = PageFrame::of(placed, &doc.info) else { continue };
         let hover = hovered.filter(|(page, _)| *page == placed.page).map(|(_, index)| index);
-        let resized = item_controls(ui, body, session, doc, &frame, hover);
+        let resized = item_controls(ui, body, session, doc, &frame, placed.rect, hover);
         let typed = draft_session(ui, body, session, doc, placed, &frame, view_key);
         edit = edit.or(resized).or(typed);
     }
@@ -734,6 +765,7 @@ fn item_controls(
     session: &mut PageSession,
     doc: &Document,
     frame: &PageFrame,
+    page_rect: Rect,
     hovered: Option<usize>,
 ) -> Option<Edit> {
     let page = frame.page;
@@ -766,19 +798,54 @@ fn item_controls(
     if out.discard {
         session.content.selected = None;
         session.content.preview = None;
+        session.content.snap_guides.clear();
     }
+    let applied_screen = Rect::from_two_pos(frame.screen([applied[0], applied[1]]), frame.screen([applied[2], applied[3]]));
+    let snap_moved = |state: &BoxState| -> ([f64; 4], Vec<crate::tools::snap_guides::GuideLine>) {
+        let corners = state.quad.map(|p| body.view.to_screen(p));
+        let moving = Rect::from_points(&corners);
+        let is_move = (moving.width() - applied_screen.width()).abs() < 0.5
+            && (moving.height() - applied_screen.height()).abs() < 0.5
+            && (moving.min - applied_screen.min).length() > 0.5;
+        let shift = ui.input(|i| i.modifiers.shift);
+        if is_move && !shift {
+            let targets = items
+                .iter()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, other)| {
+                    let r = other.content.rect();
+                    Rect::from_two_pos(frame.screen([r[0], r[1]]), frame.screen([r[2], r[3]]))
+                })
+                .chain(std::iter::once(page_rect));
+            let snap = crate::tools::snap_guides::snap_rect(moving, targets, crate::tools::snap_guides::SNAP_THRESHOLD);
+            let snapped = moving.translate(snap.offset);
+            let p0 = frame.display(snapped.min);
+            let p1 = frame.display(snapped.max);
+            ([p0[0].min(p1[0]), p0[1].min(p1[1]), p0[0].max(p1[0]), p0[1].max(p1[1])], snap.guides)
+        } else {
+            (display_rect(&body.view, frame, state), Vec::new())
+        }
+    };
     let events = &out.edit.events;
     if let Some(done) = events.committed() {
         session.content.preview = None;
-        let rect = display_rect(&body.view, frame, done);
+        session.content.snap_guides.clear();
+        let (rect, _) = snap_moved(done);
         // A click with no drag leaves the box as it was: nothing is applied.
         let moved = rect.iter().zip(applied).any(|(a, b)| (a - b).abs() > 1.0e-3);
         return moved.then(|| Edit::UpdateContent { page, index, content: item.content.with_rect(rect) });
     }
     if events.cancel_reason().is_some() {
         session.content.preview = None;
+        session.content.snap_guides.clear();
     } else if let Some(live) = events.value() {
-        session.content.preview = Some(Preview { page, index, rect: display_rect(&body.view, frame, live), resizing: true });
+        let (rect, guides) = snap_moved(live);
+        if !guides.is_empty() {
+            crate::tools::snap_guides::paint_guides(ui.painter(), &guides, Some(page_rect));
+        }
+        session.content.preview = Some(Preview { page, index, rect, resizing: true });
+    } else if session.content.preview.is_some_and(|p| (p.page, p.index) == (page, index) && !p.resizing) && !session.content.snap_guides.is_empty() {
+        crate::tools::snap_guides::paint_guides(ui.painter(), &session.content.snap_guides, Some(page_rect));
     }
     None
 }

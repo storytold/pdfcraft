@@ -34,6 +34,8 @@ pub(crate) struct ObjectSelection {
     select_paragraph: Option<(usize, usize)>,
     /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
     marquee_mods: Mods,
+    pub(crate) snap_offset: Vec2,
+    pub(crate) snap_guides: Vec<crate::tools::snap_guides::GuideLine>,
 }
 
 impl ObjectSelection {
@@ -92,6 +94,10 @@ impl ObjectSelection {
     /// modal must not turn a release that happened elsewhere into a document edit.
     pub fn set_input_blocked(&mut self, blocked: bool) {
         self.input_blocked = blocked;
+        if blocked {
+            self.snap_offset = Vec2::ZERO;
+            self.snap_guides.clear();
+        }
     }
 
     /// Forget the selection.
@@ -100,6 +106,8 @@ impl ObjectSelection {
         self.selected.clear();
         self.pending = None;
         self.select_paragraph = None;
+        self.snap_offset = Vec2::ZERO;
+        self.snap_guides.clear();
     }
 
     /// Select paragraph `block` of `page` as an object at the next `prepare`, as Acrobat does
@@ -117,9 +125,12 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
+            self.snap_offset = Vec2::ZERO;
+            self.snap_guides.clear();
             let expected = self.pending.take();
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
+                self.cache.insert(page, Ok(inventory.clone()));
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
@@ -154,6 +165,9 @@ impl ObjectSelection {
             self.page = Some(page);
             self.selected.push(object);
         }
+        if let Some(page) = self.page.filter(|_| !self.selected.is_empty()) {
+            let _ = self.inventory(doc, page);
+        }
     }
 
     /// The move of the whole selection by `offset` (user space). The selection follows it.
@@ -178,6 +192,26 @@ impl ObjectSelection {
 
 fn screen(xf: &PageXform, info: &DocInfo, page: usize, object: &EditableObject) -> Rect {
     xf.user_rect(info, page, object.rect.map(|v| v as f32))
+}
+
+fn snap_selection_move(
+    selected: &[EditableObject],
+    inventory: &[EditableObject],
+    xf: &PageXform,
+    info: &DocInfo,
+    page: usize,
+    offset: Vec2,
+) -> crate::tools::snap_guides::SnapResult {
+    let union = selected.iter().fold(Rect::NOTHING, |u, o| u.union(screen(xf, info, page, o)));
+    if !union.is_positive() {
+        return crate::tools::snap_guides::SnapResult::default();
+    }
+    let targets = inventory
+        .iter()
+        .filter(|o| !selected.iter().any(|sel| sel.target == o.target))
+        .map(|o| screen(xf, info, page, o))
+        .chain(std::iter::once(xf.rect));
+    crate::tools::snap_guides::snap_rect(union.translate(offset), targets, crate::tools::snap_guides::SNAP_THRESHOLD)
 }
 
 fn single(session: &PageSession, page: usize) -> Option<ObjectTarget> {
@@ -418,7 +452,7 @@ pub(crate) fn object_controls(
         if s.page != Some(page) || s.selected.is_empty() {
             continue;
         }
-        let offset = presses
+        let mut offset = presses
             .iter()
             .filter(|p| p.page == page && matches!(p.owner, Owner::Objects { .. } | Owner::Frame { .. }))
             .find_map(|p| match &p.phase {
@@ -427,6 +461,29 @@ pub(crate) fn object_controls(
             })
             .unwrap_or(Vec2::ZERO);
         let rects: Vec<Rect> = s.selected.iter().map(|o| screen(&xf, info, page, o)).collect();
+        if offset != Vec2::ZERO {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if !shift {
+                if let Some(Ok(inventory)) = s.cache.get(&page) {
+                    let snap = snap_selection_move(&s.selected, inventory, &xf, info, page, offset);
+                    offset += snap.offset;
+                    crate::tools::snap_guides::paint_guides(ui.painter(), &snap.guides, Some(xf.rect));
+                    session.objects.snap_offset = snap.offset;
+                    session.objects.snap_guides.clear();
+                } else {
+                    session.objects.snap_offset = Vec2::ZERO;
+                }
+            } else {
+                session.objects.snap_offset = Vec2::ZERO;
+                session.objects.snap_guides.clear();
+            }
+        } else {
+            session.objects.snap_offset = Vec2::ZERO;
+            if !session.objects.snap_guides.is_empty() {
+                crate::tools::snap_guides::paint_guides(ui.painter(), &session.objects.snap_guides, Some(xf.rect));
+                session.objects.snap_guides.clear();
+            }
+        }
         let shown: Vec<BezPath> = rects.iter().map(|r| outline_path(body, r.translate(offset))).collect();
         SelectionOutline::solid(tl!("Selected object"), &shown).color(accent_ink(ui, 1.0)).show(ui);
         if rects.len() > 1 {
@@ -482,10 +539,12 @@ pub(crate) fn page_parts(
 /// A press of a part [`object_controls`] registered: the objects selected together, or the frame of
 /// the paragraph open for typing, which selects its box and moves it. The drag shows the move; the
 /// release past 3 points returns it as one edit, and one within 3 changes nothing.
-pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
+pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, info: &DocInfo, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
     let page = press.page;
     match press.phase {
         PressPhase::Down { .. } => {
+            session.objects.snap_offset = Vec2::ZERO;
+            session.objects.snap_guides.clear();
             if let Owner::Frame { block, .. } = press.owner {
                 let object = session
                     .objects
@@ -498,15 +557,28 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 session.objects.selected.push(object);
                 leave_single(session);
                 session.pending_page = Some((page, None));
+            } else if session.objects.page == Some(page) && !session.objects.selected.is_empty() {
+                let _ = session.objects.inventory(doc, page);
             }
             None
         }
         PressPhase::Release { start, pos, .. } => {
+            session.objects.snap_offset = Vec2::ZERO;
+            session.objects.snap_guides.clear();
             if start.origin.distance(pos) <= 3.0 || session.pending_edit.is_some() {
                 return None;
             }
             let xf = session.page_xform(page, geo)?;
-            let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos));
+            let offset = pos - start.origin;
+            let snap_offset = if !press.mods.shift
+                && offset != Vec2::ZERO
+                && let Ok(inventory) = session.objects.inventory(doc, page)
+            {
+                snap_selection_move(&session.objects.selected, &inventory, &xf, info, page, offset).offset
+            } else {
+                Vec2::ZERO
+            };
+            let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos + snap_offset));
             match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
                 Ok(offset) => Some(session.objects.move_by(page, offset)),
                 Err(_) => {
@@ -517,7 +589,6 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
         }
         _ => None,
     }
-    // `info` is the page geometry every press handler takes; the move itself needs none.
 }
 
 /// An arrow key moves the selected objects, else the selected picture, a point (`far`: ten points), as
@@ -539,7 +610,40 @@ pub(crate) fn nudge(session: &mut PageSession, doc: &Document, direction: Vec2, 
         let v = egui::vec2(b.0 - a.0, b.1 - a.1);
         if v.length() > 0.0 { v / v.length() } else { Vec2::ZERO }
     };
-    let delta = unit(egui::vec2(1.0, 0.0)) * step.x + unit(egui::vec2(0.0, 1.0)) * step.y;
+    let mut delta = unit(egui::vec2(1.0, 0.0)) * step.x + unit(egui::vec2(0.0, 1.0)) * step.y;
+    if !far && objects.is_some() {
+        let screen_disp = {
+            let (a0, a1) = xf.screen_to_view(c);
+            let p_disp = xf.norm_to_screen((a0 + delta.x) / xf.pw, (a1 + delta.y) / xf.ph);
+            p_disp - c
+        };
+        let moving_union = session.objects.selected.iter().fold(Rect::NOTHING, |u, o| u.union(screen(&xf, &doc.info, page, o)));
+        if moving_union.is_positive()
+            && let Ok(inventory) = session.objects.inventory(doc, page)
+        {
+            let targets = inventory
+                .iter()
+                .filter(|o| !session.objects.selected.iter().any(|sel| sel.target == o.target))
+                .map(|o| screen(&xf, &doc.info, page, o))
+                .chain(std::iter::once(xf.rect));
+            let snap = crate::tools::snap_guides::snap_rect_directional(
+                moving_union.translate(screen_disp),
+                targets,
+                crate::tools::snap_guides::SNAP_THRESHOLD,
+                Some(step),
+            );
+            if snap.offset != Vec2::ZERO {
+                let (a0, a1) = xf.screen_to_view(c);
+                let (b0, b1) = xf.screen_to_view(c + snap.offset);
+                delta += egui::vec2(b0 - a0, b1 - a1);
+            }
+            session.objects.snap_guides = snap.guides;
+        } else {
+            session.objects.snap_guides.clear();
+        }
+    } else {
+        session.objects.snap_guides.clear();
+    }
     let offset = doc.object_move_offset(page, [f64::from(delta.x), f64::from(delta.y)]).ok()?;
     if objects.is_some() {
         return Some(session.objects.move_by(page, offset));
