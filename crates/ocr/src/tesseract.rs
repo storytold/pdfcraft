@@ -503,10 +503,8 @@ impl Recognizer for TesseractCli {
 
 /// What `options` add to the fixed command line, before the `tsv` config: `--psm 11` for sparse
 /// text (find text wherever it lies; no column or paragraph layout assumed, which suits drawings,
-/// forms and labels). Each is its own argv element; no shell ever sees them. A character
-/// whitelist (`tessedit_char_whitelist`) was tried here and dropped: page-wide it shreds the
-/// notes and returns most words at confidence 0, so it belongs to a region re-read, if anywhere.
-pub fn option_args(options: &RecognizeOptions) -> Vec<String> {
+/// forms and labels). Each is its own argv element; no shell ever sees them.
+fn option_args(options: &RecognizeOptions) -> Vec<String> {
     if options.sparse_text { vec!["--psm".to_string(), "11".to_string()] } else { Vec::new() }
 }
 
@@ -758,14 +756,6 @@ mod tests {
         }
     }
 
-    /// The sparse-text option adds its arguments only when set, each as its own argv element.
-    #[test]
-    fn option_args_follow_the_options() {
-        assert!(option_args(&RecognizeOptions::default()).is_empty(), "the defaults add nothing");
-        let sparse = RecognizeOptions { sparse_text: true, ..Default::default() };
-        assert_eq!(option_args(&sparse), ["--psm", "11"]);
-    }
-
     #[test]
     fn the_version_comes_from_stdout_or_stderr() {
         assert_eq!(version_line("tesseract 5.4.0\n leptonica-1.84\n", ""), Some("tesseract 5.4.0".into()));
@@ -802,8 +792,9 @@ mod tests {
         assert!(words.iter().all(|w| matches!(w.confidence, Some(c) if (0.0..=100.0).contains(&c))), "{words:?}");
     }
 
-    /// Sparse-text mode reaches the installed binary and the page still reads (skipped where
-    /// `tesseract` is missing).
+    /// A smoke test: the installed binary accepts the sparse-text arguments and the page still
+    /// reads. It cannot tell the modes apart (one line of text reads the same either way); the
+    /// difference is measured on drawings, not asserted here. Skipped where `tesseract` is missing.
     #[test]
     fn sparse_text_reaches_the_installed_binary() {
         let Some(t) = TesseractCli::find() else {

@@ -143,7 +143,8 @@ pub struct OcrSettings {
     pub binarize: bool,
     /// The pages are sparse text (drawings, forms, labels): the Tesseract engine reads text
     /// wherever it lies (`--psm 11`) instead of assuming columns and paragraphs; the built-in
-    /// engine is unaffected (see [`pdfcraft_ocr::RecognizeOptions::sparse_text`]).
+    /// engine is unaffected (see [`pdfcraft_ocr::RecognizeOptions::sparse_text`], which also
+    /// names what the mode can lose: a per-document choice, not a default).
     pub sparse_text: bool,
     /// What to produce (searchable text layer, or a new editable document).
     pub output_mode: OutputMode,
