@@ -1,0 +1,734 @@
+use std::sync::Arc;
+
+use craft_dxf::model::{Document as Dxf, Entity, EntityKind};
+use pdfcraft_cos::Document;
+use pdfcraft_testkit::Pdf;
+
+use super::{DxfError, DxfLimits, DxfOptions, DxfOutcome, DxfUnits, DxfVersion, dxf, dxf_within};
+
+/// A one-page document drawing `content`, with `attrs` in the page dictionary and `extra`
+/// objects from 5 on (the form `/F` is object 5).
+fn page(content: &str, attrs: &str, extra: &[&str]) -> Document {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F 5 0 R >> >> {attrs} >>"))
+        .stream("", content)
+        .objs(extra);
+    Document::open(Arc::new(pdf.build())).unwrap()
+}
+
+fn form(body: &str, dict: &str) -> String {
+    format!("<< /Type /XObject /Subtype /Form /BBox [0 0 1000 1000] {dict} /Length {} >>\nstream\n{body}\nendstream", body.len())
+}
+
+fn export(content: &str, opts: &DxfOptions) -> (Vec<u8>, DxfOutcome) {
+    dxf(&page(content, "", &[]), 0, opts).unwrap()
+}
+
+/// The typed entities of a DXF file, which must parse.
+fn entities(file: &[u8]) -> Vec<EntityKind> {
+    let tags = craft_dxf::parse(file).unwrap();
+    Dxf::read(&tags).entities.iter().map(|e| Entity::read(e).kind).collect()
+}
+
+/// A circle drawn as producers draw one: four cubics with the kappa control offset.
+fn circle(cx: f64, cy: f64, r: f64) -> String {
+    let k = 0.552_284_75 * r;
+    format!(
+        "{} {cy} m {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c h S",
+        cx + r,
+        cx + r,
+        cy + k,
+        cx + k,
+        cy + r,
+        cy + r,
+        cx - k,
+        cy + r,
+        cx - r,
+        cy + k,
+        cx - r,
+        cx - r,
+        cy - k,
+        cx - k,
+        cy - r,
+        cy - r,
+        cx + k,
+        cy - r,
+        cx + r,
+        cy - k,
+        cx + r,
+    )
+}
+
+const R2000: DxfOptions =
+    DxfOptions { units: DxfUnits::Millimetres, scale: 1.0, origin: [0.0, 0.0], fit_arcs: true, tolerance: 0.05, version: DxfVersion::R2000 };
+
+#[test]
+fn a_pdf_circle_becomes_one_circle_entity() {
+    let (file, outcome) = export(&circle(100.0, 200.0, 36.0), &DxfOptions { units: DxfUnits::Inches, ..R2000 });
+    let found = entities(&file);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let EntityKind::Circle { center, radius } = found[0] else { panic!("not a circle: {found:?}") };
+    // 36 pt is half an inch.
+    assert!((radius - 0.5).abs() < 1e-3, "{radius}");
+    assert!((center[0] - 100.0 / 72.0).abs() < 1e-3 && (center[1] - 200.0 / 72.0).abs() < 1e-3, "{center:?}");
+    assert_eq!((outcome.circles, outcome.splines, outcome.polylines), (1, 0, 0));
+}
+
+#[test]
+fn without_arc_fitting_the_same_circle_becomes_splines() {
+    let (file, outcome) = export(&circle(100.0, 200.0, 36.0), &DxfOptions { fit_arcs: false, ..R2000 });
+    let found = entities(&file);
+    assert!(found.iter().all(|k| matches!(k, EntityKind::Spline(_))), "{found:?}");
+    assert_eq!((outcome.circles, outcome.splines), (0, 4));
+}
+
+/// A rounded rectangle has four circular corners about four centres: not a circle.
+#[test]
+fn four_arcs_at_different_centres_are_not_a_circle() {
+    let k = 0.552_284_75 * 10.0;
+    let content = format!(
+        "110 0 m 200 0 l {} 0 210 {} 210 10 c 210 100 l 210 {} {} 110 200 110 c 10 110 l {} 110 0 {} 0 100 c 0 10 l 0 {} {} 0 10 0 c h S",
+        200.0 + k,
+        10.0 - k,
+        100.0 + k,
+        200.0 + k,
+        10.0 - k,
+        100.0 + k,
+        10.0 - k,
+        10.0 - k,
+    );
+    let (file, outcome) = export(&content, &R2000);
+    let found = entities(&file);
+    assert_eq!(outcome.circles, 0);
+    assert_eq!(found.iter().filter(|k| matches!(k, EntityKind::Arc { .. })).count(), 4, "{found:?}");
+}
+
+/// Two quarters out and the same two back close on their start with a quarter-turn sum of
+/// 360°, but they cover half the circle twice: arcs, not a circle. A whole circle drawn
+/// clockwise is still one.
+#[test]
+fn arcs_that_turn_back_are_not_a_circle() {
+    let k = 0.552_284_75 * 50.0;
+    let (a, b) = (150.0 + k, 150.0 - k);
+    let out_and_back =
+        format!("200 150 m 200 {a} {a} 200 150 200 c {b} 200 100 {a} 100 150 c 100 {a} {b} 200 150 200 c {a} 200 200 {a} 200 150 c h S");
+    let (_, outcome) = export(&out_and_back, &R2000);
+    assert_eq!((outcome.circles, outcome.arcs), (0, 4));
+    let clockwise = format!("200 150 m 200 {b} {a} 100 150 100 c {b} 100 100 {b} 100 150 c 100 {a} {b} 200 150 200 c {a} 200 200 {a} 200 150 c h S");
+    let (_, outcome) = export(&clockwise, &R2000);
+    assert_eq!((outcome.circles, outcome.arcs), (1, 0));
+}
+
+/// DXF draws an ARC counter-clockwise from its start angle: a clockwise PDF arc must be
+/// written from its end, or the file holds the other three quarters of the circle.
+#[test]
+fn a_clockwise_quarter_arc_keeps_its_quarter() {
+    let k = 0.552_284_75 * 50.0;
+    // From the bottom of the circle about (150, 150) clockwise to its left.
+    let content = format!("150 100 m {} 100 100 {} 100 150 c S", 150.0 - k, 150.0 - k);
+    let (file, outcome) = export(&content, &DxfOptions { units: DxfUnits::Inches, scale: 72.0, ..R2000 });
+    assert_eq!(outcome.arcs, 1);
+    let found = entities(&file);
+    let EntityKind::Arc { center, radius, start_angle, end_angle } = found[0] else { panic!("{found:?}") };
+    assert!((center[0] - 150.0).abs() < 0.1 && (center[1] - 150.0).abs() < 0.1 && (radius - 50.0).abs() < 0.1);
+    // The drawn quarter lies between 180° and 270° (below-left of the centre).
+    let sweep = (end_angle - start_angle).rem_euclid(360.0);
+    assert!((sweep - 90.0).abs() < 0.5, "{start_angle} to {end_angle}");
+    let mid = (start_angle + sweep / 2.0).rem_euclid(360.0);
+    assert!(mid > 180.0 && mid < 270.0, "{start_angle} to {end_angle}");
+}
+
+#[test]
+fn a_cubic_that_is_not_an_arc_is_an_exact_spline() {
+    let (file, outcome) = export("0 0 m 50 200 150 -200 200 0 c S", &R2000);
+    let found = entities(&file);
+    let [EntityKind::Spline(s)] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!((s.degree, s.control.len()), (3, 4));
+    assert_eq!(outcome.splines, 1);
+}
+
+#[test]
+fn a_closed_rectangle_is_one_polyline_with_the_close_flag() {
+    for content in ["10 10 100 50 re S", "10 10 m 110 10 l 110 60 l 10 60 l h S", "10 10 m 110 10 l 110 60 l 10 60 l f"] {
+        let (file, outcome) = export(content, &R2000);
+        let found = entities(&file);
+        let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{content}: {found:?}") };
+        assert!(p.closed, "{content}");
+        // The close is the flag: the first vertex is not repeated.
+        assert_eq!(p.vertices.len(), 4, "{content}");
+        assert_eq!(outcome.polylines, 1);
+    }
+}
+
+#[test]
+fn an_open_stroke_stays_open_and_n_draws_nothing() {
+    let (file, _) = export("10 10 m 100 10 l 100 100 l S 0 0 m 50 50 l n", &R2000);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    assert!(!p.closed);
+    assert_eq!(p.vertices.len(), 3);
+}
+
+#[test]
+fn units_are_declared_and_the_coordinates_agree() {
+    for (units, code, inch) in [(DxfUnits::Millimetres, 4, 25.4), (DxfUnits::Metres, 6, 0.0254), (DxfUnits::Inches, 1, 1.0)] {
+        let (file, _) = export("0 0 m 72 0 l S", &DxfOptions { units, ..R2000 });
+        let tags = craft_dxf::parse(&file).unwrap();
+        assert_eq!(Dxf::read(&tags).header.insunits(), code);
+        let found = entities(&file);
+        let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+        // 72 pt is one inch.
+        assert!((p.vertices[1].x - p.vertices[0].x - inch).abs() < 1e-9, "{units:?}: {p:?}");
+    }
+}
+
+#[test]
+fn the_drawing_scale_multiplies_through_to_the_coordinates() {
+    let width = |scale: f64| {
+        let (file, _) = export(&circle(100.0, 100.0, 20.0), &DxfOptions { scale, ..R2000 });
+        match entities(&file).first() {
+            Some(EntityKind::Circle { radius, .. }) => *radius,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!((width(2.0) / width(1.0) - 2.0).abs() < 1e-9);
+    assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: 0.0, ..R2000 }), Err(DxfError::BadOptions));
+    assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: f64::NAN, ..R2000 }), Err(DxfError::BadOptions));
+    // A tolerance of zero or less cannot be met by chords, and is not swapped for a looser one.
+    for tolerance in [0.0, -0.0, -1.0] {
+        let opts = DxfOptions { tolerance, version: DxfVersion::R12, ..R2000 };
+        assert_eq!(dxf(&page("0 0 m 0 10 10 10 10 0 c S", "", &[]), 0, &opts), Err(DxfError::BadOptions), "{tolerance}");
+    }
+    assert_eq!(dxf(&page("", "", &[]), 1, &R2000), Err(DxfError::NoPage));
+}
+
+/// Both refuse the whole file in older CAD readers that cutting tables still run.
+#[test]
+fn the_output_carries_no_material_objects_and_no_group_94() {
+    let content = format!("10 10 m 100 10 l 100 100 l h S {} 0 0 m 50 200 150 -200 200 0 c S", circle(300.0, 300.0, 20.0));
+    for version in [DxfVersion::R12, DxfVersion::R2000, DxfVersion::R2004] {
+        let (file, _) = export(&content, &DxfOptions { version, ..R2000 });
+        for t in craft_dxf::parse(&file).unwrap() {
+            assert_ne!(t.code, 94, "{version:?}");
+            if t.code == 0 {
+                let kind = t.str();
+                assert!(kind != "MATERIAL" && kind != "MLEADERSTYLE", "{version:?}: {kind}");
+            }
+        }
+    }
+}
+
+#[test]
+fn r12_writes_classic_entities_and_counts_the_flattened_curves() {
+    let content = format!("{} 0 0 m 50 200 150 -200 200 0 c S 10 10 50 50 re S", circle(300.0, 300.0, 20.0));
+    let (file, outcome) = export(&content, &DxfOptions { version: DxfVersion::R12, ..R2000 });
+    let tags = craft_dxf::parse(&file).unwrap();
+    assert_eq!(Dxf::read(&tags).header.acadver().as_deref(), Some("AC1009"));
+    let found = entities(&file);
+    assert!(found.iter().all(|k| !matches!(k, EntityKind::Spline(_) | EntityKind::LwPolyline(_))), "{found:?}");
+    assert_eq!(found.iter().filter(|k| matches!(k, EntityKind::Polyline(_))).count(), 2, "{found:?}");
+    assert_eq!((outcome.circles, outcome.splines, outcome.splines_flattened), (1, 0, 1));
+}
+
+#[test]
+fn text_and_images_are_counted_not_written() {
+    let image =
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\n\x00\nendstream";
+    let d = page("BT /F1 12 Tf (a) Tj ET BT (b) Tj ET /F Do BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI 0 0 m 10 0 l S", "", &[image]);
+    let (file, outcome) = dxf(&d, 0, &R2000).unwrap();
+    assert_eq!((outcome.skipped_text, outcome.skipped_images), (2, 2));
+    assert_eq!(entities(&file).len(), 1);
+}
+
+#[test]
+fn an_empty_page_still_produces_a_loadable_file() {
+    for version in [DxfVersion::R12, DxfVersion::R2000, DxfVersion::R2018] {
+        let (file, outcome) = export("", &DxfOptions { version, ..R2000 });
+        let tags = craft_dxf::parse(&file).unwrap();
+        let read = Dxf::read(&tags);
+        assert!(read.sections > 0 && read.entities.is_empty(), "{version:?}");
+        assert_eq!(outcome, DxfOutcome::default());
+    }
+}
+
+/// A form is drawn under its own matrix and the `cm` before it; one that draws itself is
+/// entered once.
+#[test]
+fn forms_are_drawn_where_the_page_puts_them_and_cycles_end() {
+    let f = form("0 0 m 10 0 l S /F Do", "/Matrix [2 0 0 2 0 0] /Resources << /XObject << /F 5 0 R >> >>");
+    let d = page("q 1 0 0 1 100 200 cm /F Do Q", "", &[&f]);
+    let (file, outcome) = dxf(&d, 0, &DxfOptions { units: DxfUnits::Inches, scale: 72.0, ..R2000 }).unwrap();
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    let ends = [(p.vertices[0].x, p.vertices[0].y), (p.vertices[1].x, p.vertices[1].y)];
+    assert_eq!(ends, [(100.0, 200.0), (120.0, 200.0)]);
+    assert!(!outcome.truncated);
+}
+
+/// A rotated page exports as it is shown: a line along the top of the page is still along a
+/// page edge, inside the displayed page.
+#[test]
+fn a_rotated_page_exports_as_shown() {
+    let d = page("0 700 m 600 700 l S", "/Rotate 90", &[]);
+    let (file, _) = dxf(&d, 0, &DxfOptions { units: DxfUnits::Inches, scale: 72.0, ..R2000 }).unwrap();
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    let (a, b) = (p.vertices[0], p.vertices[1]);
+    // Shown turned, the page is 792 wide and 612 high, and the line runs up it.
+    assert!((a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() > 500.0, "{p:?}");
+    for v in [a, b] {
+        assert!((0.0..=792.0).contains(&v.x) && (0.0..=612.0).contains(&v.y), "{p:?}");
+    }
+}
+
+fn within(content: &str, opts: &DxfOptions, limits: DxfLimits) -> (Vec<u8>, DxfOutcome) {
+    dxf_within(&page(content, "", &[]), 0, opts, limits).unwrap()
+}
+
+/// Every vertex, centre and control point written, with one more for each entity: what the
+/// point cap counts.
+fn points(file: &[u8]) -> usize {
+    entities(file)
+        .iter()
+        .map(|k| match k {
+            EntityKind::LwPolyline(p) => p.vertices.len(),
+            EntityKind::Polyline(p) => p.vertices.len(),
+            EntityKind::Spline(s) => s.control.len(),
+            _ => 1,
+        } + 1)
+        .sum()
+}
+
+#[test]
+fn more_segments_than_the_cap_end_the_walk_and_say_so() {
+    let limits = DxfLimits { segments: 100, ..DxfLimits::default() };
+    let (file, outcome) = within(&"0 0 m 1 1 l S ".repeat(500), &R2000, limits);
+    assert!(outcome.truncated);
+    let found = entities(&file);
+    assert!(!found.is_empty() && found.len() <= 100, "{}", found.len());
+}
+
+/// On R12 every cubic becomes chords (about 95 each here): the points written are capped, not
+/// only the segments read.
+#[test]
+fn chords_past_the_point_cap_are_not_written_and_say_so() {
+    let content = "0 0 m 50 200 150 -200 200 0 c S ".repeat(50);
+    let opts = DxfOptions { version: DxfVersion::R12, tolerance: 0.05, ..R2000 };
+    let (file, outcome) = within(&content, &opts, DxfLimits { points: 300, ..DxfLimits::default() });
+    assert!(outcome.truncated);
+    let written = points(&file);
+    assert!(written > 0 && written <= 300, "{written}");
+    // One subpath of chained cubics: the chords that fit are written, and the run stops there
+    // rather than growing past the cap.
+    let chained = format!("0 0 m {}S", "50 200 150 -200 200 0 c ".repeat(50));
+    let (file, outcome) = within(&chained, &opts, DxfLimits { points: 300, ..DxfLimits::default() });
+    assert!(outcome.truncated);
+    let written = points(&file);
+    assert!(written > 100 && written <= 300, "{written}");
+    // Under the default cap the same page is written whole, far past 300 points.
+    let (file, outcome) = within(&content, &opts, DxfLimits::default());
+    assert!(!outcome.truncated && points(&file) > 1000, "{}", points(&file));
+}
+
+#[test]
+fn splines_count_against_the_point_cap() {
+    let content = "0 0 m 50 200 150 -200 200 0 c S ".repeat(50);
+    let (file, outcome) = within(&content, &R2000, DxfLimits { points: 52, ..DxfLimits::default() });
+    assert!(outcome.truncated);
+    // Four control points and the entity: ten splines fit in 52.
+    assert_eq!((outcome.splines, entities(&file).len()), (10, 10));
+}
+
+/// `q` nested past the stack bound ends the walk: a path painted under it is not read.
+#[test]
+fn q_nested_past_the_bound_ends_the_walk() {
+    let (file, outcome) = export(&format!("0 0 m 10 0 l S {} 0 0 m 0 10 l S", "q ".repeat(1000)), &R2000);
+    assert!(outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(p.vertices[1].y, 0.0);
+    // Nesting within the bound is followed to the end.
+    let (file, outcome) = export(&format!("{} 0 0 m 10 0 l S", "q ".repeat(200)), &R2000);
+    assert!(!outcome.truncated && entities(&file).len() == 1);
+}
+
+/// `1.0e999` reads as an infinite real: a point it puts out of reach is skipped, and the path
+/// after it is drawn.
+#[test]
+fn a_non_finite_operand_skips_its_operator_only() {
+    let (file, outcome) = export("1.0e999 0 m 10 10 l S 0 0 m 10 0 l 10 1.0e999 l 20 0 l S", &R2000);
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    let mm = 25.4 / 72.0;
+    assert_eq!(p.vertices.len(), 3, "{p:?}");
+    for (v, x) in p.vertices.iter().zip([0.0, 10.0, 20.0]) {
+        assert!((v.x - x * mm).abs() < 1e-9 && v.y.abs() < 1e-9, "{p:?}");
+    }
+}
+
+/// An operator short of operands, or a curve with no current point, is skipped.
+#[test]
+fn missing_operands_skip_their_operator_only() {
+    let (file, outcome) = export("5 m 1 2 3 4 5 6 c S 0 0 m 5 l 10 0 l 1 2 c 20 0 l S", &R2000);
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    assert_eq!(p.vertices.len(), 3, "{p:?}");
+}
+
+#[test]
+fn a_scale_that_makes_the_page_infinite_is_refused() {
+    let d = page("0 0 m 10 0 l S", "/MediaBox [0 0 1.0e300 1.0e300]", &[]);
+    assert_eq!(dxf(&d, 0, &DxfOptions { scale: 1e10, ..R2000 }), Err(DxfError::BadOptions));
+    assert!(dxf(&d, 0, &R2000).is_ok());
+    assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { scale: f64::MAX, ..R2000 }), Err(DxfError::BadOptions));
+}
+
+/// A point that is finite on the page but not once scaled is refused, not written as infinity.
+#[test]
+fn a_drawing_that_scales_past_finite_is_refused() {
+    let d = page("1.0e300 0 m 0 0 l S", "", &[]);
+    assert_eq!(dxf(&d, 0, &DxfOptions { scale: 1e10, ..R2000 }), Err(DxfError::BadOptions));
+    assert!(dxf(&d, 0, &R2000).is_ok());
+}
+
+/// A shallow arc whose centre is far outside its points: at a scale where the points stay
+/// finite but the centre does not, it is written another way, never with an infinite centre.
+#[test]
+fn an_arc_whose_centre_scales_past_finite_is_not_written_as_an_arc() {
+    let (r, c) = (1.0e6, [500.0, 500.0 - 1.0e6]);
+    let half = (500.0_f64 / r).asin();
+    let (a0, a1) = (std::f64::consts::FRAC_PI_2 + half, std::f64::consts::FRAC_PI_2 - half);
+    let k = 4.0 / 3.0 * ((a1 - a0) / 4.0).tan() * r;
+    let at = |a: f64| [c[0] + r * a.cos(), c[1] + r * a.sin()];
+    let (p0, p3) = (at(a0), at(a1));
+    let p1 = [p0[0] - k * a0.sin(), p0[1] + k * a0.cos()];
+    let p2 = [p3[0] + k * a1.sin(), p3[1] - k * a1.cos()];
+    let content = format!("{} {} m {} {} {} {} {} {} c S", p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
+    // At scale 1 it is an arc.
+    let (file, _) = export(&content, &POINTS);
+    assert!(matches!(entities(&file).as_slice(), [EntityKind::Arc { .. }]), "{:?}", entities(&file));
+    let big = DxfOptions { scale: 72.0e305, ..POINTS };
+    let (file, _) = export(&content, &big);
+    let found = entities(&file);
+    let [EntityKind::Spline(sp)] = found.as_slice() else { panic!("{found:?}") };
+    assert!(sp.control.iter().flatten().all(|v| v.is_finite()), "{sp:?}");
+}
+
+/// A loose circle whose points stay finite at a scale where its radius does not: it is written
+/// as one curve per quarter, never as a CIRCLE with an infinite radius.
+#[test]
+fn a_circle_whose_radius_scales_past_finite_is_not_written_as_a_circle() {
+    let (r, h) = (1000.0_f64, 10.0);
+    let at = |a: f64| [r * a.cos(), r * a.sin()];
+    let mut content = String::new();
+    for i in 0..4 {
+        let (a0, a1) = (
+            std::f64::consts::FRAC_PI_4 + f64::from(i) * std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_4 + f64::from(i + 1) * std::f64::consts::FRAC_PI_2,
+        );
+        let (p0, p3) = (at(a0), at(a1));
+        if i == 0 {
+            content.push_str(&format!("{} {} m ", p0[0], p0[1]));
+        }
+        let p1 = [p0[0] - h * a0.sin(), p0[1] + h * a0.cos()];
+        let p2 = [p3[0] + h * a1.sin(), p3[1] - h * a1.cos()];
+        content.push_str(&format!("{} {} {} {} {} {} c ", p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]));
+    }
+    content.push_str("h S");
+    let loose = DxfOptions { tolerance: r, ..POINTS };
+    let (file, _) = export(&content, &loose);
+    assert!(matches!(entities(&file).as_slice(), [EntityKind::Circle { .. }]), "{:?}", entities(&file));
+    // Points and page reach 717 and 792 times the scale; the radius 1000 times it.
+    let big = DxfOptions { scale: 72.0 * 1.9e305, ..loose };
+    let (file, outcome) = export(&content, &big);
+    let found = entities(&file);
+    assert_eq!(outcome.circles, 0, "{found:?}");
+    assert_eq!(found.iter().filter(|k| matches!(k, EntityKind::Spline(_))).count(), 4, "{found:?}");
+    for k in &found {
+        if let EntityKind::Spline(sp) = k {
+            assert!(sp.control.iter().flatten().all(|v| v.is_finite()), "{sp:?}");
+        }
+    }
+}
+
+/// Content whose predictor parameters are given by reference decodes as with them given
+/// directly: the line is drawn, not lost to a predictor tag read as part of an operand.
+#[test]
+fn content_with_decode_parameters_by_reference_is_read_with_them() {
+    use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
+    let row = b"0 0 m 10 0 l S";
+    // One PNG Up row: its tag, then the row, which above nothing is itself.
+    let data = [b"\x02".as_slice(), row].concat();
+    let mut parms = Dict::new();
+    parms.set(b"Predictor".to_vec(), Object::Int(12));
+    parms.set(b"Columns".to_vec(), Object::Int(i64::try_from(row.len()).unwrap()));
+    let drawn = |by_ref: bool| {
+        let mut doc = page("", "", &[]);
+        let p = if by_ref { Object::Ref(doc.add(Object::Dict(parms.clone()))) } else { Object::Dict(parms.clone()) };
+        let mut s = Stream::flate(Dict::new(), &data);
+        s.dict.set(b"DecodeParms".to_vec(), p);
+        let c = doc.add(Object::Stream(s));
+        doc.update_dict(ObjRef { num: 3, generation: 0 }, |d| d.set(b"Contents".to_vec(), Object::Ref(c))).unwrap();
+        let (file, outcome) = dxf(&doc, 0, &R2000).unwrap();
+        (entities(&file), outcome.unreadable_streams)
+    };
+    let (direct, by_ref) = (drawn(false), drawn(true));
+    assert!(matches!(direct.0.as_slice(), [EntityKind::LwPolyline(_)]), "{direct:?}");
+    assert_eq!(by_ref, direct);
+}
+
+#[test]
+fn a_form_drawing_itself_under_two_names_is_entered_once() {
+    let f = form("0 0 m 1 0 l S /F Do /G Do", "/Resources << /XObject << /F 5 0 R /G 5 0 R >> >>");
+    let (file, outcome) = dxf(&page("/F Do", "", &[&f]), 0, &R2000).unwrap();
+    assert!(!outcome.truncated);
+    assert_eq!(entities(&file).len(), 1);
+}
+
+/// The straight edges of the polylines in a file, as `(from, to)` in drawing units.
+fn edges(file: &[u8]) -> Vec<([f64; 2], [f64; 2])> {
+    let mut out = Vec::new();
+    for k in entities(file) {
+        let EntityKind::LwPolyline(p) = k else { continue };
+        let v: Vec<[f64; 2]> = p.vertices.iter().map(|v| [v.x, v.y]).collect();
+        out.extend(v.windows(2).map(|w| (w[0], w[1])));
+        if p.closed
+            && let (Some(a), Some(b)) = (v.last(), v.first())
+        {
+            out.push((*a, *b));
+        }
+    }
+    out
+}
+
+const POINTS: DxfOptions = DxfOptions { units: DxfUnits::Inches, scale: 72.0, ..R2000 };
+
+/// A closed subpath whose curve is written as a SPLINE still has its closing edge, from where
+/// the curve ends back to the start, and not one closing only the straight run after it.
+#[test]
+fn a_closed_path_split_by_a_curve_keeps_its_closing_edge() {
+    let (file, outcome) = export("0 0 m 0 100 100 100 100 0 c h S", &POINTS);
+    assert_eq!(outcome.splines, 1);
+    assert_eq!(edges(&file), [([100.0, 0.0], [0.0, 0.0])]);
+    let (file, _) = export("0 0 m 0 100 100 100 100 0 c 100 -50 l h S", &POINTS);
+    assert_eq!(edges(&file), [([100.0, 0.0], [100.0, -50.0]), ([100.0, -50.0], [0.0, 0.0])]);
+    // Ending on its start, it needs no edge of its own.
+    let (file, _) = export("0 0 m 0 100 100 100 100 0 c 0 0 l h S", &POINTS);
+    assert_eq!(edges(&file), [([100.0, 0.0], [0.0, 0.0])]);
+}
+
+/// R13 and R14 have SPLINE: a cubic that is not an arc stays exact.
+#[test]
+fn r13_and_r14_keep_cubics_as_splines() {
+    for version in [DxfVersion::R13, DxfVersion::R14] {
+        let (file, outcome) = export("0 0 m 50 200 150 -200 200 0 c S", &DxfOptions { version, ..R2000 });
+        assert_eq!((outcome.splines, outcome.splines_flattened), (1, 0), "{version:?}");
+        assert!(matches!(entities(&file).as_slice(), [EntityKind::Spline(_)]), "{version:?}");
+    }
+}
+
+fn cubic_point(q: [[f64; 2]; 4], t: f64) -> [f64; 2] {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    [0, 1].map(|a| (0..4).map(|i| w[i] * q[i][a]).sum())
+}
+
+fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+}
+
+/// A form that draws itself at the depth limit is skipped as a cycle, not taken for a limit
+/// reached: the walk goes on to the page content after it.
+#[test]
+fn a_cycle_at_the_depth_limit_does_not_end_the_walk() {
+    // Forms 5 to 36 nest 32 deep; the last one draws itself.
+    let forms: Vec<String> = (5..37)
+        .map(|n| {
+            let next = if n == 36 { n } else { n + 1 };
+            let body = if n == 36 { "0 0 m 10 0 l S /F Do" } else { "/F Do" };
+            form(body, &format!("/Resources << /XObject << /F {next} 0 R >> >>"))
+        })
+        .collect();
+    let extra: Vec<&str> = forms.iter().map(String::as_str).collect();
+    let d = page("/F Do 500 500 m 600 500 l S", "", &extra);
+    let (file, outcome) = dxf(&d, 0, &R2000).unwrap();
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let tops: Vec<f64> = found
+        .iter()
+        .filter_map(|k| match k {
+            EntityKind::LwPolyline(p) => p.vertices.first().map(|v| v.y),
+            _ => None,
+        })
+        .collect();
+    assert!(tops.iter().any(|y| *y > 100.0), "the page's own line after the form is drawn: {found:?}");
+}
+
+/// R12 chords stay within the tolerance however many it takes; one the point cap can't hold
+/// ends the export as truncated rather than being written coarser.
+#[test]
+fn r12_chords_keep_the_tolerance_or_say_they_cannot() {
+    let q = [[0.0, 0.0], [0.0, 1000.0], [1000.0, 1000.0], [1000.0, 0.0]];
+    let content = "0 0 m 0 1000 1000 1000 1000 0 c S";
+    let opts = DxfOptions { version: DxfVersion::R12, tolerance: 0.001, ..POINTS };
+    let (file, outcome) = export(content, &opts);
+    assert!(!outcome.truncated);
+    let found = entities(&file);
+    let [EntityKind::Polyline(p)] = found.as_slice() else { panic!("{found:?}") };
+    let v: Vec<[f64; 2]> = p.vertices.iter().map(|v| [v.location[0], v.location[1]]).collect();
+    let n = v.len() - 1;
+    assert!(n > 1000, "{n}");
+    for (i, w) in v.windows(2).enumerate() {
+        let mid = cubic_point(q, (i as f64 + 0.5) / n as f64);
+        let off = to_segment(mid, w[0], w[1]);
+        assert!(off <= 0.001, "chord {i} strays {off}");
+    }
+    // A tolerance no point cap can hold is not met by fewer chords.
+    let (file, outcome) = export(content, &DxfOptions { tolerance: 1e-30, ..opts });
+    assert!(outcome.truncated && outcome.splines_flattened == 0);
+    assert!(entities(&file).is_empty());
+}
+
+/// A cubic whose bound is not a finite number gives no chords at all.
+#[test]
+fn a_cubic_with_no_finite_bound_gives_no_chords() {
+    let nan = f64::NAN;
+    let inf = f64::INFINITY;
+    let p = |x: f64, y: f64| super::fit::Pt { x, y };
+    let ok = [p(0.0, 0.0), p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0)];
+    assert!(super::fit::flatten(ok, 0.05, 1000).is_some());
+    for tol in [0.0, -0.05, f64::NAN] {
+        assert!(super::fit::flatten(ok, tol, 1000).is_none(), "{tol}");
+    }
+    // One bad control point: a NaN in either second difference, alone or beside a finite one.
+    for bad in [p(nan, 0.0), p(0.0, nan), p(inf, 0.0)] {
+        for at in 0..4 {
+            let mut q = ok;
+            q[at] = bad;
+            assert!(super::fit::flatten(q, 0.05, 1000).is_none(), "{at} {bad:?}");
+        }
+    }
+}
+
+/// A segment cap counts the unpainted path a form is drawn inside, as well as the form's own.
+#[test]
+fn the_segment_cap_counts_the_path_a_form_is_drawn_inside() {
+    let f = form("5 5 m 6 5 l 7 5 l S", "");
+    let d = page("0 0 m 1 0 l 2 0 l /F Do S", "", &[&f]);
+    let segs = |file: &[u8]| edges(file).len();
+    let (file, outcome) = dxf_within(&d, 0, &POINTS, DxfLimits { segments: 3, ..DxfLimits::default() }).unwrap();
+    assert!(outcome.truncated);
+    assert!(segs(&file) <= 3, "{}", segs(&file));
+    let (file, outcome) = dxf_within(&d, 0, &POINTS, DxfLimits { segments: 4, ..DxfLimits::default() }).unwrap();
+    assert!(!outcome.truncated);
+    assert_eq!(segs(&file), 4);
+}
+
+/// A page whose `/Contents` is the streams `parts`, walked within `bytes` decoded bytes.
+fn walk_parts(parts: &[&str], bytes: usize) -> super::walk::Walked {
+    let refs: Vec<String> = (0..parts.len()).map(|i| format!("{} 0 R", i + 4)).collect();
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Contents [{}] >>", refs.join(" ")));
+    for part in parts {
+        pdf = pdf.stream("", part);
+    }
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let page = pdfcraft_model::page_at(&doc, 0).unwrap();
+    let contents = page.dict.get(b"Contents").unwrap().clone();
+    super::walk::walk(
+        &doc,
+        &contents,
+        &pdfcraft_cos::Dict::new(),
+        pdfcraft_content::Matrix::default(),
+        1000,
+        pdfcraft_cos::DecodeBudget::new(bytes, 10),
+    )
+}
+
+/// The decode budget running out partway through `/Contents` keeps the paths decoded before
+/// it, and says the walk was cut short; a budget used up to the byte cuts nothing short.
+#[test]
+fn a_decode_budget_spent_partway_keeps_what_came_before_and_says_so() {
+    let first = "0 0 m 10 0 l S";
+    let second = "0 0 m 0 10 l S 0 0 m 0 20 l S 0 0 m 0 30 l S";
+    // Spent by the first stream exactly: the second is refused.
+    let w = walk_parts(&[first, second], first.len());
+    assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (1, true, 0));
+    // Run out within the second.
+    let w = walk_parts(&[first, second], first.len() + 5);
+    assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (1, true, 0));
+    // Both fit to the byte.
+    let w = walk_parts(&[first, second], first.len() + second.len());
+    assert_eq!((w.subpaths.len(), w.truncated, w.unreadable), (4, false, 0));
+}
+
+/// A path that ends on its start without `h` is drawn closed: a circle is one CIRCLE, a
+/// polyline closes by its flag without the first vertex again.
+#[test]
+fn a_path_ending_on_its_start_is_written_closed() {
+    let open_circle = circle(100.0, 200.0, 36.0).replace(" h S", " S");
+    let (file, outcome) = export(&open_circle, &POINTS);
+    assert!(matches!(entities(&file).as_slice(), [EntityKind::Circle { .. }]), "{:?}", entities(&file));
+    assert_eq!(outcome.circles, 1);
+    for (end, paint) in [("10 10", "S"), ("10.03 10", "S"), ("10 10", "f"), ("10 10", "s")] {
+        let (file, _) = export(&format!("10 10 m 110 10 l 110 60 l {end} l {paint}"), &POINTS);
+        assert_eq!(edges(&file).len(), 3, "{end} {paint}");
+        let found = entities(&file);
+        let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{found:?}") };
+        assert!(p.closed && p.vertices.len() == 3, "{end} {paint}: {p:?}");
+    }
+}
+
+/// A path that ends farther than the tolerance from its start, or that only goes out and back
+/// along a line, stays open.
+#[test]
+fn a_path_with_a_gap_or_out_and_back_stays_open() {
+    for (path, vertices) in
+        [("10 10 m 110 10 l 110 60 l 10.1 10 l S", 4), ("10 10 m 110 10 l 10 10 l S", 3), ("10 10 m 60 10 l 110 10 l 60 10 l 10 10 l S", 5)]
+    {
+        let (file, _) = export(path, &POINTS);
+        let found = entities(&file);
+        let [EntityKind::LwPolyline(p)] = found.as_slice() else { panic!("{path}: {found:?}") };
+        assert!(!p.closed && p.vertices.len() == vertices, "{path}: {p:?}");
+    }
+}
+
+/// The origin moves every kind of entity, in drawing units, after the scale.
+#[test]
+fn the_origin_moves_the_whole_drawing() {
+    let content =
+        format!("0 0 m 72 144 l S {} 150 100 m 150 127.6 127.6 150 100 150 c S 0 0 m 50 200 150 -200 200 0 c S", circle(100.0, 200.0, 36.0));
+    let at = |origin: [f64; 2]| {
+        let opts = DxfOptions { units: DxfUnits::Metres, scale: 500.0, origin, ..R2000 };
+        export(&content, &opts).0
+    };
+    let place = |file: &[u8]| -> Vec<[f64; 2]> {
+        entities(file)
+            .iter()
+            .flat_map(|k| match k {
+                EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| [v.x, v.y]).collect(),
+                EntityKind::Circle { center, .. } | EntityKind::Arc { center, .. } => vec![[center[0], center[1]]],
+                EntityKind::Spline(sp) => sp.control.iter().map(|c| [c[0], c[1]]).collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    };
+    let (plain, moved) = (place(&at([0.0, 0.0])), place(&at([350_000.5, 6_789_000.25])));
+    assert_eq!((plain.len(), moved.len()), (8, 8), "{plain:?}");
+    for (a, b) in plain.iter().zip(&moved) {
+        assert!((b[0] - a[0] - 350_000.5).abs() < 1e-6 && (b[1] - a[1] - 6_789_000.25).abs() < 1e-6, "{a:?} to {b:?}");
+    }
+    // One inch by two on paper at 1:500, in metres.
+    assert!((plain[1][0] - 12.7).abs() < 1e-6 && (plain[1][1] - 25.4).abs() < 1e-6, "{plain:?}");
+    for bad in [[f64::NAN, 0.0], [0.0, f64::INFINITY]] {
+        assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { origin: bad, ..R2000 }), Err(DxfError::BadOptions));
+    }
+}

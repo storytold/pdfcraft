@@ -1,0 +1,301 @@
+//! A page's painted paths, read from its content streams and the forms they draw, in display
+//! space. Bounded: decoded bytes and form entries by the page [`DecodeBudget`], form nesting
+//! by [`MAX_DEPTH`], the graphics-state stack by [`MAX_STACK`], segments by the caller's cap.
+
+use std::collections::HashSet;
+
+use pdfcraft_content::{Matrix, Op, ops};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
+
+use super::fit::{Pt, Seg, Subpath};
+
+/// Deepest form-within-form a walk enters.
+const MAX_DEPTH: usize = 32;
+/// Deepest `q` nesting a walk follows.
+const MAX_STACK: usize = 256;
+
+/// What a walk found.
+#[derive(Debug, Default)]
+pub(crate) struct Walked {
+    /// Painted subpaths, in drawing order.
+    pub(crate) subpaths: Vec<Subpath>,
+    /// Segments across `subpaths`.
+    pub(crate) segments: usize,
+    /// Text objects (`BT`) drawn.
+    pub(crate) text_objects: usize,
+    /// Images drawn (image XObjects and inline images).
+    pub(crate) images: usize,
+    /// A bound stopped the walk; what was found before it is kept.
+    pub(crate) truncated: bool,
+    /// Content streams that could not be decoded and were skipped.
+    pub(crate) unreadable: usize,
+}
+
+/// The painted paths of the content `contents` (a page's `/Contents`), starting from `initial`
+/// (user space to display space), keeping at most `max_segments` segments and decoding within
+/// `budget` ([`DecodeBudget::page`] for a page).
+pub(crate) fn walk(doc: &Document, contents: &Object, resources: &Dict, initial: Matrix, max_segments: usize, budget: DecodeBudget) -> Walked {
+    let mut w = Walker { doc, budget, seen: HashSet::new(), out: Walked::default(), max_segments, held: 0 };
+    w.contents(contents, resources, initial, 0);
+    w.out
+}
+
+struct Walker<'a> {
+    doc: &'a Document,
+    budget: DecodeBudget,
+    /// Forms being drawn, so a form that draws itself is not entered again.
+    seen: HashSet<ObjRef>,
+    out: Walked,
+    max_segments: usize,
+    /// Segments of the unpainted paths of the content streams that drew the form being read.
+    held: usize,
+}
+
+/// The path being built and the graphics state it is built under.
+struct State {
+    m: Matrix,
+    stack: Vec<Matrix>,
+    /// Finished subpaths of the current path.
+    path: Vec<Subpath>,
+    /// The subpath being built.
+    cur: Option<Subpath>,
+    /// The current point, in display space.
+    point: Option<Pt>,
+    /// Segments in `path` and `cur`.
+    pending: usize,
+}
+
+impl Walker<'_> {
+    /// A content stream drawn. When the budget refused part of it, what decoded before is still
+    /// read, and the walk ends after it.
+    fn contents(&mut self, o: &Object, resources: &Dict, m: Matrix, depth: usize) {
+        let refused = self.budget.refused();
+        let data = self.decode(o);
+        self.ops(&data, resources, m, depth);
+        if self.budget.refused() > refused {
+            self.out.truncated = true;
+        }
+    }
+
+    /// A content stream, or an array of them joined as one, decoded within the budget, with
+    /// parameters given by reference read in the document. A part the budget refuses ends it; a part that fails to decode otherwise is counted and skipped.
+    fn decode(&mut self, o: &Object) -> Vec<u8> {
+        let resolved = self.doc.resolve(o);
+        let parts: Vec<Object> = match &*resolved {
+            Object::Array(a) => a.clone(),
+            _ => vec![o.clone()],
+        };
+        let mut joined = Vec::new();
+        for part in &parts {
+            let s = self.doc.resolve(part);
+            let Object::Stream(s) = &*s else { continue };
+            let refused = self.budget.refused();
+            match self.budget.decode_stages_within(self.doc, s, self.budget.remaining()) {
+                Ok(data) => {
+                    joined.extend(data);
+                    // A space, so an operator at the end of one part and the start of the next
+                    // stay two.
+                    joined.push(b' ');
+                }
+                Err(_) if self.budget.refused() > refused => break,
+                Err(_) => self.out.unreadable = self.out.unreadable.saturating_add(1),
+            }
+        }
+        joined
+    }
+
+    fn ops(&mut self, data: &[u8], resources: &Dict, initial: Matrix, depth: usize) {
+        let mut st = State { m: initial, stack: Vec::new(), path: Vec::new(), cur: None, point: None, pending: 0 };
+        for op in ops(data) {
+            if self.out.truncated {
+                break;
+            }
+            match op.op.as_slice() {
+                b"q" | b"Q" | b"cm" => {
+                    if !st.graphics(&op, initial) {
+                        self.out.truncated = true;
+                    }
+                }
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
+                    st.build(&op);
+                    // Painted, held by the streams that drew this form, and this path's own.
+                    if self.out.segments.saturating_add(self.held).saturating_add(st.pending) > self.max_segments {
+                        self.out.truncated = true;
+                    }
+                }
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => self.paint(&mut st, &op.op),
+                b"n" => st.discard(),
+                b"BT" => self.out.text_objects = self.out.text_objects.saturating_add(1),
+                b"BI" => self.out.images = self.out.images.saturating_add(1),
+                b"Do" => {
+                    if let Some(name) = op.name(0) {
+                        self.held = self.held.saturating_add(st.pending);
+                        self.xobject(name, resources, st.m, depth);
+                        self.held = self.held.saturating_sub(st.pending);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Paint the current path: its subpaths join the output, each closed when the operator
+    /// closes it or fills (a fill closes every subpath).
+    fn paint(&mut self, st: &mut State, op: &[u8]) {
+        if matches!(op, b"s" | b"b" | b"b*") {
+            st.close();
+        }
+        st.finish();
+        let fills = matches!(op, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+        for mut sp in st.path.drain(..) {
+            sp.closed |= fills;
+            self.out.segments = self.out.segments.saturating_add(sp.segs.len());
+            self.out.subpaths.push(sp);
+        }
+        st.pending = 0;
+        st.point = None;
+    }
+
+    /// `Do`: an image is counted, a form is drawn under its matrix and resources.
+    fn xobject(&mut self, name: &[u8], resources: &Dict, m: Matrix, depth: usize) {
+        let Some(xobjects) = resources.get(b"XObject").map(|o| self.doc.resolve(o)) else { return };
+        let Some(o) = xobjects.as_dict().and_then(|d| d.get(name)).cloned() else { return };
+        let r = o.as_ref();
+        let form = self.doc.resolve(&o);
+        let Object::Stream(s) = &*form else { return };
+        match s.dict.name(b"Subtype") {
+            Some(b"Image") => self.out.images = self.out.images.saturating_add(1),
+            Some(b"Form") => {
+                // A form already being drawn is skipped before any limit is spent on it, so a
+                // cycle never reads as a limit reached.
+                if r.is_some_and(|r| self.seen.contains(&r)) {
+                    return;
+                }
+                if depth >= MAX_DEPTH || !self.budget.enter_form() {
+                    self.out.truncated = true;
+                    return;
+                }
+                if let Some(r) = r {
+                    self.seen.insert(r);
+                }
+                let fm = s.dict.get(b"Matrix").map(|o| self.doc.resolve(o));
+                let fm = fm.as_ref().and_then(|o| o.as_array()).and_then(|a| Matrix::from_operands(a)).unwrap_or_default();
+                let own = s.dict.get(b"Resources").map(|o| self.doc.resolve(o));
+                let res = own.as_ref().and_then(|o| o.as_dict()).unwrap_or(resources);
+                self.contents(&o, res, fm.then(&m), depth + 1);
+                if let Some(r) = r {
+                    self.seen.remove(&r);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl State {
+    /// `q`, `Q` and `cm`. `false` when `q` nests past [`MAX_STACK`].
+    fn graphics(&mut self, op: &Op, initial: Matrix) -> bool {
+        match op.op.as_slice() {
+            b"q" if self.stack.len() >= MAX_STACK => return false,
+            b"q" => self.stack.push(self.m),
+            b"Q" => self.m = self.stack.pop().unwrap_or(initial),
+            _ => {
+                if let Some(c) = Matrix::from_operands(&op.operands).filter(|c| c.0.iter().all(|v| v.is_finite())) {
+                    self.m = c.then(&self.m);
+                }
+            }
+        }
+        true
+    }
+
+    fn at(&self, x: f64, y: f64) -> Option<Pt> {
+        let (x, y) = self.m.apply(x, y);
+        (x.is_finite() && y.is_finite()).then_some(Pt { x, y })
+    }
+
+    /// A path construction operator; one with missing or non-finite operands is skipped.
+    fn build(&mut self, op: &Op) {
+        match op.op.as_slice() {
+            b"m" => {
+                if let Some(p) = op.nums::<2>().and_then(|[x, y]| self.at(x, y)) {
+                    self.finish();
+                    self.cur = Some(Subpath { start: p, segs: Vec::new(), closed: false });
+                    self.point = Some(p);
+                }
+            }
+            b"l" => {
+                if let Some(p) = op.nums::<2>().and_then(|[x, y]| self.at(x, y)) {
+                    self.push(Seg::Line(p), p);
+                }
+            }
+            b"c" | b"v" | b"y" => self.curve(op),
+            b"h" => self.close(),
+            _ => self.rect(op),
+        }
+    }
+
+    fn curve(&mut self, op: &Op) {
+        let Some(here) = self.point else { return };
+        let pts = match op.op.as_slice() {
+            b"c" => op.nums::<6>().and_then(|[a, b, c, d, e, f]| Some([self.at(a, b)?, self.at(c, d)?, self.at(e, f)?])),
+            b"v" => op.nums::<4>().and_then(|[c, d, e, f]| Some([here, self.at(c, d)?, self.at(e, f)?])),
+            _ => op.nums::<4>().and_then(|[a, b, e, f]| {
+                let end = self.at(e, f)?;
+                Some([self.at(a, b)?, end, end])
+            }),
+        };
+        if let Some([c1, c2, to]) = pts {
+            self.push(Seg::Cubic(c1, c2, to), to);
+        }
+    }
+
+    /// `re`: a closed subpath of its own.
+    fn rect(&mut self, op: &Op) {
+        let Some([x, y, w, h]) = op.nums::<4>() else { return };
+        let corners = [self.at(x, y), self.at(x + w, y), self.at(x + w, y + h), self.at(x, y + h)];
+        let [Some(a), Some(b), Some(c), Some(d)] = corners else { return };
+        self.finish();
+        self.path.push(Subpath { start: a, segs: vec![Seg::Line(b), Seg::Line(c), Seg::Line(d)], closed: true });
+        self.pending = self.pending.saturating_add(3);
+        self.point = Some(a);
+    }
+
+    /// A segment to `to`. After `h` the current point is the closed subpath's start, and a
+    /// segment from it starts a new subpath there.
+    fn push(&mut self, seg: Seg, to: Pt) {
+        if self.cur.is_none() {
+            let Some(start) = self.point else { return };
+            self.cur = Some(Subpath { start, segs: Vec::new(), closed: false });
+        }
+        if let Some(cur) = self.cur.as_mut() {
+            cur.segs.push(seg);
+            self.pending = self.pending.saturating_add(1);
+            self.point = Some(to);
+        }
+    }
+
+    /// `h`: the subpath closes, and the current point returns to its start.
+    fn close(&mut self) {
+        if let Some(cur) = self.cur.as_mut() {
+            cur.closed = true;
+            self.point = Some(cur.start);
+        }
+        self.finish();
+    }
+
+    /// The subpath being built joins the path, unless it has no segments.
+    fn finish(&mut self) {
+        if let Some(cur) = self.cur.take()
+            && !cur.segs.is_empty()
+        {
+            self.path.push(cur);
+        }
+    }
+
+    fn discard(&mut self) {
+        self.cur = None;
+        self.path.clear();
+        self.pending = 0;
+        self.point = None;
+    }
+}
