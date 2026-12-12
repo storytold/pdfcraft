@@ -52,6 +52,12 @@ pub const EDIT_LABELS: &[&str] = &[
     "Measure radius",
     "Measure diameter",
     "Set measurement scale",
+    "Add measurement group",
+    "Rename measurement group",
+    "Delete measurement group",
+    "Move to measurement group",
+    "Set measurement group scale",
+    "Calibrate measurement group",
     "Add sticky note",
     "Add highlight",
     "Add underline",
@@ -235,6 +241,14 @@ impl Edit {
                 pdfcraft_measure::Kind::Diameter => "Measure diameter",
             }),
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
+            Edit::MeasurementGroup(g) => Label::of(match g {
+                pdfcraft_measure::groups::GroupEdit::Add { .. } => "Add measurement group",
+                pdfcraft_measure::groups::GroupEdit::Rename { .. } => "Rename measurement group",
+                pdfcraft_measure::groups::GroupEdit::Delete { .. } => "Delete measurement group",
+                pdfcraft_measure::groups::GroupEdit::Assign { .. } => "Move to measurement group",
+                pdfcraft_measure::groups::GroupEdit::SetScale { .. } => "Set measurement group scale",
+                pdfcraft_measure::groups::GroupEdit::Calibrate { .. } => "Calibrate measurement group",
+            }),
             Edit::AddAnnotation(a) => Label::of(add_annotation(&a.shape)),
             Edit::AddCustomStamp { .. } => Label::of("Add stamp"),
             Edit::AddModel3d { .. } => Label::of("Add 3D model"),
@@ -404,4 +418,24 @@ fn add_annotation(s: &Shape) -> &'static str {
 /// its own way, and `one` and `many` may differ in more than an "s".
 fn plural(one: &'static str, many: &'static str, n: usize) -> Label {
     Label::of(if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EDIT_LABELS, Edit};
+    use pdfcraft_measure::group_scale::{GroupScale, ScaleEntry, Unit};
+    use pdfcraft_measure::groups::GroupEdit;
+
+    /// Setting or calibrating a group's scale is undone under a wording the catalogues translate.
+    #[test]
+    fn group_scale_labels_are_listed_for_translation() {
+        let edits = [
+            GroupEdit::SetScale { group: 0, scale: GroupScale::default() },
+            GroupEdit::Calibrate { group: 0, entry: ScaleEntry::Ratio { paper: 1.0, real: 100.0, unit: Unit::Metre } },
+        ];
+        for e in edits {
+            let wording = Edit::MeasurementGroup(e).label().wording;
+            assert!(EDIT_LABELS.contains(&wording), "{wording:?} is not in EDIT_LABELS");
+        }
+    }
 }

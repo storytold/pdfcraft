@@ -25,7 +25,7 @@ fn real_distance(a: &Args) -> Result<(Option<f64>, String)> {
 }
 
 impl Automation {
-    fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
+    pub(crate) fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
         let page = self.page(a)?;
         let arr = a.get("points").and_then(Value::as_array).ok_or_else(|| ToolError::InvalidArgs("points must be arrays of [x,y]".into()))?;
         if arr.len() > measure::MAX_POINTS {

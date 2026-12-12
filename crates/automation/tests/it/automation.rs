@@ -11804,6 +11804,174 @@ fn custom_pages_per_sheet_prints_the_grid_as_given() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Measurement groups: a group made and filled through the tools is in the saved file, a group
+/// with measurements is not deleted out from under them, and each change is one undo step.
+#[test]
+fn measurement_groups_are_saved_with_their_members() {
+    let dir = workdir("measure-groups");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let second = json!({"page": list["measurements"][1]["page"], "index": list["measurements"][1]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    let typo = json!({"page": second["page"], "index": second["index"], "indx": 1});
+    let refused = a.call("measure_group_assign", &json!({"doc":doc,"group":group,"members":[typo]}));
+    assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "a member with an unknown key is refused: {refused:?}");
+    assert_eq!(ok(&mut a, "measure_groups", json!({"doc":doc}))["groups"][0]["count"], 2, "the refused move moved nothing");
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[second]}));
+    assert!(a.call("measure_group_delete", &json!({"doc":doc,"group":group})).is_err(), "a group with members needs move_to");
+    ok(&mut a, "measure_group_rename", json!({"doc":doc,"group":0,"name":"Details"}));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    let groups = ok(&mut a, "measure_groups", json!({"doc":doc}));
+    assert_eq!(groups["groups"][0]["name"], "Default", "undo took back the rename alone");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"grouped.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"grouped.pdf"}))["doc"].as_u64().unwrap();
+    let after = ok(&mut a, "measure_groups", json!({"doc":reopened}));
+    let site = after["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["name"], "Site plan");
+    assert_eq!(site["members"], json!([second]));
+    assert_eq!(after["groups"][0]["count"], 1);
+    ok(&mut a, "measure_group_delete", json!({"doc":reopened,"group":group,"move_to":0}));
+    assert_eq!(ok(&mut a, "measure_groups", json!({"doc":reopened}))["groups"][0]["count"], 2);
+    let tools = pdfcraft_automation::tools();
+    let delete = tools.iter().find(|t| t.name == "measure_group_delete").unwrap();
+    assert!(delete.destructive && !delete.read_only, "deleting a group removes it");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A group's scale, set from a known length and then a unit change, measures its members again
+/// as one undo step each, and the value is in the saved file.
+#[test]
+fn a_group_scale_measures_its_members_again_in_one_undo_step() {
+    let dir = workdir("measure-group-scale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let value =
+        |a: &mut Automation, doc: u64, i: usize| ok(a, "measure_list", json!({"doc":doc}))["measurements"][i]["reading"]["value"].as_f64().unwrap();
+    let (first, other) = (value(&mut a, doc, 0), value(&mut a, doc, 1));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let member = json!({"page": list["measurements"][0]["page"], "index": list["measurements"][0]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[member]}));
+    // The member is 80 points long; a 40-point line is stated to be 2 m.
+    let set = ok(&mut a, "measure_group_calibrate", json!({"doc":doc,"group":group,"page":1,"points":[[100,20],[100,60]],"distance":2,"unit":"m"}));
+    assert_eq!(set["kept"], 0);
+    let metres = value(&mut a, doc, 0);
+    assert!((metres - 4.0).abs() < 1e-9, "{metres}");
+    assert_ne!(metres, first);
+    assert_eq!(value(&mut a, doc, 1), other, "a measurement outside the group keeps its value");
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"unit":"mm"}));
+    assert!((value(&mut a, doc, 0) - metres * 1000.0).abs() < 1e-6, "a unit change keeps the length");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert!((value(&mut a, doc, 0) - metres).abs() < 1e-9, "undo took back the unit change alone");
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"scaled.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"scaled.pdf"}))["doc"].as_u64().unwrap();
+    assert!((value(&mut a, reopened, 0) - metres).abs() < 1e-9);
+    let groups = ok(&mut a, "measure_groups", json!({"doc":reopened}));
+    let site = groups["groups"].as_array().unwrap().iter().find(|g| g["id"] == group).unwrap();
+    assert_eq!(site["scale"]["state"], "calibrated");
+    assert_eq!(site["scale"]["unit"], "m");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Out-of-range and malformed scale arguments are refused and leave the group, its scale and its
+/// member's value as they were.
+#[test]
+fn hostile_group_scale_arguments_are_refused_and_change_nothing() {
+    let dir = workdir("measure-group-hostile");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[10,20],[10,100]]}));
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let member = json!({"page": list["measurements"][0]["page"], "index": list["measurements"][0]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[member]}));
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    let state = |a: &mut Automation| (ok(a, "measure_groups", json!({"doc":doc})), ok(a, "measure_list", json!({"doc":doc}))["measurements"].clone());
+    let before = state(&mut a);
+    let scale = |extra: Value| {
+        let mut args = json!({"doc":doc,"group":group});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+    let hostile = [
+        ("measure_group_scale", scale(json!({"places":7}))),
+        ("measure_group_scale", scale(json!({"places":-1}))),
+        ("measure_group_scale", scale(json!({"places":u64::MAX}))),
+        ("measure_group_scale", scale(json!({"denominator":0}))),
+        ("measure_group_scale", scale(json!({"denominator":65537}))),
+        ("measure_group_scale", scale(json!({"denominator":i64::MIN}))),
+        ("measure_group_scale", scale(json!({"places":2,"denominator":8}))),
+        ("measure_group_scale", scale(json!({"units_per_point":0}))),
+        ("measure_group_scale", scale(json!({"units_per_point":-1}))),
+        ("measure_group_scale", scale(json!({"units_per_point":1e13}))),
+        ("measure_group_scale", scale(json!({"units_per_point":1e-13}))),
+        ("measure_group_scale", scale(json!({"units_per_point":f64::MAX}))),
+        ("measure_group_scale", scale(json!({"units_per_point":"NaN"}))),
+        ("measure_group_scale", scale(json!({"state":"never","units_per_point":2}))),
+        ("measure_group_scale", scale(json!({"state":"sideways"}))),
+        ("measure_group_scale", scale(json!({"unit":"furlong"}))),
+        ("measure_group_scale", scale(json!({"reduce":true,"places":2}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":0,"real":100}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":-1,"real":100}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":1,"real":"Infinity"}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":1e-300,"real":1e300}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","paper":f64::MAX,"real":f64::MIN_POSITIVE}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,1]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9]],"distance":-5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":9,"points":[[1,1],[1,9]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m","page":1,"points":[[1,1],[1,9],[3,3]],"distance":5}))),
+        ("measure_group_calibrate", scale(json!({"unit":"m"}))),
+        // A misspelt member key must not leave page alone to pick the measurement.
+        ("measure_group_assign", json!({"doc":doc,"group":0,"members":[{"page":1,"index":1,"indx":1}]})),
+    ];
+    for (tool, args) in hostile {
+        assert!(a.call(tool, &args).is_err(), "{tool} {args} was accepted");
+        assert_eq!(state(&mut a), before, "{tool} {args} changed the document");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A locked member refuses its group's scale change as a whole: the member measured before it and
+/// the group's stored scale are as they were.
+#[test]
+fn a_scale_refused_by_a_locked_second_member_changes_nothing_before_it() {
+    let dir = workdir("measure-group-locked");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for x in [10, 40] {
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":[[x,20],[x,100]]}));
+    }
+    let list = ok(&mut a, "measure_list", json!({"doc":doc}));
+    let at = |i: usize| json!({"page": list["measurements"][i]["page"], "index": list["measurements"][i]["index"]});
+    let group = ok(&mut a, "measure_group_add", json!({"doc":doc,"name":"Site plan"}))["group"].as_u64().unwrap();
+    ok(&mut a, "measure_group_assign", json!({"doc":doc,"group":group,"members":[at(0), at(1)]}));
+    ok(&mut a, "measure_group_scale", json!({"doc":doc,"group":group,"units_per_point":2.0,"unit":"m"}));
+    let mut lock = at(1);
+    lock["doc"] = json!(doc);
+    ok(&mut a, "comment_lock", lock);
+    let state = |a: &mut Automation| (ok(a, "measure_groups", json!({"doc":doc})), ok(a, "measure_list", json!({"doc":doc}))["measurements"].clone());
+    let before = state(&mut a);
+    assert_eq!(before.0["kept_incomplete"], false, "{}", before.0);
+    let refused = a.call("measure_group_scale", &json!({"doc":doc,"group":group,"units_per_point":3.0,"unit":"m"}));
+    let why = match refused {
+        Err(e) => format!("{e:?}"),
+        Ok(v) => panic!("a locked member let the scale through: {v:?}"),
+    };
+    assert!(why.contains("measurement 2 on page 1 is locked"), "{why}");
+    let after = state(&mut a);
+    assert_eq!(after.1[0], before.1[0], "the first member was measured again");
+    assert_eq!(after.0, before.0, "the group's stored scale changed");
+    assert_eq!(after, before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
     let dir = workdir("measure-circle");
