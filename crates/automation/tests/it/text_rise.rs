@@ -310,6 +310,24 @@ fn a_zero_distance_for_the_script_asked_for_is_refused() {
     assert!(lines.iter().all(|l| l.rise().abs() < 1e-9 && (l.size - 12.0).abs() < 1e-9), "back on the baseline: {lines:?}");
 }
 
+/// Clearing a script puts the text back on the baseline whatever distance is passed, as it
+/// moves the text by none.
+#[test]
+fn a_script_is_cleared_with_a_distance_below_the_least() {
+    let dir = workdir("clear-small");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 12 Tf 72 700 Td (x2 and H2O) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (name, key, range) in [("superscript", "superscript_rise", [1, 2]), ("subscript", "subscript_drop", [8, 9])] {
+        ok(&mut a, "text_script", script(doc, name, range));
+        let mut clear = script(doc, name, range);
+        clear[key] = json!(0.0);
+        ok(&mut a, "text_script", clear);
+    }
+    let lines = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().text_lines(0);
+    assert!(lines.iter().all(|l| l.rise().abs() < 1e-9 && (l.size - 12.0).abs() < 1e-9), "back on the baseline: {lines:?}");
+}
+
 #[test]
 fn text_too_small_to_move_off_the_baseline_is_refused() {
     let dir = workdir("tiny-size");

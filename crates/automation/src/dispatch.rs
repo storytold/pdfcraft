@@ -1033,13 +1033,6 @@ impl Automation {
             a.opt_num("subscript_drop")?.unwrap_or(defaults.subscript_drop),
         )
         .ok_or_else(|| ToolError::InvalidArgs("size_ratio must be in (0, 1], superscript_rise and subscript_drop in [0, 1]".into()))?;
-        // A run drawn smaller on the baseline reads as plain text, so the next call would shrink it again.
-        if !characters && ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
-            let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
-            return Err(ToolError::InvalidArgs(format!(
-                "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a run on the baseline does not read as {name}"
-            )));
-        }
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
         let (block, lines) = {
@@ -1083,6 +1076,14 @@ impl Automation {
             json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
         } else {
             let runs = Runs::of(&block, &lines).with_ratios(ratios);
+            // A run drawn smaller on the baseline reads as plain text, so the next call would shrink
+            // it again. Clearing text already in `script` does not use the distance.
+            if runs.script(range.as_ref()) != Some(script) && ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
+                let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
+                return Err(ToolError::InvalidArgs(format!(
+                    "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a run on the baseline does not read as {name}"
+                )));
+            }
             if runs.too_small(range.as_ref(), script) {
                 return Err(ToolError::InvalidArgs(format!(
                     "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
