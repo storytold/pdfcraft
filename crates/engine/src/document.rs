@@ -332,7 +332,8 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
-    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
+    /// the page cannot be read.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }

@@ -12,19 +12,19 @@ use crate::text::{content_streams, joined};
 const PREFIX: &str = "PCAlpha";
 /// How many names past the first are tried when one is taken by a different state.
 const MAX_NAME_TRIES: u32 = 64;
-/// The deepest `q` nesting followed when reading opacity.
-const MAX_DEPTH: usize = 256;
+/// The deepest `q` nesting read; past it the opacity is unknown and reading fails.
+const MAX_DEPTH: usize = 4096;
 /// Opacities closer than this are the same.
 const SAME: f64 = 1e-6;
 
 /// The fill opacity (`ca`) each of [`page_images`] is drawn at, in the same order. Read from the
 /// page's own `gs` operators and resources; a soft mask or a transparency group around it is
-/// not counted.
+/// not counted. Fails when `q` nests deeper than the reader follows.
 pub fn image_opacities(doc: &Document, page: usize) -> Result<Vec<f64>, EditError> {
     let p = crate::images::page_of(doc, page)?;
     let ops = joined(&content_streams(doc, &p.dict)?).parse().ops;
     let states = ext_g_states(doc, &p.dict);
-    let at = alpha_at(doc, &states, &ops, None);
+    let at = alpha_at(doc, &states, &ops, None)?;
     Ok(page_images(doc, page)?.iter().map(|i| at.get(&i.op).copied().unwrap_or(1.0)).collect())
 }
 
@@ -46,8 +46,8 @@ pub(crate) fn set_image_opacity(doc: &mut Document, page: usize, img: &PageImage
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut states = ext_g_states(doc, &p.dict);
     let ours = own_state(&ops, img.op);
-    let without = alpha_at(doc, &states, &ops, ours).get(&img.op).copied().unwrap_or(1.0);
-    let now = alpha_at(doc, &states, &ops, None).get(&img.op).copied().unwrap_or(1.0);
+    let without = alpha_at(doc, &states, &ops, ours)?.get(&img.op).copied().unwrap_or(1.0);
+    let now = alpha_at(doc, &states, &ops, None)?.get(&img.op).copied().unwrap_or(1.0);
     if (alpha - now).abs() < SAME {
         return Err(EditError::Invalid(format!("the image is already at {}% opacity", (alpha * 100.0).round())));
     }
@@ -177,17 +177,14 @@ fn paints(op: &Op) -> bool {
 }
 
 /// The fill opacity in effect at each `Do`, by operator index, ignoring the `gs` at `skip`.
-fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> std::collections::BTreeMap<usize, f64> {
+fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> Result<std::collections::BTreeMap<usize, f64>, EditError> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack: Vec<f64> = Vec::new();
     let mut ca = 1.0;
-    // `q`s past MAX_DEPTH that were not pushed, so their `Q`s do not pop a saved state.
-    let mut unsaved = 0usize;
     for (i, op) in ops.iter().enumerate() {
         match op.op.as_slice() {
-            b"q" if stack.len() < MAX_DEPTH => stack.push(ca),
-            b"q" => unsaved = unsaved.saturating_add(1),
-            b"Q" if unsaved > 0 => unsaved -= 1,
+            b"q" if stack.len() >= MAX_DEPTH => return Err(EditError::Invalid("the graphics state is too deeply nested to read its opacity".into())),
+            b"q" => stack.push(ca),
             b"Q" => ca = stack.pop().unwrap_or(ca),
             b"gs" if Some(i) != skip => {
                 let value = op
@@ -207,5 +204,5 @@ fn alpha_at(doc: &Document, states: &Dict, ops: &[Op], skip: Option<usize>) -> s
             _ => {}
         }
     }
-    out
+    Ok(out)
 }

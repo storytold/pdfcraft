@@ -76,8 +76,10 @@ fn image_section(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img:
     if let Some(edit) = frame_rows(ui, cx, sel, img, frame, editable) {
         out.edit = Some(edit);
     }
-    let opacity = cx.doc.page_image_opacities(sel.page).get(sel.index).copied().unwrap_or(1.0);
-    if let Some(edit) = opacity_row(ui, sel, opacity, editable) {
+    // An opacity the reader could not follow gets no row rather than a guessed 100%.
+    if let Some(opacity) = cx.doc.page_image_opacities(sel.page).get(sel.index).copied()
+        && let Some(edit) = opacity_row(ui, sel, opacity, editable)
+    {
         out.edit = Some(edit);
     }
     if let Some(edit) = turn_row(ui, sel, cx.rotation, editable) {
