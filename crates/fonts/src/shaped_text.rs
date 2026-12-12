@@ -383,6 +383,17 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
 
+/// [`first_undrawable`] for an appearance drawn as [`fallback_appearance_lines`] draws it with
+/// `thai` and `latin`: what those faces draw is drawable, unless its line can't be shaped and is
+/// left whole to the standard font. Line breaks don't count.
+pub fn first_undrawable_with_fallback(s: &str, thai: bool, latin: bool) -> Option<char> {
+    let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c));
+    s.split(['\n', '\r']).find_map(|line| {
+        let shaped = line.chars().any(needs) && fallback_pieces(line, thai, latin).is_ok();
+        line.chars().find(|c| !(shaped && needs(*c)) && !crate::win_ansi_encodable(*c))
+    })
+}
+
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
 /// face lacks a character. For tools that refuse such text rather than write `?`; `None` when all
 /// of its Thai draws, or it has none.
