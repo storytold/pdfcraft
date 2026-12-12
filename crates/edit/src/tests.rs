@@ -11035,6 +11035,46 @@ fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
 }
 
 #[test]
+fn turned_paragraph_takes_a_document_font_in_its_displayed_writing_direction() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    for (rotation, matrix) in [(90, "0 1 -1 0"), (180, "-1 0 0 -1"), (270, "0 -1 1 0")] {
+        let mut doc = text_page(&format!("q 1 0 0 1 11 17 cm BT /F1 14 Tf {matrix} 240 360 Tm (Site survey) Tj ET Q"));
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        doc.update_dict(page.obj, |p| {
+            p.set(b"Rotate".to_vec(), Object::Int(rotation));
+            p.set(b"CropBox".to_vec(), Object::Array([20, 40, 550, 690].map(Object::Int).to_vec()));
+        })
+        .unwrap();
+        let original = text::text_lines(&doc, 0).unwrap().remove(0);
+        let resource = text::register_text_font(&mut doc, 0, inter).unwrap();
+        let style = text::BlockStyle { resource: Some(resource.clone()), ..Default::default() };
+        let draft = "Șoseaua nouă";
+        let preview = text::text_edit_layout(&doc, 0, 0, draft, &style).unwrap();
+        assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, original.text);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+        let saved = reopen(&doc);
+        let edited = text::text_lines(&saved, 0).unwrap().remove(0);
+        assert_eq!(edited.text, draft);
+        assert_eq!(edited.font, resource);
+        assert!((edited.rotation() - original.rotation()).abs() < 0.01);
+        let [x, y] = edited.baseline();
+        let [old_x, old_y] = original.baseline();
+        assert!((x - old_x).hypot(y - old_y) < 1.0, "{rotation}: {:?} vs {:?}", edited.baseline(), original.baseline());
+        let bounds = preview.draft_rect.unwrap();
+        assert!(bounds.iter().zip(edited.rect).all(|(a, b)| (a - b).abs() < 0.1));
+    }
+}
+
+#[test]
+fn a_document_font_for_text_still_sideways_on_screen_is_refused_before_mutation() {
+    let mut doc = text_page("BT /F1 12 Tf 0 1 -1 0 72 300 Tm (Sideways caption) Tj ET");
+    let style = text::BlockStyle { resource: Some("F4".into()), ..Default::default() };
+    let before = page_content_bytes(&doc, 0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap_err().to_string().contains("upright"));
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+#[test]
 fn a_shaped_run_is_one_text_object_with_each_glyph_where_shaping_put_it() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
     let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Stable text) Tj ET");

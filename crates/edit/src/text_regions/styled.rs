@@ -708,7 +708,7 @@ fn page_font_metrics(
     (fonts, metrics)
 }
 
-fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -721,8 +721,9 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     if !dx.is_finite() || !dy.is_finite() || style.width.is_some_and(|width| !width.is_finite()) {
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
+    let (dx, dy) = axes.apply(dx, dy);
     let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        (crop[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -1889,6 +1890,13 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
     Ok(style.sources.clone())
 }
 
+/// Bounds in layout coordinates. The page rotation only interchanges or reverses axes.
+fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
+    let (x0, y0) = axes.apply(rect[0], rect[1]);
+    let (x1, y1) = axes.apply(rect[2], rect[3]);
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
 pub(crate) fn rewrite_styled_block(
@@ -1900,7 +1908,8 @@ pub(crate) fn rewrite_styled_block(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
     let draft = replacement_text(block, text)?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
@@ -1908,15 +1917,46 @@ pub(crate) fn rewrite_styled_block(
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
     let sources = draft_sources(block, draft, style)?;
-    let styled = apply_range_styles(first, lines, sources, &ranges, style);
+    let source_lines = lines;
+    let source_block = block;
+    let mut styled = apply_range_styles(source_first, lines, sources, &ranges, style);
+    let p = page_dict(doc, page)?;
+    let mut crop = p.crop(doc);
+    let mut axes = Matrix::IDENTITY;
+    let mut layout_block = std::borrow::Cow::Borrowed(block);
+    if style.resource.is_some() && block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright()) {
+        let rotation = p.rotation(doc);
+        let inverse_rotation = (360 - rotation) % 360;
+        // Pure rotation keeps the existing PDF units. With a nonzero crop origin
+        // the transformed crop and all the transformed baselines still agree.
+        axes = Matrix(pdfcraft_model::view_matrix_for(inverse_rotation, [0.0; 4]));
+        let upright_on_screen = block.lines.iter().filter_map(|i| lines.get(*i)).all(|line| {
+            let (x, y) = line.direction();
+            let (x, y) = axes.apply(x, y);
+            (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
+        });
+        if !upright_on_screen {
+            return Err(EditError::Invalid("choosing a document font requires text that is upright on the displayed page".into()));
+        }
+        crop = turned_bounds(axes, crop);
+        layout_block.to_mut().rect = turned_bounds(axes, block.rect);
+        // Rows and widths use display axes. Keep the actual PDF matrices for
+        // emitting glyphs, restoring graphics state and covering the source ink.
+        for line in &mut styled.lines {
+            line.rect = turned_bounds(axes, line.rect);
+            (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
+        }
+    }
+    let block = layout_block.as_ref();
     let lines = styled.lines.as_slice();
+    // apply_range_styles starts with the original lines in their source order.
+    let first = &lines[first_index];
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
     let overrides = styled.overrides;
-    let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
-    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let (dx, dy, width) = paragraph_geometry(crop, axes, block, style)?;
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2025,7 +2065,7 @@ pub(crate) fn rewrite_styled_block(
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
     // would make a kept following row depend on that position.
-    let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
+    let anchor = rewrite_anchor(source_block, source_lines, source_first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, drop, start, split } = anchor;
     let o = &lead.origin;
     // What is in force where the rewrite is drawn, and what the text after it expects.
@@ -2038,8 +2078,9 @@ pub(crate) fn rewrite_styled_block(
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
     let n = pdfcraft_content::num;
     let mut block_ops = vec![Op::new("q", vec![])];
-    block_ops.extend(reveal_ops(block, lines, style, o.ctm)?);
-    let back = Matrix([o.ctm[0], o.ctm[1], o.ctm[2], o.ctm[3], 0.0, 0.0])
+    block_ops.extend(reveal_ops(source_block, source_lines, style, o.ctm)?);
+    let layout_ctm = Matrix(o.ctm).then(&axes).0;
+    let back = Matrix([layout_ctm[0], layout_ctm[1], layout_ctm[2], layout_ctm[3], 0.0, 0.0])
         .invert()
         .ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it cannot be edited in".into()))?;
     let (tx, ty) = back.apply(dx, dy);
@@ -2051,7 +2092,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let crop = p.crop(doc);
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
@@ -2072,8 +2112,14 @@ pub(crate) fn rewrite_styled_block(
     const LINE_EM: f64 = 1.2;
     let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
-    // This path lays rows out along user-space baselines, so the paragraph is upright here.
-    let reach = crate::Reach { rect: block.rect, offset: [dx, dy], width: widest, rows: rows.len(), pitch, upright: true };
+    let reach = crate::Reach {
+        rect: source_block.rect,
+        offset: style.offset.unwrap_or_default(),
+        width: widest,
+        rows: rows.len(),
+        pitch,
+        upright: first.upright(),
+    };
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
@@ -2174,8 +2220,8 @@ pub(crate) fn rewrite_styled_block(
                 }
                 let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
                 let underline_size = size_of(source, style_index) * source.origin.k;
-                let (x0, y0) = back.apply(from - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
-                let (x1, y1) = back.apply(to - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
+                let (x0, y0) = back.apply(from - layout_ctm[4], baseline - layout_ctm[5] - underline_size * 0.12);
+                let (x1, y1) = back.apply(to - layout_ctm[4], baseline - layout_ctm[5] - underline_size * 0.12);
                 block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
                 block_ops.push(Op::new("w", vec![n(underline_size * 0.06 / o.ctm[2].hypot(o.ctm[3]).max(1e-6))]));
                 block_ops.push(Op::new("m", vec![n(x0), n(y0)]));
