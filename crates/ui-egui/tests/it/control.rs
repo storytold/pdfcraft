@@ -1483,7 +1483,9 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     // The file service keeps what it is given in memory; a writer that went to the disk instead
     // left the file in the folder.
     let written = files.file(&csv).or_else(|| std::fs::read(&csv).ok()).expect("the CSV was written where the pick said");
-    assert!(String::from_utf8(written).unwrap().contains("m^2"));
+    let written = String::from_utf8(written).unwrap();
+    assert!(written.contains("m^2"));
+    assert!(written.starts_with("Page,Index,Type,Value,Unit,Label,Author,Scale,MinX,MinY,MaxX,MaxY,Points\r\n"));
     h.set_option("quick", "measure-calibrate").unwrap();
     click(&mut h, &c, 30.0, 50.0);
     click(&mut h, &c, 130.0, 50.0);
