@@ -180,13 +180,19 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
-    /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
+    /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation: the
+    /// standard sheet or driver paper of that size, else the one nearest it within
+    /// [`print::PAPER_SIZE_EPSILON`] a side, the standard sheets and the driver's papers searched
+    /// together, so a page cropped to a label out of a larger sheet, a point or two from
+    /// 4 × 6 in, gets the label stock (#8620).
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
-        print::matching_paper(size).or_else(|| {
-            self.papers.iter().position(|(_, p)| {
-                ((p.0 - size.0).abs() <= 0.5 && (p.1 - size.1).abs() <= 0.5) || ((p.0 - size.1).abs() <= 0.5 && (p.1 - size.0).abs() <= 0.5)
+        print::matching_paper(size)
+            .or_else(|| {
+                self.papers.iter().position(|(_, p)| {
+                    ((p.0 - size.0).abs() <= 0.5 && (p.1 - size.1).abs() <= 0.5) || ((p.0 - size.1).abs() <= 0.5 && (p.1 - size.0).abs() <= 0.5)
+                })
             })
-        })
+            .or_else(|| print::nearest_paper_size(self.papers.iter().map(|(_, p)| *p), size))
     }
 
     /// Whether automatic paper detection for the selected printer is in progress and unresolved.
