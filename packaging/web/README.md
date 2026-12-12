@@ -153,8 +153,8 @@ canvas.addEventListener("pdfcraft:failed", (event) => {
 await init({ module_or_path: "./pdfcraft-web-<hash>_bg.wasm" });
 ```
 
-- Saves are not downloads in this mode: the `bytes` in `pdfcraft:save` hold the saved PDF, and
-  the host decides where the file goes.
+- The host chooses where to store the bytes from `pdfcraft:save`. Saving an attachment sends its
+  own file name and bytes with `saveAs: true`, so the host can store it separately from the PDF.
 - `?author=<name>` still signs the user's comments, as with `?host=parent`.
 - An unframed page that uses `?host=parent` keeps the normal app with downloads.
   `data-host="page"` turns this mode on only when `?host=parent` is absent: if `?host=parent` is

@@ -1014,6 +1014,39 @@ fn attachment_save_preserves_bytes_metadata_and_selected_destination() {
     assert_eq!(doc.bytes.as_ref(), &original);
 }
 
+#[test]
+fn browser_attachment_save_writes_the_embedded_bytes_to_the_chosen_file() {
+    let mut h = rig(&[], ScriptedFiles::held().in_browser());
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "document.pdf", None, attachment_pdf("items.csv", b"a,b")).unwrap();
+    let id = h.state().views[0].id;
+    h.state_mut().attachment_action(&ctx, id, 0, false);
+    let path = std::path::PathBuf::from("chosen.csv");
+    h.answer(Picked::Paths(vec![path.clone()]));
+    assert_eq!(h.files.file(&path).as_deref(), Some(b"a,b".as_slice()));
+    assert!(h.files.written().is_empty(), "the picker completed the write itself");
+    assert!(!h.state().session.get(id).unwrap().dirty);
+}
+
+#[test]
+fn hosted_attachment_save_delivers_a_separate_file_without_a_picker() {
+    use std::{cell::RefCell, rc::Rc};
+    let mut h = rig(&[], ScriptedFiles::held().in_browser());
+    let ctx = h.ctx.clone();
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let output = received.clone();
+    h.state_mut().host_save = Some(Box::new(move |name, bytes, separate| {
+        output.borrow_mut().push((name.to_string(), bytes.to_vec(), separate));
+        Ok(())
+    }));
+    h.state_mut().open_bytes(&ctx, "document.pdf", None, attachment_pdf("table.csv", b"one,two")).unwrap();
+    let id = h.state().views[0].id;
+    h.state_mut().attachment_action(&ctx, id, 0, false);
+    assert_eq!(&*received.borrow(), &[("table.csv".to_string(), b"one,two".to_vec(), true)]);
+    assert!(h.files.requests().is_empty());
+    assert!(!h.state().session.get(id).unwrap().dirty);
+}
+
 /// Holds the native picker at the host boundary but writes through the real filesystem, so the
 /// production callbacks can attach an actual NTFS alternate data stream.
 #[cfg(windows)]

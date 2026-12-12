@@ -556,7 +556,6 @@ impl PdfCraftApp {
         let Some(d) = self.session.get(doc) else { return };
         let Some(att) = d.info.attachments.get(index).cloned() else { return };
         let data = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att);
-        #[cfg(not(target_arch = "wasm32"))]
         let source = d.path.clone();
         match (data, open) {
             (Err(e), _) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]),
@@ -582,8 +581,13 @@ impl PdfCraftApp {
                 }
             }
             (Ok(bytes), _) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                self.pick_first(PickRequest::save("attachment").file_name(safe_file_name(&att.name, "attachment")), None, move |app, _, path| {
+                let name = safe_file_name(&att.name, "attachment");
+                let request = PickRequest::save("attachment").file_name(&name);
+                if self.host.files().browser_saves() {
+                    self.save_browser_file(request, name, bytes);
+                    return;
+                }
+                self.pick_first(request, None, move |app, _, path| {
                     match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
                         Ok(taken_by_host) => {
                             // Windows: the file keeps the document's Mark-of-the-Web (#3990). Best
@@ -596,8 +600,6 @@ impl PdfCraftApp {
                         Err(e) => app.notify_fmt("Couldn't save: {e}", &[("e", &e.to_string())]),
                     }
                 });
-                #[cfg(target_arch = "wasm32")]
-                self.notify_fmt("Downloading attachments on the web arrives with M3.10 ({n} bytes ready)", &[("n", &bytes.len().to_string())]);
             }
         }
     }
