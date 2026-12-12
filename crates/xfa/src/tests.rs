@@ -1954,6 +1954,62 @@ fn spaced_radio_values_stay_in_the_datasets() {
     }
 }
 
+/// A subform, text field and radio group named with letters outside ASCII get data elements under
+/// those same names when the data has none yet, so their values are read back. The writer used to
+/// add `<donn_es>`, `<fran_ais>` and `<r_ponse>`, where nothing looks.
+#[test]
+fn non_ascii_names_round_trip_through_the_datasets() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+<pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<subform name="données" layout="tb">
+<field name="français" w="108pt" h="18pt"><ui><textEdit/></ui></field>
+</subform>
+<exclGroup name="réponse" layout="lr-tb">
+<field name="oui" w="108pt" h="18pt"><ui><checkButton/></ui><items><text>Y</text></items></field>
+<field name="non" w="108pt" h="18pt"><ui><checkButton/></ui><items><text>N</text></items></field>
+</exclGroup>
+<field name="note" w="108pt" h="18pt"><ui><textEdit/></ui></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><note>before</note></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let mut fields = field_data(&doc);
+    assert!(fields.iter().any(|f| f.name == "réponse"), "{fields:?}");
+    for f in &mut fields {
+        match f.name.as_str() {
+            "français" => f.data = FieldData::Text("bonjour".into()),
+            "réponse" => f.data = FieldData::Radio(Some("N".into())),
+            _ => {}
+        }
+    }
+    let write = write_datasets(&mut doc, &fields).unwrap();
+    assert!(write.written && write.warnings.is_empty(), "{write:?}");
+    let packets = read_packets(&doc).unwrap().unwrap();
+    let data = parse_datasets(&packets.xdp).unwrap();
+    assert_eq!(data.text_at(&som_to_path("form[0].données[0].français[0]")), Some("bonjour"), "{}", packets.xdp);
+    assert_eq!(data.text_at(&som_to_path("form[0].réponse[0]")), Some("N"), "{}", packets.xdp);
+    let values = read_values(&doc, &fields);
+    assert!(values.contains(&("français".to_string(), FieldData::Text("bonjour".into()))), "{values:?}");
+    assert!(values.contains(&("réponse".to_string(), FieldData::Radio(Some("N".into())))), "{values:?}");
+    // Laying the form out again from the written data shows the text and selects the same button.
+    let shown: Vec<(String, Option<String>)> = layout_xml(&packets.xdp)
+        .unwrap()
+        .pages
+        .iter()
+        .flat_map(|p| &p.items)
+        .filter_map(|item| match item {
+            Item::Widget(w) if ["français", "oui", "non"].contains(&w.name.as_str()) => Some((w.name.clone(), w.value.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, vec![("français".into(), Some("bonjour".into())), ("oui".into(), None), ("non".into(), Some("N".into()))], "{}", packets.xdp);
+}
+
 #[test]
 fn static_forms_read_their_values_from_the_datasets() {
     let doc = Document::open(Arc::new(static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"))).unwrap();
@@ -4864,15 +4920,17 @@ fn imported_data_is_written_with_the_packets_own_prefix_and_never_leaves_it_unre
     let r = write_data_image(&mut doc3, &path, "image/gif", TINY_GIF, None).unwrap();
     assert!(!r.written && r.warnings.iter().any(|w| w.contains("structured")), "{r:?}");
     assert!(crate::read_packets(&doc3).unwrap().unwrap().xdp.contains("<note>keep me</note>"));
-    // A field name XML can't hold is written under the same cleaned name the values use.
+    // A field name with a letter outside ASCII is written under that name, where reads look.
     let odd = fields_template("").replace("name=\"photo\"", "name=\"Foto_Straße\"");
     let mut doc4 = Document::open(Arc::new(shell(&odd))).unwrap();
     render_into(&mut doc4).unwrap();
-    let r = write_data_image(&mut doc4, &som_to_path("form[0].page1[0].Foto_Straße[0]"), "image/gif", TINY_GIF, None).unwrap();
+    let path4 = som_to_path("form[0].page1[0].Foto_Straße[0]");
+    let r = write_data_image(&mut doc4, &path4, "image/gif", TINY_GIF, None).unwrap();
     assert!(r.written, "{r:?}");
     let xdp = crate::read_packets(&doc4).unwrap().unwrap().xdp;
-    assert_eq!(xdp.matches("<Foto_Stra_e").count(), 1, "{xdp}");
-    assert!(xdp.contains("<Foto_Stra_e xfa:contentType=\"image/gif\">R0lG"), "{xdp}");
+    assert_eq!(xdp.matches("<Foto_Straße").count(), 1, "{xdp}");
+    assert!(xdp.contains("<Foto_Straße xfa:contentType=\"image/gif\">R0lG"), "{xdp}");
+    assert!(crate::data_of(&doc4).unwrap().text_at(&path4).is_some_and(|t| t.starts_with("R0lG")), "{xdp}");
     // What is not this form's data is refused: an SVG, an XDP without datasets, an XDP whose
     // config has a <data> element before the datasets, a data document with another root.
     let mut doc = Document::open(Arc::new(shell(&fields_template("<form><page1><country>JP</country></page1></form>")))).unwrap();
