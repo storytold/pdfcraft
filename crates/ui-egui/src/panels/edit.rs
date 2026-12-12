@@ -388,17 +388,39 @@ impl PdfCraftApp {
         let text = raw_text.trim_end().to_string();
         let Some(item) = item.filter(|_| !text.trim().is_empty() && !blocked) else { return };
         let aligns = pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &next_style.aligns);
+        // Typing the page doesn't have yet goes in first, in the style the item has, as its own step, so Undo takes
+        // back the restyle alone (#9549). Its rows keep the alignments from before the restyle, carried over to the
+        // typed text. A font the restyle brings may be what the typed characters need: then both go in as one step.
+        let typing = (text != committed.text && next_style.font_resource == committed.font_resource).then(|| pdfcraft_engine::AddedText {
+            text: text.clone(),
+            rect,
+            aligns: pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &committed.aligns),
+            ..committed.clone()
+        });
+        let typed = typing.is_some();
+        let before = match typing {
+            Some(typing) => {
+                let edit = pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(typing.clone()) };
+                if !self.apply_edit(ctx, edit) {
+                    return;
+                }
+                typing
+            }
+            None => committed,
+        };
         let updated = pdfcraft_engine::AddedText { text, rect, aligns, ..next_style };
-        if updated == committed {
-            return;
-        }
-        if self.apply_edit(
-            ctx,
-            pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(updated.clone()) },
-        ) && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
+        // A restyle that changes nothing (the colour the text had) adds no step, after the typing either.
+        let written = if updated == before {
+            typed.then_some(before)
+        } else {
+            let edit = pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(updated.clone()) };
+            self.apply_edit(ctx, edit).then_some(updated)
+        };
+        if let Some(now) = written
+            && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
         {
             // What the page has now. The aligns stay those of the text in the box.
-            d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..updated };
+            d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..now };
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
@@ -408,8 +430,39 @@ impl PdfCraftApp {
 
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
-        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
-        if self.apply_edit(ctx, edit) {
+        // Typing the page doesn't have yet goes in first, as its own step, so Undo takes back the format alone (#9549).
+        let typed = match ed.typing_style() {
+            Some(style) => {
+                let typing = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+                if !self.apply_edit(ctx, typing) {
+                    self.views[index].session.line_editor = Some(ed);
+                    return;
+                }
+                // The format names the paragraph by its place: it must still hold the typed text there (its words:
+                // the page breaks the rows where they fit, so its breaks can differ from the box's). Typing can make
+                // more than one paragraph of it (a new list row starts one): then the typing step is taken back, and
+                // typing and format go in as one step, as before.
+                let id = self.views[index].id;
+                let kept = self
+                    .session
+                    .get(id)
+                    .and_then(|doc| doc.text_blocks(ed.page).get(ed.block).map(|b| b.editor_text.split_whitespace().eq(ed.text.split_whitespace())))
+                    .unwrap_or(false);
+                if kept {
+                    ed.typing_applied();
+                } else if self.session.undo(id).is_err() {
+                    self.views[index].session.line_editor = Some(ed);
+                    return;
+                }
+                kept
+            }
+            None => false,
+        };
+        let style = ed.style();
+        // A format that changed nothing (the colour the text had) adds no step after the typing.
+        let unchanged = typed && style == pdfcraft_engine::BlockStyle::default();
+        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style };
+        if unchanged || self.apply_edit(ctx, edit) {
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)
                 && let Some(block) = doc.text_blocks(ed.page).get(ed.block)
