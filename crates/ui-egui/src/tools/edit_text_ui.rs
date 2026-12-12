@@ -450,7 +450,10 @@ impl LineEditor {
         if l.aligns != o.aligns || self.text != self.original || style != pdfcraft_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
-        if let Some(selection) = self.selection.filter(|s| !s.is_empty())
+        // With only a caret, a pending script stands for the selection: the character formatting goes to the raised
+        // runs, as it would with all of the text selected, and the spaces keep their own.
+        let selected = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        if let Some(range) = selected.or_else(|| (!self.rise.is_empty()).then_some(0..self.text.len()))
             && (style.family.is_some()
                 || style.resource.is_some()
                 || style.size.is_some()
@@ -460,7 +463,7 @@ impl LineEditor {
                 || style.scale.is_some())
         {
             style.ranges.push(pdfcraft_engine::RangeStyle {
-                range: selected_bytes(&self.text, &selection),
+                range,
                 family: style.family.take(),
                 resource: style.resource.take(),
                 size: style.size.take(),
@@ -1671,6 +1674,23 @@ mod tests {
         assert!(!ed.toggle_rise(pdfcraft_engine::text_script::Script::Super), "too small as it is drawn");
         ed.choose_size(12.0);
         assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super), "not too small at the picked size");
+    }
+
+    /// With only a caret, a size picked after Superscript reaches the raised words but not the
+    /// spaces between them, as with all of the text selected.
+    #[test]
+    fn a_size_picked_after_a_caret_only_superscript_leaves_the_spaces_alone() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = None;
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        ed.choose_size(20.0);
+        let style = ed.style();
+        assert_eq!(style.size, None, "no paragraph-wide size reaches the space");
+        let covered: Vec<&str> = style.ranges.iter().map(|r| &ed.text[r.range.clone()]).collect();
+        assert_eq!(covered, ["Preview", "text"], "{:?}", style.ranges);
+        assert!(style.ranges.iter().all(|r| r.size.is_some_and(|s| (s - 12.0).abs() < 1e-9)), "{:?}", style.ranges);
     }
 
     /// A pending Superscript is a change to apply, and once applied it is no longer pending: the

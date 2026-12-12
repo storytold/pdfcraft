@@ -197,6 +197,9 @@ pub fn toggle(text: &str, range: Option<&Range<usize>>, script: Script) -> Optio
 /// it again instead of clearing it.
 pub const MIN_SCRIPT_SHIFT: f64 = 0.01;
 
+/// The most range styles one text edit takes (the edit layer and automation refuse more).
+pub const MAX_SCRIPT_RANGES: usize = 1024;
+
 /// How big a raised or lowered run is and how far it moves, as shares of the size of the text
 /// around it. ISO 32000-2 §9.3.7 defines text rise but gives no size or distance for a
 /// superscript or subscript, so these are settings. The default is 0.6 of the size, raised 0.34
@@ -353,7 +356,8 @@ impl<'a> Runs<'a> {
     /// no text, and when putting it in `script` would move it less than [`MIN_SCRIPT_SHIFT`] or
     /// so little that [`Script::of_rise`] reads it as on the baseline (a second call would then
     /// shrink it again instead of clearing it). Neighbouring
-    /// parts of one size and rise that touch are one range; spaces are in none.
+    /// parts of one size and rise that touch are one range; spaces are in none, unless that would
+    /// take more than [`MAX_SCRIPT_RANGES`] ranges: parts apart by spaces only are then one range.
     pub fn rise_ranges(self, range: Option<&Range<usize>>, script: Script) -> Vec<RangeStyle> {
         let off = self.script(range) == Some(script);
         let shift = self.ratios.rise(script).abs();
@@ -364,9 +368,15 @@ impl<'a> Runs<'a> {
         if !off && parts.iter().any(|p| !Self::reads_as(p, script)) {
             return Vec::new();
         }
+        let apart = self.merged(parts.clone(), false);
+        if apart.len() > MAX_SCRIPT_RANGES { self.merged(parts, true) } else { apart }
+    }
+
+    /// `parts` with each one that continues the one before ([`Runs::joins`]) merged into it.
+    fn merged(self, parts: Vec<RangeStyle>, across_spaces: bool) -> Vec<RangeStyle> {
         let mut merged: Vec<RangeStyle> = Vec::new();
         for next in parts {
-            if let Some(last) = merged.last_mut().filter(|last| self.joins(last, &next)) {
+            if let Some(last) = merged.last_mut().filter(|last| self.joins(last, &next, across_spaces)) {
                 last.range.end = next.range.end;
             } else {
                 merged.push(next);
@@ -387,9 +397,12 @@ impl<'a> Runs<'a> {
         Script::of_rise(part.rise.unwrap_or(0.0)) == Some(script)
     }
 
-    /// Whether `next` continues `last`: the same size and rise, with nothing between them.
-    fn joins(self, last: &RangeStyle, next: &RangeStyle) -> bool {
-        last.size == next.size && last.rise == next.rise && last.range.end == next.range.start
+    /// Whether `next` continues `last`: the same size and rise, with nothing between them (or
+    /// only spaces, when `across_spaces`).
+    fn joins(self, last: &RangeStyle, next: &RangeStyle, across_spaces: bool) -> bool {
+        let gap = self.text.get(last.range.end..next.range.start);
+        let close = if across_spaces { gap.is_some_and(|g| g.chars().all(|c| c == ' ')) } else { gap == Some("") };
+        last.size == next.size && last.rise == next.rise && close
     }
 
     /// One range style per part of the text in `range` ([`Runs::within`]).
@@ -559,6 +572,17 @@ mod tests {
         let ranges = Runs::of(&block, &lines).rise_ranges(None, Script::Super);
         let covered: Vec<&str> = ranges.iter().map(|r| &block.editor_text[r.range.clone()]).collect();
         assert_eq!(covered, ["ab", "cd"], "{ranges:?}");
+    }
+
+    /// A run of more words than one edit takes ranges for is raised as one range, spaces included,
+    /// so the edit still goes through whole.
+    #[test]
+    fn rise_ranges_of_a_long_run_stay_within_one_edit() {
+        let words = vec!["a"; MAX_SCRIPT_RANGES + 1].join(" ");
+        let (block, lines) = paragraph(&format!("BT /F1 10 Tf 72 700 Td ({words}) Tj ET"));
+        let ranges = Runs::of(&block, &lines).rise_ranges(None, Script::Super);
+        assert_eq!(ranges.len(), 1, "one range, not one per word");
+        assert_eq!(ranges.first().map(|r| r.range.clone()), Some(0..block.editor_text.trim_end().len()));
     }
 
     /// Plain text is raised to 0.6 of its size by 0.34 of it, and lowered by 0.18 of it.
