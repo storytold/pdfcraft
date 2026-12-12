@@ -150,6 +150,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
             ),
         };
         ParamDialog::new(kind.key(), title, params(kind, count, current))
+            .shaped(|dialog| dialog.roomy(true))
             .values(Bind::bound(fields))
             .ok_label(tl!("Export").into())
             .ok_enabled(usable)

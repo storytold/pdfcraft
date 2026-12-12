@@ -78,14 +78,11 @@ impl crate::PdfCraftApp {
     pub(crate) fn tab_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Detach(tab) => {
-                if let Some(index) = self.tab_with_key(tab) {
-                    self.active = Some(index);
-                    #[cfg(any(target_os = "windows", target_os = "macos"))]
-                    self.execute(ctx, "file.detach_tab");
-                    // The portable native-host tests exercise the gesture without a registered command.
-                    #[cfg(all(test, not(any(target_os = "windows", target_os = "macos"))))]
-                    self.request_detach_tab(tab, None);
-                }
+                // Portable native-host tests exercise the same action without a registered command.
+                #[cfg(any(test, target_os = "windows", target_os = "macos"))]
+                self.execute_detach_tab(tab);
+                #[cfg(not(any(test, target_os = "windows", target_os = "macos")))]
+                let _ = tab;
             }
             Action::Close(tab) => {
                 if let Some(i) = self.tab_with_key(tab) {
