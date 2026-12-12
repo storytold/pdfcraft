@@ -516,6 +516,9 @@ impl PdfCraftApp {
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
         let before = generation(self);
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
+        // What was typed this frame goes through the field's change scripts before anything
+        // commits it.
+        self.run_keystroke_scripts(ctx, i);
         let applied = self.apply_queued_edit(ctx, i) && other_applied;
         // A click's Mouse Up waits on the edit it queued (a check box's toggle, a list's pick):
         // when that was refused, the click did nothing and its Mouse Up doesn't run either.
@@ -841,6 +844,9 @@ impl PdfCraftApp {
     /// dropped and the field keeps its value (see [`Self::apply_queued_edit`]).
     pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
         let Some((i, id)) = self.active_ids() else { return true };
+        // A keystroke this frame hasn't run yet goes through the field's change scripts first,
+        // as it does before a queued edit is applied in the frame.
+        self.run_keystroke_scripts(ctx, i);
         if !self.apply_queued_edit(ctx, i) {
             return false;
         }
@@ -874,6 +880,82 @@ impl PdfCraftApp {
             view.session.forms.focus = Some(draft);
         }
         false
+    }
+
+    /// The keystroke typed this frame in the focused text field of tab `i`: on a laid-out XFA
+    /// form its change scripts run ([`pdfcraft_engine::Session::field_keystroke`]) and may rewrite
+    /// what it enters, which the editor then shows, caret after it, from the next frame. A field
+    /// without change scripts is asked once: its later keystrokes stand as typed.
+    fn run_keystroke_scripts(&mut self, ctx: &egui::Context, i: usize) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let id = view.id;
+        // Typing that Enter, Tab or a click away committed in the same frame is in the committed
+        // draft, its edit queued (the focus may be on the next field by now): the scripts see it
+        // first, and the edit takes what they enter.
+        let take = |f: &mut crate::forms_ui::Focus| {
+            let keys = std::mem::take(&mut f.keystroke);
+            (!keys.is_empty()).then(|| (f.name.clone(), f.widget, keys))
+        };
+        let (committed, found) = match view.session.forms.focus.as_mut().and_then(take) {
+            Some(k) => (false, Some(k)),
+            None => (true, view.session.forms.committed.as_mut().and_then(take)),
+        };
+        let Some((name, widget, keys)) = found else { return };
+        // The frame's keystrokes run in the order typed, each on the text the ones before it left:
+        // an earlier one a script rejected or rewrote shifts the later ones' positions.
+        let mut text = keys.first().map(|k| k.prev.clone()).unwrap_or_default();
+        let mut caret = None;
+        let mut no_scripts = false;
+        let mut failed = None;
+        for raw in &keys {
+            let delta = |at: usize| {
+                let moved = (at as i64).saturating_add(text.chars().count() as i64 - raw.prev.chars().count() as i64);
+                (moved.max(0) as usize).min(text.chars().count())
+            };
+            let ks = pdfcraft_engine::xfa::Keystroke {
+                prev: text.clone(),
+                change: raw.change.clone(),
+                sel_start: delta(raw.sel_start),
+                sel_end: delta(raw.sel_end),
+            };
+            let entered = match self.session.field_keystroke(id, &name, widget, &ks) {
+                Ok(entered) => entered,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            };
+            let out = self.session.take_js_output(id);
+            self.handle_js(ctx, id, out);
+            let Some(entered) = entered else {
+                // No change scripts: the keystrokes stand as typed.
+                no_scripts = true;
+                break;
+            };
+            text = ks.applied(&entered);
+            caret = Some(ks.sel_start.saturating_add(entered.chars().count()));
+        }
+        if let Some(e) = failed {
+            self.notify_error(e);
+        }
+        let form = self.session.get(id).map(|d| d.form.clone()).unwrap_or_default();
+        let Some(view) = self.views.get_mut(i) else { return };
+        let draft = if committed { view.session.forms.committed.as_mut() } else { view.session.forms.focus.as_mut() };
+        if let Some(fx) = draft.filter(|f| f.name == name && f.widget == widget) {
+            if no_scripts {
+                fx.no_keystroke_scripts = true;
+            }
+            if let Some(caret) = caret.filter(|_| text != fx.text) {
+                fx.text = text;
+                fx.selection = crate::forms_ui::TextSelection::caret_at(caret);
+                if committed {
+                    view.session.pending_edit = crate::forms_ui::draft_edit(fx, &form);
+                    if view.session.pending_edit.is_none() {
+                        view.session.forms.committed = None;
+                    }
+                }
+            }
+        }
     }
 
     /// XFA enter and exit scripts for where the focus went on tab `i` since it was last looked at,
@@ -1507,6 +1589,55 @@ mod revert_draft_tests {
             selection: Default::default(),
             list_open: false,
             calendar_open: false,
+            keystroke: Vec::new(),
+            no_keystroke_scripts: false,
+        }
+    }
+
+    /// A keystroke whose editor Enter, Tab or a click away committed in the same frame (its
+    /// draft already queued as an edit) still runs through the field's change scripts, and the
+    /// queued edit takes what they enter: letters typed into a digits-only field are dropped.
+    #[test]
+    fn a_keystroke_committed_in_its_frame_still_runs_the_change_scripts() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "keys.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::keystroke_template())).unwrap();
+        let i = app.active.unwrap();
+        let id = app.views[i].id;
+        let mut draft = focus("a1b2");
+        draft.name = "digits".into();
+        draft.keystroke = vec![crate::forms_ui::keystroke_from("", "a1b2", Some((0, 0)), false)];
+        app.views[i].session.forms.focus = Some(draft);
+        let form = app.session.get(id).unwrap().form.clone();
+        crate::forms_ui::commit(&mut app.views[i].session, &form);
+        assert!(app.views[i].session.forms.focus.is_none(), "the editor closed this frame");
+        assert!(app.process_pending_edits(&ctx));
+        let value = app.session.get(id).unwrap().form.iter().find(|f| f.name == "digits").map(|f| f.value.clone()).unwrap_or_default();
+        assert_eq!(value, vec!["12".to_string()]);
+    }
+
+    /// Save, Print and the other commands that commit the form first run a keystroke still
+    /// pending, as the frame would: letters typed into a digits-only field are dropped, whether
+    /// its editor is still open or closed this frame.
+    #[test]
+    fn committing_the_form_runs_a_pending_keystrokes_change_scripts() {
+        for closed in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.open_bytes(&ctx, "keys.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::keystroke_template())).unwrap();
+            let i = app.active.unwrap();
+            let id = app.views[i].id;
+            let mut draft = focus("a1b2");
+            draft.name = "digits".into();
+            draft.keystroke = vec![crate::forms_ui::keystroke_from("", "a1b2", Some((0, 0)), false)];
+            app.views[i].session.forms.focus = Some(draft);
+            if closed {
+                let form = app.session.get(id).unwrap().form.clone();
+                crate::forms_ui::commit(&mut app.views[i].session, &form);
+            }
+            assert!(app.commit_form_typing(&ctx));
+            let value = app.session.get(id).unwrap().form.iter().find(|f| f.name == "digits").map(|f| f.value.clone()).unwrap_or_default();
+            assert_eq!(value, vec!["12".to_string()], "editor closed this frame: {closed}");
         }
     }
 
