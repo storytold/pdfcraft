@@ -594,3 +594,12 @@ fn start_up_and_the_panic_hook_never_use_eprintln() {
         offenders.join("\n")
     );
 }
+
+#[test]
+fn tool_flag_parses_watermark_and_keeps_hand_off() {
+    // `--tool <catalogue id>` names the tool to enter after the files open.
+    let parsed = crate::startup::Arguments::parse(["--tool", "watermark", "document.pdf"].map(str::to_owned));
+    assert_eq!(parsed.files, ["document.pdf"]);
+    assert!(parsed.options.is_empty(), "--tool is stored for Launch, not a generic option: {:?}", parsed.options);
+    assert!(parsed.may_hand_off(), "--tool alone keeps the hand-off to the running PdfCraft");
+}
