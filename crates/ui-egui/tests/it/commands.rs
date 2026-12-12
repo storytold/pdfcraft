@@ -745,3 +745,29 @@ fn command_w_closes_empty_macos_window_but_not_an_empty_windows_window() {
         assert_eq!(close_requested(&h), should_close, "{os:?}: only an empty macOS window should close");
     }
 }
+
+/// #9537: the Callout tool is in the tool catalog's Add comments group, so the palette finds it by name and its row
+/// picks the tool.
+#[test]
+fn the_palette_finds_the_callout_tool() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    h.event(egui::Event::Text("callout".into()));
+    h.run_steps(2);
+    {
+        let row = h
+            .query_by(|n| n.role() == egui::accesskit::Role::ListBoxOption && n.label().is_some_and(|l| l.starts_with("Callout")))
+            .expect("the palette lists the Callout tool");
+        assert!(!row.accesskit_node().is_disabled(), "and it can be picked");
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!palette_open(&h), "the pick closed the palette");
+    assert_eq!(
+        h.state().quick_tool,
+        pdfcraft_ui_egui::QuickTool::Comment(pdfcraft_ui_egui::comments::CommentTool::Callout),
+        "the Callout tool is picked"
+    );
+}
