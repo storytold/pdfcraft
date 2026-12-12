@@ -991,13 +991,17 @@ mod cups_options {
     }
 
     fn folder() -> std::path::PathBuf {
+        folder_in(&std::env::temp_dir())
+    }
+
+    fn folder_in(base: &std::path::Path) -> std::path::PathBuf {
         use std::io::Read as _;
         use std::os::unix::fs::DirBuilderExt as _;
         let mut random = std::fs::File::open("/dev/urandom").unwrap();
         for _ in 0..32 {
             let mut nonce = [0; 16];
             random.read_exact(&mut nonce).unwrap();
-            let path = std::env::temp_dir().join(format!("pdfcraft-cups-options-{:032x}", u128::from_be_bytes(nonce)));
+            let path = base.join(format!("pdfcraft-cups-options-{:032x}", u128::from_be_bytes(nonce)));
             // Atomic creation, private permissions from the outset; never reuse an existing
             // path (including a symlink) in the shared temporary directory.
             match std::fs::DirBuilder::new().mode(0o700).create(&path) {
@@ -1225,6 +1229,185 @@ mod cups_options {
         let options = spool::printer_options_via_within("Office", &dir, command(&dir, &listing), LIMIT, "en");
         assert_eq!(options.len(), 400, "the fallback honours the same cap as parse_ppd");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Ricoh-like PPD whose choices carry labels that `lpoptions -l` does not list (#9126).
+    const SERVED_PPD: &str = "*PPD-Adobe: \"4.3\"\n*OpenUI *OutputBin/Destination: PickOne\n*DefaultOutputBin: FinShift\n*OutputBin FinShift/Finisher Shift Tray: \"\"\n*OutputBin FinEUPHIMPOS/Finisher SR970 Upper Tray: \"\"\n*CloseUI: *OutputBin\n";
+
+    fn http_answer(body: &str) -> Vec<u8> {
+        format!("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    /// A stand-in cupsd: it takes one request from what `accept` connects, hands the request's
+    /// head back over the channel and answers with `answer` (or never, for `None`).
+    fn serve_once<S: std::io::Read + std::io::Write + Send + 'static>(
+        accept: impl FnOnce() -> S + Send + 'static,
+        answer: Option<Vec<u8>>,
+    ) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stream = accept();
+            let mut head = Vec::new();
+            let mut byte = [0u8];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
+            match answer {
+                Some(answer) => {
+                    let _ = stream.write_all(&answer);
+                }
+                None => std::thread::sleep(std::time::Duration::from_secs(30)),
+            }
+        });
+        rx
+    }
+
+    fn tcp_cupsd(answer: Option<Vec<u8>>) -> (spool::CupsServer, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        (spool::CupsServer::Tcp(address), serve_once(move || listener.accept().unwrap().0, answer))
+    }
+
+    /// #9126: when the PPD in the PPD directory cannot be read (Debian keeps it 0640 root:lp), it
+    /// is asked of cupsd, as `lpoptions` does, so the choices keep the driver's labels while their
+    /// keywords are what the job sends.
+    #[test]
+    fn an_unreadable_ppd_is_asked_of_cupsd() {
+        let dir = folder();
+        let (server, request) = tcp_cupsd(Some(http_answer(SERVED_PPD)));
+        let lpoptions_out = "OutputBin/Destination: FinShift *FinEUPHIMPOS\n";
+        let options = spool::printer_options_from_within("Office/Draft", &dir, &[server], command(&dir, lpoptions_out), LIMIT, "en");
+        let request = request.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(request.starts_with("GET /printers/Office.ppd HTTP/1.0\r\n"), "the queue's PPD, not the instance's: {request:?}");
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].key, "OutputBin");
+        assert_eq!(
+            options[0].choices,
+            [("FinShift".into(), "Finisher Shift Tray".into()), ("FinEUPHIMPOS".into(), "Finisher SR970 Upper Tray".into())]
+        );
+        assert_eq!(options[0].default, "FinEUPHIMPOS", "the queue's current choice is still the default");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// cupsd's local socket is asked the same way, with the queue name percent-encoded in the path.
+    #[test]
+    fn cupsd_is_asked_over_its_local_socket() {
+        // Under /tmp, not the temporary folder: macOS's is deep enough that a socket path in it can
+        // pass the 103 bytes a socket address holds.
+        let dir = folder_in(std::path::Path::new("/tmp"));
+        let socket = dir.join("cups.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let request = serve_once(move || listener.accept().unwrap().0, Some(http_answer(SERVED_PPD)));
+        let ppd = spool::ppd_from_cups(&[spool::CupsServer::Socket(socket)], "Office%1", LIMIT).unwrap();
+        assert_eq!(ppd, SERVED_PPD.as_bytes());
+        let request = request.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert!(request.starts_with("GET /printers/Office%251.ppd HTTP/1.0\r\nHost: localhost\r\n"), "{request:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A cupsd that has no PPD to give, never answers, or is not there leaves the `lpoptions -l`
+    /// listing; a silent one is given up at the deadline.
+    #[test]
+    fn without_a_ppd_from_cupsd_the_listing_stands() {
+        let dir = folder();
+        let lpoptions_out = "OutputBin/Destination: *FinShift FinEUPHIMPOS\n";
+        let keywords = [("FinShift".to_string(), "FinShift".to_string()), ("FinEUPHIMPOS".to_string(), "FinEUPHIMPOS".to_string())];
+
+        let (missing, _request) = tcp_cupsd(Some(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec()));
+        let options = spool::printer_options_from_within("Office", &dir, &[missing], command(&dir, lpoptions_out), LIMIT, "en");
+        assert_eq!(options[0].choices, keywords);
+
+        let (silent, _request) = tcp_cupsd(None);
+        let started = std::time::Instant::now();
+        let options =
+            spool::printer_options_from_within("Office", &dir, &[silent], command(&dir, lpoptions_out), std::time::Duration::from_secs(2), "en");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "given up at the deadline");
+        assert_eq!(options[0].choices, keywords);
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let options =
+            spool::printer_options_from_within("Office", &dir, &[spool::CupsServer::Tcp(closed)], command(&dir, lpoptions_out), LIMIT, "en");
+        assert_eq!(options[0].choices, keywords);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_whole_ppd_in_a_plain_answer_is_taken() {
+        let ppd = "*PPD-Adobe: \"4.3\"\n*ModelName: \"X\"\n";
+        assert_eq!(spool::ppd_from_response(&http_answer(ppd)).unwrap(), ppd.as_bytes());
+        let chunked =
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n", &ppd[..5], ppd.len() - 5, &ppd[5..]);
+        assert_eq!(spool::ppd_from_response(chunked.as_bytes()).unwrap(), ppd.as_bytes());
+        let no_length = format!("HTTP/1.0 200 OK\r\n\r\n{ppd}");
+        assert_eq!(spool::ppd_from_response(no_length.as_bytes()).unwrap(), ppd.as_bytes());
+
+        let mut cut = http_answer(ppd);
+        cut.truncate(cut.len() - 3);
+        assert_eq!(spool::ppd_from_response(&cut), None, "a body shorter than its length");
+        let cut_chunks = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ppd}\r\n", ppd.len());
+        assert_eq!(spool::ppd_from_response(cut_chunks.as_bytes()), None, "no last chunk");
+        assert_eq!(spool::ppd_from_response(&http_answer("<html>Forbidden</html>")), None, "not a PPD");
+        let gzip = format!("HTTP/1.0 200 OK\r\nContent-Encoding: gzip\r\n\r\n{ppd}");
+        assert_eq!(spool::ppd_from_response(gzip.as_bytes()), None, "compressed");
+        let denied = format!("HTTP/1.0 403 Forbidden\r\nContent-Length: {}\r\n\r\n{ppd}", ppd.len());
+        assert_eq!(spool::ppd_from_response(denied.as_bytes()), None);
+    }
+
+    /// Threads stuck on a cupsd that never answers are capped: past the cap the request fails at
+    /// once, without starting another, and a thread that finishes makes room again.
+    #[test]
+    fn waiting_connections_are_capped() {
+        static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let soon = || std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Arc::new(std::sync::Mutex::new(held));
+        for _ in 0..2 {
+            let held = held.clone();
+            let stuck = spool::by_deadline_among(&RUNNING, 2, soon(), move || {
+                let _ = held.lock().unwrap().recv();
+                Ok(())
+            });
+            assert_eq!(stuck.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        }
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marker = started.clone();
+        let refused = spool::by_deadline_among(&RUNNING, 2, soon(), move || {
+            marker.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        });
+        assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert!(!started.load(std::sync::atomic::Ordering::SeqCst), "no thread past the cap");
+
+        // One stuck thread finishes: there is room again.
+        release.send(()).unwrap();
+        let wait = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 1 && std::time::Instant::now() < wait {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        assert_eq!(spool::by_deadline_among(&RUNNING, 2, later, || Ok(7)).unwrap(), 7);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn cups_server_names_the_servers_asked() {
+        use spool::CupsServer;
+        let names = |value: Option<&str>| -> Vec<String> {
+            spool::cups_servers(value.map(std::ffi::OsStr::new))
+                .into_iter()
+                .map(|s| match s {
+                    CupsServer::Socket(p) => p.display().to_string(),
+                    CupsServer::Tcp(a) => a,
+                })
+                .collect()
+        };
+        assert_eq!(names(Some("/tmp/cups.sock")), ["/tmp/cups.sock"]);
+        assert_eq!(names(Some("printhost")), ["printhost:631"]);
+        assert_eq!(names(Some("printhost:8631/version=1.1")), ["printhost:8631"]);
+        assert_eq!(names(Some("[::1]")), ["[::1]:631"]);
+        assert_eq!(names(None).last().map(String::as_str), Some("localhost:631"), "localhost after any local socket");
+        assert_eq!(names(Some("  ")).last().map(String::as_str), Some("localhost:631"));
     }
 }
 
