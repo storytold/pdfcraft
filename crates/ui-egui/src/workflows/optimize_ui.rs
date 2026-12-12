@@ -345,14 +345,15 @@ fn image_rows(block: &str, title: &str, defaults: &ImageSettings) -> Vec<Param> 
     let options = [("jpeg", "JPEG"), ("flate", tl!("ZIP")), ("retain", tl!("Retain existing"))];
     vec![
         Param::section(tl!(title).to_string()),
-        bool_row(key(block, DOWNSAMPLE), "Bicubic downsampling to", defaults.downsample),
+        bool_row(key(block, DOWNSAMPLE), "Bicubic downsampling to", defaults.downsample).beside_next(),
         ppi_row(block, TARGET_PPI, "Resolution (ppi)", defaults.target_ppi),
         ppi_row(block, ABOVE_PPI, "For images above (ppi)", defaults.above_ppi),
         Param::new(
             key(block, COMPRESSION),
             tl!("Compression"),
             choice(options.iter().map(|(id, l)| (id.to_string(), l.to_string())).collect(), "jpeg"),
-        ),
+        )
+        .beside_next(),
         Param::new(
             key(block, QUALITY),
             tl!("Quality"),
@@ -367,7 +368,7 @@ fn mono_rows(defaults: &MonoSettings) -> Vec<Param> {
     let options = [("ccitt", tl!("CCITT Group 4")), ("jbig2", tl!("JBIG2 (lossless)")), ("retain", tl!("Retain existing"))];
     vec![
         Param::section(tl!("Monochrome Images")),
-        bool_row(key(MONO, DOWNSAMPLE), "Downsample to", defaults.downsample),
+        bool_row(key(MONO, DOWNSAMPLE), "Downsample to", defaults.downsample).beside_next(),
         ppi_row(MONO, TARGET_PPI, "Resolution (ppi)", defaults.target_ppi),
         ppi_row(MONO, ABOVE_PPI, "For images above (ppi)", defaults.above_ppi),
         Param::new(
@@ -411,13 +412,21 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
         .map(|c| (c.name().to_string(), if c == Compatibility::Retain { tl!("Retain existing").to_string() } else { format!("PDF {}", c.name()) }))
         .collect();
     let shared = vec![
-        Param::new(PRESET, tl!("Settings"), choice(preset.iter().map(|(id, l)| (id.to_string(), l.to_string())).collect(), "standard")),
+        Param::new(PRESET, tl!("Settings"), choice(preset.iter().map(|(id, l)| (id.to_string(), l.to_string())).collect(), "standard")).beside_next(),
         Param::new(COMPATIBILITY, tl!("Compatibility"), choice(compatibility, Compatibility::Retain.name())),
     ];
     let mut images = vec![bool_row(MERGE_FRAGMENTS, "Merge image fragments", defaults.merge_fragments)];
     images.extend(image_rows(COLOR, "Color Images", &defaults.color));
     images.extend(image_rows(GRAY, "Grayscale Images", &defaults.gray));
     images.extend(mono_rows(&defaults.mono));
+    images.push(
+        Param::read_only_text(
+            "images.note",
+            tl!("Image optimization"),
+            tl!("Each image is measured where pages draw it; an image is replaced only if the result is smaller."),
+        )
+        .full_width(),
+    );
     let tabs = vec![
         ParamTab::new(tl!("Images"), images),
         ParamTab::new(tl!("Discard Objects"), toggle_rows(1)),
@@ -425,10 +434,10 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
         ParamTab::new(tl!("Clean Up"), toggle_rows(3)),
     ];
     ParamDialog::new(OPTIMIZE_KEY, tl!("PDF Optimizer"), shared)
+        .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(880.0, 710.0))))
         .tabs(tabs)
         .shared_rows(SharedRows::Above)
         .extra_buttons(vec![(AUDIT_ACTION.to_string(), tl!("Audit space usage…").into())])
-        .footer_note(tl!("Each image is measured where pages draw it; an image is replaced only if the result is smaller."))
         .values(Bind::bound(fields))
 }
 
