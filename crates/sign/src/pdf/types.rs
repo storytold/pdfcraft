@@ -201,6 +201,8 @@ pub const WORDINGS: &[&str] = &[
     "The signature could not be read ({}).",
     "PdfCraft can't check this signature yet: {}.",
     "The signature uses the legacy adbe.x509.rsa_sha1 format.",
+    "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.",
+    "The signature signs the document's SHA-1 digest (the legacy adbe.pkcs7.sha1 format), so only SHA-1 binds it to the document.",
     // What was read leniently on the way, each sentence worded where the reading happens.
     "The signature is BER-encoded (indefinite lengths) rather than DER; it was read leniently.",
     "The signed content is a constructed (segmented) OCTET STRING, as BER allows; it was read anyway.",
