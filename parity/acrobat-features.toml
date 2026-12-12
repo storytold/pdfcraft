@@ -9881,11 +9881,11 @@ title = "Screenshots of the window or a region via the control channel"
 area = "N"
 tier = "P1"
 milestone = "M3"
-status = "partial"
+status = "shipped"
 commands = []
 tools = []
-evidence = []
-notes = "Partial since the craft framework UI port (#8160): its UI test (`screenshots_of_window_and_region`) was lost in the port and needs replacing before this is shipped again."
+evidence = ["crates/ui-egui/tests/it/control.rs::screenshots_of_window_and_region"]
+notes = "Full-window and cropped-region PNG captures returned as base64 through ui.screenshot on the opt-in control channel; file path writes are refused."
 
 [[feature]]
 id = "misc.ai-provider"
