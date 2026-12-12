@@ -97,7 +97,9 @@ impl PdfCraftApp {
             return;
         }
         match change.bytes {
-            Some(bytes) => self.reload_view(ctx, i, bytes),
+            Some(bytes) => {
+                let _ = self.reload_view(ctx, i, bytes);
+            }
             // The watch reads every change whole (`document_watch`); one reported by its stamp
             // alone is read here.
             None => self.reload_from_disk(ctx, change.key),
@@ -124,27 +126,48 @@ impl PdfCraftApp {
         }
     }
 
+    /// Reload an open document from freshly written bytes (e.g. after a multi-file batch
+    /// overwrites its file on disk), clearing undo/redo history and updating the file watch only
+    /// when the reload succeeds so a failed reload does not suppress future reload prompts.
+    pub(crate) fn reload_doc_bytes(&mut self, ctx: &egui::Context, id: DocId, path: &Path, bytes: Arc<Vec<u8>>) {
+        let stamp = FileStamp::at(path);
+        let reloaded = if let Some(i) = self.views.iter().position(|v| v.id == id) {
+            self.reload_view(ctx, i, bytes)
+        } else {
+            self.session.reload(id, bytes).is_ok()
+        };
+        if reloaded {
+            self.watch.known_as(id, path, stamp);
+        }
+    }
+
     /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
     /// version that can't be opened leaves the document as it was, and says so. The one place a
     /// reload resets what the view holds about the old version.
-    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
-        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
+    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) -> bool {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         match self.session.reload(id, bytes) {
             Ok(()) => {
                 // Whatever was unsaved is gone, so there is nothing left to recover, and no
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
-                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
-                    view.document_replaced(ctx, &doc.info);
+                if let Some(doc) = self.session.get(id) {
+                    for view in &mut self.views {
+                        if view.id == id {
+                            view.document_replaced(ctx, &doc.info);
+                        }
+                    }
                 }
                 // What the form's scripts said while it opened, as on opening.
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);
+                true
             }
             Err(e) => {
                 let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
                 self.notify_fmt("Couldn't reload {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
+                false
             }
         }
     }

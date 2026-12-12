@@ -4436,6 +4436,354 @@ fn bates_numbers_continue_across_files_and_report_preflight_and_permission_failu
 }
 
 #[test]
+fn doc_header_footer_multi_applies_skips_and_overwrites() {
+    let dir = workdir("hf-multi");
+    std::fs::write(dir.join("a.pdf"), fixture(2)).unwrap();
+    std::fs::write(dir.join("b.pdf"), fixture(3)).unwrap();
+    std::fs::write(dir.join("corrupt.pdf"), b"not a pdf").unwrap();
+
+    let mut a = auto(&dir);
+
+    // Blank header/footer text is refused before touching any files.
+    let blank = err(&mut a, "doc_header_footer_multi", json!({ "files": [{ "input": "a.pdf", "output": "a-out.pdf" }] }));
+    assert!(matches!(blank, ToolError::InvalidArgs(_)), "{blank:?}");
+
+    // Dry run reports page counts and skips corrupt files without writing.
+    let dry = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "a.pdf", "output": "a-out.pdf" },
+                { "input": "b.pdf", "output": "b-out.pdf" },
+                { "input": "corrupt.pdf", "output": "corrupt-out.pdf" }
+            ],
+            "footer_center": "Contact: 555-0100",
+            "dry_run": true
+        }),
+    );
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["completed"], 2);
+    assert_eq!(dry["failed"], 1);
+    assert_eq!(dry["files"][0]["pages"], 2);
+    assert_eq!(dry["files"][1]["pages"], 3);
+    assert_eq!(dry["files"][2]["status"], "error");
+    assert!(!dir.join("a-out.pdf").exists());
+
+    // Safe copy mode writes valid files and skips corrupt ones.
+    let applied = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "a.pdf", "output": "a-out.pdf" },
+                { "input": "corrupt.pdf", "output": "corrupt-out.pdf" },
+                { "input": "b.pdf", "output": "b-out.pdf" }
+            ],
+            "footer_center": "Contact: 555-0100"
+        }),
+    );
+    assert_eq!(applied["completed"], 2);
+    assert_eq!(applied["failed"], 1);
+    assert_eq!(applied["files"][1]["status"], "error");
+    assert!(!dir.join("corrupt-out.pdf").exists());
+
+    let mut check = auto(&dir);
+    let out_a = ok(&mut check, "doc_open", json!({ "path": "a-out.pdf" }))["doc"].as_u64().unwrap();
+    let out_b = ok(&mut check, "doc_open", json!({ "path": "b-out.pdf" }))["doc"].as_u64().unwrap();
+    assert!(page_text(&mut check, out_a).iter().all(|p| p.contains("Contact: 555-0100")));
+    assert!(page_text(&mut check, out_b).iter().all(|p| p.contains("Contact: 555-0100")));
+
+    // Existing outputs are skipped per-file when overwrite is false, while valid files succeed.
+    let partial = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "a.pdf", "output": "a-out.pdf" },
+                { "input": "b.pdf", "output": "b-copy2.pdf" }
+            ],
+            "footer_center": "Updated"
+        }),
+    );
+    assert_eq!(partial["completed"], 1);
+    assert_eq!(partial["failed"], 1);
+    assert_eq!(partial["files"][0]["status"], "error");
+    assert!(partial["files"][0]["error"].as_str().unwrap().contains("already exists"), "{partial}");
+    assert_eq!(partial["files"][1]["status"], "ok");
+    assert!(dir.join("b-copy2.pdf").exists());
+
+    // Explicit overwrite: true allows replacing an existing file in place (output == input).
+    let overwritten = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "a.pdf", "output": "a.pdf" }],
+            "footer_center": "In-Place Footer",
+            "overwrite": true
+        }),
+    );
+    assert_eq!(overwritten["completed"], 1);
+    assert_eq!(overwritten["failed"], 0);
+    let mut check2 = auto(&dir);
+    let in_place = ok(&mut check2, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    assert!(page_text(&mut check2, in_place).iter().all(|p| p.contains("In-Place Footer")));
+}
+
+#[test]
+fn doc_header_footer_multi_guards_roots_duplicates_passwords_signed_and_pages() {
+    let dir = workdir("hf-multi-guards");
+    std::fs::write(dir.join("one.pdf"), fixture(1)).unwrap();
+    std::fs::write(dir.join("two.pdf"), fixture(2)).unwrap();
+    std::fs::write(dir.join("locked.pdf"), protected_fixture("secret")).unwrap();
+
+    let mut a = auto(&dir);
+    // Create a signed PDF via the signing tools.
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let open_one = ok(&mut a, "doc_open", json!({ "path": "one.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "sign_document", json!({ "doc": open_one, "id": "ada.p12", "password": "secret12", "out": "signed.pdf" }));
+    ok(&mut a, "doc_close", json!({ "doc": open_one }));
+
+    // Root confinement: escaping read or write root is refused.
+    let escape_in = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "../escape.pdf", "output": "out.pdf" }],
+            "footer_center": "Footer"
+        }),
+    );
+    assert!(matches!(escape_in, ToolError::Failed(_)), "{escape_in:?}");
+    let escape_out = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "../escape.pdf" }],
+            "footer_center": "Footer"
+        }),
+    );
+    assert!(matches!(escape_out, ToolError::Failed(_)), "{escape_out:?}");
+
+    // Duplicate outputs are refused even when overwrite is true.
+    let dup = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "one.pdf", "output": "same.pdf" },
+                { "input": "two.pdf", "output": "same.pdf" }
+            ],
+            "footer_center": "Footer",
+            "overwrite": true
+        }),
+    );
+    assert!(matches!(dup, ToolError::Failed(_)), "{dup:?}");
+
+    // Cross-entry output-to-input collision is refused.
+    let cross = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "one.pdf", "output": "two.pdf" },
+                { "input": "two.pdf", "output": "two-out.pdf" }
+            ],
+            "footer_center": "Footer",
+            "overwrite": true
+        }),
+    );
+    assert!(matches!(cross, ToolError::Failed(_)), "{cross:?}");
+
+    // Signed input fails in dry_run as well as real run.
+    let dry_signed = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "signed.pdf", "output": "signed-out.pdf" }],
+            "footer_center": "Footer",
+            "dry_run": true
+        }),
+    );
+    assert_eq!(dry_signed["completed"], 0);
+    assert_eq!(dry_signed["failed"], 1);
+    assert!(dry_signed["files"][0]["error"].as_str().unwrap().contains("signed"), "{dry_signed}");
+
+    // Password-protected input fails without password and succeeds with password; signed fails.
+    let mixed = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "locked.pdf", "output": "locked-fail.pdf" },
+                { "input": "locked.pdf", "output": "locked-ok.pdf", "password": "secret" },
+                { "input": "signed.pdf", "output": "signed-out.pdf" }
+            ],
+            "footer_center": "Footer"
+        }),
+    );
+    assert_eq!(mixed["completed"], 1);
+    assert_eq!(mixed["failed"], 2);
+    assert_eq!(mixed["files"][0]["status"], "error");
+    assert_eq!(mixed["files"][1]["status"], "ok");
+    assert_eq!(mixed["files"][2]["status"], "error");
+    assert!(!dir.join("locked-fail.pdf").exists());
+    assert!(dir.join("locked-ok.pdf").exists());
+    assert!(!dir.join("signed-out.pdf").exists());
+
+    // Out-of-range pages skip that file while valid files succeed.
+    let ranged = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "one.pdf", "output": "one-p2.pdf" },
+                { "input": "two.pdf", "output": "two-p2.pdf" }
+            ],
+            "footer_center": "Page 2 Footer",
+            "pages": [2]
+        }),
+    );
+    assert_eq!(ranged["completed"], 1);
+    assert_eq!(ranged["failed"], 1);
+    assert_eq!(ranged["files"][0]["status"], "error");
+    assert!(ranged["files"][0]["error"].as_str().unwrap().contains("out of range"), "{ranged}");
+    assert_eq!(ranged["files"][1]["status"], "ok");
+    assert_eq!(ranged["files"][1]["pages"], 1);
+    assert!(!dir.join("one-p2.pdf").exists());
+    assert!(dir.join("two-p2.pdf").exists());
+}
+
+#[test]
+fn doc_header_footer_multi_reports_missing_paths_per_file_and_normalizes_collisions() {
+    let dir = workdir("hf-multi-paths");
+    std::fs::write(dir.join("one.pdf"), fixture(1)).unwrap();
+    std::fs::write(dir.join("two.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&dir);
+
+    // Missing in-root input and missing output directory report per-file errors without aborting valid files.
+    let partial = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "missing.pdf", "output": "missing-out.pdf" },
+                { "input": "one.pdf", "output": "no-such-dir/one-out.pdf" },
+                { "input": "one.pdf", "output": "one-valid.pdf" }
+            ],
+            "footer_center": "Footer"
+        }),
+    );
+    assert_eq!(partial["completed"], 1, "{partial}");
+    assert_eq!(partial["failed"], 2, "{partial}");
+    assert_eq!(partial["files"][0]["status"], "error");
+    assert_eq!(partial["files"][1]["status"], "error");
+    assert_eq!(partial["files"][2]["status"], "ok");
+    assert!(dir.join("one-valid.pdf").exists());
+
+    // Without --root, cross-entry collision still refuses normalized equivalent paths.
+    let mut unrooted = Automation::new();
+    let abs_two = dir.join("two.pdf").canonicalize().unwrap();
+    let unrooted_cross = err(
+        &mut unrooted,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": dir.join("one.pdf").to_string_lossy(), "output": abs_two.to_string_lossy() },
+                { "input": dir.join(".").join("two.pdf").to_string_lossy(), "output": dir.join("two-after.pdf").to_string_lossy() }
+            ],
+            "footer_center": "Footer",
+            "overwrite": true
+        }),
+    );
+    assert!(matches!(unrooted_cross, ToolError::Failed(_)), "{unrooted_cross:?}");
+}
+
+#[test]
+fn doc_header_footer_multi_validates_margins_entry_keys_and_non_regular_inputs() {
+    let dir = workdir("hf-multi-strict");
+    std::fs::write(dir.join("one.pdf"), fixture(1)).unwrap();
+    std::fs::create_dir(dir.join("subdir")).unwrap();
+    let mut a = auto(&dir);
+
+    for bad_margins in [json!("36"), json!([36, 36]), json!([36, "bad", 36, 36])] {
+        let e = err(
+            &mut a,
+            "doc_header_footer_multi",
+            json!({
+                "files": [{ "input": "one.pdf", "output": "m-out.pdf" }],
+                "header_center": "Header",
+                "margins": bad_margins
+            }),
+        );
+        assert!(matches!(e, ToolError::InvalidArgs(_)), "expected InvalidArgs for margins {bad_margins}: {e:?}");
+    }
+
+    let typo_key = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "k-out.pdf", "pasword": "secret" }],
+            "header_center": "Header"
+        }),
+    );
+    assert!(matches!(typo_key, ToolError::InvalidArgs(_)), "{typo_key:?}");
+
+    let bad_pw = err(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "pw-out.pdf", "password": 123 }],
+            "header_center": "Header"
+        }),
+    );
+    assert!(matches!(bad_pw, ToolError::InvalidArgs(_)), "{bad_pw:?}");
+
+    let non_regular = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [
+                { "input": "subdir", "output": "sub-out.pdf" },
+                { "input": "one.pdf", "output": "one-out.pdf" }
+            ],
+            "header_center": "Header"
+        }),
+    );
+    assert_eq!(non_regular["completed"], 1, "{non_regular}");
+    assert_eq!(non_regular["failed"], 1, "{non_regular}");
+    assert_eq!(non_regular["files"][0]["status"], "error");
+    assert!(non_regular["files"][0]["error"].as_str().unwrap_or("").contains("regular file"), "{non_regular}");
+    assert_eq!(non_regular["files"][1]["status"], "ok");
+    assert!(dir.join("one-out.pdf").exists());
+
+    // Duplicate page numbers are deduplicated rather than marking the same page twice.
+    let dedup = ok(
+        &mut a,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": "one.pdf", "output": "dedup-out.pdf" }],
+            "header_center": "<<1>>",
+            "pages": [1, 1]
+        }),
+    );
+    assert_eq!(dedup["completed"], 1, "{dedup}");
+    assert_eq!(dedup["files"][0]["pages"], 1, "{dedup}");
+
+    // Without --root, a bare relative output filename resolves against cwd rather than having an empty parent.
+    let mut unrooted = Automation::new();
+    let bare = ok(
+        &mut unrooted,
+        "doc_header_footer_multi",
+        json!({
+            "files": [{ "input": dir.join("one.pdf").display().to_string(), "output": "bare-dry-run-hf-out.pdf" }],
+            "header_center": "Header",
+            "dry_run": true
+        }),
+    );
+    assert_eq!(bare["completed"], 1, "{bare}");
+}
+
+#[test]
 fn a_shrinking_header_and_footer_moves_the_page_content_out_of_their_way_through_tools() {
     let dir = workdir("hf-shrink");
     let mut a = auto(&dir);

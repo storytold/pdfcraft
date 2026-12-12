@@ -2603,6 +2603,21 @@ evidence = []
 notes = ""
 
 [[feature]]
+id = "edit.header-footer-multi-file"
+title = "Header and footer across multiple files"
+area = "C"
+tier = "P1"
+milestone = "M7"
+status = "partial"
+commands = ["edit.header_footer_files"]
+tools = ["doc_header_footer_multi"]
+evidence = [
+    "crates/automation/tests/it/automation.rs::doc_header_footer_multi_applies_skips_and_overwrites",
+    "crates/ui-egui/tests/it/marks.rs::apply_to_multiple_files_hands_off_draft_and_standalone_opens_full_dialog",
+]
+notes = "Add Header and Footer ▸ Apply to Multiple Files… hands off the current draft and active file to a focused batch dialog; Header and footer ▸ Add to files… opens the standalone dialog with full settings and Page Range Options. Safe by default (writes `_HeaderFooter` copies or into a chosen folder), with opt-in overwrite, duplicate-target and cross-entry collision refusal, skip-and-report on per-file failures, dirty-tab guard, and clean-tab reload. `doc_header_footer_multi` runs the same batch headless with per-file passwords and `dry_run`. Missing: runs on the frame thread without a progress bar, and the GUI dialog cannot prompt for passwords per file."
+
+[[feature]]
 id = "edit.bates-numbering"
 title = "Bates numbering"
 area = "C"

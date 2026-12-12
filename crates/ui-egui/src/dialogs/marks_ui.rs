@@ -416,9 +416,9 @@ fn which_choices(d: &MarksDraft) -> Option<Vec<(String, String)>> {
     Some(recorded.chain(older).collect())
 }
 
-const PAGE_FORMATS: [&str; 5] = ["<<1>>", "<<1 of n>>", "<<1/n>>", "<<Page 1>>", "<<Page 1 of n>>"];
+pub(super) const PAGE_FORMATS: [&str; 5] = ["<<1>>", "<<1 of n>>", "<<1/n>>", "<<Page 1>>", "<<Page 1 of n>>"];
 // New formats go last: `date_format` is an index into this list.
-const DATE_FORMATS: [&str; 11] = [
+pub(super) const DATE_FORMATS: [&str; 11] = [
     "<<m/d/yyyy>>",
     "<<mm/dd/yyyy>>",
     "<<d/m/yyyy>>",
@@ -534,16 +534,16 @@ pub fn edit(d: &MarksDraft, kind: MarkKind, count: usize, current: usize, select
 /// How the margin rows show lengths: the app's unit, which the draft (points) is converted to
 /// and from at the dialog's edges.
 #[derive(Clone, Copy)]
-struct MarginUnits {
+pub(super) struct MarginUnits {
     /// Unit lengths per point.
-    per: f64,
-    kind: UnitKind,
-    decimals: u32,
+    pub(super) per: f64,
+    pub(super) kind: UnitKind,
+    pub(super) decimals: u32,
 }
 
 impl MarginUnits {
     /// The margin rows' units for the app's `unit`.
-    fn of(unit: crate::persist::units::Unit) -> Self {
+    pub(super) fn of(unit: crate::persist::units::Unit) -> Self {
         use crate::persist::units::Unit;
         let kind = match unit {
             Unit::Inches => UnitKind::Inches,
@@ -570,33 +570,62 @@ fn colour_of(f: &DialogFields, key: &str, or: [f64; 3]) -> [f64; 3] {
     f.color(key).map_or(or, |c| c.map(f64::from))
 }
 
+/// The header & footer fields populated from `d`, shared with the multi-file dialog.
+pub(super) fn fill_header_footer_fields(f: &mut DialogFields, d: &MarksDraft, m: &MarginUnits, include_updating: bool) {
+    f.set("font", FieldValue::Text(face_id(d.hf.font).into()));
+    f.set("hf.size", FieldValue::Number(d.hf.font_size));
+    f.set("hf.underline", FieldValue::Bool(d.hf.underline));
+    f.set("marks.hf.colour", colour_value(d.hf.color));
+    for (k, margin) in d.hf.margins.iter().enumerate() {
+        f.set(format!("hf.margin.{k}"), FieldValue::Number(margin * m.per));
+    }
+    for (k, text) in d.hf.text.iter().enumerate() {
+        f.set(format!("hf.text.{k}"), FieldValue::Text(text.clone()));
+    }
+    f.set("hf.focused", FieldValue::Int(d.focused_box as i64));
+    f.set("page_format", FieldValue::Text(d.page_format.to_string()));
+    f.set("date_format", FieldValue::Text(d.date_format.to_string()));
+    f.set("hf.start", FieldValue::Int(i64::from(d.hf.start_number)));
+    f.set("shrink", FieldValue::Bool(d.hf.shrink));
+    if include_updating && let Some(which) = d.updating.filter(|_| d.replace) {
+        f.set("hf.which", FieldValue::Text(which.id()));
+        // Not a row: whether the range is still the one the choice filled in.
+        f.set("hf.range_kept", FieldValue::Bool(d.range_kept));
+    }
+}
+
+/// Reads the header & footer fields from `f` into `d`, shared with the multi-file dialog.
+pub(super) fn read_header_footer_fields(d: &mut MarksDraft, f: &DialogFields, m: &MarginUnits) {
+    if let Some(face) = f.text("font").and_then(|id| FACES.iter().find(|(i, _)| *i == id)) {
+        d.hf.font = face.1;
+    }
+    d.hf.font_size = f.number("hf.size").unwrap_or(d.hf.font_size);
+    d.hf.underline = f.bool("hf.underline").unwrap_or(d.hf.underline);
+    d.hf.color = colour_of(f, "marks.hf.colour", d.hf.color);
+    for k in 0..4 {
+        if let (Some(v), Some(slot)) = (f.number(&format!("hf.margin.{k}")), d.hf.margins.get_mut(k)) {
+            *slot = if m.per > 0.0 { v / m.per } else { v };
+        }
+    }
+    for (k, slot) in d.hf.text.iter_mut().enumerate() {
+        if let Some(text) = f.text(&format!("hf.text.{k}")) {
+            text.clone_into(slot);
+        }
+    }
+    d.focused_box = f.int("hf.focused").map_or(d.focused_box, |k| (k.max(0) as usize).min(5));
+    d.page_format = f.text("page_format").and_then(|k| k.parse().ok()).filter(|k| *k < PAGE_FORMATS.len()).unwrap_or(d.page_format);
+    d.date_format = f.text("date_format").and_then(|k| k.parse().ok()).filter(|k| *k < DATE_FORMATS.len()).unwrap_or(d.date_format);
+    // Up to what applying accepts, not what the row steps to: an existing header and footer keeps its number.
+    d.hf.start_number = f.int("hf.start").map_or(d.hf.start_number, |n| n.clamp(1, i64::from(u32::MAX)) as u32);
+    d.hf.shrink = f.bool("shrink").unwrap_or(d.hf.shrink);
+}
+
 /// The values the dialog for `kind` opens with, from the carried draft.
 fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFields {
     let mut f = DialogFields::new();
     f.set("range", PageRangeOptions::field_value(&d.range));
     match kind {
-        MarkKind::HeaderFooter => {
-            f.set("font", FieldValue::Text(face_id(d.hf.font).into()));
-            f.set("hf.size", FieldValue::Number(d.hf.font_size));
-            f.set("hf.underline", FieldValue::Bool(d.hf.underline));
-            f.set("marks.hf.colour", colour_value(d.hf.color));
-            for (k, margin) in d.hf.margins.iter().enumerate() {
-                f.set(format!("hf.margin.{k}"), FieldValue::Number(margin * m.per));
-            }
-            for (k, text) in d.hf.text.iter().enumerate() {
-                f.set(format!("hf.text.{k}"), FieldValue::Text(text.clone()));
-            }
-            f.set("hf.focused", FieldValue::Int(d.focused_box as i64));
-            f.set("page_format", FieldValue::Text(d.page_format.to_string()));
-            f.set("date_format", FieldValue::Text(d.date_format.to_string()));
-            f.set("hf.start", FieldValue::Int(i64::from(d.hf.start_number)));
-            f.set("shrink", FieldValue::Bool(d.hf.shrink));
-            if let Some(which) = d.updating.filter(|_| d.replace) {
-                f.set("hf.which", FieldValue::Text(which.id()));
-                // Not a row: whether the range is still the one the choice filled in.
-                f.set("hf.range_kept", FieldValue::Bool(d.range_kept));
-            }
-        }
+        MarkKind::HeaderFooter => fill_header_footer_fields(&mut f, d, m, true),
         MarkKind::Watermark | MarkKind::Background => {
             f.set("source", FieldValue::Text(source_id(kind, d.use_file).into()));
             f.set("file.path", FieldValue::Text(d.file.as_ref().map(|x| x.0.clone()).unwrap_or_default()));
@@ -641,28 +670,7 @@ fn read_fields(d: &mut MarksDraft, f: &DialogFields, kind: MarkKind, m: &MarginU
     }
     match kind {
         MarkKind::HeaderFooter => {
-            if let Some(face) = f.text("font").and_then(|id| FACES.iter().find(|(i, _)| *i == id)) {
-                d.hf.font = face.1;
-            }
-            d.hf.font_size = f.number("hf.size").unwrap_or(d.hf.font_size);
-            d.hf.underline = f.bool("hf.underline").unwrap_or(d.hf.underline);
-            d.hf.color = colour_of(f, "marks.hf.colour", d.hf.color);
-            for k in 0..4 {
-                if let (Some(v), Some(slot)) = (f.number(&format!("hf.margin.{k}")), d.hf.margins.get_mut(k)) {
-                    *slot = if m.per > 0.0 { v / m.per } else { v };
-                }
-            }
-            for (k, slot) in d.hf.text.iter_mut().enumerate() {
-                if let Some(text) = f.text(&format!("hf.text.{k}")) {
-                    text.clone_into(slot);
-                }
-            }
-            d.focused_box = f.int("hf.focused").map_or(d.focused_box, |k| (k.max(0) as usize).min(5));
-            d.page_format = f.text("page_format").and_then(|k| k.parse().ok()).filter(|k| *k < PAGE_FORMATS.len()).unwrap_or(d.page_format);
-            d.date_format = f.text("date_format").and_then(|k| k.parse().ok()).filter(|k| *k < DATE_FORMATS.len()).unwrap_or(d.date_format);
-            // Up to what applying accepts, not what the row steps to: an existing header and footer keeps its number.
-            d.hf.start_number = f.int("hf.start").map_or(d.hf.start_number, |n| n.clamp(1, i64::from(u32::MAX)) as u32);
-            d.hf.shrink = f.bool("shrink").unwrap_or(d.hf.shrink);
+            read_header_footer_fields(d, f, m);
             if d.replace {
                 let which = f.text("hf.which").and_then(Updating::from_id);
                 if let Some(which) = which.filter(|w| d.offers(*w)) {
@@ -811,37 +819,39 @@ fn file_rows(rows: &mut Vec<Param>) {
     );
 }
 
+/// Header & footer parameter rows, shared with the multi-file dialog.
+pub(super) fn header_footer_rows(m: MarginUnits, which: Option<&[(String, String)]>) -> Vec<Param> {
+    let mut rows = Vec::new();
+    if let Some(which) = which {
+        let first = which.first().map_or("", |(id, _)| id.as_str());
+        rows.push(Param::new("hf.which", tl!("Which header and footer:"), choice(which.iter().cloned(), first)));
+    }
+    rows.push(Param::new("font", tl!("Font:"), choice(FACES.iter().map(|(id, f)| ((*id).to_string(), f.label().to_string())), "helvetica")));
+    rows.push(Param::number("hf.size", tl!("Size"), 12.0, 0.5, 1).bounds(Some(4.0), Some(72.0)).beside_previous());
+    rows.push(Param::new("hf.underline", tl!("Underline"), ParamKind::bool(false)).beside_previous());
+    rows.push(Param::new("marks.hf.colour", tl!("Colour"), ParamKind::color(None)).beside_previous());
+    for (k, label) in [(0, tl!("Top margin")), (1, tl!("Bottom margin")), (2, tl!("Left margin")), (3, tl!("Right margin"))] {
+        // Up to 10 inches, whatever the unit.
+        let margin =
+            Param::number(format!("hf.margin.{k}"), label, 0.0, m.kind.step(), m.decimals).unit(m.kind).bounds(Some(0.0), Some(720.0 * m.per));
+        // The four margins stand on one line.
+        rows.push(if k == 0 { margin } else { margin.beside_previous() });
+    }
+    rows.push(boxes_row());
+    let list =
+        |formats: &[&str]| formats.iter().enumerate().map(|(k, f)| (k.to_string(), f.trim_matches(['<', '>']).to_string())).collect::<Vec<_>>();
+    rows.push(Param::new("page_format", tl!("Page number format"), choice(list(&PAGE_FORMATS), "0")));
+    rows.push(Param::new("date_format", tl!("Date format"), choice(list(&DATE_FORMATS), "0")).beside_previous());
+    rows.push(Param::new("hf.start", tl!("Start page number"), ParamKind::int(Some(1), Some(999_999), 1)).beside_previous());
+    rows.push(Param::new("shrink", tl!("Shrink the page content to make room for the header and footer"), ParamKind::bool(false)));
+    rows
+}
+
 /// The rows of the dialog for `kind`; `which` are Update's choices of header and footer.
 fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec<Param> {
     let mut rows = Vec::new();
     match kind {
-        MarkKind::HeaderFooter => {
-            if let Some(which) = which {
-                let first = which.first().map_or("", |(id, _)| id.as_str());
-                rows.push(Param::new("hf.which", tl!("Which header and footer:"), choice(which.iter().cloned(), first)));
-            }
-            rows.push(Param::new("font", tl!("Font:"), choice(FACES.iter().map(|(id, f)| ((*id).to_string(), f.label().to_string())), "helvetica")));
-            rows.push(Param::number("hf.size", tl!("Size"), 12.0, 0.5, 1).bounds(Some(4.0), Some(72.0)).beside_previous());
-            rows.push(Param::new("hf.underline", tl!("Underline"), ParamKind::bool(false)).beside_previous());
-            rows.push(Param::new("marks.hf.colour", tl!("Colour"), ParamKind::color(None)).beside_previous());
-            let m = g.units;
-            for (k, label) in [(0, tl!("Top margin")), (1, tl!("Bottom margin")), (2, tl!("Left margin")), (3, tl!("Right margin"))] {
-                // Up to 10 inches, whatever the unit.
-                let margin = Param::number(format!("hf.margin.{k}"), label, 0.0, m.kind.step(), m.decimals)
-                    .unit(m.kind)
-                    .bounds(Some(0.0), Some(720.0 * m.per));
-                // The four margins stand on one line.
-                rows.push(if k == 0 { margin } else { margin.beside_previous() });
-            }
-            rows.push(boxes_row());
-            let list = |formats: &[&str]| {
-                formats.iter().enumerate().map(|(k, f)| (k.to_string(), f.trim_matches(['<', '>']).to_string())).collect::<Vec<_>>()
-            };
-            rows.push(Param::new("page_format", tl!("Page number format"), choice(list(&PAGE_FORMATS), "0")));
-            rows.push(Param::new("date_format", tl!("Date format"), choice(list(&DATE_FORMATS), "0")).beside_previous());
-            rows.push(Param::new("hf.start", tl!("Start page number"), ParamKind::int(Some(1), Some(999_999), 1)).beside_previous());
-            rows.push(Param::new("shrink", tl!("Shrink the page content to make room for the header and footer"), ParamKind::bool(false)));
-        }
+        MarkKind::HeaderFooter => rows.extend(header_footer_rows(g.units, which)),
         MarkKind::Watermark => {
             let source = [("text".to_string(), tl!("Text").to_string()), ("file".to_string(), tl!("File").to_string())];
             rows.push(Param::new("source", tl!("Source"), ParamKind::radio(source.map(|(i, l)| (i, l.into())).to_vec(), Some("text".into()))));
@@ -1307,7 +1317,12 @@ impl PdfCraftApp {
                 .previews(true)
                 .ok_enabled(notes.ready)
                 .extra_buttons(if kind == MarkKind::HeaderFooter {
-                    vec![("insert.page".to_string(), tl!("Insert Page Number").into()), ("insert.date".to_string(), tl!("Insert Date").into())]
+                    let mut buttons =
+                        vec![("insert.page".to_string(), tl!("Insert Page Number").into()), ("insert.date".to_string(), tl!("Insert Date").into())];
+                    if !replace && !cfg!(target_arch = "wasm32") {
+                        buttons.push(("apply.multiple".to_string(), tl!("Apply to Multiple Files…").into()));
+                    }
+                    buttons
                 } else {
                     Vec::new()
                 })
@@ -1406,6 +1421,13 @@ impl PdfCraftApp {
             });
         }
         if let Some(action) = action {
+            if action == "apply.multiple" {
+                let units = MarginUnits::of(self.units);
+                read_fields(&mut self.marks_draft, &fields, kind, &units);
+                self.dialogs.cancel_by_id(ctx, id);
+                self.open_header_footer_files_from_draft(ctx);
+                return;
+            }
             let (formats, key): (&[&str], _) = if action == "insert.page" { (&PAGE_FORMATS, "page_format") } else { (&DATE_FORMATS, "date_format") };
             let format = fields.text(key).and_then(|k| k.parse::<usize>().ok()).and_then(|k| formats.get(k));
             let focused = fields.int("hf.focused").map_or(0, |k| k.clamp(0, 5));

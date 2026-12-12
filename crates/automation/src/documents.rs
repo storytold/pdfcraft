@@ -73,6 +73,42 @@ fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
     h.finish()
 }
 
+pub(crate) fn parse_header_footer_settings(a: &Args) -> Result<pdfcraft_engine::HeaderFooter> {
+    let mut hf = pdfcraft_engine::HeaderFooter::default();
+    for (k, key) in ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"].iter().enumerate() {
+        hf.text[k] = a.opt_str(key)?.unwrap_or_default().to_string();
+    }
+    if let Some(s) = a.opt_num("font_size")? {
+        hf.font_size = s;
+    }
+    hf.font = match a.opt_str("font")? {
+        None | Some("Helvetica") => pdfcraft_engine::FontFamily::Helvetica,
+        Some("Times") => pdfcraft_engine::FontFamily::Times,
+        Some("Courier") => pdfcraft_engine::FontFamily::Courier,
+        Some(other) => {
+            return Err(ToolError::InvalidArgs(format!("font must be \"Helvetica\", \"Times\" or \"Courier\", not {other:?}")));
+        }
+    };
+    hf.color = a.opt_str("color")?.map(comments::parse_color).transpose()?.unwrap_or(hf.color);
+    if let Some(raw) = a.get("margins") {
+        let arr = raw.as_array().ok_or_else(|| ToolError::InvalidArgs("margins must be an array of 4 numbers".into()))?;
+        if arr.len() != 4 {
+            return Err(ToolError::InvalidArgs("margins must be 4 numbers".into()));
+        }
+        let mut margins = [0.0f64; 4];
+        for (slot, val) in margins.iter_mut().zip(arr) {
+            *slot = val.as_f64().filter(|n| n.is_finite()).ok_or_else(|| ToolError::InvalidArgs("margins must be 4 numbers".into()))?;
+        }
+        hf.margins = margins;
+    }
+    if let Some(s) = a.opt_int("start_number")? {
+        hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
+    }
+    hf.underline = a.opt_bool("underline")?.unwrap_or(false);
+    hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
+    Ok(hf)
+}
+
 impl Automation {
     /// The headers and footers of `id` (as `Document::header_footers` lists them) with their ids,
     /// giving a new serial to each one not seen before and forgetting those of the ones gone.
@@ -759,7 +795,7 @@ impl Automation {
     }
 
     pub(crate) fn marks(&mut self, tool: &str, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::{Background, HeaderFooter, MarkKind, Watermark};
+        use pdfcraft_engine::{Background, MarkKind, Watermark};
         let n = self.doc(a)?.info.pages.len();
         // The header and footer `update` names, as `doc_header_footers` lists it.
         let updating = match a.opt_str("update")? {
@@ -789,30 +825,7 @@ impl Automation {
         let replace = a.opt_bool("replace")?.unwrap_or(false);
         let edit = match tool {
             "doc_header_footer" => {
-                let mut hf = HeaderFooter::default();
-                for (k, key) in ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"].iter().enumerate() {
-                    hf.text[k] = a.opt_str(key)?.unwrap_or_default().to_string();
-                }
-                if let Some(s) = a.opt_num("font_size")? {
-                    hf.font_size = s;
-                }
-                hf.font = match a.opt_str("font")? {
-                    None | Some("Helvetica") => pdfcraft_engine::FontFamily::Helvetica,
-                    Some("Times") => pdfcraft_engine::FontFamily::Times,
-                    Some("Courier") => pdfcraft_engine::FontFamily::Courier,
-                    Some(other) => {
-                        return Err(ToolError::InvalidArgs(format!("font must be \"Helvetica\", \"Times\" or \"Courier\", not {other:?}")));
-                    }
-                };
-                hf.color = color("color", hf.color)?;
-                if let Some(m) = a.get("margins").and_then(Value::as_array) {
-                    let m: Vec<f64> = m.iter().filter_map(Value::as_f64).collect();
-                    hf.margins = <[f64; 4]>::try_from(m).map_err(|_| ToolError::InvalidArgs("margins must be 4 numbers".into()))?;
-                }
-                if let Some(s) = a.opt_int("start_number")? {
-                    hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
-                }
-                hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
+                let hf = parse_header_footer_settings(a)?;
                 match updating {
                     Some(mark) => Edit::UpdateHeaderFooter { old: mark.settings, pages, settings: hf },
                     None => Edit::AddHeaderFooter { pages, settings: hf, replace },
