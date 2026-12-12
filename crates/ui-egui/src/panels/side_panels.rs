@@ -62,10 +62,12 @@ pub enum PanelId {
     Search,
     /// [`RightPanel::Compare`].
     Compare,
+    /// [`RightPanel::Properties`].
+    Properties,
 }
 
 /// The side panels, in the order the rail lists them.
-const SIDE: [PanelId; 11] = [
+const SIDE: [PanelId; 12] = [
     PanelId::Comments,
     PanelId::Bookmarks,
     PanelId::Pages,
@@ -77,6 +79,7 @@ const SIDE: [PanelId; 11] = [
     PanelId::Tags,
     PanelId::Search,
     PanelId::Compare,
+    PanelId::Properties,
 ];
 
 impl PanelId {
@@ -97,6 +100,7 @@ impl PanelId {
             Self::Tags => "tags",
             Self::Search => "search",
             Self::Compare => "compare",
+            Self::Properties => "properties",
         }
     }
 
@@ -119,6 +123,7 @@ impl PanelId {
             Self::Tags => RightPanel::Tags,
             Self::Search => RightPanel::Search,
             Self::Compare => RightPanel::Compare,
+            Self::Properties => RightPanel::Properties,
             Self::Tools | Self::Toolbar | Self::Document => return None,
         })
     }
@@ -139,6 +144,7 @@ impl From<RightPanel> for PanelId {
             RightPanel::Tags => Self::Tags,
             RightPanel::Search => Self::Search,
             RightPanel::Compare => Self::Compare,
+            RightPanel::Properties => Self::Properties,
         }
     }
 }
@@ -193,6 +199,32 @@ pub fn default_workspace(rail_side: DockSide) -> Workspace<PanelId> {
     let rect = egui::Rect::from_min_size(egui::pos2(TOOLS_WIDTH + TOOLBAR_INSET, 14.0), egui::vec2(48.0, 400.0));
     let floating = Floating::new(1, toolbar, rect);
     Workspace::new(Layout::new(Some(root), vec![floating]))
+}
+
+/// Adds the panels a restored workspace has never seen, at their default places, and keeps the rest as the user left it.
+pub(crate) fn fit_restored(workspace: &mut Workspace<PanelId>, rail_side: DockSide) {
+    let active = active_side_tab(workspace);
+    workspace.reconcile(|_| true, permissions, &default_workspace(rail_side));
+    if let Some(panel) = active.filter(|panel| active_side_tab(workspace).as_ref() != Some(panel)) {
+        // Activating expands a minimized group, so its minimized state is put back afterwards.
+        let minimized = group_minimized(workspace, &panel);
+        drop(workspace.apply(Action::activate(panel), false, permissions));
+        if minimized {
+            drop(workspace.apply(Action::set_minimized(panel, true), false, permissions));
+        }
+    }
+}
+
+/// Whether `panel`'s group is minimized to its tab strip.
+fn group_minimized(workspace: &Workspace<PanelId>, panel: &PanelId) -> bool {
+    let layout = workspace.layout();
+    layout.place(panel).and_then(|place| layout.group(&place).map(|group| group.minimized)).unwrap_or(false)
+}
+
+/// The side panel whose tab is selected in the side group, open or collapsed to icons.
+fn active_side_tab(workspace: &Workspace<PanelId>) -> Option<PanelId> {
+    let layout = workspace.layout();
+    SIDE.into_iter().find_map(|panel| layout.place(&panel).and_then(|place| layout.group(&place)?.active_panel().cloned()))
 }
 
 /// The floating quick toolbar sits in the left margin of the page area, as production's does. The page area starts where
@@ -346,6 +378,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Tags => "Tags",
         RightPanel::Search => "Search",
         RightPanel::Compare => "Compare",
+        RightPanel::Properties => "Properties",
     };
     crate::i18n::t(title).to_owned()
 }
@@ -364,6 +397,7 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Tags => "tag",
         RightPanel::Search => "search",
         RightPanel::Compare => "git-compare",
+        RightPanel::Properties => "info",
     }
 }
 

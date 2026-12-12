@@ -165,7 +165,7 @@ fn check(h: &Harness<'static, PdfCraftApp>, name: &str, label: &'static str) -> 
 }
 
 /// Every panel, in the order of the rail.
-const ALL: [RightPanel; 11] = [
+const ALL: [RightPanel; 12] = [
     RightPanel::Comments,
     RightPanel::Bookmarks,
     RightPanel::Pages,
@@ -177,6 +177,7 @@ const ALL: [RightPanel; 11] = [
     RightPanel::Tags,
     RightPanel::Search,
     RightPanel::Compare,
+    RightPanel::Properties,
 ];
 
 /// Opens `p` with something in it and names its snapshot. No wildcard on purpose: a new
@@ -191,6 +192,7 @@ fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
         RightPanel::Attachments => "attachments",
         RightPanel::Signatures => "signatures",
         RightPanel::Tags => "tags",
+        RightPanel::Properties => "properties",
         RightPanel::Accessibility => {
             let mut h = harness("none");
             assert!(h.execute("a11y.check"));
@@ -258,6 +260,7 @@ fn every_panel_matches_its_snapshot() {
             RightPanel::Tags => "Tags",
             RightPanel::Search => "Search",
             RightPanel::Compare => "Compare",
+            RightPanel::Properties => "Properties",
         };
         if let Err(e) = check(&h, name, label) {
             failures.push(e);

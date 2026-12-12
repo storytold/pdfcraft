@@ -336,7 +336,7 @@ pub fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     use RightPanel::*;
     let state = pdfcraft_ui_egui::side_panels::state(app);
     let name = state["side_panel"].as_str()?;
-    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare]
+    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare, Properties]
         .into_iter()
         .find(|panel| format!("{panel:?}") == name)
 }
