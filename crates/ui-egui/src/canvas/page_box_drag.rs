@@ -22,7 +22,15 @@ struct Active {
     page: usize,
     bounds: Rect,
     start: Pos2,
+    /// The free corner where the pointer is, before clamping: scrolling the page past a still
+    /// pointer must not lose it, so every read clamps against the current page bounds.
     end: Pos2,
+}
+
+impl Active {
+    fn corner(&self) -> Pos2 {
+        pos2(self.end.x.clamp(self.bounds.left(), self.bounds.right()), self.end.y.clamp(self.bounds.top(), self.bounds.bottom()))
+    }
 }
 
 impl PageBoxDrag {
@@ -35,10 +43,25 @@ impl PageBoxDrag {
         true
     }
 
-    /// Moves the free corner to `at`, clamped to the page.
+    /// Keeps the drag on the page it began on when that page moved or was resized on screen since
+    /// the last pass (a scroll or zoom with the button held): the start stays on the same page
+    /// point, and the free corner stays inside the page. Crop calls it each pass, so a rectangle can
+    /// span more of a page than the window shows.
+    pub(crate) fn follow(&mut self, placed: &[PlacedPage]) {
+        let Some(a) = &mut self.active else { return };
+        let Some(now) = placed.iter().find(|p| p.page == a.page).map(|p| p.rect) else { return };
+        if now == a.bounds || !now.is_positive() || !a.bounds.is_positive() {
+            return;
+        }
+        let scale = now.size() / a.bounds.size();
+        a.start = now.min + (a.start - a.bounds.min) * scale;
+        a.bounds = now;
+    }
+
+    /// Moves the free corner to `at`; the page bounds clamp it whenever it is read.
     pub(crate) fn drag(&mut self, at: Pos2) {
         if let Some(a) = &mut self.active {
-            a.end = pos2(at.x.clamp(a.bounds.left(), a.bounds.right()), at.y.clamp(a.bounds.top(), a.bounds.bottom()));
+            a.end = at;
         }
     }
 
@@ -46,7 +69,7 @@ impl PageBoxDrag {
     /// drag gives nothing), in the unit of the press.
     pub(crate) fn release(&mut self, min: f32) -> Option<(usize, Rect)> {
         let a = self.active.take()?;
-        let rect = Rect::from_two_pos(a.start, a.end);
+        let rect = Rect::from_two_pos(a.start, a.corner());
         (rect.width() >= min && rect.height() >= min).then_some((a.page, rect))
     }
 
@@ -62,7 +85,7 @@ impl PageBoxDrag {
 
     /// The page's rectangle and the dragged rectangle, while dragging.
     pub(crate) fn current(&self) -> Option<(Rect, Rect)> {
-        self.active.as_ref().map(|a| (a.bounds, Rect::from_two_pos(a.start, a.end)))
+        self.active.as_ref().map(|a| (a.bounds, Rect::from_two_pos(a.start, a.corner())))
     }
 
     /// Outlines the dragged rectangle with marching ants, in a paint call.
