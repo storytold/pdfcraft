@@ -212,7 +212,14 @@ fn review_followup_shapes_honor_optional_content_and_form_membership() {
 
 #[test]
 fn review_layer_intent_limits_which_off_groups_hide_art() {
-    for (intent, visible) in [("", vec![10.0]), ("/Intent /Design", vec![20.0]), ("/Intent [/View /Design]", vec![]), ("/Intent /All", vec![])] {
+    for (intent, visible) in [
+        ("", vec![10.0]),
+        ("/Intent []", vec![10.0, 20.0, 30.0]),
+        ("/Intent 8 0 R", vec![10.0, 20.0, 30.0]),
+        ("/Intent /Design", vec![20.0]),
+        ("/Intent [/View /Design]", vec![]),
+        ("/Intent /All", vec![]),
+    ] {
         let doc = build(&[
             format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 7 0 R] /D << {intent} /OFF [5 0 R 6 0 R 7 0 R] >> >> >>"),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -221,6 +228,7 @@ fn review_layer_intent_limits_which_off_groups_hide_art() {
             "<< /Type /OCG /Intent /Design >>".into(),
             "<< /Type /OCG >>".into(),
             "<< /Type /OCG /Intent [/Design /View] >>".into(),
+            "[]".into(),
         ]);
         let read = reading_shapes(&doc, 0).unwrap();
         assert!(!read.truncated);
@@ -306,11 +314,19 @@ fn ocmd_empty_and_null_membership_does_not_hide_artwork() {
             ("/OCGs [7 0 R]", shown),
             ("/OCGs [null 7 0 R 5 0 R]", shown),
             ("/OCGs [6 0 R null 7 0 R]", mixed),
+            // Neither an ON nor an OFF group meant only for Design counts in View.
+            ("/OCGs [10 0 R 6 0 R]", hidden),
+            ("/OCGs [7 0 R 11 0 R]", shown),
+            ("/OCGs [10 0 R 11 0 R]", true),
+            ("/OCGs 11 0 R", true),
+            ("/VE [/Or 6 0 R 10 0 R]", false),
+            ("/VE [/And 7 0 R [/Not 11 0 R]]", true),
+            ("/VE [/Not 10 0 R]", true),
             ("/OCGs [] /VE [/Not 7 0 R]", false),
         ] {
             let content = format!("/OC << /Type /OCMD {membership} {policy} >> BDC 1 0 0 rg 0 0 612 792 re f EMC");
             let doc = build(&[
-                "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [6 0 R] >> >> >>".into(),
+                "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R 10 0 R 11 0 R] /D << /OFF [6 0 R 11 0 R] >> >> >>".into(),
                 "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
                 "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".into(),
                 stream("", &content),
@@ -319,6 +335,8 @@ fn ocmd_empty_and_null_membership_does_not_hide_artwork() {
                 "<< /Type /OCG >>".into(),
                 "[]".into(),
                 "[null 5 0 R]".into(),
+                "<< /Type /OCG /Intent /Design >>".into(),
+                "<< /Type /OCG /Intent [/Design] >>".into(),
             ]);
             let reader = crate::ArtworkReader::new(&doc);
             let shapes = reader.reading_shapes(0).unwrap();

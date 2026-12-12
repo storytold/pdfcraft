@@ -56,6 +56,8 @@ thread_local! {
 
 struct Configuration {
     off: HashSet<ObjRef>,
+    ignored: HashSet<ObjRef>,
+    no_intents: bool,
     work: usize,
     truncated: bool,
 }
@@ -64,7 +66,7 @@ impl Configuration {
     fn new(doc: &Document) -> Self {
         #[cfg(test)]
         CONFIGURATION_BUILDS.set(CONFIGURATION_BUILDS.get() + 1);
-        let mut result = Self { off: HashSet::new(), work: MAX_WORK, truncated: false };
+        let mut result = Self { off: HashSet::new(), ignored: HashSet::new(), no_intents: false, work: MAX_WORK, truncated: false };
         let Some(root) = doc.root() else { return result };
         let cat = doc.get(root);
         if let Some(props) = cat.as_dict().and_then(|cat| cat.get(b"OCProperties")) {
@@ -73,8 +75,15 @@ impl Configuration {
                 let Some(config) = props.get(b"D") else { return };
                 read(doc, config, |config| {
                     let Some(config) = config.as_dict() else { return };
+                    // An omitted configuration intent defaults to View. An explicit empty
+                    // array disables optional content filtering altogether (§8.11.2.3).
+                    let intent = config.get(b"Intent");
+                    if intent.is_some_and(|o| read(doc, o, |v| v.as_array().is_some_and(Vec::is_empty))) {
+                        result.no_intents = true;
+                        return;
+                    }
                     let groups = result.references(doc, props.get(b"OCGs"));
-                    let known: HashSet<_> = groups.iter().copied().collect();
+                    let mut known: HashSet<_> = groups.iter().copied().collect();
                     if config.name(b"BaseState") == Some(b"OFF") {
                         result.off.extend(groups);
                     }
@@ -134,22 +143,23 @@ impl Configuration {
                             result.off.insert(group);
                         }
                     }
-                    // A group with no intent in common with the active configuration
-                    // cannot hide content (ISO 32000-2 §8.11.2.3). Both default to View.
+                    // A group with no matching intent contributes neither ON nor OFF
+                    // to a membership. Check all groups, even those that default to ON.
                     let mut intents = HashSet::new();
-                    result.visit_intents(doc, config.get(b"Intent"), |name| {
+                    result.visit_intents(doc, intent, |name| {
                         intents.insert(name.to_vec());
                         false
                     });
-                    if !intents.contains(b"All".as_slice()) && !intents.is_empty() {
-                        for r in std::mem::take(&mut result.off) {
+                    if !intents.contains(b"All".as_slice()) {
+                        known.extend(result.off.iter().copied());
+                        for r in known {
                             if !result.charge() {
                                 break;
                             }
                             let group = doc.get(r);
                             let intent = group.as_dict().and_then(|d| d.get(b"Intent"));
-                            if result.visit_intents(doc, intent, |name| intents.contains(name)) {
-                                result.off.insert(r);
+                            if !result.visit_intents(doc, intent, |name| intents.contains(name)) {
+                                result.ignored.insert(r);
                             }
                         }
                     }
@@ -214,6 +224,13 @@ pub(crate) struct Visibility<'a> {
     pub truncated: bool,
 }
 
+/// An ignored group leaves content visible on its own, but has no vote in a policy
+/// or expression. A failed evaluation is separate and must not reveal content.
+enum GroupState {
+    Ignored,
+    Active(bool),
+}
+
 impl Visibility<'_> {
     fn charge(&mut self) -> bool {
         if self.work == 0 {
@@ -225,6 +242,9 @@ impl Visibility<'_> {
     }
 
     pub fn visible(&mut self, object: &Object) -> bool {
+        if self.configuration.no_intents {
+            return true;
+        }
         if self.truncated {
             return false;
         }
@@ -233,7 +253,7 @@ impl Visibility<'_> {
         {
             return *visible;
         }
-        let visible = self.evaluate(object, 0).unwrap_or(false);
+        let visible = matches!(self.evaluate(object, 0), Some(GroupState::Ignored | GroupState::Active(true)));
         if let Some(r) = object.as_ref()
             && self.cache.len() < 20_000
         {
@@ -242,67 +262,69 @@ impl Visibility<'_> {
         visible
     }
 
-    fn evaluate(&mut self, object: &Object, depth: usize) -> Option<bool> {
+    fn evaluate(&mut self, object: &Object, depth: usize) -> Option<GroupState> {
+        use GroupState::{Active, Ignored};
         if depth > 64 || !self.charge() {
             self.truncated = true;
             return None;
         }
         read(self.doc, object, |value| match value {
-            Object::Dict(dict) if dict.name(b"Type") == Some(b"OCG") => Some(object.as_ref().is_none_or(|r| !self.configuration.off.contains(&r))),
+            Object::Null => Some(Ignored),
+            Object::Dict(dict) if dict.name(b"Type") == Some(b"OCG") => match object.as_ref() {
+                Some(r) if self.configuration.ignored.contains(&r) => Some(Ignored),
+                r => Some(Active(r.is_none_or(|r| !self.configuration.off.contains(&r)))),
+            },
             Object::Dict(dict) if dict.name(b"Type") == Some(b"OCMD") => {
                 if let Some(expression) = dict.get(b"VE") {
                     return self.evaluate(expression, depth + 1);
                 }
-                let Some(groups) = dict.get(b"OCGs") else { return Some(true) };
+                let Some(groups) = dict.get(b"OCGs") else { return Some(Ignored) };
                 let (mut any, mut all, mut has_group) = (false, true, false);
                 read(self.doc, groups, |values| {
                     let values = values.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(groups));
                     for group in values {
-                        if read(self.doc, group, |value| matches!(value, Object::Null)) {
-                            // Null members still cost work: untrusted arrays can be huge.
-                            if !self.charge() {
-                                return None;
-                            }
-                            continue;
-                        }
+                        // Null and ignored members still consume evaluation work.
+                        let Active(on) = self.evaluate(group, depth + 1)? else { continue };
                         has_group = true;
-                        let on = self.evaluate(group, depth + 1)?;
                         any |= on;
                         all &= on;
                     }
                     // Empty or null-only membership has no effect (ISO 32000-2, Table 99).
                     if !has_group {
-                        return Some(true);
+                        return Some(Ignored);
                     }
                     match dict.name(b"P") {
-                        None | Some(b"AnyOn") => Some(any),
-                        Some(b"AllOn") => Some(all),
-                        Some(b"AnyOff") => Some(!all),
-                        Some(b"AllOff") => Some(!any),
+                        None | Some(b"AnyOn") => Some(Active(any)),
+                        Some(b"AllOn") => Some(Active(all)),
+                        Some(b"AnyOff") => Some(Active(!all)),
+                        Some(b"AllOff") => Some(Active(!any)),
                         _ => None,
                     }
                 })
             }
             Object::Array(values) => {
                 let (operator, args) = values.split_first()?;
-                let mut result = operator.as_name() == Some(b"And");
                 match operator.as_name() {
-                    Some(b"Not") if args.len() == 1 => Some(!self.evaluate(args.first()?, depth + 1)?),
-                    Some(b"And" | b"Or") if !args.is_empty() => {
+                    Some(b"Not") if args.len() == 1 => Some(match self.evaluate(args.first()?, depth + 1)? {
+                        Active(on) => Active(!on),
+                        Ignored => Ignored,
+                    }),
+                    Some(op @ (b"And" | b"Or")) if !args.is_empty() => {
+                        let mut result = Ignored;
                         for arg in args {
-                            let on = self.evaluate(arg, depth + 1)?;
-                            if operator.as_name() == Some(b"And") {
-                                result &= on;
-                            } else {
-                                result |= on;
-                            }
+                            let Active(on) = self.evaluate(arg, depth + 1)? else { continue };
+                            result = Active(match result {
+                                Ignored => on,
+                                Active(previous) if op == b"And" => previous && on,
+                                Active(previous) => previous || on,
+                            });
                         }
                         Some(result)
                     }
                     _ => None,
                 }
             }
-            _ => Some(true),
+            _ => Some(Active(true)),
         })
     }
 }

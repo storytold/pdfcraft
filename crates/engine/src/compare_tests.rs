@@ -617,23 +617,35 @@ fn review_a_radio_group_counts_the_buttons_the_budget_keeps() {
 /// either way, so the page is not listed.
 #[test]
 fn review_a_widget_on_a_layer_that_is_off_is_not_exported() {
-    for (config, names) in [("/OFF [7 0 R]", vec!["Shown"]), ("/ON [7 0 R]", vec!["Layered", "Shown"])] {
+    for (config, membership, names) in [
+        ("/OFF [7 0 R]", "7 0 R", vec!["Shown"]),
+        ("/ON [7 0 R]", "7 0 R", vec!["Layered", "Shown"]),
+        ("/OFF [7 0 R] /Intent []", "7 0 R", vec!["Layered", "Shown"]),
+        ("/OFF [7 0 R]", "9 0 R", vec!["Shown"]),
+        ("/OFF [7 0 R] /Intent /All", "9 0 R", vec!["Layered", "Shown"]),
+    ] {
         let doc = document(&[
-            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> /OCProperties << /OCGs [7 0 R] /D << {config} >> >> >>"),
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> /OCProperties << /OCGs [7 0 R 8 0 R] /D << {config} >> >> >>"
+            ),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R 6 0 R] >>".into(),
             "null".into(),
-            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Layered) /V (kept from view) /Rect [10 10 110 30] /P 3 0 R /OC 7 0 R >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (Layered) /V (kept from view) /Rect [10 10 110 30] /P 3 0 R /OC {membership} >>"),
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Shown) /V (on the page) /Rect [10 50 110 70] /P 3 0 R >>".into(),
             "<< /Type /OCG /Name (Internal) >>".into(),
+            "<< /Type /OCG /Name (Layout) /Intent /Design >>".into(),
+            "<< /Type /OCMD /OCGs [7 0 R 8 0 R] /P /AnyOn >>".into(),
         ]);
         let mut session = Session::new();
         let id = session.open("layers.pdf", None, doc.bytes().clone(), None).unwrap();
         let d = session.get(id).unwrap();
         let mut exported: Vec<String> = d.export_pages().iter().flat_map(|p| p.fields.iter().map(|f| f.name.clone())).collect();
         exported.sort();
-        assert_eq!(exported, names, "{config}");
-        assert_eq!(d.export_office_checked(OfficeFormat::Docx).truncated_pages, Vec::<usize>::new(), "{config}");
+        assert_eq!(exported, names, "{config} {membership}");
+        let word = d.export_office_checked(OfficeFormat::Docx);
+        assert_eq!(word.truncated_pages, Vec::<usize>::new(), "{config} {membership}");
+        assert_eq!(office_part(&word.bytes, "word/document.xml").contains("kept from view"), names.contains(&"Layered"), "{config} {membership}");
     }
 }
 
