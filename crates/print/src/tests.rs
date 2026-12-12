@@ -294,17 +294,64 @@ fn imposing_lists_the_pages_once() {
 #[test]
 fn booklets_pair_pages_for_folding() {
     let sizes = vec![(200.0, 300.0); 6];
-    let sheets =
-        layout(&sizes, &settings((0..6).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0 }))
-            .unwrap();
+    let sheets = layout(
+        &sizes,
+        &settings((0..6).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0, gutter: None }),
+    )
+    .unwrap();
     // 6 pages pad to 8: sheet 1 front [8,1] → [blank, 0], back [1, 6]; sheet 2 front [5, 2], back [3, 4].
     assert_eq!(sheet_pages(&sheets), [vec![0], vec![1], vec![5, 2], vec![3, 4]]);
     assert!(sheets[0].placed[0].matrix.0[4] >= 395.9, "page 1 on the right half");
     assert_eq!(sheets[0].size, (792.0, 612.0));
-    let front =
-        layout(&sizes, &settings((0..6).collect(), Layout::Booklet { subset: BookletSubset::FrontOnly, binding: Binding::Right, creep: 0.0 }))
-            .unwrap();
+    let front = layout(
+        &sizes,
+        &settings((0..6).collect(), Layout::Booklet { subset: BookletSubset::FrontOnly, binding: Binding::Right, creep: 0.0, gutter: None }),
+    )
+    .unwrap();
     assert_eq!(sheet_pages(&front), [vec![0], vec![2, 5]], "right binding mirrors the spread");
+}
+
+#[test]
+fn booklet_gutter_aligns_narrow_pages_to_the_fold_for_either_binding() {
+    // Tall, narrow pages leave space between their inside edges when centred independently.
+    let sizes = [(120.0, 360.0); 4];
+    for binding in [Binding::Left, Binding::Right] {
+        let spread = |gutter| {
+            layout(&sizes, &settings((0..4).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding, creep: 0.0, gutter })).unwrap()
+        };
+        let gap = |sheet: &Sheet| {
+            let left = sheet.placed[0].matrix.bbox(sheet.placed[0].clip);
+            let right = sheet.placed[1].matrix.bbox(sheet.placed[1].clip);
+            assert!(close((left[2] + right[0]) / 2.0, sheet.size.0 / 2.0), "symmetric about the fold");
+            assert!(left[0] >= MARGIN && right[2] <= sheet.size.0 - MARGIN, "both pages fit the printable area");
+            right[0] - left[2]
+        };
+        let automatic = spread(None);
+        assert!(gap(&automatic[0]) > 12.0);
+        for requested in [0.0, 12.0, 600.0] {
+            let sheets = spread(Some(requested));
+            assert_eq!(sheet_pages(&sheets), sheet_pages(&automatic));
+            assert!(sheets.iter().all(|sheet| close(gap(sheet), requested)));
+        }
+    }
+}
+
+#[test]
+fn booklet_creep_cannot_reverse_a_clip_when_a_narrow_page_reaches_the_fold() {
+    let sizes = [(1.0, 900.0); 8];
+    let job = settings((0..8).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 2.0, gutter: Some(0.0) });
+    let sheets = layout(&sizes, &job).unwrap();
+    for placed in &sheets[2].placed {
+        assert!(close(placed.clip[0], placed.clip[2]), "a page entirely beyond the fold has an empty clip");
+    }
+}
+
+#[test]
+fn booklet_gutter_must_leave_room_for_both_pages() {
+    for gutter in [-1.0, f64::NAN, f64::INFINITY, 792.0 - 2.0 * MARGIN] {
+        let job = settings(vec![0], Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0, gutter: Some(gutter) });
+        assert!(matches!(layout(&[(100.0, 200.0)], &job), Err(PrintError::Invalid(message)) if message.contains("gutter")));
+    }
 }
 
 /// #6777: creep moves each sheet's pages toward the fold by its place from the outside, and clips
@@ -312,8 +359,9 @@ fn booklets_pair_pages_for_folding() {
 #[test]
 fn booklet_creep_moves_inner_sheets_toward_the_fold() {
     let sizes = vec![(200.0, 300.0); 8];
-    let booklet =
-        |binding, creep| layout(&sizes, &settings((0..8).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding, creep })).unwrap();
+    let booklet = |binding, creep| {
+        layout(&sizes, &settings((0..8).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding, creep, gutter: None })).unwrap()
+    };
     for binding in [Binding::Left, Binding::Right] {
         let (flat, crept) = (booklet(binding, 0.0), booklet(binding, 2.0));
         assert_eq!(sheet_pages(&flat), sheet_pages(&crept));
@@ -334,7 +382,10 @@ fn booklet_creep_moves_inner_sheets_toward_the_fold() {
 fn booklet_creep_is_refused_when_it_is_not_a_small_positive_amount() {
     let sizes = vec![(200.0, 300.0); 8];
     let booklet = |sizes: &[(f64, f64)], creep| {
-        layout(sizes, &settings((0..sizes.len()).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep }))
+        layout(
+            sizes,
+            &settings((0..sizes.len()).collect(), Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep, gutter: None }),
+        )
     };
     for creep in [f64::NAN, f64::INFINITY, -1.0, MAX_CREEP + 0.1] {
         assert!(matches!(booklet(&sizes, creep), Err(PrintError::Invalid(_))), "{creep}");
@@ -763,7 +814,7 @@ fn landscape_sheets_ask_cups_to_turn_the_page() {
     assert_eq!(cups_orientation(&page), ask);
     let booklet = layout(
         &[(200.0, 300.0); 4],
-        &settings(vec![0, 1, 2, 3], Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0 }),
+        &settings(vec![0, 1, 2, 3], Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0, gutter: None }),
     )
     .unwrap();
     assert_eq!(cups_orientation(&booklet), ask);
@@ -1513,7 +1564,7 @@ fn a_selected_area_prints_alone_fitted_or_at_actual_size() {
             area,
             Layout::Multiple { cols: 2, rows: 1, per_sheet: 2, order: PageOrder::Horizontal, border: false, auto_rotate: true, custom: false },
         ),
-        (vec![0], area, Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0 }),
+        (vec![0], area, Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0, gutter: None }),
         (vec![0], area, Layout::Poster { scale: 200.0, overlap: 18.0, cut_marks: true }),
         (vec![0], area, Layout::Label { flip: false }),
     ] {

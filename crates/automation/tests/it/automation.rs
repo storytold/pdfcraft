@@ -7108,6 +7108,9 @@ fn printing_through_tools() {
     assert!(r["sheets"].as_u64().unwrap() > 1);
     let r = ok(&mut a, "doc_print", json!({ "doc": doc, "layout": "booklet", "creep": 1.5, "path": "booklet.pdf" }));
     assert_eq!(r["sheets"].as_u64(), Some(n.div_ceil(4) * 2), "creep keeps the booklet's sheets");
+    let guttered = ok(&mut a, "doc_print", json!({ "doc": doc, "layout": "booklet", "gutter": 0.0, "path": "joined.pdf" }));
+    assert_eq!(guttered["sheets"], r["sheets"]);
+    assert!(a.call("doc_print", &json!({ "doc": doc, "layout": "booklet", "gutter": -1, "path": "x.pdf" })).is_err(), "negative gutter");
     assert!(a.call("doc_print", &json!({ "doc": doc, "layout": "booklet", "creep": -1, "path": "x.pdf" })).is_err(), "negative creep");
     assert!(matches!(a.call("doc_print", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
     assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "pages": "99", "path": "x.pdf" })), Err(ToolError::InvalidArgs(_))));

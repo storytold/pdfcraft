@@ -365,6 +365,7 @@ impl Automation {
                 },
                 binding: if a.opt_str("binding")? == Some("right") { Binding::Right } else { Binding::Left },
                 creep: a.opt_num("creep")?.unwrap_or(0.0),
+                gutter: a.opt_num("gutter")?,
             },
             "poster" => Layout::Poster {
                 scale: a.opt_num("scale")?.unwrap_or(200.0),
@@ -555,7 +556,7 @@ mod tests {
     /// they look the printer up.
     #[test]
     fn a_booklet_decides_two_sided_itself() {
-        let booklet = |subset| Layout::Booklet { subset, binding: Binding::Left, creep: 0.0 };
+        let booklet = |subset| Layout::Booklet { subset, binding: Binding::Left, creep: 0.0, gutter: None };
         let unread = || -> Option<bool> { panic!("the printer's two-sided support is read for nothing") };
         for asked in ["printer", "off", "long-edge", "short-edge"] {
             assert_eq!(job_duplex(asked, &booklet(BookletSubset::BothSides), || Some(true)).ok(), Some(Some(spool::Duplex::ShortEdge)), "{asked}");
