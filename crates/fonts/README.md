@@ -25,8 +25,12 @@ build input. `build.rs` embeds them as `CRAFT_FONTS` when the build sets
 set). Without that variable `CRAFT_FONTS` is empty and everything below copes:
 
 - `ui_japanese_fonts`: the `Jpan` faces for the interface, BIZ UDPGothic first.
-- `ui_chinese_fonts`: the `Hans` faces for the interface, in manifest order (without one,
-  Chinese characters the Japanese faces lack show the replacement glyph).
+- `ui_chinese_fonts` / `document_chinese_font` / `shape_chinese` / `chinese_has`: the `Hans` faces
+  (LXGW WenKai Lite on native builds) for the interface and shaped Chinese content in FreeText
+  appearances (`shaped_text::appearance_lines`, Type 3 glyphs with a ToUnicode map). When the
+  build's craft-fonts input has no `Hans` face (such as builds without `CRAFT_FONTS_DIR` or the
+  current web font input), `document_chinese_font` returns `None` and FreeText appearances fall
+  back to `?` with `UNDRAWN_MARK`.
 - `ui_cjk_fonts(prefer_hans)`: both in fallback order for the UI language (Chinese group first
   in Chinese mode, so one line never mixes faces with different vertical metrics).
 - `ui_arabic_fonts`: the `Arab` faces for Arabic-script interface text (file names, document
