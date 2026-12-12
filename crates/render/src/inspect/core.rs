@@ -391,11 +391,8 @@ impl<'a> Inspector<'a> {
     }
 
     pub(super) fn text(&self, d: &Dictionary, key: &[u8]) -> Option<String> {
-        // Typewriter outer whitespace belongs to the text (keep in step with annot's summaries).
-        let s = if key == b"Contents"
-            && self.name(d, b"Subtype").as_deref() == Some("FreeText")
-            && self.name(d, b"IT").as_deref() == Some("FreeTextTypeWriter")
-        {
+        // FreeText indentation and blank lines are part of the visible text.
+        let s = if key == b"Contents" && self.name(d, b"Subtype").as_deref() == Some("FreeText") {
             match self.resolve(d.get(key).ok()?) {
                 Object::String(bytes, _) => text_string(bytes).trim_matches('\0').to_owned(),
                 Object::Name(bytes) => String::from_utf8_lossy(bytes).trim_matches('\0').to_owned(),

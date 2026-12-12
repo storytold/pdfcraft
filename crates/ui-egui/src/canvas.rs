@@ -1371,7 +1371,14 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             }
         }
         let button_held = ui.input(|i| i.pointer.any_down());
-        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, ..cx.tools };
+        let tool_cx = PageToolCx {
+            pages: body.pages,
+            viewport: body.rect,
+            view: body.view,
+            button_held,
+            measuring: craft::ui::runtime::measure::active(ui.ctx()),
+            ..cx.tools
+        };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
         let mut area_mark = None;
@@ -1823,6 +1830,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         viewport: Rect::NOTHING,
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
+        measuring: false,
         text_style: &app.text_style,
         text_font_page: app.text_font_page,
         allowed,
