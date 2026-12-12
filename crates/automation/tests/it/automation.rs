@@ -10193,13 +10193,13 @@ fn ocr_tools_make_a_scan_searchable() {
     let dir = workdir("ocr");
     let mut a = auto(&dir);
     let status = ok(&mut a, "ocr_status", json!({}));
-    assert_eq!(status["languages"][0]["code"], "en");
     assert_eq!(status["engines"][0]["id"], "ocrs", "{status}");
     assert!(status["engines"][1]["id"] == "tesseract" && status["engines"][1]["available"].is_boolean(), "{status}");
-    if status["available"] != true {
+    if status["engines"][0]["available"] != true {
         eprintln!("skipped: OCR models not installed");
         return;
     }
+    assert_eq!(status["languages"][0]["code"], "en");
     let text = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Searchable scans with recognised words" }))["doc"].as_u64().unwrap();
     ok(&mut a, "doc_export_images", json!({ "doc": text, "folder": "scan", "dpi": 150, "pages": [1] }));
     let png = std::fs::read_dir(dir.join("scan")).unwrap().next().unwrap().unwrap().path();
