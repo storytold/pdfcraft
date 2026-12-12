@@ -559,8 +559,10 @@ fn app_alert_titles_are_clipped_and_charged() {
         calculation_limit_exceeded: false,
         calculation_work: 0,
         current_event: JsValue::undefined(),
+        event_stores: Vec::new(),
         reset_calls: 0,
         reset_limit_exceeded: false,
+        rollback_failed: None,
         kept: 0,
         retained: 0,
         dropped: 0,
@@ -571,6 +573,20 @@ fn app_alert_titles_are_clipped_and_charged() {
     h.kept = crate::xfa::MAX_PAYLOAD - "Saved".len();
     h.alert(Message { title: Some("T".into()), ..Message::plain("Saved") });
     assert_eq!((h.alerts.len(), h.dropped), (1, 1), "a title past the budget leaves its message out");
+
+    // Rolled-back calculation requests refund their `kept` bytes even when a highlight swap shifts indices.
+    h.alerts.clear();
+    h.console.clear();
+    h.requests.clear();
+    h.kept = crate::xfa::MAX_PAYLOAD - 600;
+    assert!(h.request(Request::Highlight(true)));
+    let req_before = h.requests.clone();
+    assert!(h.request(Request::LaunchUrl("https://example.com/".to_owned() + &"b".repeat(480))));
+    h.requests.retain(|r| !matches!(r, Request::Highlight(_)));
+    assert!(h.request(Request::Highlight(false)));
+    h.refund_requests(&req_before);
+    h.requests = req_before;
+    assert!(h.request(Request::LaunchUrl("https://example.com/".to_owned() + &"c".repeat(480))));
 }
 
 #[test]
@@ -3156,4 +3172,1022 @@ fn set_items_and_set_action_change_the_field() {
         let out = go(script, &event);
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
+}
+
+/// Queued `async`/`await` continuations and `.then` microtasks drain before the run's outcome is
+/// collected, in both one-off runs and retained document sessions (#8722).
+#[test]
+fn async_await_and_promise_then_run_before_outcome_is_collected() {
+    let event = Event::doc("Console");
+    let out = go(
+        "async function fill() { getField('qty').value = '1'; await null; getField('total').value = '2'; } \
+         fill(); \
+         Promise.resolve().then(function () { console.println('done'); });",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.changed.iter().find(|f| f.name == "qty").map(|f| f.value.as_slice()), Some(&["1".to_string()][..]));
+    assert_eq!(out.changed.iter().find(|f| f.name == "total").map(|f| f.value.as_slice()), Some(&["2".to_string()][..]));
+    assert_eq!(out.console, ["done"]);
+
+    let mut session = crate::session::ScriptSession::default();
+    let job = crate::session::Job {
+        script: "async function step() { await null; getField('qty').value = ready ? 'ok' : 'missing'; } step();".into(),
+        event,
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: vec!["var ready = false; Promise.resolve().then(function () { ready = true; });".into()],
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let out = session.run(job, &[]);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.changed.iter().find(|f| f.name == "qty").map(|f| f.value.as_slice()), Some(&["ok".to_string()][..]));
+}
+
+/// An unhandled promise rejection fails the run with its reason, while a handled one succeeds and
+/// neither leaks into later jobs of a retained session.
+#[test]
+fn unhandled_promise_rejection_reports_an_error_while_handled_rejection_does_not() {
+    let event = Event::doc("Console");
+    let handled = go("Promise.reject('boom').catch(function (e) { console.println(e); });", &event);
+    assert_eq!(handled.error, None, "{handled:?}");
+    assert_eq!(handled.console, ["boom"]);
+
+    let mut session = crate::session::ScriptSession::default();
+    let make_job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: event.clone(),
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let rejected = session.run(make_job("async function fail() { throw new Error('boom'); } fail();"), &[]);
+    assert!(rejected.error.as_deref().is_some_and(|e| e.contains("unhandled promise rejection") && e.contains("boom")), "{rejected:?}");
+
+    let next = session.run(make_job("1 + 1"), &[]);
+    assert_eq!(next.error, None, "{next:?}");
+    assert_eq!(next.result.as_deref(), Some("2"));
+}
+
+/// An unbounded microtask chain hits the promise job cap and a synchronous throw clears pending
+/// microtasks, leaving the retained session clean for subsequent jobs.
+#[test]
+fn infinite_promise_microtask_chain_and_sync_throw_do_not_hang_or_leak() {
+    let event = Event::doc("Console");
+    let mut session = crate::session::ScriptSession::default();
+    let make_job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: event.clone(),
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+
+    let spun = session.run(make_job("function spin() { Promise.resolve().then(spin); } spin();"), &[]);
+    assert!(spun.error.as_deref().is_some_and(|e| e.contains("promise job limit")), "{spun:?}");
+
+    let threw = session.run(make_job("Promise.resolve().then(function () { leaked = true; }); throw new Error('sync');"), &[]);
+    assert!(threw.error.as_deref().is_some_and(|e| e.contains("sync")), "{threw:?}");
+
+    let clean = session.run(make_job("typeof leaked"), &[]);
+    assert_eq!(clean.error, None, "{clean:?}");
+    assert_eq!(clean.result.as_deref(), Some("undefined"));
+}
+
+/// Handling up to 64 rejected promises succeeds, while overflowing the rejection tracker fails the
+/// run even if the tracked 64 promises later attach handlers.
+#[test]
+fn unhandled_promise_rejection_tracking_overflow_reports_an_error() {
+    let event = Event::doc("Console");
+    let ok =
+        go("var ps = []; for (var i = 0; i < 64; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
+    assert_eq!(ok.error, None, "{ok:?}");
+
+    let overflow =
+        go("var ps = []; for (var i = 0; i < 65; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
+    assert!(overflow.error.as_deref().is_some_and(|e| e.contains("rejection tracking limit")), "{overflow:?}");
+}
+
+/// Nested `calculateNow()` drains its own microtasks with its own calculation event, discards
+/// jobs from a failed calculation rollback without dropping outer jobs, and refuses `openDoc`.
+#[test]
+fn calculate_now_isolates_microtask_events_rollbacks_and_open_doc_requests() {
+    let calculations = vec![
+        (0, "Promise.resolve().then(function () { event.value = 'calc-async'; });".into()),
+        (
+            1,
+            "getField('qty').value = '99'; Promise.resolve().then(function () { getField('zip').value = '99999'; }); throw new Error('bad-calc');"
+                .into(),
+        ),
+        (2, "Promise.resolve().then(function () { app.openDoc('other.pdf'); });".into()),
+    ];
+    let state = Arc::new(vec![
+        FieldState::new("good", FieldType::Text, vec![]),
+        FieldState::new("bad", FieldType::Text, vec![]),
+        FieldState::new("opener", FieldType::Text, vec![]),
+        FieldState::new("qty", FieldType::Text, vec!["4".into()]),
+        FieldState::new("zip", FieldType::Text, vec!["02134".into()]),
+    ]);
+    let mut event = Event::doc("Mouse Up");
+    event.kind = "Button".into();
+    let outcome = run_shared_calculations(
+        "Promise.resolve().then(function () { event.value = 'outer-async'; console.println('after:' + getField('good').value); }); calculateNow();",
+        &event,
+        &doc(),
+        state,
+        &[],
+        &calculations,
+        Limits::default(),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert_eq!(outcome.value, "outer-async");
+    assert_eq!(outcome.changed.iter().find(|f| f.name == "good").unwrap().value, ["calc-async"]);
+    assert!(outcome.changed.iter().all(|f| f.name != "qty" && f.name != "zip"), "{outcome:?}");
+    assert!(outcome.requests.is_empty(), "{outcome:?}");
+    assert!(outcome.console.iter().any(|line| line == "after:calc-async"), "{outcome:?}");
+    assert!(outcome.console.iter().any(|line| line.contains("other.pdf")), "{outcome:?}");
+}
+
+/// Microtasks queued while coercing the script result and `event.value` / `event.change` drain
+/// once before host effects are collected, without re-running `toString()` hooks.
+#[test]
+fn outcome_coercion_microtasks_run_once_and_flush_effects() {
+    let mut event = Event::field("Validate", "qty", "4");
+    event.kind = "Field".into();
+    let out = go(
+        "var rCalls = 0, vCalls = 0; \
+         event.value = { toString: function () { vCalls += 1; Promise.resolve().then(function () { console.println('from-value'); }); return 'v:' + vCalls; } }; \
+         ({ toString: function () { rCalls += 1; Promise.resolve().then(function () { console.println('from-result'); }); return 'r:' + rCalls; } });",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("r:1"));
+    assert_eq!(out.value, "v:1");
+    assert_eq!(out.console, ["from-result", "from-value"]);
+}
+
+/// Unhandled promise rejections surface as the run's error without throwing away `event.rc`,
+/// `event.value`, or `event.change` set by the script, and result conversion microtasks update
+/// `event` fields while calling each `toString()` once.
+#[test]
+fn unhandled_rejection_keeps_event_decisions_and_result_microtasks_apply_to_event() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let rejected = go("event.rc = false; event.value = 'kept'; event.change = 'x'; Promise.reject('boom');", &keystroke);
+    assert!(rejected.error.as_deref().is_some_and(|e| e.contains("unhandled promise rejection")), "{rejected:?}");
+    assert!(!rejected.rc, "{rejected:?}");
+    assert_eq!(rejected.value, "kept");
+    assert!(rejected.value_set, "{rejected:?}");
+    assert_eq!(rejected.change, "x");
+
+    let converted = go(
+        "var calls = 0; \
+         ({ toString: function () { calls += 1; Promise.resolve().then(function () { event.rc = false; event.value = '9'; }); return 'res:' + calls; } });",
+        &keystroke,
+    );
+    assert_eq!(converted.error, None, "{converted:?}");
+    assert_eq!(converted.result.as_deref(), Some("res:1"));
+    assert!(!converted.rc, "{converted:?}");
+    assert_eq!(converted.value, "9");
+}
+
+/// Catching an outer rejected promise inside `calculateNow()` removes it from the outer scope, and
+/// `calculateNow()` honors `event.rc = false` set either in an `rc` getter callback or from a
+/// `value.toString()` callback without running `toString()` twice.
+#[test]
+fn calculate_now_clears_handled_outer_rejections_and_honors_late_rc_gates() {
+    let calculations = vec![
+        (0, "p.catch(function () {}); event.value = 'ok';".into()),
+        (
+            1,
+            "var seen = 0; event.value = { toString: function () { seen += 1; Promise.resolve().then(function () { event.rc = false; console.println('seen:' + seen); }); return 'bad'; } };"
+                .into(),
+        ),
+        (2, "Object.defineProperty(event, 'rc', { get: function () { Promise.resolve().then(function () { console.println('rc-getter-job'); }); return false; } }); event.value = 'skipped';".into()),
+    ];
+    let state = Arc::new(vec![
+        FieldState::new("a", FieldType::Text, vec![]),
+        FieldState::new("b", FieldType::Text, vec!["orig-b".into()]),
+        FieldState::new("c", FieldType::Text, vec!["orig-c".into()]),
+    ]);
+    let outcome = run_shared_calculations(
+        "var p = Promise.reject('later'); calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        state,
+        &[],
+        &calculations,
+        Limits::default(),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert_eq!(outcome.changed.iter().find(|f| f.name == "a").unwrap().value, ["ok"]);
+    assert!(outcome.changed.iter().all(|f| f.name != "b" && f.name != "c"), "{outcome:?}");
+    assert_eq!(outcome.console, ["seen:1", "rc-getter-job"]);
+}
+
+/// Job-limit failures keep `event.rc = false`, an `rc` getter mutating `event.value` takes effect
+/// cleanly, and an `rc` getter returning `true` inside `calculateNow()` drains its queued jobs
+/// without running the getter twice.
+#[test]
+fn rc_getters_and_job_limit_errors_preserve_outcome_state() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let limited = go("event.rc = false; function spin() { Promise.resolve().then(spin); } spin();", &keystroke);
+    assert!(limited.error.as_deref().is_some_and(|e| e.contains("promise job limit")), "{limited:?}");
+    assert!(!limited.rc, "{limited:?}");
+
+    let mutated = go(
+        "var calls = 0; Object.defineProperty(event, 'rc', { get: function () { calls += 1; event.value = '9'; return true; } }); void 0;",
+        &keystroke,
+    );
+    assert_eq!(mutated.error, None, "{mutated:?}");
+    assert!(mutated.rc, "{mutated:?}");
+    assert_eq!(mutated.value, "9");
+    assert!(mutated.value_set, "{mutated:?}");
+
+    let calculations = vec![(
+        0,
+        "var reads = 0; Object.defineProperty(event, 'rc', { get: function () { reads += 1; var n = reads; Promise.resolve().then(function () { getField('log').value = 'reads:' + n; }); return true; } }); event.value = 'calc';"
+            .into(),
+    )];
+    let state = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![]), FieldState::new("log", FieldType::Text, vec![])]);
+    let calc_out = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
+    assert_eq!(calc_out.error, None, "{calc_out:?}");
+    assert_eq!(calc_out.changed.iter().find(|f| f.name == "a").unwrap().value, ["calc"]);
+    assert_eq!(calc_out.changed.iter().find(|f| f.name == "log").unwrap().value, ["reads:1"]);
+}
+
+/// Event value/change conversion jobs settle cleanly up to the refresh cap, reject non-settling
+/// chains, roll back calculation requests/highlight changes on error, and set `execution_refused`
+/// when promise jobs hit the cap.
+#[test]
+fn value_settlement_and_calculation_rollbacks_preserve_script_guarantees() {
+    let replaced = "var n = 0; event.value = { toString: function () { n += 1; Promise.resolve().then(function () { event.value = 'final'; }); return 'initial'; } };";
+    let calc_out = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]),
+        &[],
+        &[(0, replaced.into())],
+        Limits::default(),
+    );
+    assert_eq!(calc_out.error, None, "{calc_out:?}");
+    assert_eq!(calc_out.changed.iter().find(|f| f.name == "a").unwrap().value, ["final"]);
+    let mut event = Event::field("Validate", "qty", "4");
+    event.kind = "Field".into();
+    let out = go(&format!("{replaced} void 0;"), &event);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.value, "final");
+
+    // A synchronous getter is only read once when no jobs run; a refresh read whose getter queues
+    // jobs is discarded before coercion; `NaN` settles cleanly without hitting the refresh cap; a
+    // chain past the cap fails rather than keeping stale text.
+    let single_read_getter = "var reads = 0; event.value = 'seed'; Object.defineProperty(event, 'value', { get: function () { if (++reads > 1) throw new Error('re-read'); return 'ready'; } }); void 0;";
+    let out = go(single_read_getter, &event);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.value, "ready");
+
+    let out = go(
+        "var state = { step: 0, reads: 0 }; \
+         var bad = { toString: function () { throw new Error('stale-intermediate'); } }; \
+         var first = { toString: function () { Promise.resolve().then(function () { state.step = 1; }); return 'init'; } }; \
+         var cur = first; \
+         event.value = 'seed'; \
+         Object.defineProperty(event, 'value', { get: function () { \
+             if (state.step === 0) return first; \
+             if (state.step === 1 && ++state.reads === 1) { Promise.resolve().then(function () { state.step = 2; cur = 'final'; }); return bad; } \
+             return cur; \
+         } }); void 0;",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.value, "final");
+
+    let nan_settled = go("event.value = NaN; void 0;", &event);
+    assert_eq!(nan_settled.error, None, "{nan_settled:?}");
+    assert_eq!(nan_settled.value, "NaN");
+    let nan_after_job = go(
+        "var v = { toString: function () { Promise.resolve().then(function () { event.value = NaN; }); return 'init'; } }; var reads = 0; Object.defineProperty(event, 'value', { get: function () { return ++reads === 1 ? v : NaN; } }); void 0;",
+        &event,
+    );
+    assert_eq!(nan_after_job.error, None, "{nan_after_job:?}");
+    assert_eq!(nan_after_job.value, "NaN");
+
+    let non_settling = "var i = 0; function next() { var id = ++i; return { toString: function () { Promise.resolve().then(function () { event.value = next(); }); return 'step:' + id; } }; } event.value = next(); void 0;";
+    let failed = go(non_settling, &event);
+    assert!(failed.error.as_deref().is_some_and(|e| e.contains("did not settle")), "{failed:?}");
+
+    let calc_failed = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        Arc::new(vec![FieldState::new("a", FieldType::Text, vec!["kept".into()])]),
+        &[],
+        &[(0, non_settling.into())],
+        Limits::default(),
+    );
+    assert!(calc_failed.console.iter().any(|l| l.contains("did not settle")), "{calc_failed:?}");
+    assert!(calc_failed.changed.is_empty(), "{calc_failed:?}");
+
+    // Failed calculations roll back `resetForm()` requests and honor `rc` vetoes before `value`
+    // coercion, while job-limit failures set `execution_refused` so partial writes are discarded.
+    let reset_and_veto = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        Arc::new(vec![
+            FieldState::new("c0", FieldType::Text, vec![]),
+            FieldState::new("c1", FieldType::Text, vec![]),
+            FieldState::new("qty", FieldType::Text, vec!["4".into()]),
+        ]),
+        &[],
+        &[
+            (0, "resetForm(); Promise.reject('calc-fail');".into()),
+            (
+                1,
+                "getField('qty').value = '9'; \
+                 Object.defineProperty(event, 'rc', { configurable: true, get: function () { Promise.resolve().then(function () { Object.defineProperty(event, 'rc', { value: false }); }); return true; } }); \
+                 event.value = { toString: function () { throw new Error('must-not-coerce'); } };"
+                    .into(),
+            ),
+        ],
+        Limits::default(),
+    );
+    assert!(reset_and_veto.requests.is_empty(), "{reset_and_veto:?}");
+    assert_eq!(reset_and_veto.changed.iter().find(|f| f.name == "qty").unwrap().value, ["9"]);
+    assert!(reset_and_veto.console.iter().all(|l| !l.contains("must-not-coerce")), "{reset_and_veto:?}");
+
+    let capped = go("getField('qty').value = '99'; function spin() { Promise.resolve().then(spin); } spin();", &Event::doc("Console"));
+    assert!(capped.execution_refused, "{capped:?}");
+    assert!(capped.error.as_deref().is_some_and(|e| e.contains("promise job limit")), "{capped:?}");
+}
+
+/// Failed calculations restore replaced `app.runtimeHighlight` and layer state and allow
+/// `value.toString()` to attach a catch handler; deleting `event.rc` counts as false, and
+/// synchronous `event.change` writes from a refreshed `event.value` update `out.change`.
+#[test]
+fn calculation_highlight_layer_rollback_and_deleted_rc_work() {
+    let hl_doc = DocInfo { runtime_highlight: true, ..doc() };
+    let hl_and_late_catch = run_shared_calculations(
+        "app.runtimeHighlight = false; app.runtimeHighlight = true; calculateNow(); app.runtimeHighlight;",
+        &Event::doc("Console"),
+        &hl_doc,
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![]), FieldState::new("c1", FieldType::Text, vec![])]),
+        &[],
+        &[
+            (0, "app.runtimeHighlight = false; throw new Error('boom');".into()),
+            (1, "var p = Promise.reject('later'); event.value = { toString: function () { p.catch(function () {}); return 'caught'; } };".into()),
+        ],
+        Limits::default(),
+    );
+    assert_eq!(hl_and_late_catch.error, None, "{hl_and_late_catch:?}");
+    assert_eq!(hl_and_late_catch.result.as_deref(), Some("true"));
+    assert_eq!(hl_and_late_catch.requests, vec![Request::Highlight(true)]);
+    assert_eq!(hl_and_late_catch.changed.iter().find(|f| f.name == "c1").unwrap().value, ["caught"]);
+
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    let ch_out = go(
+        "event.change = { toString: function () { Promise.resolve().then(function () { event.value = '9'; }); return 'x'; } }; void 0;",
+        &ch_event,
+    );
+    assert_eq!(ch_out.error, None, "{ch_out:?}");
+    assert_eq!(ch_out.change, "x");
+    assert_eq!(ch_out.value, "9");
+    assert!(ch_out.value_set, "{ch_out:?}");
+
+    // Failed calculations restore `layers_changed`, deleting `event.rc` counts as false, and
+    // synchronous `event.change` writes from a refreshed `event.value` update `out.change`.
+    let mut layer_doc = doc();
+    layer_doc.layers = vec![crate::Layer { name: "L1".into(), on: true, initial: true }];
+    let layer_rollback = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &layer_doc,
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "getOCGs()[0].state = false; throw new Error('layer-fail');".into())],
+        Limits::default(),
+    );
+    assert!(layer_rollback.layers.is_empty(), "{layer_rollback:?}");
+
+    let deleted_rc =
+        go("event.value = { toString: function () { Promise.resolve().then(function () { delete event.rc; }); return 'ok'; } }; void 0;", &ch_event);
+    assert_eq!(deleted_rc.error, None, "{deleted_rc:?}");
+    assert!(!deleted_rc.rc, "{deleted_rc:?}");
+
+    let sync_change = go(
+        "event.change = { toString: function () { Promise.resolve().then(function () { event.value = { toString: function () { event.change = 'after'; return '9'; } }; }); return 'before'; } }; void 0;",
+        &ch_event,
+    );
+    assert_eq!(sync_change.error, None, "{sync_change:?}");
+    assert_eq!(sync_change.value, "9");
+    assert_eq!(sync_change.change, "after");
+}
+
+/// Failed calculations in a retained session roll back timers they registered, unchanged `event.value`
+/// objects reuse their cached conversion across `event.change` jobs, `calculateNow()` inside
+/// `toString()` triggers refresh, and `event.change` getter jobs drain during refresh.
+#[test]
+fn settled_cache_and_calculation_timer_rollback_hold() {
+    let mut session = crate::session::ScriptSession::default();
+    let job = crate::session::Job {
+        script: "app.setTimeOut('kept = true;', 50); calculateNow();".into(),
+        event: Event::doc("Console"),
+        doc: doc(),
+        fields: Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        doc_scripts: Vec::new(),
+        calculations: vec![(0, "Promise.resolve().then(function () { app.setTimeOut('leaked = true;', 50); }); Promise.reject('boom');".into())],
+        timer: None,
+    };
+    let out = session.run(job, &[]);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.timers.len(), 1, "{out:?}");
+
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    let reused = go(
+        "var vCalls = 0; \
+         event.value = { toString: function () { vCalls += 1; return 'v:' + vCalls; } }; \
+         event.change = { toString: function () { Promise.resolve().then(function () { console.println('c'); }); return 'chg'; } }; \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(reused.error, None, "{reused:?}");
+    assert_eq!(reused.value, "v:1");
+    assert_eq!(reused.console, ["c"]);
+
+    let getter_veto = go(
+        "var chgReads = 0; \
+         var chgObj = { toString: function () { Promise.resolve().then(function () { event.value = '9'; }); return 'same'; } }; \
+         Object.defineProperty(event, 'change', { get: function () { \
+             chgReads += 1; \
+             if (chgReads === 1) return chgObj; \
+             if (chgReads === 3) { Promise.resolve().then(function () { event.rc = false; }); } \
+             return 'same'; \
+         } }); \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(getter_veto.error, None, "{getter_veto:?}");
+    assert_eq!(getter_veto.value, "9");
+    assert!(!getter_veto.rc, "{getter_veto:?}");
+
+    let calc_in_tostring = run_shared_calculations(
+        "var outer = event; \
+         event.value = { toString: function () { calculateNow(); return 'old'; } }; void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "Promise.resolve().then(function () { outer.value = 'from-calc'; });".into())],
+        Limits::default(),
+    );
+    assert_eq!(calc_in_tostring.error, None, "{calc_in_tostring:?}");
+    assert_eq!(calc_in_tostring.value, "from-calc");
+}
+
+#[test]
+fn settled_cache_logging_getters_and_setter_only_rc_work() {
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    ch_event.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    let setter_only_rc = go(
+        "Object.defineProperty(event, 'rc', { set: function () {}, configurable: true }); \
+         event.value = 'applied';",
+        &ch_event,
+    );
+    assert_eq!(setter_only_rc.error, None, "{setter_only_rc:?}");
+    assert!(!setter_only_rc.rc, "{setter_only_rc:?}");
+
+    let setter_only_calc = run_shared_calculations(
+        "calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(
+            0,
+            "Object.defineProperty(event, 'rc', { set: function () {} }); \
+             event.value = 'blocked';"
+                .into(),
+        )],
+        Limits::default(),
+    );
+    assert_eq!(setter_only_calc.error, None, "{setter_only_calc:?}");
+    assert!(setter_only_calc.changed.is_empty(), "{setter_only_calc:?}");
+
+    let rc_false_then_data_true = run_shared_calculations(
+        "calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(
+            0,
+            "event.value = 'applied'; \
+             Object.defineProperty(event, 'rc', { \
+                 configurable: true, \
+                 get: function () { \
+                     Promise.resolve().then(function () { \
+                         Object.defineProperty(event, 'rc', { value: true, configurable: true, writable: true }); \
+                     }); \
+                     return false; \
+                 } \
+             });"
+            .into(),
+        )],
+        Limits::default(),
+    );
+    assert_eq!(rc_false_then_data_true.error, None, "{rc_false_then_data_true:?}");
+    assert_eq!(rc_false_then_data_true.changed.iter().find(|f| f.name == "c0").unwrap().value, ["applied"]);
+
+    let logging_getter = go(
+        "var reads = 0; \
+         Object.defineProperty(event, 'value', { get: function () { \
+             reads += 1; \
+             Promise.resolve().then(function () { app.alert('log'); }); \
+             return 'ready'; \
+         } });",
+        &ch_event,
+    );
+    assert_eq!(logging_getter.error, None, "{logging_getter:?}");
+    assert_eq!(logging_getter.value, "ready");
+    assert_eq!(logging_getter.alerts.len(), 1, "{logging_getter:?}");
+
+    let sync_write_in_change = go(
+        "var chgReads = 0; \
+         var chgObj = { toString: function () { Promise.resolve().then(function () { event.value = 'first'; }); return 'same'; } }; \
+         Object.defineProperty(event, 'change', { get: function () { \
+             chgReads += 1; \
+             if (chgReads === 1) return chgObj; \
+             if (chgReads === 3) event.value = 'final'; \
+             return 'same'; \
+         } });",
+        &ch_event,
+    );
+    assert_eq!(sync_write_in_change.error, None, "{sync_write_in_change:?}");
+    assert_eq!(sync_write_in_change.value, "final");
+    assert!(sync_write_in_change.value_set, "{sync_write_in_change:?}");
+}
+
+#[test]
+fn descriptor_replaces_deep_prototypes_and_outer_event_rollback_work() {
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    ch_event.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    let chg_redefines_value = go(
+        "event.value = 'old'; \
+         Object.defineProperty(event, 'change', { \
+             get: function () { \
+                 Object.defineProperty(event, 'value', { value: 'final', configurable: true, writable: true }); \
+                 return 'x'; \
+             } \
+         });",
+        &ch_event,
+    );
+    assert_eq!(chg_redefines_value.error, None, "{chg_redefines_value:?}");
+    assert_eq!(chg_redefines_value.value, "final");
+    assert!(chg_redefines_value.value_set, "{chg_redefines_value:?}");
+
+    let getter_replaced_after_repeat = go(
+        "Object.defineProperty(event, 'value', { \
+             configurable: true, \
+             get: function () { \
+                 Promise.resolve().then(function () { \
+                     Object.defineProperty(event, 'value', { value: 'final', configurable: true, writable: true }); \
+                 }); \
+                 return 'old'; \
+             } \
+         });",
+        &ch_event,
+    );
+    assert_eq!(getter_replaced_after_repeat.error, None, "{getter_replaced_after_repeat:?}");
+    assert_eq!(getter_replaced_after_repeat.value, "final");
+
+    let deep_proto_veto = go(
+        "var root = { rc: false }; \
+         var cur = root; \
+         for (var i = 0; i < 20; i++) { cur = Object.create(cur); } \
+         Object.setPrototypeOf(event, cur); \
+         event.value = { toString: function () { Promise.resolve().then(function () { delete event.rc; }); return 'ok'; } };",
+        &ch_event,
+    );
+    assert_eq!(deep_proto_veto.error, None, "{deep_proto_veto:?}");
+    assert!(!deep_proto_veto.rc, "{deep_proto_veto:?}");
+
+    let failed_calc_restores_outer = run_shared_calculations(
+        "var outer = event; calculateNow();",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "Promise.resolve().then(function () { outer.value = 'corrupted'; }); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert_eq!(failed_calc_restores_outer.error, None, "{failed_calc_restores_outer:?}");
+    assert_eq!(failed_calc_restores_outer.value, "4");
+    assert!(!failed_calc_restores_outer.value_set, "{failed_calc_restores_outer:?}");
+
+    let same_obj_reassigned = go(
+        "var runs = 0; \
+         var obj = { \
+             label: 'old', \
+             toString: function () { \
+                 runs += 1; \
+                 if (runs === 1) Promise.resolve().then(function () { obj.label = 'final'; event.value = obj; }); \
+                 return this.label; \
+             } \
+         }; \
+         event.value = obj; \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(same_obj_reassigned.error, None, "{same_obj_reassigned:?}");
+    assert_eq!(same_obj_reassigned.value, "final");
+}
+
+#[test]
+fn proxy_rc_logging_change_and_outer_rc_rollback_work() {
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    ch_event.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    let proxy_rc = go(
+        "var p = new Proxy({}, { get: function (t, k) { return k === 'rc' ? false : undefined; } }); \
+         Object.setPrototypeOf(event, p); \
+         event.value = { toString: function () { Promise.resolve().then(function () { delete event.rc; }); return 'ok'; } };",
+        &ch_event,
+    );
+    assert_eq!(proxy_rc.error, None, "{proxy_rc:?}");
+    assert!(!proxy_rc.rc, "{proxy_rc:?}");
+
+    let logging_change = go(
+        "Object.defineProperty(event, 'change', { get: function () { \
+             Promise.resolve().then(function () { console.println('c'); }); \
+             return 'x'; \
+         } });",
+        &ch_event,
+    );
+    assert_eq!(logging_change.error, None, "{logging_change:?}");
+    assert_eq!(logging_change.change, "x");
+
+    let outer_rc_rollback = run_shared_calculations(
+        "var outer = event; calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "Promise.resolve().then(function () { outer.rc = false; outer.change = 'bad'; }); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert_eq!(outer_rc_rollback.error, None, "{outer_rc_rollback:?}");
+    assert!(outer_rc_rollback.rc, "{outer_rc_rollback:?}");
+    assert_eq!(outer_rc_rollback.change, "init");
+
+    let proxy_value = go(
+        "delete event.value; \
+         var pv = new Proxy({}, { get: function (t, k) { \
+             if (k === 'value') { Promise.resolve().then(function () { console.println('p'); }); return 'x'; } \
+             return undefined; \
+         } }); \
+         Object.setPrototypeOf(event, pv); \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(proxy_value.error, None, "{proxy_value:?}");
+    assert_eq!(proxy_value.value, "x");
+
+    let one_read_change_getter = go(
+        "var cReads = 0; \
+         Object.defineProperty(event, 'change', { get: function () { \
+             cReads += 1; \
+             if (cReads > 1) throw new Error('repeated'); \
+             Promise.resolve().then(function () { console.println('diag'); }); \
+             return 'x'; \
+         } }); \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(one_read_change_getter.error, None, "{one_read_change_getter:?}");
+    assert_eq!(one_read_change_getter.change, "x");
+
+    let sync_write_in_tostring = go("event.value = { toString: function () { event.value = 'new'; return 'old'; } }; void 0;", &ch_event);
+    assert_eq!(sync_write_in_tostring.error, None, "{sync_write_in_tostring:?}");
+    assert_eq!(sync_write_in_tostring.value, "new");
+
+    let nested_outer_rc_rollback = run_shared_calculations(
+        "var rootEv = event; calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(
+            0,
+            "Promise.resolve().then(function () { \
+                 Object.defineProperty(rootEv, 'rc', { configurable: true, set: function () { app.alert('setter-called'); } }); \
+                 console.println('installed'); \
+             }); \
+             Promise.reject('fail-with-setter');"
+                .into(),
+        )],
+        Limits::default(),
+    );
+    assert_eq!(nested_outer_rc_rollback.error, None, "{nested_outer_rc_rollback:?}");
+    assert!(nested_outer_rc_rollback.rc, "{nested_outer_rc_rollback:?}");
+    assert!(nested_outer_rc_rollback.alerts.is_empty(), "{nested_outer_rc_rollback:?}");
+    assert!(nested_outer_rc_rollback.console.iter().any(|l| l == "installed"), "{nested_outer_rc_rollback:?}");
+}
+
+#[test]
+fn calculation_rollback_restores_event_descriptors_and_prototype() {
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    ch_event.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    let same_value_assign_in_change = go(
+        "event.value = '9'; \
+         Object.defineProperty(event, 'change', { get: function () { event.value = '9'; return 'x'; } }); \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(same_value_assign_in_change.error, None, "{same_value_assign_in_change:?}");
+    assert_eq!(same_value_assign_in_change.value, "9");
+    assert_eq!(same_value_assign_in_change.change, "x");
+
+    let outer_value_desc_rollback = run_shared_calculations(
+        "var rootEv = event; calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(
+            0,
+            "Object.defineProperty(rootEv, 'value', { value: 'hijacked', configurable: true, writable: true }); \
+             Promise.reject('revert-value-desc');"
+                .into(),
+        )],
+        Limits::default(),
+    );
+    assert_eq!(outer_value_desc_rollback.error, None, "{outer_value_desc_rollback:?}");
+    assert_eq!(outer_value_desc_rollback.value, "4");
+    assert!(!outer_value_desc_rollback.value_set, "{outer_value_desc_rollback:?}");
+
+    let non_configurable_restore_fails = run_shared_calculations(
+        "var rootEv = event; calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![]), FieldState::new("c1", FieldType::Text, vec![])]),
+        &[],
+        &[
+            (
+                0,
+                "Object.defineProperty(rootEv, 'rc', { value: false, configurable: false }); \
+                 throw new Error('inner-orig');"
+                    .into(),
+            ),
+            (1, "event.value = 'should-not-commit';".into()),
+        ],
+        Limits::default(),
+    );
+    assert!(non_configurable_restore_fails.error.is_some(), "{non_configurable_restore_fails:?}");
+    assert!(non_configurable_restore_fails.console.iter().any(|l| l.contains("inner-orig")), "{non_configurable_restore_fails:?}");
+    assert!(non_configurable_restore_fails.changed.is_empty(), "{non_configurable_restore_fails:?}");
+
+    let sync_data_prop_replace = go(
+        "Object.defineProperty(event, 'value', { \
+             configurable: true, \
+             get: function () { \
+                 Object.defineProperty(event, 'value', { value: 'final', configurable: true, writable: true }); \
+                 return 'old'; \
+             } \
+         }); \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(sync_data_prop_replace.error, None, "{sync_data_prop_replace:?}");
+    assert_eq!(sync_data_prop_replace.value, "final");
+
+    let proto_rollback = run_shared_calculations(
+        "var rootEv = event; calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "delete rootEv.rc; Object.setPrototypeOf(rootEv, { rc: false }); Promise.reject('proto-fail');".into())],
+        Limits::default(),
+    );
+    assert_eq!(proto_rollback.error, None, "{proto_rollback:?}");
+    assert!(proto_rollback.rc, "{proto_rollback:?}");
+
+    let undef_proxy_rc = go(
+        "var p = new Proxy({}, { get: function (t, k) { return k === 'rc' ? false : undefined; } }); \
+         Object.setPrototypeOf(event, p); \
+         event.value = { toString: function () { Promise.resolve().then(function () { delete event.rc; }); return 'ok'; } }; \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(undef_proxy_rc.error, None, "{undef_proxy_rc:?}");
+    assert!(!undef_proxy_rc.rc, "{undef_proxy_rc:?}");
+
+    let caught_restore_failure_refused = run_shared_calculations(
+        "var rootEv = event; event.value = 'old'; try { calculateNow(); } catch (e) {} void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(
+            0,
+            "Object.defineProperty(rootEv, 'value', { value: 'hijacked', configurable: false, writable: false }); \
+             throw new Error('fail-after-lock');"
+                .into(),
+        )],
+        Limits::default(),
+    );
+    assert!(caught_restore_failure_refused.execution_refused, "{caught_restore_failure_refused:?}");
+    assert!(caught_restore_failure_refused.error.is_some(), "{caught_restore_failure_refused:?}");
+
+    let inherited_rc_rollback = run_shared_calculations(
+        "var proto = { rc: true }; delete event.rc; Object.setPrototypeOf(event, proto); calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "proto.rc = false; Promise.reject('inherited-rc-fail');".into())],
+        Limits::default(),
+    );
+    assert_eq!(inherited_rc_rollback.error, None, "{inherited_rc_rollback:?}");
+    assert!(inherited_rc_rollback.rc, "{inherited_rc_rollback:?}");
+
+    let stable_obj_getter_with_job = go(
+        "var stable = { toString: function () { return 'stable-obj'; } }; \
+         Object.defineProperty(event, 'value', { get: function () { \
+             Promise.resolve().then(function () { console.println('tick'); }); \
+             return stable; \
+         } }); \
+         void 0;",
+        &ch_event,
+    );
+    assert_eq!(stable_obj_getter_with_job.error, None, "{stable_obj_getter_with_job:?}");
+    assert_eq!(stable_obj_getter_with_job.value, "stable-obj");
+}
+
+#[test]
+fn inherited_change_rollback_and_late_rc_getter_jobs_work() {
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    ch_event.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    let inherited_change_rollback = run_shared_calculations(
+        "var proto = { change: 'x' }; delete event.change; Object.setPrototypeOf(event, proto); calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "proto.change = 'y'; Promise.reject('inherited-change-fail');".into())],
+        Limits::default(),
+    );
+    assert_eq!(inherited_change_rollback.error, None, "{inherited_change_rollback:?}");
+    assert_eq!(inherited_change_rollback.change, "x");
+
+    let late_rc_throws = go(
+        "event.change = { toString: function () { \
+             Object.defineProperty(event, 'rc', { get: function () { throw new Error('late-rc-boom'); } }); \
+             return 'c'; \
+         } }; void 0;",
+        &ch_event,
+    );
+    assert!(late_rc_throws.error.as_deref().is_some_and(|e| e.contains("late-rc-boom")), "{late_rc_throws:?}");
+
+    let late_rc_queues_value = go(
+        "event.change = { toString: function () { \
+             Object.defineProperty(event, 'rc', { get: function () { \
+                 Promise.resolve().then(function () { event.value = 'from-late-rc'; }); \
+                 return true; \
+             } }); \
+             return 'c'; \
+         } }; void 0;",
+        &ch_event,
+    );
+    assert_eq!(late_rc_queues_value.error, None, "{late_rc_queues_value:?}");
+    assert_eq!(late_rc_queues_value.value, "from-late-rc");
+}
+
+#[test]
+fn outer_promise_reactions_inplace_mutations_and_replacement_rc_getters_work() {
+    let mut ch_event = Event::field("Keystroke", "qty", "4");
+    ch_event.kind = "Field".into();
+    ch_event.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    let prim_getter_mutates = go(
+        "var cur = 'old'; var once = false; \
+         Object.defineProperty(event, 'value', { get: function () { \
+             if (!once) { once = true; Promise.resolve().then(function () { cur = 'final'; }); } \
+             return cur; \
+         } }); void 0;",
+        &ch_event,
+    );
+    assert_eq!(prim_getter_mutates.error, None, "{prim_getter_mutates:?}");
+    assert_eq!(prim_getter_mutates.value, "final");
+
+    let mut session = crate::session::ScriptSession::default();
+    let refused_timer_job = crate::session::Job {
+        script: "app.setTimeOut('kept = true;', 50); calculateNow();".into(),
+        event: Event::doc("Console"),
+        doc: doc(),
+        fields: Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        doc_scripts: Vec::new(),
+        calculations: vec![(
+            0,
+            "app.setTimeOut('leaked = true;', 50); \
+             function spin() { Promise.resolve().then(spin); } \
+             spin();"
+                .into(),
+        )],
+        timer: None,
+    };
+    let refused_timer_out = session.run(refused_timer_job, &[]);
+    assert!(refused_timer_out.execution_refused, "{refused_timer_out:?}");
+    assert_eq!(refused_timer_out.timers.len(), 1, "{refused_timer_out:?}");
+
+    let replacement_rc_getter = go(
+        "Object.defineProperty(event, 'rc', { configurable: true, get: function () { \
+             Promise.resolve().then(function () { \
+                 Object.defineProperty(event, 'rc', { configurable: true, get: function () { return false; } }); \
+             }); \
+             return true; \
+         } }); void 0;",
+        &ch_event,
+    );
+    assert_eq!(replacement_rc_getter.error, None, "{replacement_rc_getter:?}");
+    assert!(!replacement_rc_getter.rc, "{replacement_rc_getter:?}");
+
+    let late_rc_updates_value = go(
+        "event.value = { toString: function () { \
+             Object.defineProperty(event, 'rc', { get: function () { event.value = 'new'; return true; } }); \
+             return 'old'; \
+         } }; void 0;",
+        &ch_event,
+    );
+    assert_eq!(late_rc_updates_value.error, None, "{late_rc_updates_value:?}");
+    assert_eq!(late_rc_updates_value.value, "new");
+
+    let inplace_obj_mutation = go(
+        "var ran = false; \
+         var obj = { label: 'old', toString: function () { \
+             if (!ran) { ran = true; Promise.resolve().then(function () { obj.label = 'final'; }); } \
+             return this.label; \
+         } }; \
+         event.value = obj; void 0;",
+        &ch_event,
+    );
+    assert_eq!(inplace_obj_mutation.error, None, "{inplace_obj_mutation:?}");
+    assert_eq!(inplace_obj_mutation.value, "final");
+
+    let calc_replacement_rc_veto = run_shared_calculations(
+        "calculateNow(); void 0;",
+        &ch_event,
+        &doc(),
+        Arc::new(vec![FieldState::new("c0", FieldType::Text, vec![])]),
+        &[],
+        &[(
+            0,
+            "event.value = { toString: function () { \
+                 Promise.resolve().then(function () { \
+                     Object.defineProperty(event, 'rc', { configurable: true, get: function () { return false; } }); \
+                 }); \
+                 return 'vetoed'; \
+             } };"
+                .into(),
+        )],
+        Limits::default(),
+    );
+    assert_eq!(calc_replacement_rc_veto.error, None, "{calc_replacement_rc_veto:?}");
+    assert!(calc_replacement_rc_veto.changed.is_empty(), "{calc_replacement_rc_veto:?}");
 }
