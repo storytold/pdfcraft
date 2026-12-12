@@ -339,7 +339,7 @@ Keep the token file in a folder only you can write. `pdfcraft-cli ui` refuses a 
 ```sh
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token inspect query=rotate      # find widgets
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token click label="Organize pages"
-pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token key key=K modifiers='["command"]'
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token key key=K modifiers='{"command":true}'  # open the command palette
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token command id=comment.square   # pick a tool, then draw:
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token click x=400 y=300 hold=true
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token move x=600 y=420
@@ -350,6 +350,11 @@ pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token focus labe
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token inspect focused=true
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token quit
 ```
+
+For `key`, pass `modifiers` as a JSON object with a boolean for each held key. Use
+`modifiers='{"command":true}'` for the platform shortcut key (Ctrl on Linux and Windows,
+Command on macOS). For a physical Ctrl press, use `modifiers='{"ctrl":true}'`. For example,
+`key key=F modifiers='{"ctrl":true}'` opens Find on Linux and Windows.
 
 `ui.panel` opens, closes or sizes a side panel: `{"panel":"tools"|"side","open":true|false,"width":320}`.
 `tools` is the Tools panel and `side` the panel the rail opens (reopening it shows the one open last).
