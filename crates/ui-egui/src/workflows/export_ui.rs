@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use craft::host::queue::Priority;
-use craft::host::{PickRequest, WriteIntent};
+use craft::host::{PickRequest, Wake, WriteIntent};
 use craft::pages::PageRange;
 use craft::pages::ui::range::{PageRangeChoices, PageRangeOptions};
 use craft::ui::contract::Bind;
@@ -202,15 +202,16 @@ struct ExportTask<'a> {
     pages: Vec<usize>,
     stem: String,
     status: &'a JobCount,
-    lang: crate::i18n::Lang,
+    wake: &'a Wake,
 }
 
 fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), String>) -> String {
-    let ExportTask { src, kind, dpi, format, min_side, pages, stem, status, lang } = task;
-    // Runs on a worker thread: messages are drawn in the UI's language.
-    crate::i18n::set_current(lang);
+    let ExportTask { src, kind, dpi, format, min_side, pages, stem, status, wake } = task;
     let total = pages.len();
-    let set = |done: usize| status.set(done, total);
+    let set = |done: usize| {
+        status.set(done, total);
+        wake.wake();
+    };
     if kind == ExportKind::AllImages {
         set(0);
         let out = match pdfcraft_engine::export::extract_images(&src, &pages, min_side) {
@@ -320,35 +321,61 @@ impl PdfCraftApp {
         let ExportTask_ { src, kind, dpi, format, min_side, pages, stem } = task;
         let count = Arc::new(JobCount::default());
         let job_count = count.clone();
-        let host = self.host.clone(); // PLAN: assumed `PdfCraftApp::host: Arc<Host>` (pdf-hub-w1)
+        let host = self.host.clone();
+        let wake = self.wake.clone();
 
         let lang = crate::i18n::current();
-        let shown = dir.display().to_string();
         self.export_jobs.submit(id, Priority::VISIBLE, move |_| {
-            let sink = |name: &str, bytes: Vec<u8>| {
-                host.files().write(&dir.join(name), &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{name}: {e}"))
-            };
-            let msg = run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, lang }, sink);
-
-            if shown.is_empty() { msg } else { crate::i18n::fmt(tl!("{msg} to {dir}"), &[("msg", &msg), ("dir", &shown)]) }
+            // Runs on a worker thread: messages are drawn in the UI's language.
+            crate::i18n::set_current(lang);
+            // The queue discards panicking jobs without posting a result or waking the owner.
+            // Turn a failure into a completion so a window waiting to close can finish closing.
+            pdfcraft_engine::guard(|| {
+                let sink = |name: &str, bytes: Vec<u8>| {
+                    host.files().write(&dir.join(name), &bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| format!("{name}: {e}"))
+                };
+                let msg = run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, wake: &wake }, sink);
+                let shown = dir.display().to_string();
+                if shown.is_empty() { msg } else { crate::i18n::fmt(tl!("{msg} to {dir}"), &[("msg", &msg), ("dir", &shown)]) }
+            })
+            .unwrap_or_else(|e| crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e)]))
         });
         self.export_status = Some(count);
     }
 
-    /// Show export progress, and the result once it is done.
+    /// Whether this window has an export still to run or a result still to deliver.
+    pub(crate) fn has_pending_exports(&self) -> bool {
+        let counts = self.export_jobs.counts();
+        counts.queued != 0 || counts.running != 0 || counts.finished != 0
+    }
+
+    /// Show export progress and deliver all completed results, including those from older jobs.
     pub(crate) fn poll_export(&mut self) {
         // Without lanes the owner runs the job, one per pass.
         #[cfg(target_arch = "wasm32")]
         self.export_jobs.run_inline(1);
-        let Some(count) = self.export_status.clone() else { return };
-        if let Some(finished) = self.export_jobs.try_recv() {
-            self.export_status = None;
-            notices::end_progress(self, ProgressKey::Export);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.export_jobs.resume();
+        let mut completed = false;
+        while let Some(finished) = self.export_jobs.try_recv() {
             self.notify(finished.result);
+            completed = true;
+        }
+
+        if !self.has_pending_exports() {
+            if self.export_status.take().is_some() {
+                notices::end_progress(self, ProgressKey::Export);
+            }
             return;
         }
-        let Some((done, total)) = count.take_change() else { return };
-        if total > 1 {
+        // The card tracks the most recently submitted job, not the queue as a whole.
+        // On completion clear its previous reading rather than display stale progress.
+        let progress = self.export_status.as_ref().and_then(|count| count.take_change());
+        if completed {
+            notices::end_progress(self, ProgressKey::Export);
+        } else if let Some((done, total)) = progress
+            && total > 1
+        {
             let label = crate::i18n::fmt(tl!("Exporting… {d} of {t}"), &[("d", &done.to_string()), ("t", &total.to_string())]);
             notices::set_progress(self, ProgressKey::Export, ProgressNotice { label, fraction: done as f32 / total as f32, cancellable: false });
         }
@@ -364,4 +391,34 @@ struct ExportTask_ {
     min_side: u32,
     pages: Vec<usize>,
     stem: String,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use craft::host::ManualJobs;
+    use craft::host::queue::{JobQueue, QueueOptions};
+
+    #[test]
+    fn export_queue_stays_live_until_every_result_is_delivered() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.export_jobs = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions { lanes: 0, ..Default::default() });
+        for id in 1..=3 {
+            app.export_jobs.submit(crate::DocId(id), Priority::VISIBLE, move |_| format!("Exported document {id}"));
+        }
+        app.export_status = Some(Arc::new(JobCount::default()));
+
+        assert!(app.has_pending_exports(), "queued work holds the window open");
+        assert_eq!(app.export_jobs.run_inline(1), 1);
+        app.poll_export();
+        assert!(app.has_pending_exports(), "finishing one job does not release the others");
+        assert_eq!(app.posted_notices.len(), 1);
+
+        assert_eq!(app.export_jobs.run_inline(2), 2);
+        assert!(app.has_pending_exports(), "undelivered results also hold the window open");
+        app.poll_export();
+        assert!(!app.has_pending_exports());
+        assert_eq!(app.posted_notices.len(), 3, "one poll delivers every remaining result");
+        assert!(app.export_status.is_none(), "progress ends only when the queue has drained");
+    }
 }

@@ -59,6 +59,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let item_count = entries.len();
     let entries_ref = &entries;
     let local_views: HashSet<u64> = app.views.iter().map(|view| view.view_key()).collect();
+    let can_tear_off = app.managed_windows && app.document_windows_refusal().is_none();
     let wheel_viewport = ui.scope_id().with(("document tab wheel viewport", place));
     let make_strip = || {
         let local_views = local_views.clone();
@@ -69,7 +70,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             }))
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
-            .drag_badge(app.managed_windows)
+            .drag_badge(can_tear_off)
             .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
             .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
                 if has_combine && insert >= item_count {
@@ -77,7 +78,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
                 }
                 drag.keys.iter().all(|k| matches!(k, StripTab::View(_)))
             });
-        if app.managed_windows {
+        if can_tear_off {
             strip = strip.tear_off();
         }
         if let Some(selected) = selected.clone() {
@@ -104,7 +105,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
         })
     };
 
-    let released_off_window = released_off_window(app, ui, &entries);
+    let released_off_window = if can_tear_off { released_off_window(ui, &entries) } else { None };
     let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
     let Ok(output) = shown else { return };
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
@@ -124,8 +125,8 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
 
 /// A native release may arrive together with PointerGone. The framework's strip then has
 /// no hover position for TornOff; the release event still identifies the desktop drop.
-fn released_off_window(app: &PdfCraftApp, ui: &egui::Ui, entries: &[StripEntry]) -> Option<(u64, egui::Pos2)> {
-    if !app.managed_windows || !ui.ctx().input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+fn released_off_window(ui: &egui::Ui, entries: &[StripEntry]) -> Option<(u64, egui::Pos2)> {
+    if !ui.ctx().input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
         return None;
     }
     let drag = craft::ui::runtime::drag::active::<ListDrag<StripTab>>(ui.ctx())?;

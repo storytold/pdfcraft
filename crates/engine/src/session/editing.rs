@@ -6,6 +6,7 @@ use super::{
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
 };
+use crate::document::{DirectAttachmentReferences, attachment_numbers_may_change, promote_direct_attachments, sync_attachment_objects};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
@@ -72,6 +73,15 @@ fn affects_annotation_attachments(edit: &Edit, cos: &pdfcraft_cos::Document, att
         }
         Edit::Batch { edits, .. } => edits.iter().any(|edit| affects_annotation_attachments(edit, cos, attachments)),
         _ => false,
+    }
+}
+
+/// Only edits that may move, remove or promote an annotation need indirect attachment references.
+fn needs_attachment_promotion(edit: &Edit) -> bool {
+    match edit {
+        Edit::Batch { edits, .. } => edits.iter().any(needs_attachment_promotion),
+        Edit::XfaEvent { .. } => false,
+        _ => !matches!(scope_of(edit), Scope::Form | Scope::Metadata | Scope::Content),
     }
 }
 
@@ -162,6 +172,7 @@ pub(crate) struct BegunEdit {
     scope: Scope,
     is_xfa: bool,
     signed: bool,
+    promoted_attachments: DirectAttachmentReferences,
     /// The document's generation it was made from: a changed document doesn't take it.
     generation: u64,
 }
@@ -242,11 +253,21 @@ impl Session {
             return Ok(None);
         }
         let mut next = editor.cos.clone();
-        if !crate::document::promote_direct_attachments(&mut next, &doc.info.attachments)?.is_empty() {
-            scope = match scope {
-                Scope::Comments | Scope::CommentsAndAttachments => Scope::CommentsAndAttachments,
-                _ => Scope::Full,
-            };
+        // Keep ordinary form edits (especially DocMDP P=2) from rewriting the page's comments.
+        // An unreadable attachment must not stop another edit from reaching its own checks.
+        let mut promoted_attachments = DirectAttachmentReferences::new();
+        if needs_attachment_promotion(&edit) {
+            match promote_direct_attachments(&mut next, &doc.info.attachments) {
+                Ok(promoted) if !promoted.is_empty() => {
+                    promoted_attachments = promoted;
+                    scope = match scope {
+                        Scope::Comments | Scope::CommentsAndAttachments => Scope::CommentsAndAttachments,
+                        _ => Scope::Full,
+                    };
+                }
+                Ok(_) => {}
+                Err(_) => next.clone_from(&editor.cos),
+            }
         }
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
@@ -259,7 +280,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
+        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, promoted_attachments, generation: doc.generation }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -271,7 +292,7 @@ impl Session {
         begun: BegunEdit,
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
+        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, promoted_attachments, generation } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -445,10 +466,6 @@ impl Session {
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
         editor.undo.push((label, previous, previous_keys, scope));
-        if editor.undo.len() > MAX_UNDO {
-            editor.undo.remove(0);
-        }
-        editor.redo.clear();
         Self::adopt_keys(doc);
         let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
             .unwrap_or_else(|m| Err(EditError::Reopen(m)));
@@ -466,6 +483,13 @@ impl Session {
                 Self::show_released(doc);
             }
             return Err(e);
+        }
+        doc.retain_attachment_identities_after_edit(promoted_attachments);
+        if let Some(editor) = doc.editor.as_mut() {
+            if editor.undo.len() > MAX_UNDO {
+                editor.undo.remove(0);
+            }
+            editor.redo.clear();
         }
         doc.dirty = true;
         if let Ok(mut runtime) = doc.js_runtime.lock() {
@@ -657,7 +681,9 @@ impl Session {
                 if scope == Scope::CommentsAndAttachments {
                     let (mut attachments, portfolio) =
                         pdfcraft_render::inspect_attachments(&bytes, doc.password.as_deref(), &doc.info.pages).map_err(EditError::Reopen)?;
-                    crate::document::sync_attachment_objects(&editor.cos, &mut attachments);
+                    if attachment_numbers_may_change(&editor.cos) {
+                        sync_attachment_objects(&editor.cos, &mut attachments);
+                    }
                     doc.info.attachments = attachments;
                     doc.info.portfolio = portfolio;
                 }
@@ -856,7 +882,9 @@ impl Session {
                 *field = value;
             }
         }
-        crate::document::sync_attachment_objects(&editor.cos, &mut info.attachments);
+        if attachment_numbers_may_change(&editor.cos) {
+            sync_attachment_objects(&editor.cos, &mut info.attachments);
+        }
         doc.info = info;
         doc.attachment_basis = Arc::downgrade(editor.cos.bytes());
         doc.config.print_layers = print_preview_layers(Some(&editor.cos), &doc.info.layers);

@@ -262,6 +262,8 @@ impl PdfCraftApp {
             pinned_jobs: queue(&host, &wake, "pdfcraft-pinned-folders"),
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
+            clipboard_copy_generation: Default::default(),
+            text_copy_generation: 0,
             reveal_jobs: queue(&host, &wake, "pdfcraft-reveal"),
             ocr_runs: queue(&host, &wake, "pdfcraft-ocr"),
             ocr_batches: queue(&host, &wake, "pdfcraft-ocr-files"),
@@ -351,12 +353,14 @@ impl PdfCraftApp {
             ask_to_lock_signatures: true,
             placed_signatures: Default::default(),
             managed_windows: false,
+            detached_document_window: false,
             #[cfg(target_os = "linux")]
-            document_windows_blocked: false,
+            document_windows_block: None,
             document_window_count: 1,
             open_document_window_count: 1,
             window_close_requested: false,
             window_close_ready: false,
+            deferred_window_quit: None,
             detach_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             window_open_requests: Vec::new(),
@@ -403,6 +407,8 @@ impl PdfCraftApp {
             save_window_placement: None,
             #[cfg(target_os = "windows")]
             window_frame: None,
+            #[cfg(target_os = "windows")]
+            detached_window_frame: None,
             startup_time: None,
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
@@ -789,6 +795,19 @@ impl PdfCraftApp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl PdfCraftApp {
+    /// Install before Craft so its normal input routing receives the paste event.
+    #[doc(hidden)]
+    pub fn install_immediate_paste(ctx: &egui::Context) {
+        clipboard::immediate::install(ctx);
+    }
+
+    pub(crate) fn mark_document_viewport(ctx: &egui::Context) {
+        clipboard::immediate::mark_document(ctx);
+    }
+}
+
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -965,6 +984,7 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
+        self.reconsider_quit_discards(&ctx);
         // The preference can change the translation language immediately. Track font installation
         // separately so that the next frame also uses the new language's font order.
         let lang = i18n::Lang::from_pref(&self.language);

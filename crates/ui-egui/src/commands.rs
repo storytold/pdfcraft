@@ -125,7 +125,11 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
+            if viewport == egui::ViewportId::ROOT && !self.detached_document_window {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestPaste);
+            } else if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
+                self.paste_from_document_menu(ctx, i, fired.paste_at);
+            }
             return;
         }
         let page_command = match id {
@@ -422,8 +426,8 @@ impl PdfCraftApp {
             tl!("Open a document first").to_string()
         } else if self.document_window_count >= crate::tab_windows::MAX_DOCUMENT_WINDOWS {
             tl!("Close a window before opening another document window").to_string()
-        } else if self.document_windows_blocked() {
-            tl!("This window cannot open another native document window").to_string()
+        } else if let Some(reason) = self.document_windows_refusal() {
+            reason.to_string()
         } else {
             tl!("Finish the current operation before moving this tab to a new window").to_string()
         }

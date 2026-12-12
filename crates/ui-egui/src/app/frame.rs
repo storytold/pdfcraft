@@ -16,7 +16,7 @@ impl PdfCraftApp {
             window_frame();
         }
         // The root owns the title-bar policy; apply preference changes only once.
-        if ctx.viewport_id() == egui::ViewportId::ROOT && self.applied_title_bar != Some(self.title_bar_choice) {
+        if !self.detached_document_window && ctx.viewport_id() == egui::ViewportId::ROOT && self.applied_title_bar != Some(self.title_bar_choice) {
             self.applied_title_bar = Some(self.title_bar_choice);
             self.set_title_bar_choice(ctx, self.title_bar_choice);
         }

@@ -377,7 +377,9 @@ impl Session {
             };
             e.cos.note_repair(line);
         }
-        if let Some(editor) = &editor {
+        if let Some(editor) = &editor
+            && !Arc::ptr_eq(editor.cos.bytes(), &bytes)
+        {
             crate::document::sync_attachment_objects(&editor.cos, &mut info.attachments);
         }
         Document {

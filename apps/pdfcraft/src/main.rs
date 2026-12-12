@@ -629,7 +629,23 @@ fn install_runtime(
     let windows = std::sync::Arc::new(desktop_monitors::DesktopWindows::new(cc.winit_window()));
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
-    let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
+    let backend = Backend::from_env();
+    #[cfg(target_os = "linux")]
+    let backend = {
+        use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+
+        cc.winit_window()
+            .and_then(|window| match window.display_handle().ok()?.as_raw() {
+                RawDisplayHandle::Wayland(_) => Some(Backend::Wayland),
+                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_) => Some(Backend::X11),
+                _ => None,
+            })
+            .unwrap_or(backend)
+    };
+    let spec = InstallSpec::new(ShellInfo::default().backend(backend), windows).system(system).app_id(app_id()).frame(frame);
+    if backend != Backend::Wayland {
+        pdfcraft_ui_egui::PdfCraftApp::install_immediate_paste(&cc.egui_ctx);
+    }
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -740,6 +756,7 @@ fn app_creator<'a>(
             if integrated {
                 app.window_frame = window_frame::guard(window);
             }
+            app.detached_window_frame = Some(window_frame::guard_document);
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
@@ -826,7 +843,7 @@ fn app_creator<'a>(
         {
             let host = pdfcraft_ui_egui::tab_windows::NativeWindows::new(app);
             #[cfg(target_os = "linux")]
-            let host = host.require_native_windows();
+            let host = host.require_native_windows(&cc.egui_ctx);
             Ok(Box::new(host))
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]

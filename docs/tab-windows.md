@@ -1,4 +1,4 @@
-# Moving a PDF tab to a window on Windows and Linux
+# Moving a PDF tab to a window on Windows and Linux (X11)
 
 Drag a document tab out of the window and release it to move the document into a native
 PdfCraft window. Horizontal drags still reorder tabs; Escape cancels a drag. A small vertical
@@ -8,7 +8,8 @@ retain their existing behavior.
 The tab context menu and File menu also offer **Move Tab to New Window**. The tab menu is
 reachable with Shift+F10 on the focused tab. These paths and the UI control channel's
 `ui.command {"id":"file.detach_tab"}` run the same registered command. The command is not
-registered outside Windows and Linux. It is disabled without the native window host.
+registered outside Windows and Linux. It is disabled without the native window host or
+when running with a native Wayland backend.
 
 The live document moves without saving, temporary files or reparsing. Page, zoom, unsaved
 edits, Undo/Redo, uncommitted view state, pinned state and recovery safeguards stay with it.
@@ -26,26 +27,26 @@ Each window asks about its own unsaved work before closing. On Linux, **Quit** a
 window in turn and exits the application only after all save guards finish; Cancel stops
 the remaining quit. The OS close button still closes only its own document window. Closing the original window
 leaves the other documents running. On Windows and X11 the original event loop stays hidden
-until the last window closes; a subsequent file-open request can reveal it again. Wayland
-cannot hide that window, so a remaining document window moves into it instead, retaining
-its live document, view, dialogs and work in progress. Preferences
-are shared, and reopening a session collects saved-file entries from the windows. Window
-positions and arrangements are not restored across application restarts.
+until the last window closes; a subsequent file-open request can reveal it again. Preferences
+are shared. Session restore collects saved files from the windows open when Quit begins;
+windows closed individually before Quit are not reopened. Window positions and arrangements
+are not restored across application restarts.
+
+The UI control channel describes and drives the original window. Its synthetic input does
+not follow OS focus into a detached window.
 The host permits sixteen document windows, reserving the original window's slot while it is
 hidden so reopening it cannot exceed that limit. At capacity the move command is disabled
 and automation receives a refusal explaining the window limit.
 Close detached windows before checking for or installing an application update, so a restart
 cannot bypass another window's save guard.
 
-Linux uses shared-engine document windows on both X11 and Wayland.
-The Wayland compositor chooses a new window's position; desktop drop coordinates are not
-invented or sent as placement requests. Each detached Wayland window uses its own event-based
-clipboard backend, following the backend selected for the running application.
+On Linux, detaching is available when PdfCraft runs with the X11 backend (including XWayland).
+It is not available with the native Wayland backend: a compositor can suspend frame callbacks
+for the main window, which would leave the detached windows unresponsive.
 
-On Linux, restore the main window from full screen before moving a tab; on Wayland also restore it
-from maximized. Those states make the framework embed a document window instead of opening
-a native one, so the move command refuses them and keeps the document in its source window.
-If the main window enters one of those states while other document windows exist, PdfCraft
+On X11, exit full screen before moving a tab. Full screen makes the framework embed a document
+window instead of opening a native one, so the move command refuses it and keeps the document
+in its source window. If the main window enters full screen while other document windows exist, PdfCraft
 restores it and announces why. The document windows resume when the window system confirms
 the restored state; their native windows may be recreated during this transition, while
 their documents and edits remain in memory. An integration without native viewport support
@@ -65,10 +66,10 @@ histories stay in memory. Watch notifications wait for the window that owns the 
 The menu alternative provides the action without dragging. Standard menu items expose their
 names, roles and enabled state through AccessKit. Each native window exposes its document
 title. Automated tests cover the keyboard menu, drag cancellation, reordering, document
-ownership, split views and close guards. Linux-specific tests cover compositor placement,
-native-window refusal and restoration, clipboard transfers, and moving a remaining window
-into the root while keeping its work and file intake. Native pointer capture, multi-monitor
-DPI, Wayland compositor behavior and screen-reader output require tests on the actual platforms.
+ownership, split views and close guards. Linux-specific tests cover X11 placement, native-window
+refusal and restoration, and that detaching is refused on Wayland without moving the document.
+Native pointer capture, multi-monitor DPI, and screen-reader output require tests on the actual
+platforms.
 
 ## Sources and scope
 
