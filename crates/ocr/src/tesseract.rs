@@ -1,6 +1,6 @@
 //! The Tesseract engine: an installed `tesseract` binary driven as an optional external
-//! process (`tesseract <png> stdout -l <lang> tsv`), never linked, never bundled, never
-//! downloaded. The whole module is compiled out for wasm32, where nothing may spawn.
+//! process (`tesseract <png> stdout -l <lang> [--psm 11] tsv`), never linked, never bundled,
+//! never downloaded. The whole module is compiled out for wasm32, where nothing may spawn.
 //!
 //! Security posture (hard rules): the program path comes from the PATH or a user-configured
 //! location, never from document data; the language code is allow-listed before it reaches a
@@ -484,14 +484,28 @@ impl Recognizer for TesseractCli {
             set_private(&mut f);
             f.write_all(&png).map_err(|e| OcrError::Process(format!("writing the image failed: {e}")))?;
         }
-        // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
-        let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
+        // Fixed argv, no shell: tesseract <png> stdout -l <lang> [--psm 11] tsv. The options come
+        // from the settings, never from document data, and each is its own argument
+        // ([`option_args`]).
+        let png_arg = png_path.to_string_lossy();
+        let extra = option_args(options);
+        let mut args: Vec<&str> = vec![png_arg.as_ref(), "stdout", "-l", lang];
+        args.extend(extra.iter().map(String::as_str));
+        args.push("tsv");
+        let tsv = self.run(&args, self.timeout, self.max_output)?;
         let (lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
         }
         Ok(lines)
     }
+}
+
+/// What `options` add to the fixed command line, before the `tsv` config: `--psm 11` for sparse
+/// text (find text wherever it lies; no column or paragraph layout assumed, which suits drawings,
+/// forms and labels). Each is its own argv element; no shell ever sees them.
+fn option_args(options: &RecognizeOptions) -> Vec<String> {
+    if options.sparse_text { vec!["--psm".to_string(), "11".to_string()] } else { Vec::new() }
 }
 
 /// Encode an RGBA raster as PNG (the interchange format Tesseract reads best).
@@ -776,6 +790,22 @@ mod tests {
         let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).collect();
         assert!(words.iter().all(|w| w.source == "tesseract"));
         assert!(words.iter().all(|w| matches!(w.confidence, Some(c) if (0.0..=100.0).contains(&c))), "{words:?}");
+    }
+
+    /// A smoke test: the installed binary accepts the sparse-text arguments and the page still
+    /// reads. It cannot tell the modes apart (one line of text reads the same either way); the
+    /// difference is measured on drawings, not asserted here. Skipped where `tesseract` is missing.
+    #[test]
+    fn sparse_text_reaches_the_installed_binary() {
+        let Some(t) = TesseractCli::find() else {
+            eprintln!("skipped: the tesseract program is not installed");
+            return;
+        };
+        let (w, h, rgba) = hello_world_image();
+        let image = OcrImage::new(w, h, rgba).unwrap();
+        let sparse = RecognizeOptions { sparse_text: true, ..Default::default() };
+        let text: Vec<String> = t.recognize(&image, &sparse).unwrap().iter().map(Line::text).collect();
+        assert!(text.iter().any(|t| t.to_uppercase().contains("HELL")), "{text:?}");
     }
 
     /// `available`/`languages` come from `--list-langs` (skipped without the binary).

@@ -196,11 +196,18 @@ pub struct RecognizeOptions {
     /// (Tesseract: `tesseract::language_code`, allow-listed before anything reaches a process);
     /// unknown codes fall back to the engine's default.
     pub language: String,
+    /// The page is sparse text: a drawing, a form, a label sheet, with words and short callouts
+    /// scattered over it and no columns or paragraphs. An engine that infers a page layout
+    /// before reading (Tesseract, `--psm 11`) is told to find text wherever it lies instead; the
+    /// ocrs engine detects word by word anyway and ignores the flag. Two measured consequences:
+    /// a dense block (a drawing's title block) can lose words that the layout pass found, and a
+    /// row of separated words (a table header) can come back as one [`Line`] per word.
+    pub sparse_text: bool,
 }
 
 impl Default for RecognizeOptions {
     fn default() -> Self {
-        RecognizeOptions { language: "en".into() }
+        RecognizeOptions { language: "en".into(), sparse_text: false }
     }
 }
 
