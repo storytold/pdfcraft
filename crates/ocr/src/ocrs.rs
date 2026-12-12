@@ -295,7 +295,9 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn recognize(&self, image: &OcrImage, _options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        self.engine.recognize(image.rgba(), image.width(), image.height())
+        let mut lines = self.engine.recognize(image.rgba(), image.width(), image.height())?;
+        crate::marks::strip_line_marks(&mut lines, image);
+        Ok(lines)
     }
 }
 
