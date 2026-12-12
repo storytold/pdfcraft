@@ -756,7 +756,10 @@ fn custom_opacity(ui: &mut egui::Ui, (page, hit): (usize, usize), current: f64) 
         ui.data_mut(|d| d.remove_temp::<f64>(held_id));
         return Some((*done / 100.0).clamp(0.0, 1.0));
     }
-    if !events.is_empty() {
+    // A cancelled gesture holds nothing, so the field follows the opacity applied next.
+    if matches!(events.last().and_then(|e| e.phase()), Some(craft::behavior::GesturePhase::Cancel)) {
+        ui.data_mut(|d| d.remove_temp::<f64>(held_id));
+    } else if !events.is_empty() {
         ui.data_mut(|d| d.insert_temp(held_id, percent));
     }
     None

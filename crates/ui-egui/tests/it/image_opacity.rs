@@ -33,7 +33,13 @@ fn opacity_menu() -> (Harness<'static, PdfCraftApp>, pdfcraft_engine::DocId) {
     assert!(h.state().views[0].session.image_selection.is_some(), "selected");
     let before = h.state().session.get(id).unwrap().page_image_opacities(0);
     assert!(before.first().is_some_and(|o| (o - 1.0).abs() < 1e-6), "opaque to start: {before:?}");
+    open_opacity(&mut h);
+    (h, id)
+}
 
+/// Right-clicks the selected picture and opens its Opacity submenu.
+fn open_opacity(h: &mut Harness<'static, PdfCraftApp>) {
+    let c = h.state().views[0].page_screen_rect(0).expect("on screen").center();
     h.hover_at(c);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
@@ -41,7 +47,11 @@ fn opacity_menu() -> (Harness<'static, PdfCraftApp>, pdfcraft_engine::DocId) {
     h.run_steps(2);
     h.get_by_label("Opacity").click();
     h.run_steps(2);
-    (h, id)
+}
+
+/// The text the Custom opacity field shows.
+fn custom_text(h: &Harness<'static, PdfCraftApp>) -> String {
+    h.get_by_role_and_label(egui::accesskit::Role::Group, "Custom opacity").get_by_role(egui::accesskit::Role::TextInput).value().unwrap_or_default()
 }
 
 #[test]
@@ -79,4 +89,31 @@ fn the_opacity_already_in_effect_is_not_offered() {
 
     assert!(h.state().views[0].session.image_selection.is_some(), "the picture stays selected");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "no edit is made");
+}
+
+#[test]
+fn a_cancelled_custom_drag_does_not_outlive_a_preset() {
+    let (mut h, id) = opacity_menu();
+    let track = h.get_by_role_and_label(egui::accesskit::Role::Group, "Custom opacity").get_by_role(egui::accesskit::Role::Slider).rect();
+    let (from, to) = (egui::pos2(track.right() - 2.0, track.center().y), egui::pos2(track.left() + track.width() * 0.3, track.center().y));
+    h.hover_at(from);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.hover_at(to);
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    if h.query_by_label("50%").is_none() {
+        open_opacity(&mut h);
+    }
+    h.get_by_label("50%").click();
+    h.run_steps(3);
+    let after = h.state().session.get(id).unwrap().page_image_opacities(0);
+    assert!(after.first().is_some_and(|o| (o - 0.5).abs() < 1e-6), "half opaque after the preset: {after:?}");
+
+    open_opacity(&mut h);
+    assert_eq!(custom_text(&h), "50", "the field follows the applied opacity");
 }
