@@ -12,7 +12,7 @@ use craft::pages::{PageRange, PageScope};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
+use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
@@ -20,6 +20,7 @@ use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeAction, NoticeIcon};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::primitives::{IconSpec, has_icon};
+use craft::ui::runtime::env::Label;
 use craft::ui::sections::Section;
 use craft::ui::text::{AltText, AltTextField};
 use egui::Ui;
@@ -203,9 +204,20 @@ pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
         app.a11y_skipped.retain(|(doc, _)| *doc != id);
         app.run_accessibility_check();
     }
-    if let Some(DialogResult::Ok(answer)) = app.dialogs.take::<AltTextDialog>() {
-        app.save_alt_text(ctx, answer);
+    // Save & Close files what was set; the dialog closes once it is saved, and a refusal keeps
+    // it open with everything typed and the reason shown.
+    let filed = app.dialogs.get_mut::<AltTextDialog>().and_then(|d| {
+        let value = d.held.take()?;
+        Some(AltTextAnswer { doc: d.doc, figures: d.figures.clone(), value })
+    });
+    if let Some(answer) = filed {
+        let answer = app.save_alt_text(ctx, answer);
+        if let Some(d) = app.dialogs.get_mut::<AltTextDialog>() {
+            d.held.answer(answer);
+        }
     }
+    // Saved already: the closing answer carries nothing more.
+    let _ = app.dialogs.take::<AltTextDialog>();
 }
 
 /// The icon and tone of a rule's status.
@@ -704,16 +716,16 @@ fn figure_image(bytes: &Arc<Vec<u8>>, password: Option<&str>, shot: Option<&Figu
     egui::ColorImage::from_rgba_premultiplied([out.width as usize, out.height as usize], &out.rgba)
 }
 
-/// The figure the Set Alternate Text dialog is on and what has been typed for each figure.
+/// What has been typed for each figure of the Set Alternate Text dialog.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AltTextValue {
-    index: usize,
     texts: Vec<String>,
     decorative: Vec<bool>,
 }
 
-/// What Save & Close answers: the figures as they were and what was set for them.
+/// What Save & Close files: the document and figures as the dialog opened on them and what was set for them.
 pub struct AltTextAnswer {
+    doc: DocId,
     figures: Vec<Figure>,
     value: AltTextValue,
 }
@@ -730,11 +742,15 @@ pub struct AltTextDialog {
     doc: DocId,
     generation: u64,
     value: AltTextValue,
+    /// The figure shown, kept apart from `value` so that moving between figures keeps a refusal's reason showing.
+    index: usize,
     open: bool,
+    /// Save & Close's values until the app saved or refused them.
+    held: HeldAnswer<AltTextValue>,
 }
 
 impl StackDialog for AltTextDialog {
-    type Result = AltTextAnswer;
+    type Result = ();
 
     fn id(&self) -> DialogId {
         self.id
@@ -744,16 +760,21 @@ impl StackDialog for AltTextDialog {
         Some("a11y.alt_text")
     }
 
-    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<AltTextAnswer>> {
-        let AltTextDialog { figures, shots, bytes, password, doc, generation, value, open, .. } = self;
+    fn held_state(&self) -> Option<HeldOk> {
+        self.held.state()
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let AltTextDialog { figures, shots, bytes, password, doc, generation, value, index, open, held, .. } = self;
         let ppp = ui.ctx().pixels_per_point();
         let n = figures.len();
         let shown = FormDialog::new(tl!("Set Alternate Text"), Bind::bound(&mut *value))
             .opened(Bind::bound(&mut *open))
             .ok_label(tl!("Save & Close"))
+            .held(held)
             .show(ui, |ui, _, value| {
-                let i = value.index.min(n.saturating_sub(1));
-                value.index = i;
+                let i = (*index).min(n.saturating_sub(1));
+                *index = i;
                 let (Some(figure), Some(text), Some(decorative)) = (figures.get(i), value.texts.get_mut(i), value.decorative.get_mut(i)) else {
                     return true;
                 };
@@ -785,16 +806,16 @@ impl StackDialog for AltTextDialog {
                     let back = IconButton::new(IconSpec::svg(IconId::new("chevron_left"))).label(tl!("Previous figure")).enabled(i > 0).show(ui);
                     let next = IconButton::new(IconSpec::svg(IconId::new("chevron_right"))).label(tl!("Next figure")).enabled(i + 1 < n).show(ui);
                     if back.response().clicked() {
-                        value.index = i.saturating_sub(1);
+                        *index = i.saturating_sub(1);
                     }
                     if next.response().clicked() {
-                        value.index = (i + 1).min(n.saturating_sub(1));
+                        *index = (i + 1).min(n.saturating_sub(1));
                     }
                 });
                 true
             });
         match (shown.accepted, shown.closed) {
-            (Some(value), _) => Some(DialogResult::Ok(AltTextAnswer { figures: figures.clone(), value })),
+            (Some(_), _) => Some(DialogResult::Ok(())),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
@@ -817,13 +838,11 @@ pub(crate) fn open_alt_text(app: &mut PdfCraftApp, ctx: &egui::Context) {
         password: doc.password.clone(),
         doc: id,
         generation: doc.edit_generation(),
-        value: AltTextValue {
-            index: 0,
-            texts: figures.iter().map(|f| f.alt.clone().unwrap_or_default()).collect(),
-            decorative: vec![false; figures.len()],
-        },
+        value: AltTextValue { texts: figures.iter().map(|f| f.alt.clone().unwrap_or_default()).collect(), decorative: vec![false; figures.len()] },
         figures,
+        index: 0,
         open: true,
+        held: HeldAnswer::new(),
     };
     // A second request while the dialog is open leaves it as it is.
     let _ = app.dialogs.open_unless_open_in(ctx, dialog);
@@ -836,9 +855,16 @@ impl PdfCraftApp {
         self.choose_right_panel(Some(RightPanel::Tags));
     }
 
-    /// Save & Close: one undo step for every change.
-    pub(crate) fn save_alt_text(&mut self, ctx: &egui::Context, answer: AltTextAnswer) {
-        let AltTextAnswer { figures, value: d } = answer;
+    /// Save & Close: one undo step for every change, to the document the dialog opened on while its
+    /// figures and their alternate text are as the dialog opened on them. `Err` says why nothing was saved.
+    fn save_alt_text(&mut self, ctx: &egui::Context, answer: AltTextAnswer) -> Result<(), Label> {
+        let AltTextAnswer { doc, figures, value: d } = answer;
+        let active = self.active_ids().is_some_and(|(_, id)| id == doc);
+        // The batch names figures by object and keeps the alternate text each had: only these must still match.
+        let same = |now: &[Figure]| now.len() == figures.len() && now.iter().zip(&figures).all(|(a, b)| a.obj == b.obj && a.alt == b.alt);
+        if !active || self.session.get(doc).is_none_or(|x| !same(&x.figures())) {
+            return Err(tl!("The figures changed while the dialog was open, so nothing was saved.").to_owned().into());
+        }
         let mut edits = Vec::new();
         for (k, f) in figures.iter().enumerate() {
             let (Some(text), Some(decorative)) = (d.texts.get(k), d.decorative.get(k)) else { continue };
@@ -848,8 +874,10 @@ impl PdfCraftApp {
                 edits.push(pdfcraft_engine::Edit::SetAltText { figure: f.obj.num, alt: Some(text.clone()) });
             }
         }
-        if !edits.is_empty() {
-            self.apply_edit(ctx, pdfcraft_engine::Edit::Batch { label: "Set alternate text".into(), edits });
+        if edits.is_empty() || self.apply_edit(ctx, pdfcraft_engine::Edit::Batch { label: "Set alternate text".into(), edits }) {
+            return Ok(());
         }
+        // Nothing was saved: the refusal `apply_edit` showed is the reason.
+        Err(self.last_edit_refusal.clone().unwrap_or_else(|| tl!("Set alternate text failed.").to_owned()).into())
     }
 }
