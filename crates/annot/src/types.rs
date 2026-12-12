@@ -436,6 +436,12 @@ pub enum Shape {
         overlay: String,
         look: OverlayLook,
     },
+    /// A redaction mark over everything outside `keep`: the [`outside_quads`] strips covering
+    /// `outer` minus `keep`, with `keep` recorded under [`REDACT_KEEP_KEY`]. It has no overlay.
+    RedactOutside {
+        keep: [f64; 4],
+        outer: [f64; 4],
+    },
     /// A closed polygon (Polygon tool); with `cloud`, Acrobat's Cloud tool: the same polygon
     /// with a cloudy border (`/BE /S /C`, `/IT /PolygonCloud`).
     Polygon {
@@ -503,6 +509,31 @@ pub fn rect_quad(r: [f64; 4]) -> [f64; 8] {
     [x0, y1, x1, y1, x0, y0, x1, y0]
 }
 
+/// The key on a Redact annotation made by [`Shape::RedactOutside`] that holds its kept box
+/// (`[x0 y0 x1 y1]`, user space). Applying the mark removes everything outside that box, so
+/// content drawn past the mark's strips goes too.
+pub const REDACT_KEEP_KEY: &[u8] = b"PCKeep";
+
+/// The up-to-four strips that cover `outer` minus `keep`, as quads in [`rect_quad`]'s order: the
+/// bottom and top strips span `outer`'s full width, the left and right ones fill the band between
+/// them. `keep` is clamped to `outer`, and a strip without area is left out, so a `keep` that covers
+/// `outer` gives none, and so does a non-finite coordinate in either. Both rectangles are
+/// `[x0 y0 x1 y1]` in the same space.
+pub fn outside_quads(keep: [f64; 4], outer: [f64; 4]) -> Vec<[f64; 8]> {
+    if !keep.iter().chain(&outer).all(|v| v.is_finite()) {
+        return Vec::new();
+    }
+    let [ox0, oy0, ox1, oy1] = normalize(outer);
+    let [kx0, ky0, kx1, ky1] = normalize(keep);
+    let (kx0, kx1) = (kx0.clamp(ox0, ox1), kx1.clamp(ox0, ox1));
+    let (ky0, ky1) = (ky0.clamp(oy0, oy1), ky1.clamp(oy0, oy1));
+    [[ox0, oy0, ox1, ky0], [ox0, ky1, ox1, oy1], [ox0, ky0, kx0, ky1], [kx1, ky0, ox1, ky1]]
+        .into_iter()
+        .filter(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
+        .map(rect_quad)
+        .collect()
+}
+
 impl Shape {
     /// Return the PDF `/Subtype` name for this annotation shape.
     pub fn subtype(&self) -> &'static str {
@@ -515,7 +546,7 @@ impl Shape {
             Shape::Ink { .. } | Shape::FreehandHighlight { .. } | Shape::Signature { .. } => "Ink",
             Shape::TextBox { .. } | Shape::Typewriter { .. } | Shape::Callout { .. } => "FreeText",
             Shape::Mark { .. } | Shape::Stamp { .. } | Shape::CustomStamp { .. } | Shape::TypedSignature { .. } => "Stamp",
-            Shape::Redact { .. } => "Redact",
+            Shape::Redact { .. } | Shape::RedactOutside { .. } => "Redact",
             Shape::Polygon { .. } => "Polygon",
             Shape::PolyLine { .. } => "PolyLine",
             Shape::Caret { .. } => "Caret",
@@ -755,7 +786,9 @@ impl Style {
             Shape::CustomStamp { .. } => ([0.0, 0.0, 0.0], 0.0),
             Shape::TypedSignature { .. } => ([0.0, 0.0, 0.0], 0.0),
             // Red outline while marked; a black box once applied.
-            Shape::Redact { .. } => return Self { color: [0.89, 0.13, 0.13], fill: Some([0.0, 0.0, 0.0]), ..Self::default() },
+            Shape::Redact { .. } | Shape::RedactOutside { .. } => {
+                return Self { color: [0.89, 0.13, 0.13], fill: Some([0.0, 0.0, 0.0]), ..Self::default() };
+            }
         };
         Self { color, width, ..Self::default() }
     }

@@ -62,6 +62,17 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
             }
             [at[0], at[1] - NOTE_SIZE, at[0] + NOTE_SIZE, at[1]]
         }
+        Shape::RedactOutside { keep, outer } => {
+            if !finite(keep) || !finite(outer) {
+                return Err(bad("kept box (it must be finite and leave some of the page outside it)"));
+            }
+            let quads = crate::types::outside_quads(*keep, *outer);
+            if quads.is_empty() || !quads.iter().all(|q| finite(q)) {
+                return Err(bad("kept box (it must be finite and leave some of the page outside it)"));
+            }
+            bounds(quads.iter().flat_map(|q| q.as_chunks::<2>().0.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>()))
+                .ok_or_else(|| bad("area outside the kept box"))?
+        }
         Shape::TextMarkup { quads, .. } | Shape::Redact { quads, .. } => {
             if quads.is_empty() || !quads.iter().all(|q| finite(q)) {
                 return Err(bad("text area (no quadrilaterals)"));
@@ -187,7 +198,7 @@ fn subject(shape: &Shape) -> &'static str {
         Shape::Typewriter { .. } => "Typewriter",
         Shape::Mark { mark, .. } => mark.label(),
         Shape::Signature { .. } => "Signature",
-        Shape::Redact { .. } => "Redact",
+        Shape::Redact { .. } | Shape::RedactOutside { .. } => "Redact",
         Shape::Stamp { stamp, .. } => match stamp.group() {
             StampGroup::Dynamic => "Dynamic stamp",
             StampGroup::SignHere => "Sign Here",
@@ -350,6 +361,10 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"QuadPoints".to_vec(), num_array(&quads.concat()));
         }
         Shape::Redact { quads, overlay, look } => set_redaction_properties(&mut d, style, quads, overlay, look),
+        Shape::RedactOutside { keep, outer } => {
+            set_redaction_properties(&mut d, style, &crate::types::outside_quads(*keep, *outer), "", &OverlayLook::default());
+            d.set(crate::types::REDACT_KEEP_KEY.to_vec(), num_array(&normalize(*keep)));
+        }
         Shape::Rectangle { .. } | Shape::Oval { .. } => {
             d.set(b"C".to_vec(), rgb(style.color));
             if let Some(f) = style.fill {

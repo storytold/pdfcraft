@@ -6547,6 +6547,266 @@ fn redacting_through_tools() {
 }
 
 #[test]
+fn redacting_outside_a_box_takes_the_rest_of_the_page_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // The crop box hides the top 100 points of the media box. One word is drawn there and one
+    // past the media box's right edge: both are outside the kept box though neither is on screen.
+    let content = "BT /F1 12 Tf 60 100 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET \
+                   BT /F1 12 Tf 20 250 Td (CROPPED) Tj ET BT /F1 12 Tf 500 100 Td (OFFPAGE) Tj ET";
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /CropBox [0 0 200 200] /Contents 5 0 R \
+         /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    // The kept box is user space [50 80 150 130]: points from the top of the 200-point crop.
+    let keep = json!([50, 70, 150, 120]);
+    assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "outside": true })), Err(ToolError::InvalidArgs(_))));
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": keep, "outside": true, "overlay": "X" })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": keep, "outside": true, "code_set": "foia", "codes": ["(b)(6)"] })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    // Past f32 range: the box can't be placed, and nothing is marked.
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [-1e300, 0, 1e300, 10], "outside": true })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [50, 70, "x", 150, 120], "outside": true })),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert!(matches!(
+        a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [-1e6, -1e6, 1e6, 1e6], "outside": true })),
+        Err(ToolError::Failed(_))
+    ));
+    let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": keep, "outside": true }));
+    assert_eq!((r["marked"].as_u64(), r["marks_pending"].as_u64()), (Some(1), Some(1)), "one mark for the whole outside");
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT"), "{text}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf", "full": true }));
+    // What the saved page draws, every content stream decoded.
+    let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("redacted.pdf")).unwrap())).unwrap();
+    let first = pdfcraft_model::pages(&saved).into_iter().next().unwrap();
+    let contents = saved.resolve(first.dict.get(b"Contents").unwrap());
+    let parts = match &*contents {
+        pdfcraft_cos::Object::Array(items) => items.iter().map(|o| saved.resolve(o)).collect(),
+        _ => vec![contents.clone()],
+    };
+    let mut drawn = String::new();
+    for part in parts {
+        let pdfcraft_cos::Object::Stream(stream) = &*part else { panic!("page content") };
+        drawn.push_str(&String::from_utf8_lossy(&stream.decoded_strict().unwrap()));
+    }
+    assert!(drawn.contains("KEEPME"), "{drawn}");
+    for gone in ["LEFTOUT", "CROPPED", "OFFPAGE"] {
+        assert!(!drawn.contains(gone), "{gone} survived outside the kept box: {drawn}");
+    }
+}
+
+/// The decoded content of `path`'s first page.
+fn first_page_drawn(path: &std::path::Path) -> String {
+    let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(path).unwrap())).unwrap();
+    let first = pdfcraft_model::pages(&saved).into_iter().next().unwrap();
+    let contents = saved.resolve(first.dict.get(b"Contents").unwrap());
+    let parts = match &*contents {
+        pdfcraft_cos::Object::Array(items) => items.iter().map(|o| saved.resolve(o)).collect(),
+        _ => vec![contents.clone()],
+    };
+    let mut drawn = String::new();
+    for part in parts {
+        let pdfcraft_cos::Object::Stream(stream) = &*part else { panic!("page content") };
+        drawn.push_str(&String::from_utf8_lossy(&stream.decoded_strict().unwrap()));
+    }
+    drawn
+}
+
+#[test]
+fn redacting_outside_a_box_takes_content_past_the_strips_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // Past the strips' reach: one word at x = 40000 and two more moved out by a scaling `cm`. A
+    // shading, which fills the whole clip, is kept only inside the box by clipping the marks out.
+    let content = "BT /F1 12 Tf 60 100 Td (KEEPME) Tj ET BT /F1 12 Tf 40000 100 Td (FARRIGHT) Tj ET \
+                   q 1000 0 0 1000 0 0 cm BT /F1 1 Tf -10000 -10000 Td (FARLOW) Tj ET Q \
+                   q 1000000 0 0 1000000 0 0 cm BT /F1 1 Tf 50 50 Td (FARTHEST) Tj ET Q q /Sh0 sh Q";
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R \
+         /Resources << /Font << /F1 4 0 R >> /Shading << /Sh0 6 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+        "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 200 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    // View [50 70 150 120] is user [50 80 150 130].
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [50, 70, 150, 120], "outside": true }));
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf", "full": true }));
+    let drawn = first_page_drawn(&dir.join("redacted.pdf"));
+    assert!(drawn.contains("KEEPME"), "{drawn}");
+    for gone in ["FARRIGHT", "FARLOW", "FARTHEST"] {
+        assert!(!drawn.contains(gone), "{gone} survived past the strips: {drawn}");
+    }
+    // The shading stays, clipped: the clip holds no coordinate past the outer box it is cut from.
+    assert!(drawn.contains("/Sh0 sh"), "{drawn}");
+    assert!(!drawn.contains("e+") && !drawn.split_ascii_whitespace().any(|w| w.len() > 20), "{drawn}");
+}
+
+#[test]
+fn redacting_outside_a_box_past_the_reach_on_a_huge_page_keeps_the_box_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // A crop box far larger than the strips' usual reach, with the kept box at x = 40000: the
+    // strips beside it end at the kept box, not at the reach, so its word stays.
+    let content = "BT /F1 12 Tf 40000 100 Td (KEEPME) Tj ET BT /F1 12 Tf 60 100 Td (LEFTOUT) Tj ET \
+                   BT /F1 12 Tf 900000 100 Td (RIGHTOUT) Tj ET BT /F1 12 Tf 2000000 100 Td (PASTCROP) Tj ET";
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000 1000000] /CropBox [0 0 1000000 1000000] \
+         /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    // View y runs down from the top of the 1000000-point crop: view [39990 999870 40100 999910]
+    // is user [39990 90 40100 130].
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [39990, 999870, 40100, 999910], "outside": true }));
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf", "full": true }));
+    let drawn = first_page_drawn(&dir.join("redacted.pdf"));
+    assert!(drawn.contains("KEEPME"), "{drawn}");
+    for gone in ["LEFTOUT", "RIGHTOUT", "PASTCROP"] {
+        assert!(!drawn.contains(gone), "{gone} survived: {drawn}");
+    }
+}
+
+#[test]
+fn redacting_outside_a_box_on_a_turned_page_keeps_the_box_as_shown_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // A 300x200 page turned a quarter: shown 200 wide and 300 tall, a view point (x, y) is user (y, x).
+    let content = "BT /F1 12 Tf 60 100 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET \
+                   BT /F1 12 Tf 160 100 Td (RIGHTOUT) Tj ET";
+    let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Rotate 90 /Contents 5 0 R \
+         /Resources << /Font << /F1 4 0 R >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    // View [80 50 130 150] is user [50 80 150 130], around KEEPME only.
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [80, 50, 130, 150], "outside": true }));
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = page_text(&mut a, doc)[0].clone();
+    assert!(text.contains("KEEPME"), "{text}");
+    for gone in ["LEFTOUT", "RIGHTOUT"] {
+        assert!(!text.contains(gone), "{gone} survived outside the kept box: {text}");
+    }
+}
+
+/// Marks everything outside the view box `rect` on a one-page file with the page dictionary
+/// entries `boxes`, applies it, and returns the page text left.
+fn text_left_after_outside_mark(boxes: &str, content: &str, rect: [f64; 4]) -> String {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let stream = format!(
+        "<< /Length {} >>
+stream
+{content}
+endstream",
+        content.len()
+    );
+    let page = format!("<< /Type /Page /Parent 2 0 R {boxes} /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &page,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        &stream,
+    ]);
+    std::fs::write(dir.join("source.pdf"), bytes).unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": rect, "outside": true }));
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    page_text(&mut a, doc)[0].clone()
+}
+
+#[test]
+fn redacting_outside_a_box_on_a_page_turned_half_or_three_quarters_keeps_the_box_as_shown_through_tools() {
+    // A 200x200 page turned half: view (x, y) is user (200 - x, y). View [90 140 190 170] is
+    // user [10 140 110 170], around KEEPME only.
+    let content =
+        "BT /F1 12 Tf 20 150 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET                    BT /F1 12 Tf 120 100 Td (RIGHTOUT) Tj ET";
+    let text = text_left_after_outside_mark("/MediaBox [0 0 200 200] /Rotate 180", content, [90.0, 140.0, 190.0, 170.0]);
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT") && !text.contains("RIGHTOUT"), "turned 180: {text}");
+    // A 300x200 page turned three quarters: view (x, y) is user (300 - y, 200 - x). View
+    // [70 150 120 250] is user [50 80 150 130], around KEEPME only.
+    let content =
+        "BT /F1 12 Tf 60 100 Td (KEEPME) Tj ET BT /F1 12 Tf 10 20 Td (LEFTOUT) Tj ET                    BT /F1 12 Tf 160 100 Td (RIGHTOUT) Tj ET";
+    let text = text_left_after_outside_mark("/MediaBox [0 0 300 200] /Rotate 270", content, [70.0, 150.0, 120.0, 250.0]);
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT") && !text.contains("RIGHTOUT"), "turned 270: {text}");
+}
+
+#[test]
+fn redacting_outside_a_box_on_a_crop_box_off_the_origin_keeps_the_box_as_shown_through_tools() {
+    // Crop [100 100 300 300]: view (x, y) is user (100 + x, 300 - y). View [50 80 150 110] is
+    // user [150 190 250 220], around KEEPME only; CROPPED sits outside the crop box.
+    let content =
+        "BT /F1 12 Tf 160 200 Td (KEEPME) Tj ET BT /F1 12 Tf 110 120 Td (LEFTOUT) Tj ET                    BT /F1 12 Tf 20 20 Td (CROPPED) Tj ET";
+    let text = text_left_after_outside_mark("/MediaBox [0 0 400 400] /CropBox [100 100 300 300]", content, [50.0, 80.0, 150.0, 110.0]);
+    assert!(text.contains("KEEPME") && !text.contains("LEFTOUT") && !text.contains("CROPPED"), "{text}");
+}
+
+#[test]
+fn an_area_mark_refuses_a_rect_with_an_entry_that_is_not_a_number_through_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(
+        dir.join("source.pdf"),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        ]),
+    )
+    .unwrap();
+    let mut a = auto(dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    for rect in [json!([50, 70, "x", 150, 120]), json!([50, 70, 150]), json!([50, 70, 150, 120, 9])] {
+        assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": rect })), Err(ToolError::InvalidArgs(_))), "{rect}");
+    }
+    let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [50, 70, 150, 120] }));
+    assert_eq!(r["marked"].as_u64(), Some(1));
+}
+
+#[test]
 fn redact_apply_refuses_unreadable_annotations_then_recovers_through_tools() {
     for inline in [false, true] {
         for rect in ["", "/Rect [10 140 /Bad 80 160]"] {
