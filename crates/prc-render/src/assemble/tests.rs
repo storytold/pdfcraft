@@ -73,7 +73,7 @@ fn the_vertex_budget_counts_positions_normals_and_uvs() {
 fn item<'a>(fs: usize, tess: usize, x: f64, colour: Option<Rgba>) -> Item<'a> {
     let mut matrix = Matrix::IDENTITY;
     matrix.0[0][3] = x;
-    Item { file_structure: fs, tessellation: tess, matrix, colour, triangle_colours: Box::new(|_| None) }
+    Item { placement: None, file_structure: fs, tessellation: tess, matrix, colour, triangle_colours: Box::new(|_| None) }
 }
 
 #[test]
@@ -124,4 +124,52 @@ fn decoding_stops_at_the_structure_that_passes_the_ceiling() {
     let nearly_full = Budget { triangles: MAX_ASSEMBLED_TRIANGLES - 1, vertices: 0 };
     assert_eq!(decode(structures, nearly_full).err(), Some(RenderError::TooManyTriangles));
     assert_eq!(pulled.get(), 2, "the third structure is never decoded");
+}
+
+/// A PRC file whose root "Assembly" holds parts "Left" and "Right", one triangle each at z = 0,
+/// facing +z, with centres four units apart along x.
+fn two_part_assembly() -> Vec<u8> {
+    use craft_prc::{MeshScene, SceneMesh, SceneNode, ScenePrimitive, write_prc};
+    let mesh = |x: f64| SceneMesh {
+        name: None,
+        primitives: vec![ScenePrimitive {
+            positions: vec![[x - 1.0, -1.0, 0.0], [x + 1.0, -1.0, 0.0], [x, 1.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+            ..ScenePrimitive::default()
+        }],
+    };
+    let node = |name: &str, mesh: Option<usize>, children: Vec<usize>| SceneNode { name: Some(name.into()), matrix: None, mesh, children };
+    let scene = MeshScene {
+        nodes: vec![node("Assembly", None, vec![1, 2]), node("Left", Some(0), vec![]), node("Right", Some(1), vec![])],
+        roots: vec![0],
+        meshes: vec![mesh(-2.0), mesh(2.0)],
+        units_in_mm: 1.0,
+        ..MeshScene::default()
+    };
+    write_prc(&scene).unwrap().prc
+}
+
+/// The centre of a mesh's first triangle.
+fn centre(m: &WorldMesh) -> [f64; 3] {
+    let [a, b, c] = m.mesh.triangles[0].map(|i| m.mesh.positions[i as usize]);
+    [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0)
+}
+
+#[test]
+fn a_pick_on_each_part_of_an_assembly_names_that_part_and_not_the_assembly() {
+    let prc = PrcFile::parse(&two_part_assembly()).unwrap();
+    let meshes = assemble(&prc).unwrap();
+    let nodes = prc.model_tree().unwrap();
+    assert_eq!(meshes.len(), 2);
+    let mut named = Vec::new();
+    for m in &meshes {
+        let [x, y, z] = centre(m);
+        let ray = crate::Ray { origin: [x, y, z + 10.0], direction: [0.0, 0.0, -1.0], min_distance: f64::NEG_INFINITY };
+        let hit = crate::pick(&meshes, &ray).unwrap();
+        let placement = meshes[hit.mesh].placement.unwrap();
+        let part = part_of(&nodes, placement).unwrap();
+        named.push(nodes[part].label());
+    }
+    named.sort();
+    assert_eq!(named, ["Left", "Right"], "each part names itself, never the assembly above it");
 }
