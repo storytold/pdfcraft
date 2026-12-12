@@ -19,7 +19,8 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
                 && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
+                && let Some((paper, ink)) =
+                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b)).flatten()
             {
                 style.cover = Some(paper);
                 style.color = style.color.or(Some(ink));
@@ -899,13 +900,17 @@ fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
     let mut notices: Vec<EditNotice> = if matches!(scope_of(edit), Scope::Form | Scope::Comments | Scope::Full) {
-        guard(|| undrawn_notices(prev, next)).unwrap_or_default().into_iter().map(EditNotice::Undrawn).collect()
+        crate::doc_state::guard_logged("listing undrawn text", || undrawn_notices(prev, next))
+            .unwrap_or_default()
+            .into_iter()
+            .map(EditNotice::Undrawn)
+            .collect()
     } else {
         Vec::new()
     };
     // Pages whose own white backdrop Remove background couldn't turn back on.
     if matches!(edit, Edit::RemoveMarks { kind: MarkKind::Background }) {
-        let pages = guard(|| pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
+        let pages = crate::doc_state::guard_logged("listing the backdrops left on", || pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
         if !pages.is_empty() {
             notices.push(EditNotice::BackdropsLeftOff { pages });
         }
