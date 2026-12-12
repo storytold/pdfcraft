@@ -240,8 +240,10 @@ impl Recogniser<'_> {
                 let found = inherited(doc, d, b"V");
                 let value = found.as_ref().and_then(Inherited::value);
                 let stamp = value.is_some_and(|v| with_resolved(doc, v, |v| v.as_dict().is_some_and(super::validate::is_doc_timestamp)));
-                let widget = d.name(b"Subtype") == Some(b"Widget");
-                let op = if stamp && !(widget && super::listing::widget_shown(doc, d)) { Op::Timestamp } else { Op::Sign };
+                // A timestamp draws nothing: whatever its `/Subtype` says (none, another kind of
+                // annotation, or a reference), a field or widget that shows on the page is no
+                // timestamp (review of #7041).
+                let op = if stamp && !super::listing::widget_shown(doc, d) { Op::Timestamp } else { Op::Sign };
                 self.claim(c.num, op);
                 if let Some(v) = value.and_then(Object::as_ref).filter(|v| self.is_new(v.num)) {
                     self.claim(v.num, op);

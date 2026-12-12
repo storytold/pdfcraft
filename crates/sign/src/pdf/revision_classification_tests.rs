@@ -723,3 +723,49 @@ fn a_value_many_widgets_inherit_is_compared_once() {
     assert_eq!(judged, Modification::Allowed(vec![super::kind::FORM_FILL]));
     assert!(compared < WIDGETS as usize, "{compared} comparisons for {WIDGETS} widgets sharing one value");
 }
+
+/// From review on #7041: a document timestamp draws nothing. A new signature field holding one
+/// whose annotation shows on the page (an area and an appearance) is no timestamp, whatever its
+/// `/Subtype` says: none, another kind of annotation, or `/Widget` written as a reference. A
+/// no-changes certification refuses each; the same field with no area is a timestamp it permits.
+#[test]
+fn a_visible_timestamp_field_breaks_a_no_changes_certification_whatever_its_subtype() {
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots [5 0 R]"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+        (5, Row::Obj(0, 0, TEXT_FIELD)),
+    ]);
+    let ink = "0 0 0 rg 0 0 300 300 re f";
+    let appearance = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Length {} >>\nstream\n{ink}\nendstream", ink.len());
+    // The field and its timestamp, written in one revision that the timestamp's range ends.
+    let stamped = |subtype: &str, rect: &str| {
+        let field = format!("<< /FT /Sig /T (Stamp) /V 7 0 R {subtype} /Rect {rect} /AP << /N 8 0 R >> /P 4 0 R >>");
+        let with_range = |a: usize, b: usize, c: usize| {
+            let value = format!("<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> >>");
+            signed.clone().revision(&[
+                (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /SigFlags 3 >> >>")),
+                (4, Row::Obj(0, 0, &page("/Annots [6 0 R]"))),
+                (6, Row::Obj(0, 0, &field)),
+                (7, Row::Obj(0, 0, &value)),
+                (8, Row::Obj(0, 0, &appearance)),
+                (9, Row::Obj(0, 0, "/Widget")),
+            ])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    let visible = "[0 0 300 300]";
+    for (what, subtype) in
+        [("no /Subtype", ""), ("a /Stamp", "/Subtype /Stamp"), ("an indirect /Widget", "/Subtype 9 0 R"), ("a /Widget", "/Subtype /Widget")]
+    {
+        let verdict = verdict(&stamped(subtype, visible).open(), signed.open(), Some(1));
+        assert!(matches!(verdict, Modification::Disallowed(_)), "{what} shown: {verdict:?}");
+    }
+    // Drawing nothing, the same fields are timestamps.
+    for subtype in ["", "/Subtype /Widget"] {
+        let verdict = verdict(&stamped(subtype, "[0 0 0 0]").open(), signed.open(), Some(1));
+        assert_eq!(verdict, Modification::Allowed(vec![super::kind::SIGNATURE]), "{subtype:?} hidden");
+    }
+}
