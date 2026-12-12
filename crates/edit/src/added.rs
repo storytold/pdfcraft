@@ -7,6 +7,11 @@
 //! content. Boxes are in display space (points, origin at the bottom-left of the page as shown,
 //! after `/UserUnit` and `/Rotate`), so items stay upright on rotated pages; an item records the
 //! `/UserUnit` it was written for.
+//!
+//! A page transform wraps the page's content in `q … cm … Q` and records that matrix in the
+//! item's `/PCPlacement`, because the item's stream is wrapped with the rest. Regenerating the
+//! stream cancels the recorded placement, so the fresh drawing lands at the box the item records
+//! instead of being placed a second time.
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 use pdfcraft_fonts::{GlyphError, GlyphOutline, ShapedScript, Std14, literal, shape_arabic, shape_hebrew, shape_thai, shaped_glyph, win_ansi};
@@ -31,6 +36,7 @@ pub(crate) use layout::shaped_width;
 pub use layout::{PASTE_STEP, first_undrawable, lines, paste_place, paste_rect, text_rect, text_width};
 #[cfg(test)]
 use pdfcraft_fonts::ShapedCluster;
+pub(crate) use store::recorded_unit;
 pub use store::{add_content, delete_content, isolate_content, list_added, scan_markers, update_content};
 pub use types::{Added, AddedImage, AddedText, Align, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan};
 

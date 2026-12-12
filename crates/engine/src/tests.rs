@@ -11751,6 +11751,295 @@ fn enhance_camera_page_straightens_the_sheet() {
     assert_eq!((p.width, p.height), (400.0, 300.0));
 }
 
+/// A 600 × 800 px page of horizontal rules on white paper, rotated by `deg` degrees about its
+/// centre (what a skewed scan of a ruled page looks like), as a PNG.
+fn ruled_scan(deg: f64) -> Vec<u8> {
+    let (w, h) = (600u32, 800u32);
+    let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+    let (cos, sin) = (deg.to_radians().cos(), deg.to_radians().sin());
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
+        // Inverse rotation: which pixel of the upright page this one came from.
+        let sx = (cos * dx + sin * dy + cx).round();
+        let sy = (-sin * dx + cos * dy + cy).round();
+        if sx < 0.0 || sy < 0.0 || sx >= f64::from(w) || sy >= f64::from(h) {
+            return image::Rgb([255, 255, 255]);
+        }
+        if (sy as u32) % 40 < 3 { image::Rgb([20, 20, 20]) } else { image::Rgb([255, 255, 255]) }
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png
+}
+
+fn open_ruled(s: &mut Session, deg: f64) -> DocId {
+    let bytes = s.create_from_images_with_resolution(&[("scan.png".into(), ruled_scan(deg))], ImageResolution::Dpi(72.0)).unwrap();
+    s.open("scan.pdf", None, bytes, None).unwrap()
+}
+
+#[test]
+fn deskew_page_straightens_a_skewed_scan_and_keeps_the_page() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 2.0);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    match s.deskew_page(id, 0, 0.15).unwrap() {
+        crate::deskew::Deskewed::Straightened(angle) => {
+            assert!((angle - 2.0).abs() < 0.8, "measured {angle}");
+        }
+        other => panic!("expected a straightened page, got {other:?}"),
+    }
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 1);
+    assert_eq!(doc.can_undo(), Some("Deskew page"));
+    // The page keeps its size: the picture is rotated, not rebuilt.
+    let after = &doc.info.pages[0];
+    assert!(
+        (after.width - before.width).abs() < 0.01 && (after.height - before.height).abs() < 0.01,
+        "{:?} → {:?}",
+        (before.width, before.height),
+        (after.width, after.height)
+    );
+
+    // Straightening it again finds nothing left to do.
+    assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
+
+    s.undo(id).unwrap();
+    let p = &s.get(id).unwrap().info.pages[0];
+    assert!((p.width - before.width).abs() < 0.01);
+}
+
+/// A one-page document whose page has `crop` in user space and is turned by `rotate` degrees,
+/// drawing one line of text.
+fn page_with_crop_and_turn(crop: [i64; 4], rotate: i64) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    objs.push(
+        format!(
+            "<< /Type /Page /Parent 2 0 R /CropBox [{} {} {} {}] /Rotate {rotate} /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+            crop[0], crop[1], crop[2], crop[3]
+        )
+        .into_bytes(),
+    );
+    let body = "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET";
+    objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// The matrix the page's content was wrapped in, read from its first content stream.
+fn wrapped_matrix(bytes: Arc<Vec<u8>>) -> [f64; 6] {
+    let doc = pdfcraft_cos::Document::open(bytes).expect("opens");
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let contents = page.dict.get(b"Contents").map(|c| doc.resolve(c)).expect("contents");
+    let first = contents.as_array().expect("an array").first().and_then(pdfcraft_cos::Object::as_ref).expect("a stream");
+    let data = match &*doc.get(first) {
+        pdfcraft_cos::Object::Stream(s) => s.decoded().expect("decodes"),
+        _ => panic!("the wrapper is a stream"),
+    };
+    let text = String::from_utf8_lossy(&data);
+    let line = text.lines().nth(1).expect("the matrix line");
+    let values: Vec<f64> = line.split_whitespace().take(6).map(|v| v.parse().expect("a number")).collect();
+    values.try_into().expect("six numbers")
+}
+
+#[test]
+fn deskew_turns_a_page_about_the_centre_of_its_crop_box() {
+    // A page turned by a quarter, whose displayed size differs from its user-space one, and a
+    // crop box that does not start at the origin: the matrix must turn about the crop box centre
+    // in user space, or the page jumps while it straightens.
+    for (crop, rotate) in [([0, 0, 400, 200], 90), ([50, 60, 250, 360], 0)] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("turned.pdf", None, Arc::new(page_with_crop_and_turn(crop, rotate)), None).unwrap();
+        s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None }).unwrap();
+        let m = wrapped_matrix(s.get(id).unwrap().bytes.clone());
+        let [x0, y0, x1, y1] = crop.map(|v| v as f64);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (x, y) = (m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5]);
+        assert!((x - cx).abs() < 0.01 && (y - cy).abs() < 0.01, "{crop:?} turned {rotate}: the centre moved to ({x}, {y})");
+    }
+}
+
+#[test]
+fn a_page_with_recognised_text_is_straightened_and_keeps_it() {
+    use crate::ocr::{OcrPage, PlacedWord};
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 2.0);
+    // A searchable scan: the invisible words are part of what the page draws, so turning the
+    // page turns them too. Straightening it used to be refused for exactly this reason.
+    let word =
+        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    let words = page_texts(&s, id);
+    assert!(words[0].contains("HELLO"), "{words:?}");
+    match s.deskew_page(id, 0, 0.15).unwrap() {
+        crate::deskew::Deskewed::Straightened(angle) => assert!((angle - 2.0).abs() < 0.8, "measured {angle}"),
+        other => panic!("expected a straightened page, got {other:?}"),
+    }
+    assert_eq!(page_texts(&s, id), words, "the words turn with the scan and stay searchable");
+    let after = &s.get(id).unwrap().info.pages[0];
+    assert!((f64::from(after.width) - f64::from(before.width)).abs() < 0.01, "{:?} → {:?}", before, after);
+}
+
+#[test]
+fn deskew_page_leaves_a_straight_page_alone() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 0.0);
+    assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
+fn deskew_page_does_not_guess_on_a_blank_page() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let blank = image::RgbImage::from_pixel(600, 800, image::Rgb([255, 255, 255]));
+    let mut png = Vec::new();
+    blank.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let bytes = s.create_from_images_with_resolution(&[("blank.png".into(), png)], ImageResolution::Dpi(72.0)).unwrap();
+    let id = s.open("blank.pdf", None, bytes, None).unwrap();
+    // Nothing to measure is not a guess: the page is left alone, and nothing is undoable.
+    assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert!(matches!(s.deskew_page(DocId(999), 0, 0.15), Err(EditError::NoDocument)));
+}
+
+/// The decoded content streams of a page as the editor holds them.
+fn content_streams(s: &Session, id: DocId, page: usize) -> Vec<Vec<u8>> {
+    let doc = s.get(id).unwrap();
+    let cos = &doc.editor.as_ref().unwrap().cos;
+    let p = pdfcraft_model::pages(cos).swap_remove(page);
+    let refs: Vec<pdfcraft_cos::Object> = match p.dict.get(b"Contents") {
+        Some(c) => match &*cos.resolve(c) {
+            pdfcraft_cos::Object::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        },
+        None => Vec::new(),
+    };
+    refs.iter()
+        .filter_map(|o| match &*cos.resolve(o) {
+            pdfcraft_cos::Object::Stream(st) => st.decoded().ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The matrix that turns points `degrees` about `(cx, cy)`.
+fn turn(degrees: f64, cx: f64, cy: f64) -> [f64; 6] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy]
+}
+
+#[test]
+fn transform_page_content_keeps_the_words_after_a_slight_turn() {
+    use crate::ocr::{OcrPage, PlacedWord};
+    let (mut s, id) = session_with(1);
+    // Recognized text is invisible text over the page's picture: turning the page must carry
+    // both, or the scan is straight and its searchable words are not.
+    let word =
+        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    let words = page_texts(&s, id);
+    assert!(words[0].contains("HELLO"), "{words:?}");
+    s.transform_page_content(id, &[0], turn(2.0, 0.0, 0.0)).unwrap();
+    let after = s.get(id).unwrap().info.pages[0].clone();
+    assert_eq!(page_texts(&s, id), words, "the same characters come out of the turned page");
+    assert!((f64::from(after.width) - f64::from(before.width)).abs() < 0.01, "{:?} → {:?}", before, after);
+    assert!((f64::from(after.height) - f64::from(before.height)).abs() < 0.01, "{:?} → {:?}", before, after);
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+}
+
+#[test]
+fn transform_page_content_is_one_undo_step() {
+    let (mut s, id) = session_with(1);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let annotation =
+        NewAnnotation { page: 0, style: Style::default_for(&shape), shape: shape.clone(), contents: String::new(), author: "Test".into() };
+    s.apply(id, Edit::AddAnnotation(annotation)).unwrap();
+    let content = content_streams(&s, id, 0);
+    let rect = s.get(id).unwrap().info.annotations[0].rect;
+    assert!(!content.is_empty());
+    s.transform_page_content(id, &[0], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_ne!(content_streams(&s, id, 0), content, "the page draws through the matrix now");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    s.undo(id).unwrap();
+    assert_eq!(content_streams(&s, id, 0), content, "the content is back as it was");
+    assert_eq!(s.get(id).unwrap().info.annotations[0].rect, rect, "and the comment too");
+}
+
+#[test]
+fn transform_page_content_turns_a_comment_about_the_page_centre() {
+    let (mut s, id) = session_with(1);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let annotation =
+        NewAnnotation { page: 0, style: Style::default_for(&shape), shape: shape.clone(), contents: String::new(), author: "Test".into() };
+    s.apply(id, Edit::AddAnnotation(annotation)).unwrap();
+    let before = s.get(id).unwrap().info.annotations[0].rect;
+    let page = s.get(id).unwrap().info.pages[0].clone();
+    let (cx, cy) = (f64::from(page.width) / 2.0, f64::from(page.height) / 2.0);
+    s.transform_page_content(id, &[0], turn(30.0, cx, cy)).unwrap();
+    let after = s.get(id).unwrap().info.annotations[0].rect;
+    let centre = |r: [f32; 4]| ((f64::from(r[0]) + f64::from(r[2])) / 2.0, (f64::from(r[1]) + f64::from(r[3])) / 2.0);
+    let (x, y) = centre(before);
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let (dx, dy) = (x - cx, y - cy);
+    let want = (cx + cos * dx - sin * dy, cy + sin * dx + cos * dy);
+    let (got_x, got_y) = centre(after);
+    assert!((got_x - want.0).abs() < 0.01 && (got_y - want.1).abs() < 0.01, "{:?} vs {:?}", (got_x, got_y), want);
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), 1, "the comment still exists");
+}
+
+#[test]
+fn transforming_a_page_needs_the_comment_permission_too() {
+    // Bit 4 lets the page's content change and bit 6 (comments) is withheld: a page transform
+    // moves the page's comments, so it must be refused, with the page left as it was.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: (1 << 3) | (1 << 8), // modify contents, and fill in form fields
+        encrypt_metadata: true,
+        seed: [11; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("restricted.pdf", None, bytes, None).unwrap();
+    let permissions = s.get(id).unwrap().permissions().unwrap();
+    assert!(permissions.modify() && !permissions.annotate(), "/P={:#x}", permissions.bits);
+    let before = s.get(id).unwrap().bytes.clone();
+    let transform = turn(2.0, 100.0, 150.0);
+    assert_eq!(s.apply(id, Edit::TransformPageContent { page: 0, transform }), Err(EditError::NotPermitted("comments")));
+    assert_eq!(s.get(id).unwrap().bytes, before, "a refused transform leaves the page unchanged");
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
+fn transform_page_content_with_no_pages_does_nothing() {
+    let (mut s, id) = session_with(1);
+    let pages = format!("{:?}", s.get(id).unwrap().info.pages);
+    s.transform_page_content(id, &[], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert_eq!(format!("{:?}", s.get(id).unwrap().info.pages), pages);
+}
+
 #[test]
 fn detect_camera_corners_finds_the_sheet_in_user_space() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);

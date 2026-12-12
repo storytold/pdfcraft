@@ -39,6 +39,7 @@ mod content;
 mod control;
 mod create;
 mod date_format;
+mod deskew;
 mod dialog_chrome;
 mod document_links;
 mod edit;

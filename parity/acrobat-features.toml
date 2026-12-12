@@ -6887,11 +6887,20 @@ title = "Deskew"
 area = "I"
 tier = "P1"
 milestone = "M10"
-status = "partial"
-commands = ["ocr.recognize"]
-tools = ["ocr_recognize"]
-evidence = ["crates/ocr/src/preprocess.rs::skew_is_estimated_and_straight_pages_are_left_alone", "crates/ocr/src/preprocess.rs::deskew_inverse_maps_off_centre_points_back_onto_the_source_line"]
-notes = "Opt-in: skew estimated over +/-5 degrees by a shear-scored projection profile; conservative no-ops (under 64 px, blank, below 0.1 degrees, no clear winner); boxes map back off-centre-exact through the composed inverse. Correction is proven at the preprocessing layer; a cited end-to-end test of a skewed page through the workflow is still owed."
+status = "shipped"
+commands = ["ocr.deskew", "ocr.deskew_all", "ocr.recognize"]
+tools = ["page_deskew", "ocr_recognize"]
+evidence = [
+    "crates/engine/src/tests.rs::deskew_page_straightens_a_skewed_scan_and_keeps_the_page",
+    "crates/engine/src/tests.rs::a_page_with_recognised_text_is_straightened_and_keeps_it",
+    "crates/engine/src/tests.rs::transform_page_content_keeps_the_words_after_a_slight_turn",
+    "crates/automation/tests/it/automation.rs::deskew_pages_through_tools",
+    "crates/ui-egui/tests/it/deskew.rs::the_deskew_commands_are_wired_and_leave_a_blank_page_alone",
+    "crates/edit/src/transform_tests.rs::a_quarter_turn_wraps_the_page_and_its_comment",
+    "crates/annot/src/tests.rs::a_quarter_turn_maps_a_square_by_its_corners",
+    "crates/ocr/src/preprocess.rs::skew_is_estimated_and_straight_pages_are_left_alone",
+]
+notes = "Scan & OCR ▸ Straighten page and Straighten all pages: the page's skew is measured (text lines first, then the page's long rules where the text is too sparse) and what the page draws is placed by that angle about its centre, so the page keeps its size. Nothing is re-encoded and nothing is replaced: the scan keeps its pixels, the invisible text of a recognised page turns with it and stays searchable, and comments follow through their /Rect, /QuadPoints, /L, /CL, /Vertices and /InkList. Pages already straight, or whose skew cannot be judged, are reported rather than changed. The same estimator runs, opt-in, before recognition (over +/-5 degrees by a shear-scored projection profile; conservative no-ops under 64 px, blank, below 0.1 degrees, no clear winner), and boxes map back off-centre-exact through the composed inverse."
 
 [[feature]]
 id = "ocr.despeckle"
