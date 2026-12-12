@@ -4,7 +4,7 @@
 //! ([`PageTool::finish`]) and applied to the session ([`ToolFinish::apply`]).
 
 use craft::behavior::press::PressState;
-use craft::behavior::{CancelReason, Cursor, PointerButton};
+use craft::behavior::{CancelReason, Cursor, PointerButton, PressPhase};
 use craft::host::{Host, Wake};
 use craft::keymap::Mods;
 use craft::pages::ui::{PageTextSource as _, PageTexts, PlacedPage, TextSelectState};
@@ -333,8 +333,16 @@ pub(crate) fn page_tool<'a>(
                         .and_then(|(page, index)| session.signature_drag.aspect_ratio(page, index).map(|r| (page, index, r)));
                     let view = &mut session.comments;
                     let map = comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view);
+                    let confirmed = match press.phase {
+                        PressPhase::Release { start, click: true, .. } if start.button == PointerButton::Primary => {
+                            Some((start.origin, start.clicks, press.mods))
+                        }
+                        _ => None,
+                    };
                     let annotate = CommentsTool::new(&mut view.tool, &mut view.paste, map, &mut view.tool_done, &mut view.tool_pressed)
                         .image_aspect(aspect)
+                        .confirmed_click(confirmed)
+                        .opened_at(&mut view.opened_at)
                         .settings(tool, cx.comment_prefs, cx.allowed, cx.doc.comments_hidden())
                         .outcome(&mut session.pending_edit, &mut view.notice);
                     let annotate = match snap {

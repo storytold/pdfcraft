@@ -1378,6 +1378,14 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         let mut tool = page_tool(cx.chosen, tool_cx, session, &mut bench, &mut fill, &mut area_mark, &pass.press);
         let reply = ToolHost::new().momentary(momentary).run(ui, pass, &mut tool);
         let mut finish = tool.finish();
+        // A double-click that opened a text markup leaves the group member under the pointer as a click on its part does.
+        if let Some((page, _)) = session.comments.opened_at
+            && let Some(xf) = session.page_xform(page, cx.geometry(body))
+        {
+            let page_cx = comments::PageCx { page, xf: &xf, info: cx.info, prefs: cx.prefs, allowed: cx.allowed, hidden: cx.comments_hidden };
+            comments::opened_group_member(&mut session.comments, &page_cx);
+        }
+        session.comments.opened_at = None;
         // The comment gestures the run finished: each committed one is an engine edit, one undo step per drag.
         let map = comments::PageMap::new(cx.info, body.pages, cx.rotation, body.view);
         let now = ui.input(|i| i.time);
