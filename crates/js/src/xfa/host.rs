@@ -114,6 +114,8 @@ pub(crate) struct XHost {
     pub(crate) answers: Vec<Option<String>>,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
+    /// Choice lists whose entries a list method changed: the run's copy only, noted on the console.
+    pub(crate) lists_changed: std::collections::BTreeSet<usize>,
 }
 
 impl XHost {
@@ -159,6 +161,7 @@ impl XHost {
             copied: 0,
             answers: Vec::new(),
             messages: 0,
+            lists_changed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -302,6 +305,18 @@ impl XHost {
         } else if self.room(line.len()) {
             self.console.push(line);
         }
+    }
+
+    /// The console line saying list changes stay in the run (the page and the saved file keep the template's lists).
+    pub(crate) fn lists_note(&self) -> Option<String> {
+        let first = self.nodes.get(*self.lists_changed.first()?).map_or("", |n| &*n.som);
+        let more = match self.lists_changed.len().saturating_sub(1) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        Some(format!(
+            "the script changed the entries of the choice list {first}{more} for this run only: the page and the saved file keep the template's entries"
+        ))
     }
 
     /// What the limits left out.
