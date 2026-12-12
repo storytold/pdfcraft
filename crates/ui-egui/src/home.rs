@@ -224,7 +224,31 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         });
     #[cfg(not(target_arch = "wasm32"))]
     {
-        screen = screen.pinned(&pinned_folders);
+        screen = if pinned_folders.is_empty() {
+            screen.section(StartPlace::BeforeRecent, |ui, _| {
+                Section::fixed(tl!("Folders").to_string())
+                    .strength(HeaderStrength::Heading)
+                    .quiet_header()
+                    .header_gap(Gap::Section)
+                    .controls(|ui, _| {
+                        Button::command("file.pin_folder")
+                            .label(tl!("Pin a folder…"))
+                            .icon(IconId::new("folder-plus"))
+                            .variant(Variant::GHOST)
+                            .show(ui);
+                    })
+                    .show(ui, |ui, _| {
+                        Text::new(
+                            tl!("Pin a folder to list its newest PDFs here, such as where your scanner or a synced cloud drive saves them.")
+                                .to_string(),
+                        )
+                        .shade(craft::ui::display::Shade::Muted)
+                        .show(ui);
+                    });
+            })
+        } else {
+            screen.pinned(&pinned_folders)
+        };
     }
     let actions = screen.show(ui).actions;
     app.recent_view = view;
