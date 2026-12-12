@@ -10,7 +10,8 @@ use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
-use craft::ui::contract::Show;
+use craft::ui::choice::Segmented;
+use craft::ui::contract::{Bind, Entry, Show};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{
@@ -755,6 +756,24 @@ fn percent(key: &str, label: &'static str, default: f64) -> Param {
     Param::new(key, label, ParamKind::range(0.0, 100.0, default, Default::default())).decimals(1).unit(UnitKind::Percent).short_slider()
 }
 
+/// Common watermark directions, backed by the same angle as the dial and numeric input.
+fn rotation_presets() -> Param {
+    let name = tl!("Rotation presets").to_string();
+    Param::custom("wm.rotation_presets", name.clone(), move |ui, fields, _| {
+        let presets = [(-45, tl!("-45°")), (0, tl!("None")), (45, tl!("45°"))];
+        let angle = fields.number("wm.rotation");
+        let current = presets.iter().map(|&(degrees, _)| degrees).find(|&degrees| angle == Some(f64::from(degrees)));
+        let entries = presets.map(|(degrees, label)| Entry::new(Some(degrees), label));
+        let shown = Segmented::new(name.clone(), Bind::given(current), &entries).show(ui);
+        if let Some(Some(degrees)) = shown.value() {
+            fields.set("wm.rotation", FieldValue::Number(f64::from(*degrees)));
+        }
+        shown.response
+    })
+    .companions(["wm.rotation"])
+    .beside_previous()
+}
+
 /// The six text boxes of Header & Footer: the box with focus is kept under `hf.focused`, which
 /// Insert Page Number and Insert Date type into.
 fn boxes_row() -> Param {
@@ -856,6 +875,7 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             rows.push(Param::number("wm.size", tl!("Size"), 72.0, 1.0, 0).bounds(Some(6.0), Some(300.0)).enabled_when("wm.fit", false));
             rows.push(Param::new("marks.wm.colour", tl!("Colour"), ParamKind::color(None)));
             rows.push(Param::new("wm.rotation", tl!("Rotation"), ParamKind::angle(0.0)));
+            rows.push(rotation_presets());
             rows.push(percent("wm.opacity", tl!("Opacity"), 100.0));
             let place =
                 [("behind".to_string(), tl!("Appear behind page").to_string()), ("above".to_string(), tl!("Appear on top of page").to_string())];
