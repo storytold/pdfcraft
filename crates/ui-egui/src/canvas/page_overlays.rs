@@ -13,7 +13,8 @@ use craft::behavior::{CursorIcon, HitShape, IconId, Input, PointerButton, PressP
 use craft::pages::ui::PlacedPage;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role, Show as _};
-use craft::ui::primitives::{Draw, IconSpec, PaintShape, StrokeWidth, TextRun};
+use craft::ui::fonts::FontRef;
+use craft::ui::primitives::{DocRun, DocText, Draw, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Rect, Response, Vec2, pos2};
 use pdfcraft_engine::{Document, FormFieldKind, LinkItem};
@@ -485,6 +486,10 @@ pub(crate) struct PageOverlays<'a> {
     /// The selected picture on this page (user space): tinted like production's selection.
     #[prop]
     picked: Option<[f64; 4]>,
+    /// The page's own paper (white, or the reading colours' background): the 3D model marks follow it rather than
+    /// the theme, since they are drawn on the page.
+    #[prop]
+    paper: Color32,
 }
 
 impl<'a> PageOverlays<'a> {
@@ -499,7 +504,19 @@ impl<'a> PageOverlays<'a> {
         compare: &'a [(usize, [f32; 4], Color32)],
         flash: &'a mut Option<(usize, [f32; 4], f64)>,
     ) -> Self {
-        PageOverlays { common: Common::new(), page, xf, doc, tabs, compare, flash, highlight_fields: false, kept_area: None, picked: None }
+        PageOverlays {
+            common: Common::new(),
+            page,
+            xf,
+            doc,
+            tabs,
+            compare,
+            flash,
+            highlight_fields: false,
+            kept_area: None,
+            picked: None,
+            paper: Color32::WHITE,
+        }
     }
 }
 
@@ -549,6 +566,7 @@ impl Component for PageOverlays<'_> {
         if self.highlight_fields {
             self.paint_field_highlights(&draw, style);
         }
+        self.paint_models_3d(&draw);
         self.paint_compare_marks(&draw, style);
         self.paint_flash(&draw, cx);
         if let Some(rect) = self.picked {
@@ -607,6 +625,52 @@ impl PageOverlays<'_> {
                 draw.faded(48.0 / 255.0, |draw| draw.fill(&shape, style.field_fill));
                 draw.stroke(&outline, width, edge);
             }
+        }
+    }
+
+    /// Marks each 3D model on the page, so a page whose only content is a model (as SOLIDWORKS writes them, with a
+    /// blank poster) doesn't look empty. Its colours follow the page's paper, not the theme: they are data drawn on
+    /// the page.
+    fn paint_models_3d(&self, draw: &Draw<'_>) {
+        let paper = self.paper;
+        let dark = u16::from(paper.r()) + u16::from(paper.g()) + u16::from(paper.b()) < 3 * 128;
+        let (accent, note) = if dark {
+            (Color32::from_rgb(0x7F, 0xB0, 0xFF), Color32::from_gray(0xC0))
+        } else {
+            (Color32::from_rgb(0x1B, 0x63, 0xE0), Color32::from_gray(0x55))
+        };
+        let info = &self.doc.info;
+        for model in info.annots_3d.iter().filter(|m| m.page == self.page) {
+            let rect = self.xf.user_rect(info, self.page, model.rect);
+            if !rect.is_finite() {
+                continue;
+            }
+            // A model's box can reach past the crop box: nothing is drawn off the page.
+            draw.clipped(rect.intersect(self.xf.rect), |draw| {
+                let outline = PaintShape::Rect(rect, CornerRadius::same(2));
+                draw.faded(0.6, |draw| draw.stroke(&outline, StrokeWidth::Thin, DataColor::new(accent)));
+                // Too small for text: the outline alone says where the model is.
+                if rect.width() < 120.0 || rect.height() < 48.0 {
+                    return;
+                }
+                let title = match model.format {
+                    pdfcraft_render::Format3d::Prc => tl!("3D model (PRC)"),
+                    pdfcraft_render::Format3d::U3d => tl!("3D model (U3D)"),
+                    pdfcraft_render::Format3d::Unknown => tl!("3D model"),
+                };
+                let notice = tl!("PdfCraft can't show 3D models yet");
+                // Two centred lines, each elided to the outline's width rather than cut.
+                let line = rect.shrink2(Vec2::new(4.0, 0.0));
+                let mid = line.center().y;
+                let upper = Rect::from_min_max(pos2(line.left(), mid - 24.0), pos2(line.right(), mid));
+                let lower = Rect::from_min_max(pos2(line.left(), mid), pos2(line.right(), mid + 24.0));
+                // Document text: its colours are data, following the paper.
+                let title = [DocRun::new(title.to_string(), FontRef::proportional(), 14.0, DataColor::new(accent)).bold()];
+                let notice = [DocRun::new(notice.to_string(), FontRef::proportional(), 11.0, DataColor::new(note))];
+                let centred = |runs| DocText { align: HAlign::Center, ..DocText::new(runs).elide() };
+                draw.doc(Rect::from_min_max(pos2(upper.left(), upper.bottom() - 20.0), upper.max), &centred(&title));
+                draw.doc(Rect::from_min_max(pos2(lower.left(), lower.top() + 4.0), lower.max), &centred(&notice));
+            });
         }
     }
 
