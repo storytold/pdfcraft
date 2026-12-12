@@ -274,7 +274,7 @@ fn merge_data_files_into_a_spreadsheet() {
     h.run_steps(2);
     h.state_mut().merge_data_files(vec![("form.pdf".into(), form())]);
     h.run_steps(4);
-    assert_eq!(files.file(&out).unwrap(), b"greeting\n\n");
+    assert_eq!(files.file(&out).unwrap(), b"\xEF\xBB\xBFgreeting\n\n");
     assert!(texts(&h).iter().any(|t| t.starts_with("Merged 1 file")), "{:?}", texts(&h));
     dismiss_all(&mut h);
     h.state_mut().merge_data_files(vec![("x.fdf".into(), b"junk".to_vec())]);

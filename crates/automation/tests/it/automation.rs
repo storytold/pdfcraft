@@ -10541,9 +10541,41 @@ fn merging_form_data_into_a_spreadsheet() {
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "filled.pdf" }));
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf", "two.fdf", "filled.pdf"], "path": "report.csv" }));
     assert_eq!(r["rows"], 3);
-    assert_eq!(std::fs::read_to_string(dir.join("report.csv")).unwrap(), "City\nParis\nOslo\nOslo\n");
+    assert_eq!(std::fs::read_to_string(dir.join("report.csv")).unwrap(), "\u{feff}City\nParis\nOslo\nOslo\n");
 }
 
+#[test]
+fn merging_form_data_with_a_semicolon() {
+    let dir = workdir("merge-data-delimiter");
+    let mut a = auto(&dir);
+    // A decimal comma in a value: with a semicolon between cells it is no reason to quote.
+    std::fs::write(
+        dir.join("one.xfdf"),
+        r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="City"><value>Nantes</value></field><field name="Amount"><value>12,5</value></field></fields></xfdf>"#,
+    )
+    .unwrap();
+    {
+        let (delimiter, file, sep) = ("semicolon", "semi.csv", ';');
+        let r = ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": file, "delimiter": delimiter }));
+        assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(2)), "{delimiter}: {r}");
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let text = text.strip_prefix('\u{feff}').expect("the spreadsheet starts with a byte order mark");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{delimiter}: {text:?}");
+        assert!(lines.iter().all(|l| l.split(sep).count() == 2 && !l.contains('"')), "{delimiter}: {text:?}");
+        assert!(lines[1].split(sep).any(|cell| cell == "12,5"), "{delimiter}: {text:?}");
+    }
+    // The default is still a comma, so the decimal comma is quoted.
+    ok(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": "comma.csv" }));
+    assert!(std::fs::read_to_string(dir.join("comma.csv")).unwrap().contains("\"12,5\""));
+    // Anything else is refused, and nothing is written: a tab-delimited file would not import back
+    // (tab-delimited import keeps quotes literally).
+    for other in ["tab", "pipe"] {
+        let file = format!("{other}.csv");
+        err(&mut a, "form_merge_data", json!({ "paths": ["one.xfdf"], "path": file, "delimiter": other }));
+        assert!(!dir.join(&file).exists(), "{other}");
+    }
+}
 #[test]
 fn merging_form_data_counts_a_quoted_header_as_one_column() {
     let dir = workdir("merge-data-quoted-header");
@@ -10570,13 +10602,13 @@ fn merging_form_data_counts_a_quoted_header_as_one_column() {
     std::fs::write(dir.join("noname.xfdf"), xfdf("")).unwrap();
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["noname.xfdf"], "path": "noname.csv" }));
     assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(1)), "{r}");
-    assert_eq!(std::fs::read_to_string(dir.join("noname.csv")).unwrap(), "\nChecked\n");
+    assert_eq!(std::fs::read_to_string(dir.join("noname.csv")).unwrap(), "\u{feff}\nChecked\n");
     // Files without fields: no column.
     std::fs::write(dir.join("empty.xfdf"), r#"<?xml version="1.0" encoding="UTF-8"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields/></xfdf>"#)
         .unwrap();
     let r = ok(&mut a, "form_merge_data", json!({ "paths": ["empty.xfdf"], "path": "empty.csv" }));
     assert_eq!((r["rows"].as_u64(), r["columns"].as_u64()), (Some(1), Some(0)), "{r}");
-    assert_eq!(std::fs::read_to_string(dir.join("empty.csv")).unwrap(), "\n\n");
+    assert_eq!(std::fs::read_to_string(dir.join("empty.csv")).unwrap(), "\u{feff}\n\n");
     // Two files with different names, one of them quoted: three columns in all.
     std::fs::write(dir.join("a.xfdf"), xfdf("A, B")).unwrap();
     std::fs::write(dir.join("b.xfdf"), xfdf("C")).unwrap();

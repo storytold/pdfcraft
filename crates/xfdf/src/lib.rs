@@ -197,12 +197,21 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
 /// The names and values come from other people's files, and spreadsheet programs evaluate a cell
 /// that starts with `=`, `+`, `-` or `@` (after any leading whitespace) as a formula. Such a cell
 /// is written with a leading `'`, which keeps it text; a plain number such as `-12.5` is not.
+///
+/// The text starts with a UTF-8 byte order mark: without one, Excel reads a CSV file in the
+/// system's legacy code page and garbles accented names and values (#9509). Import skips it.
 pub fn merge_csv(files: &[Vec<(String, Vec<String>)>]) -> String {
     merge_csv_with_columns(files).0
 }
 
 /// Merge to CSV and report the number of distinct fields used to write the header.
 pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, usize) {
+    merge_csv_delimited(files, ',')
+}
+
+/// [`merge_csv_with_columns`] with `delimiter` between cells: `;` for a spreadsheet program set up
+/// for a decimal comma, which splits a CSV file on semicolons (#9509).
+pub fn merge_csv_delimited(files: &[Vec<(String, Vec<String>)>], delimiter: char) -> (String, usize) {
     let mut columns: Vec<&str> = Vec::new();
     let mut known: HashSet<&str> = HashSet::new();
     for f in files {
@@ -212,18 +221,23 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
             }
         }
     }
-    let literal = |s: &str| if runs_as_formula(s) { format!("'{s}") } else { s.to_string() };
+    // A spreadsheet set up for a decimal comma reads `-12,5` as a number: no guard for it there.
+    let literal = |s: &str| {
+        if runs_as_formula(s) && !(delimiter == ';' && is_signed_decimal_comma(s)) { format!("'{s}") } else { s.to_string() }
+    };
     let q = |s: &str| {
         let s = literal(s);
         if s.contains('\t') {
             format!("\"{}\"", s.replace('"', "\"\""))
         } else {
             let mut out = String::new();
-            craft_csv::push_field(&mut out, &s, ',');
+            craft_csv::push_field(&mut out, &s, delimiter);
             out
         }
     };
-    let mut out = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(",");
+    let sep = delimiter.to_string();
+    let mut out = String::from('\u{feff}');
+    out.push_str(&columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(&sep));
     out.push('\n');
     for f in files {
         // The first value of a name repeated in one file wins, as the scan it replaces found it.
@@ -232,7 +246,7 @@ pub fn merge_csv_with_columns(files: &[Vec<(String, Vec<String>)>]) -> (String, 
             by_name.entry(k.as_str()).or_insert(v);
         }
         let row: Vec<String> = columns.iter().map(|c| by_name.get(c).map_or(String::new(), |v| q(&v.join(", ")))).collect();
-        out.push_str(&row.join(","));
+        out.push_str(&row.join(&sep));
         out.push('\n');
     }
     (out, columns.len())
@@ -249,6 +263,15 @@ fn runs_as_formula(s: &str) -> bool {
     }
 }
 
+/// Whether `s` is a signed number written with a decimal comma, such as `-12,5` or `+0,25`: a
+/// spreadsheet program set up for a decimal comma reads it as a number, not as a formula.
+fn is_signed_decimal_comma(s: &str) -> bool {
+    let t = s.trim();
+    let Some(digits) = t.strip_prefix(['+', '-']) else { return false };
+    digits.split_once(',').is_some_and(|(int, frac)| {
+        !int.is_empty() && !frac.is_empty() && int.bytes().all(|b| b.is_ascii_digit()) && frac.bytes().all(|b| b.is_ascii_digit())
+    })
+}
 /// Whether Export Data writes CSV cell `s` with a leading `'`: it runs as a formula, or it already
 /// starts with `'` in front of one. That second case gets one more `'`, so [`csv_text`] can take
 /// exactly one off on import and every value comes back unchanged.
