@@ -364,16 +364,23 @@ fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
 /// what a length on the scaled page stands for; `None` when it isn't written that way.
 fn rescaled_ratio(ratio: &str, scale: f64) -> Option<String> {
     let (page, world) = ratio.split_once('=')?;
-    let mut words = world.split_whitespace();
-    let b = words.next()?.parse::<f64>().ok().map(|b| b / scale).filter(|b| real(b) && *b > 0.0)?;
+    ratio_length(page)?;
+    let (b, unit) = ratio_length(world)?;
+    let b = Some(b / scale).filter(|b| real(b) && *b > 0.0)?;
+    Some(format!("{} = {} {unit}", page.trim_end(), significant(b)))
+}
+
+/// One side of a scale ratio: a positive number and a unit, nothing else.
+fn ratio_length(side: &str) -> Option<(f64, &str)> {
+    let mut words = side.split_whitespace();
+    let n = words.next()?.parse::<f64>().ok().filter(|n| real(n) && *n > 0.0)?;
     let unit = words.next()?;
-    if words.next().is_some() {
-        return None;
-    }
-    let fixed = format!("{b:.6}");
-    let short = fixed.trim_end_matches('0').trim_end_matches('.');
-    let b = if short == "0" { num(b) } else { short.to_owned() };
-    Some(format!("{} = {b} {unit}", page.trim_end()))
+    words.next().is_none().then_some((n, unit))
+}
+
+/// `v` to six significant digits, in plain decimal: small values keep their precision.
+fn significant(v: f64) -> String {
+    format!("{v:.5e}").parse::<f64>().map_or_else(|_| num(v), num)
 }
 
 /// How [`Scaling::move_list`] treats an indirect item that other pages may share.
