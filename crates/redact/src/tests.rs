@@ -6496,6 +6496,35 @@ fn a_cmyk_jpeg_scan_is_cleared_not_removed() {
     assert_eq!(pixel(&samples, 1, 1), pixel(&original, 1, 1), "unmarked pixels keep their samples");
 }
 
+/// A YCCK JPEG (Adobe's transform 2, how most CMYK scans are stored) is cleared in place too, and
+/// its unmarked pixels draw exactly as the original did: the copy's CMYK is converted from YCC
+/// the way the renderer converts it, to the level.
+#[test]
+fn a_ycck_jpeg_scan_draws_its_unmarked_pixels_exactly_as_before() {
+    let jpeg = include_bytes!("../tests/data/ycck.jpg");
+    let img = stream("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode", jpeg);
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![img]);
+    // The page as the renderer draws it, at the centres of the image's rows 1 and 14, which the
+    // mark (pixels 6 to 9 each way) is far from.
+    let drawn = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions::default()).unwrap();
+        let out = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default())
+            .render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(out.error.is_none(), "{:?}", out.error);
+        let centre = |n: u32| (n * 300 + 150) / 16;
+        [1, 14]
+            .into_iter()
+            .flat_map(|row| (0..16).map(move |col| (centre(col), centre(row))))
+            .map(|(x, y)| out.rgba[((y * out.width + x) * 4) as usize..][..4].to_vec())
+            .collect::<Vec<_>>()
+    };
+    let before = drawn(&doc);
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{report:?}");
+    assert_eq!(drawn(&doc), before, "unmarked pixels draw as before");
+}
+
 /// Issue #283: a JPEG 2000 image was removed whole. It is cleared in place as a Flate copy that
 /// says what JPEG 2000 left to its file: 8 bits, the file's device space when the dictionary
 /// names none.

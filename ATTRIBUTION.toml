@@ -2046,6 +2046,17 @@ usage = "DCT redaction test (crates/redact/src/tests.rs): a CMYK JPEG declared /
 sha256 = "ee688af975e1a9c1c445468887351bea1df2429049c43cdaac7a28aae00b6757"
 
 [[asset]]
+path = "crates/redact/tests/data/ycck.jpg"
+title = "16×16 YCCK JPEG (APP14 transform 2)"
+author = "PdfCraft contributors"
+source = "Contributor-original: a synthetic 16×16 CMYK gradient written as YCCK (APP14 transform 2) by jpeg-encoder 0.6.1 at quality 95, generated for the redaction regression; no third-party content"
+licence = "MIT OR Apache-2.0"
+licence_file = "LICENSE-MIT"
+kind = "image"
+usage = "DCT redaction test (crates/redact/src/tests.rs): a cleared YCCK scan draws its unmarked pixels exactly as before"
+sha256 = "86de566a12d8b45156d009b7538125ee321722a8ede86a059590af870fa30f0a"
+
+[[asset]]
 path = "crates/redact/tests/data/rgb.jp2"
 title = "16×16 RGB JPEG 2000 image with a dark border"
 author = "PdfCraft contributors"

@@ -36,12 +36,13 @@ pub fn decode_dct(data: &[u8], w: usize, h: usize, components: usize) -> Option<
         return None;
     }
     if input == ColorSpace::YCCK {
+        // PdfCraft's renderer's conversion (hayro-syntax `filter/dct.rs`), to its constants, f32
+        // order and truncating cast, so a cleared copy draws its unmarked pixels to the level.
         for p in px.as_chunks_mut::<4>().0 {
-            let (y, cb, cr) = (f32::from(p[0]), f32::from(p[1]) - 128.0, f32::from(p[2]) - 128.0);
-            let ink = |rgb: f32| (255.0 - rgb).round().clamp(0.0, 255.0) as u8;
-            p[0] = ink(y + 1.402 * cr);
-            p[1] = ink(y - 0.344_136 * cb - 0.714_136 * cr);
-            p[2] = ink(y + 1.772 * cb);
+            let (y, cb, cr) = (f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
+            p[0] = (434.456 - y - 1.402 * cr) as u8;
+            p[1] = (119.541 - y + 0.344 * cb + 0.714 * cr) as u8;
+            p[2] = (481.816 - y - 1.772 * cb) as u8;
         }
     }
     Some(px)
