@@ -10426,6 +10426,19 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     }
 }
 
+#[test]
+fn js_run_returns_a_plain_popup_selection_or_null() {
+    let dir = workdir("plain-popup");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let script = "String(app.popUpMenu('Value: 10k', 'Part: R1'))";
+    for (answer, expected) in [(Some("Part: R1"), "Part: R1"), (None, "null")] {
+        let out = ok(&mut a, "js_run", json!({ "doc": doc, "script": script, "answers": [answer] }));
+        assert!(out["error"].is_null(), "{out}");
+        assert_eq!(out["result"], expected);
+    }
+}
+
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]
