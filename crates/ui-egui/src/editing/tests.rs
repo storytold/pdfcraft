@@ -220,6 +220,49 @@ fn moving_pages_cancels_an_in_progress_drawing() {
     assert!(app.views[0].session.comments.tool.drawing().is_empty(), "the drawing's page index would now be a different page");
 }
 
+/// Saving two documents from the same input folder reuses the chosen output folder,
+/// with each document's own name. A removed output folder falls back to the source.
+#[test]
+fn save_as_remembers_the_destination_across_documents() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-as-folders");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let first = output.join("renamed.pdf");
+    let fallback = || Answer::Unavailable("show the in-app chooser".into());
+    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Paths(vec![first.clone()]), fallback(), fallback()]);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    for name in ["first.pdf", "second.pdf"] {
+        let path = source.join(name);
+        let bytes = one_page_pdf();
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(path.to_string_lossy().into_owned()), bytes).unwrap();
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+    }
+    assert!(first.is_file());
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), output.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    std::fs::remove_dir_all(&output).unwrap();
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+    std::fs::remove_dir_all(source).unwrap();
+}
+
 #[test]
 fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alone() {
     let dir = staging_dir("mail-temp");
