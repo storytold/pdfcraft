@@ -230,6 +230,74 @@ fn multiple_pages_per_sheet() {
 }
 
 #[test]
+fn step_and_repeat_keeps_size_or_shrinks_and_centres_fixed_gaps() {
+    let mode = Layout::StepAndRepeat { cols: 2, rows: 2, gap_x: 12.0, gap_y: 18.0, margin: 24.0 };
+    let sizes = [(100.0, 150.0), (500.0, 700.0)];
+    let sheets = layout(&sizes, &settings(vec![1, 0, 1], mode)).unwrap();
+    assert_eq!(sheet_pages(&sheets), [vec![1; 4], vec![0; 4], vec![1; 4]]);
+    for (sheet, &(w, h)) in sheets.iter().zip([sizes[1], sizes[0], sizes[1]].iter()) {
+        let boxes: Vec<_> = sheet.placed.iter().map(|p| p.matrix.bbox(p.clip)).collect();
+        let scale = sheet.placed[0].matrix.0[0];
+        assert!(scale > 0.0 && scale <= 1.0);
+        assert!(close(boxes[1][0] - boxes[0][2], 12.0));
+        assert!(close(boxes[0][1] - boxes[2][3], 18.0));
+        assert!(close(boxes[0][2] - boxes[0][0], w * scale));
+        assert!(close(boxes[0][3] - boxes[0][1], h * scale));
+        assert!(boxes[0][0] >= 24.0 - 1e-8 && boxes[2][1] >= 24.0 - 1e-8);
+        assert!(close(boxes[0][0], sheet.size.0 - boxes[1][2]));
+        assert!(close(boxes[2][1], sheet.size.1 - boxes[0][3]));
+    }
+    assert!(sheets[0].placed[0].matrix.0[0] < 1.0);
+    assert_eq!(sheets[1].placed[0].matrix.0[0], 1.0);
+}
+
+#[test]
+fn step_and_repeat_rejects_bad_dimensions_and_amplification() {
+    let repeat = |cols, rows, gap_x, gap_y, margin| Layout::StepAndRepeat { cols, rows, gap_x, gap_y, margin };
+    for mode in [
+        repeat(0, 2, 0.0, 0.0, 0.0),
+        repeat(usize::MAX, 2, 0.0, 0.0, 0.0),
+        repeat(17, 16, 0.0, 0.0, 0.0),
+        repeat(2, 2, f64::NAN, 0.0, 0.0),
+        repeat(2, 2, 0.0, f64::INFINITY, 0.0),
+        repeat(2, 2, 0.0, 0.0, -1.0),
+        repeat(2, 2, 1000.0, 0.0, 0.0),
+        repeat(2, 2, 0.0, 0.0, 1000.0),
+    ] {
+        assert!(layout(&[(100.0, 100.0)], &settings(vec![0], mode)).is_err());
+    }
+    let mode = repeat(2, 2, 0.0, 0.0, 0.0);
+    for size in [(0.0, 10.0), (f64::NAN, 10.0), (f64::INFINITY, 10.0)] {
+        assert!(layout(&[size], &settings(vec![0], mode)).is_err());
+    }
+    assert!(layout(&[(100.0, 100.0)], &settings(vec![0; 25_001], mode)).is_err());
+}
+
+#[test]
+fn step_and_repeat_imposes_reused_vector_page_forms() {
+    let mode = Layout::StepAndRepeat { cols: 2, rows: 2, gap_x: 8.0, gap_y: 8.0, margin: 18.0 };
+    let out = impose(&fixture(2), &settings(vec![1, 0], mode)).unwrap();
+    let printed = Document::open(Arc::new(out)).unwrap();
+    let pages = pdfcraft_model::pages(&printed);
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        let bytes = crate::imposition::decoded_contents(&printed, &page.dict, &mut DecodeBudget::page()).unwrap();
+        let content = String::from_utf8_lossy(&bytes);
+        assert_eq!(content.matches(" Do Q").count(), 4);
+    }
+    let all: Vec<_> = printed
+        .object_numbers()
+        .into_iter()
+        .filter_map(|n| match &*printed.get(ObjRef::new(n, printed.generation(n))) {
+            Object::Stream(s) => s.decoded().ok(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(all.iter().filter(|s| s.windows(b"(Page 1)".len()).any(|w| w == b"(Page 1)")).count(), 1);
+    assert_eq!(all.iter().filter(|s| s.windows(b"(Page 2)".len()).any(|w| w == b"(Page 2)")).count(), 1);
+}
+
+#[test]
 fn custom_pages_per_sheet_never_overfill_the_grid() {
     // Three per sheet draws on a 2 × 2 grid, five on 3 × 2: the spare cells stay blank (#1336).
     let sizes = vec![(200.0, 300.0); 7];
