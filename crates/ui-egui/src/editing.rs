@@ -420,10 +420,11 @@ impl PdfCraftApp {
         // the Undo took back, likewise as a new operation and never a peer's.
         let room_step = self.views.get(i).is_some_and(|view| view.can_step(undo));
         if room_step {
-            let stepped = match self.views.get_mut(i).and_then(|view| view.with_room_replica(|replica| if undo { replica.undo() } else { replica.redo() })) {
-                Some(stepped) => stepped,
-                None => return,
-            };
+            let stepped =
+                match self.views.get_mut(i).and_then(|view| view.with_room_replica(|replica| if undo { replica.undo() } else { replica.redo() })) {
+                    Some(stepped) => stepped,
+                    None => return,
+                };
             match stepped {
                 Ok(edits) if !edits.is_empty() => {
                     let label = edits.last().map(|edit| edit.label());
