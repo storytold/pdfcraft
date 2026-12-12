@@ -24,6 +24,8 @@ pub mod addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod addons;
 pub mod confidence;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod language_packs;
 pub mod merge;
 mod ocrs;
 mod pitch;

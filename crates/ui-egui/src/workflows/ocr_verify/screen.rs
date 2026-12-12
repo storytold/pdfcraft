@@ -201,7 +201,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
     let languages: Vec<Entry<String>> =
-        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
+        d.choices().into_iter().map(|code| Entry::new(code.clone(), language_name(&code, &pdfcraft_engine::ocr::language_label(&code)))).collect();
     let engines = engine_entries();
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Use the chosen engine's reading alone")),
@@ -221,12 +221,18 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     // Production's bar is one wide row pair; in a narrower centre column (the side panels stay) the same controls
     // are grouped into rows that each fit, so nothing runs out of the screen.
     let wide = ui.available_width() >= 1000.0;
+    // A language only Tesseract reads fixes both the engine and the strategy.
+    let fixed = pdfcraft_engine::ocr::needs_tesseract(&d.language);
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
-        Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
+        ui.add_enabled_ui(!fixed, |ui| {
+            Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
+        });
     };
     let mut reading = |ui: &mut Ui| {
-        Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
+        ui.add_enabled_ui(!fixed, |ui| {
+            Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
+        });
         Select::new(tl!("Output"), Bind::bound(&mut d.output_mode), &outputs).show(ui);
     };
     let mut prep = |ui: &mut Ui| {
@@ -339,6 +345,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     }
     // Automatic with "Primary only" would never run the second engine: the pick moves the strategy to
     // Automatic's own default.
+    d.select_language_engine();
     if d.engine != engine_before && d.engine == EngineChoice::Auto && d.strategy == MergeStrategy::PrimaryOnly {
         d.strategy = d.engine.default_strategy();
     }
