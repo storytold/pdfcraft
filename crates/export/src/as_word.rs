@@ -470,9 +470,10 @@ impl Page {
             },
             Paint::Image(_) => true,
         });
-        // Vec::retain drops each removed shape's points but keeps the outer allocation. Shrink
-        // that too: many pages beyond the limit must not retain a page's full shape capacity.
+        // Retaining entries keeps both allocations. Pages past the budget should not
+        // hold slots for the discarded shapes or their entries in the painting order.
         self.shapes.shrink_to_fit();
+        self.paint_order.shrink_to_fit();
     }
 }
 

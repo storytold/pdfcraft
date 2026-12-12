@@ -13,7 +13,7 @@ use craft_wordmodel::{Align, CharProps, InlineObject, ParaProps, Paragraph, Text
 use super::art::{rgb, shape};
 use super::{layout_number, push_text, word_font};
 use crate::as_html::allowed;
-use crate::layout::{Field, FieldKind, Stroke};
+use crate::layout::{Field, FieldKind, Stroke, field_text};
 
 /// How much of a field's name its content control's title and tag keep: enough for any real
 /// qualified name, and a hostile name can't make each field's paragraph grow without end.
@@ -138,11 +138,8 @@ pub(super) fn paragraph(f: &Field, page_height: f64, clipped: bool) -> Option<Pa
             let text = if value.is_empty() {
                 control.showing_placeholder = true;
                 cells.map_or_else(|| blank(fits(0.5 * size)), |n| " ".repeat(n.clamp(1, 200)))
-            } else if *multiline {
-                value.clone()
             } else {
-                // One line: a line ending in the value is a space, not a break.
-                value.replace("\r\n", " ").replace(['\r', '\n'], " ")
+                field_text(value, *multiline).into_owned()
             };
             // A content control can be filled in without protecting the document, but Word has no
             // length limit for one: the PDF's maximum length is named in the control's title,
@@ -181,7 +178,7 @@ pub(super) fn paragraph(f: &Field, page_height: f64, clipped: bool) -> Option<Pa
                 control.showing_placeholder = true;
                 blank(fits(0.5 * size))
             } else {
-                value.replace("\r\n", " ").replace(['\r', '\n'], " ")
+                field_text(value, false).into_owned()
             };
             // A combo box that takes typed text is a Word combo box, which does too.
             control.kind = if *editable {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 /// A paragraph of a page.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +125,12 @@ pub struct Field {
     pub background: Option<[f64; 3]>,
 }
 
+/// The value both measured and written for a Word control. In a single line, a CRLF
+/// pair is one space, as is a lone CR or LF.
+pub(crate) fn field_text(value: &str, multiline: bool) -> Cow<'_, str> {
+    if multiline || !value.contains(['\r', '\n']) { Cow::Borrowed(value) } else { Cow::Owned(value.replace("\r\n", " ").replace(['\r', '\n'], " ")) }
+}
+
 impl Field {
     pub(crate) fn valid_rect(&self) -> bool {
         self.rect.iter().all(|n| n.is_finite()) && self.rect[0] < self.rect[2] && self.rect[1] < self.rect[3]
@@ -144,9 +150,10 @@ impl Field {
         let height = if multiline { self.rect[3] - self.rect[1] - 2.0 } else { ((self.rect[3] - self.rect[1]) * 0.65).min(12.0) * 1.15 };
         let font = pdfcraft_fonts::Std14::from_base_font(&self.font);
         let measure = |text: &str, size| font.map_or_else(|| pdfcraft_fonts::cjk_width(text, size), |f| f.text_width(text, size));
-        let fitted = pdfcraft_forms::appearance::auto_text_size(text, width, height, multiline, measure).clamp(4.0, 12.0);
+        let text = field_text(text, multiline);
+        let fitted = pdfcraft_forms::appearance::auto_text_size(&text, width, height, multiline, measure).clamp(4.0, 12.0);
         let rounded = (fitted * 2.0).round() / 2.0;
-        if !multiline && rounded > fitted && measure(text, rounded) > width { (fitted * 2.0).floor() / 2.0 } else { fitted }
+        if !multiline && rounded > fitted && measure(&text, rounded) > width { (fitted * 2.0).floor() / 2.0 } else { fitted }
     }
 }
 

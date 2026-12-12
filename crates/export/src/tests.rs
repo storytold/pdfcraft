@@ -2360,6 +2360,32 @@ fn review_direct_field_auto_size_fits_width_and_multiline_height() {
 }
 
 #[test]
+fn review_single_line_controls_fit_the_spaces_they_display() {
+    let size = |value: &str, choice| {
+        let mut p = form_page();
+        p.fields.truncate(1);
+        let f = &mut p.fields[0];
+        f.size = 0.0;
+        f.font = "Helvetica".into();
+        f.rect = [20.0, 20.0, 76.0, 40.0];
+        f.kind = if choice {
+            FieldKind::Choice { value: value.into(), options: vec![], editable: true }
+        } else {
+            FieldKind::Text { value: value.into(), multiline: false, comb: None, max_len: None }
+        };
+        let doc = word(&docx(&[p], "Line breaks"));
+        run_of(&controls(&doc)[0].1).size.unwrap()
+    };
+    for choice in [false, true] {
+        let spaced = size("AA BB CC DD", choice);
+        for separator in ["\r", "\n", "\r\n"] {
+            let value = ["AA", "BB", "CC", "DD"].join(separator);
+            assert_eq!(size(&value, choice), spaced, "{value:?}, choice={choice}");
+        }
+    }
+}
+
+#[test]
 fn review_regular_family_names_do_not_imply_bold() {
     for (font, bold) in [("BlackadderITC-Regular", false), ("HeavyMetal-Regular", false), ("Arial-Black", true), ("Helvetica-BoldOblique", true)] {
         let mut p = form_page();
@@ -2391,8 +2417,11 @@ fn review_point_limits_remap_shared_paint_order() {
     let mut p = form_page();
     p.shapes = vec![boxed([0.0, 0.0, 10.0, 10.0]), Shape { paths: vec![(vec![[0.0, 0.0], [10.0, 10.0]], false)], ..boxed([0.0; 4]) }];
     p.paint_order = vec![Paint::Shape(0), Paint::Image(0), Paint::Shape(1)];
+    p.paint_order.reserve(1000);
+    let original_capacity = p.paint_order.capacity();
     p.limit_shape_points(&mut 2);
     assert_eq!(p.paint_order, [Paint::Image(0), Paint::Shape(0)]);
+    assert!(p.paint_order.capacity() < original_capacity, "release the discarded order slots");
     assert_eq!(p.shapes.len(), 1);
     assert!(p.art_truncated);
 }
