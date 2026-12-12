@@ -102,8 +102,10 @@ fn main() {
                         );
                     }
                     // `?control`: `window.pdfcraft`, the page's command API (`api`). Opt-in: the control
-                    // channel keeps the accessibility tree of every frame.
-                    if query_param("control").is_some() {
+                    // channel keeps the accessibility tree of every frame. A host that runs the module in its
+                    // own document (`data-host="page"`) asks with `data-control` on the canvas instead, as it
+                    // does for `data-host`: it does not always own the page's address.
+                    if query_param("control").is_some() || app_canvas().is_some_and(|canvas| canvas.has_attribute("data-control")) {
                         let (requests, receiver) = std::sync::mpsc::channel();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
                         api::install(requests, wake);
