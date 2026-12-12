@@ -76,6 +76,21 @@ that warning and keeps the existing layout and accepted widget values.
   generate. Each field keeps its SOM path in `/PCSom`; the AcroForm gets `/PCXfaLayout` so a saved form is not laid out
   twice. The XFA packets stay, so Adobe's viewers keep rendering the form from them.
 
+- **SOM numbers** (`numbering`, `Common::som_index`): same-named objects count up through
+  unnamed subforms and areas, which add no path segment (XFA 3.3 ch. 3, "Transparent Nodes",
+  pp. 94-95, Example 3.12), so two `verified` subforms, each in an unnamed subform of one
+  container, are `verified[0]` and `verified[1]`, each with its own data node. The numbers are
+  worked out once, when the template is read; the layout, the live form scripts run on, the Tab
+  order, the data paths and the template look-ups all read them, and scripts (JavaScript and
+  FormCalc) resolve names the same way (`form1.yes[1]` is the second `yes` of `form1`, through
+  its unnamed subforms and areas). An unnamed exclusion group is `group[n]` to the layout and
+  the Tab order, as it is to scripts. A repeating subform's later instances count on from its
+  number, and the data nodes before it (a header row named as the rows) are not its instances.
+  Numbers stop at 2^30. A document laid out before this numbering (a `/PCXfaLayout` mark
+  without `/Numbering 2`) keeps the paths it was saved with: its template is numbered within
+  each container, as it was then, so its values, `/PCXfaOverrides` keys and widget names land
+  on the objects they did.
+
 - **Data** (`data`): the `datasets` packet. On layout, a field takes its value from the data
   node at its data path: its SOM path without areas, which are named in SOM expressions but are
   not data scopes (`data_path`, as Adobe's viewers bind) (dates in ISO form, check and radio states by their on values), and a
@@ -118,8 +133,8 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   | Key | Where | Holds |
   | --- | --- | --- |
   | `/PCSom` | generated fields | the field's SOM path, so values go back to the data |
-  | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again |
-  | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> >>`: presence and access scripts set, by SOM path (instance 0 of a repeating subform stands for all); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 entries are read or written |
+  | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again; `/Numbering 2` in it when same-named objects were numbered through unnamed subforms and areas (see Data) |
+  | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> /Props 12 0 R >>`, the object `/Props` names being `<< /som << /border#0/fill#0/color#0@value (255,0,0) … >> … >>`: presence and access scripts set, by SOM path (instance 0 of a repeating subform stands for all), and the property changes scripts made to objects the template makes once (by the object's SOM path, then the property's path from it and the attribute, `=` in front for a copy of a drawn edge or corner; in an object of their own, as they can run to a megabyte, written over in place only when the document added it for them); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 presence or access entries, and 10 000 property changes in 1 MiB (64 on one object, 16 KiB a value), are read, kept and written (a script's change past them is not kept: the console names one its object has no room for, one message says when the form has none, and the script that made it reads its own value until it ends, the next one the form's); an item list's entries are changed, never added. The object `/Props` names holds each path's dictionary and each value directly, as PdfCraft writes them: a reference inside it isn't followed, a value longer than any that is kept isn't decoded, and reading stops at twice the entries that may be kept. Entries a file holds past them, that a script couldn't make, named by a reference inside `/Props`, or kept by a SOM path that is not one object's the template makes once, aren't applied (a layout note says so) and stay in the file until the overrides are next written, by a script's change of a property, presence or access |
   | `/PCXfaDate` | generated date and time fields | `true`: text the field's date or time pattern doesn't read is kept, and shown, as typed rather than refused, as an XFA form keeps it; the forms layer reads it |
   | `/PCXfaNode` | generated fields above a signature field | `true`: the field names a step of the signature field's SOM path; a new layout replaces it with the fields it holds |
   | `/PCXfaClick` | generated push buttons | `true`: the template has a click script for this button. Such buttons carry no `/A`: XFA JavaScript is not Acrobat JavaScript, so it is never written as a `/S /JavaScript` action other viewers would run. PdfCraft finds the script by the field's `/PCSom` |
@@ -152,11 +167,37 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   (the parser keeps each object's property elements, shared by every instance and every
   script's snapshot) with the spec's defaults for what forms read, `getElement`,
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
-  colour shorthands; writes to them are read back in the same script but change nothing yet.
+  colour shorthands. FormCalc reads and writes the same property objects (`$.font.fill.color.value`,
+  `$.caption.value.text.value`, and a SOM string that runs into properties,
+  `resolveNode("f.ui.#textEdit.border.fill.color")`). What a script writes to them is a property
+  change of the object (`restyle`), kept in `/PCXfaOverrides /Props` for an object the template
+  makes once and applied to the template before the layout, so later scripts, undo, save and
+  reopen read it back. A change under `assist`, `validate`, `bind` or `value` is read again by
+  the functions that read the template (`parse::restyle_from`), so the tooltip, the Required
+  flag, the validation's message and script test, the data picture and `maxChars` follow it
+  when the event ends; none of them moves anything on the page. The rules a change must meet
+  (paths, colours, measurements, whole numbers, sizes) are one crate, `pdfcraft-xfa-rules`
+  (re-exported here as `prop_rules`), that this crate and `pdfcraft-js` both depend on, so a
+  script never reads back a value the form drops. A property change is kept only for an object
+  the template makes once (`som_made_once`): its path starts at the root subform and each
+  segment names one object that occurs once, numbered as the SOM numbers above. So none is kept
+  inside a subform that may repeat (a row's path names another row once one goes), for
+  page-area content (each page laid out from the area has a copy), or at a SOM path several
+  objects have: an unnamed subform, area or draw takes its parent's path, unnamed fields and
+  exclusion groups of one container are each `…field[0]` or `…group[0]`, and the later
+  instances of a named subform that may repeat count on from its number, which a same-named
+  object after it in the template has too. A write to any of these is refused with a console
+  note, by the script and by the form, which ask one record of the template (`SomPaths`, worked
+  out once per template), so a script never reads back a change the form won't keep; such a
+  change a file holds is left out with a layout note. How often a subform occurs (`occur`) is
+  read but not changed by scripts. Presence and access are kept by path alone, as they were:
+  set through a path several objects have they are every object's that has it. A change makes
+  at most what one object's budget allows; an item list's entries, outside that budget, are the
+  template's, as a change sets an entry but never adds one.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
-  writes), a node's `value` as its value element, `traversal` and `overflow`, property reads
-  in FormCalc, `execEvent`, or the change event per keystroke.
+  writes), a node's `value` as its value element, `traversal` and `overflow`, `execEvent`, or
+  the change event per keystroke.
   Validate failures show their message and keep the value, as Acrobat does for scripts.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
