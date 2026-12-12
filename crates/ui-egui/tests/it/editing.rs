@@ -8457,6 +8457,32 @@ fn cancel_in_the_pages_delete_ask_deletes_nothing() {
     assert_eq!(page_texts(h.state()).len(), 5);
 }
 
+/// Deleting a page drops the Loupe's target (it names a page by index, which now is another page)
+/// but leaves the Loupe tool open; a target set afterwards sticks.
+#[test]
+fn deleting_a_page_clears_the_loupe_target_and_keeps_the_loupe_open() {
+    use pdfcraft_ui_egui::QuickTool;
+    let mut h = pages_panel(5);
+    assert!(h.execute("view.loupe"));
+    h.run_steps(3);
+    h.state_mut().set_loupe_target(4, [30.0, 40.0]);
+    h.run_steps(2);
+    assert_eq!(h.state().loupe.as_ref().map(|l| l.target.map(|(p, _)| p)), Some(Some(4)), "target stays across passes");
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).len(), 4);
+    assert_eq!(h.state().quick_tool, QuickTool::Loupe, "the Loupe tool stays open");
+    let loupe = h.state().loupe.as_ref().expect("loupe stays open");
+    assert_eq!(loupe.target, None, "the target's page index is stale after the deletion");
+    h.state_mut().set_loupe_target(3, [30.0, 40.0]);
+    h.run_steps(2);
+    assert_eq!(h.state().loupe.as_ref().and_then(|l| l.target).map(|(p, _)| p), Some(3));
+}
+
 /// Dismissing the pages delete ask (Escape) deletes nothing and drops the ask with it.
 #[test]
 fn dismissing_the_pages_delete_ask_deletes_nothing() {
