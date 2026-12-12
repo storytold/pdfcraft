@@ -11834,6 +11834,57 @@ fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #9393: the fitted circle comes back in the page coordinates the points were given in (top-left
+/// origin, y down, as displayed), on a page that is cropped, turned and has a UserUnit, in
+/// `measure_info` and `measure_list` alike: the same displayed points give the same circle as on
+/// an ordinary page.
+#[test]
+fn a_fitted_circle_is_reported_in_the_callers_page_coordinates() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("measure-circle-view");
+    let mut turned = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&turned, 0).unwrap().obj;
+    turned
+        .update_dict(page, |d| {
+            d.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 215.into(), 280.into()]));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![24.into(), 18.into(), 184.into(), 258.into()]));
+            d.set(b"Rotate".to_vec(), Object::Int(90));
+            d.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        })
+        .unwrap();
+    std::fs::write(dir.join("turned.pdf"), write_full(&turned, &SaveOptions::default()).unwrap()).unwrap();
+    std::fs::write(dir.join("plain.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&dir);
+    // Points near a circle of radius 20 around (40, 60), one a little off it so the residual is not 0.
+    let points: Vec<[f64; 2]> = [(0.0f64, 20.0), (40.0, 20.0), (95.0, 21.0), (150.0, 20.0), (230.0, 20.0)]
+        .iter()
+        .map(|(d, r)| [40.0 + r * d.to_radians().cos(), 60.0 + r * d.to_radians().sin()])
+        .collect();
+    let circle_on = |a: &mut _, path: &str| {
+        let doc = ok(a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let live = ok(a, "measure_info", json!({"doc":doc,"page":1,"type":"radius","points":points}))["reading"]["circle"].clone();
+        ok(a, "measure_radius", json!({"doc":doc,"page":1,"points":points}));
+        let listed = ok(a, "measure_list", json!({"doc":doc}))["measurements"][0]["reading"]["circle"].clone();
+        (live, listed)
+    };
+    let (plain, plain_listed) = circle_on(&mut a, "plain.pdf");
+    let (live, listed) = circle_on(&mut a, "turned.pdf");
+    let get = |c: &Value, k: &str, i: Option<usize>| match i {
+        Some(i) => c[k][i].as_f64().unwrap(),
+        None => c[k].as_f64().unwrap(),
+    };
+    for (circle, what) in [(&plain, "plain info"), (&plain_listed, "plain list"), (&live, "turned info"), (&listed, "turned list")] {
+        assert!((get(circle, "center", Some(0)) - 40.0).abs() < 0.5 && (get(circle, "center", Some(1)) - 60.0).abs() < 0.5, "{what}: {circle}");
+        assert!((get(circle, "radius", None) - 20.0).abs() < 0.5, "{what}: {circle}");
+        assert!(get(circle, "residual", None) > 0.01, "{what}: {circle}");
+        for (k, i) in [("center", Some(0)), ("center", Some(1)), ("radius", None), ("residual", None)] {
+            assert!((get(circle, k, i) - get(&plain, k, i)).abs() < 1e-6, "{what}: {k} {circle} against {plain}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measurements_calibrate_draw_save_reopen_and_export() {
     let dir = workdir("measurements");
