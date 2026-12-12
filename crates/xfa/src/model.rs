@@ -789,7 +789,20 @@ pub struct RichText {
 
 impl RichText {
     pub fn plain(&self) -> String {
-        self.paragraphs.iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
+        self.paragraphs
+            .iter()
+            .map(|p| {
+                let mut line = p.marker.clone();
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                for run in &p.runs {
+                    line.push_str(&run.text);
+                }
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -797,6 +810,10 @@ impl RichText {
 pub struct Paragraph {
     pub runs: Vec<Run>,
     pub h_align: Option<HAlign>,
+    /// Nested list containers, each adding a half inch to the body indent.
+    pub list_depth: usize,
+    /// The tag drawn before the first line of this item.
+    pub marker: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

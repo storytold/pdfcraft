@@ -139,6 +139,25 @@ impl Layouter<'_> {
 
     pub(super) fn push_block(&mut self, b: Block) -> Result<(), XfaError> {
         for s in b.spans {
+            if s.bullet_shape {
+                let size = s.face.size * 0.45;
+                let rect = Rect::new(s.x, s.baseline - s.face.size * 0.55, size * s.face.h_scale, size);
+                let item = if s.text == "○" {
+                    Item::Rounded(Box::new(super::Rounded {
+                        rect,
+                        radii: [rect.w.min(rect.h) * 0.5; 4],
+                        inverted: [false; 4],
+                        fill: None,
+                        edge: Some((size * 0.15, s.face.color, false)),
+                        open_top: false,
+                        open_bottom: false,
+                    }))
+                } else {
+                    Item::Fill { rect, color: s.face.color }
+                };
+                self.push(item)?;
+                continue;
+            }
             if s.face.underline {
                 let w = s.face.width(&s.text);
                 let y = s.baseline + s.face.size * UNDERLINE_DROP;

@@ -1,6 +1,8 @@
 //! Template XML → [`model`](crate::model). Only what the layout engine uses is read; everything
 //! else in the template is ignored, never rejected.
 
+mod lists;
+
 use crate::xml::Node as XmlNode;
 use base64::Engine;
 
@@ -546,7 +548,13 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
-fn parse_rich(body: XmlNode) -> RichText {
+fn parse_rich(body: XmlNode, lists_enabled: bool, warnings: &mut Vec<String>) -> RichText {
+    struct ListState {
+        enabled: bool,
+        counters: Vec<lists::Counter>,
+        marker_bytes: usize,
+        truncated: bool,
+    }
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -580,7 +588,7 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
     /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, lists: &mut ListState, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -609,21 +617,65 @@ fn parse_rich(body: XmlNode) -> RichText {
             if !c.is_element() {
                 continue;
             }
+            let list_depth = lists.counters.len();
+            let paragraph = || Paragraph { list_depth, ..Paragraph::default() };
             match c.tag_name().name() {
+                "ol" | "ul" if lists.enabled => {
+                    let counter = lists::Counter::new(c, &lists.counters);
+                    lists.counters.push(counter);
+                    out.paragraphs.push(Paragraph { list_depth: lists.counters.len(), ..Paragraph::default() });
+                    explicit.push(false);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, lists, depth + 1);
+                    lists.counters.pop();
+                    out.paragraphs.push(Paragraph { list_depth: lists.counters.len(), ..Paragraph::default() });
+                    explicit.push(false);
+                }
+                "li" if lists.enabled => {
+                    let implicit = lists.counters.is_empty();
+                    if implicit {
+                        lists.counters.push(lists::Counter::new(c, &[]));
+                    }
+                    let level = lists.counters.len();
+                    let tag = lists::Counter::next_marker(&mut lists.counters, c);
+                    let start = out.paragraphs.len();
+                    out.paragraphs.push(Paragraph { list_depth: level, ..Paragraph::default() });
+                    explicit.push(false);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, lists, depth + 1);
+                    // A paragraph or line break may have started the first line. A nested item
+                    // already has its own depth and tag. Empty items still display their number.
+                    let first = out.paragraphs[start..]
+                        .iter()
+                        .take_while(|p| p.list_depth == level)
+                        .position(|p| p.runs.iter().any(|r| !r.text.trim().is_empty() || r.embed.is_some()))
+                        .unwrap_or(0);
+                    lists.marker_bytes = lists.marker_bytes.saturating_add(tag.len());
+                    if lists.marker_bytes <= 4 << 20 {
+                        out.paragraphs[start + first].marker = tag;
+                    } else {
+                        lists.truncated = true;
+                    }
+                    if implicit {
+                        lists.counters.pop();
+                    }
+                    out.paragraphs.push(Paragraph { list_depth: lists.counters.len(), ..Paragraph::default() });
+                    explicit.push(false);
+                }
+                "ul" | "ol" | "li" => {}
+
                 "p" => {
                     let align = c.attribute("style").and_then(|s| {
                         s.split(';')
                             .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
                     });
-                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
+                    out.paragraphs.push(Paragraph { h_align: align, ..paragraph() });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, lists, depth + 1);
                     // The next text starts a new paragraph.
-                    out.paragraphs.push(Paragraph::default());
+                    out.paragraphs.push(paragraph());
                     explicit.push(false);
                 }
                 "br" => {
-                    out.paragraphs.push(Paragraph::default());
+                    out.paragraphs.push(paragraph());
                     explicit.push(true);
                 }
                 "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
@@ -658,9 +710,9 @@ fn parse_rich(body: XmlNode) -> RichText {
                             },
                         );
                     }
-                    walk(c, &st, out, explicit, depth + 1);
+                    walk(c, &st, out, explicit, lists, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                _ => walk(c, style, out, explicit, lists, depth + 1),
             }
         }
     }
@@ -675,17 +727,21 @@ fn parse_rich(body: XmlNode) -> RichText {
     }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut lists = ListState { enabled: lists_enabled, counters: Vec::new(), marker_bytes: 0, truncated: false };
+    walk(body, &Style::default(), &mut out, &mut explicit, &mut lists, 0);
+    if lists.truncated && !warnings.iter().any(|w| w == "some rich-text list markers exceeded the size limit") {
+        warnings.push("some rich-text list markers exceeded the size limit".into());
+    }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
         let blank = p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none());
-        if blank && !explicit.get(i).copied().unwrap_or(false) {
+        if blank && p.marker.is_empty() && !explicit.get(i).copied().unwrap_or(false) {
             continue;
         }
         cleaned.push(p);
     }
-    while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
+    while cleaned.last().is_some_and(|p| p.marker.is_empty() && p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
         cleaned.pop();
     }
     RichText { paragraphs: cleaned }
@@ -701,7 +757,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                 let html = c.attribute("contentType").is_some_and(|t| t.contains("html")) || child(c, "body").is_some();
                 if html {
                     let body = child(c, "body").unwrap_or(c);
-                    return Value::Rich(parse_rich(body));
+                    return Value::Rich(parse_rich(body, lists::supported(n), warnings));
                 }
                 return Value::Text(text_of(c));
             }
