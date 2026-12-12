@@ -306,6 +306,42 @@ fn run_jobs(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
 }
 
 #[test]
+fn comment_styles_apply_to_hand_tools_in_one_window_only() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+    let (mut h, c) = harness();
+    let read = |h: &mut Harness<'static, PdfCraftApp>| reported(h, &c, &["comment_styles"]);
+    let personal = read(&mut h);
+    let set = |h: &mut Harness<'static, PdfCraftApp>, value: Value| call(h, &c, "ui.set", json!({"key":"comment-styles", "value":value}));
+    let patch = json!({"highlight":{"color":"#ffef00"}, "cloud":{"color":"#e32222","width":1.5,"fill":"#aabbcc"}});
+    set(&mut h, patch).unwrap();
+    let active = read(&mut h);
+    assert_eq!(active["highlight"]["color"], "#ffef00");
+    assert_eq!(active["cloud"]["fill"], "#aabbcc");
+    let style = h.state().comment_prefs.style(CommentTool::Cloud);
+    assert_eq!(style.color, [227., 34., 34.].map(|x| x / 255.));
+    assert_eq!(style.width, 1.5);
+    assert_eq!(active["line"], personal["line"]);
+    for bad in [
+        json!({"cloud":{"width":4}, "highlight":{"color":"red"}}),
+        json!({"cloud":{"opacity":2}}),
+        json!({"ink":{"fill":"#ffffff"}}),
+        json!({"typo":{"width":1}}),
+    ] {
+        assert!(set(&mut h, bad).is_err());
+        assert_eq!(read(&mut h), active, "a rejected patch leaves every tool unchanged");
+    }
+    set(&mut h, json!({"cloud":{"fill":null}})).unwrap();
+    assert!(read(&mut h)["cloud"]["fill"].is_null());
+    // Changing the active cloud tool in the UI must not leak the override on the next save.
+    h.state_mut().comment_prefs.set_width(CommentTool::Cloud, 9.0);
+    let (mut restarted, rc) = harness_pages(1);
+    restarted.state_mut().apply_settings(&h.state().settings_snapshot());
+    assert_eq!(reported(&mut restarted, &rc, &["comment_styles"]), personal);
+    set(&mut h, Value::Null).unwrap();
+    assert_eq!(read(&mut h), personal);
+}
+
+#[test]
 fn comment_pin_is_reported_and_persistent() {
     let (mut h, c) = harness();
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["comment_tool_pinned"], false);
