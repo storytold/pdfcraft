@@ -103,6 +103,7 @@ mod frame_guard;
 mod hooks;
 pub(crate) mod icons;
 pub(crate) mod notices;
+mod page_colors;
 mod persist;
 mod platform;
 #[cfg(not(target_arch = "wasm32"))]
@@ -359,6 +360,10 @@ pub struct PdfCraftApp {
     /// The reading-colours preference (Preferences ▸ Reading colours): applied to every open
     /// document, and documents open with it (Acrobat's Replace Document Colors).
     pub reading_colors: pdfcraft_render::ReadingColors,
+    /// Dark PDF pages in every document (View ▸ Display theme); see [`PdfCraftApp::set_dark_pages`].
+    pub dark_pages: bool,
+    /// How dark pages are drawn (Preferences ▸ Appearance): the palette, and what happens to images.
+    pub dark_style: pdfcraft_render::DarkPages,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
     /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.

@@ -64,7 +64,8 @@ fn kind_of(id: &str) -> CommandKind {
         | "view.side_panel"
         | "view.tools_pane"
         | "view.split"
-        | "view.rulers" => CommandKind::Toggle,
+        | "view.rulers"
+        | "view.dark_pages" => CommandKind::Toggle,
         _ => CommandKind::Command,
     }
 }
@@ -255,6 +256,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.full_screen_with_menu_bar" => app.screen_mode == craft::ui::shell::ScreenMode::FullScreenWithMenuBar,
         "view.read_mode" => app.mode == Mode::Read,
         "view.rulers" => app.show_rulers,
+        "view.dark_pages" => app.dark_pages,
         "view.side_panel" => app.right().is_some(),
         "view.tools_pane" => app.left_open(),
         "view.split" => app.panes.split.is_some(),

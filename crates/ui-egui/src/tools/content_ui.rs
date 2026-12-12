@@ -230,15 +230,16 @@ impl ContentView {
 
     /// Paints the open box's paper and text, under the editor's caret: called by the page control's
     /// content painter after the page, the document's own pixels being content.
-    pub(crate) fn paint_draft(&self, content: &ContentPainterCx<'_>) {
+    pub(crate) fn paint_draft(&self, content: &ContentPainterCx<'_>, colors: pdfcraft_render::ReadingColors) {
         let Some(drawn) = &self.drawn else { return };
+        let paper = crate::page_colors::paper(colors);
         if let Some(cover) = drawn.cover {
-            content.painter.rect_filled(cover, CornerRadius::ZERO, Color32::WHITE);
+            content.painter.rect_filled(cover, CornerRadius::ZERO, paper);
         }
         if drawn.fill {
-            content.painter.rect_filled(drawn.paper, CornerRadius::ZERO, Color32::WHITE);
+            content.painter.rect_filled(drawn.paper, CornerRadius::ZERO, paper);
         }
-        content.painter.galley(drawn.origin, Arc::clone(&drawn.galley), Color32::BLACK);
+        content.painter.galley(drawn.origin, crate::page_colors::galley(colors, Arc::clone(&drawn.galley)), Color32::BLACK);
     }
 
     pub(crate) fn finish_draft(&mut self, added: &[Added]) -> Option<Edit> {

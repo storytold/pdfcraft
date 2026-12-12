@@ -1266,6 +1266,7 @@ fn editor_session(
     // tool bars (#3061).
     let page_clip = xf.rect.intersect(geo.viewport);
     let ctx = ui.ctx().clone();
+    let colors = session.shown_colors;
     let ed = session.line_editor.as_mut()?;
     // Reproject the source box every frame. The page may have been zoomed, scrolled or rotated
     // while the format panel was open.
@@ -1273,13 +1274,13 @@ fn editor_session(
     ed.max_width = ed.rect.width();
     let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
-    let text_color = color32(ed.look.color);
+    let text_color = crate::page_colors::text(colors, color32(ed.look.color));
     // A one-row draft grows toward the page's right edge.
     let room = (xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width());
     // The layout in the paragraph's source faces, and the cover under the editor until the textless
     // page is ready.
     let cover = ed.has_changes() && !background_ready;
-    let laid = ParagraphCover::new(doc, ed, scale, room, draft_rect, cover).show_at(ui, page_clip);
+    let laid = ParagraphCover::new(doc, ed, scale, room, draft_rect, cover.then_some(colors)).show_at(ui, page_clip);
     let (faces, width, live) = (laid.faces, laid.width, laid.live);
     let frame = [rect_path(doc_rect(&body.view, live.expand(2.0)))];
     let _ = SelectionOutline::solid(tl!("Text editing line").to_string(), &frame).show_at(ui, page_clip);
@@ -1305,6 +1306,7 @@ fn editor_session(
         (output, host.galley())
     };
     ed.selection = Some(selection);
+    let galley = crate::page_colors::galley(colors, galley);
     if ed.has_changes() {
         ParagraphText::new(origin, Arc::clone(&galley), text_color).show_at(ui, page_clip);
     }

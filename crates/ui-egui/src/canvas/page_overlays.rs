@@ -764,11 +764,13 @@ pub(crate) struct PageDraft<'a> {
     #[common]
     common: Common,
     content: &'a crate::content_ui::ContentView,
+    colors: pdfcraft_render::ReadingColors,
 }
 
 impl<'a> PageDraft<'a> {
-    pub(crate) fn new(content: &'a crate::content_ui::ContentView) -> Self {
-        Self { common: Common::new(), content }
+    /// The draft in `content`, in the colours the page shows.
+    pub(crate) fn new(content: &'a crate::content_ui::ContentView, colors: pdfcraft_render::ReadingColors) -> Self {
+        Self { common: Common::new(), content, colors }
     }
 }
 
@@ -797,7 +799,7 @@ impl Component for PageDraft<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let content = ui.content_painter(cx);
-        self.content.paint_draft(&content);
+        self.content.paint_draft(&content, self.colors);
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {

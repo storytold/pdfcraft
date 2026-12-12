@@ -232,3 +232,35 @@ fn reading_colours_seed_on_open() {
         assert_eq!(h.state().session.reading_colors(view.id), Some(ReadingColors::default()));
     }
 }
+
+/// The title bar's Dark PDF pages button switches every document, open or opened later; the choice
+/// and how dark pages look survive a restart, and an unknown name in the settings keeps the default.
+#[test]
+fn dark_pdf_pages_toggle_applies_to_every_document_and_is_saved() {
+    use pdfcraft_render::{DarkImages, DarkPages, DarkPalette};
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf()).expect("opens");
+        app
+    });
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Dark PDF pages").click();
+    h.run_steps(3);
+    let first = h.state().views[0].id;
+    assert_eq!(h.state().session.dark_pages(first), Some((true, DarkPages::default())), "the open document follows");
+    let style = DarkPages { palette: DarkPalette::Sepia, images: DarkImages::Recolour };
+    h.state_mut().set_dark_pages(true, style);
+    h.state_mut().open_bytes(&egui::Context::default(), "later.pdf", None, pdf()).expect("opens");
+    let later = h.state().views[1].id;
+    assert_eq!(h.state().session.dark_pages(later), Some((true, style)), "a document opened later starts dark");
+    assert!(h.state().session.get(first).is_some_and(|doc| doc.can_undo().is_none()), "the document itself is unchanged");
+
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!((restored.dark_pages, restored.dark_style), (true, style));
+    let mut fresh = crate::control::new_app();
+    fresh.apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"dark_pages": true, "dark_pages_palette": "night"}"#).0);
+    assert_eq!((fresh.dark_pages, fresh.dark_style), (true, DarkPages::default()));
+}

@@ -122,6 +122,17 @@ impl PdfCraftApp {
         }
     }
 
+    /// Dark PDF pages on or off in every document, drawn as `style` says. Display only: a reading
+    /// preset wins while it is on, and files, exports and printouts keep their colours.
+    pub fn set_dark_pages(&mut self, on: bool, style: pdfcraft_render::DarkPages) {
+        (self.dark_pages, self.dark_style) = (on, style);
+        for view in &mut self.views {
+            if self.session.set_dark_pages(view.id, on, style) {
+                view.invalidate_content();
+            }
+        }
+    }
+
     /// Today in `fmt` (or Preferences ▸ Date format), with month and weekday names in the date
     /// language, or the interface language when it follows that.
     pub fn date_text(&self, fmt: Option<&str>) -> Result<String, String> {
@@ -202,6 +213,9 @@ impl PdfCraftApp {
         };
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
+            dark_pages: Some(self.dark_pages),
+            dark_pages_palette: Some(self.dark_style.palette.name().to_owned()),
+            dark_pages_images: Some(self.dark_style.images.name().to_owned()),
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
@@ -550,6 +564,14 @@ impl PdfCraftApp {
     fn apply_view(&mut self, v: &settings::View) {
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
+        }
+        self.dark_pages = v.dark_pages.unwrap_or(self.dark_pages);
+        // Settings are untrusted: an unknown name keeps the default.
+        if let Some(palette) = v.dark_pages_palette.as_deref().and_then(|name| pdfcraft_render::DarkPalette::parse(name).ok()) {
+            self.dark_style.palette = palette;
+        }
+        if let Some(images) = v.dark_pages_images.as_deref().and_then(|name| pdfcraft_render::DarkImages::parse(name).ok()) {
+            self.dark_style.images = images;
         }
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
