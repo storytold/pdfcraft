@@ -1,5 +1,7 @@
 use super::settings::{self, PdfCraftSettings};
-use super::{PdfCraftApp, RedactPrefs, Session, actions_ui, canvas, combine_ui, fill_sign, i18n, print_paper, print_ui, stamps_ui, ui_scale};
+use super::{
+    PdfCraftApp, RedactPrefs, Session, actions_ui, canvas, combine_ui, export_ui, fill_sign, i18n, print_paper, print_ui, stamps_ui, ui_scale,
+};
 use craft::theme::ModeChoice;
 use craft::window::policy::TitleBarPref;
 use pdfcraft_engine::print::names as print_names;
@@ -199,6 +201,7 @@ impl PdfCraftApp {
             // Absent is "the text's colour": TOML has no null.
             fill_text_border_color: self.fill_text_default.color,
             redact_prefs: json_text(&self.redact_defaults.to_json()),
+            export_image_dpi: Some(self.export_draft.dpi),
         };
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
@@ -543,6 +546,10 @@ impl PdfCraftApp {
         if let Some(prefs) = parsed(&b.redact_prefs).and_then(|v| RedactPrefs::from_json(&v)) {
             self.redact_prefs = prefs.clone();
             self.redact_defaults = prefs;
+        }
+        // Export to Image's remembered resolution (#9215); a resolution the dialog doesn't offer keeps the default.
+        if let Some(dpi) = b.export_image_dpi.filter(|d| export_ui::IMAGE_DPI.contains(d)) {
+            self.export_draft.dpi = dpi;
         }
     }
 
