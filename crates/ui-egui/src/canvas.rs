@@ -2163,7 +2163,7 @@ struct FrameRequests {
     generation: u64,
 }
 
-/// Opens what a field's menu item picked in view `index`; Properties is handled with the other property requests.
+/// Opens what a field's menu item picked in view `index`.
 fn open_field_menu_pick(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -2172,6 +2172,9 @@ fn open_field_menu_pick(
     form: &[pdfcraft_engine::FormField],
     generation: u64,
 ) {
+    // The menu belongs to the pane it was opened in, which may not be the active one in split view: the dialogs
+    // below act on the active document, so that pane's tab becomes active first, as a click there makes it.
+    app.active = Some(index);
     match pick {
         FieldMenu::Duplicate(name) => crate::dialogs::duplicate_field::open(app, ctx, name),
         FieldMenu::Copies(name, widget) => {
@@ -2182,7 +2185,9 @@ fn open_field_menu_pick(
                 app.reveal_tools();
             }
         }
-        FieldMenu::Properties => {}
+        FieldMenu::Properties(name, widget) => {
+            crate::prepare::dialog::open(app, &name, widget, crate::prepare::FieldTab::General);
+        }
     }
 }
 
