@@ -769,3 +769,58 @@ fn a_visible_timestamp_field_breaks_a_no_changes_certification_whatever_its_subt
         assert_eq!(verdict, Modification::Allowed(vec![super::kind::SIGNATURE]), "{subtype:?} hidden");
     }
 }
+
+/// From review on #7041: Prepare Form can add a signature field under an existing field, which
+/// grows that field's `/Kids`. Signing the new field is signing at P=2, P=3 and after an approval
+/// signature, the parent's growth with it. The parent also gaining another kid, or changing in
+/// another way, is not.
+#[test]
+fn a_signature_field_added_under_an_existing_field_is_signing() {
+    let text = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Parent 5 0 R /V (Ann) /Rect [20 20 120 40] /P 3 0 R >>";
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots [6 0 R]"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+        (5, Row::Obj(0, 0, "<< /T (Group) /Kids [6 0 R] >>")),
+        (6, Row::Obj(0, 0, text)),
+    ]);
+    let other = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Other) /Parent 5 0 R /Rect [20 60 120 80] /P 4 0 R >>";
+    let sig = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /Parent 5 0 R /V 8 0 R /Rect [0 0 0 0] /P 4 0 R >>";
+    let grown = |parent: &str, annots: &str| {
+        let with_range = |a: usize, b: usize, c: usize| {
+            let value = format!(
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> >>"
+            );
+            let page4 = page(annots);
+            let mut rows = vec![
+                (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>")),
+                (4, Row::Obj(0, 0, &page4)),
+                (5, Row::Obj(0, 0, parent)),
+                (7, Row::Obj(0, 0, sig)),
+                (8, Row::Obj(0, 0, &value)),
+            ];
+            // The text field, only where the parent lists it.
+            if parent.contains("9 0 R") {
+                rows.push((9, Row::Obj(0, 0, other)));
+            }
+            signed.clone().revision(&rows)
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    let signing = grown("<< /T (Group) /Kids [6 0 R 7 0 R] >>", "/Annots [7 0 R]");
+    for p in [Some(2), Some(3), None] {
+        assert_eq!(verdict(&signing.open(), signed.open(), p), Modification::Allowed(vec![super::kind::SIGNATURE]), "P={p:?}");
+    }
+    for (what, parent, annots) in [
+        ("a text field added beside it", "<< /T (Group) /Kids [6 0 R 7 0 R 9 0 R] >>", "/Annots [7 0 R 9 0 R]"),
+        ("the parent restyled", "<< /T (Group) /DA (/Helv 30 Tf 0 g) /Kids [6 0 R 7 0 R] >>", "/Annots [7 0 R]"),
+        ("the signed kid dropped", "<< /T (Group) /Kids [7 0 R] >>", "/Annots [7 0 R]"),
+    ] {
+        for p in [Some(2), Some(3), None] {
+            let verdict = verdict(&grown(parent, annots).open(), signed.open(), p);
+            assert!(matches!(verdict, Modification::Disallowed(_)), "{what}, P={p:?}: {verdict:?}");
+        }
+    }
+}

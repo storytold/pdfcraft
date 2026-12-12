@@ -6,7 +6,7 @@
 //! | Operation | Levels | May touch |
 //! |---|---|---|
 //! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I` and `/TI`; rich text `/RV` only removed); its widgets' `/AS`, appearance and undrawn-text mark, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
-//! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags` |
+//! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags`, a parent field's inline `/Kids` gaining only it |
 //! | Add or change a comment | 3, approval | a non-widget, non-link annotation added to a page's `/Annots` (with its appearance and pop-up), an existing one changed, removed, moved or restacked |
 //! | Document timestamp | all | an invisible field, or a standalone dictionary, holding a `/DocTimeStamp` that signs the revision that writes it |
 //! | Validation data | all | the document security store, its data and `/VRI`, only added to |
@@ -135,6 +135,7 @@ pub(super) fn judge_changes(doc: &Document, old: Option<Document>, p: Option<u8>
         exhausted: false,
     };
     r.sign_and_stamp();
+    r.field_parents();
     r.fill();
     r.form();
     r.form_resources();
@@ -251,6 +252,34 @@ impl Recogniser<'_> {
             } else if c.before.is_none() && super::validate::is_doc_timestamp(d) && self.signs_its_own_revision(c.num, d) {
                 self.claim(c.num, Op::Timestamp);
             }
+        }
+    }
+
+    /// A signed field whose inline `/Kids` gained one kid, a signature field added under it with
+    /// its signature (Prepare Form adds `Group.Sig` under `Group`): claimed by that signing. Any
+    /// other change to the parent, a kid dropped or reordered, more than one kid added, or an
+    /// indirect `/Kids` array is not (review of #7041).
+    fn field_parents(&mut self) {
+        let doc = self.doc;
+        let mut found = Vec::new();
+        for c in &self.seen.changes {
+            let (Some(b), Some(d)) = (c.before.as_deref().and_then(Object::as_dict), c.now.as_dict()) else { continue };
+            if !same_entries(d, b, &[b"Kids"]) {
+                continue;
+            }
+            let (Some(Object::Array(was)), Some(Object::Array(now))) = (b.get(b"Kids"), d.get(b"Kids")) else { continue };
+            let [added] = now.get(was.len()..).unwrap_or_default() else { continue };
+            if !now.iter().zip(was).all(|(n, w)| same_object(n, w)) {
+                continue;
+            }
+            let Some(kid) = added.as_ref() else { continue };
+            let names_parent = doc.get(kid).as_dict().and_then(|k| k.get(b"Parent").and_then(Object::as_ref)).is_some_and(|p| p.num == c.num);
+            if let Some(op) = [Op::Sign, Op::Timestamp].into_iter().find(|op| names_parent && self.claimed_by(kid.num, *op)) {
+                found.push((c.num, op));
+            }
+        }
+        for (num, op) in found {
+            self.claim(num, op);
         }
     }
 
