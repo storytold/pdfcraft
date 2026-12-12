@@ -1379,8 +1379,7 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
     };
     let [x0, y0, x1, y1] = draw;
     let (w, h) = (x1 - x0, y1 - y0);
-    let lw = w.min(h) * 0.12;
-    // The strokes come from `FillMark::strokes`, which a copy's outline draws too.
+    // The strokes and pen come from `FillMark`, which a copy's outline and the tool's preview draw too.
     let path = |mark: crate::FillMark| {
         let ops: Vec<String> = mark
             .strokes(draw)
@@ -1389,16 +1388,17 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             .collect();
         format!("{} S\n", ops.join(" "))
     };
+    let pen = |mark: crate::FillMark| n(mark.pen_width(draw));
     match name {
-        b"PCCheck" => c.push_str(&format!("{}{} w 1 J 1 j\n{}", rg_stroke(col), n(lw), path(crate::FillMark::Check))),
-        b"PCCross" => c.push_str(&format!("{}{} w 1 J\n{}", rg_stroke(col), n(lw), path(crate::FillMark::Cross))),
+        b"PCCheck" => c.push_str(&format!("{}{} w 1 J 1 j\n{}", rg_stroke(col), pen(crate::FillMark::Check), path(crate::FillMark::Check))),
+        b"PCCross" => c.push_str(&format!("{}{} w 1 J\n{}", rg_stroke(col), pen(crate::FillMark::Cross), path(crate::FillMark::Cross))),
         b"PCDot" => {
-            let r = w.min(h) * 0.3;
+            let r = crate::FillMark::dot_radius(draw);
             c.push_str(&rg(col));
             c.push_str(&ellipse(x0 + w / 2.0 - r, y0 + h / 2.0 - r, x0 + w / 2.0 + r, y0 + h / 2.0 + r));
             c.push_str("f\n");
         }
-        b"PCLine" => c.push_str(&format!("{}{} w 1 J\n{}", rg_stroke(col), n(h.clamp(0.5, 2.0)), path(crate::FillMark::Line))),
+        b"PCLine" => c.push_str(&format!("{}{} w 1 J\n{}", rg_stroke(col), pen(crate::FillMark::Line), path(crate::FillMark::Line))),
         other => {
             // Only stamps PdfCraft made: others keep their own artwork.
             if !matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) {
