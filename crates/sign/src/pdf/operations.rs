@@ -5,7 +5,7 @@
 //!
 //! | Operation | Levels | May touch |
 //! |---|---|---|
-//! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I`); its widgets' `/AS` and appearance, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
+//! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I` and `/TI`; rich text `/RV` only removed); its widgets' `/AS`, appearance and undrawn-text mark, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
 //! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags` |
 //! | Add or change a comment | 3, approval | a non-widget, non-link annotation added to a page's `/Annots` (with its appearance and pop-up), an existing one changed, removed, moved or restacked |
 //! | Document timestamp | all | an invisible field, or a standalone dictionary, holding a `/DocTimeStamp` that signs the revision that writes it |
@@ -21,8 +21,8 @@
 //! silent pass.
 
 use super::changes::{
-    Change, Inherited, Observed, acroform, annot_refs, gains_signature, inherited, is_signature_field, lost_entries, note, observe, only_grew,
-    perms_changed, refs, same_entries, same_entry, same_object, signed_revision, stored_at, with_resolved,
+    Change, Inherited, Observed, acroform, annot_refs, gains_signature, inherited, is_signature_field, lost_entries, note, observe, only_changed,
+    only_grew, perms_changed, refs, same_entries, same_entry, same_object, signed_revision, stored_at, with_resolved,
 };
 use super::locks::{LockScope, Locked};
 use super::types::{Modification, kind};
@@ -276,7 +276,10 @@ impl Recogniser<'_> {
                         // Judged already: a new value, and only the value and its appearance changed.
                         true
                     } else {
-                        (b.contains(b"FT") || (b.contains(b"T") && b.contains(b"Kids"))) && same_entries(d, b, &[b"V", b"I"])
+                        // A field's value, with the list box's selected indices and the row it
+                        // scrolls to (`/TI`), or with its rich text dropped (`/RV`), as PdfCraft's
+                        // own fill writes them (review of #7041).
+                        (b.contains(b"FT") || (b.contains(b"T") && b.contains(b"Kids"))) && only_changed(d, b, &[b"V", b"I", b"TI", b"RV"])
                     }
                 }
                 _ => false,

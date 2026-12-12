@@ -1031,12 +1031,15 @@ pub(super) fn stored_at(doc: &Document, num: u32) -> Vec<usize> {
 /// new indices without a new value, is a change to the annotation (#6756).
 fn widget_change(doc: &Document, old: &Document, memo: &Memo, d: &Dict, before: &Dict) -> &'static str {
     let fill_keys: &[&[u8]] = &[b"V", b"I", b"AS", b"AP", b"TI", b"RV", pdfcraft_fonts::UNDRAWN_MARK];
+    if only_changed(d, before, fill_keys) && value_changed(doc, old, memo, d, before) { kind::FORM_FILL } else { kind::COMMENTS }
+}
+
+/// Whether the field or widget `d` differs from `before` (as signed) in nothing but `keys`, and
+/// in `/RV` (when `keys` names it) only by losing it: a fill replaces rich text with its plain
+/// value, but new rich text, which a viewer may show instead of the value, is no fill.
+pub(super) fn only_changed(d: &Dict, before: &Dict, keys: &[&[u8]]) -> bool {
     let rich_text_kept_or_dropped = !d.contains(b"RV") || same_entry(d.get(b"RV"), before.get(b"RV"));
-    if same_entries(d, before, fill_keys) && rich_text_kept_or_dropped && value_changed(doc, old, memo, d, before) {
-        kind::FORM_FILL
-    } else {
-        kind::COMMENTS
-    }
+    same_entries(d, before, keys) && rich_text_kept_or_dropped
 }
 
 #[cfg(test)]

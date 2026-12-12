@@ -409,3 +409,46 @@ fn pdfcrafts_own_fill_keeps_a_p2_certification() {
     });
     assert_refused("rich text written with a new value", &rich, kind::COMMENTS);
 }
+
+/// A rich-text field (5) and a list box of twenty options (7), each a field of its own with one
+/// widget (6 and 8) on page 3, drawn in Helvetica.
+fn separate_widget_form() -> Vec<u8> {
+    let options: String = (0..20).map(|i| format!("(o{i}) ")).collect();
+    write_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 9 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [6 0 R 8 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>",
+        "<< /FT /Tx /Ff 33554432 /T (Note) /DA (/Helv 10 Tf 0 g) /V (old) /RV (<body><p>old</p></body>) /Kids [6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 200 200 220] /P 3 0 R >>",
+        &format!("<< /FT /Ch /T (Pick) /DA (/Helv 12 Tf 0 g) /Opt [{options}] /V (o0) /I [0] /Kids [8 0 R] >>"),
+        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [20 240 120 282] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+/// From review on #7041: filling a field whose widget is an object of its own through PdfCraft's
+/// own fill drops the field's rich text (`/RV`) or scrolls a list box (`/TI`) on the field itself.
+/// That is a form fill under P=2, P=3 and an approval signature.
+#[test]
+fn pdfcrafts_own_fill_of_a_field_with_its_own_widget_keeps_earlier_signatures() {
+    use pdfcraft_forms::{FieldValue, set_value};
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let entry = |bytes: &[u8], num: u32, key: &[u8]| open(bytes).get(r(num)).as_dict().and_then(|d| d.get(key).cloned());
+    for certify in [Some(2), Some(3), None] {
+        let opts =
+            SignOptions { page: 1, rect: Some([20.0, 20.0, 220.0, 60.0]), date: "D:20261002120000+01'00'".into(), certify, ..SignOptions::default() };
+        let signed = pdfcraft_sign::sign(&open(&separate_widget_form()), &id, &opts).unwrap();
+        for (name, num, value, key, written) in
+            [("Note", 5, FieldValue::Text("new".into()), b"RV", false), ("Pick", 7, FieldValue::Choice(vec!["o15".into()]), b"TI", true)]
+        {
+            let filled = edit_after(&signed, |doc| set_value(doc, name, &value).unwrap());
+            let what = format!("{certify:?}, {name}, /{}", String::from_utf8_lossy(key));
+            assert_eq!(entry(&filled, num, key).is_some(), written, "{what} after the fill");
+            assert_ne!(entry(&filled, num, key), entry(&signed, num, key), "{what} unchanged");
+            let s = signatures(&open(&filled), &filled, &trust).into_iter().find(|s| s.signed).unwrap();
+            assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "{what}");
+        }
+    }
+}
