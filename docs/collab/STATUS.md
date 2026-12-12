@@ -6603,3 +6603,34 @@ Next: attach the desktop host and the HTTP cabinet in the app's `room_tick` behi
 feature; move the pin to the merge commit when `#8139` lands (still OPEN). The fork `ci.yml`
 dispatch answered `422 Actions has been disabled` (one attempt this pass), so the host gate above
 is the evidence.
+
+## Increment 1.24: the desktop room in the app's `room_tick` (2026-12-12)
+
+`crates/collab-adapter/src/hosted.rs` is the room a window owns: `HostConfig` reads
+`PDFCRAFT_COLLAB_LISTEN` (unset = feature off), `_FILE`, `_DATA`, `PDFCRAFT_CABINET_URL` and the
+optional `_TOKEN`; `HostedRoom::open` binds `SocketHost` first, builds `HttpCabinet` and opens the
+`RoomLoop` from the window's bytes as the seed, and `pump` runs the 1.21 loop on the room's own
+clock. `conflict`/`pending`/`poisoned`/`version`/`peers` are the window's facts; a `fileId` is
+slugged into one directory, so it cannot name a path outside the data folder. A reopened directory
+keeps its committed base and ignores the new seed, like the daemon's restart.
+
+The app wires it behind a new `collab` feature (off by default, passed through by
+`apps/pdfcraft`): `DocView::hosted` + `attach_hosted_room`/`hosted_room`/`hosted_address`, and
+`PdfCraftApp::room_tick` → `hosted_room_tick`, which reads the environment once, opens the active
+document's room once from `Session::save_full_bytes`, then pumps every hosted room per frame; the
+cabinet's `409` lands in `save_conflict`, an open failure in `hosted_error` (no per-frame retry).
+Without the feature no field, socket or frame cadence exists. The window's own edits are not
+submitted into the room yet — the next increment's replica path; document it in the PR.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`) on the merged head: fmt and
+`metadata --locked` clean, adapter 94/94, `clippy` `-D warnings` for the adapter (`--all-targets`)
+and for ui-egui with `--features collab` (`--all-targets`), wasm32 check of the adapter, `cargo
+xtask layers` 40 crates OK. ui-egui `it` 1734/1734 with `--features collab` (9 ignored, 1743
+cases), two of them the new `hosted` cases driving `room_tick` against a real loopback socket and
+cabinet stub. Drift `origin/main` `f9578e1e8` (7) merged as `9ce4c57ab`, `0` behind; `.github`
+kept as truth, the `bd573ed6` pin untouched. The fork `ci.yml` dispatch answered `422 Actions has
+been disabled` (one attempt this pass), so the host gate is the evidence. Truth
+`collab/integration`, PR `copoka/pdfcraft#2` (#9753, head `feat/collab-adapter-projection`).
+
+Next: submit the window's own edits into the hosted room (1.15's replica over `HostDriver`), then
+the pin move when `#8139` lands (still OPEN).
