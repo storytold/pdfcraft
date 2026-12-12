@@ -78,10 +78,12 @@ pub(super) fn text_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value
     });
 }
 
-/// A labelled multi-line field for script text: monospaced, and Tab types a tab.
-pub(super) fn code_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut String, lines: usize) {
+/// A labelled multi-line field for script text: monospaced, and Tab types a tab. It starts `lines` tall and grows
+/// with its text to `max_lines`, then scrolls inside, so a long script cannot push the dialog's buttons off screen
+/// (#7294).
+pub(super) fn code_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut String, lines: usize, max_lines: usize) {
     Field::new(label.to_owned()).id_salt(salt).show(ui, |ui, _| {
-        TextField::new(label.to_owned(), Bind::bound(&mut *value)).lines(lines).mono().tab_inserts(true).show(ui);
+        TextField::new(label.to_owned(), Bind::bound(&mut *value)).lines(lines).max_lines(max_lines).mono().tab_inserts(true).show(ui);
     });
 }
 

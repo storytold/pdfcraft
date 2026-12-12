@@ -208,7 +208,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     });
     let a = &mut d.new_action;
     if a.kind == 0 {
-        code_row(ui, "action-text", tl!("Script:"), &mut a.text, 3);
+        code_row(ui, "action-text", tl!("Script:"), &mut a.text, 3, SCRIPT_LINES);
     } else {
         let hint = match a.kind {
             1 => "https://…",
@@ -371,8 +371,8 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     }
 }
 
-/// The most lines the script box grows to before its text scrolls inside it: about the 180 points production's box
-/// stopped at. Without it a long script would grow the box past what any layout can show.
+/// The most lines a script box (Calculate's custom script, an Actions script) grows to before its text scrolls
+/// inside it: about the 180 points production's box stopped at. Without it a long script would grow the box past what any layout can show.
 const SCRIPT_LINES: usize = 10;
 
 /// The custom calculation script's box, with the 256 KiB rule on what it edits.
