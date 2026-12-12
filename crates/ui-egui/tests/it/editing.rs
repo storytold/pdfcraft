@@ -5324,29 +5324,36 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
     ed.focus = true;
     h.run_steps(1);
 
-    // Click Superscript: "1" becomes "¹"
+    // Click Superscript: "1" is raised and smaller, and stays a "1" (#8588).
     assert!(h.query_all_by_label("Format text").next().is_some(), "the Format text section shows");
     let btn = h.get_by_role_and_label(Role::Button, "Superscript");
     btn.click();
     h.run_steps(4);
 
+    let one = |h: &Harness<'_, pdfcraft_ui_egui::PdfCraftApp>| {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let lines = doc.text_lines(0);
+        let page = lines.iter().find(|l| l.text.contains("Page")).map(|l| l.size).unwrap();
+        let one = lines.iter().find(|l| l.text.trim() == "1" || l.text.ends_with('1')).unwrap();
+        (doc.text_blocks(0)[0].text.clone(), one.rise(), one.size, page)
+    };
     let s = h.state();
-    let doc = s.session.get(s.views[0].id).unwrap();
-    assert_eq!(doc.can_undo(), Some("Edit text"));
-    assert_eq!(doc.text_blocks(0)[0].text, "Page ¹");
+    assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), Some("Edit text"));
+    let (text, rise, size, page) = one(&h);
+    assert_eq!(text, "Page 1");
+    assert!(rise > 0.0 && size < page, "raised and smaller: rise {rise}, size {size}, around it {page}");
 
-    // Select "¹" in "Page ¹" to toggle it back:
+    // Select the "1" again: the button shows it raised, and pressing it lowers it back.
     let ed = h.state_mut().views[0].session.line_editor.as_mut().unwrap();
-    ed.selection = Some(craft::text::ui::editor::TextSelection::new(5, 7));
+    ed.selection = Some(craft::text::ui::editor::TextSelection::new(5, 6));
     ed.focus = true;
     h.run_steps(1);
-
-    // Click Superscript again: "¹" toggles back to "1"
     h.get_by_role_and_label(Role::Button, "Superscript").click();
     h.run_steps(4);
-    let s2 = h.state();
-    let doc2 = s2.session.get(s2.views[0].id).unwrap();
-    assert_eq!(doc2.text_blocks(0)[0].text, "Page 1");
+    let (text, rise, size, page) = one(&h);
+    assert_eq!(text, "Page 1");
+    assert!(rise.abs() < 1e-6 && (size - page).abs() < 1e-6, "back on the baseline: rise {rise}, size {size}");
 
     // Subscript toggle in added text:
     h.state_mut().views[0].session.line_editor = None;

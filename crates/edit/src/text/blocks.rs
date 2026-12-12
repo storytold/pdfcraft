@@ -560,4 +560,7 @@ pub struct RangeStyle {
     pub underline: Option<bool>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
+    /// Text rise (`Ts`, §9.3.7) in points, positive up: the range draws on a raised or lowered
+    /// baseline, as superscript or subscript, with its characters and font unchanged.
+    pub rise: Option<f64>,
 }

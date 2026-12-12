@@ -1011,45 +1011,55 @@ impl Automation {
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
-    /// of its editor text, written as `text_edit` writes the paragraph.
+    /// of its editor text, written as `text_edit` writes the paragraph: a raised or lowered run
+    /// (`mode` "rise", the default) or the Unicode forms of its characters ("characters").
     fn text_script(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::text_script::{Script, toggle};
+        use pdfcraft_engine::text_script::{Runs, Script, ScriptRatios, toggle};
         let name = a.str("script")?;
         let script = match name {
             "superscript" => Script::Super,
             "subscript" => Script::Sub,
             other => return Err(ToolError::InvalidArgs(format!("unknown script {other:?} (superscript, subscript)"))),
         };
+        let characters = match a.opt_str("mode")?.unwrap_or("rise") {
+            "rise" => false,
+            "characters" => true,
+            other => return Err(ToolError::InvalidArgs(format!("unknown mode {other:?} (rise, characters)"))),
+        };
+        let defaults = ScriptRatios::default();
+        let ratios = ScriptRatios::new(
+            a.opt_num("size_ratio")?.unwrap_or(defaults.size),
+            a.opt_num("superscript_rise")?.unwrap_or(defaults.superscript_rise),
+            a.opt_num("subscript_drop")?.unwrap_or(defaults.subscript_drop),
+        )
+        .ok_or_else(|| ToolError::InvalidArgs("size_ratio must be in (0, 1], superscript_rise and subscript_drop in [0, 1]".into()))?;
         let page = self.page(a)?;
         let k = a.int("paragraph")?;
-        let text = {
+        let (block, lines) = {
             let doc = self.doc(a)?;
             let blocks = doc.text_blocks(page);
             let index = self.paragraph_index(doc.id, page, k, &blocks)?;
-            blocks.get(index).map(|b| b.editor_text.clone()).ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?
+            let block = blocks.get(index).cloned().ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range")))?;
+            (block, doc.text_lines(page))
         };
-        let range = match a.opt_ints("range")? {
-            None => None,
-            Some(r) => {
-                let bounds = match r.as_slice() {
-                    [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
-                    _ => None,
-                };
-                let range = bounds
-                    .map(|(start, end)| start..end)
-                    .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-                let Some(range) = range else {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "range must be [start, end]: UTF-8 byte offsets of the paragraph's editor_text (from text_paragraphs) with start < end <= {}, on character boundaries",
-                        text.len()
-                    )));
-                };
-                Some(range)
-            }
+        let text = block.editor_text.as_str();
+        let range = script_range(a, text)?;
+        // Hidden text (an OCR layer over a scan) stays as it is: either mode rewrites the paragraph,
+        // which draws it, so its words would land on the page over the scanned ones. A line that
+        // starts visible can continue hidden, so any hidden run refuses, not only a hidden block.
+        if block.invisible || block.lines.iter().any(|&i| lines.get(i).is_some_and(|l| l.hides())) {
+            return Err(ToolError::InvalidArgs(format!(
+                "the paragraph contains hidden text (rendering mode 3, as an OCR layer over a scan is written): {name} would draw it on the page, so it was left unchanged; text_edit rewrites it if drawing it is what you want"
+            )));
+        }
+        let args = if characters {
+            let (toggled, _) = toggle(text, range.as_ref(), script)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled })
+        } else {
+            let ranges = rise_ranges(Runs::of(&block, &lines).with_ratios(ratios), range.as_ref(), script, name)?;
+            json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": text, "ranges": ranges })
         };
-        let (toggled, _) = toggle(&text, range.as_ref(), script)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("nothing to change: no character of the text has a {name} form")))?;
-        let args = json!({ "doc": a.get("doc"), "page": a.get("page"), "paragraph": k, "text": toggled });
         let mut out = match self.call("text_edit", &args)?.into_iter().next() {
             Some(Content::Json(out)) => out,
             _ => json!({}),
@@ -1057,6 +1067,70 @@ impl Automation {
         out["script"] = json!(name);
         Ok(out)
     }
+}
+
+/// `text_script`'s optional `range`: a byte range of the paragraph's editor `text`, on
+/// character boundaries.
+fn script_range(a: &Args, text: &str) -> Result<Option<std::ops::Range<usize>>> {
+    Ok(match a.opt_ints("range")? {
+        None => None,
+        Some(r) => {
+            let bounds = match r.as_slice() {
+                [start, end] => usize::try_from(*start).ok().zip(usize::try_from(*end).ok()),
+                _ => None,
+            };
+            let range = bounds
+                .map(|(start, end)| start..end)
+                .filter(|r| r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+            let Some(range) = range else {
+                return Err(ToolError::InvalidArgs(format!(
+                    "range must be [start, end]: UTF-8 byte offsets of the paragraph's editor_text (from text_paragraphs) with start < end <= {}, on character boundaries",
+                    text.len()
+                )));
+            };
+            Some(range)
+        }
+    })
+}
+
+/// `text_script`'s raised or lowered runs for `range` (the whole paragraph when `None`), as
+/// `text_edit` style ranges; refused when the text would not read as off the baseline.
+fn rise_ranges(
+    runs: pdfcraft_engine::text_script::Runs<'_>,
+    range: Option<&std::ops::Range<usize>>,
+    script: pdfcraft_engine::text_script::Script,
+    name: &str,
+) -> Result<Vec<Value>> {
+    use pdfcraft_engine::text_script::{MIN_SCRIPT_SHIFT, Script};
+    // A run drawn smaller on the baseline reads as plain text, so the next call would shrink
+    // it again. Clearing text already in `script` does not use the distance.
+    if runs.script(range) != Some(script) && runs.ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
+        let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
+        return Err(ToolError::InvalidArgs(format!(
+            "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a run on the baseline does not read as {name}"
+        )));
+    }
+    if runs.too_small(range, script) {
+        return Err(ToolError::InvalidArgs(format!(
+            "the text is too small to draw as {name}: its run would move too little to read as off the baseline"
+        )));
+    }
+    let ranges: Vec<Value> = runs
+        .rise_ranges(range, script)
+        .into_iter()
+        .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
+        .collect();
+    if ranges.is_empty() {
+        return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
+    }
+    if ranges.len() > crate::json::MAX_STYLE_RANGES {
+        return Err(ToolError::InvalidArgs(format!(
+            "the range has {} runs of different sizes, more than the {} one edit can style: choose a shorter range",
+            ranges.len(),
+            crate::json::MAX_STYLE_RANGES
+        )));
+    }
+    Ok(ranges)
 }
 
 impl Automation {

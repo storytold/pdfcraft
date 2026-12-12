@@ -27,5 +27,6 @@ mod redact_text_after_q;
 mod render_warnings;
 mod suggest_outline;
 mod text_copy;
+mod text_rise;
 mod timesheet_compat;
 mod unreadable_objects;

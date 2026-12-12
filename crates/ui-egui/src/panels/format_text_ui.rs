@@ -188,11 +188,11 @@ impl Target {
         match self {
             Target::Paragraph(ed) => {
                 let selection = ed.selection.as_ref().map(|s| crate::edit_text_ui::selected_bytes(&ed.text, s));
-                Some(Paragraphs { text: &ed.text, selection, tidy: false })
+                Some(Paragraphs { text: &ed.text, script: ed.script(), selection, tidy: false })
             }
             Target::Draft(draft) => {
                 let selection = draft.selection.as_ref().map(|s| crate::edit_text_ui::selected_bytes(&draft.text, s));
-                Some(Paragraphs { text: &draft.text, selection, tidy: true })
+                Some(Paragraphs { text: &draft.text, script: characters_script(&draft.text, selection.as_ref()), selection, tidy: true })
             }
             Target::Added { .. } | Target::Armed(_) => None,
         }
@@ -209,6 +209,14 @@ pub(crate) struct Paragraphs<'a> {
     /// own. An edited paragraph's alignment is only guessed from where its rows sit: its rows keep
     /// every alignment set.
     pub tidy: bool,
+    /// The script the selection (all of the text without one) is in: an edited paragraph's runs
+    /// are raised or lowered by text rise, added text has the Unicode forms.
+    pub script: Option<Script>,
+}
+
+/// The script the characters of `text` in `selection` are in, as Unicode forms.
+fn characters_script(text: &str, selection: Option<&std::ops::Range<usize>>) -> Option<Script> {
+    [Script::Super, Script::Sub].into_iter().find(|s| pdfcraft_engine::text_script::is_in(text, selection, *s))
 }
 
 impl Paragraphs<'_> {
@@ -321,10 +329,10 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
     character.faux_bold = fmt.map_or(Some(look.bold && styleable), |f| f.bold);
     character.faux_italic = fmt.map_or(Some(look.italic && styleable), |f| f.italic);
     character.underline = Some(extras.is_some_and(|e| e.underline));
-    character.position = Some(match &paragraphs {
-        Some(p) if pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), Script::Super) => BaselinePosition::Superscript,
-        Some(p) if pdfcraft_engine::text_script::is_in(p.text, p.selection.as_ref(), Script::Sub) => BaselinePosition::Subscript,
-        _ => BaselinePosition::Normal,
+    character.position = Some(match paragraphs.as_ref().and_then(|p| p.script) {
+        Some(Script::Super) => BaselinePosition::Superscript,
+        Some(Script::Sub) => BaselinePosition::Subscript,
+        None => BaselinePosition::Normal,
     });
     character.horizontal_scale = Some(extras.map_or(100.0, |e| e.scale as f32));
     character.char_spacing = Some(extras.map_or(look.char_spacing, |e| e.char_spacing) as f32);
@@ -575,11 +583,11 @@ fn step(look: &mut AddedText, extras: Option<&mut Extras>, paragraphs: Option<&P
             }
             CharacterChange::Position(position) => {
                 let paragraphs = paragraphs?;
-                let on = |script| pdfcraft_engine::text_script::is_in(paragraphs.text, paragraphs.selection.as_ref(), script);
+                let on = |script| paragraphs.script == Some(script);
                 match position {
                     BaselinePosition::Superscript => Some(Special::Script(Script::Super)),
                     BaselinePosition::Subscript => Some(Special::Script(Script::Sub)),
-                    // Pressing the pressed one: back to plain characters.
+                    // Pressing the pressed one: back to the baseline (or to plain characters).
                     _ if on(Script::Super) => Some(Special::Script(Script::Super)),
                     _ if on(Script::Sub) => Some(Special::Script(Script::Sub)),
                     _ => None,
@@ -732,11 +740,8 @@ pub(crate) fn apply(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, tar
             let mut toggled = None;
             let mut actions = AddedFontAction::default();
             for change in &changes {
-                let paragraphs = Paragraphs {
-                    text: &draft.text,
-                    selection: draft.selection.as_ref().map(|s| crate::edit_text_ui::selected_bytes(&draft.text, s)),
-                    tidy: true,
-                };
+                let selection = draft.selection.as_ref().map(|s| crate::edit_text_ui::selected_bytes(&draft.text, s));
+                let paragraphs = Paragraphs { text: &draft.text, script: characters_script(&draft.text, selection.as_ref()), selection, tidy: true };
                 match step(&mut style, None, Some(&paragraphs), change) {
                     Some(Special::Script(script)) => {
                         let mut next = toggled.take().unwrap_or_else(|| (*draft).clone());
@@ -806,7 +811,7 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
     for change in changes {
         let special = {
             let selection = ed.selection.as_ref().map(|s| crate::edit_text_ui::selected_bytes(&ed.text, s));
-            let paragraphs = Paragraphs { text: &ed.text, selection, tidy: false };
+            let paragraphs = Paragraphs { text: &ed.text, script: ed.script(), selection, tidy: false };
             step(&mut ed.look, Some(&mut ed.extras), Some(&paragraphs), change)
         };
         match special {
@@ -814,7 +819,7 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
                 ed.choose_size(size);
                 changed = true;
             }
-            Some(Special::Script(script)) => changed |= crate::edit_text_ui::toggle_script(&mut ed.text, &mut ed.selection, script),
+            Some(Special::Script(script)) => changed |= ed.toggle_rise(script),
             Some(Special::Font(pick)) => match pick {
                 FontPick::KeepSource => {
                     ed.keep_source_font();
@@ -957,7 +962,7 @@ mod tests {
 
     #[test]
     fn a_paragraph_family_alignment_pick_follows_the_selection() {
-        let at = |text: &'static str, selection: Option<Range<usize>>, tidy| Paragraphs { text, selection, tidy };
+        let at = |text: &'static str, selection: Option<Range<usize>>, tidy| Paragraphs { text, selection, tidy, script: None };
         let fresh = || AddedText { align: TextAlign::Left, ..Default::default() };
 
         // A caret sets the box's alignment and clears the paragraphs' own.
