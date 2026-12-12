@@ -89,6 +89,14 @@ pub trait Scripts {
     /// Run `script` for `event` on `target`, whose value is `value`; `fields` is the whole form.
     fn run(&mut self, event: FieldEvent, script: &str, target: &Field, value: &str, fields: &[Field], doc: &Document) -> ScriptResult;
 
+    /// Run `script`, `target`'s Keystroke script, as its value changes (`event.willCommit`
+    /// false): `value` is the value before the change, and `change` the item going in, its text
+    /// (`event.change`) and its export value (`event.changeEx`) (#8688). Without a script engine
+    /// nothing runs.
+    fn run_change(&mut self, _script: &str, _target: &Field, value: &str, _change: (&str, &str), _fields: &[Field], _doc: &Document) -> ScriptResult {
+        ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None }
+    }
+
     /// [`Self::run`] again for an appearance, with dates written in English names (`util.printd`)
     /// because no font of the field can draw the date language's (#5303); what it logs was
     /// already logged by the first run. `None` when it can't: no English dates here, or the
@@ -141,6 +149,24 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         v = r.value;
     }
     Ok((v, refresh_field))
+}
+
+/// Run a choice field's Keystroke script for a pick before it is committed (`event.willCommit`
+/// false), as Acrobat does when an item is chosen: `change` is the item's text and `change_ex`
+/// its export value (#8688). Applies what the script changed in other fields; `rc = false`
+/// refuses the pick. Returns whether the script changed `f` itself, which is then read again.
+pub(crate) fn pick(doc: &mut Document, f: &Field, change: &str, change_ex: &str, scripts: &mut dyn Scripts) -> Result<bool, FormError> {
+    let Some(js) = &f.actions.scripts.keystroke else { return Ok(false) };
+    let all = fields(doc);
+    let before = f.value.first().map_or("", String::as_str);
+    let r = scripts.run_change(js, f, before, (change, change_ex), &all, doc);
+    let changed_self = r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
+    apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+    if !r.rc {
+        let message = r.message.unwrap_or_else(|| format!("The value entered does not match the format of the field [ {} ]", f.name));
+        return Err(FormError::Invalid(message));
+    }
+    Ok(changed_self)
 }
 
 /// The text a custom Format script shows for `value`, if the field has one.

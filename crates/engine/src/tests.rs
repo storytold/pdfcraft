@@ -3752,6 +3752,40 @@ event.value = v;",
     assert_eq!(selected, Some(pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Int(1)])));
 }
 
+/// Picking a combo box item runs its Keystroke script before the commit too, with
+/// `event.willCommit` false, `event.change` the item's text, `event.changeEx` its export value and
+/// `event.value` the value before the pick, so a dependent drop-down refills from the export
+/// value; `rc = false` there refuses the pick (#8688).
+#[test]
+fn picking_a_combo_item_runs_its_keystroke_script_before_the_commit() {
+    let (mut s, id) = session_with(1);
+    let combo = |options: &[&str]| NewField::Combo { options: options.iter().map(|o| (*o).into()).collect(), editable: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 250.0, 180.0, 272.0], kind: combo(&["x"]), name: Some("state".into()) }).unwrap();
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 210.0, 180.0, 232.0], kind: combo(&["Fresno"]), name: Some("city".into()) }).unwrap();
+    let kind = NewField::Text { multiline: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 170.0, 180.0, 192.0], kind, name: Some("seen".into()) }).unwrap();
+    s.run_javascript(id, "var f = getField('state'); f.setItems([['California', 'CA'], ['Oregon', 'OR'], ['Nowhere', 'XX']]); f.value = 'CA';", None)
+        .unwrap();
+    let keystroke = "if (!event.willCommit) {\n\
+        if (event.changeEx == 'XX') event.rc = false;\n\
+        getField('seen').value = [event.change, event.changeEx, event.value].join('|');\n\
+        getField('city').setItems(event.changeEx == 'OR' ? ['Portland', 'Salem'] : ['Fresno']);\n\
+    }";
+    s.apply(id, Edit::SetFieldScript { name: "state".into(), event: "keystroke".into(), script: Some(keystroke.into()) }).unwrap();
+
+    s.apply(id, Edit::SetFieldValue { name: "state".into(), value: FieldValue::Choice(vec!["Oregon".into()]) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty(), "the script ran to the end");
+    let field = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).cloned().unwrap();
+    assert_eq!(field(&s, "seen").value, ["Oregon|OR|CA"], "the item's text, its export value, and the value before the pick");
+    let cities: Vec<String> = field(&s, "city").options.into_iter().map(|(export, _)| export).collect();
+    assert_eq!(cities, ["Portland", "Salem"], "the dependent list refilled for the state picked");
+    assert_eq!(field(&s, "state").value, ["OR"]);
+
+    assert!(s.apply(id, Edit::SetFieldValue { name: "state".into(), value: FieldValue::Choice(vec!["Nowhere".into()]) }).is_err());
+    assert_eq!(field(&s, "state").value, ["OR"], "a refused pick keeps the value the field had");
+    assert_eq!(field(&s, "seen").value, ["Oregon|OR|CA"], "and nothing the refusing script changed stays");
+}
+
 /// One 612×300 page with the content stream `body`. Object 4 is Helvetica; `resources` is what
 /// the page's /Resources holds.
 fn one_line_page(resources: &str, body: &str) -> Vec<u8> {
