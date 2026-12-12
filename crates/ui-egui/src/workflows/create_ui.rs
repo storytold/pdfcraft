@@ -274,7 +274,13 @@ impl PdfCraftApp {
         let target = self.pick_target(Some(id));
         self.pick_file(request, target, move |app, ctx, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
-                app.run_optimize(ctx, id, Reduce, &settings, &[], Some(path.to_string_lossy().into_owned()));
+                app.run_optimize(
+                    ctx,
+                    id,
+                    Reduce,
+                    &crate::optimize_ui::OptimizeDraft { settings, ..Default::default() },
+                    Some(path.to_string_lossy().into_owned()),
+                );
             }
         });
     }

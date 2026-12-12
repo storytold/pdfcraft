@@ -61,6 +61,9 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
+    unembed_fonts: bool,
+    /// The document's permissions allow changes, which unembedding fonts is.
+    may_modify: bool,
 }
 
 impl Session {
@@ -81,11 +84,23 @@ impl Session {
                 object_streams: settings.effective_object_streams(),
                 ..SaveOptions::default()
             },
+            unembed_fonts: false,
+            may_modify: doc.allows_modification(),
         })
     }
 }
 
 impl OptimizeJob {
+    /// Also take the programs out of fonts a reader can substitute, before optimizing
+    /// ([`optimize::unembed`]). A copy with no such font is optimized as it is; the count is
+    /// [`OptimizeReport::unembedded_fonts`]. Without permission to change the document, running
+    /// fails with [`EditError::NotPermitted`].
+    #[must_use]
+    pub fn unembed_fonts(mut self, on: bool) -> Self {
+        self.unembed_fonts = on;
+        self
+    }
+
     /// Optimize and write the copy. `progress` is called as each stage starts and before each
     /// image; returning `false` stops with [`EditError::Cancelled`]. A panic is returned as an
     /// error, so a worker thread always reports back.
@@ -94,11 +109,15 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts } = self;
+        let OptimizeJob { mut cos, settings, discard, opts, unembed_fonts, may_modify } = self;
+        if unembed_fonts && !may_modify {
+            return Err(EditError::NotPermitted("changes to the document"));
+        }
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         let mut step = |stage| if progress(stage) { Ok(()) } else { Err(EditError::Cancelled) };
+        let unembedded_fonts = if unembed_fonts { unembed_substitutable(&mut cos)? } else { 0 };
         let discarded = if discard.is_empty() {
             Vec::new()
         } else {
@@ -136,6 +155,17 @@ impl OptimizeJob {
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
         let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded }))
+        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded, unembedded_fonts }))
     }
+}
+
+/// Unembed every font that can be; fonts that can't keep their programs, and none qualifying is
+/// not an error. Returns how many were unembedded.
+fn unembed_substitutable(cos: &mut pdfcraft_cos::Document) -> Result<usize, EditError> {
+    let request = optimize::unembed::Request::default();
+    if optimize::unembed::plan(cos, &request).unembedded() == 0 {
+        return Ok(0);
+    }
+    let plan = optimize::unembed::unembed(cos, &request).map_err(|e| EditError::Optimize(e.to_string()))?;
+    Ok(plan.unembedded())
 }

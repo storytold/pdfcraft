@@ -560,7 +560,11 @@ impl Automation {
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
             Some(t) => return Err(ToolError::InvalidArgs(format!("target_bytes must be at least 1, not {t}"))),
         };
-        let (mut bytes, mut r) = self.session.optimized_bytes(id, &settings, &discard).map_err(failed)?;
+        let unembed = a.opt_bool("unembed_fonts")?.unwrap_or(false);
+        let run = |session: &pdfcraft_engine::Session, s: &pdfcraft_engine::optimize::Settings| {
+            session.optimize_job(id, s, &discard).and_then(|job| job.unembed_fonts(unembed).run(|_| true))
+        };
+        let (mut bytes, mut r) = run(&self.session, &settings).map_err(failed)?;
         let mut attempts = 1;
         let mut step_used = 0;
         // Settings already optimized with; a rung that changes nothing is not run again.
@@ -586,7 +590,7 @@ impl Automation {
                 if tried.contains(&s) {
                     continue;
                 }
-                let (b2, r2) = self.session.optimized_bytes(id, &s, &discard).map_err(failed)?;
+                let (b2, r2) = run(&self.session, &s).map_err(failed)?;
                 tried.push(s);
                 attempts += 1;
                 if b2.len() < bytes.len() {
@@ -654,6 +658,8 @@ impl Automation {
             "external_bookmarks": o.external_bookmarks,
             "unused_xobjects": o.unused_xobjects,
             "merged_objects": r.merged,
+            "fonts_unembedded": r.unembedded_fonts,
+            "loses_conformance": if r.unembedded_fonts > 0 { crate::unembed_fonts::declared_conformance(self.doc(a)?) } else { Vec::new() },
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
         });
         if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
