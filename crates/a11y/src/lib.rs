@@ -17,6 +17,7 @@ mod autotag;
 mod autotag_fields;
 mod autotag_roles;
 mod autotag_running;
+mod autotag_tables;
 mod content;
 mod heading_levels;
 mod headings;
@@ -42,7 +43,7 @@ fn count_mark_reads(_n: usize) {
 }
 
 pub use alt::{AltError, ArtifactError, Figure, figures, mark_decorative, mark_tag_artifact, set_alt};
-pub use autotag::{AutoTagError, AutoTagResult, RunningText, autotag_text, running_text};
+pub use autotag::{AutoTagError, AutoTagResult, RunningText, TableCandidate, autotag_details, autotag_text, running_text, table_candidates};
 pub use autotag_fields::tag_form_fields;
 pub use heading_levels::{TextBlock, heading_levels};
 pub use headings::{Heading, MAX_HEADINGS, headings, headings_with_truncation};

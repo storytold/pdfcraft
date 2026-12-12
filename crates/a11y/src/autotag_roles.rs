@@ -47,6 +47,14 @@ pub(crate) struct Evidence {
     /// glyphs whose widths the font does not declare ([`Metrics::width_declared`]) or that have no
     /// Unicode mapping, or in a font that writes vertically.
     pub extent: Option<[f64; 4]>,
+    /// `[x0, y0, x1, y1]` in user space: the left and right ends of the text's advance and the
+    /// lowest and highest baseline. `None` unless all of it runs left to right along the x axis
+    /// in glyphs whose widths the font declares ([`Metrics::width_declared`]) and that have a
+    /// Unicode mapping, in a font that writes horizontally.
+    pub place: Option<[f64; 4]>,
+    /// Some of it is in glyphs without a Unicode mapping, or in a font past [`MAX_FONTS`]: it
+    /// paints, but what it says is not known.
+    pub unmapped: bool,
 }
 
 /// The structure type for each text object, in document order: `H1`–`H6` or `P`.
@@ -163,6 +171,11 @@ struct Shown {
     /// Text shown whose run is not known: in glyphs without a declared width or a Unicode mapping,
     /// in a vertical font, or out of range.
     unbounded: bool,
+    place: Option<[f64; 4]>,
+    /// Text shown other than left to right along the x axis, in glyphs without a declared width
+    /// or a Unicode mapping, or in a vertical font.
+    unplaced: bool,
+    unmapped: bool,
 }
 
 impl Shown {
@@ -170,13 +183,19 @@ impl Shown {
         // A vertical font's glyphs advance down the page, invisible or not, so the text after
         // them is placed where the extents do not follow.
         self.unbounded |= state.vertical;
+        self.unplaced |= state.vertical;
         let Some(metrics) = state.metrics.as_ref().filter(|_| !state.invisible) else {
             self.unbounded |= state.metrics.is_none();
+            self.unplaced |= state.metrics.is_none();
+            // Text in a font past the measuring cap still paints: what it says is not known.
+            self.unmapped |= state.metrics.is_none() && !state.invisible && !bytes.is_empty();
             return;
         };
         // Codes without a Unicode mapping still paint glyphs: the text's extent is not known.
         let unmapped = metrics.codes(bytes).iter().any(|&(code, _)| metrics.text_of(code).is_none());
         self.unbounded |= unmapped;
+        self.unplaced |= unmapped;
+        self.unmapped |= unmapped;
         let text = metrics.decode(bytes);
         let chars = text.chars().filter(|c| !c.is_whitespace()).count();
         if chars == 0 {
@@ -198,6 +217,15 @@ impl Shown {
         self.keep(&text);
         let run = advance(state, metrics, bytes);
         self.unbounded |= !run.declared;
+        let end = e + run.width * a;
+        // A negative `Tz` mirrors the glyphs and runs the text right to left.
+        let level = a > 0.0 && d > 0.0 && b.abs() <= a * 1e-3 && c.abs() <= d * 1e-3 && state.spacing[2] > 0.0;
+        if level && run.declared && state.rise == 0.0 && end.is_finite() && f.is_finite() {
+            let [x0, y0, x1, y1] = self.place.unwrap_or([e, f, e, f]);
+            self.place = Some([x0.min(e).min(end), y0.min(f), x1.max(e).max(end), y1.max(f)]);
+        } else {
+            self.unplaced = true;
+        }
         let (low, high) = (state.rise, state.rise + state.size);
         for along in run.span {
             let (x, y) = (e + along * a, f + along * b);
@@ -235,7 +263,7 @@ impl Shown {
     fn finish(self) -> Evidence {
         let chars = self.by_size.values().fold(0usize, |n, v| n.saturating_add(v.0));
         let Some((size, (count, bold))) = self.by_size.into_iter().max_by_key(|&(s, (n, _))| (n, s)) else {
-            return Evidence::default();
+            return Evidence { unmapped: self.unmapped, ..Evidence::default() };
         };
         Evidence {
             size: size as f64 / 2.0,
@@ -245,6 +273,8 @@ impl Shown {
             letters: self.letters,
             text: self.text,
             extent: self.extent.filter(|_| !self.unbounded),
+            place: self.place.filter(|_| !self.unplaced),
+            unmapped: self.unmapped,
         }
     }
 }
@@ -505,6 +535,11 @@ mod tests {
     /// with no widths whose name is no standard face as `/F2`, and one whose `/Widths` covers
     /// only `a` as `/F3`.
     fn walk(content: &[u8]) -> Vec<Evidence> {
+        walk_with(content, &mut Fonts::default())
+    }
+
+    /// [`walk`] with `fonts` carrying what earlier pages measured.
+    fn walk_with(content: &[u8], fonts: &mut Fonts) -> Vec<Evidence> {
         let doc = Document::new_empty();
         let mut resources = Dict::new();
         for (name, base, widths) in [("F1", "Helvetica-Bold", None), ("F2", "HouseFont", None), ("F3", "HouseFont", Some(500))] {
@@ -521,7 +556,15 @@ mod tests {
         let ops = pdfcraft_content::parse(content).ops;
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
-        evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)
+        evidence(&doc, fonts, &resources, &ops, &spans)
+    }
+
+    #[test]
+    fn text_in_a_font_past_the_measuring_cap_paints_unless_invisible() {
+        let mut fonts = Fonts { measured: MAX_FONTS, ..Fonts::default() };
+        let found = walk_with(b"BT /F1 10 Tf 72 700 Td (Cell) Tj ET BT /F1 10 Tf 3 Tr 72 700 Td (Cell) Tj ET", &mut fonts);
+        assert_eq!(found[0], Evidence { unmapped: true, ..Evidence::default() }, "it paints, though it is not measured");
+        assert_eq!(found[1], Evidence::default(), "render mode 3 paints nothing");
     }
 
     #[test]
@@ -535,8 +578,37 @@ mod tests {
         // "Title" is 2.056 em wide in Helvetica-Bold, at 18 units from x 20.
         assert_eq!(rounded(found[0].extent), Some([20.0, 20.0, 57.008, 38.0]), "the run and one font size above it, through Tm and cm");
         assert_eq!(found[1].text, "one two three");
+        assert_eq!(rounded(found[0].place), Some([20.0, 20.0, 57.008, 20.0]));
+        assert_eq!(rounded(found[1].place), Some([10.0, 36.0, 39.34, 50.0]));
         assert_eq!(found[2], Evidence::default());
         assert_eq!(found.len(), 3);
+    }
+
+    #[test]
+    fn the_place_spans_the_advance_with_character_word_and_horizontal_spacing() {
+        let found = walk(b"q BT /F1 10 Tf 2 Tc 3 Tw 50 Tz 0 0 Td (a b) Tj ET Q BT /F1 10 Tf [(a) -1000 (b)] TJ ET BT /F1 10 Tf 5 0 (a b) \" ET");
+        // a, space and b are 0.556, 0.278 and 0.611 em: 14.45 at size 10, plus 2 after each of
+        // the three glyphs and 3 after the space, at half width. Q restores the spacing.
+        assert_eq!(rounded(found[0].place), Some([0.0, 0.0, 11.725, 0.0]));
+        assert_eq!(rounded(found[1].place), Some([0.0, 0.0, 21.67, 0.0]), "a TJ number moves the next glyph");
+        assert_eq!(rounded(found[2].place), Some([0.0, 0.0, 19.45, 0.0]), "\" sets the word spacing first");
+    }
+
+    #[test]
+    fn text_that_is_turned_or_in_an_unknown_font_has_no_place() {
+        let found = walk(b"BT /F1 10 Tf 0 1 -1 0 50 50 Tm (a) Tj ET BT /F1 10 Tf (a) Tj /F9 10 Tf (b) Tj ET BT /F1 10 Tf -1 0 0 1 50 0 Tm (a) Tj ET");
+        assert_eq!(found[0].place, None, "vertical");
+        assert_eq!(found[1].place, None, "part of it has no widths");
+        assert_eq!(found[2].place, None, "right to left");
+    }
+
+    #[test]
+    fn text_mirrored_by_tz_or_in_widths_the_font_does_not_declare_has_no_place() {
+        let found = walk(b"q BT /F1 10 Tf -100 Tz 50 0 Td (a) Tj ET Q BT /F2 10 Tf (a) Tj ET BT /F3 10 Tf (ab) Tj ET BT /F3 10 Tf (a) Tj ET");
+        assert_eq!(found[0].place, None, "a negative Tz runs right to left");
+        assert_eq!(found[1].place, None, "no /Widths, and Helvetica only a guess");
+        assert_eq!(found[2].place, None, "b is past /Widths");
+        assert_eq!(rounded(found[3].place), Some([0.0, 0.0, 5.0, 0.0]), "a is in /Widths");
     }
 
     #[test]
@@ -618,6 +690,21 @@ mod tests {
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
         evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)
+    }
+
+    #[test]
+    fn text_in_glyphs_without_a_unicode_mapping_has_no_place() {
+        let found = walk_type0(b"BT /F1 12 Tf 72 760 Td (Cell) Tj /U 12 Tf 0 -360 Td <00410042> Tj ET BT /U 12 Tf <00410042> Tj ET BT /H 12 Tf 72 760 Td <00410042> Tj ET");
+        assert_eq!((found[0].chars, found[0].place, found[0].unmapped), (4, None, true));
+        assert_eq!(found[1], Evidence { unmapped: true, ..Evidence::default() }, "nothing mapped, but it paints");
+        assert_eq!((rounded(found[2].place), found[2].unmapped), (Some([72.0, 760.0, 96.0, 760.0]), false));
+    }
+
+    #[test]
+    fn text_in_a_vertical_font_has_no_place() {
+        let found = walk_type0(b"BT /V 12 Tf 72 760 Td <00410042> Tj ET BT /H 12 Tf 72 760 Td <00410042> Tj ET");
+        assert_eq!((found[0].chars, found[0].place), (2, None));
+        assert_eq!(rounded(found[1].place), Some([72.0, 760.0, 96.0, 760.0]));
     }
 
     #[test]
