@@ -375,8 +375,6 @@ pub(crate) struct DockSpecs {
     side_labels: Vec<String>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
-    /// The Comments panel's reply count caption, when the document has replies.
-    replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
     tools_title: String,
     /// Whether the Tools panel shows its footer bar.
@@ -395,7 +393,6 @@ impl DockSpecs {
     /// The specs' inputs as `app` stands.
     fn of(app: &PdfCraftApp) -> Self {
         let info = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| &doc.info);
-        let replies = info.map(crate::comments_panel::reply_count).filter(|replies| *replies > 0);
         let calc_order = app.left == LeftPanel::CalculationOrder;
         let tools_title = if calc_order {
             crate::i18n::t("Calculation order")
@@ -409,7 +406,6 @@ impl DockSpecs {
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
             comments: info.map(crate::comments_panel::count),
-            replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
             toolbar_title: tl!("Toolbar").to_string(),
@@ -440,13 +436,10 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
-                if *side == PanelId::Comments {
-                    if let Some(count) = self.comments {
-                        spec = spec.count(count);
-                    }
-                    if let Some(replies) = &self.replies {
-                        spec = spec.caption(replies.clone());
-                    }
+                if *side == PanelId::Comments
+                    && let Some(count) = self.comments
+                {
+                    spec = spec.count(count);
                 }
                 spec
             }
