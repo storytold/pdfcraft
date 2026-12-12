@@ -365,6 +365,10 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     params.push(poster(number("poster_scale", row_label(tl!("Tile scale:")), (10.0, 1000.0), d.poster_scale, 1.0, 0, UnitKind::Percent)));
     params.push(poster(number("overlap", row_label(tl!("Overlap:")), (0.0, 144.0), d.overlap, 1.0, 0, UnitKind::Points)));
     params.push(poster(check("cut_marks", lbl(tl!("Cut marks")), d.cut_marks)));
+    params.push(poster(
+        check("poster_labels", lbl(tl!("Tile labels")), d.poster_labels)
+            .tooltip(lbl(tl!("Prints each sheet's page, row and column above it, for putting the poster together."))),
+    ));
 
     let mut per_sheet: Vec<(String, Label)> = PER_SHEET.iter().map(|n| (n.to_string(), lbl(n.to_string()))).collect();
     per_sheet.push((CUSTOM_GRID.to_owned(), lbl(tl!("Custom"))));
@@ -461,6 +465,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("poster_scale", d.poster_scale);
     f.set("overlap", d.overlap);
     f.set("cut_marks", d.cut_marks);
+    f.set("poster_labels", d.poster_labels);
     f.set("label_flip", d.label_flip);
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
     f.set("content", id_of(&CONTENT, d.content));
@@ -611,6 +616,11 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = f.bool("cut_marks")
     {
         d.cut_marks = v;
+    }
+    if on("poster_labels")
+        && let Some(v) = f.bool("poster_labels")
+    {
+        d.poster_labels = v;
     }
     if on("label_flip")
         && let Some(v) = f.bool("label_flip")
