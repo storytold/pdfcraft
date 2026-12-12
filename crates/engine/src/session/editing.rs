@@ -190,10 +190,12 @@ impl Session {
         cx.xfa_time_scale = xfa_time_scale;
         cx.xfa_answers = xfa_answers;
         cx.pages = doc.info.pages.len();
+        cx.xfa_dynamic = doc.info.xfa == Some(pdfcraft_render::Xfa::Dynamic);
         cx.highlight = highlight;
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
+        cx.signed = signed;
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         if let Some(p) = editor.cos.permissions() {
             check_permission(&edit, &p)?;
