@@ -7,7 +7,8 @@
 //! incremental update, which the change classifier treats as a permitted "document security
 //! store" change.
 
-use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream};
+use std::collections::HashSet;
 
 use crate::SignError;
 
@@ -126,17 +127,20 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
 }
 
 /// A `/VRI` entry's list `held` (if any) joined with the store's shared list `list`, whose
-/// elements are `refs`: the shared list itself when it already holds every element of `held`,
-/// else `held` as it was followed by what the shared list adds. A `held` that is no list is kept
-/// as it is.
+/// elements are `refs`: the shared list itself when it already holds every element of `held` and
+/// is no shorter, else `held` as it was followed by what the shared list adds. A signed list only
+/// grows, so one that repeats an element keeps its length (review of #7041). A `held` that is no
+/// list is kept as it is. Elements are matched by reference, in linear time.
 fn merge_list(doc: &Document, held: Option<&Object>, list: &Object, refs: &[Object]) -> Object {
     let Some(held) = held else { return list.clone() };
     let Some(items) = doc.resolve(held).as_array().cloned() else { return held.clone() };
-    if items.iter().all(|h| refs.contains(h)) {
+    let listed: HashSet<ObjRef> = refs.iter().filter_map(Object::as_ref).collect();
+    if items.len() <= refs.len() && items.iter().all(|h| h.as_ref().is_some_and(|r| listed.contains(&r))) {
         return list.clone();
     }
-    let mut merged = items.clone();
-    merged.extend(refs.iter().filter(|r| !items.contains(r)).cloned());
+    let kept: HashSet<ObjRef> = items.iter().filter_map(Object::as_ref).collect();
+    let mut merged = items;
+    merged.extend(refs.iter().filter(|r| r.as_ref().is_none_or(|r| !kept.contains(&r))).cloned());
     Object::Array(merged)
 }
 
@@ -225,5 +229,22 @@ mod tests {
         // Past the allowance the store is refused, not trimmed.
         let mut budget = 120;
         assert!(pull(&doc, &dss, b"Certs", &mut Vec::new(), &mut budget, &mut std::collections::HashMap::new()).is_err());
+    }
+
+    /// From review on #7041: a signature's `/VRI` list that names one certificate twice, joined
+    /// with a store that lists it once, keeps every element it held, so the signed list only grows.
+    #[test]
+    fn a_vri_list_with_a_repeat_keeps_its_length() {
+        let mut doc = Document::new_empty();
+        let a = Object::Ref(doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![1]))));
+        let list = Object::Ref(doc.add(Object::Array(vec![a.clone()])));
+        let held = Object::Array(vec![a.clone(), a.clone()]);
+        let merged = merge_list(&doc, Some(&held), &list, std::slice::from_ref(&a));
+        let merged = doc.resolve(&merged);
+        let merged = merged.as_array().unwrap();
+        assert!(merged.len() >= 2, "the signed list shrank: {merged:?}");
+        assert!(merged.iter().all(|m| *m == a));
+        // A list the store already holds whole becomes the shared one.
+        assert_eq!(merge_list(&doc, Some(&Object::Array(vec![a.clone()])), &list, std::slice::from_ref(&a)), list);
     }
 }

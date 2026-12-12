@@ -244,9 +244,6 @@ fn signed_fields(old: &Document, placed: &HashSet<u32>) -> HashSet<u32> {
     field_tree(old, placed).0
 }
 
-/// [`signed_fields`], and how many `/Kids` entries the walk read. A `/Kids` array of its own is
-/// read once, however many fields list it: fields sharing one long array would otherwise cost
-/// fields × entries (review of #7041), and every entry of it is on the walk after the first read.
 /// The signed form's resource dictionaries that are objects of their own: its `/DR`, and each
 /// dictionary `/DR` names by reference. One reached both ways (a `/DR` that names itself), or that
 /// is the form or the catalog, is left out.
@@ -309,6 +306,9 @@ fn referred_once(doc: &Document, candidates: &HashSet<u32>) -> HashSet<u32> {
     counts.into_iter().filter(|(_, n)| *n == 1).map(|(num, _)| num).collect()
 }
 
+/// [`signed_fields`], and how many `/Kids` entries the walk read. A `/Kids` array of its own is
+/// read once, however many fields list it: fields sharing one long array would otherwise cost
+/// fields × entries (review of #7041), and every entry of it is on the walk after the first read.
 fn field_tree(old: &Document, placed: &HashSet<u32>) -> (HashSet<u32>, usize) {
     const MAX_FIELDS: usize = 100_000;
     let mut fields = HashSet::new();
