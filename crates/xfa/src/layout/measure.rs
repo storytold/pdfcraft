@@ -1,13 +1,16 @@
 use super::common::clamp_opt;
 use super::field::auto_check_reserve;
 use super::{
-    Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement, Rect, SomIndices,
-    Subform, Ui, Value, data_path, text,
+    Access, Area, Ctx, EmptyFieldWidth, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement,
+    Rect, SomIndices, Subform, Ui, Value, data_path, text,
 };
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
 /// its place in the packed container's box.
 pub(super) type Packed = (Vec<(usize, usize)>, Rect);
+
+/// The most of a field's width a caption beside it without a `reserve` takes.
+const AUTO_CAPTION_SHARE: f64 = 0.6;
 
 impl Layouter<'_> {
     /// The width and height instance `index` of `node` under `ctx` takes in `avail_w`: its own
@@ -84,7 +87,10 @@ impl Layouter<'_> {
                     .and_then(|cap| self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &outer_para.apply(&cap.para)))
                     .map_or(avail_w, |t| t + c.margin.horizontal() + f.ui_margin.horizontal()),
                 Node::Field(f) if f.ui == Ui::CheckButton => (self.check_width(f, ctx) + c.margin.horizontal()).min(avail_w),
-                Node::Field(_) => avail_w,
+                Node::Field(f) => {
+                    let inner = (avail_w - c.margin.horizontal()).max(1.0);
+                    self.grown_field_width(f, inner, ctx, outer_para).map_or(avail_w, |t| (t + c.margin.horizontal()).min(avail_w))
+                }
             },
         };
         let w = clamp_opt(w, c.min_w, c.max_w);
@@ -132,7 +138,7 @@ impl Layouter<'_> {
                 }
                 Layout::LrTb | Layout::RlTb => self.pack_instances(&s.children, inner_w, ctx, depth, som).1,
                 Layout::Table => {
-                    let cols = self.columns(s, inner_w);
+                    let cols = self.columns(s, inner_w, ctx, depth);
                     let sibs = SomIndices::of(&s.children);
                     s.children
                         .iter()
@@ -140,7 +146,7 @@ impl Layouter<'_> {
                         .filter(|(_, k)| k.common().presence.occupies())
                         .map(|(i, k)| match k {
                             // Each instance of a repeating row takes its own height, as drawn.
-                            Node::Subform(r) if r.layout == Layout::Row => (0..self.instances(k, som))
+                            Node::Subform(r) if r.layout.is_row() => (0..self.instances(k, som))
                                 .map(|n| self.row_height(r, &cols, inner_w, ctx, depth + 1, sibs.at(i).saturating_add(n)))
                                 .sum(),
                             _ => self.size_at(k, inner_w, ctx, depth + 1, sibs.at(i)).1,
@@ -148,7 +154,7 @@ impl Layouter<'_> {
                         .sum()
                 }
                 // `ctx` is already this row instance's own.
-                Layout::Row => self.cells(s, &self.columns(s, inner_w), inner_w, ctx, depth + 1).1,
+                Layout::Row | Layout::RlRow => self.cells(s, &self.columns(s, inner_w, ctx, depth), inner_w, ctx, depth + 1).1,
             },
         }
     }
@@ -158,8 +164,8 @@ impl Layouter<'_> {
         let group: Vec<Node>;
         let (children, layout): (&[Node], Layout) = match node {
             Node::Subform(s) => {
-                if s.layout == Layout::Table && !s.column_widths.is_empty() {
-                    return s.column_widths.iter().sum::<f64>().min(avail_w);
+                if s.layout == Layout::Table {
+                    return self.columns(s, avail_w, ctx, depth).iter().sum::<f64>().min(avail_w);
                 }
                 (&s.children, s.layout)
             }
@@ -175,7 +181,7 @@ impl Layouter<'_> {
         let sibs = SomIndices::of(children);
         let visible = children.iter().enumerate().filter(|(_, k)| k.common().presence.occupies());
         match layout {
-            Layout::LrTb | Layout::RlTb | Layout::Row => {
+            Layout::LrTb | Layout::RlTb | Layout::Row | Layout::RlRow => {
                 let sum: f64 = visible.map(|(i, k)| self.size_at(k, avail_w, ctx, depth + 1, sibs.at(i)).0).sum();
                 if sum <= avail_w + 0.05 { sum } else { avail_w }
             }
@@ -203,9 +209,18 @@ impl Layouter<'_> {
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
         let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
         match cap.placement {
-            Placement::Top | Placement::Bottom => check.max(text()),
+            Placement::Top | Placement::Bottom => check.max(self.caption_above_width(f, ctx)),
             _ => check + cap.reserve.unwrap_or_else(text),
         }
+    }
+
+    /// How wide field `f`'s caption above or below it is unwrapped, with the 2pt
+    /// [`Self::caption_reserve`] gives a caption without a reserve; 0 for any other caption.
+    fn caption_above_width(&self, f: &Field, ctx: &Ctx) -> f64 {
+        let Some(cap) = f.caption.as_ref().filter(|c| c.presence.occupies() && matches!(c.placement, Placement::Top | Placement::Bottom)) else {
+            return 0.0;
+        };
+        self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0)
     }
 
     /// How wide text `v` is unwrapped, in `font` and `para`, with a hair to spare so that laying
@@ -262,7 +277,7 @@ impl Layouter<'_> {
                 };
                 text::measure_height(&rich, inner_w, &para, &Face::of(&font), &|id, max| self.embed(id, max))
             }
-            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * 0.6),
+            _ => (Face::of(&font).width(&cap.value.plain().unwrap_or_default()) + 2.0).min(inner_w * AUTO_CAPTION_SHARE),
         });
         Some((placement, reserve))
     }
@@ -326,6 +341,47 @@ impl Layouter<'_> {
         if f.access == Access::NonInteractive { face } else { face.unscaled() }
     }
 
+    /// Field `f`'s text: its value in the data, else the template's; `None` when blank. `ctx` is
+    /// the field's own. A nameless field takes no part in data binding (XFA 3.3 p. 194), and its
+    /// `ctx` ends in its parent: its text is the template's.
+    fn field_text(&self, f: &Field, ctx: &Ctx) -> Option<String> {
+        let bound = f.common.name.as_ref().and(self.data);
+        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+        value.filter(|t| !t.trim().is_empty())
+    }
+
+    /// How wide field `f` without a width is, inside its margins, when its text sizes it: its
+    /// longest line (lines break only at newlines) plus its widget's padding and margins and a
+    /// caption beside it (XFA 3.3, "Text Layout with Growable Width", p. 278). An empty field is
+    /// as wide as [`super::TableOptions::empty_field_width`] says, which the caller holds to `minW`.
+    /// `None` (all of `inner_w`) for fields whose text doesn't size them.
+    fn grown_field_width(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> Option<f64> {
+        if !f.grows_in_width() {
+            return None;
+        }
+        let value = self.field_text(f, ctx);
+        if value.is_none() && self.table.empty_field_width == EmptyFieldWidth::MinW {
+            return Some(0.0);
+        }
+        let font = ctx.font.apply(&f.common.font);
+        let face = Self::field_text_face(f, &font);
+        let line = value.map_or(0.0, |v| text::natural_width(&text::plain(v.trim_end()), &ctx.para, &face, &|_, _| String::new()));
+        let beside = match self.caption_reserve(f, inner_w, ctx, outer_para) {
+            Some((Placement::Left | Placement::Right, r)) => r,
+            _ => 0.0,
+        };
+        let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
+        // 0.01pt over the measured line, so rounding never wraps its last character.
+        let fitted = line + 0.01 + padding + f.ui_margin.horizontal() + beside;
+        // A caption above or below is as wide as the field: the wider of it and the value, as
+        // for a check box ([`Self::check_width`]).
+        let fitted = fitted.max(self.caption_above_width(f, ctx));
+        // An automatic caption reserve is held to a share of the width it is measured in
+        // ([`Self::caption_reserve`]): wide enough that at the fitted width it is the same again.
+        let automatic = f.caption.as_ref().is_some_and(|c| c.reserve.is_none());
+        Some(if automatic { fitted.max(beside / AUTO_CAPTION_SHARE) } else { fitted })
+    }
+
     /// The height the text of a multi-line text field takes (its value in the data, else the
     /// template's), for a field without a fixed height, which grows to hold its text. `ctx`
     /// is the field's own (its SOM ends in the field) and `outer_para` the paragraph around it.
@@ -335,9 +391,7 @@ impl Layouter<'_> {
         if !f.grows_with_text() {
             return 0.0;
         }
-        let bound = f.common.name.as_ref().and(self.data);
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
-        let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        let Some(value) = self.field_text(f, ctx) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
         // where it is drawn.
@@ -460,15 +514,15 @@ impl Layouter<'_> {
     pub(super) fn cells(&self, row: &Subform, cols: &[f64], inner_w: f64, ctx: &Ctx, depth: usize) -> (Vec<(usize, Rect)>, f64) {
         let ctx = ctx.child(&row.common);
         let mut out = Vec::new();
-        let mut col = 0usize;
-        let mut x = 0.0;
+        // Where the next cell past the table's columns goes: after them, in row order, in either
+        // direction, so the columns keep their edges.
+        let mut beyond = cols.iter().sum::<f64>();
         let mut h: f64 = 0.0;
         let sibs = SomIndices::of(&row.children);
-        for (i, k) in row.children.iter().enumerate() {
-            if !k.common().presence.occupies() {
-                continue;
-            }
-            let span = k.common().col_span.max(1);
+        let rtl = self.table.row_direction.right_to_left(row.layout);
+        for (i, col, span) in super::table::physical_spans(row, cols.len(), rtl) {
+            let Some(k) = row.children.get(i) else { continue };
+            let x = if col < cols.len() { cols.iter().take(col).sum::<f64>() } else { beyond };
             let w = if col < cols.len() { cols.iter().skip(col).take(span).sum::<f64>() } else { k.common().w.unwrap_or((inner_w - x).max(1.0)) };
             let (_, ch) = self.size_at(k, w, &ctx, depth + 1, sibs.at(i));
             // A flowed subform in a cell is as tall as its content even when it gives a height:
@@ -494,8 +548,7 @@ impl Layouter<'_> {
             };
             out.push((i, Rect::new(x, 0.0, w, ch)));
             h = h.max(ch);
-            x += w;
-            col += span;
+            beyond = beyond.max(x + w);
         }
         let h = match row.common.h {
             Some(rh) => rh,

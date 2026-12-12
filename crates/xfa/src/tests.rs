@@ -405,7 +405,7 @@ fn the_template_parses_with_fonts_captions_and_rich_text() {
     let Node::ExclGroup(g) = &head.children[6] else { panic!() };
     assert_eq!(g.fields.len(), 2);
     let Node::Subform(table) = &tpl.root.children[1] else { panic!() };
-    assert_eq!(table.column_widths, vec![144.0, 216.0, 180.0]);
+    assert_eq!(table.column_widths, vec![Some(144.0), Some(216.0), Some(180.0)]);
     assert_eq!(table.overflow_leader.as_deref(), Some("header"));
     let Node::Subform(last) = &tpl.root.children[2] else { panic!() };
     assert!(last.break_before_page);

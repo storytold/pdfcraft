@@ -44,6 +44,8 @@ pub enum Layout {
     RlTb,
     Table,
     Row,
+    /// A table row whose first cell is in the rightmost column (XFA 3.3, "Tables", pp. 327-328).
+    RlRow,
 }
 
 impl Layout {
@@ -54,8 +56,28 @@ impl Layout {
             Some("rl-tb") => Layout::RlTb,
             Some("table") => Layout::Table,
             Some("row") => Layout::Row,
+            Some("rl-row") => Layout::RlRow,
             _ => Layout::Positioned,
         }
+    }
+
+    /// A table row, left to right or right to left.
+    pub fn is_row(self) -> bool {
+        matches!(self, Layout::Row | Layout::RlRow)
+    }
+}
+
+/// How many columns a table cell covers (`colSpan`, XFA 3.3 p. 330).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColSpan {
+    Columns(usize),
+    /// `-1`: every column left in the row; the row's later cells are not shown.
+    Rest,
+}
+
+impl Default for ColSpan {
+    fn default() -> Self {
+        ColSpan::Columns(1)
     }
 }
 
@@ -386,7 +408,7 @@ pub struct Common {
     pub font: FontSpec,
     pub para: ParaSpec,
     /// Table cells: how many columns this cell spans.
-    pub col_span: usize,
+    pub col_span: ColSpan,
     /// `<traversal>`: where Tab goes from here.
     pub traversal: Traversal,
     /// The object's own attributes and its property elements as the template writes them, for
@@ -543,8 +565,8 @@ pub struct Subform {
     /// Parsed from a `subformSet`: transparent to layout (XFA 3.3 p. 357), so in a flowing
     /// container its members are laid out among their parent's other children.
     pub set: bool,
-    /// Tables: the width of each column.
-    pub column_widths: Vec<f64>,
+    /// Tables: the width of each column; `None` (`-1`) fits the column to its widest cell.
+    pub column_widths: Vec<Option<f64>>,
     /// `<overflow leader="…">`: the named child (a header row) is repeated after a page break.
     pub overflow_leader: Option<String>,
     /// How `breakBefore` moves on, when [`Self::break_before_page`] is set.
@@ -689,6 +711,12 @@ impl Field {
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
+    }
+
+    /// Whether the text can determine this field's width: a text, number or date field without
+    /// `w` (XFA 3.3, "Growable Containers", pp. 275-277).
+    pub(crate) fn grows_in_width(&self) -> bool {
+        matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit) && self.common.w.is_none()
     }
 
     /// Whether a page break may split the field (XFA 3.3 pp. 291–292): text splits between its

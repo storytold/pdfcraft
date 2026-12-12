@@ -194,7 +194,7 @@ impl Layouter<'_> {
                         }
                     }
                     Layout::Table => {
-                        let cols = self.columns(s, inner.w);
+                        let cols = self.columns(s, inner.w, &ctx, depth);
                         let mut y = inner.y;
                         for (i, k) in s.children.iter().enumerate() {
                             if !k.common().presence.occupies() {
@@ -202,7 +202,7 @@ impl Layouter<'_> {
                             }
                             let csib = sibs.at(i);
                             if let Node::Subform(r) = k
-                                && r.layout == Layout::Row
+                                && r.layout.is_row()
                             {
                                 // A repeating row (a table in a positioned subform, say) gets its
                                 // instances one under another, as in a flowed table (XFA 3.3,
@@ -219,8 +219,8 @@ impl Layouter<'_> {
                             }
                         }
                     }
-                    Layout::Row => {
-                        let cols = self.columns(s, inner.w);
+                    Layout::Row | Layout::RlRow => {
+                        let cols = self.columns(s, inner.w, &ctx, depth);
                         self.draw_row(s, &cols, rect, parent_ctx, depth, sib)?;
                     }
                 }

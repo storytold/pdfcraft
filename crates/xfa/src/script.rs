@@ -800,10 +800,11 @@ pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
     Ok(tpl)
 }
 
-/// Whether the template field at `som` is multiline text without a fixed height.
-/// A change to its value can require a new layout, including new continuation pages.
+/// Whether the template field at `som` is multiline text without a fixed height, or text
+/// without a fixed width. A change to its value can require a new layout, including new
+/// continuation pages.
 pub fn field_grows_with_text(tpl: &Template, som: &str) -> bool {
-    crate::data::template_field(tpl, som).is_some_and(Field::grows_with_text)
+    crate::data::template_field(tpl, som).is_some_and(|f| f.grows_with_text() || f.grows_in_width())
 }
 
 /// Is the field at `som` embedded in rich text (a floating field, XFA 3.3 p. 1222)? Its value

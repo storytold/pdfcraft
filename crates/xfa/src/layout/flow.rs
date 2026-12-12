@@ -432,16 +432,8 @@ impl Layouter<'_> {
         Ok(())
     }
 
-    pub(super) fn columns(&self, sf: &Subform, inner_w: f64) -> Vec<f64> {
-        if !sf.column_widths.is_empty() {
-            return sf.column_widths.clone();
-        }
-        let cells = sf.children.iter().filter_map(|c| if let Node::Subform(r) = c { Some(r.children.len()) } else { None }).max().unwrap_or(1).max(1);
-        vec![inner_w / cells as f64; cells]
-    }
-
     fn flow_table(&mut self, sf: &Subform, x: f64, inner_w: f64, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
-        let cols = self.columns(sf, inner_w);
+        let cols = self.columns(sf, inner_w, ctx, depth);
         let leader =
             sf.overflow_leader.as_ref().and_then(|name| sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c)));
         // The overflow leader starts each part after the first, before the row that moved.
@@ -457,7 +449,7 @@ impl Layouter<'_> {
             }
             let csib = sibs.at(ci);
             if let Node::Subform(row) = child
-                && row.layout == Layout::Row
+                && row.layout.is_row()
             {
                 // Rows added as data (in another viewer) repeat the row.
                 let instances = self.laid_out_instances(child, &ctx.som);
