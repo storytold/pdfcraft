@@ -21,8 +21,10 @@
 //! are parsed joined and walked once with a single graphics state — state set in an earlier
 //! stream (a `cm`, a fill color) is still in force in the later ones. Each rectangle records the
 //! position of the fill operator that painted it, as `(content-stream index, operator index in
-//! the joined stream)`; rectangles inside a form XObject carry the `Do` operator's position.
-//! Positions compare lexicographically in paint order.
+//! the joined stream)`; rectangles inside a form XObject carry the page's `Do` operator's
+//! position, and in `nested` the index of the `Do` in each form between and of the fill
+//! operator in its own form. `(pos, nested)` compare lexicographically in paint order, as the
+//! text lines' [`pdfcraft_edit::TextLine::paint_order`] do.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -47,16 +49,23 @@ pub struct FilledRect {
     /// The paint color as sRGB-ish `[r, g, b]` (CMYK is converted approximately).
     pub rgb: [f64; 3],
     /// Paint position: `(content-stream index, operator index in the joined stream)`.
-    /// Rectangles inside a form XObject carry the `Do` operator's position.
+    /// Rectangles inside a form XObject carry the page's `Do` operator's position.
     pub pos: (usize, usize),
-    /// Page operators of the text object whose own glyphs this paint fills.
+    /// Inside a form XObject: the index of the `Do` in each nested form, outermost first, then
+    /// of the operator that painted the rectangle in its own form's content. Empty at page level.
+    pub nested: Vec<usize>,
+    /// The text object whose own glyphs this paint fills.
     pub glyph_source: Option<GlyphSource>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphSource {
+    /// The text object's operators: page operators, or the form's own when `form` is set.
     pub operators: Range<usize>,
     pub painted: bool,
+    /// The form drawing the text object, when one does: the page's `Do` (an index into the page's
+    /// joined operators) and the `Do` in each nested form, outermost first.
+    pub form: Option<(usize, Vec<usize>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -390,6 +399,20 @@ impl Default for Gs {
     }
 }
 
+/// Where an operator paints: its [`FilledRect::pos`], and inside a form the `Do`s of the forms
+/// between and its own index, which make [`FilledRect::nested`].
+#[derive(Clone, Copy)]
+struct At<'a> {
+    pos: (usize, usize),
+    forms: Option<(&'a [usize], usize)>,
+}
+
+impl At<'_> {
+    fn nested(self) -> Vec<usize> {
+        self.forms.map_or_else(Vec::new, |(outer, i)| outer.iter().copied().chain([i]).collect())
+    }
+}
+
 struct Walker<'a> {
     doc: &'a Document,
     pieces: &'a Pieces,
@@ -413,18 +436,18 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    fn push_cover(&mut self, rect: Option<[f64; 4]>, gs: &Gs, stroke: bool, pos: (usize, usize)) {
+    fn push_cover(&mut self, rect: Option<[f64; 4]>, gs: &Gs, stroke: bool, at: At) {
         let (alpha, rgb) = if stroke { (gs.stroke_alpha, gs.stroke) } else { (gs.alpha, gs.fill) };
         if alpha >= 1.0
             && let Some(rect) = rect.and_then(|rect| gs.clip.visible_rect(rect))
         {
-            self.out.push(FilledRect { rect, rgb, pos, glyph_source: gs.glyph_source.clone() });
+            self.out.push(FilledRect { rect, rgb, pos: at.pos, nested: at.nested(), glyph_source: gs.glyph_source.clone() });
         }
     }
 
-    fn paint_path(&mut self, path: Path, operator: &[u8], gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
+    fn paint_path(&mut self, path: Path, operator: &[u8], gs: &Gs, at: At) -> Result<(), AuditError> {
         if matches!(operator, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s") {
-            self.push_cover(path.stroked_rect(gs), gs, true, pos);
+            self.push_cover(path.stroked_rect(gs), gs, true, at);
         }
         if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
             let (even_odd, skewed) = (operator.ends_with(b"*"), path.skewed);
@@ -437,16 +460,17 @@ impl<'a> Walker<'a> {
                 return Err(AuditError::TooManyComparisons);
             }
             for r in painted {
-                self.push_cover(Some(r), gs, false, pos);
+                self.push_cover(Some(r), gs, false, at);
             }
         }
         Ok(())
     }
 
     /// Walk one stream's operators, read one at a time (a stream of millions of short operators
-    /// is never held whole), with the given graphics state. `at_do` is the `Do` position to
-    /// stamp on rectangles found inside a form XObject, or `None` at page level (where each
-    /// fill operator's own position is used).
+    /// is never held whole), with the given graphics state. `at_do` is, inside a form XObject,
+    /// the page's `Do` position to stamp on the rectangles found and the indices of the `Do`s
+    /// in the forms between, or `None` at page level (where each fill operator's own position is
+    /// used).
     fn walk_ops(
         &mut self,
         ops: impl Iterator<Item = Op>,
@@ -454,7 +478,7 @@ impl<'a> Walker<'a> {
         stack: &mut Vec<Gs>,
         resources: &Dict,
         depth: usize,
-        at_do: Option<(usize, usize)>,
+        at_do: Option<((usize, usize), &[usize])>,
     ) -> Result<(), AuditError> {
         let mut path = Path::default();
         let mut clip_next = false;
@@ -467,10 +491,10 @@ impl<'a> Walker<'a> {
             self.bump()?;
             let op = &op;
             // Paint position of this operator: its own `(piece, joined index)` at page level,
-            // the enclosing `Do`'s position inside a form XObject.
-            let pos = match at_do {
-                Some(p) => p,
-                None => (self.pieces.pieces_of(op).0, i),
+            // the page's enclosing `Do`'s position inside a form XObject.
+            let at = match at_do {
+                Some((pos, outer)) => At { pos, forms: Some((outer, i)) },
+                None => At { pos: (self.pieces.pieces_of(op).0, i), forms: None },
             };
             match op.op.as_slice() {
                 b"q" => stack.push(gs.clone()),
@@ -586,7 +610,7 @@ impl<'a> Walker<'a> {
                     // A clipping operator takes effect after the path-ending paint.
                     let clip = if clip_next && !done.multiple { done.rect() } else { None };
                     if hidden_depth == 0 {
-                        self.paint_path(done, op.op.as_slice(), gs, pos)?;
+                        self.paint_path(done, op.op.as_slice(), gs, at)?;
                     }
                     if let Some(rect) = clip {
                         gs.clip.intersect_rect(rect);
@@ -622,8 +646,11 @@ impl<'a> Walker<'a> {
                     if std::mem::take(&mut glyph_clip_pending) {
                         // Without glyph outlines, retain the rectangular bound as a conservative
                         // estimate. Paint through the clip can still cover independently drawn text.
-                        gs.glyph_source =
-                            (glyph_only_text && at_do.is_none()).then_some(GlyphSource { operators: text_start..i, painted: glyph_source_painted });
+                        gs.glyph_source = glyph_only_text.then(|| GlyphSource {
+                            operators: text_start..i,
+                            painted: glyph_source_painted,
+                            form: at_do.map(|((_, page_do), outer)| (page_do, outer.to_vec())),
+                        });
                     }
                 }
                 b"BDC" => {
@@ -638,7 +665,7 @@ impl<'a> Walker<'a> {
                         if depth >= MAX_DEPTH {
                             return Err(AuditError::TooDeep);
                         }
-                        self.walk_xobject(name, gs, resources, depth, pos)?;
+                        self.walk_xobject(name, gs, resources, depth, at)?;
                     }
                     path = Path::default();
                     clip_next = false;
@@ -659,9 +686,9 @@ impl<'a> Walker<'a> {
     }
 
     /// Follow a form XObject read-only, composing its matrix onto the current CTM. State
-    /// changes inside never leak out; every rectangle found is stamped with the `Do`
-    /// position `pos`.
-    fn walk_xobject(&mut self, name: &[u8], gs: &Gs, resources: &Dict, depth: usize, pos: (usize, usize)) -> Result<(), AuditError> {
+    /// changes inside never leak out; every rectangle found is stamped with the page's `Do`
+    /// position and the path of `Do`s to it (`at`, the `Do` this one is).
+    fn walk_xobject(&mut self, name: &[u8], gs: &Gs, resources: &Dict, depth: usize, at: At) -> Result<(), AuditError> {
         // Borrowed, not copied: a `Do` must not cost the size of the whole XObject table.
         let xobjects = resources.get(b"XObject").map(|o| self.doc.resolve(o));
         let Some(entry) = xobjects.as_deref().and_then(Object::as_dict).and_then(|d| d.get(name)) else { return Ok(()) };
@@ -707,7 +734,8 @@ impl<'a> Walker<'a> {
             }
         }
         let mut sub_stack = Vec::new();
-        self.walk_ops(ops(&data), &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))
+        let outer = at.nested();
+        self.walk_ops(ops(&data), &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some((at.pos, &outer)))
     }
 }
 

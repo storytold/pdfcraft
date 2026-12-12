@@ -29,14 +29,47 @@ impl TextLine {
     /// the page's joined stream)`. A line joins runs painted at different times, so anything
     /// painted after this position may lie on top of part of it.
     /// (Lines from `text_lines` never come from form XObjects, so `stream` is always a
-    /// page content-stream index and `ops` are indices into the joined operator list.)
+    /// page content-stream index and `ops` are indices into the joined operator list.) A line
+    /// a form draws has the position of the page's `Do` that draws it.
     pub fn first_paint_pos(&self) -> (usize, usize) {
-        (self.stream, self.ops.iter().min().copied().unwrap_or(0))
+        match &self.drawn_by {
+            Some((page, _)) => *page,
+            None => (self.stream, self.first_op()),
+        }
     }
 
-    /// Whether all the line's drawing operators are inside one text object in the joined
-    /// page stream. A line can join runs from several text objects.
-    pub fn drawn_within(&self, operators: &std::ops::Range<usize>) -> bool {
+    /// Where the line starts in paint order, for comparing with what else the page paints: the
+    /// page position of its first operator, or of the page's `Do` that draws it, then for a line
+    /// a form draws the index of the `Do` in each nested form and of its first operator in its
+    /// own form. Something painted after the line has a greater key than its (comparing
+    /// lexicographically), and a form draws all of its content between the operators before and
+    /// after its `Do`.
+    pub fn paint_order(&self) -> ((usize, usize), Vec<usize>) {
+        match &self.drawn_by {
+            Some((page, nested)) => (*page, nested.iter().copied().chain([self.first_op()]).collect()),
+            None => ((self.stream, self.first_op()), Vec::new()),
+        }
+    }
+
+    /// Whether a form XObject draws the line.
+    pub fn in_form(&self) -> bool {
+        self.drawn_by.is_some()
+    }
+
+    fn first_op(&self) -> usize {
+        self.ops.iter().min().copied().unwrap_or(0)
+    }
+
+    /// Whether all the line's drawing operators are inside one text object: in the joined page
+    /// stream when `form` is `None`, otherwise in the content of the form drawn by that page `Do`
+    /// (an index into the page's joined operators) through those nested `Do`s, which must be the
+    /// form drawing the line, as each form's operators are numbered in its own content. A line
+    /// can join runs from several text objects.
+    pub fn drawn_within(&self, form: Option<(usize, &[usize])>, operators: &std::ops::Range<usize>) -> bool {
+        let drawn_by = self.drawn_by.as_ref().map(|((_, page_do), nested)| (*page_do, nested.as_slice()));
+        if drawn_by != form {
+            return false;
+        }
         if self.actual_text {
             return !self.ops.is_empty() && self.ops.iter().all(|op| operators.contains(op));
         }
@@ -579,6 +612,7 @@ fn text_lines_in(
                 face: s.face.clone(),
                 stream: si,
                 scope: s.scope,
+                drawn_by: None,
                 paint: s.paint.clone(),
                 containers: s.containers.clone(),
                 logical_order: s.logical_order,
@@ -699,6 +733,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             face: s.face.clone(),
             stream,
             scope: s.scope,
+            drawn_by: None,
             paint: s.paint.clone(),
             containers: s.containers.clone(),
             logical_order: s.logical_order,
@@ -748,12 +783,15 @@ pub(crate) struct FormBudget {
     /// A form was left unread because it nests deeper than [`MAX_FORM_DEPTH`], comes past
     /// [`MAX_FORM_VISITS`] or past the decode budget: what it draws is missing from the walk.
     pub(crate) truncated: bool,
+    /// A form's content could not be decoded, or only up to damage partway: it reads as what
+    /// decoded (nothing, or the part before the damage), so what it draws may be missing.
+    pub(crate) undecoded: bool,
 }
 
 impl FormBudget {
     /// The walk of a page's forms, spending what `decode` has left after the page's content.
     pub(crate) fn new(decode: DecodeBudget) -> Self {
-        Self { visits: 0, decode, truncated: false }
+        Self { visits: 0, decode, truncated: false, undecoded: false }
     }
 }
 
@@ -824,7 +862,9 @@ pub(crate) fn form_call(
     }
     let form = doc.resolve(o);
     let Object::Stream(s) = &*form else { return None };
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    // A `/Subtype` given by reference names the same type.
+    let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+    if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
         return None;
     }
     // Only a form left unread loses content; an image at the limit is still read by its caller.
@@ -844,13 +884,21 @@ pub(crate) fn form_call(
         let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
         <[f64; 4]>::try_from(values).ok()
     });
-    let data = match budget.decode.decode(s) {
-        Ok(data) => data,
+    // As the page's own streams are read: `/DecodeParms` given by reference are read in `doc`, and
+    // a stream damaged partway gives what decoded before the damage. Either loss is recorded.
+    let data = match budget.decode.decode_with_damage(doc, s, usize::MAX) {
+        Ok((data, damaged)) => {
+            budget.undecoded |= damaged;
+            data
+        }
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            budget.undecoded = true;
+            Vec::new()
+        }
     };
     budget.visits = budget.visits.saturating_add(1);
     let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));
@@ -862,12 +910,33 @@ pub(crate) fn form_call(
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
 /// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
 pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+    // A form that doesn't decode reads as empty here: what the page shows is still read.
+    let (lines, budget) = reading_lines_in(doc, &page_dict(doc, page)?, true)?;
+    Ok((lines, budget.truncated))
+}
+
+/// The glyph lines ([`glyph_text_lines`]: no `/ActualText` replacements) that the form XObjects
+/// `page` draws show, at any depth, in content order, each with the `Do`s that draw it
+/// ([`TextLine::paint_order`]). The page's own lines are left out: [`glyph_text_lines`] reads
+/// those. The flag is `true` when forms past [`MAX_FORM_DEPTH`], [`MAX_FORM_VISITS`] or the page's
+/// decode budget were left unread, or a form's content could not be decoded whole, so the lines
+/// may not be all the text the forms draw.
+pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, bool), EditError> {
+    let (mut lines, budget) = reading_lines_in(doc, page, false)?;
+    lines.retain(TextLine::in_form);
+    Ok((lines, budget.truncated || budget.undecoded))
+}
+
+/// [`reading_lines`] of `p`, with the form budget the walk left, which records forms it could
+/// not read; with `actual_text`, `/ActualText` replaces the glyphs it spans.
+fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool) -> Result<(Vec<TextLine>, FormBudget), EditError> {
     struct Walk<'a> {
         doc: &'a Document,
         lines: Vec<TextLine>,
         next_stream: usize,
         path: Vec<pdfcraft_cos::ObjRef>,
         budget: FormBudget,
+        actual_text: bool,
     }
     /// `stream` gives the stream number of the operator at an index of `ops`.
     fn walk(w: &mut Walk, ops: &[Op], resources: &Dict, carry: &mut Carry, stream: &dyn Fn(usize) -> usize) -> Result<(), EditError> {
@@ -875,7 +944,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         let mut invoked = Vec::new();
         let (mut held, none) = (None, Dict::new());
         let properties = resource_dict(w.doc, resources, b"Properties", &mut held).unwrap_or(&none);
-        let shown = interpret(w.doc, ops, resources, &mut cache, carry, Some(&mut invoked), Some(properties))?;
+        let shown = interpret(w.doc, ops, resources, &mut cache, carry, Some(&mut invoked), w.actual_text.then_some(properties))?;
         let mut last = None;
         let mut last_stream = None;
         let mut forms = invoked.into_iter().peekable();
@@ -896,7 +965,16 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             if last_stream.replace(si).is_some_and(|prev| prev != si) {
                 last = None;
             }
+            let before = w.lines.len();
             add_shown(&mut w.lines, &mut last, s, si);
+            // A line a form draws records the `Do`s that draw it; the page's `Do` gets its
+            // stream piece once the walk is done.
+            if w.lines.len() > before
+                && let Some((&page_do, nested)) = carry.at.split_first()
+                && let Some(line) = w.lines.last_mut()
+            {
+                line.drawn_by = Some(((0, page_do), nested.to_vec()));
+            }
         }
         for (i, name, ts) in forms {
             enter(w, resources, &name, ts, &mut carry.text_left, carry.containers.clone(), [carry.at.as_slice(), &[i]].concat())?;
@@ -944,11 +1022,10 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         }
         Ok(())
     }
-    let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;
-    let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode) };
+    let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode), actual_text };
     let mut carry = Carry::new();
     // Read the page's streams as the one stream they are, in one pass, as rendering and editing
     // do: a comment, an operator's operands or a marked-content sequence (its /ActualText too)
@@ -960,6 +1037,9 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
+    for (page_do, _) in lines.iter_mut().filter_map(|l| l.drawn_by.as_mut()) {
+        page_do.0 = stream_of(page_do.1);
+    }
     // A visual-order Indic font draws pre-base vowel signs before their consonant.
     for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {
         let shown = l.text.clone();
@@ -969,5 +1049,5 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
         }
     }
     lines.retain(|l| !l.text.trim().is_empty());
-    Ok((lines, w.budget.truncated))
+    Ok((lines, w.budget))
 }
