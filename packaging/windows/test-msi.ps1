@@ -276,6 +276,16 @@ $combineCommand = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE 
 Assert-Equal $combineCommand[0] '"[#PdfcraftExe]" --combine "%1"' 'Combine verb command'
 Assert-Equal $combineCommand[1] 'PdfcraftPdfContextMenu' 'Combine verb command component'
 
+# Folder conversion takes one quoted folder in either installation scope.
+$folderKey = 'Software\Classes\Directory\shell\PdfCraft.ConvertFolder'
+$folderModel = Read-Row ('SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $folderKey + ''' AND `Name` = ''MultiSelectModel''') 3
+Assert-Equal $folderModel[0] 'Single' 'Folder conversion selection'
+Assert-Equal $folderModel[1] 'PdfcraftPdfContextMenu' 'Folder conversion install switch'
+Assert-Equal $folderModel[2] '-1' 'Folder conversion context-sensitive root'
+$folderCommand = Read-Row ('SELECT `Value`, `Component_` FROM `Registry` WHERE `Key` = ''' + $folderKey + '\command''') 2
+Assert-Equal $folderCommand[0] '"[#PdfcraftExe]" --convert-folder "%1"' 'Folder conversion command'
+Assert-Equal $folderCommand[1] 'PdfcraftPdfContextMenu' 'Folder conversion command component'
+
 # Install folder (#1139): the welcome dialog's "Install to" row (a PathEdit, and Browse… into a
 # native folder browser) changes the folder install-policy.wxi chose for the scope. Its secure
 # property, the recorded folder and the restore on update are check-install-policy.ps1's.

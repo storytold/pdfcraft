@@ -27,7 +27,43 @@ impl From<EditError> for Stop {
     }
 }
 
+/// Files eligible for native Create Multiple conversion, directly inside the selected folder.
+/// One entry past the limit lets the caller report an oversized batch before writing anything.
+#[cfg(not(target_arch = "wasm32"))]
+fn folder_sources(dir: &std::path::Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()).is_some_and(|ext| pdfcraft_engine::CONVERTIBLE.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+            && entry.file_type()?.is_file()
+        {
+            paths.push(path);
+            if paths.len() > crate::combine_ui::MAX_FOLDER_FILES {
+                break;
+            }
+        }
+    }
+    paths.sort_by(|a, b| craft::docpath::names::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+    Ok(paths)
+}
+
 impl PdfCraftApp {
+    /// File Explorer's folder action uses the same destination picker as Create Multiple → Separate.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn convert_folder(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
+        use crate::combine_ui::MAX_FOLDER_FILES;
+        let folder = dir.display().to_string();
+        match folder_sources(dir) {
+            Err(e) => self.notify_fmt("Couldn’t read {folder}: {error}", &[("folder", &folder), ("error", &e.to_string())]),
+            Ok(paths) if paths.len() > MAX_FOLDER_FILES => {
+                self.notify_fmt("Choose a folder with at most {n} images and text files.", &[("n", &MAX_FOLDER_FILES.to_string())])
+            }
+            Ok(paths) if paths.is_empty() => self.notify_fmt("No images or text files found in {folder}", &[("folder", &folder)]),
+            Ok(paths) => self.use_paths(ctx, crate::files::FilePurpose::CreateMultipleSeparate, &paths),
+        }
+    }
+
     /// Convert each selected non-PDF file into its own PDF. Existing outputs and duplicate input
     /// names receive numbered names, so a batch never silently replaces an earlier file.
     pub(crate) fn stage_create_separate<I>(&mut self, files: I, dir: Option<PathBuf>)

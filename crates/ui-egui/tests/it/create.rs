@@ -268,6 +268,45 @@ fn separate_batch_creates_one_pdf_per_source_without_replacing_existing_files() 
 }
 
 #[test]
+fn folder_conversion_writes_only_direct_image_and_text_sources_to_the_chosen_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input folder");
+    let dest = dir.path().join("output folder");
+    std::fs::create_dir_all(input.join("child")).unwrap();
+    let text = input.join("note.TXT");
+    let photo = input.join("figure.png");
+    let pic = png();
+    for (path, data) in [
+        (text.clone(), b"Work order".as_slice()),
+        (photo.clone(), pic.as_slice()),
+        (input.join("already.pdf"), b"%PDF-1.7"),
+        (input.join("child").join("nested.txt"), b"Nested"),
+    ] {
+        std::fs::write(path, data).unwrap();
+    }
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Paths(vec![dest.clone()])])
+            .with_file(text, b"Work order".to_vec())
+            .with_file(photo, pic)
+            .with_file(input.join("child").join("nested.txt"), b"Nested".to_vec())
+            .with_file(dest.join("note.pdf"), b"keep".to_vec()),
+    );
+    let jobs = Arc::new(ManualJobs::new());
+    let mut h = scripted(files.clone(), jobs.clone(), egui::vec2(1000., 720.), |_| {});
+    let ctx = h.ctx.clone();
+    h.state_mut().convert_folder(&ctx, &input);
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(3);
+    assert_eq!(files.file(&dest.join("note.pdf")).unwrap(), b"keep");
+    for name in ["note (2).pdf", "figure.pdf"] {
+        assert!(files.file(&dest.join(name)).unwrap_or_default().starts_with(b"%PDF-"));
+    }
+    assert!(files.file(&dest.join("nested.pdf")).is_none());
+    assert!(files.file(&dest.join("already.pdf")).is_none());
+}
+
+#[test]
 fn separate_batch_command_picks_files_and_writes_to_the_chosen_folder() {
     let source = PathBuf::from("/in/letter.txt");
     let dir = PathBuf::from("/out");
