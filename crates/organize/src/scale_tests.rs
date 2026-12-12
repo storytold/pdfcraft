@@ -237,7 +237,16 @@ fn measurements_still_read_true_and_geospatial_ones_are_reported() {
 #[test]
 fn a_ratio_written_as_two_lengths_says_what_the_scaled_page_stands_for() {
     assert_eq!(rescaled_ratio("1 in = 1 ft", 0.5).as_deref(), Some("1 in = 2 ft"));
-    assert_eq!(rescaled_ratio("1:50 = 1 m", 4.0).as_deref(), Some("1:50 = 0.25 m"));
+    assert_eq!(rescaled_ratio("1 cm = 1 m", 4.0).as_deref(), Some("1 cm = 0.25 m"));
+}
+
+/// A small real side keeps its precision: six decimal places would read 1e-6 / 1.5 back as 1e-6.
+#[test]
+fn a_small_ratio_keeps_its_significant_digits() {
+    let r = rescaled_ratio("1 pt = 0.000001 m", 1.5).unwrap();
+    assert_eq!(r, "1 pt = 0.000000666667 m");
+    let b: f64 = r.split_whitespace().nth(3).unwrap().parse().unwrap();
+    assert!((b * 1.5 / 1e-6 - 1.0).abs() < 1e-5, "{r}");
 }
 
 /// A `/R` that can't be parsed gets `None`, and the measure keeps it unchanged.
@@ -245,6 +254,7 @@ fn a_ratio_written_as_two_lengths_says_what_the_scaled_page_stands_for() {
 fn a_ratio_not_written_as_two_lengths_is_kept() {
     assert_eq!(rescaled_ratio("1 in = 1 ft 6 in", 0.5), None);
     assert_eq!(rescaled_ratio("half size", 0.5), None);
+    assert_eq!(rescaled_ratio("1:50 = 1 m", 4.0), None, "the page side is not a length");
 }
 
 #[test]
