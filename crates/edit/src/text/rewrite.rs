@@ -9,6 +9,7 @@ use super::lines::{
     content_streams, dropped_advances, dropped_side_effects, joined, page_dict, reopen_text_object, rewritten_contents, show_side_effects, splice,
     text_lines,
 };
+use super::marks::InvisibleMarks;
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
     group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
@@ -49,6 +50,8 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let text = text.replace(row_break, " ");
     let lines = text_lines(doc, page)?;
     let target = lines.get(line).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no line {}", page + 1, line + 1)))?;
+    // A mark no font draws, typed or pasted in, goes, as it does from text read from the page.
+    let text = InvisibleMarks::of(&text).strip_typed(&text, &target.text).into_owned();
     target.ensure_editable()?;
     // Copies of the line drawn on the same baseline go with it, so the replacement is all that
     // shows. Which operators go is settled here, before any font is generated, so that a refusal
@@ -1053,6 +1056,10 @@ pub(crate) fn rewrite_block_from(
 ) -> Result<LineEdit, EditError> {
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    // Every path below (changed words, styled runs, the whole paragraph) takes the typed text
+    // without the marks no font draws that it brought in, as text read from the page is (#7971).
+    let typed = text.map(|t| InvisibleMarks::of(t).strip_typed(t, &b.text));
+    let text = typed.as_deref();
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.
     if style.aligns.iter().any(Option::is_some) {
