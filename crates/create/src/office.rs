@@ -120,7 +120,11 @@ mod native {
         ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
             .iter()
             .filter_map(|key| env(key))
-            .map(|dir| PathBuf::from(dir).join("LibreOffice").join("program").join("soffice.exe"))
+            .map(PathBuf::from)
+            // A relative folder would resolve against the working folder, as a relative override
+            // or `PATH` entry would: it is skipped.
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("LibreOffice").join("program").join("soffice.exe"))
             .collect()
     }
 
@@ -129,7 +133,8 @@ mod native {
     pub(super) fn default_locations(env: &dyn Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
         let app = Path::new("LibreOffice.app/Contents/MacOS/soffice");
         let mut out = vec![Path::new("/Applications").join(app)];
-        out.extend(env("HOME").map(|home| PathBuf::from(home).join("Applications").join(app)));
+        // A relative `HOME` is skipped, as a relative override or `PATH` entry is.
+        out.extend(env("HOME").map(PathBuf::from).filter(|home| home.is_absolute()).map(|home| home.join("Applications").join(app)));
         out
     }
 
@@ -408,11 +413,12 @@ mod tests {
         fn the_override_comes_first_then_the_path_then_the_defaults() {
             let base = std::env::temp_dir();
             let (first, second, custom) = (base.join("first"), base.join("second"), base.join("custom").join("soffice"));
+            let default = base.join("default").join("soffice");
             let path = std::env::join_paths([first.as_path(), second.as_path()]).unwrap();
-            let found = candidates(Some(custom.clone().into_os_string()), Some(path), vec![PathBuf::from("default/soffice")]);
+            let found = candidates(Some(custom.clone().into_os_string()), Some(path), vec![default.clone()]);
             assert_eq!(found.first(), Some(&custom));
             assert!(found.get(1).is_some_and(|p| p.starts_with(&first)));
-            assert_eq!(found.last(), Some(&PathBuf::from("default/soffice")));
+            assert_eq!(found.last(), Some(&default));
             // An empty override is no override.
             assert_eq!(candidates(Some(OsString::new()), None, Vec::new()), Vec::<PathBuf>::new());
         }
@@ -442,6 +448,19 @@ mod tests {
         fn default_locations_read_only_the_given_environment() {
             let found = default_locations(&|_| None);
             assert!(found.iter().all(|p| p.is_absolute()), "{found:?}");
+        }
+
+        /// A default built from an environment variable (`ProgramFiles`, `HOME`) is held to the
+        /// same rule as the override and `PATH`: a relative value is skipped, an absolute one used.
+        #[test]
+        fn defaults_from_a_relative_environment_value_are_skipped() {
+            let relative = default_locations(&|_| Some(OsString::from("planted")));
+            assert!(relative.iter().all(|p| p.is_absolute()), "{relative:?}");
+            let base = std::env::temp_dir();
+            let absolute = default_locations(&|_| Some(base.clone().into_os_string()));
+            assert!(absolute.len() >= relative.len(), "an absolute value gives no fewer places: {absolute:?} vs {relative:?}");
+            #[cfg(any(windows, target_os = "macos"))]
+            assert!(absolute.iter().any(|p| p.starts_with(&base)), "an absolute value is used: {absolute:?}");
         }
 
         /// Each setting the fresh profile makes, as (path, property, value).
