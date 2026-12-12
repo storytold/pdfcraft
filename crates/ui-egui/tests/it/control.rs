@@ -1371,7 +1371,7 @@ fn organize_overview_is_reachable_through_the_control_channel() {
 #[test]
 fn saved_signature_can_be_changed_through_the_control_channel() {
     let (mut h, c) = harness();
-    h.state_mut().signature = Some(craft::review::SavedSignature::Typed("Ada Lovelace".into()));
+    h.state_mut().signatures.set_active(Some(craft::review::SavedSignature::Typed("Ada Lovelace".into())));
     ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.signature.change" }));
     h.run_steps(3);
     // The pad opens on the saved text: its text field shows it.
@@ -1383,13 +1383,52 @@ fn saved_signature_can_be_changed_through_the_control_channel() {
     ok(&mut h, &c, "ui.key", json!({ "key": "A", "modifiers": {"command": true} }));
     ok(&mut h, &c, "ui.type", json!({ "text": "Grace Hopper" }));
     ok(&mut h, &c, "ui.click", json!({ "label": "Apply" }));
-    assert_eq!(h.state().signature, Some(craft::review::SavedSignature::Typed("Grace Hopper".into())));
+    assert_eq!(h.state().signatures.active().cloned(), Some(craft::review::SavedSignature::Typed("Grace Hopper".into())));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["quick_tool"], "fill-signature");
     ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.signature.remove" }));
-    assert_eq!(h.state().signature, None);
-    h.state_mut().initials = Some(craft::review::SavedSignature::Typed("GH".into()));
+    assert_eq!(h.state().signatures.active().cloned(), None);
+    h.state_mut().initials.set_active(Some(craft::review::SavedSignature::Typed("GH".into())));
     ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.initials.remove" }));
-    assert_eq!(h.state().initials, None);
+    assert_eq!(h.state().initials.active().cloned(), None);
+}
+
+#[test]
+fn saved_signatures_are_listed_and_chosen_through_the_control_channel() {
+    use craft::review::SavedSignature;
+    let (mut h, c) = harness();
+    for name in ["Ada Lovelace", "Grace Hopper"] {
+        assert!(h.state_mut().signatures.add("", SavedSignature::Typed(name.into())));
+    }
+    assert!(h.state_mut().initials.add("", SavedSignature::Typed("AL".into())));
+    let state = ok(&mut h, &c, "ui.state", json!({}));
+    assert_eq!(state["signatures"], json!(["Signature 1", "Signature 2"]));
+    assert_eq!(state["active_signature"], 2);
+    assert_eq!(state["initials"], json!(["Initials 1"]));
+    assert_eq!(state["active_initials"], 1);
+
+    // By number from 1, or by label in any case.
+    ok(&mut h, &c, "ui.set", json!({ "key": "signature", "value": "1" }));
+    assert_eq!(h.state().signatures.active().cloned(), Some(SavedSignature::Typed("Ada Lovelace".into())));
+    ok(&mut h, &c, "ui.set", json!({ "key": "signature", "value": " signature 2 " }));
+    assert_eq!(h.state().signatures.active_index(), Some(1));
+    let refused = call(&mut h, &c, "ui.set", json!({ "key": "signature", "value": "3" })).unwrap_err();
+    assert_eq!(refused, "signature must be a number from 1 to 2 or one of the labels: Signature 1, Signature 2");
+    assert_eq!(h.state().signatures.active_index(), Some(1), "a refused choice changes nothing");
+    h.state_mut().initials.remove_active();
+    let refused = call(&mut h, &c, "ui.set", json!({ "key": "initials", "value": "1" })).unwrap_err();
+    assert_eq!(refused, "no initials are saved");
+
+    // Remove takes the active one; Add opens a new pad (on the author's name) that adds the next one.
+    h.state_mut().comment_prefs.author = "Ada Lovelace".into();
+    ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.signature.remove" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["signatures"], json!(["Signature 1"]));
+    ok(&mut h, &c, "ui.command", json!({ "id": "sign.fill.signature.add" }));
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.click", json!({ "label": "Apply" }));
+    h.run_steps(3);
+    let state = ok(&mut h, &c, "ui.state", json!({}));
+    assert_eq!(state["signatures"], json!(["Signature 1", "Signature 2"]));
+    assert_eq!(state["active_signature"], 2);
 }
 
 #[test]

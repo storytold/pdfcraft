@@ -10,44 +10,73 @@ use crate::fill_sign::FillTool;
 // PLAN: `fill_sign::scan` must be `pub(crate) mod scan` (pdf-forms-w5 owns `fill_sign.rs`).
 use crate::fill_sign::scan;
 
-/// Opens the signature pad (initials, else the signature), filled from the saved slot when there is one. The draft
-/// holds a copy, so Cancel leaves the slot alone. `editing` makes the title say Change.
+/// Opens the signature pad (initials, else a signature). With `editing` it changes the active entry, filled from
+/// it; else, or with nothing saved, it adds a new one, refused with a note while the list is full. The draft holds a
+/// copy, so Cancel leaves the list alone.
 pub(crate) fn open(app: &mut PdfCraftApp, initials: bool, editing: bool) {
+    let library = if initials { &app.initials } else { &app.signatures };
+    let changes = if editing { library.active_index() } else { None };
+    if changes.is_none() && library.is_full() {
+        notify_full(app, initials);
+        return;
+    }
+    let saved = changes.and_then(|i| library.entries().get(i)).map(|e| e.signature.clone());
     let mut draft = SignatureDraft::new(initials, &app.comment_prefs.author);
-    let saved = if initials { app.initials.as_ref() } else { app.signature.as_ref() };
     match saved {
         Some(SavedSignature::Typed(text)) => {
             draft.tab = SignatureTab::Type;
-            draft.text = text.clone();
+            draft.text = text;
         }
         Some(SavedSignature::Drawn(strokes)) => {
             draft.tab = SignatureTab::Draw;
-            draft.strokes = strokes.clone();
+            draft.strokes = strokes;
         }
         Some(SavedSignature::Image(image)) => {
             draft.tab = SignatureTab::Image;
-            draft.image = Some(image.clone());
+            draft.image = Some(image);
         }
         None => {}
     }
-    draft.editing = editing;
+    draft.editing = changes.is_some();
+    app.signature_pad_changes = changes;
     let tab = scan::tab(app.host.clone(), app.wake.clone());
     // PLAN: assumed `dialogs::host::open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D) -> DialogId` (pdf-hub-w2).
     crate::dialogs::host::open(app, SignaturePadDialog::new(draft).scan(tab));
 }
 
-/// The pad's answer: Apply stores the slot and selects its Fill & Sign tool; Cancel changes nothing.
+/// The pad's answer: Apply changes the entry the pad opened on, or adds a new one, makes it active and selects its
+/// Fill & Sign tool; Cancel changes nothing.
 pub(crate) fn finish(app: &mut PdfCraftApp, result: DialogResult<SignaturePadResult>) {
+    let changes = app.signature_pad_changes.take();
     let DialogResult::Ok(done) = result else { return };
-    let tool = if done.initials {
-        app.initials = Some(done.signature);
-        FillTool::Initials
-    } else {
-        app.signature = Some(done.signature);
-        FillTool::Signature
+    let library = if done.initials { &mut app.initials } else { &mut app.signatures };
+    let kept = match changes {
+        Some(i) => library.replace(i, done.signature),
+        None => library.add("", done.signature),
     };
+    if !kept {
+        notify_full(app, done.initials);
+        return;
+    }
+    let tool = if done.initials { FillTool::Initials } else { FillTool::Signature };
     app.fill_tool = tool;
     app.quick_tool = crate::QuickTool::Fill(tool);
+}
+
+/// Says the signature (initials) list is full and how to make room.
+pub(crate) fn notify_full(app: &mut PdfCraftApp, initials: bool) {
+    app.notify(full_note(initials));
+}
+
+/// Why a full signature (initials) list takes no new entry, and how to make room.
+pub(crate) fn full_note(initials: bool) -> String {
+    let n = crate::fill_sign::MAX_SAVED_SIGNATURES.to_string();
+    let template = if initials {
+        tl!("You can keep up to {n} sets of initials. Remove one to add another.")
+    } else {
+        tl!("You can keep up to {n} signatures. Remove one to add another.")
+    };
+    crate::i18n::fmt(template, &[("n", &n)])
 }
 
 /// Asks whether to lock the placed signatures into the page before the save `pending` holds. The save waits in

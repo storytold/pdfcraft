@@ -773,9 +773,12 @@ pub struct PdfCraftApp {
     /// A running export's progress.
     export_status: Option<std::sync::Arc<JobCount>>,
     pub(crate) export_jobs: export_ui::ExportJobs,
-    /// The saved Fill & Sign signature and initials (drawn, typed or an image).
-    pub signature: Option<craft::review::SavedSignature>,
-    pub initials: Option<craft::review::SavedSignature>,
+    /// The saved Fill & Sign signatures and initials (drawn, typed or an image), each list with
+    /// its active entry.
+    pub signatures: fill_sign::SignatureLibrary,
+    pub initials: fill_sign::SignatureLibrary,
+    /// The entry the open signature pad changes, `None` while it adds a new one.
+    pub(crate) signature_pad_changes: Option<usize>,
     /// What visible digital signatures show on their left.
     pub sign_graphic: sign_ui::SignGraphic,
     /// The Comment Properties dialog, while it is open.

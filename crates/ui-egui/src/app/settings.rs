@@ -153,7 +153,19 @@ impl Comment {
 pub struct Signature {
     /// Both saved slots use screen-space pad coordinates. Absent in 0.23.0 configurations.
     pub pad_coordinates: Option<bool>,
+    /// The active signature and initials, where versions without the lists below read them.
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
+    /// Every saved signature, in the order Fill & Sign lists them; an entry that does not read is
+    /// `None` in its place and the others kept.
+    #[serde(default, deserialize_with = "crate::fill_sign::library::lenient_list")]
+    pub signature_list: Option<Vec<Option<crate::fill_sign::LabelledSignature>>>,
+    /// The active signature's index in `signature_list`.
+    pub active_signature: Option<usize>,
+    /// Every saved initials, kept as `signature_list` is.
+    #[serde(default, deserialize_with = "crate::fill_sign::library::lenient_list")]
+    pub initials_list: Option<Vec<Option<crate::fill_sign::LabelledSignature>>>,
+    /// The active initials' index in `initials_list`.
+    pub active_initials: Option<usize>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
     /// PEM text of each trusted certificate.
@@ -715,6 +727,11 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         Signature {
             pad_coordinates: Some(true),
             signatures,
+            // The last release kept one signature and one set of initials, read into the lists from `signatures`.
+            signature_list: None,
+            active_signature: None,
+            initials_list: None,
+            active_initials: None,
             sign_graphic,
             digital_ids: r.list("digital_ids"),
             trusted: r.list("trusted"),

@@ -988,19 +988,21 @@ impl PdfCraftApp {
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],
                 );
             }
-            "sign.fill.signature.remove" => self.signature = None,
-            "sign.fill.initials.remove" => self.initials = None,
+            // Change and Remove act on the active entry; Add opens a blank pad, or says the list is full.
+            "sign.fill.signature.remove" => self.signatures.remove_active(),
+            "sign.fill.initials.remove" => self.initials.remove_active(),
             "sign.fill.signature.change" | "sign.fill.initials.change" => {
-                let initials = id == "sign.fill.initials.change";
-                let editing = if initials { self.initials.is_some() } else { self.signature.is_some() };
-                crate::dialogs::signature::open(self, initials, editing);
+                crate::dialogs::signature::open(self, id == "sign.fill.initials.change", true);
+            }
+            "sign.fill.signature.add" | "sign.fill.initials.add" => {
+                crate::dialogs::signature::open(self, id == "sign.fill.initials.add", false);
             }
             fill if crate::fill_sign::FillTool::from_command(fill).is_some() => {
                 let Some(tool) = crate::fill_sign::FillTool::from_command(fill) else { return Some(false) };
                 self.fill_tool = tool;
                 self.quick_tool = crate::QuickTool::Fill(tool);
                 let initials = tool == crate::fill_sign::FillTool::Initials;
-                if (tool == crate::fill_sign::FillTool::Signature && self.signature.is_none()) || (initials && self.initials.is_none()) {
+                if (tool == crate::fill_sign::FillTool::Signature && self.signatures.is_empty()) || (initials && self.initials.is_empty()) {
                     crate::dialogs::signature::open(self, initials, false);
                 }
             }
