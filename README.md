@@ -547,6 +547,10 @@ RISC-V (riscv64) builds come as `pdfcraft-<ver>-linux-riscv64.deb`, `.rpm` and `
 
 Every other Linux build needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10).
 
+Printing goes through CUPS's `lpstat` and `lp`. If **Printer properties…** says the printer offers
+no settings although other applications show them, see
+[docs/linux-printing.md](docs/linux-printing.md).
+
 ### FreeBSD
 
 Current prebuilt FreeBSD release packages require FreeBSD 15.1 or later. They are built using the shared FreeBSD 15.1-STABLE release target; older FreeBSD releases are not supported by these binaries.
