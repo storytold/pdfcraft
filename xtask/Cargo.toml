@@ -20,3 +20,7 @@ sha2 = "0.11"
 toml = "1"
 # The demo-PDF time stamp goes through chrono (no hand-rolled calendar code).
 chrono = { workspace = true }
+roxmltree = "0.20"
+base64 = "0.22"
+# The framework, through its facade: `craft::atomic` replaces the bundle without truncating the old one.
+craft = { workspace = true, features = ["atomic"] }

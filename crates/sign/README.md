@@ -116,7 +116,7 @@ needs a prompt to open is listed and asks at signing (issue #179).
   details say that the algorithm is weak and shouldn't be relied on.
 - **Trust is the user's decision.** Only the user's own list (`TrustStore::certs`) is trusted by
   default. A trust list the user loads from a file (`sign_trust eu_trusted_list`, the EU Trusted
-  Lists' qualified CAs, say) is kept apart from it (`TrustStore::lists`), off until loaded, and
+  Lists' qualified CAs, say; `cargo xtask trust-lists` builds that file) is kept apart from it (`TrustStore::lists`), off until loaded, and
   named in the details when it vouches. Nothing of the kind is embedded. A list vouches for
   signers, never for a time-stamp authority: trusted time comes from the user's own certificates.
 - **Not Adobe's list.** Adobe's AATL is not used: Adobe-authored data outside the closed list in
