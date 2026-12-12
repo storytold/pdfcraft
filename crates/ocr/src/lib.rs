@@ -161,11 +161,19 @@ pub struct Word {
     /// Which engine read this word: the recogniser's [`Recognizer::id`], or `"ROVER"` when two
     /// engines were merged and the surviving text is the merged choice.
     pub source: String,
+    /// The word's orientation in image pixels, when the engine read it turned (a sideways line
+    /// on an upright page): its bottom-left corner (`origin`), the vector along its reading
+    /// direction (`across`, left → right as read) and its up vector (`up`, baseline → top of
+    /// the letters). `None` (the common case): the word is upright and its box is axis-aligned,
+    /// so [`PlacedWord::place`] derives the vectors from `rect`.
+    pub origin: Option<[f32; 2]>,
+    pub across: Option<[f32; 2]>,
+    pub up: Option<[f32; 2]>,
 }
 
 impl Word {
     pub fn new(text: impl Into<String>, rect: [f32; 4], source: &str) -> Word {
-        Word { text: text.into(), rect, confidence: None, source: source.into() }
+        Word { text: text.into(), rect, confidence: None, source: source.into(), origin: None, across: None, up: None }
     }
 
     /// Set the confidence (builder style), clamped to the documented 0–100 scale (a negative
@@ -173,6 +181,17 @@ impl Word {
     /// the same unknown the engines that report nothing carry.
     pub fn with_confidence(mut self, confidence: f32) -> Word {
         self.confidence = if confidence.is_nan() { None } else { Some(confidence.clamp(0.0, 100.0)) };
+        self
+    }
+
+    /// Set the word's orientation (builder style) for a word the engine read turned: `origin`
+    /// is its bottom-left corner in image pixels, `across` the vector along its reading
+    /// direction and `up` the vector from its baseline to the top of its letters. The word's
+    /// `rect` stays its axis-aligned box in page pixels.
+    pub fn with_orientation(mut self, origin: [f32; 2], across: [f32; 2], up: [f32; 2]) -> Word {
+        self.origin = Some(origin);
+        self.across = Some(across);
+        self.up = Some(up);
         self
     }
 }
@@ -235,8 +254,24 @@ pub struct PlacedWord {
 
 impl PlacedWord {
     /// Place a pixel-space word with `to_user`, which maps an image pixel (x right, y down) to
-    /// user space.
+    /// user space. A turned word (one the engine read sideways) is placed by its orientation;
+    /// an upright one by its box.
     pub fn place(word: &Word, to_user: impl Fn(f32, f32) -> [f64; 2]) -> PlacedWord {
+        if let (Some(o), Some(a), Some(u)) = (word.origin, word.across, word.up) {
+            // `to_user` is affine: the difference of two mapped points is its linear part
+            // applied to the vector, so the word's pixel vectors map through it directly.
+            let o_u = to_user(o[0], o[1]);
+            let a_u = to_user(o[0] + a[0], o[1] + a[1]);
+            let u_u = to_user(o[0] + u[0], o[1] + u[1]);
+            return PlacedWord {
+                text: word.text.clone(),
+                origin: o_u,
+                across: [a_u[0] - o_u[0], a_u[1] - o_u[1]],
+                up: [u_u[0] - o_u[0], u_u[1] - o_u[1]],
+                confidence: word.confidence,
+                source: word.source.clone(),
+            };
+        }
         let [l, t, r, b] = word.rect;
         let o = to_user(l, b);
         let br = to_user(r, b);
