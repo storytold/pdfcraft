@@ -416,6 +416,27 @@ fn single_page_jump_draws_a_fitting_page_where_it_stays() {
     assert!((first.min.y - settled.min.y).abs() < 0.5, "page 2 drawn where it settles: {first:?} then {settled:?}");
 }
 
+#[test]
+fn two_page_wheel_at_the_top_edge_turns_back_after_end() {
+    // #7087: End makes the right-hand page of the last spread current (with a cover page, spreads
+    // 1 and 2–3, it is page 3), and the edge the wheel turns at is recorded for the spread's
+    // first page, so the wheel stopped at the top and never turned back.
+    let mut h = harness_stepping(1.0 / 60.0, &[("layout", "two-page"), ("cover", "on"), ("zoom", "200")]);
+    let at = h.state().views[0].viewport_rect().center();
+    h.hover_at(at);
+    h.run_steps(4);
+    h.key_press(Key::End);
+    h.run_steps(12);
+    assert_eq!(h.state().views[0].current(), 2, "End: page 3, the right-hand page");
+    let mut notches = 0;
+    while h.state().views[0].current() == 2 && notches < 80 {
+        h.event(wheel(MouseWheelUnit::Line, 1.0, TouchPhase::Move));
+        h.run_steps(12);
+        notches += 1;
+    }
+    assert_eq!(h.state().views[0].current(), 0, "a notch at the top edge shows the cover page");
+}
+
 /// The 40 frames from one wheel notch on, with Preferences ▸ Animation effects as given: how far
 /// page 1 has moved up in each frame, or with ⌘/Ctrl held, the view's zoom.
 fn frames_after_a_notch(animation_effects: &str, zooming: bool) -> Vec<f32> {
