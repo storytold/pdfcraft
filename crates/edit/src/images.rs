@@ -61,6 +61,11 @@ impl PageImage {
         self.clips.iter().any(|clip| clip.app_crop)
     }
 
+    /// The `Do` operator that draws it, in the page's streams joined.
+    pub(crate) fn paint_op(&self) -> usize {
+        self.op
+    }
+
     /// The editing frame, respecting explicit PDF/editor crops but not the page boundary.
     /// Selected handles remain reachable outside the page; body hits still use `contains`.
     pub fn frame_rect(&self) -> Option<[f64; 4]> {
@@ -2575,7 +2580,7 @@ pub(crate) fn selectable_images(
     Ok(page_images(doc, page)?
         .into_iter()
         .enumerate()
-        .filter(|(_, image)| !all.get(image.stream).and_then(|s| s.entry.as_ref()).is_some_and(|r| excluded.contains(&r)))
+        .filter(|(_, image)| image.visible_rect.is_some() && !all.get(image.stream).and_then(|s| s.entry.as_ref()).is_some_and(|r| excluded.contains(&r)))
         .collect())
 }
 

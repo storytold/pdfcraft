@@ -1,7 +1,7 @@
 //! Multi-object editing through the real shell. Synthetic artwork and standard-font text only.
 use egui::{Key, Modifiers, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::{AddedText, Edit, EditableObject};
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -406,6 +406,63 @@ fn modifier_selection_picks_foreground_text_and_added_items_over_background_artw
         let shift = if stationary { [0.0, 0.0] } else { [25.0, -30.0] };
         assert!(new.rect.iter().enumerate().all(|(i, value)| (value - old.rect[i] - shift[i % 2]).abs() < 0.01), "{old:?} -> {new:?}");
     }
+}
+
+const LEVEL_BUTTONS: [&str; 4] = ["Bring to front", "Bring forward", "Send backward", "Send to back"];
+
+/// The Edit panel's Manage levels button named `label` (the undo announcement after a restack reads the same words).
+fn level_button<'h>(h: &'h Harness<'static, PdfCraftApp>, label: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+}
+
+#[test]
+fn the_level_buttons_are_always_shown_and_follow_any_selection() {
+    let mut h = harness();
+    for label in LEVEL_BUTTONS {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} is shown but disabled with nothing selected");
+    }
+    // A paragraph opened for editing is a selection too: the same four buttons become usable.
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some());
+    for label in LEVEL_BUTTONS {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} is enabled for a text block");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // Esc leaves the text but selects the paragraph's box, as in Acrobat, so the buttons stay
+    // usable on it; a second Esc clears that selection and they go back to disabled.
+    for label in LEVEL_BUTTONS {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} follows the selected paragraph");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    for label in LEVEL_BUTTONS {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} goes back to disabled");
+    }
+}
+
+#[test]
+fn pressing_a_level_button_keeps_the_selection_for_the_next_press() {
+    let mut h = harness();
+    let p = at(&h, 245.0, 410.0);
+    click(&mut h, p, Modifiers::NONE);
+    let before = h.state().views[0].session.line_editor.clone().expect("the paragraph is open");
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().unwrap().block, before.block);
+    for _ in 0..2 {
+        level_button(&h, "Send backward").click();
+        h.run_steps(4);
+        let editor = h.state().views[0].session.line_editor.as_ref().expect("the paragraph stays selected");
+        assert_eq!(editor.text, before.text);
+        assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"));
+    }
+    // The group path keeps every selected object too.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    marquee(&mut h);
+    level_button(&h, "Bring forward").click();
+    h.run_steps(4);
+    h.get_by_label("3 objects selected");
 }
 
 /// A press with Shift while a paragraph with changes is open is held until the button is up: it

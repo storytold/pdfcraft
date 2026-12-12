@@ -245,6 +245,11 @@ impl Session {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }
+        // A restack that moved nothing (the object is already at the end it was sent to) leaves no
+        // edit behind: no undo step, the redo steps kept, nothing unsaved.
+        if cx.restack_unchanged && matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. }) {
+            return Ok(None);
+        }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
         // over the page as the renderer shows it, so the renderer has the last word: on every
         // apply the edit ran, a batch's included.
@@ -667,7 +672,11 @@ impl Session {
                     | Edit::ReplaceImage { .. }
                     | Edit::PasteContent { .. }
                     | Edit::EditPageImage { .. }
-            ) || matches!(e, Edit::MoveObjects { objects, .. } | Edit::DeleteObjects { objects, .. } if objects.iter().any(|o| o.kind == ObjectKind::Added))
+            ) || matches!(
+                e,
+                Edit::MoveObjects { objects, .. } | Edit::DeleteObjects { objects, .. } | Edit::RestackObjects { objects, .. }
+                    if objects.iter().any(|o| o.kind == ObjectKind::Added)
+            ) || matches!(e, Edit::RestackObject { object, .. } if object.kind == ObjectKind::Added)
         });
         let touches_marks = edit.is_none_or(|e| {
             matches!(

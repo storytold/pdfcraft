@@ -20,6 +20,8 @@ macro_rules! icon {
 const ICONS: &[(&str, &[u8])] = &[
     icon!("a-large-small"),
     icon!("accessibility"),
+    icon!("arrow-down-from-line"),
+    icon!("arrow-up-from-line"),
     icon!("arrow-up-right"),
     icon!("badge-check"),
     icon!("bell"),
