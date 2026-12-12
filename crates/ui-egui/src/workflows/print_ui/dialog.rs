@@ -148,7 +148,7 @@ impl PdfCraftApp {
     }
 
     /// The printers the spooler lists right now, recorded as the last list.
-    fn sync_listed(&mut self) -> Vec<craft::print::ui::Printer> {
+    pub(crate) fn sync_listed(&mut self) -> Vec<craft::print::ui::Printer> {
         let list = listed_printers();
         self.record_listed(&list);
         offered_printers(&list)

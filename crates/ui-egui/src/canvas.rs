@@ -57,7 +57,7 @@ pub(crate) use area::signature_badges;
 pub(crate) use area::signature_states_changed;
 use area::{run_button, set_layers};
 use bars::{Notice, notices, page_size_hint};
-pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image};
+pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, grayscale, texture_image};
 pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_token, parse_display_token};
 pub use find::Find;
 use find::find_bar;

@@ -83,6 +83,8 @@ pub(crate) struct RunningPrint {
     pub(crate) printer: String,
     /// `(sent, sheets)`, set by the job as the spooler takes each sheet.
     pub(crate) count: Arc<super::job_count::JobCount>,
+    /// Originating `(session_id, item_id)` in `batch_print`, if this job belongs to a batch print.
+    pub(crate) batch_target: Option<(u64, u64)>,
 }
 
 /// The Print dialog's work in the background: the printer list, the per-printer reads and the
@@ -103,6 +105,12 @@ pub(crate) struct PrintTasks {
     /// The jobs being spooled, by ticket.
     #[cfg(not(target_arch = "wasm32"))]
     jobs: JobQueue<u64, Result<String, String>>,
+    /// Folder PDF scans for batch printing, keyed by scan id.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) batch_folders: JobQueue<u64, (u64, crate::dialogs::batch_print::FolderScan)>,
+    /// Sheet preview renders for batch printing, keyed by `(session_id, sheet_idx, grayscale)`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) batch_previews: JobQueue<(u64, usize, bool), Option<egui::ColorImage>>,
     /// The jobs being spooled, oldest first.
     #[cfg(not(target_arch = "wasm32"))]
     running: Vec<RunningPrint>,
@@ -144,7 +152,9 @@ impl PrintTasks {
                     // A read for each pick, in the order the picks came.
                     QueueOptions { lanes: TWO_SIDED_READS, name: "print-two-sided", order: QueueOrder::OldestFirst },
                 ),
-                jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
+                jobs: JobQueue::new(jobs.clone(), wake.clone(), options("print-jobs")),
+                batch_folders: JobQueue::new(jobs.clone(), wake.clone(), options("batch-print-folders")),
+                batch_previews: JobQueue::new(jobs, wake.clone(), options("batch-print-previews")),
                 running: Vec::new(),
                 next_ticket: 0,
                 papers_cache: std::collections::HashMap::new(),
@@ -163,7 +173,7 @@ impl PrintTasks {
 
 /// The printers to offer when no [`PrinterSource`] is set: the spooler's, or in a browser its
 /// print dialog.
-fn listed_printers() -> Vec<spool::Printer> {
+pub(crate) fn listed_printers() -> Vec<spool::Printer> {
     #[cfg(target_arch = "wasm32")]
     {
         vec![spool::Printer { name: crate::web_print::BROWSER_PRINTER.to_string(), default: true, two_sided: None, description: String::new() }]
@@ -176,7 +186,7 @@ fn listed_printers() -> Vec<spool::Printer> {
 
 /// The printers as the dialog offers them. The browser's print dialog decides copies, two-sided
 /// and colour itself, so its entry says so.
-fn offered_printers(list: &[spool::Printer]) -> Vec<craft::print::ui::Printer> {
+pub(crate) fn offered_printers(list: &[spool::Printer]) -> Vec<craft::print::ui::Printer> {
     list.iter()
         .map(|p| {
             let printer = craft::print::ui::Printer::new(p.name.clone()).label(printer_label(&p.name)).is_default(p.default);
@@ -204,12 +214,12 @@ fn printer_label(name: &str) -> String {
 
 /// The printer the dialog preselects: the one printed to last while it is listed (#2001), else
 /// the system default, else the first.
-fn default_printer(d: &PrintDraft, printers: &[craft::print::ui::Printer]) -> Option<String> {
+pub(crate) fn default_printer(d: &PrintDraft, printers: &[craft::print::ui::Printer]) -> Option<String> {
     d.last_printer(printers).or_else(|| printers.iter().find(|p| p.default)).or(printers.first()).map(|p| p.name.clone())
 }
 
 /// Whether `printer` can still be chosen from `printers`: Save as PDF (`None`) always can.
-fn offered(printer: Option<&str>, printers: &[craft::print::ui::Printer]) -> bool {
+pub(crate) fn offered(printer: Option<&str>, printers: &[craft::print::ui::Printer]) -> bool {
     printer.is_none_or(|name| printers.iter().any(|p| p.name == name))
 }
 
@@ -283,7 +293,7 @@ impl PdfCraftApp {
     /// the returned channel for the dialog to take (`HostedPrint::listen`); `poll_print` records
     /// the spooler's own list. A job that died closes the channel.
     #[cfg(not(target_arch = "wasm32"))]
-    fn list_printers(&mut self) -> std::sync::mpsc::Receiver<Vec<craft::print::ui::Printer>> {
+    pub(crate) fn list_printers(&mut self) -> std::sync::mpsc::Receiver<Vec<craft::print::ui::Printer>> {
         let (tx, rx) = std::sync::mpsc::channel();
         let source = self.printer_source.clone();
         self.print_tasks.lists.submit((), Priority::VISIBLE, move |_| {
@@ -330,7 +340,7 @@ impl PdfCraftApp {
     /// Read `printer`'s papers and default paper off the GUI thread (#5861); `poll_print` picks them up.
     /// A read already under way for the same printer is left to finish.
     #[cfg(not(target_arch = "wasm32"))]
-    fn read_papers_in_background(&mut self, printer: String) {
+    pub(crate) fn read_papers_in_background(&mut self, printer: String) {
         if let Some((papers, default_paper)) = self.print_tasks.papers_cache.get(&printer).cloned() {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
@@ -434,6 +444,7 @@ impl PdfCraftApp {
             }
             self.poll_two_sided();
             self.poll_jobs();
+            self.poll_batch_print();
         }
     }
 
@@ -446,7 +457,7 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result);
+            self.report_print_job(&finished.printer, done.result, finished.batch_target);
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -494,7 +505,7 @@ impl PdfCraftApp {
         while let Some(done) = self.print_tasks.two_sided.try_recv() {
             self.print_draft.two_sided.insert(done.key, done.result);
         }
-        if !self.dialogs.is_open::<HostedPrint>() {
+        if !self.dialogs.is_open::<HostedPrint>() && !self.batch_print.open {
             return;
         }
         let Some(source) = self.two_sided_source.clone() else { return };
@@ -514,8 +525,20 @@ impl PdfCraftApp {
     }
 
     /// Report the outcome of a finished print job to the user.
-    fn report_print_job(&mut self, printer: &str, result: Result<String, String>) {
+    fn report_print_job(&mut self, printer: &str, result: Result<String, String>, batch_target: Option<(u64, u64)>) {
+        if let Some((session_id, item_id)) = batch_target
+            && result.is_ok()
+            && self.batch_print.open
+            && self.batch_print.session_id == session_id
+        {
+            if let Some(target) = self.batch_print.items.iter_mut().find(|item| item.id == item_id) {
+                target.selected = false;
+            }
+            self.batch_print.clear_previews();
+        }
         match result {
+            // A batch says how many documents it sent once, not once per document.
+            Ok(_) if batch_target.is_some() => {}
             Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)])),
             Ok(msg) => self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)])),
             Err(e) => self.notify_error(e),
@@ -567,7 +590,7 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_to_printer(printer, bytes, job, None)
             }
             None => self.save_print_pdf(&name, bytes),
         }?;
@@ -583,7 +606,26 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    pub(crate) fn send_to_printer(
+        &mut self,
+        printer: String,
+        bytes: Vec<u8>,
+        job: spool::Job,
+        batch_target: Option<(u64, u64)>,
+    ) -> Result<PrintStart, String> {
+        self.send_prepared_to_printer(printer, job, batch_target, move || Ok(bytes))
+    }
+
+    /// Spool a job whose print-ready PDF `prepare` makes on the job's own thread, so preparing
+    /// it (reading a file, opening and imposing it) never holds up the UI either.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn send_prepared_to_printer(
+        &mut self,
+        printer: String,
+        mut job: spool::Job,
+        batch_target: Option<(u64, u64)>,
+        prepare: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    ) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -592,6 +634,7 @@ impl PdfCraftApp {
         let spooler = self.spooler.clone();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
+                let bytes = prepare()?;
                 // On Windows grayscale makes the pages grey (#5806) and large pictures become tiles
                 // (#5131): work on the whole file, kept off the UI thread with the rest.
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
@@ -609,16 +652,22 @@ impl PdfCraftApp {
             })
             .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
         });
-        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
+        self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count, batch_target });
         self.show_print_progress(&printer, None);
         Ok(PrintStart::Sent)
     }
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    pub(crate) fn send_to_printer(
+        &mut self,
+        printer: String,
+        bytes: Vec<u8>,
+        job: spool::Job,
+        batch_target: Option<(u64, u64)>,
+    ) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        self.report_print_job(&printer, Ok(msg));
+        self.report_print_job(&printer, Ok(msg), batch_target);
         Ok(PrintStart::Sent)
     }
 
@@ -957,7 +1006,7 @@ mod tests {
         };
 
         let count = Arc::new(crate::JobCount::default());
-        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone() });
+        app.print_tasks.running.push(RunningPrint { ticket: 0, printer: "Office".into(), count: count.clone(), batch_target: None });
         app.show_print_progress("Office", None);
         let (started, cancellable) = card(&mut app).expect("a card shows while the job runs");
         assert!(!cancellable);
@@ -983,7 +1032,12 @@ mod tests {
         assert!(posted.last().is_some_and(|m| m.contains("Office")), "it names the printer: {posted:?}");
 
         // A job the spooler refuses ends its card too, and says why.
-        app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
+        app.print_tasks.running.push(RunningPrint {
+            ticket: 1,
+            printer: "Office".into(),
+            count: Arc::new(crate::JobCount::default()),
+            batch_target: None,
+        });
         app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
         jobs.run_all();
         app.poll_print();
