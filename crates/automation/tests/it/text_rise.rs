@@ -310,8 +310,8 @@ fn a_zero_distance_for_the_script_asked_for_is_refused() {
     assert!(lines.iter().all(|l| l.rise().abs() < 1e-9 && (l.size - 12.0).abs() < 1e-9), "back on the baseline: {lines:?}");
 }
 
-/// Clearing a script puts the text back on the baseline whatever distance is passed, as it
-/// moves the text by none.
+/// Clearing a script puts the text back on the baseline whatever distance is passed, since
+/// clearing does not use the distance.
 #[test]
 fn a_script_is_cleared_with_a_distance_below_the_least() {
     let dir = workdir("clear-small");
