@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::host::host;
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
-use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use super::nodes::{data_root_object, node_index, node_object, noop, resolve_som, resolver, sink};
 use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
     printf, printx, s, scand, text,
@@ -258,7 +258,11 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     };
     let ev = event_object(ctx, this_node.clone());
     let acrobat_ev = event_object(ctx, acrobat_doc.into());
-    let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();
+    let data = data_root_object(ctx, false)?;
+    let record = data_root_object(ctx, true)?;
+    let save_datasets = super::dataxml::save_method(ctx, super::dataxml::DataNode::Datasets);
+    let datasets =
+        ObjectInitializer::new(ctx).property(js_string!("data"), data.clone(), rw).property(js_string!("saveXML"), save_datasets, rw).build();
     let template = sink(ctx)?;
     let resolve_one = xfa_resolve(ctx, false)?;
     let resolve_many = xfa_resolve(ctx, true)?;
@@ -268,7 +272,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .property(js_string!("layout"), layout, rw)
         .property(js_string!("event"), ev.clone(), rw)
         .property(js_string!("datasets"), datasets, rw)
-        .property(js_string!("record"), form.clone(), rw)
+        .property(js_string!("data"), data, rw)
+        .property(js_string!("record"), record, rw)
         .property(js_string!("template"), template, rw)
         .property(js_string!("resolveNode"), resolve_one, rw)
         .property(js_string!("resolveNodes"), resolve_many, rw)

@@ -95,7 +95,7 @@ pub(crate) fn xml_nesting_depth(text: &str) -> usize {
     max
 }
 
-pub use data::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
+pub use data::{DataImport, ImportNode, datasets_text, export_data, import_data, parse_data_file, write_data_image};
 pub use data::{
     DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, add_data_instances, build_data, clear_password_values, data_path,
     has_password_values, iso_to_pattern, parse_datasets, pattern_to_iso, radio_dataset_value, radio_state_for_item, read_values, read_values_with,

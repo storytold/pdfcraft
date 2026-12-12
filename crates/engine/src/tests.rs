@@ -17173,3 +17173,74 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+/// A dynamic form whose buttons save and load its data as XML (XFA 3.3 p. 149, append-load;
+/// p. 424, `saveXML`): `who` and `note` bound by name, `who` with a default.
+fn data_xml_form() -> Arc<Vec<u8>> {
+    let button = |name: &str, script: &str| {
+        format!(
+            "<field name=\"{name}\" w=\"1in\" h=\"0.3in\"><ui><button/></ui><event activity=\"click\"><script contentType=\"application/x-javascript\">{script}</script></event></field>"
+        )
+    };
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="who" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Default</text></value></field>
+ <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ {clear}{import}{add}{save}
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><who>Ann</who><note>N</note></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##,
+        clear = button("clear", "xfa.datasets.data.loadXML(&quot;&lt;form/&gt;&quot;, true, true);"),
+        import = button("import", "xfa.datasets.data.loadXML(&quot;&lt;form&gt;&lt;who&gt;Cy&lt;/who&gt;&lt;/form&gt;&quot;, 0, 1);"),
+        add = button("add", "xfa.record.loadXML(&quot;&lt;x&gt;&lt;note&gt;Added&lt;/note&gt;&lt;/x&gt;&quot;, true, false);"),
+        save = button("save", "form.note.rawValue = xfa.record.saveXML().split(String.fromCharCode(10)).join(&quot;&quot;);"),
+    );
+    Arc::new(pdfcraft_xfa::fixtures::shell(&xdp))
+}
+
+/// `xfa.datasets.data.loadXML` replaces the form's data and the fields show it: a "clear"
+/// button empties it (fields back to their defaults), an import puts new values in, and the
+/// change is in the datasets a save writes, so it is there on reopening.
+#[test]
+fn an_xfa_script_loads_the_forms_data_as_xml_and_it_survives_a_save() {
+    let value = |s: &Session, id: DocId, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_default();
+    let click = |s: &mut Session, id: DocId, b: &str| {
+        s.apply(id, Edit::XfaEvent { som: format!("form[0].{b}[0]"), activity: "click".into() }).expect("clicks");
+        s.take_js_output(id)
+    };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("data.pdf", None, data_xml_form(), None).expect("opens");
+    s.take_js_output(id);
+    assert_eq!((value(&s, id, "who"), value(&s, id, "note")), (vec!["Ann".to_string()], vec!["N".to_string()]));
+
+    let out = click(&mut s, id, "import");
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!((value(&s, id, "who"), value(&s, id, "note")), (vec!["Cy".to_string()], Vec::<String>::new()), "the data replaced");
+
+    // Saved and opened again: the loaded data is what the file holds.
+    let bytes = s.save_bytes(id).unwrap();
+    let again = s.open("again.pdf", None, bytes, None).expect("reopens");
+    assert_eq!(value(&s, again, "who"), vec!["Cy".to_string()]);
+
+    // An append-load into the record adds a value the form binds.
+    let out = click(&mut s, id, "add");
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!((value(&s, id, "who"), value(&s, id, "note")), (vec!["Cy".to_string()], vec!["Added".to_string()]));
+
+    // `saveXML` gives the data as it stands.
+    let out = click(&mut s, id, "save");
+    assert!(out.errors.is_empty(), "{out:?}");
+    let saved = value(&s, id, "note").join("");
+    assert!(saved.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?><form") && saved.contains("><who>Cy</who><note>"), "{saved}");
+
+    // Clear: the root ignored and the data overwritten, so the fields take their defaults.
+    let out = click(&mut s, id, "clear");
+    assert!(out.errors.is_empty(), "{out:?}");
+    assert_eq!((value(&s, id, "who"), value(&s, id, "note")), (vec!["Default".to_string()], Vec::<String>::new()));
+}

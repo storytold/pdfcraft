@@ -5599,6 +5599,19 @@ fn an_inherited_namespace_does_not_multiply_an_import() {
     }
 }
 
+/// Mixed content keeps its order through an import, as the data loader keeps it (XFA 3.3
+/// p. 137, Example 4.11): the text after a child stays after it, and a group's layout
+/// whitespace is still dropped.
+#[test]
+fn imported_mixed_content_keeps_its_order() {
+    let file = "<form><desc>Basic primer on <keyword>XML</keyword> technology.</desc>\n  <title>Intro</title>\n</form>";
+    let mut doc = Document::open(Arc::new(shell(&fields_template("")))).unwrap();
+    render_into(&mut doc).unwrap();
+    import_data(&mut doc, file, Some("form"), None).unwrap();
+    let ds = crate::datasets_text(&doc).unwrap().unwrap();
+    assert!(ds.contains("<desc>Basic primer on <keyword>XML</keyword> technology.</desc><title>Intro</title></form>"), "{ds}");
+}
+
 #[test]
 fn data_import_keeps_malformed_xml_distinct_from_namespace_limits() {
     use crate::data::parse_data_file;
@@ -8785,6 +8798,22 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
         "a zero-height line is horizontal: {:?}",
         lines[5]
     );
+}
+
+/// The data a script's `loadXML` hands over (an `xfa:data` element) imports when it nests 64
+/// levels, the data element counted, and is refused at 65: the script side refuses past 64 too
+/// (`pdfcraft_js` `load_xml_refuses_data_deeper_than_the_importer_takes`).
+#[test]
+fn a_data_element_64_levels_deep_imports_and_65_is_refused() {
+    let data = |levels: usize| {
+        format!(
+            "<xfa:data xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\">{}{}</xfa:data>",
+            "<a>".repeat(levels - 1),
+            "</a>".repeat(levels - 1)
+        )
+    };
+    assert!(crate::parse_data_file(&data(64), None).is_ok());
+    assert!(crate::parse_data_file(&data(65), None).is_err());
 }
 
 /// A form whose table has a narrow first column (18pt) holding, in its footer row, a button
