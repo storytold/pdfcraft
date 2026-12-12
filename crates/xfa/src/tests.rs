@@ -8,8 +8,8 @@ use crate::data::{
 };
 use crate::data::{add_data_instances, remove_data_instance, write_data_value};
 use crate::fixtures::{
-    TINY_GIF, bound_date_template, fields_template, scripted_template, shell, static_shell, template, template_with_data, tiny_bmp, tiny_png,
-    tiny_tiff, traversal_targets_template, traversal_template, unnamed_hidden_template,
+    TINY_GIF, access_template, bound_date_template, fields_template, scripted_template, shell, static_shell, template, template_with_data, tiny_bmp,
+    tiny_png, tiny_tiff, traversal_targets_template, traversal_template, unnamed_hidden_template,
 };
 use crate::layout::Item;
 use crate::layout::WidgetKind;
@@ -747,6 +747,69 @@ fn rendering_into_the_pdf_replaces_the_placeholder_page_and_adds_fields() {
     assert!(first.as_dict().unwrap().contains(SOM_KEY));
     // Not dynamic twice: a second pass is refused rather than doubling the pages.
     assert!(!is_dynamic(&doc));
+}
+
+/// Only open and read-only fields are Tab stops in a laid-out form: a protected field, which the
+/// user can neither change nor enter, is not (a non-interactive one gets no widget at all).
+#[test]
+fn only_open_and_read_only_fields_are_tab_stops() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="open" w="2in" h="0.35in"><ui><textEdit/></ui></field>
+ <field name="ro" w="2in" h="0.35in" access="readOnly"><ui><textEdit/></ui></field>
+ <field name="prot" w="2in" h="0.35in" access="protected"><ui><textEdit/></ui></field>
+ <field name="inert" w="2in" h="0.35in" access="nonInteractive"><ui><textEdit/></ui></field>
+</subform>
+</template></xdp:xdp>"##;
+    let form = layout_xml(xdp).unwrap();
+    let stops: Vec<(String, bool)> =
+        form.pages[0].items.iter().filter_map(|i| if let Item::Widget(w) = i { Some((w.name.clone(), w.tab_stop)) } else { None }).collect();
+    let stops: Vec<(&str, bool)> = stops.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    assert_eq!(stops, [("open", true), ("ro", true), ("prot", false)]);
+}
+
+/// Read-only and protected fields are both written read-only (`/Ff` 1), but only a protected one
+/// is marked as no Tab stop (`PCXfaNoTab`), as XFA keeps a read-only field in the tab order.
+/// In an exclusion group the mark is on the protected button's own widget. Stripping the XFA
+/// takes the mark out with the other private keys.
+#[test]
+fn protected_fields_are_written_as_no_tab_stops_and_read_only_ones_are_not() {
+    let mut doc = Document::open(Arc::new(shell(&access_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let mut doc = Document::open(Arc::new(bytes)).unwrap();
+    let marked = |doc: &Document| -> Vec<(String, bool, bool)> {
+        let mut out = Vec::new();
+        for (name, d) in pdfcraft_forms_free_fields(doc) {
+            let kids = d.get(b"Kids").map(|k| doc.resolve(k).as_array().unwrap().clone()).unwrap_or_default();
+            let widgets: Vec<pdfcraft_cos::Dict> =
+                if kids.is_empty() { vec![d.clone()] } else { kids.iter().map(|k| doc.resolve(k).as_dict().unwrap().clone()).collect() };
+            for (i, w) in widgets.iter().enumerate() {
+                let read_only = (d.int(b"Ff").unwrap_or(0) | w.int(b"Ff").unwrap_or(0)) & 1 != 0;
+                out.push((
+                    format!("{name}{}", if kids.is_empty() { String::new() } else { format!("#{i}") }),
+                    read_only,
+                    w.get(NO_TAB_KEY) == Some(&Object::Bool(true)),
+                ));
+            }
+        }
+        out
+    };
+    let rows = |rows: &[(&str, bool, bool)]| -> Vec<(String, bool, bool)> { rows.iter().map(|(n, r, t)| (n.to_string(), *r, *t)).collect() };
+    assert_eq!(
+        marked(&doc),
+        rows(&[
+            ("first", false, false),
+            ("locked", true, false),
+            ("guarded", true, true),
+            ("pick#0", false, false),
+            ("pick#1", true, true),
+            ("last", false, false)
+        ])
+    );
+    crate::pdf::strip(&mut doc).unwrap();
+    assert!(marked(&doc).iter().all(|m| !m.2), "{:?}", marked(&doc));
 }
 
 /// A field or exclusion group that must be filled in (`<validate nullTest="error">`) becomes a

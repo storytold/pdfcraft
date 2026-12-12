@@ -6,6 +6,8 @@
 //! Space once Tab or a click has focused them. List boxes are directly selectable in-place on the page (clicking
 //! picks an option; Ctrl-click toggles on multi-select lists). Combo boxes open a list of their options; an
 //! editable one (Edit flag) also takes typed text in a box over the field. Every change is one undoable engine edit.
+//! Read-only fields laid out from XFA are Tab stops too: they take the focus, but typing, Space and
+//! the arrows change nothing in them.
 
 use std::collections::HashSet;
 
@@ -158,17 +160,27 @@ impl TextFrame {
     }
 }
 
+/// Whether `f` can be filled in: it isn't read-only, a push button or a signature.
 fn fillable(f: &FormField) -> bool {
-    !f.read_only() && !matches!(f.kind, FormFieldKind::PushButton | FormFieldKind::Signature)
+    !f.read_only() && tab_kind(f)
 }
 
 /// Whether the field takes the focus, on a click and as a Tab stop: one that can be filled in, or a
-/// push button, as another viewer gives it the focus and a Tab stop too.
+/// push button, as another viewer gives it the focus and a Tab stop too. A read-only field that is
+/// not a push button or a signature is a stop only through a widget PdfCraft laid out from XFA (see
+/// [`tab_order`]).
 fn takes_focus(f: &FormField) -> bool {
-    fillable(f) || (f.kind == FormFieldKind::PushButton && !f.read_only())
+    fillable(f) || (f.kind == FormFieldKind::PushButton && !f.read_only()) || (f.read_only() && tab_kind(f))
 }
 
-/// The widgets that take the focus, in the order Tab and Shift+Tab visit them.
+/// Whether Tab can stop on a field of this kind: not a push button or a signature.
+fn tab_kind(f: &FormField) -> bool {
+    !matches!(f.kind, FormFieldKind::PushButton | FormFieldKind::Signature)
+}
+
+/// The widgets that take the focus, in the order Tab and Shift+Tab visit them: the fillable ones,
+/// and the read-only ones PdfCraft laid out from XFA; those with no place in the tab order (a
+/// protected XFA field's) are left out.
 pub fn tab_order(form: &[FormField], info: &DocInfo) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize)> = form
         .iter()
@@ -184,7 +196,8 @@ pub fn tab_order(form: &[FormField], info: &DocInfo) -> Vec<(usize, usize)> {
                     let [x0, y0, x1, y1] = widget.rect;
                     let [cx0, cy0, cx1, cy1] = page.crop.map(f64::from);
                     !widget.hidden
-                        && !widget.read_only
+                        && (!widget.read_only || widget.xfa)
+                        && widget.tab != usize::MAX
                         && [x0, y0, x1, y1].into_iter().all(f64::is_finite)
                         && x0 < x1
                         && y0 < y1
@@ -638,6 +651,8 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
     let f = focused_field(&focus, form)?;
     let widget = focus.widget;
     let read_only = f.read_only() || f.widgets.get(widget).is_some_and(|w| w.read_only);
+    // Tab can land on a read-only XFA button of an open group; its arrows still pass on to an open one.
+    let xfa_radio_stop = f.kind == FormFieldKind::Radio && !f.read_only() && f.widgets.get(widget).is_some_and(|w| w.xfa && w.read_only);
     match intent {
         Intent::Cancel => {
             session.forms.focus = None;
@@ -660,7 +675,7 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
             session.forms.focus = None;
             None
         }
-        Intent::Move(step @ (NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward), mods) if !read_only => {
+        Intent::Move(step @ (NavMove::Up | NavMove::Down | NavMove::Back | NavMove::Forward), mods) if !read_only || xfa_radio_stop => {
             let forward = matches!(step, NavMove::Down | NavMove::Forward);
             match f.kind {
                 FormFieldKind::Radio => step_radio(session, f, widget, forward),
@@ -922,7 +937,7 @@ fn tab_to_next_field(
 ) -> Option<Edit> {
     commit(session, form);
     let pending = session.pending_edit.take();
-    // The next field that can be filled in, check boxes and radio buttons included (#2223), in
+    // The next Tab stop, check boxes, radio buttons (#2223) and read-only XFA fields included, in
     // the document's tab order (each page's /Tabs: rows, columns or structure), wrapping.
     let order = tab_order(form, info);
     let exact = order.iter().position(|(fi, wi)| form.get(*fi).is_some_and(|x| x.obj == f.obj && *wi == widget));
@@ -968,20 +983,32 @@ fn tab_to_next_field(
     pending
 }
 
-/// The arrows move to the group's next or previous button and select it, wrapping.
+/// The arrows move to the group's next or previous button that Tab stops at and that can be
+/// chosen (never a protected or read-only XFA one) and select it, wrapping.
 fn step_radio(session: &mut PageSession, f: &FormField, widget: usize, forward: bool) -> Option<Edit> {
     let mut edit = None;
-    let stops: Vec<usize> = f.widgets.iter().enumerate().filter(|(_, w)| w.page.is_some() && !w.hidden).map(|(i, _)| i).collect();
-    if let Some(pos) = stops.iter().position(|&i| i == widget) {
-        let k = if forward { (pos + 1) % stops.len() } else { (pos + stops.len() - 1) % stops.len() };
-        if let Some((wi, target)) = stops.get(k).and_then(|&wi| Some((wi, f.widgets.get(wi)?))) {
-            session.forms.focus = Some(open_focus(f, wi));
-            edit = select_edit(f, wi);
-            if let Some(p) = target.page
-                && !session.placed.iter().any(|placed| placed.page == p)
-            {
-                session.pending_page = Some((p, None));
-            }
+    // A read-only XFA button stays a Tab stop, but the arrows pass it by (as before, other forms' arrows land on it).
+    let stops: Vec<usize> = f
+        .widgets
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.page.is_some() && !w.hidden && w.tab != usize::MAX && !(w.xfa && w.read_only))
+        .map(|(i, _)| i)
+        .collect();
+    // Tab can land on a read-only XFA button, which is no stop here: step on by widget order, wrapping.
+    let next = match stops.iter().position(|&i| i == widget) {
+        Some(pos) if forward => stops.get((pos + 1) % stops.len()),
+        Some(pos) => stops.get((pos + stops.len() - 1) % stops.len()),
+        None if forward => stops.iter().find(|&&i| i > widget).or(stops.first()),
+        None => stops.iter().rev().find(|&&i| i < widget).or(stops.last()),
+    };
+    if let Some((wi, target)) = next.and_then(|&wi| Some((wi, f.widgets.get(wi)?))) {
+        session.forms.focus = Some(open_focus(f, wi));
+        edit = select_edit(f, wi);
+        if let Some(p) = target.page
+            && !session.placed.iter().any(|placed| placed.page == p)
+        {
+            session.pending_page = Some((p, None));
         }
     }
     edit

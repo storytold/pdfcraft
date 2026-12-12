@@ -282,6 +282,7 @@ impl Layouter<'_> {
             multiline: f.multiline,
             max_chars: f.max_chars,
             read_only,
+            tab_stop: !matches!(f.access, Access::Protected | Access::NonInteractive),
             border,
             value,
             default,

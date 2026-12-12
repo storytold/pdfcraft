@@ -7831,6 +7831,31 @@ fn tab_order_and_field_appearance_through_tools() {
     ));
 }
 
+/// The tab order the tools report leaves out what Tab passes over: a laid-out XFA form's
+/// protected field and protected button, which have no place in it, but not its read-only field.
+#[test]
+fn the_reported_tab_order_leaves_out_protected_xfa_fields() {
+    let dir = workdir("xfataborder");
+    std::fs::write(dir.join("access.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::access_template())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "access.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "form_tab_order", json!({ "doc": doc, "order": "row" }));
+    assert_eq!(r["tab_order"], json!(["first", "locked", "pick", "last"]));
+}
+
+/// An ordinary AcroForm field added beside a laid-out XFA form's fields is in the reported tab
+/// order with the read-only XFA field, and the protected XFA field and button are still left out.
+#[test]
+fn the_reported_tab_order_of_a_mixed_xfa_and_acroform_form_leaves_out_only_the_protected_fields() {
+    let dir = workdir("xfamixedtaborder");
+    std::fs::write(dir.join("access.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::access_template())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "access.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "text", "rect": [36, 700, 200, 720], "name": "extra" }));
+    let r = ok(&mut a, "form_tab_order", json!({ "doc": doc, "order": "row" }));
+    assert_eq!(r["tab_order"], json!(["first", "locked", "pick", "last", "extra"]), "{r}");
+}
+
 /// #7429: an import that took some values and had the form refuse another says which one in its own
 /// response (a CLI or MCP caller need not call `doc_info`); one the form refused whole still fails;
 /// one the form took whole carries an empty list.
@@ -7855,6 +7880,50 @@ fn form_data_import_response_names_the_fields_the_form_refused() {
     assert!(repairs.len() == 1 && repairs[0].as_str().unwrap().contains("\"Choice\"") && !repairs[0].as_str().unwrap().contains("Notes"), "{r}");
     let e = err(&mut a, "doc_import_data", json!({ "doc": doc, "path": "refused.xml" }));
     assert!(e.to_string().contains("nothing was imported") && e.to_string().contains("\"Choice\""), "{e}");
+}
+
+/// A PDF with a text field `onpage` on its page and a text field `nopage` whose widget is in no
+/// page's `/Annots`.
+fn form_pdf_with_a_field_on_no_page() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (onpage) /Rect [60 60 200 80] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (nopage) /Rect [60 120 200 140] >>",
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    bytes
+}
+
+/// A field whose widget is on no page is still a form field, but it has no place in the reported
+/// tab order.
+#[test]
+fn the_reported_tab_order_leaves_out_a_field_on_no_page() {
+    let dir = workdir("nopagetaborder");
+    std::fs::write(dir.join("nopage.pdf"), form_pdf_with_a_field_on_no_page()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "nopage.pdf" }))["doc"].as_u64().unwrap();
+    let names: Vec<String> = ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.contains(&"nopage".to_owned()), "the field is in the form: {names:?}");
+    let r = ok(&mut a, "form_tab_order", json!({ "doc": doc, "order": "row" }));
+    assert_eq!(r["tab_order"], json!(["onpage"]), "{r}");
 }
 
 #[test]

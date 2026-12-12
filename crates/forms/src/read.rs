@@ -752,6 +752,7 @@ fn walk(
                 on_state: on_state.filter(|_| matches!(kind, FieldKind::CheckBox | FieldKind::Radio)),
                 state: wd.name(b"AS").map(name_text),
                 tab: usize::MAX,
+                xfa: wd.contains(b"PCSom") || d.contains(b"PCSom"),
                 locked: annot_flags & 128 != 0,
                 hidden: annot_flags & (2 | 32) != 0,
                 read_only: (ff | own_ff) & flags::READ_ONLY != 0,

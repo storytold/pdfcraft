@@ -2840,6 +2840,61 @@ fn tab_order_follows_the_page_setting() {
     assert!(set_tab_order(&mut doc.clone(), &[3], TabOrder::Row).is_err());
 }
 
+/// A widget PdfCraft laid out for a protected XFA field (`/PCXfaNoTab true`) has no place in the
+/// tab order, and the fields after it close up; a read-only field keeps its place.
+#[test]
+fn a_widget_marked_as_no_tab_stop_has_no_place_in_the_tab_order() {
+    let mut doc = one_page();
+    let text = NewField::Text { multiline: false };
+    for (name, y) in [("A", 700.0), ("B", 650.0), ("C", 600.0), ("D", 550.0)] {
+        add_field(&mut doc, 0, [50.0, y, 250.0, y + 20.0], &text, Some(name)).unwrap();
+    }
+    let widget = |doc: &Document, name: &str| fields(doc).into_iter().find(|f| f.name == name).unwrap().widgets[0].obj;
+    let (b, c) = (widget(&doc, "B"), widget(&doc, "C"));
+    doc.update_dict(b, |d| {
+        d.set(b"Ff".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    doc.update_dict(c, |d| {
+        d.set(b"Ff".to_vec(), Object::Int(1));
+        d.set(b"PCXfaNoTab".to_vec(), Object::Bool(true));
+    })
+    .unwrap();
+    let tabs = |doc: &Document| -> Vec<(String, usize)> { fields(doc).into_iter().map(|f| (f.name, f.widgets[0].tab)).collect() };
+    assert_eq!(tabs(&doc), [("A".into(), 0), ("B".into(), 1), ("C".into(), usize::MAX), ("D".into(), 2)]);
+    // Only `true` marks it: anything else under the key is ignored.
+    doc.update_dict(c, |d| {
+        d.set(b"PCXfaNoTab".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    assert_eq!(tabs(&doc)[2], ("C".into(), 2));
+}
+
+/// A widget that is on no page (its annotation is in no page's `/Annots`) has no place in the tab
+/// order (`usize::MAX`), and the widgets on the page keep their places without it.
+#[test]
+fn a_widget_on_no_page_has_no_place_in_the_tab_order() {
+    let mut doc = one_page();
+    let text = NewField::Text { multiline: false };
+    for (name, y) in [("A", 700.0), ("B", 650.0), ("C", 600.0)] {
+        add_field(&mut doc, 0, [50.0, y, 250.0, y + 20.0], &text, Some(name)).unwrap();
+    }
+    let tabs = |doc: &Document| -> Vec<(String, usize)> { fields(doc).into_iter().map(|f| (f.name, f.widgets[0].tab)).collect() };
+    assert_eq!(tabs(&doc), [("A".into(), 0), ("B".into(), 1), ("C".into(), 2)]);
+    // Take B's annotation off the page, leaving the field in the form.
+    let by_name = |doc: &Document, name: &str| fields(doc).into_iter().find(|f| f.name == name).unwrap().widgets[0].clone();
+    let b = by_name(&doc, "B").obj;
+    let page = page_refs(&doc)[0];
+    let kept: Vec<Object> = fields(&doc).iter().filter(|f| f.name != "B").map(|f| Object::Ref(f.widgets[0].obj)).collect();
+    doc.update_dict(page, |d| {
+        d.set(b"Annots".to_vec(), Object::Array(kept));
+    })
+    .unwrap();
+    let w = by_name(&doc, "B");
+    assert_eq!((w.obj, w.page), (b, None), "B is still a field, on no page");
+    assert_eq!(tabs(&doc), [("A".into(), 0), ("B".into(), usize::MAX), ("C".into(), 1)], "A and C close up without it");
+}
+
 #[test]
 fn rows_and_columns_tab_right_to_left_in_a_document_bound_on_the_right() {
     let mut doc = one_page();
