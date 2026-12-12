@@ -1361,6 +1361,35 @@ fn the_viewer_runs_the_pages_open_action_and_its_timers() {
     assert!(n.as_deref().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 1), "the interval ran: {n:?}");
 }
 
+#[test]
+fn page_actions_and_timers_wait_while_the_browser_tab_is_hidden() {
+    use craft::host::target::{Runtime, ShellInfo};
+    let mut h = Harness::builder().build_eframe(|cc| {
+        let spec = craft::ui::InstallSpec::new(ShellInfo::default().runtime(Runtime::Web), std::sync::Arc::new(craft::window::system::NoWindows));
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        crate::control::new_app()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "timer.pdf", None, PAGE_TIMER.to_vec()).unwrap();
+    let id = h.state().views[0].id;
+    let frame = |h: &mut Harness<'static, PdfCraftApp>, time, hidden| {
+        h.input_mut().time = Some(time);
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().occluded = Some(hidden);
+        h.step();
+    };
+    let count = |h: &mut Harness<'static, PdfCraftApp>| h.state_mut().session.run_javascript(id, "n", None).unwrap().result;
+    frame(&mut h, 1.0, true);
+    assert!(h.state_mut().session.next_timer(id).is_none(), "the page-open script waits");
+    frame(&mut h, 2.0, false);
+    assert!(h.state_mut().session.next_timer(id).is_some());
+    let before = count(&mut h);
+    frame(&mut h, 3.0, true);
+    frame(&mut h, 4.0, true);
+    assert_eq!(count(&mut h), before, "the running interval pauses");
+    frame(&mut h, 5.0, false);
+    assert_eq!(count(&mut h).as_deref(), Some("1"), "one overdue callback on return");
+}
+
 /// Under a dialog nothing acts on the document: the page's open action waits until it closes.
 #[test]
 fn page_actions_and_timers_wait_under_a_dialog() {
