@@ -3200,6 +3200,32 @@ fn turning_the_sheet_follows_the_image_but_leaves_a_square_alone() {
 }
 
 #[test]
+fn filename_captions_follow_the_source_on_every_image_page() {
+    let images = [("folder/first.png".into(), png_bytes(false)), ("folder/second.tif".into(), gray_tiff(2, false))];
+    for page in [ImagePage::Image, ImagePage::fixed(A4, false)] {
+        let doc = reopen(&from_images_with(&images, ImageResolution::Embedded, ImageLayout { page, filename_captions: true }).unwrap());
+        let contents = page_contents(&doc);
+        assert_eq!(contents.len(), 3);
+        for ((content, expected), page_dict) in contents.iter().zip(["first.png", "second.tif", "second.tif"]).zip(pages(&doc)) {
+            assert!(content.contains(&format!("({expected}) Tj")) && !content.contains("folder/"), "{content}");
+            let words: Vec<_> = content.split_whitespace().collect();
+            let text = words.iter().position(|word| *word == "Td").unwrap();
+            let image = words.iter().position(|word| *word == "cm").unwrap();
+            let bottom = words[image - 1].parse::<f64>().unwrap();
+            let image_height = words[image - 3].parse::<f64>().unwrap();
+            let baseline = words[text - 1].parse::<f64>().unwrap();
+            let font_size = words[text - 4].parse::<f64>().unwrap();
+            let bounds = media(&page_dict);
+            assert!(baseline >= 0.0 && baseline + font_size <= bottom, "caption and image must be separate: {content}");
+            assert!(bottom + image_height <= bounds[3] + 0.001, "the image fits the sheet");
+            if matches!(page, ImagePage::Fixed { .. }) {
+                assert!((bounds[2] - A4.0).abs() < 0.01 && (bounds[3] - A4.1).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[test]
 fn image_pages_sized_by_the_image_are_unchanged() {
     // The default must still put the page exactly on the image, at the origin.
     assert_eq!(ImagePage::Image.place(4.0, 2.0), ((4.0, 2.0), (4.0, 2.0, 0.0, 0.0)));

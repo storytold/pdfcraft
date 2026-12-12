@@ -1815,13 +1815,20 @@ fn a_folder_adds_its_pdfs_images_and_text_in_order_and_optionally_its_subfolders
     h.get_by_label("Add folder…").click();
     h.run_steps(4);
     assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf"], "numbers by value");
+    // A folder import uses the same filename-caption preference as picked image files.
+    image::RgbImage::from_pixel(40, 20, image::Rgb([90u8, 120, 200])).save(dir.join("sub/scan.png")).unwrap();
+    h.state_mut().image_filename_captions = true;
     // The toolbar's menu: the folder and its subfolders, as one undo step.
     queue_pick(&[dir.as_path()]);
     h.get_by_label("More ways to add files").click();
     h.run_steps(2);
     h.get_by_label("Add folder and subfolders…").click();
     h.run_steps(4);
-    assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf", "notes.txt", "page2.PDF", "page10.pdf", "inner.pdf"]);
+    assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf", "notes.txt", "page2.PDF", "page10.pdf", "inner.pdf", "scan.png"]);
+    let scan = h.state().combine_draft.iter().find(|f| f.name == "scan.png").unwrap();
+    let mut renderer = PageRenderer::new(scan.bytes.clone(), Default::default());
+    let preview = renderer.render(RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
+    assert_eq!(preview.text.unwrap().plain_text().trim(), "scan.png");
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(2);
     assert_eq!(combine_names(&h).len(), 3);

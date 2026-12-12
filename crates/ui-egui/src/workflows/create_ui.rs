@@ -51,9 +51,10 @@ fn stem(name: &str) -> &str {
 
 /// The resolution dialog over `count` staged images. The values are the host's; `build` makes the dialog over them
 /// each pass.
-fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
+fn image_import_dialog(ctx: &egui::Context, count: usize, filename_captions: bool) -> HostedParamDialog {
     let mut fields = DialogFields::new();
     fields.set("resolution", FieldValue::Text("image".into()));
+    fields.set("filename_captions", FieldValue::Bool(filename_captions));
     fields.set("dpi", FieldValue::Int(300));
     HostedParamDialog::new(ctx, IMAGES_DIALOG, fields, move |fields| {
         let options = vec![
@@ -63,6 +64,7 @@ fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
         ];
         let params = vec![
             Param::read_only_text("count", tl!("Images"), crate::i18n::fmt(tl!("Selected image files: {count}"), &[("count", &count.to_string())])),
+            Param::new("filename_captions", tl!("Add the filename below each image"), ParamKind::bool(filename_captions)),
             Param::new("resolution", tl!("Resolution"), ParamKind::radio(options, Some("image".to_string()))),
             Param::read_only_text("embedded", tl!("Image resolution"), tl!("Use each image's embedded DPI; use 72 DPI when it is absent.")),
             Param::new("dpi", tl!("DPI"), ParamKind::int(Some(1), Some(1200), 300)).enabled_when("resolution", FieldValue::Text("custom".into())),
@@ -85,7 +87,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp) {
         Some("custom") => pdfcraft_engine::ImageResolution::Dpi(answer.fields.int("dpi").unwrap_or(300) as f64),
         _ => pdfcraft_engine::ImageResolution::Embedded,
     };
-    app.create_from_images_with_resolution(draft.images, resolution);
+    app.create_image_document(draft.images, resolution, answer.fields.bool("filename_captions").unwrap_or(false));
 }
 
 impl PdfCraftApp {
@@ -227,19 +229,24 @@ impl PdfCraftApp {
         if images.is_empty() {
             return;
         }
-        let dialog = image_import_dialog(ctx, images.len());
+        let dialog = image_import_dialog(ctx, images.len(), self.image_filename_captions);
         self.image_import = Some(ImageImport { images });
         crate::dialogs::host::open(self, dialog);
     }
 
     /// Create directly at the requested resolution (also used by UI tests).
     pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: pdfcraft_engine::ImageResolution) {
+        self.create_image_document(images, resolution, self.image_filename_captions);
+    }
+
+    fn create_image_document(&mut self, images: Vec<(String, Vec<u8>)>, resolution: pdfcraft_engine::ImageResolution, filename_captions: bool) {
         if images.is_empty() {
             return;
         }
         let name =
             if let Some((name, _)) = images.first().filter(|_| images.len() == 1) { format!("{}.pdf", stem(name)) } else { "Images.pdf".to_string() };
-        let created = self.session.create_from_images_with_resolution(&images, resolution).map_err(|e| e.to_string());
+        let layout = pdfcraft_engine::ImageLayout { filename_captions, ..Default::default() };
+        let created = self.session.create_from_images_with(&images, resolution, layout).map_err(|e| e.to_string());
         if let Err(e) = created.and_then(|bytes| self.open_new_document(&name, bytes)) {
             self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
         }

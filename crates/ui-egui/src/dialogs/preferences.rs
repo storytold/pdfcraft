@@ -238,6 +238,7 @@ struct PrefsDraft {
     reload_changed_files: bool,
     update_check_at_start: bool,
     show_secured_notice: bool,
+    image_filename_captions: bool,
     recent_limit: usize,
     system_title_bar: bool,
     show_page_edge_shadows: bool,
@@ -279,6 +280,7 @@ impl PrefsDraft {
             reload_changed_files: app.reload_changed_files,
             update_check_at_start: app.update_check_at_start,
             show_secured_notice: app.show_secured_notice,
+            image_filename_captions: app.image_filename_captions,
             recent_limit: app.recent_limit,
             system_title_bar: app.title_bar_choice == TitleBarPref::System,
             show_page_edge_shadows: app.show_page_edge_shadows,
@@ -324,6 +326,7 @@ impl PrefsDraft {
             reload_changed_files: true,
             update_check_at_start: true,
             show_secured_notice: true,
+            image_filename_captions: false,
             recent_limit: crate::RECENT_FILES_DEFAULT,
             system_title_bar: false,
             show_page_edge_shadows: true,
@@ -672,6 +675,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
             ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
             ("general.secured_notice", PrefValue::Bool(v)) => d.show_secured_notice = v,
+            ("general.image_filename_captions", PrefValue::Bool(v)) => d.image_filename_captions = v,
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
             ("general.title_bar", PrefValue::Bool(v)) => d.system_title_bar = v,
             ("appearance.edge_shadows", PrefValue::Bool(v)) => d.show_page_edge_shadows = v,
@@ -811,6 +815,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.reload_changed_files = fresh.reload_changed_files;
                 d.update_check_at_start = fresh.update_check_at_start;
                 d.show_secured_notice = fresh.show_secured_notice;
+                d.image_filename_captions = fresh.image_filename_captions;
                 d.recent_limit = fresh.recent_limit;
                 d.system_title_bar = fresh.system_title_bar;
             }
@@ -913,6 +918,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.reload_changed_files = d.reload_changed_files;
         self.app.update_check_at_start = d.update_check_at_start;
         self.app.show_secured_notice = d.show_secured_notice;
+        self.app.image_filename_captions = d.image_filename_captions;
         self.app.recent_limit = d.recent_limit;
         self.app.recent.truncate(d.recent_limit);
         let title_bar = if d.system_title_bar { TitleBarPref::System } else { TitleBarPref::Integrated };
@@ -1010,6 +1016,11 @@ impl Prefs<'_> {
             rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
+        rows.push(RowSpec::new(
+            "general.image_filename_captions",
+            tl!("Add filename captions below images when creating or combining PDFs"),
+            RowKind::Bool(d.image_filename_captions),
+        ));
         #[cfg(not(target_arch = "wasm32"))]
         rows.push(
             RowSpec::new("general.recent", tl!("Recent files to keep"), RowKind::int(d.recent_limit as i64, 0..=crate::RECENT_FILES_MAX as i64))

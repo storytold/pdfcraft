@@ -7,7 +7,7 @@ impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
     /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
     /// is the size of its own image, which is what a phone photo's pixels give.
-    fn image_page(a: &Args) -> Result<pdfcraft_engine::ImagePage> {
+    fn image_layout(a: &Args) -> Result<pdfcraft_engine::ImageLayout> {
         let turn = a.opt_bool("page_turn")?.unwrap_or(true);
         let bad = || ToolError::InvalidArgs("page_size must be a paper name or [width, height] in points".into());
         let page = match a.get("page_size") {
@@ -22,7 +22,7 @@ impl Automation {
         // A page the creator cannot make is the caller's argument being wrong, not a conversion
         // failure, and refusing it here is what keeps mode "separate" from making out_dir first.
         page.check().map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
-        Ok(page)
+        Ok(pdfcraft_engine::ImageLayout { page, filename_captions: a.opt_bool("filename_captions")?.unwrap_or(false) })
     }
 
     pub(crate) fn doc_create(&mut self, a: &Args) -> Result<Value> {
@@ -45,7 +45,7 @@ impl Automation {
                 } else {
                     "Images.pdf".into()
                 };
-                (name, self.session.create_from_images_with(&images, resolution, Self::image_page(a)?).map_err(failed)?)
+                (name, self.session.create_from_images_with(&images, resolution, Self::image_layout(a)?).map_err(failed)?)
             }
             "text" => {
                 let (title, text) = match (a.opt_str("text")?, a.opt_str("path")?) {
@@ -222,7 +222,7 @@ impl Automation {
             Some(_) => return Err(ToolError::InvalidArgs("pages must list a range (or null) for each path".into())),
         };
         // Each file is read, converted and copied in turn, so a long list holds one file at a time.
-        let page = Self::image_page(a)?;
+        let page = Self::image_layout(a)?;
         let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<pdfcraft_engine::CombineSource, ToolError> {
             let path = self.resolve(p, false)?;
             let bytes = read_input(&path)?;
@@ -239,7 +239,7 @@ impl Automation {
     fn create_separate(&mut self, a: &Args, paths: &[&str]) -> Result<Value> {
         let dir = self.resolve(a.str("out_dir").map_err(|_| ToolError::InvalidArgs("mode \"separate\" needs out_dir".into()))?, true)?;
         // Checked before the folder is made, so a bad page_size leaves nothing behind.
-        let page = Self::image_page(a)?;
+        let page = Self::image_layout(a)?;
         std::fs::create_dir_all(&dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
         let mut out = Vec::new();
         for &p in paths {
@@ -367,6 +367,7 @@ impl Automation {
                 return Err(ToolError::InvalidArgs(format!("field_conflicts must be \"rename\" or \"merge\", not {other:?}")));
             }
         };
+        let layout = pdfcraft_engine::ImageLayout { filename_captions: a.opt_bool("filename_captions")?.unwrap_or(false), ..Default::default() };
         let mut sources: Vec<CombineSource> = Vec::new();
         let mut firsts: Vec<(u64, PathBuf, usize)> = Vec::new();
         for (i, (p, range)) in paths.into_iter().zip(ranges).enumerate() {
@@ -387,7 +388,7 @@ impl Automation {
                     let bytes = Arc::new(read_input(&path)?);
                     // Images and text files are made into PDFs first (#569), as in the Combine files tab.
                     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.session.as_pdf(&file_name, &bytes).map_err(failed)?
+                    self.session.as_pdf_with_layout(&file_name, &bytes, layout).map_err(failed)?
                 }
             };
             let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

@@ -5,6 +5,7 @@
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream, serialize};
 
 mod extract;
+mod image_captions;
 mod text_font;
 mod upright_image;
 #[cfg(test)]
@@ -707,6 +708,19 @@ pub enum ImagePage {
     },
 }
 
+/// Placement and optional source-filename captions for imported image pages.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ImageLayout {
+    pub page: ImagePage,
+    pub filename_captions: bool,
+}
+
+impl From<ImagePage> for ImageLayout {
+    fn from(page: ImagePage) -> Self {
+        Self { page, filename_captions: false }
+    }
+}
+
 impl ImagePage {
     /// A4, Letter and the rest are resolved by the caller: the paper table lives in
     /// `pdfcraft-print`, which is this crate's own layer, so names are parsed above both.
@@ -759,37 +773,48 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
 }
 
 /// Create image pages at a resolution, each on a page of its own size or on a fixed sheet.
-pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage) -> Result<Document, CreateError> {
+pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, layout: impl Into<ImageLayout>) -> Result<Document, CreateError> {
+    let layout = layout.into();
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
         return Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into()));
     }
-    page.check()?;
+    layout.page.check()?;
     if images.is_empty() {
         return Err(CreateError::Invalid("no images".into()));
     }
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
-        let xr = add_image(&mut doc, img, &mut profiles);
-        let mut xobj = Dict::new();
-        xobj.set(b"Im0".to_vec(), Object::Ref(xr));
-        let mut res = Dict::new();
-        res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, pw, ph, res, Some(content));
+    let mut caption_fonts = image_captions::CaptionFonts::default();
+    for (name, bytes) in images {
+        let caption = layout.filename_captions.then(|| caption_fonts.caption(&mut doc, name)).transpose()?;
+        for img in embed(name, bytes, usize::MAX)? {
+            let dpi = match resolution {
+                ImageResolution::Embedded => img.dpi,
+                ImageResolution::Dpi(dpi) => (dpi, dpi),
+            };
+            let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+            // Keep huge images within the largest page PDF allows.
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            w *= k;
+            h *= k;
+            let ((pw, ph), (dw, dh, x, y)) = layout.page.place(w, h);
+            let xr = add_image(&mut doc, img, &mut profiles);
+            let mut xobj = Dict::new();
+            xobj.set(b"Im0".to_vec(), Object::Ref(xr));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobj));
+            let mut content = Vec::new();
+            let ((pw, ph), (dw, dh, x, y)) = if let Some(caption) = &caption {
+                caption.place(layout.page, (pw, ph), (dw, dh), &mut res, &mut content)?
+            } else {
+                ((pw, ph), (dw, dh, x, y))
+            };
+            content.extend(format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").bytes());
+            tree.add(&mut doc, pw, ph, res, Some(content));
+        }
     }
     tree.finish(&mut doc)?;
     if let Some((name, _)) = images.first() {
