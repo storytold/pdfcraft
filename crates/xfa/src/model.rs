@@ -296,6 +296,121 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    /// The margins and indent written in `%`; one set here wins over the length beside it.
+    pub percents: Percents,
+    /// The margins, indent and line height written against a font size the text does not set
+    /// itself; one set here wins over the length beside it.
+    pub ems: Ems,
+    /// A unitless `line-height` set on an enclosing element, as a multiple of this element's own
+    /// `font-size`: the line height under [`UnitlessLineHeight::Multiple`].
+    pub line_height_rescaled: Option<f64>,
+}
+
+/// Rich-text paragraph values written against the font size (`1em`, a `line-height` of `1.5` or
+/// `150%`) where the text sets no `font-size` of its own: multiples of the size of the font it
+/// is drawn in, which only layout knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ems {
+    pub margin_left: Option<f64>,
+    pub margin_right: Option<f64>,
+    pub space_above: Option<f64>,
+    pub space_below: Option<f64>,
+    pub text_indent: Option<f64>,
+    pub line_height: Option<f64>,
+}
+
+impl Ems {
+    /// `spec`'s values over these, where `spec` gives no length in points or `%` instead.
+    fn apply(&self, spec: &ParaSpec) -> Ems {
+        let pick = |other: bool, em: Option<f64>, inherited: Option<f64>| if other { em } else { em.or(inherited) };
+        let (p, e) = (&spec.percents, &spec.ems);
+        Ems {
+            margin_left: pick(spec.margin_left.is_some() || p.margin_left.is_some(), e.margin_left, self.margin_left),
+            margin_right: pick(spec.margin_right.is_some() || p.margin_right.is_some(), e.margin_right, self.margin_right),
+            space_above: pick(spec.space_above.is_some() || p.space_above.is_some(), e.space_above, self.space_above),
+            space_below: pick(spec.space_below.is_some() || p.space_below.is_some(), e.space_below, self.space_below),
+            text_indent: pick(spec.text_indent.is_some() || p.text_indent.is_some(), e.text_indent, self.text_indent),
+            line_height: pick(spec.line_height.is_some(), e.line_height, self.line_height),
+        }
+    }
+}
+
+/// What a rich-text margin or first-line indent written in `%` is a percentage of. The XFA
+/// text says a space's width (XFA 3.3 pp. 36-37); CSS, which XFA rich text otherwise follows,
+/// says the width of the box the paragraph is set in (CSS 2.1 sections 8.3 and 16.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PercentBasis {
+    /// The width of the box the text is set in, as CSS reads it: the default.
+    #[default]
+    BoxWidth,
+    /// The width of a space in the paragraph's font, as the XFA text reads it.
+    SpaceWidth,
+}
+
+/// What becomes of a rich-text paragraph's `margin-bottom` and the next one's `margin-top`. CSS,
+/// which XFA rich text follows, collapses them into the larger (CSS 2.1 section 8.3.1); the XFA
+/// `para` element's own space above and below adds (XFA 3.3 p. 743), and the rich-text pages
+/// (pp. 1190-1196) don't say which holds for margins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AdjacentMargins {
+    /// The larger of the two, as CSS reads it: the default. A negative margin takes from it.
+    #[default]
+    Collapse,
+    /// Both, one after the other, as the `para` element's space is.
+    Add,
+}
+
+impl AdjacentMargins {
+    /// The space between a margin `below` one paragraph and one `above` the next.
+    pub fn between(self, below: f64, above: f64) -> f64 {
+        match self {
+            AdjacentMargins::Add => below + above,
+            AdjacentMargins::Collapse => below.max(above).max(0.0) + below.min(above).min(0.0),
+        }
+    }
+}
+
+/// What a unitless rich-text `line-height` passes to an element inside that sets its own
+/// `font-size`. CSS passes the number on, so it is a multiple of the inner font size (CSS 2.1
+/// section 10.8.1); the XFA rich-text pages (XFA 3.3 pp. 1190-1196) list the property without
+/// saying how it is inherited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnitlessLineHeight {
+    /// The number, times the inner element's font size, as CSS reads it: the default.
+    #[default]
+    Multiple,
+    /// The length it came to at the font size of the element that set it.
+    Length,
+}
+
+/// Paragraph margins and first-line indent given in `%` (100 is the whole [`PercentBasis`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Percents {
+    pub margin_left: Option<f64>,
+    pub margin_right: Option<f64>,
+    pub space_above: Option<f64>,
+    pub space_below: Option<f64>,
+    pub text_indent: Option<f64>,
+}
+
+impl Percents {
+    /// `spec`'s percentages over these, where `spec` gives no length in points or `em` instead.
+    fn apply(&self, spec: &ParaSpec) -> Percents {
+        let pick = |pt: Option<f64>, em: Option<f64>, pct: Option<f64>, inherited: Option<f64>| {
+            if pt.is_some() || em.is_some() { pct } else { pct.or(inherited) }
+        };
+        let (p, e) = (&spec.percents, &spec.ems);
+        Percents {
+            margin_left: pick(spec.margin_left, e.margin_left, p.margin_left, self.margin_left),
+            margin_right: pick(spec.margin_right, e.margin_right, p.margin_right, self.margin_right),
+            space_above: pick(spec.space_above, e.space_above, p.space_above, self.space_above),
+            space_below: pick(spec.space_below, e.space_below, p.space_below, self.space_below),
+            text_indent: pick(spec.text_indent, e.text_indent, p.text_indent, self.text_indent),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,19 +424,65 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    /// Margins and indent in `%`, which win over the lengths above once resolved.
+    pub percents: Percents,
+    /// Margins, indent and line height in multiples of the font size, which win over the
+    /// lengths above once resolved.
+    pub ems: Ems,
+    /// What [`Self::percents`] are of; set once for the whole layout.
+    pub percent_basis: PercentBasis,
+    /// How adjacent rich-text margins combine; set once for the whole layout.
+    pub adjacent_margins: AdjacentMargins,
+    /// What an inherited unitless `line-height` is; set once for the whole layout.
+    pub unitless_line_height: UnitlessLineHeight,
 }
 
 impl Para {
+    /// This paragraph with its `%` values made points: of `box_width`, or of `space` (a space's
+    /// width in its font), as [`Self::percent_basis`] says; and its [`Self::ems`] made points
+    /// against `font_size`, the size of the font it is drawn in.
+    pub fn resolved(&self, box_width: f64, space: f64, font_size: f64) -> Para {
+        let basis = match self.percent_basis {
+            PercentBasis::BoxWidth => box_width,
+            PercentBasis::SpaceWidth => space,
+        };
+        let points = |v: f64| v.is_finite().then(|| v.clamp(-100_000.0, 100_000.0));
+        let em = |e: Option<f64>, pt: f64| e.and_then(|e| points(e * font_size)).unwrap_or(pt);
+        let of = |pct: Option<f64>, pt: f64| pct.and_then(|n| points(n / 100.0 * basis)).unwrap_or(pt);
+        let (p, e) = (self.percents, self.ems);
+        Para {
+            margin_left: of(p.margin_left, em(e.margin_left, self.margin_left)),
+            margin_right: of(p.margin_right, em(e.margin_right, self.margin_right)),
+            space_above: of(p.space_above, em(e.space_above, self.space_above)),
+            space_below: of(p.space_below, em(e.space_below, self.space_below)),
+            text_indent: of(p.text_indent, em(e.text_indent, self.text_indent)),
+            line_height: e.line_height.and_then(|e| points(e * font_size)).filter(|h| *h > 0.0).or(self.line_height),
+            percents: Percents::default(),
+            ems: Ems::default(),
+            ..self.clone()
+        }
+    }
+
     pub fn apply(&self, spec: &ParaSpec) -> Para {
+        let rescaled = spec.line_height_rescaled.filter(|_| self.unitless_line_height == UnitlessLineHeight::Multiple);
+        let mut ems = self.ems.apply(spec);
+        if rescaled.is_some() {
+            ems.line_height = None;
+        }
         Para {
             h_align: spec.h_align.unwrap_or(self.h_align),
             v_align: spec.v_align.unwrap_or(self.v_align),
-            line_height: spec.line_height.or(self.line_height),
+            line_height: rescaled.or(spec.line_height).or(self.line_height),
             margin_left: spec.margin_left.unwrap_or(self.margin_left),
             margin_right: spec.margin_right.unwrap_or(self.margin_right),
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            percents: self.percents.apply(spec),
+            ems,
+            percent_basis: self.percent_basis,
+            adjacent_margins: self.adjacent_margins,
+            unitless_line_height: self.unitless_line_height,
         }
     }
 }
@@ -545,8 +706,23 @@ pub struct Subform {
     pub set: bool,
     /// Tables: the width of each column.
     pub column_widths: Vec<f64>,
-    /// `<overflow leader="…">`: the named child (a header row) is repeated after a page break.
+    /// `<overflow leader="…">` / `<break overflowLeader="…">`: the subforms (by name or `#id`,
+    /// separated by spaces) that open each part after an overflow break. `Some("")` stops the
+    /// subform inheriting its container's; `None` inherits it (XFA 3.3 pp. 322-325).
     pub overflow_leader: Option<String>,
+    /// `<overflow trailer="…">` / `<break overflowTrailer="…">`: as [`Self::overflow_leader`], for
+    /// the subforms that close each part before an overflow break.
+    pub overflow_trailer: Option<String>,
+    /// `<bookend leader="…">` / `<break bookendLeader="…">`: laid out as the subform's first
+    /// content (XFA 3.3 pp. 317-318).
+    pub bookend_leader: Option<String>,
+    /// `<bookend trailer="…">` / `<break bookendTrailer="…">`: laid out as its last content.
+    pub bookend_trailer: Option<String>,
+    /// The subform has an `<occur>` element ([`Self::occur`] is otherwise its default).
+    pub occur_given: bool,
+    /// The subforms of its `<proto>` elements: never laid out where they are, but leaders and
+    /// trailers can name them.
+    pub protos: Vec<Node>,
     /// How `breakBefore` moves on, when [`Self::break_before_page`] is set.
     pub break_before_mode: BreakMode,
     /// How `breakAfter` moves on, when [`Self::break_after_page`] is set.
@@ -555,7 +731,7 @@ pub struct Subform {
 
 /// How a `breakBefore` or `breakAfter` moves on (XFA 3.3, "Break to Empty pageArea or
 /// contentArea", pp. 361-362).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BreakMode {
     /// `targetType="contentArea"`: to the next (or the named) content area, which on a page with
     /// several is the next column, rather than to a new page.
@@ -563,6 +739,11 @@ pub struct BreakMode {
     /// `startNew="1"`: a new page or content area even when the current one is empty or already
     /// the target.
     pub start_new: bool,
+    /// `leader="…"`: a subform laid out round the break (XFA 3.3 pp. 314-317, 363-365), by name
+    /// or `#id`. The legacy `<break>` has none.
+    pub leader: Option<String>,
+    /// `trailer="…"`.
+    pub trailer: Option<String>,
 }
 
 /// A positioned group without a box of its own.
@@ -796,7 +977,12 @@ impl RichText {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Paragraph {
     pub runs: Vec<Run>,
-    pub h_align: Option<HAlign>,
+    /// What the XHTML paragraph's `style` sets: alignment, margins, first-line indent, line
+    /// height and the space above and below. `None` takes the container's `para`.
+    pub para: ParaSpec,
+    /// Started by a `br` inside an XHTML paragraph: its lines go on from the paragraph before,
+    /// with no first-line indent and no space between them.
+    pub line_break: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -901,6 +1087,13 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The subform and subform-set `#id`s and names the template as written declares more than
+    /// once. Copies a prototype reference makes of one declaration are not counted, so a lookup
+    /// can tell them from separate declarations that happen to be equal. A subform that both
+    /// uses a prototype and repeats its name or `#id` counts as a second declaration, so a lookup
+    /// warns rather than picks one. Names count too, so two equal subforms of one name in
+    /// different places are two declarations.
+    pub declared_twice: std::collections::BTreeSet<String>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

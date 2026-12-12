@@ -6,9 +6,9 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, Ems, ExclGroup, Field, FontSpec, HAlign, Layout,
+    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Percents, Placement, Presence, Prop, Props, Rect, RichText, Run, Script,
+    Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -61,6 +61,122 @@ pub fn measure(s: &str) -> Option<f64> {
 /// anything else (including `em` and `%`).
 pub(crate) fn measure_css(s: &str) -> Option<f64> {
     parse_measure(s, 1.0)
+}
+
+/// `n` times `k` points, held to [`measure_css`]'s limit; `None` unless `n` is a finite number.
+fn scaled(n: &str, k: f64) -> Option<f64> {
+    n.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| (n * k).clamp(-100_000.0, 100_000.0))
+}
+
+/// A CSS length in points: `em` against `size`, other units as [`measure`] reads them; a bare
+/// number is a length only when it is 0. A `%` is [`css_length_or_percent`]'s.
+fn css_length(v: &str, size: f64) -> Option<f64> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix("em") {
+        return scaled(n, size);
+    }
+    if v.parse::<f64>().is_ok() {
+        return measure_css(v).filter(|n| *n == 0.0);
+    }
+    measure_css(v)
+}
+
+/// A CSS margin, indent or line height: a length in points ([`css_length`]), a percentage, which
+/// layout takes of a [`crate::model::PercentBasis`], or a multiple of a font size the text does
+/// not set, which layout takes of the font it draws in ([`crate::model::Ems`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CssLength {
+    Points(f64),
+    Percent(f64),
+    Em(f64),
+}
+
+impl CssLength {
+    /// The length in points, the percentage and the multiple of the font size, at most one of
+    /// them `Some`.
+    fn split(v: Option<CssLength>) -> (Option<f64>, Option<f64>, Option<f64>) {
+        match v {
+            Some(CssLength::Points(p)) => (Some(p), None, None),
+            Some(CssLength::Percent(p)) => (None, Some(p), None),
+            Some(CssLength::Em(e)) => (None, None, Some(e)),
+            None => (None, None, None),
+        }
+    }
+
+    /// `n` times the font size: in points against `size`, or [`CssLength::Em`] without one.
+    fn ems(n: &str, size: Option<f64>) -> Option<CssLength> {
+        match size {
+            Some(size) => scaled(n, size).map(CssLength::Points),
+            None => scaled(n, 1.0).map(CssLength::Em),
+        }
+    }
+}
+
+/// [`css_length`], or a percentage such as `50%`; an `em` without a `size` stays one.
+fn css_length_or_percent(v: &str, size: Option<f64>) -> Option<CssLength> {
+    let v = v.trim();
+    if let Some(n) = v.strip_suffix('%') {
+        return scaled(n, 1.0).map(CssLength::Percent);
+    }
+    if let Some(n) = v.strip_suffix("em") {
+        return CssLength::ems(n, size);
+    }
+    css_length(v, 0.0).map(CssLength::Points)
+}
+
+/// A CSS `line-height`: a bare number is a multiple of the font size, a `%` a percentage of it,
+/// as is an `em`; anything else a length (see [`css_length`]). Against `size`, or left a
+/// [`CssLength::Em`] without one. `None` unless it is above 0.
+fn css_line_height(v: &str, size: Option<f64>) -> Option<CssLength> {
+    let v = v.trim();
+    let height = if v.parse::<f64>().is_ok() {
+        CssLength::ems(v, size)
+    } else if let Some(n) = v.strip_suffix('%') {
+        CssLength::ems(n, size).map(|l| match l {
+            CssLength::Points(p) => CssLength::Points(p / 100.0),
+            CssLength::Em(e) => CssLength::Em(e / 100.0),
+            l @ CssLength::Percent(_) => l,
+        })
+    } else {
+        css_length_or_percent(v, size).filter(|l| !matches!(l, CssLength::Percent(_)))
+    };
+    height.filter(|l| matches!(l, CssLength::Points(n) | CssLength::Em(n) if *n > 0.0))
+}
+
+/// The value of the last `key` declaration in `css` that `read` can read.
+fn last_readable<T>(css: &str, key: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+    css.split(';').filter_map(|d| d.split_once(':')).filter(|(k, _)| k.trim() == key).filter_map(|(_, v)| read(v.trim())).last()
+}
+
+/// The margins a CSS `style` sets, as left, right, top and bottom: the `margin` shorthand (one
+/// to four lengths, in the order top, right, bottom, left) and its `margin-left`, `-right`,
+/// `-top` and `-bottom` parts, the later declaration winning, each a length or a `%`. `None` where none is set.
+fn css_margins(css: &str, size: Option<f64>) -> [Option<CssLength>; 4] {
+    let mut m = [None; 4];
+    for decl in css.split(';') {
+        let Some((k, v)) = decl.split_once(':') else { continue };
+        match k.trim() {
+            "margin-left" => m[0] = css_length_or_percent(v, size).or(m[0]),
+            "margin-right" => m[1] = css_length_or_percent(v, size).or(m[1]),
+            "margin-top" => m[2] = css_length_or_percent(v, size).or(m[2]),
+            "margin-bottom" => m[3] = css_length_or_percent(v, size).or(m[3]),
+            "margin" => {
+                let all: Option<Vec<CssLength>> = v.split_whitespace().map(|t| css_length_or_percent(t, size)).collect();
+                let sides = match all.as_deref() {
+                    Some(&[a]) => Some((a, a, a, a)),
+                    Some(&[a, b]) => Some((a, b, a, b)),
+                    Some(&[a, b, c]) => Some((a, b, c, b)),
+                    Some(&[a, b, c, d]) => Some((a, b, c, d)),
+                    _ => None,
+                };
+                if let Some((top, right, bottom, left)) = sides {
+                    m = [Some(left), Some(right), Some(top), Some(bottom)];
+                }
+            }
+            _ => {}
+        }
+    }
+    m
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -223,6 +339,9 @@ fn parse_para(n: Option<XmlNode>) -> ParaSpec {
         space_above: attr_measure(n, "spaceAbove"),
         space_below: attr_measure(n, "spaceBelow"),
         text_indent: attr_measure(n, "textIndent"),
+        percents: Percents::default(),
+        ems: Ems::default(),
+        line_height_rescaled: None,
     }
 }
 
@@ -253,6 +372,22 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
     // Whole, which NaN and infinities aren't, and in range, so the cast is exact; a tiny negative
     // angle rounds to a full turn.
     turns.filter(|t| t.fract() == 0.0).map_or(0, |t| t as u8 % 4)
+}
+
+/// The `#id`s and names that more than one subform or subform set of `template` declares,
+/// before prototype references copy any (see [`Template::declared_twice`]).
+fn declared_twice(template: XmlNode) -> std::collections::BTreeSet<String> {
+    let mut once = std::collections::BTreeSet::new();
+    let mut twice = std::collections::BTreeSet::new();
+    for n in template.descendants().filter(|n| matches!(n.tag_name().name(), "subform" | "subformSet")) {
+        let keys = n.attribute("id").map(|id| format!("#{id}")).into_iter().chain(n.attribute("name").map(str::to_string));
+        for k in keys {
+            if !once.insert(k.clone()) {
+                twice.insert(k);
+            }
+        }
+    }
+    twice
 }
 
 /// What element `n` shares with every container and leaf ([`Common`]).
@@ -544,148 +679,203 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
+/// The run and paragraph properties in effect at a point of rich text.
+#[derive(Clone, Default)]
+struct Style {
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    size: Option<f64>,
+    h_scale: Option<f64>,
+    /// The `href` of the `<a>` the text is in.
+    link: Option<std::sync::Arc<str>>,
+    /// The number a unitless `line-height` in effect was written as.
+    line_number: Option<f64>,
+    /// The paragraph properties in effect: those that carry on (alignment, first-line
+    /// indent, line height) and the margins of the `p` the text is in.
+    para: ParaSpec,
+}
+/// `base` with the CSS declarations in `css` applied: weight, style, underline, size,
+/// `xfa-font-horizontal-scale`, `text-align`, `text-indent` and `line-height` (an `em`, and a
+/// line height in `%`, against the font size these leave, or against the font the text is drawn
+/// in when they leave none). Anything else is ignored.
+fn styled(base: &Style, css: Option<&str>) -> Style {
+    let mut s = base.clone();
+    let css = css.unwrap_or("");
+    for decl in css.split(';') {
+        let Some((k, v)) = decl.split_once(':') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
+            "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
+            "text-decoration" => s.underline = Some(v.contains("underline")),
+            "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
+            "xfa-font-horizontal-scale" => s.h_scale = scale(v),
+            "text-align" => s.para.h_align = HAlign::parse(Some(v)).or(s.para.h_align),
+            _ => {}
+        }
+    }
+    // The last readable one wins, against the font size the style leaves.
+    let size = s.size;
+    if let Some(v) = last_readable(css, "text-indent", |v| css_length_or_percent(v, size)) {
+        (s.para.text_indent, s.para.percents.text_indent, s.para.ems.text_indent) = CssLength::split(Some(v));
+    }
+    if let Some((v, number)) = last_readable(css, "line-height", |v| css_line_height(v, size).map(|l| (l, v.parse::<f64>().ok()))) {
+        (s.para.line_height, _, s.para.ems.line_height) = CssLength::split(Some(v));
+        s.line_number = number;
+        s.para.line_height_rescaled = None;
+    } else if let (Some(n), Some(size)) = (s.line_number, size)
+        && size != base.size.unwrap_or(f64::NAN)
+    {
+        // An inherited number is of this element's font size (`UnitlessLineHeight::Multiple`).
+        s.para.line_height_rescaled = Some(n * size).filter(|h| h.is_finite() && *h > 0.0).map(|h| h.min(100_000.0));
+    }
+    s
+}
+/// `style` in a `p` with `css`: its own margins, and the container's for those it leaves out.
+fn p_style(style: &Style, css: Option<&str>) -> Style {
+    let mut st = styled(style, css);
+    let [left, right, top, bottom] = css_margins(css.unwrap_or(""), st.size);
+    let (left, left_pct, left_em) = CssLength::split(left);
+    let (right, right_pct, right_em) = CssLength::split(right);
+    let (top, top_pct, top_em) = CssLength::split(top);
+    let (bottom, bottom_pct, bottom_em) = CssLength::split(bottom);
+    let percents = Percents {
+        margin_left: left_pct,
+        margin_right: right_pct,
+        space_above: top_pct,
+        space_below: bottom_pct,
+        text_indent: st.para.percents.text_indent,
+    };
+    let ems = Ems { margin_left: left_em, margin_right: right_em, space_above: top_em, space_below: bottom_em, ..st.para.ems };
+    st.para = ParaSpec { margin_left: left, margin_right: right, space_above: top, space_below: bottom, percents, ems, ..st.para };
+    st
+}
+/// A run of `text` in `style`, or of the field `embed` names.
+fn run(style: &Style, text: String, embed: Option<String>) -> Run {
+    Run {
+        text,
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline,
+        size: style.size,
+        h_scale: style.h_scale,
+        embed,
+        link: style.link.clone(),
+    }
+}
+/// A paragraph that goes on in `style`'s paragraph properties.
+fn paragraph(style: &Style, line_break: bool) -> Paragraph {
+    Paragraph { runs: Vec::new(), para: style.para.clone(), line_break }
+}
+/// What started a paragraph of rich text being read.
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    /// Text outside any `p`: styled by the first text in it, so whitespace before that doesn't
+    /// fix its style.
+    Open,
+    /// A `p`, whose style it keeps; dropped when it ends up empty.
+    P,
+    /// A `br`: a line break that stays even when the line is blank.
+    Break,
+}
+
+/// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
+/// `p` and `br` start paragraphs (`starts` says what started each) and `embed` spans add
+/// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
+fn walk(n: XmlNode, style: &Style, out: &mut RichText, starts: &mut Vec<Start>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for c in n.children() {
+        if c.is_text() {
+            if let Some(t) = c.text()
+                && !t.is_empty()
+            {
+                push_run(out, starts, style, run(style, t.to_string(), None));
+            }
+            continue;
+        }
+        if !c.is_element() {
+            continue;
+        }
+        match c.tag_name().name() {
+            "p" => {
+                let st = p_style(style, c.attribute("style"));
+                out.paragraphs.push(paragraph(&st, false));
+                starts.push(Start::P);
+                walk(c, &st, out, starts, depth + 1);
+                // The next text starts a new paragraph.
+                out.paragraphs.push(paragraph(style, false));
+                starts.push(Start::Open);
+            }
+            "br" => {
+                out.paragraphs.push(paragraph(style, true));
+                starts.push(Start::Break);
+            }
+            "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
+                let mut st = styled(style, c.attribute("style"));
+                match c.tag_name().name() {
+                    "b" => st.bold = Some(true),
+                    "i" => st.italic = Some(true),
+                    "u" => st.underline = Some(true),
+                    // A link's text keeps where it points; an `<a>` without one (a named
+                    // anchor) leaves the text as it was.
+                    "a" => {
+                        if let Some(href) = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()) {
+                            st.link = Some(std::sync::Arc::from(href));
+                        }
+                    }
+                    _ => {}
+                }
+                let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
+                if let Some(e) = embed {
+                    push_run(out, starts, &st, run(&st, String::new(), Some(e)));
+                }
+                walk(c, &st, out, starts, depth + 1);
+            }
+            _ => walk(c, style, out, starts, depth + 1),
+        }
+    }
+}
+/// Add `run` to the last paragraph, starting one in `style` if there is none. A paragraph
+/// outside any `p` with only whitespace so far takes `style`'s paragraph settings from the first
+/// run that shows something.
+fn push_run(out: &mut RichText, starts: &mut Vec<Start>, style: &Style, run: Run) {
+    if out.paragraphs.is_empty() {
+        out.paragraphs.push(paragraph(style, false));
+        starts.push(Start::Open);
+    }
+    let open = starts.last() == Some(&Start::Open);
+    if let Some(p) = out.paragraphs.last_mut() {
+        if open && !blank(&run) && p.runs.iter().all(blank) {
+            p.para = style.para.clone();
+        }
+        p.runs.push(run);
+    }
+}
+
+/// Whether `run` shows nothing: whitespace and no embedded field.
+fn blank(run: &Run) -> bool {
+    run.text.trim().is_empty() && run.embed.is_none()
+}
+
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
 fn parse_rich(body: XmlNode) -> RichText {
-    #[derive(Clone, Default)]
-    struct Style {
-        bold: Option<bool>,
-        italic: Option<bool>,
-        underline: Option<bool>,
-        size: Option<f64>,
-        h_scale: Option<f64>,
-        /// The `href` of the `<a>` the text is in.
-        link: Option<std::sync::Arc<str>>,
-    }
-    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size and
-    /// `xfa-font-horizontal-scale`. Anything else is ignored.
-    fn styled(base: &Style, css: Option<&str>) -> Style {
-        let mut s = base.clone();
-        for decl in css.unwrap_or("").split(';') {
-            let Some((k, v)) = decl.split_once(':') else { continue };
-            let v = v.trim();
-            match k.trim() {
-                "font-weight" => s.bold = Some(v == "bold" || v.parse::<u32>().is_ok_and(|w| w >= 600)),
-                "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
-                "text-decoration" => s.underline = Some(v.contains("underline")),
-                "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
-                "xfa-font-horizontal-scale" => s.h_scale = scale(v),
-                _ => {}
-            }
-        }
-        s
-    }
-    // Paragraph boundaries from `p` are implicit (dropped when empty); `br` makes an explicit
-    // line break that stays even when the line is blank.
-    /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
-    /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
-    /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
-        }
-        for c in n.children() {
-            if c.is_text() {
-                if let Some(t) = c.text()
-                    && !t.is_empty()
-                {
-                    push_run(
-                        out,
-                        explicit,
-                        Run {
-                            text: t.to_string(),
-                            bold: style.bold,
-                            italic: style.italic,
-                            underline: style.underline,
-                            size: style.size,
-                            h_scale: style.h_scale,
-                            embed: None,
-                            link: style.link.clone(),
-                        },
-                    );
-                }
-                continue;
-            }
-            if !c.is_element() {
-                continue;
-            }
-            match c.tag_name().name() {
-                "p" => {
-                    let align = c.attribute("style").and_then(|s| {
-                        s.split(';')
-                            .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
-                    });
-                    out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
-                    explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
-                    // The next text starts a new paragraph.
-                    out.paragraphs.push(Paragraph::default());
-                    explicit.push(false);
-                }
-                "br" => {
-                    out.paragraphs.push(Paragraph::default());
-                    explicit.push(true);
-                }
-                "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
-                    let mut st = styled(style, c.attribute("style"));
-                    match c.tag_name().name() {
-                        "b" => st.bold = Some(true),
-                        "i" => st.italic = Some(true),
-                        "u" => st.underline = Some(true),
-                        // A link's text keeps where it points; an `<a>` without one (a named
-                        // anchor) leaves the text as it was.
-                        "a" => {
-                            if let Some(href) = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()) {
-                                st.link = Some(std::sync::Arc::from(href));
-                            }
-                        }
-                        _ => {}
-                    }
-                    let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
-                        push_run(
-                            out,
-                            explicit,
-                            Run {
-                                text: String::new(),
-                                bold: st.bold,
-                                italic: st.italic,
-                                underline: st.underline,
-                                size: st.size,
-                                h_scale: st.h_scale,
-                                embed: Some(e),
-                                link: st.link.clone(),
-                            },
-                        );
-                    }
-                    walk(c, &st, out, explicit, depth + 1);
-                }
-                _ => walk(c, style, out, explicit, depth + 1),
-            }
-        }
-    }
-    fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, run: Run) {
-        if out.paragraphs.is_empty() {
-            out.paragraphs.push(Paragraph::default());
-            explicit.push(false);
-        }
-        if let Some(p) = out.paragraphs.last_mut() {
-            p.runs.push(run);
-        }
-    }
     let mut out = RichText::default();
-    let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut starts = Vec::new();
+    let style = styled(&Style::default(), body.attribute("style"));
+    walk(body, &style, &mut out, &mut starts, 0);
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
-        let blank = p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none());
-        if blank && !explicit.get(i).copied().unwrap_or(false) {
+        if p.runs.iter().all(blank) && starts.get(i) != Some(&Start::Break) {
             continue;
         }
         cleaned.push(p);
     }
-    while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
+    while cleaned.last().is_some_and(|p| p.runs.iter().all(blank)) {
         cleaned.pop();
     }
     RichText { paragraphs: cleaned }
@@ -990,50 +1180,11 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
 fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>) -> Subform {
     let common = parse_common(n, warnings);
     let layout = set_layout.unwrap_or_else(|| Layout::parse(n.attribute("layout")));
-    let mut children_out = Vec::new();
-    let mut page_set = None;
-    for c in n.children().filter(|c| c.is_element()) {
-        match c.tag_name().name() {
-            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
-            _ => {
-                if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
-                    children_out.push(node);
-                }
-            }
-        }
-    }
+    let (children_out, page_set, protos) = parse_subform_children(n, warnings, depth, layout);
     let column_widths: Vec<f64> =
         n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
-    let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
-    // A break to a page or content area. With no targetType, the default is `auto`: "layout
-    // continues using the current layout container" (XFA 3.3 p. 638), so no break.
-    let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
-    let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    // The break element of kind `name` that applies: the first to a page or content area. Its
-    // target and its mode are read from it together, so neither comes from another element.
-    let break_el = |name: &'static str| {
-        children(n, name).find(|b| match b.attribute("targetType") {
-            Some(t) => t == "pageArea" || t == "contentArea",
-            None => non_empty(b.attribute("target")).is_some(),
-        })
-    };
-    let break_target = |name: &'static str, break_attr: &str, target_attr: &str| -> Option<String> {
-        match break_el(name) {
-            Some(b) => non_empty(b.attribute("target")),
-            None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
-        }
-    };
-    // How the break element the flags above read moves on.
-    let break_mode = |name: &'static str, legacy: &str| -> BreakMode {
-        let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
-        match break_el(name) {
-            Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
-            None => child(n, "break")
-                .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
-        }
-    };
-    let break_before_target = break_target("breakBefore", "before", "beforeTarget");
-    let break_after_target = break_target("breakAfter", "after", "afterTarget");
+    let break_before_target = break_target(n, "breakBefore", "before", "beforeTarget");
+    let break_after_target = break_target(n, "breakAfter", "after", "afterTarget");
     let overflow_target = child(n, "overflow")
         .and_then(|o| non_empty(o.attribute("target")))
         .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
@@ -1044,21 +1195,101 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         scripts: parse_events(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
-        break_before_page: break_to_page("breakBefore")
-            || break_before_target.is_some()
-            || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
-        break_after_page: break_to_page("breakAfter")
-            || break_after_target.is_some()
-            || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
+        break_before_page: breaks_to_page(n, "breakBefore", "before") || break_before_target.is_some(),
+        break_after_page: breaks_to_page(n, "breakAfter", "after") || break_after_target.is_some(),
         break_before_target,
         break_after_target,
         overflow_target,
         set: false,
         column_widths,
-        overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
-        break_before_mode: break_mode("breakBefore", "before"),
-        break_after_mode: break_mode("breakAfter", "after"),
+        overflow_leader: asserted(n, "overflow", "leader", "overflowLeader"),
+        overflow_trailer: asserted(n, "overflow", "trailer", "overflowTrailer"),
+        bookend_leader: asserted(n, "bookend", "leader", "bookendLeader").filter(|v| !v.is_empty()),
+        bookend_trailer: asserted(n, "bookend", "trailer", "bookendTrailer").filter(|v| !v.is_empty()),
+        occur_given: child(n, "occur").is_some(),
+        protos,
+        break_before_mode: break_mode(n, "breakBefore", "before"),
+        break_after_mode: break_mode(n, "breakAfter", "after"),
     }
+}
+
+/// A subform's children, its `pageSet`, and the subforms of its `<proto>` elements.
+fn parse_subform_children(n: XmlNode, warnings: &mut Vec<String>, depth: usize, layout: Layout) -> (Vec<Node>, Option<PageSet>, Vec<Node>) {
+    let (mut out, mut page_set, mut protos) = (Vec::new(), None, Vec::new());
+    for c in n.children().filter(|c| c.is_element()) {
+        match c.tag_name().name() {
+            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
+            "proto" => {
+                let subforms = c.children().filter(|p| p.is_element() && matches!(p.tag_name().name(), "subform" | "subformSet"));
+                protos.extend(subforms.filter_map(|p| parse_node(p, warnings, depth + 2, Layout::Positioned)));
+            }
+            _ => out.extend(parse_node(c, warnings, depth + 1, layout)),
+        }
+    }
+    (out, page_set, protos)
+}
+
+/// The trimmed value, when it isn't empty.
+fn non_empty(s: Option<&str>) -> Option<String> {
+    s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+/// A break element's `targetType` (or the legacy `break`'s `before`/`after`) that moves to a page
+/// or content area; absent, it is `auto`.
+fn is_page_target(t: Option<&str>) -> bool {
+    t.is_none_or(|v| v == "pageArea" || v == "contentArea")
+}
+
+/// Whether `breakBefore`/`breakAfter` (`name`), or the legacy `<break before/after>` (`legacy`),
+/// breaks to a page or content area. With no targetType the default is `auto`: "layout continues
+/// using the current layout container" (XFA 3.3 p. 638), so no break.
+fn breaks_to_page(n: XmlNode, name: &str, legacy: &str) -> bool {
+    children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"))
+        || child(n, "break").is_some_and(|b| b.attribute(legacy).is_some_and(|v| v == "pageArea" || v == "contentArea"))
+}
+
+/// The break element of kind `name` that applies: the first to a page or content area. Its
+/// target ([`break_target`]) and its mode ([`break_mode`]) are read from it together, so neither
+/// comes from another element.
+fn break_el<'a>(n: XmlNode<'a>, name: &'a str) -> Option<XmlNode<'a>> {
+    children(n, name).find(|b| match b.attribute("targetType") {
+        Some(t) => t == "pageArea" || t == "contentArea",
+        None => non_empty(b.attribute("target")).is_some(),
+    })
+}
+
+/// The `target` of break element `name` ([`break_el`]), or of the legacy `break`'s `target_attr`.
+fn break_target(n: XmlNode, name: &str, break_attr: &str, target_attr: &str) -> Option<String> {
+    match break_el(n, name) {
+        Some(b) => non_empty(b.attribute("target")),
+        None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
+    }
+}
+
+/// How break element `name` ([`break_el`], or the legacy `break`'s `legacy` attribute) moves on,
+/// and its leader and trailer, read from the same element as its target. The legacy `break` has
+/// no break leader or trailer (XFA 3.3 p. 632).
+fn break_mode(n: XmlNode, name: &str, legacy: &str) -> BreakMode {
+    let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
+    match break_el(n, name) {
+        Some(b) => BreakMode {
+            content_area: b.attribute("targetType") == Some("contentArea"),
+            start_new: start_new(b),
+            leader: non_empty(b.attribute("leader")),
+            trailer: non_empty(b.attribute("trailer")),
+        },
+        None => child(n, "break").map_or_else(BreakMode::default, |b| BreakMode {
+            content_area: b.attribute(legacy) == Some("contentArea"),
+            start_new: start_new(b),
+            ..BreakMode::default()
+        }),
+    }
+}
+
+/// Attribute `a` of child `el` (`overflow` or `bookend`), or the legacy `break`'s `legacy` one:
+/// present but empty is kept, as it blocks inheritance.
+fn asserted(n: XmlNode, el: &str, a: &str, legacy: &str) -> Option<String> {
+    child(n, el).and_then(|o| o.attribute(a)).or_else(|| child(n, "break").and_then(|b| b.attribute(legacy))).map(|v| v.trim().to_string())
 }
 
 /// The template object element `c` stands for (a subform, area, field, draw or exclusion group,
@@ -1307,6 +1538,8 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
             }
             Node::Subform(s) => {
                 collect_page_roles(&s.children, out, depth + 1);
+                // A leader or trailer laid out from a prototype shows its page fields too.
+                collect_page_roles(&s.protos, out, depth + 1);
                 if let Some(ps) = &s.page_set {
                     for a in &ps.areas {
                         collect_page_roles(&a.items, out, depth + 1);
@@ -1354,6 +1587,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
+    let declared_twice = declared_twice(template);
     let (expanded, mut warnings) = crate::proto::expand(template);
     let expanded_doc;
     let template = match expanded.as_deref().map(|x| crate::xml::Document::parse_with_options(x, opts())) {
@@ -1388,7 +1622,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
+    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), declared_twice, cache: Default::default() };
     let paths = crate::data::fields_with_ids(&tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))

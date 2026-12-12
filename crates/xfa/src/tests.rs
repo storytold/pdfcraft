@@ -296,6 +296,17 @@ fn sheet_roles_are_read_from_formcalc_and_from_any_ready_script() {
     );
 }
 
+/// A page-number field in a prototype a leader or trailer names is found like any other.
+#[test]
+fn sheet_roles_are_read_from_prototypes() {
+    let tpl = r#"<template><subform name="form" layout="tb">
+<proto><subform name="head" w="2in" h="0.3in"><field id="protoSheet" w="1in" h="0.2in"><ui><textEdit/></ui><event activity="ready" ref="$layout"><script contentType="application/x-javascript">this.rawValue = xfa.layout.sheet(this)+1</script></event></field></subform></proto>
+<subform name="body" layout="tb" w="7in"><overflow leader="head"/></subform>
+</subform></template>"#;
+    let (tpl, _) = parse(tpl).unwrap();
+    assert_eq!(tpl.page_roles, vec![("protoSheet".to_string(), PageRole::Number)]);
+}
+
 /// The data paths of embedded fields are the ones scripts write: a page area's field under the
 /// area, as master pages lay it out; a field in a repeating row by name, whatever its instance.
 #[test]
@@ -5490,7 +5501,7 @@ fn embedded_field_values_expand_to_a_bounded_amount_of_text() {
     let face = text::Face::of(&Font { typeface: "Arial".into(), size: 10.0, ..Font::default() });
     let value = "word ".repeat(3_300);
     let run = Run { embed: Some("f".into()), ..Run::default() };
-    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], h_align: None }] };
+    let rich = RichText { paragraphs: vec![Paragraph { runs: vec![run; 100], ..Default::default() }] };
     let b = text::layout(&rich, Rect::new(0.0, 0.0, 500.0, 0.0), &Para::default(), &face, &|_, _| value.clone());
     let kept: usize = b.spans.iter().map(|s| s.text.len()).sum();
     assert!(kept > 0);
