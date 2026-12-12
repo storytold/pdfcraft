@@ -86,6 +86,7 @@ pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
 pub use recovery::AUTOSAVE_SECS;
 pub use workflows::js_dialogs::JsDialog;
+pub use workflows::js_ui::ScriptFailure;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
 pub mod agent_scope;
@@ -546,6 +547,11 @@ pub struct PdfCraftApp {
     pub script_messages_dropped: u64,
     /// The form script message a notice shows now, drawn with its title and icon (#4293).
     pub(crate) script_shown: Option<js_ui::ScriptShown>,
+    /// The notice that a form script failed, waiting for the notice on screen: the latest action's first error,
+    /// clipped ([`Self::note_script_failure`]).
+    pub script_failure: Option<ScriptFailure>,
+    /// The error the failure notice on screen quotes: put back to wait if the card limit drops it before its time.
+    pub(crate) script_failure_shown: Option<ScriptFailure>,
     /// The notices posted since the last pass, which `notices::show` hands to the toast service.
     pub(crate) posted_notices: Vec<craft::ui::notices::PostedNotice>,
     /// The text of the last refused edit's notice, for a dialog that shows the refusal in place.

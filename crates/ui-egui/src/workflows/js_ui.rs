@@ -16,10 +16,48 @@ pub struct JsConsole {
     pub log: Vec<String>,
 }
 
+/// One queued form-script failure, with the document label captured at enqueue time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptFailure {
+    pub error: String,
+    document: String,
+}
+
 /// Most form script messages that wait for a notice; past it, more are left out and counted, and
 /// a notice says how many once the rest have been shown. One run shows at most this many (the
 /// script engine's own limit), so only runs in quick succession reach it.
 const MAX_WAITING_MESSAGES: usize = 100;
+
+/// Most characters of a script's error the failure notice quotes; the console keeps it whole.
+const MAX_FAILURE_CHARS: usize = 120;
+
+/// The notice that a form script failed, quoting `error` (already clipped) when it says anything.
+pub(crate) fn failure_notice(error: &str) -> String {
+    if error.is_empty() {
+        return tl!("A script in this form failed.").to_string();
+    }
+    crate::i18n::fmt(tl!("A script in this form failed: {error}"), &[("error", error)])
+}
+
+/// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
+pub(crate) fn document_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(160)
+        .collect()
+}
+
+/// `error`'s first line, cut to [`MAX_FAILURE_CHARS`] characters with an ellipsis when longer:
+/// what the failure notice quotes.
+fn clip_error(error: &str) -> String {
+    let line = error.trim().lines().next().unwrap_or_default().trim_end();
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(MAX_FAILURE_CHARS).collect();
+    if chars.next().is_some() || line.len() < error.trim().len() {
+        out.push('…');
+    }
+    out
+}
 
 /// The script notice on screen, so its end is known for the app's own: one message is shown at a time, each
 /// when the one before it has gone.
@@ -30,12 +68,15 @@ pub(crate) enum ScriptShown {
     /// The count of messages the queue had no room for, with that count: said again if the notice was dropped
     /// before it was shown its time.
     Count(ToastId, u64),
+    /// The notice that a form script failed. The error it quotes is in `script_failure_shown`, which puts it back to
+    /// wait if the notice was dropped before it was shown its time. Its button opens the JavaScript console.
+    Failure(ToastId),
 }
 
 impl ScriptShown {
     fn id(self) -> ToastId {
         match self {
-            ScriptShown::Message(id) | ScriptShown::Count(id, _) => id,
+            ScriptShown::Message(id) | ScriptShown::Count(id, _) | ScriptShown::Failure(id) => id,
         }
     }
 }
@@ -72,7 +113,19 @@ impl PdfCraftApp {
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
     pub fn handle_js(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
+        self.handle_js_as(ctx, id, out, true);
+    }
+
+    /// [`Self::handle_js`], for output the user did not just cause: an interval timer's frame or a page's open
+    /// action runs on its own, so a failure there stays a console line instead of a notice every period.
+    fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
+        self.handle_js_as(ctx, id, out, false);
+    }
+
+    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
+    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
         let view = self.views.iter().position(|v| v.id == id);
+        let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
         // (which keeps saying so) back if it was closed. A message of the form's own, below,
@@ -83,6 +136,7 @@ impl PdfCraftApp {
         {
             v.scripts_off_noted = true;
             v.notice_dismissed = false;
+            turned_off = true;
             self.notify(scripts_off_notice());
         }
         // A document-level script failed or was skipped (today, one over the 256 KiB limit):
@@ -157,6 +211,36 @@ impl PdfCraftApp {
             }
         }
         self.show_script_messages(alerts);
+        // A failing script otherwise leaves only a console line, and the button or field just looks broken: say so
+        // once for what the user did, however many scripts failed, after what they showed. Not while the console is
+        // open (its log shows the error), nor when the scripts were just turned off (said above, and the error is
+        // why). A document script's error is the document-script notice's to say, so it is skipped here.
+        if by_user
+            && !turned_off
+            && self.js_dialog != Some(crate::JsDialog::Console)
+            && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e))
+        {
+            let document = self.session.get(id).map(|d| document_name(&d.name)).unwrap_or_default();
+            self.note_script_failure(ctx, e, document);
+        }
+    }
+
+    /// Say in a notice that a form script failed with `error`, quoted clipped, with a button to the JavaScript
+    /// console. It waits, like a script message, for the one on screen and the messages ahead of it; one waits at
+    /// most, the latest action's. When a failure notice is on screen and nothing waits, this one takes its place, so
+    /// failures in a row are one notice.
+    pub fn note_script_failure(&mut self, ctx: &egui::Context, error: &str, document: String) {
+        self.script_failure = Some(ScriptFailure { error: clip_error(error), document });
+        if let Some(ScriptShown::Failure(shown)) = self.script_shown
+            && self.script_messages.is_empty()
+            && self.script_messages_dropped == 0
+        {
+            self.notices.remove(ctx, shown);
+            self.script_shown = None;
+        }
+        if self.script_shown.is_none() {
+            self.next_script_message(ctx);
+        }
     }
 
     fn focus_script_field(&mut self, id: DocId, view: Option<usize>, name: &str, object_id: Option<u64>) {
@@ -217,7 +301,22 @@ impl PdfCraftApp {
         let Some(m) = self.script_messages.pop_front() else {
             // Every message the queue held has been shown: say how many it had no room for.
             if self.script_messages_dropped == 0 {
-                return false;
+                let Some(failure) = self.script_failure.take() else { return false };
+                // The console was opened while it waited: its log shows the error.
+                if self.js_dialog == Some(crate::JsDialog::Console) {
+                    return false;
+                }
+                let text = failure_notice(&failure.error);
+                let text = if failure.document.is_empty() {
+                    text
+                } else {
+                    crate::i18n::fmt(tl!("{notice} — Document: {name}"), &[("notice", &text), ("name", &failure.document)])
+                };
+                let notice = PostedNotice::new(text).tone(Tone::Bad).action(tl!("JavaScript Console"));
+                let Some(id) = self.notices.post(ctx, &notice, &[]) else { return false };
+                self.script_shown = Some(ScriptShown::Failure(id));
+                self.script_failure_shown = Some(failure);
+                return true;
             }
             let n = std::mem::take(&mut self.script_messages_dropped);
             let text = crate::i18n::trn(
@@ -245,12 +344,24 @@ impl PdfCraftApp {
         }
     }
 
-    /// A notice ended: when it is the script notice on screen, the next message is posted. A count notice
-    /// the card limit dropped before its time is said again.
+    /// A notice ended: when it is the script notice on screen, the next message is posted. A count notice or a
+    /// failure notice the card limit dropped before its time is said again; a failure notice's button opens the
+    /// JavaScript console.
     pub(crate) fn script_notice_ended(&mut self, ctx: &egui::Context, end: &NoticeEnd) {
-        let (NoticeEnd::Closed(id) | NoticeEnd::Expired(id) | NoticeEnd::Dropped(id) | NoticeEnd::Silenced { id, .. }) = end else { return };
+        let (NoticeEnd::Closed(id) | NoticeEnd::Expired(id) | NoticeEnd::Dropped(id) | NoticeEnd::Action(id) | NoticeEnd::Silenced { id, .. }) = end
+        else {
+            return;
+        };
         let Some(shown) = self.script_shown.filter(|shown| shown.id() == *id) else { return };
         self.script_shown = None;
+        let failure = self.script_failure_shown.take();
+        // A failure notice the card limit dropped before its time waits again, unless a newer one does.
+        if let (ScriptShown::Failure(_), NoticeEnd::Dropped(_), Some(failure)) = (shown, end, failure) {
+            self.script_failure.get_or_insert(failure);
+        }
+        if matches!((shown, end), (ScriptShown::Failure(_), NoticeEnd::Action(_))) {
+            crate::workflows::js_dialogs::open_console(self);
+        }
         if let ScriptShown::Count(_, n) = shown
             && matches!(end, NoticeEnd::Dropped(_))
         {
@@ -265,7 +376,7 @@ impl PdfCraftApp {
     /// runs: an animation in another tab waits until its tab shows again.
     pub(crate) fn script_tick(&mut self, ctx: &egui::Context) {
         // A message queued before the window had a context is posted on the first pass.
-        if self.script_shown.is_none() && !self.script_messages.is_empty() {
+        if self.script_shown.is_none() && (!self.script_messages.is_empty() || self.script_failure.is_some()) {
             // Requests from the same script may already have queued notices; post those first.
             crate::notices::post_queued(self, ctx);
             self.next_script_message(ctx);
@@ -312,7 +423,7 @@ impl PdfCraftApp {
                     self.views[i].page_changed(*p);
                 }
             }
-            self.handle_js(ctx, id, run.output);
+            self.handle_js_unprompted(ctx, id, run.output);
             frame::request_repaint_after(ctx, 0.0);
         }
         if let Some(at) = self.session.next_timer(id) {
@@ -338,6 +449,17 @@ impl PdfCraftApp {
         }
     }
 
+    /// Add to `out`, what a script run in document `id` just produced, the output its changes set off (calculations,
+    /// validations) after it, so one action makes one failure notice however the two arrive.
+    pub(crate) fn append_set_off_output(&mut self, id: DocId, out: &mut JsOutput) {
+        let then = self.session.take_js_output(id);
+        out.alerts.extend(then.alerts);
+        out.console.extend(then.console);
+        out.requests.extend(then.requests);
+        out.errors.extend(then.errors);
+        out.doc_errors.extend(then.doc_errors);
+    }
+
     /// Run a push button's JavaScript (its Mouse Up action).
     pub fn run_button_script(&mut self, ctx: &egui::Context, id: DocId, field: &str, script: &str) {
         self.run_button_script_target(ctx, id, field, None, script);
@@ -360,13 +482,14 @@ impl PdfCraftApp {
                 {
                     self.views[i].document_changed(ctx, &info);
                 }
-                let out = JsOutput {
+                let mut out = JsOutput {
                     alerts: o.alerts,
                     console: o.console,
                     requests: o.requests,
                     errors: o.error.into_iter().collect(),
                     doc_errors: Vec::new(),
                 };
+                self.append_set_off_output(id, &mut out);
                 self.handle_js(ctx, id, out);
             }
             Err(e) => self.notify_fmt("{field}: {e}", &[("field", field), ("e", &e.to_string())]),
@@ -480,6 +603,28 @@ impl PdfCraftApp {
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The failure notice quotes an error's first line, cut at a character (not a byte) past
+    /// the limit, with an ellipsis whenever something was left out, and says no quote at all
+    /// for an error that is only blank.
+    #[test]
+    fn a_failure_notice_quotes_the_first_line_clipped() {
+        assert_eq!(clip_error("  ReferenceError: x is not defined \n"), "ReferenceError: x is not defined");
+        assert_eq!(clip_error("TypeError: boom\n    at line 2"), "TypeError: boom…");
+        let long = "é".repeat(MAX_FAILURE_CHARS + 5);
+        let clipped = clip_error(&long);
+        assert_eq!(clipped.chars().count(), MAX_FAILURE_CHARS + 1);
+        assert!(clipped.ends_with('…') && clipped.starts_with('é'));
+        assert_eq!(clip_error(&"x".repeat(MAX_FAILURE_CHARS)), "x".repeat(MAX_FAILURE_CHARS), "at the limit nothing is cut");
+        assert_eq!(clip_error(" \n "), "");
+        assert_eq!(failure_notice(""), "A script in this form failed.");
+        assert_eq!(failure_notice("TypeError: boom"), "A script in this form failed: TypeError: boom");
+    }
+}
+
+#[cfg(test)]
 mod doc_error_notice_tests {
     use super::*;
 
@@ -533,6 +678,37 @@ mod doc_error_notice_tests {
         assert_eq!(app.script_messages.len(), 1, "the error notice waits its turn");
         assert!(app.script_messages[0].text.contains("document script"), "{:?}", app.script_messages);
         assert!(app.script_messages[0].text.contains("boom"), "{:?}", app.script_messages);
+    }
+
+    /// A failing interval timer (or page open action) runs by itself: every period's error stays a console
+    /// line and posts no failure notice, while the same error from a button click does.
+    #[test]
+    fn a_failing_timer_raises_no_failure_notice_but_a_failing_click_does() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        let failing = || JsOutput { errors: vec!["ReferenceError: tick is not defined".into()], ..Default::default() };
+        for _ in 0..4 {
+            app.handle_js_unprompted(&ctx, id, failing());
+            app.script_tick(&ctx);
+        }
+        assert!(app.script_failure.is_none() && app.script_shown.is_none(), "no notice for timer runs");
+        assert!(app.posted_notices.is_empty(), "{:?}", app.posted_notices);
+        assert!(app.js_console.log.iter().any(|l| l.contains("tick is not defined")), "{:?}", app.js_console.log);
+        app.handle_js(&ctx, id, failing());
+        assert!(app.script_failure.is_some() || app.script_shown.is_some(), "a click's failure is said");
+    }
+
+    /// A failure that waited while the console was opened is not posted: the console's log shows the error.
+    #[test]
+    fn a_waiting_failure_is_skipped_once_the_console_is_open() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        app.script_shown = None;
+        app.script_failure = Some(ScriptFailure { error: "boom".into(), document: String::new() });
+        app.js_dialog = Some(crate::JsDialog::Console);
+        let _ = id;
+        assert!(!app.next_script_message(&ctx));
+        assert!(app.script_failure.is_none() && app.script_shown.is_none() && app.posted_notices.is_empty());
     }
 
     #[test]

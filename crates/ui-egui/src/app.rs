@@ -419,6 +419,8 @@ impl PdfCraftApp {
             pinned_tools: Vec::new(),
             script_messages: std::collections::VecDeque::new(),
             script_messages_dropped: 0,
+            script_failure: None,
+            script_failure_shown: None,
             script_shown: None,
             posted_notices: Vec::new(),
             last_edit_refusal: None,

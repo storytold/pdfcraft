@@ -220,6 +220,201 @@ fn every_message_a_script_shows_takes_the_toast_in_turn() {
     assert!(!texts(&h).iter().any(|t| t == left_out), "and once only: {:?}", texts(&h));
 }
 
+/// A form whose scripts fail and don't: a `broken` button fills `greeting` and then calls a
+/// function that doesn't exist, and `total`'s calculation, which that change sets off, fails as
+/// well; `printer` only prints to the console and `notify` only shows a message; `name` is a
+/// plain text field to type into.
+fn failing_form() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /CO [5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 10 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (greeting) /Rect [20 250 280 270] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /Rect [20 160 280 180] /P 3 0 R /F 4 /AA << /C << /S /JavaScript /JS (alsoMissing\\(\\);) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (broken) /Rect [20 200 90 230] /P 3 0 R /F 4 /A << /S /JavaScript /JS (getField\\('greeting'\\).value = 'half done'; nosuchfunction\\(\\);) >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (printer) /Rect [110 200 180 230] /P 3 0 R /F 4 /A << /S /JavaScript /JS (console.println\\('Just a note'\\);) >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (notify) /Rect [200 200 270 230] /P 3 0 R /F 4 /A << /S /JavaScript /JS (app.alert\\('Noted'\\);) >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 100 280 120] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// The app with [`failing_form`] open.
+fn failing_harness() -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "failing.pdf", None, failing_form()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    dismiss_all(&mut h);
+    h
+}
+
+/// Click button `name` as the pointer does: its script runs on the worker, and its result, with the
+/// calculation it set off, comes back through the job.
+fn click_button(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+    // The scripts the form's buttons carry ([`failing_form`]).
+    let script = match name {
+        "broken" => "getField('greeting').value = 'half done'; nosuchfunction();",
+        "printer" => "console.println('Just a note');",
+        _ => "app.alert('Noted');",
+    };
+    let id = h.state().views[0].id;
+    let before = (h.state().js_console.log.len(), cards(h).len());
+    h.run_button_script(id, name, script);
+    // The job's result arrives on a later frame: wait for the console or the cards to change.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while std::time::Instant::now() < deadline && (h.state().js_console.log.len(), cards(h).len()) == before {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(5);
+}
+
+/// The failure notice on screen, if any: its text and tone.
+fn failure_cards(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Tone)> {
+    cards(h).into_iter().filter(|c| c.1.starts_with("A script in this form failed")).map(|c| (c.1, c.2)).collect()
+}
+
+/// A button whose script fails says so once for the click, with a button to the JavaScript console,
+/// where the error otherwise only went: the calculation the click set off failing too makes no
+/// second notice, nor does clicking again, and the notice's button opens the console with both errors.
+#[test]
+fn a_failing_button_script_says_so_with_a_way_to_the_console() {
+    let mut h = failing_harness();
+    click_button(&mut h, "broken");
+    let shown = failure_cards(&h);
+    assert_eq!(shown.len(), 1, "{:?}", cards(&h));
+    assert!(shown[0].0.starts_with("A script in this form failed: ") && shown[0].0.contains("nosuchfunction"), "{shown:?}");
+    assert_eq!(shown[0].1, Tone::Bad);
+    let log = h.state().js_console.log.clone();
+    assert!(log.iter().any(|l| l.contains("nosuchfunction")), "{log:?}");
+    assert!(log.iter().any(|l| l.contains("alsoMissing")), "the calculation the click set off failed too: {log:?}");
+    assert_eq!(h.state().script_failure, None, "one notice for the click: nothing waits after it");
+    h.get_by_label("JavaScript Console");
+    // Clicking again fails again: still one notice.
+    click_button(&mut h, "broken");
+    assert_eq!(failure_cards(&h).len(), 1, "{:?}", cards(&h));
+    assert_eq!(h.state().script_failure, None);
+    // Its button opens the console, which has the errors, and ends the notice.
+    h.get_by_label("JavaScript Console").click();
+    h.run_steps(3);
+    assert_eq!(h.state().js_dialog, Some(JsDialog::Console));
+    assert!(failure_cards(&h).is_empty(), "the notice did its job: {:?}", cards(&h));
+    assert!(h.query_all_by_label_contains("nosuchfunction").next().is_some(), "the console shows the error");
+}
+
+/// The failure retains its originating document after another tab becomes active, and the
+/// console action still reaches the shared log containing the original error.
+#[test]
+fn a_waiting_failure_names_its_document_after_switching_tabs() {
+    let mut h = failing_harness();
+    let (id, ctx) = (h.state().views[0].id, h.ctx.clone());
+    let out = pdfcraft_engine::js::JsOutput {
+        alerts: vec![pdfcraft_engine::js::Message::plain("First message")],
+        errors: vec!["ReferenceError: source failed".into()],
+        ..Default::default()
+    };
+    h.state_mut().handle_js(&ctx, id, out);
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["First message"]);
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, form()).unwrap();
+    h.run_steps(3);
+    assert_ne!(h.state().active_ids().unwrap().1, id);
+    // Closing the source after the error was queued must not change its captured label.
+    let source_index = h.state().views.iter().position(|v| v.id == id);
+    h.state_mut().active = source_index;
+    assert!(h.execute("file.close"));
+    h.run_steps(3);
+    assert!(h.state().views.iter().all(|v| v.id != id));
+    dismiss_all(&mut h);
+    let failures = failure_cards(&h);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].0.contains("failing.pdf"), "{failures:?}");
+    assert!(!failures[0].0.contains("other.pdf"));
+    h.get_by_label("JavaScript Console").click();
+    h.run_steps(3);
+    assert_eq!(h.state().js_dialog, Some(JsDialog::Console));
+    assert!(h.state().js_console.log.iter().any(|line| line.contains("source failed")));
+}
+
+/// While the console is open its log shows the error, so no notice says it again.
+#[test]
+fn no_failure_notice_while_the_console_is_open() {
+    let mut h = failing_harness();
+    assert!(h.execute("tools.js_console"));
+    h.run_steps(3);
+    click_button(&mut h, "broken");
+    assert!(failure_cards(&h).is_empty(), "{:?}", cards(&h));
+    assert!(h.state().js_console.log.iter().any(|l| l.contains("nosuchfunction")));
+}
+
+/// A document script's failure is the document-script notice's to say: an error in `out.doc_errors` raises no
+/// failure notice of this kind, while a field script's error beside it does.
+#[test]
+fn a_document_script_error_raises_no_failure_notice_of_its_own() {
+    let mut h = failing_harness();
+    let id = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    let doc_error = "document script 1: TypeError: boom".to_owned();
+    let out = pdfcraft_engine::js::JsOutput { errors: vec![doc_error.clone()], doc_errors: vec![doc_error.clone()], ..Default::default() };
+    h.state_mut().handle_js(&ctx, id, out);
+    h.run_steps(3);
+    assert!(failure_cards(&h).is_empty() && h.state().script_failure.is_none(), "{:?}", cards(&h));
+    assert!(h.state().js_console.log.iter().any(|l| l.contains("boom")), "the console still has it");
+    let out = pdfcraft_engine::js::JsOutput {
+        errors: vec![doc_error.clone(), "ReferenceError: x is not defined".into()],
+        doc_errors: vec![doc_error],
+        ..Default::default()
+    };
+    h.state_mut().handle_js(&ctx, id, out);
+    h.run_steps(3);
+    // The document script's own notice (main's) is still on screen, so the one failure notice waits behind it.
+    let waiting = h.state().script_failure.clone();
+    assert!(waiting.is_some_and(|failure| failure.error.contains("x is not defined")), "{:?}", cards(&h));
+}
+
+/// Scripts that only print to the console or show a message raise no failure notice: the line
+/// stays in the console, and the message shows as it is, without a console button. A failing script in
+/// the same form does raise one, after the message, so the absence is the scripts' doing.
+#[test]
+fn a_script_that_only_prints_or_shows_a_message_raises_no_failure_notice() {
+    let mut h = failing_harness();
+    click_button(&mut h, "printer");
+    assert!(h.state().js_console.log.iter().any(|l| l == "Just a note"), "{:?}", h.state().js_console.log);
+    assert!(cards(&h).is_empty(), "{:?}", cards(&h));
+    assert!(h.query_by_label("JavaScript Console").is_none());
+    // A message the form shows (a click's own alert is a prompt of the worker's, not a notice).
+    let (id, ctx) = (h.state().views[0].id, h.ctx.clone());
+    let out = pdfcraft_engine::js::JsOutput { alerts: vec![pdfcraft_engine::js::Message::plain("Noted")], ..Default::default() };
+    h.state_mut().handle_js(&ctx, id, out);
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["Noted"]);
+    assert!(h.query_by_label("JavaScript Console").is_none(), "a message has no console button");
+    // A failure waits for the message to go, then is shown.
+    click_button(&mut h, "broken");
+    assert_eq!(texts(&h), ["Noted"]);
+    assert!(h.state().script_failure.as_ref().is_some_and(|failure| failure.error.contains("nosuchfunction")), "{:?}", h.state().script_failure);
+    dismiss_all(&mut h);
+    assert!(failure_cards(&h).len() == 1, "{:?}", cards(&h));
+}
+
 #[test]
 fn document_scripts_and_preferences() {
     let mut h = harness();
