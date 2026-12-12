@@ -1,7 +1,7 @@
 use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
 use super::order::{
-    NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
-    place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
+    NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, across_gutter, fingerprint, gutters, ink_of, is_script_on, mark_barcode_rows,
+    measure_cluster_gaps, place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
 };
 use super::{HashMap, PageText, TextGlyph};
 
@@ -182,6 +182,9 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
 ///    is a table cell padded with spaces with the next cell of its row (`PADDED_FIELD`).
+///    Nearly touching segments don't merge across a gutter: a strip between a column of lines
+///    starting at one left edge and another column whose lines all start right of where the first
+///    column's lines end, however narrow (`gutters`). A padded cell still joins the next of its row.
 /// 2. *Blocks:* segments stacked with line-sized gaps and overlapping horizontally.
 /// 3. *Block order:* repeatedly take the top-most remaining block, preferring a block to its left
 ///    that overlaps it vertically (so columns read left, then right). A column goes on first (#3658):
@@ -430,6 +433,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     mark_barcode_rows(&mut segs);
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
+    // Columns set close together would otherwise join line by line across their gutter.
+    let gutters = gutters(&segs);
     let mut merged = true;
     while merged {
         merged = false;
@@ -441,8 +446,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
                 let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
+                let level = (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && sa.barcode == sb.barcode;
+                // A cell padded towards the next of its row joins it even across a gutter: a table's columns make one.
+                if level && (sa.padded_towards(sb, h) || (gap < h * 1.2 && !across_gutter(&gutters, sa, sb))) {
                     let sb = segs.remove(b);
                     let a = if b < a { a - 1 } else { a };
                     segs[a].merge(sb);
