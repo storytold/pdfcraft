@@ -29,8 +29,9 @@ pub enum OcrPages {
 
 /// The dialog's choices (kept between runs, as in Acrobat). The Recognize Text dialog, the OCR
 /// Verify screen and the batch options all read and write this one draft, and it is what the
-/// preferences persist: language, output mode, the four preprocessing flags, engine, strategy
-/// and the three skip flags — never review edits, verified flags or the selection.
+/// preferences persist: language, output mode, the four preprocessing flags, the sparse-text flag,
+/// engine, strategy and the three skip flags — never review edits, verified flags or the
+/// selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrDraft {
     pub pages: OcrPages,
@@ -50,6 +51,8 @@ pub struct OcrDraft {
     pub deskew: bool,
     pub denoise: bool,
     pub binarize: bool,
+    /// The pages are sparse text (drawings, forms, labels): Tesseract reads text wherever it lies.
+    pub sparse_text: bool,
     /// What Accept produces.
     pub output_mode: OutputMode,
     /// Batch: leave files that already contain text alone.
@@ -78,6 +81,7 @@ impl Default for OcrDraft {
             deskew: false,
             denoise: false,
             binarize: false,
+            sparse_text: false,
             output_mode: OutputMode::default(),
             skip_text_files: false,
             skip_text_pages: true,
@@ -99,6 +103,7 @@ impl OcrDraft {
             deskew: self.deskew,
             denoise: self.denoise,
             binarize: self.binarize,
+            sparse_text: self.sparse_text,
             output_mode: self.output_mode,
             skip_text_files: self.skip_text_files,
             skip_text_pages: self.skip_text_pages && !self.text_pages,
@@ -126,9 +131,13 @@ impl OcrDraft {
         if let Some(m) = v["output_mode"].as_str() {
             self.output_mode = OutputMode::parse(m);
         }
-        for (key, flag) in
-            [("auto_rotate", &mut self.auto_rotate), ("deskew", &mut self.deskew), ("denoise", &mut self.denoise), ("binarize", &mut self.binarize)]
-        {
+        for (key, flag) in [
+            ("auto_rotate", &mut self.auto_rotate),
+            ("deskew", &mut self.deskew),
+            ("denoise", &mut self.denoise),
+            ("binarize", &mut self.binarize),
+            ("sparse_text", &mut self.sparse_text),
+        ] {
             if let Some(on) = v[key].as_bool() {
                 *flag = on;
             }
@@ -156,6 +165,7 @@ impl OcrDraft {
             "deskew": self.deskew,
             "denoise": self.denoise,
             "binarize": self.binarize,
+            "sparse_text": self.sparse_text,
             "skip_text_files": self.skip_text_files,
             "skip_text_pages": self.skip_text_pages,
             "force_ocr": self.force_ocr,
@@ -289,6 +299,7 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f.set("deskew", d.deskew);
     f.set("denoise", d.denoise);
     f.set("binarize", d.binarize);
+    f.set("sparse_text", d.sparse_text);
     f.set("skip_text_pages", d.skip_text_pages);
     f.set("skip_text_files", d.skip_text_files);
     f.set("force_ocr", d.force_ocr);
@@ -333,6 +344,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
         ("deskew", &mut d.deskew),
         ("denoise", &mut d.denoise),
         ("binarize", &mut d.binarize),
+        ("sparse_text", &mut d.sparse_text),
         ("skip_text_pages", &mut d.skip_text_pages),
         ("skip_text_files", &mut d.skip_text_files),
         ("force_ocr", &mut d.force_ocr),
@@ -420,6 +432,11 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         flag("deskew", tl!("Straighten skewed text lines"), None),
         flag("denoise", tl!("Remove scan speckle"), None),
         flag("binarize", tl!("Black and white (binarize)"), None),
+        flag(
+            "sparse_text",
+            tl!("Sparse text (drawings, forms, labels)"),
+            Some(tl!("Tesseract reads text wherever it lies instead of assuming columns and paragraphs; the built-in engine is unaffected")),
+        ),
         Param::section(tl!("Skip")),
         flag(
             "skip_text_pages",
