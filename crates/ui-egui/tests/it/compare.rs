@@ -171,33 +171,46 @@ fn compare_filters_hide_text_or_visual_changes() {
     assert_eq!(kinds(&h, old_i), (text_old, 0));
 }
 
-#[test]
-fn pdfa_dialog_verifies_and_converts() {
-    let doc = Session::new().create_from_text("t", "Keep forever").unwrap().to_vec();
+/// The PDF/A dialog open on `doc` (named `name`), in English.
+fn pdfa_dialog(name: &'static str, doc: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "keep.pdf", None, doc.clone()).unwrap();
+            app.open_bytes(&egui::Context::default(), name, None, doc.clone()).unwrap();
             app
         }
     });
     h.run_steps(4);
     assert!(h.execute("standards.pdfa"));
     h.run_steps(2);
+    h
+}
+
+#[test]
+fn pdfa_dialog_verifies_and_converts() {
+    let doc = Session::new().create_from_text("t", "Keep forever").unwrap().to_vec();
+    let mut h = pdfa_dialog("keep.pdf", doc);
     h.get_by_label("Declared conformance: none");
     assert!(h.query_by_label("Remove PDF/A identification").is_none(), "nothing to remove yet");
     h.get_by_label("Verify").click();
     h.run_steps(3);
     // A finding's row is named by its text, then its clause and severity.
     assert!(h.query_all_by_label_contains("The document has no XMP metadata").next().is_some(), "the missing XMP is a finding");
+    assert!(h.query_all_by_label_contains("The font Helvetica isn't embedded").next().is_some(), "so is the standard font");
+    assert!(h.query_all_by_label_contains("not fixable here").next().is_none(), "both are fixable");
     h.get_by_label("Save as PDF/A").click();
     h.run_steps(3);
     h.get_by_label("Declared conformance: PDF/A-2b");
-    // The issues are the dialog's findings: the one left over is shown as not fixable here.
-    assert!(!h.query_all_by_label_contains("not fixable here").collect::<Vec<_>>().is_empty(), "the remaining finding says it is not fixable");
+    // An ordinary text page: the conversion writes the XMP and embeds its standard font, so
+    // PdfCraft's checks find nothing left and the dialog says so instead of listing findings.
     let id = h.state().active_ids().unwrap().1;
+    let left = h.state().session.get(id).unwrap().pdfa_verify(pdfcraft_engine::pdfa::Level::A2b);
+    assert!(left.is_empty(), "nothing left to fix after the conversion: {left:?}");
+    h.get_by_label("PdfCraft's checks found no problems for PDF/A-2b. This is not a validator result.");
+    assert!(h.query_all_by_label_contains("The document has no XMP metadata").next().is_none(), "the XMP finding is gone");
+    assert!(h.query_all_by_label_contains("not fixable here").next().is_none(), "no finding is left over");
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Save as PDF/A-2b"));
     h.get_by_label("Remove PDF/A identification").click();
     h.run_steps(3);
@@ -205,8 +218,27 @@ fn pdfa_dialog_verifies_and_converts() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Remove PDF/A identification"));
 }
 
+/// A finding the conversion cannot fix stays in the dialog after Save as PDF/A, marked as not
+/// fixable here: a page wider than PDF/A's 14400-unit limit (ISO 19005-2 §6.1.13).
+#[test]
+fn pdfa_dialog_keeps_a_finding_the_conversion_cannot_fix() {
+    let mut h = pdfa_dialog("wide.pdf", one_page("[0 0 20000 300]", ""));
+    h.get_by_label("Save as PDF/A").click();
+    h.run_steps(3);
+    h.get_by_label("Declared conformance: PDF/A-2b");
+    let row = "Page 1 has a boundary smaller than 3 or larger than 14400 units";
+    assert!(h.query_all_by_label_contains(row).next().is_some(), "the oversized page is still a finding");
+    assert!(h.query_all_by_label_contains("not fixable here").next().is_some(), "and says it is not fixable here");
+    assert!(h.query_all_by_label_contains("found no problems").next().is_none(), "the no-problems message is not shown");
+}
+
 /// A one-page PDF whose XMP declares the given `pdfaid`/`pdfuaid` attributes.
 fn declaring(ids: &str) -> Vec<u8> {
+    one_page("[0 0 200 300]", ids)
+}
+
+/// A one-page PDF with the given `/MediaBox` whose XMP declares the given `pdfaid`/`pdfuaid` attributes.
+fn one_page(media_box: &str, ids: &str) -> Vec<u8> {
     let xmp = format!(
         "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" \
          xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" {ids}/></rdf:RDF>"
@@ -214,7 +246,7 @@ fn declaring(ids: &str) -> Vec<u8> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} /Resources << >> >>"),
         format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len()),
     ];
     let mut pdf = b"%PDF-1.7\n".to_vec();
