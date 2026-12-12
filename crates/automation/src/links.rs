@@ -242,6 +242,7 @@ impl Automation {
             ));
         }
         let path = self.resolve(&path.to_string_lossy(), false)?;
+        let unsaved_copy = self.unsaved_doc_of(&path);
         let bytes = read_remote_document(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id =
@@ -254,14 +255,18 @@ impl Automation {
         {
             display_path = relative.to_string_lossy().into_owned();
         }
-        Ok(json!({
+        let mut out = json!({
             "document": crate::summary(opened),
             "path": display_path,
             "destination_applied": destination_applied,
             "destination": destination_value,
             "warning": warning,
             "new_window_hint": new_window,
-        }))
+        });
+        if let Some(copy) = unsaved_copy {
+            out["unsaved_copy"] = json!(copy.0);
+        }
+        Ok(out)
     }
 
     /// `link_open` for an embedded Go-To link (ISO 32000-2 §12.6.4.4): open the PDF attached to

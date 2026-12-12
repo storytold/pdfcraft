@@ -508,6 +508,7 @@ mod tests {
         // inputs and out_dir, walks only inside them (skipping links) and resolves every
         // discovered file again before `process` reads it or `publish` writes it. `doc_bates_multi`
         // resolves its paths before checking output collisions and using the probe helpers.
+        // `doc_open` and `link_open` resolve the file before `unsaved_doc_of` looks it up on disk.
         const RESOLVED_BY_CALLER: &[&str] = &[
             "write_atomic",
             "read_input",
@@ -520,6 +521,7 @@ mod tests {
             "publish",
             "check_unique_outputs",
             "probe_files_for_resolved_outputs",
+            "unsaved_doc_of",
         ];
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
         let mut files = vec![];
