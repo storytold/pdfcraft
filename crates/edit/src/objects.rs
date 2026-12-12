@@ -23,6 +23,7 @@ pub enum ObjectKind {
     Added,
     Text,
     Image,
+    Graphic,
 }
 
 impl ObjectKind {
@@ -31,6 +32,7 @@ impl ObjectKind {
             Self::Added => "added",
             Self::Text => "text",
             Self::Image => "image",
+            Self::Graphic => "graphic",
         }
     }
 }
@@ -56,6 +58,20 @@ fn valid_rect(rect: [f64; 4]) -> bool {
 }
 
 pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObject>, EditError> {
+    object_inventory(doc, page).map(|inventory| inventory.objects)
+}
+
+/// What [`object_inventory`] lists on a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectInventory {
+    pub objects: Vec<EditableObject>,
+    /// The page's vector graphics are not listed: reading them failed, or there were more than
+    /// the inventory takes. Its text and images are still listed and selectable.
+    pub graphics_omitted: bool,
+}
+
+/// [`editable_objects`], and whether the page's vector graphics had to be left out.
+pub fn object_inventory(doc: &Document, page: usize) -> Result<ObjectInventory, EditError> {
     checked_streams(doc, page)?;
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.len() > MAX_PAGE_OBJECTS {
@@ -96,10 +112,32 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
     if objects.len() > MAX_PAGE_OBJECTS {
         return Err(EditError::Invalid("this page has too many objects to select together".into()));
     }
+    // Artwork that can't be read, or that is more than the inventory takes, must not take the
+    // page's text and images with it.
+    let mut graphics_omitted = false;
+    match crate::graphics::page_graphics(doc, page) {
+        Ok(graphics) if objects.len().saturating_add(graphics.len()) <= MAX_PAGE_OBJECTS => {
+            // One unlistable graphic must not take the page's text and images with it: leave the
+            // graphics out (and say so) while keeping the rest.
+            if graphics.iter().all(|g| valid_rect(g.rect)) {
+                for (index, graphic) in graphics.into_iter().enumerate() {
+                    objects.push(EditableObject {
+                        target: ObjectTarget { kind: ObjectKind::Graphic, index },
+                        rect: graphic.rect,
+                        content_type: "graphic",
+                        text: None,
+                    });
+                }
+            } else {
+                graphics_omitted = true;
+            }
+        }
+        _ => graphics_omitted = true,
+    }
     if objects.iter().any(|o| !valid_rect(o.rect)) {
         return Err(EditError::Invalid("an object has invalid geometry".into()));
     }
-    Ok(objects)
+    Ok(ObjectInventory { objects, graphics_omitted })
 }
 
 /// Move selected mixed objects by a user-space vector as one atomic operation. All targets
@@ -129,6 +167,7 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
+    crate::graphics::translate_graphics(&mut work, page, &indexes(ObjectKind::Graphic), offset)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
     editable_objects(&work, page)?;

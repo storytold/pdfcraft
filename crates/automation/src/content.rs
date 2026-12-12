@@ -346,7 +346,8 @@ impl Automation {
         let page = self.page(a)?;
         let doc = self.doc(a)?;
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
-        let objects = doc.editable_objects(page).map_err(failed)?;
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        let objects = inventory.objects;
         // The objects' text is the document's: left out when it doesn't allow copying.
         let copy = doc.allows_copying();
         let items = objects
@@ -361,7 +362,12 @@ impl Automation {
                 v
             })
             .collect::<Vec<_>>();
-        Ok(json!({"page":page+1,"generation":doc.edit_generation(),"count":items.len(),"objects":items}))
+        let mut out = json!({"page":page+1,"generation":doc.edit_generation(),"count":items.len(),"objects":items});
+        if inventory.graphics_omitted {
+            // Say so rather than present a partial list as the whole page.
+            out["graphicsOmitted"] = json!(true);
+        }
+        Ok(out)
     }
 
     /// The references `objects` names (from object_list), or with `all` every object on `page`,
@@ -400,7 +406,8 @@ impl Automation {
                 Some("added") => ObjectKind::Added,
                 Some("text") => ObjectKind::Text,
                 Some("image") => ObjectKind::Image,
-                _ => return Err(bad("object kind must be added, text or image (see object_list)")),
+                Some("graphic") => ObjectKind::Graphic,
+                _ => return Err(bad("object kind must be added, text, image or graphic (see object_list)")),
             };
             let index = row
                 .get("index")
@@ -428,6 +435,91 @@ impl Automation {
         let mut result = self.apply(a, Edit::MoveObjects { page, objects: targets, offset })?;
         result["moved"] = json!(count);
         Ok(result)
+    }
+
+    /// Delete one inline vector graphic (a kind "graphic" index from `object_list`). Only its
+    /// own paths go; text, pictures, Forms and the graphics state around it stay.
+    pub(crate) fn graphic_delete(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let index = a
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| bad("index must be a positive integer from object_list"))?;
+        let doc = self.doc(a)?;
+        if let Some(g) = a.get("generation") {
+            let Some(g) = g.as_u64() else {
+                return Err(bad("generation must be a non-negative integer from object_list"));
+            };
+            if g != doc.edit_generation() {
+                return Err(failed("the document changed; call object_list again before deleting"));
+            }
+        }
+        // Validate against the inventory that issued the reference: when `object_list` omits the
+        // graphics (too many of them), it issues no graphic indexes and a delete must not guess.
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        if inventory.graphics_omitted {
+            return Err(failed(format!("page {} lists too many graphics to delete by index; call object_list again", page + 1)));
+        }
+        let graphics = doc.page_graphics(page);
+        let count = inventory.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let graphic = graphics
+            .get(index)
+            .filter(|_| index < count)
+            .ok_or_else(|| bad(format!("page {} has no graphic {}; call object_list again", page + 1, index + 1)))?;
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let rect = crate::comments::rect_to_view(info, graphic.rect.map(|v| v as f32));
+        let mut out = self.apply(a, Edit::DeletePageGraphic { page, index })?;
+        out["index"] = json!(index + 1);
+        out["rect"] = json!(rect.map(|v| (f64::from(v) * 100.0).round() / 100.0));
+        Ok(out)
+    }
+
+    /// Resize one inline vector graphic (a kind "graphic" index from `object_list`) so its
+    /// displayed box becomes `rect` (points, top-left origin, as `object_list` reports it).
+    /// Its paths scale about the old box's top-left corner; stroke widths and colours keep
+    /// their size (a stroked graphic with a clip of its own is refused). One undo step.
+    pub(crate) fn graphic_resize(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let index = a
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| bad("index must be a positive integer from object_list"))?;
+        let rect = a.nums::<4>("rect")?.ok_or_else(|| bad("a graphic resize needs `rect`"))?;
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return Err(bad("rect must be [left, top, right, bottom] with positive width and height"));
+        }
+        let doc = self.doc(a)?;
+        if let Some(g) = a.get("generation") {
+            let Some(g) = g.as_u64() else {
+                return Err(bad("generation must be a non-negative integer from object_list"));
+            };
+            if g != doc.edit_generation() {
+                return Err(failed("the document changed; call object_list again before resizing"));
+            }
+        }
+        // Validate against the inventory that issued the reference: when `object_list` omits the
+        // graphics, it issues no graphic indexes and a resize must not guess.
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        if inventory.graphics_omitted {
+            return Err(failed(format!("page {} omits graphics from object_list; call object_list again before resizing by index", page + 1)));
+        }
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let user = crate::comments::rect_to_user(info, rect);
+        let mut out = self.apply(a, Edit::ResizePageGraphic { page, index, rect: user })?;
+        // Report where the graphic actually is now (clipped to the page), not the requested box.
+        let doc = self.doc(a)?;
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let placed = doc.page_graphics(page).get(index).map(|g| g.rect);
+        out["index"] = json!(index + 1);
+        out["rect"] = match placed {
+            Some(rect) => json!(crate::comments::rect_to_view(info, rect.map(|v| v as f32)).map(|v| (f64::from(v) * 100.0).round() / 100.0)),
+            None => json!(null),
+        };
+        Ok(out)
     }
 
     /// Edit ▸ Copy (or with `cut`, Cut) of objects selected together, kept for object_paste into

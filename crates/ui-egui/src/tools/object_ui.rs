@@ -19,14 +19,25 @@ use pdfcraft_render::DocInfo;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
 
+/// The most pages whose inventories are kept: a few screens of a zoomed-out document.
+const CACHED_PAGES: usize = 32;
+/// A page narrower than this on screen shows no faint graphic outlines: they would be specks.
+const MIN_OUTLINE_PAGE_WIDTH: f32 = 160.0;
+
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<u64>,
-    cache: HashMap<usize, Result<Vec<EditableObject>, String>>,
+    /// Per page: the document edit generation it was listed at, and its inventory.
+    cache: HashMap<usize, (u64, Result<Vec<EditableObject>, String>)>,
+    /// The cached pages, least recently used first.
+    recent: Vec<usize>,
     page: Option<usize>,
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
+    /// The pending graphic is found again by its place in the drawing order, not by its box: a
+    /// resize past the crop box is listed clipped to it.
+    pending_by_index: bool,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -43,6 +54,16 @@ impl ObjectSelection {
 
     pub(crate) fn target_at(&self, index: usize) -> Option<ObjectTarget> {
         self.selected.get(index).map(|o| o.target)
+    }
+
+    /// Select the inline vector graphic `index` of `page` alone, as a press on it does: it has no
+    /// single-object tool of its own. Nothing changes when the page's objects can't be listed.
+    pub(crate) fn select_graphic(&mut self, doc: &Document, page: usize, index: usize) {
+        let Ok(objects) = self.inventory(doc, page) else { return };
+        let Some(object) = objects.into_iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Graphic, index }) else { return };
+        self.clear();
+        self.page = Some(page);
+        self.selected.push(object);
     }
 
     /// The page and references of the objects selected together, if any: what Copy and Cut take.
@@ -99,6 +120,7 @@ impl ObjectSelection {
         self.page = None;
         self.selected.clear();
         self.pending = None;
+        self.pending_by_index = false;
         self.select_paragraph = None;
     }
 
@@ -117,16 +139,25 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
+            self.recent.clear();
             let expected = self.pending.take();
+            let by_index = std::mem::take(&mut self.pending_by_index);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
-                        o.target.kind == old.target.kind
-                            && o.content_type == old.content_type
-                            && o.text == old.text
-                            && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                        let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
+                        if by_index && old.target.kind == ObjectKind::Graphic && o.target.kind == ObjectKind::Graphic {
+                            // The graphic is the same drawing; its listed box is the one it asked for
+                            // cut to the crop box (and any clip), so it lies inside it. Match by box,
+                            // not by index: a resize may have regrouped the page's graphics.
+                            return o.rect[0] >= old.rect[0] - 0.01
+                                && o.rect[1] >= old.rect[1] - 0.01
+                                && o.rect[2] <= old.rect[2] + 0.01
+                                && o.rect[3] <= old.rect[3] + 0.01;
+                        }
+                        o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
                     let object = matches.next()?;
                     if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
@@ -169,10 +200,18 @@ impl ObjectSelection {
     /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them, or
     /// why they can't be.
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
-        if self.cache.len() >= 8 && !self.cache.contains_key(&page) {
-            self.cache.clear();
+        let generation = doc.edit_generation();
+        self.recent.retain(|p| *p != page);
+        self.recent.push(page);
+        if self.cache.get(&page).is_none_or(|(at, _)| *at != generation) {
+            // The page scrolled into view, or the document changed since it was listed.
+            while self.recent.len() > CACHED_PAGES {
+                let oldest = self.recent.remove(0);
+                self.cache.remove(&oldest);
+            }
+            self.cache.insert(page, (generation, doc.editable_objects(page)));
         }
-        self.cache.entry(page).or_insert_with(|| doc.editable_objects(page)).clone()
+        self.cache.get(&page).map(|(_, inventory)| inventory.clone()).unwrap_or_else(|| Err("the page's objects can't be listed".into()))
     }
 }
 
@@ -218,12 +257,40 @@ pub(crate) fn select_all(view: &mut DocView, doc: &Document) {
 
 /// The object under `p` among the page's `objects`: added content over text over pictures, so a
 /// page-sized background picture does not hide editable labels or added notes, and within each
-/// kind the last, as the single-item tools take it.
+/// kind the last, as the single-item tools take it. Inline vector graphics come after those three,
+/// and the smallest of them holding the point is taken, an icon before the group around it.
 fn object_at(xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObject], p: Pos2) -> Option<ObjectTarget> {
     [ObjectKind::Added, ObjectKind::Text, ObjectKind::Image]
         .into_iter()
         .find_map(|kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)))
+        .or_else(|| {
+            selectable_graphics(info, page, objects)
+                .filter(|o| screen(xf, info, page, o).expand(2.0).contains(p))
+                .min_by(|a, b| user_area(a.rect).total_cmp(&user_area(b.rect)))
+        })
         .map(|o| o.target)
+}
+
+/// The page's inline vector graphics a press may select: not one covering nearly the whole page,
+/// which is background artwork (a click there should reach the icon or text on top of it, never
+/// select and delete the page's background).
+fn selectable_graphics<'a>(info: &'a DocInfo, page: usize, objects: &'a [EditableObject]) -> impl Iterator<Item = &'a EditableObject> {
+    objects.iter().filter(move |o| o.target.kind == ObjectKind::Graphic && !background_rect(info, page, o.rect))
+}
+
+/// Whether a user-space box covers at least nine tenths of `page`'s visible area.
+fn background_rect(info: &DocInfo, page: usize, rect: [f64; 4]) -> bool {
+    let Some(p) = info.pages.get(page) else { return false };
+    let [x0, y0, x1, y1] = p.crop.map(f64::from);
+    let page_area = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
+    let width = (rect[2].min(x1) - rect[0].max(x0)).max(0.0);
+    let height = (rect[3].min(y1) - rect[1].max(y0)).max(0.0);
+    page_area > 0.0 && width * height >= page_area * 0.9
+}
+
+/// A user-space box's area, to pick the smallest graphic under a point.
+fn user_area(rect: [f64; 4]) -> f64 {
+    (rect[2] - rect[0]).max(0.0) * (rect[3] - rect[1]).max(0.0)
 }
 
 /// A press with Shift or ⌘ at `p` on `page`, whatever lies there: the object under it among the
@@ -399,7 +466,8 @@ fn open_block(session: &PageSession, page: usize) -> Option<usize> {
 
 /// The controls of the objects selected together on each page shown: an outline per object (and one
 /// round them all when there are several), a part per object that a drag moves, and the frame band
-/// of the paragraph open for typing. A drag shows the outlines offset by this pass's `presses` of the parts;
+/// of the paragraph open for typing, and with `graphics` (the document, under Edit text & images on a page that may change) the faint
+/// outlines of the inline vector graphics. A drag shows the outlines offset by this pass's `presses` of the parts;
 /// its release is [`objects_press`]'s.
 // PLAN: contract A-6 has no `presses` parameter; the live drag offset is read from the pass's presses of the
 // parts (pdf-canvas-w9 calls this with the `PagePress`es `PageParts` reported)
@@ -407,6 +475,7 @@ pub(crate) fn object_controls(
     ui: &mut Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
+    graphics: Option<&Document>,
     info: &DocInfo,
     presses: &[PagePress],
     geo: PageGeometry<'_>,
@@ -414,13 +483,16 @@ pub(crate) fn object_controls(
     for placed in body.pages {
         let page = placed.page;
         let xf = geo.xform_of(placed);
+        if let Some(doc) = graphics {
+            graphic_outlines(ui, body, session, doc, info, placed, geo);
+        }
         let s = &session.objects;
         if s.page != Some(page) || s.selected.is_empty() {
             continue;
         }
         let offset = presses
             .iter()
-            .filter(|p| p.page == page && matches!(p.owner, Owner::Objects { .. } | Owner::Frame { .. }))
+            .filter(|p| p.page == page && matches!(p.owner, Owner::Objects { .. } | Owner::Frame { .. } | Owner::Graphic { .. }))
             .find_map(|p| match &p.phase {
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(*pos - start.origin),
                 _ => None,
@@ -434,8 +506,113 @@ pub(crate) fn object_controls(
             let group = [outline_path(body, union)];
             SelectionOutline::faint(tl!("Selected objects"), &group).color(accent_ink(ui, 1.0)).show(ui);
         }
+        // One inline vector graphic selected alone resizes by its handles, as a picture does: the corners keep its
+        // proportions and a side stretches its one axis. Moving stays the selection's drag.
+        let single = match s.selected.as_slice() {
+            [object] if object.target.kind == ObjectKind::Graphic => Some(object.clone()),
+            _ => None,
+        };
+        if offset == Vec2::ZERO
+            && let Some(object) = single
+            && let Some(edit) = graphic_box(ui, body, placed, &xf, info, &object)
+        {
+            // The resized graphic stays selected: it is found again by its new box.
+            let mut expected = object;
+            if let Edit::ResizePageGraphic { rect, .. } = &edit {
+                expected.rect = *rect;
+            }
+            session.objects.pending = Some(vec![expected]);
+            session.objects.pending_by_index = true;
+            return Some(edit);
+        }
     }
     None
+}
+
+/// The faint outlines of the inline vector graphics `placed` shows, as the pictures beside them have: they say a
+/// graphic is there to select, though it has no tool of its own. Past `MAX_OUTLINES` graphics only the selected ones
+/// are boxed, by their selection outline.
+fn graphic_outlines(
+    ui: &mut Ui,
+    body: &PageBody<'_>,
+    session: &mut PageSession,
+    doc: &Document,
+    info: &DocInfo,
+    placed: &PlacedPage,
+    geo: PageGeometry<'_>,
+) {
+    let page = placed.page;
+    let xf = &geo.xform_of(placed);
+    let clip = xf.rect.intersect(geo.viewport);
+    if xf.rect.width() < MIN_OUTLINE_PAGE_WIDTH {
+        return;
+    }
+    let Ok(objects) = session.objects.inventory(doc, page) else { return };
+    let selected = |o: &EditableObject| session.objects.page == Some(page) && session.objects.selected.iter().any(|s| s.target == o.target);
+    let graphics: Vec<&EditableObject> = selectable_graphics(info, page, &objects).collect();
+    if graphics.is_empty() || graphics.len() > crate::tools::edit_text_ui::MAX_OUTLINES {
+        return;
+    }
+    let paths: Vec<BezPath> = graphics.into_iter().filter(|o| !selected(o)).map(|o| outline_path(body, screen(xf, info, page, o))).collect();
+    if !paths.is_empty() {
+        // The colour and clip the paragraphs' faint outlines have, so every editable object reads the same.
+        let _ = SelectionOutline::faint(tl!("Graphics"), &paths).color(accent_ink(ui, 0.9)).show_at(ui, clip);
+    }
+}
+
+/// The resize box of the one selected inline vector graphic `object` on `placed`: its corner and side handles, no
+/// rotation, no inside move. The resize it commits, as one edit.
+fn graphic_box(ui: &mut Ui, body: &PageBody<'_>, placed: &PlacedPage, xf: &PageXform, info: &DocInfo, object: &EditableObject) -> Option<Edit> {
+    use craft::behavior::EditEvent;
+    use craft::behavior::geometry::{BoxAllow, BoxRules, BoxState, ScaleRule, TransformMode};
+    use craft::behavior::kurbo::{Point, Rect as DocRect};
+    use craft::draw::ui::transform::{RotateZone, TransformBox};
+    use craft::ui::contract::Bind;
+    let page = placed.page;
+    let view = &body.view;
+    let r = screen(xf, info, page, object);
+    let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| view.to_doc(p));
+    let bounds = |q: &[Point; 4]| {
+        let (xs, ys) = (q.iter().map(|p| p.x), q.iter().map(|p| p.y));
+        DocRect::new(
+            xs.clone().fold(f64::INFINITY, f64::min),
+            ys.clone().fold(f64::INFINITY, f64::min),
+            xs.fold(f64::NEG_INFINITY, f64::max),
+            ys.fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    let start = bounds(&quad);
+    // A side may not shrink past a screen pixel, so a handle cannot turn the box inside out.
+    let least = 1.0 / (placed.scale.max(1e-6) * f64::from(ui.ctx().pixels_per_point()).max(1e-6));
+    let rules = BoxRules::in_mode(TransformMode::Free)
+        .with_scale(ScaleRule::Corners)
+        .with_allow(BoxAllow::new(false, false, false).with_warp(false))
+        .with_min_side(least);
+    let shown = TransformBox::new(tl!("Graphic"), Bind::given(BoxState::new(quad, start.center())), start, 0.0)
+        .rules(rules)
+        .reference_point(false)
+        .rotate_zone(RotateZone::Knob)
+        .inside_moves(false)
+        .session_arrows(false)
+        .show_at(ui, body.rect);
+    let after = shown.edit.events.iter().find_map(|event| match event {
+        EditEvent::Commit { after, .. } => Some(after.quad),
+        _ => None,
+    })?;
+    let b = bounds(&after);
+    let (a, c) = (view.to_screen(Point::new(b.x0, b.y0)), view.to_screen(Point::new(b.x1, b.y1)));
+    let rect = user_box(xf, info, page, Rect::from_two_pos(a, c));
+    let moved = rect.iter().zip(object.rect).any(|(x, y)| (x - y).abs() > 1e-3);
+    (moved && rect[2] > rect[0] && rect[3] > rect[1]).then_some(Edit::ResizePageGraphic { page, index: object.target.index, rect })
+}
+
+/// A screen rectangle as a user-space box on `page` (the page's own axes; crop, rotation and UserUnit handled by the
+/// page info).
+fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> [f64; 4] {
+    let Some(p) = info.pages.get(page) else { return [0.0; 4] };
+    let (a, b) = (xf.screen_to_view(r.min), xf.screen_to_view(r.max));
+    let (u, v) = (p.view_to_user(a.0, a.1), p.view_to_user(b.0, b.1));
+    [f64::from(u[0].min(v[0])), f64::from(u[1].min(v[1])), f64::from(u[0].max(v[0])), f64::from(u[1].max(v[1]))]
 }
 
 /// The parts of the objects selected together on each page shown: one per object that a drag moves, and the frame
@@ -469,6 +646,18 @@ pub(crate) fn page_parts(
                     .then(|| PagePart::new(Owner::Frame { block, side }, page, HitShape::Rect(band), PageLayer::Handle).cursor(CursorIcon::Move))
             }));
         }
+        // The page's inline vector graphics, under its text and pictures: the larger first, so a small icon stacks
+        // over the group around it and takes the press.
+        if let Ok(objects) = session.objects.inventory(doc, page) {
+            let mut graphics: Vec<&EditableObject> = selectable_graphics(info, page, &objects).collect();
+            graphics.sort_by(|a, b| user_area(b.rect).total_cmp(&user_area(a.rect)));
+            out.extend(graphics.into_iter().filter_map(|o| {
+                let r = screen(&xf, info, page, o).expand(2.0).intersect(placed.rect);
+                r.is_positive().then(|| {
+                    PagePart::new(Owner::Graphic { index: o.target.index }, page, HitShape::Rect(r), PageLayer::Graphic).cursor(CursorIcon::Move).focusable()
+                })
+            }));
+        }
         let s = &session.objects;
         if s.page != Some(page) || s.selected.is_empty() {
             continue;
@@ -486,6 +675,32 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
     let page = press.page;
     match press.phase {
         PressPhase::Down { .. } => {
+            // A press on an inline vector graphic selects it alone; a drag from there moves it.
+            if let Owner::Graphic { index } = press.owner {
+                // A paragraph open for typing is applied before the graphic takes the press; simply
+                // dropping its editor would lose the passage typed so far.
+                let commit = session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
+                leave_single(session);
+                if commit.is_some() {
+                    // The edit changes the generation: select the graphic through the pending
+                    // remap, which resolves it against the inventory after the commit.
+                    let object = session
+                        .objects
+                        .inventory(doc, page)
+                        .ok()
+                        .and_then(|objects| objects.into_iter().find(|o| o.target == ObjectTarget { kind: ObjectKind::Graphic, index }));
+                    session.objects.clear();
+                    if let Some(object) = object {
+                        session.objects.page = Some(page);
+                        session.objects.pending = Some(vec![object]);
+                        session.objects.pending_by_index = true;
+                    }
+                    session.pending_page = Some((page, None));
+                    return commit;
+                }
+                session.objects.select_graphic(doc, page, index);
+                session.pending_page = Some((page, None));
+            }
             if let Owner::Frame { block, .. } = press.owner {
                 let object = session
                     .objects
@@ -595,6 +810,39 @@ mod tests {
         let once = [t(ObjectKind::Added, 0), t(ObjectKind::Text, 1), t(ObjectKind::Image, 0)];
         assert!(matches!(&edit, Edit::DeleteObjects { page: 0, objects } if *objects == once), "{edit:?}");
         assert_eq!(edit.label().wording, "Delete content");
+    }
+
+    /// Enlarging a graphic past the crop box lists it clipped to the crop box: the selection still
+    /// finds it, and the next `prepare` keeps it.
+    #[test]
+    fn a_graphic_resized_past_the_crop_box_stays_selected() {
+        use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(300.0, 300.0, 1).unwrap();
+        let mut cos = Cos::open(blank).unwrap();
+        let page = pdfcraft_model::pages(&cos)[0].obj;
+        let content = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), b"q 150 150 40 40 re f Q")));
+        cos.update_dict(page, |d| {
+            d.set(b"Contents".to_vec(), Object::Ref(content));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        })
+        .unwrap();
+        let id = session.open_new("crop.pdf", std::sync::Arc::new(write_full(&cos, &SaveOptions::default()).unwrap())).unwrap();
+
+        let mut selection = ObjectSelection::default();
+        selection.prepare(session.get(id).unwrap(), true);
+        selection.select_graphic(session.get(id).unwrap(), 0, 0);
+        assert_eq!(selection.count(), 1);
+        let mut expected = selection.selected[0].clone();
+        expected.rect = [150.0, 150.0, 210.0, 210.0];
+        selection.pending = Some(vec![expected]);
+        selection.pending_by_index = true;
+        session.apply(id, Edit::ResizePageGraphic { page: 0, index: 0, rect: [150.0, 150.0, 210.0, 210.0] }).unwrap();
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 1, "the resized graphic is still selected");
+        assert!(selection.selected[0].rect[2] <= 200.01, "it is listed cut to the crop box: {:?}", selection.selected[0].rect);
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 1, "and the next prepare keeps it");
     }
 
     #[test]
