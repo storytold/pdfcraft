@@ -736,12 +736,39 @@ pub(crate) struct PictureMenu<'a> {
     pub(crate) can_paste: bool,
     pub(crate) at: Option<[f64; 2]>,
     pub(crate) rotation: u16,
+    /// The picture's current opacity, 0..=1.
+    pub(crate) opacity: f64,
+}
+
+/// A percent slider with a typed field, 0 to 100, seeded from the picture's `current` opacity. The
+/// value is held per picture (`page`, `hit`) while it is dragged or typed; the opacity to apply is
+/// returned once, when the gesture commits.
+fn custom_opacity(ui: &mut egui::Ui, (page, hit): (usize, usize), current: f64) -> Option<f64> {
+    use craft::ui::contract::Bind;
+    use craft::ui::form::SliderField;
+    let held_id = ui.scope_id().with(("custom-opacity", page, hit));
+    let held: Option<f64> = ui.data(|d| d.get_temp(held_id));
+    let shown = held.unwrap_or_else(|| if current.is_finite() { (current.clamp(0.0, 1.0) * 100.0).round() } else { 100.0 });
+    let mut percent = shown;
+    let out = SliderField::new(tl!("Custom opacity"), Bind::bound(&mut percent), 0.0..=100.0).step(1.0).unit("%").show(ui);
+    let events = &out.edit.events;
+    if let Some(done) = events.committed() {
+        ui.data_mut(|d| d.remove_temp::<f64>(held_id));
+        return Some((*done / 100.0).clamp(0.0, 1.0));
+    }
+    // A cancelled gesture holds nothing, so the field follows the opacity applied next.
+    if matches!(events.last().and_then(|e| e.phase()), Some(craft::behavior::GesturePhase::Cancel)) {
+        ui.data_mut(|d| d.remove_temp::<f64>(held_id));
+    } else if !events.is_empty() {
+        ui.data_mut(|d| d.insert_temp(held_id, percent));
+    }
+    None
 }
 
 /// The right-click menu of the selected picture `menu.hit` on `menu.page`; the action it asks the
 /// caller to run, if any (edits it makes itself are queued on `session`).
 pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &PictureMenu<'_>) -> Option<ImageAction> {
-    let PictureMenu { images, page, hit, can_paste, at, rotation } = *menu;
+    let PictureMenu { images, page, hit, can_paste, at, rotation, opacity } = *menu;
     let img = images.get(hit)?;
     use pdfcraft_engine::ImageEdit as E;
     let raster = !img.is_form;
@@ -805,6 +832,18 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         ] {
             if item(ui, true, label) {
                 session.pending_edit = edit(E::Arrange(order));
+            }
+        }
+    });
+    let _ = Menu::submenu_row(ui, tl!("Opacity"), |ui, _| {
+        // The opacity already in effect is not an edit: the engine refuses it.
+        let current = |alpha: f64| (alpha - opacity).abs() < 1e-6;
+        if let Some(alpha) = custom_opacity(ui, (page, hit), opacity).filter(|&a| !current(a)) {
+            session.pending_edit = edit(E::Opacity(alpha));
+        }
+        for (alpha, label) in [(1.0, tl!("100% (opaque)")), (0.75, tl!("75%")), (0.5, tl!("50%")), (0.25, tl!("25%"))] {
+            if item(ui, !current(alpha), label) {
+                session.pending_edit = edit(E::Opacity(alpha));
             }
         }
     });
