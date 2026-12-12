@@ -400,6 +400,30 @@ impl Session {
         Ok(stamped)
     }
 
+    /// The RFC 3161 request for a document timestamp over the document as it is (Use a
+    /// certificate ▸ Timestamp ▸ Create timestamp request), for the user to send to a timestamp
+    /// authority themselves: PdfCraft opens no connection. The same document gives the same
+    /// request, so [`Session::attach_timestamp`] can take the reply later, after a restart too.
+    pub fn timestamp_request(&self, doc: DocId) -> Result<Vec<u8>, EditError> {
+        let d = self.get(doc).ok_or(EditError::NoDocument)?;
+        let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        let cos = writable(&editor.cos)?;
+        Ok(pdfcraft_sign::document_timestamp_request(&cos)?)
+    }
+
+    /// Append the document timestamp a timestamp authority answered [`Session::timestamp_request`]
+    /// with (`reply`: its response, or the bare token in one). Returns the timestamped file; the
+    /// caller saves it and then calls [`Session::mark_signed`]. A reply made for another file, or
+    /// for this one before it changed, is refused.
+    pub fn attach_timestamp(&self, doc: DocId, reply: &[u8]) -> Result<Arc<Vec<u8>>, EditError> {
+        let d = self.get(doc).ok_or(EditError::NoDocument)?;
+        let editor = d.editor.as_ref().ok_or_else(|| EditError::ReadOnly(d.read_only_reason.clone().unwrap_or_default()))?;
+        let cos = writable(&editor.cos)?;
+        let stamped = Arc::new(pdfcraft_sign::attach_document_timestamp(&cos, reply)?);
+        self.check_save(doc, &stamped)?;
+        Ok(stamped)
+    }
+
     /// Embed revocation evidence into the catalog's `/DSS` with `/VRI` entries per signature
     /// (PAdES B-LT): an incremental update that never rewrites signed bytes.
     pub fn embed_ltv(&self, doc: DocId, evidence: &pdfcraft_sign::dss::Evidence) -> Result<Arc<Vec<u8>>, EditError> {

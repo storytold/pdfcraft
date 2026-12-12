@@ -1102,6 +1102,21 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "id", "out"],
             )),
+        t("sign_timestamp_request", "Create a timestamp request", "Write the RFC 3161 request (a DER TimeStampReq, usually named .tsq) for a document timestamp over the document as it is now, SHA-256, to `out`. PdfCraft contacts no timestamp server: send the file to your timestamp authority yourself (for example as an HTTP POST with Content-Type application/timestamp-query), save its reply, and pass that to sign_timestamp_attach. Don't change the document in between: the reply only fits the document the request was made for. The document itself is not changed.")
+            .cmd("sign.timestamp")
+            .destructive()
+            .with(schema(json!({ "doc": doc(), "out": { "type": "string", "description": "Where to write the request (.tsq)." } }), &["doc", "out"])),
+        t("sign_timestamp_attach", "Attach a timestamp response", "Add a document timestamp (/ETSI.RFC3161) to the document from the reply a timestamp authority gave to sign_timestamp_request's request (`reply`: a TimeStampResp, usually .tsr, or the bare token in one), and save the timestamped file to `out` (the document then shows it, as after sign_document). The reply is checked before anything is written: one made for another file or for this document before it changed, a refusal from the authority, or a token whose authority signature doesn't verify is an error. Returns the new timestamp as sign_list lists it; whether its time is trusted depends on the trusted certificates (sign_trust).")
+            .cmd("sign.timestamp.attach")
+            .destructive()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "reply": { "type": "string", "description": "The timestamp authority's reply (.tsr, or a bare token)." },
+                    "out": { "type": "string", "description": "Where to save the timestamped document." },
+                }),
+                &["doc", "reply", "out"],
+            )),
         t("sign_trust", "Trust certificates", "Add certificates (.cer/.crt/.pem/.der, a .p7b/.p7c bundle, or the certificates in a .p12 with `password`) to the trusted certificates used to validate signatures, or clear the list (clear: true). `eu_trusted_list` loads a trust list kept apart from them, off until asked for: the path of a file of CA certificates (DER one after the other, or PEM; the EU Trusted Lists' qualified CAs, say), whose CAs may vouch for signers but never for a time-stamp authority; false removes it. The changes of one call are applied together, or not at all if an argument is bad, and every open document is revalidated once. Returns the trusted list and the loaded trust lists.").with(schema(
             json!({ "paths": { "type": "array", "items": { "type": "string" } }, "password": { "type": "string" }, "clear": { "type": "boolean" }, "eu_trusted_list": { "type": ["string", "boolean"] } }),
             &[],

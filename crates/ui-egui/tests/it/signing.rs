@@ -53,13 +53,18 @@ fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
 fn harness_with(dir: std::path::PathBuf, pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
     // Each signing asks where to save once: the file picker answers `contract_signed.pdf` in `dir`.
     let answers = std::iter::repeat_with(|| Picked::Paths(vec![dir.join("contract_signed.pdf")])).take(8);
+    harness_answering(answers.collect(), pdf.to_vec())
+}
+
+/// The shell with `pdf` open as contract.pdf, its file picker giving `answers` in turn.
+fn harness_answering(answers: Vec<Picked>, pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let files = Arc::new(ScriptedFiles::answering(answers));
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::app_with_files(files);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "contract.pdf", None, pdf.to_vec()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "contract.pdf", None, pdf).expect("opens");
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app
         }
@@ -944,6 +949,56 @@ fn signing_preserves_destination_opening_attributes() {
     assert!(h.state().session.get(h.state().views[0].id).unwrap().signatures.iter().any(|s| s.signed));
     assert_eq!(xattr::get(&dest, "com.apple.LaunchServices.OpenWith").unwrap(), Some(b"existing binding".to_vec()));
     assert_eq!(xattr::get(&dest, "com.apple.quarantine").unwrap(), Some(b"0082;1234;Preview;".to_vec()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A one-page PDF with a cross-reference table, so it can be updated incrementally (FIXTURE has
+/// none, and is rewritten whole when saved).
+fn indexed_pdf() -> Vec<u8> {
+    let objects =
+        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] >>"];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj {body} endobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+/// Timestamp ▸ Create timestamp request saves the request; the reply, answered outside the app,
+/// is attached by Timestamp ▸ Attach timestamp response and saved as a timestamped copy.
+#[test]
+fn a_timestamp_request_saved_and_its_reply_attached() {
+    use pdfcraft_engine::sign::timestamp::{TimestampIssuance, TimestampSigner, parse_request, respond};
+    let dir = dir();
+    let (request, reply, stamped) = (dir.join("contract.tsq"), dir.join("contract.tsr"), dir.join("contract_timestamped.pdf"));
+    let pdf = indexed_pdf();
+    let answers = [&request, &reply, &stamped].map(|p| Picked::Paths(vec![p.clone()]));
+    let mut h = harness_answering(answers.into(), pdf.clone());
+    assert!(h.execute("sign.timestamp"));
+    h.run_steps(4);
+    let query = parse_request(&std::fs::read(&request).expect("the request is saved")).unwrap();
+    // The authority answers outside the app.
+    let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
+    let tsa = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap();
+    let signer =
+        TimestampSigner { key: &tsa.key, certificate: &tsa.certificate, chain: &tsa.chain, digest: pdfcraft_engine::sign::DigestAlg::Sha256 };
+    let issuance =
+        TimestampIssuance { query: &query, policy: "1.2.3.4", generation_time: pdfcraft_engine::sign::Time::from_unix(1_764_504_000), serial: 1 };
+    std::fs::write(&reply, respond(signer, issuance).unwrap()).unwrap();
+    assert!(h.execute("sign.timestamp.attach"));
+    h.run_steps(6);
+    assert!(std::fs::read(&stamped).expect("the timestamped copy is saved").starts_with(&pdf), "an incremental update");
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(doc.signatures.iter().any(|s| s.doc_timestamp), "the document shows its new timestamp");
+    assert_eq!(crate::ui::right(h.state()), Some(RightPanel::Signatures));
     let _ = std::fs::remove_dir_all(dir);
 }
 

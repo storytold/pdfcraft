@@ -405,6 +405,76 @@ fn sign_inner(
 /// whose `/Contents` is an RFC 3161 token covering the whole current file (`/ETSI.RFC3161`).
 /// The transport is the caller's; a rejected or malformed token produces no file.
 pub fn timestamp_document(doc: &Document, tsa: &dyn crate::timestamp::TimestampAuthority, date: &str) -> Result<Vec<u8>, SignError> {
+    let prepared = prepare_timestamp(doc, Some(date))?;
+    let resp = tsa.timestamp(&prepared.query.encode()?)?;
+    let token = crate::timestamp::parse_response(&resp, &prepared.query)?;
+    prepared.finish(&token)
+}
+
+/// The RFC 3161 request (a DER `TimeStampReq`, often saved as `.tsq`) for a document timestamp
+/// over the document as it is, for the user to take to a timestamp authority themselves.
+/// [`attach_document_timestamp`] puts the authority's reply into the same document.
+///
+/// The timestamp dictionary carries no signing time (`/M` is optional; the token holds the time)
+/// and the save stamps no modification date, so the same document makes the same file and the
+/// same request whenever it is asked. A document that only a full rewrite can save (repaired on
+/// opening, or with changes a rewrite must apply) is refused: a rewrite takes a new file
+/// identifier each time, so its request could never be answered.
+pub fn document_timestamp_request(doc: &Document) -> Result<Vec<u8>, SignError> {
+    prepare_offline_timestamp(doc)?.query.encode()
+}
+
+/// Append a document timestamp whose token is `reply`, what a timestamp authority answered the
+/// request [`document_timestamp_request`] made for this document: a `TimeStampResp` or the bare
+/// token in one. A reply for anything else (another file, or this one since changed) is refused,
+/// as is a token whose authority signature doesn't verify; neither produces a file.
+pub fn attach_document_timestamp(doc: &Document, reply: &[u8]) -> Result<Vec<u8>, SignError> {
+    let prepared = prepare_offline_timestamp(doc)?;
+    let token = crate::timestamp::reply_token(reply)?;
+    if token.digest != prepared.query.digest || token.imprint != prepared.query.imprint {
+        return Err(SignError::Pdf(
+            "the timestamp response doesn't answer this document's request: it was made for another file, or the document changed after the request was created"
+                .into(),
+        ));
+    }
+    prepared.finish(&token)
+}
+
+/// A document timestamp written with its placeholder, and the request that covers it.
+struct PreparedTimestamp {
+    out: Vec<u8>,
+    /// Where the `<…>` placeholder starts in `out`.
+    start: usize,
+    query: crate::timestamp::TimestampQuery,
+}
+
+impl PreparedTimestamp {
+    /// The file with `token` in its placeholder.
+    fn finish(mut self, token: &crate::timestamp::TimestampToken) -> Result<Vec<u8>, SignError> {
+        let hex: Vec<u8> = token.raw.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
+        if hex.len() > TOKEN_RESERVE * 2 {
+            return Err(SignError::Pdf("the timestamp token does not fit its placeholder".into()));
+        }
+        let start = self.start;
+        self.out[start + 1..start + 1 + hex.len()].copy_from_slice(&hex);
+        Ok(self.out)
+    }
+}
+
+/// [`prepare_timestamp`] without a date, appended to the file as it is: the same document gives
+/// the same bytes on every call.
+fn prepare_offline_timestamp(doc: &Document) -> Result<PreparedTimestamp, SignError> {
+    let prepared = prepare_timestamp(doc, None)?;
+    if !prepared.out.starts_with(doc.bytes()) {
+        return Err(SignError::Pdf("save the document before creating a timestamp request for it".into()));
+    }
+    Ok(prepared)
+}
+
+/// The document with a timestamp dictionary whose `/Contents` is a zeroed placeholder and whose
+/// `/ByteRange` is filled in, and the request over the bytes it covers. With `date`, the
+/// dictionary's `/M` and the document's modification date are that date.
+fn prepare_timestamp(doc: &Document, date: Option<&str>) -> Result<PreparedTimestamp, SignError> {
     // A pending security change would make the incremental save a full rewrite that applies
     // or removes protection as it signs (and breaks existing signatures): save it first.
     if doc.encryption_changed() {
@@ -426,14 +496,16 @@ pub fn timestamp_document(doc: &Document, tsa: &dyn crate::timestamp::TimestampA
     v.set(b"SubFilter".to_vec(), Object::name("ETSI.RFC3161"));
     v.set(b"ByteRange".to_vec(), Object::Array([0].iter().chain(BR_MARK.iter()).map(|n| Object::Int(*n)).collect()));
     v.set(b"Contents".to_vec(), Object::String(PdfString { bytes: vec![0; TOKEN_RESERVE], hex: true }));
-    v.set(b"M".to_vec(), PdfString::literal(date.as_bytes().to_vec()));
+    if let Some(date) = date {
+        v.set(b"M".to_vec(), PdfString::literal(date.as_bytes().to_vec()));
+    }
     let mut app = Dict::new();
     app.set(b"Name".to_vec(), Object::name("PdfCraft"));
     let mut build = Dict::new();
     build.set(b"App".to_vec(), Object::Dict(app));
     v.set(b"Prop_Build".to_vec(), Object::Dict(build));
     doc.add(Object::Dict(v));
-    let save = SaveOptions { mod_date: Some(date.to_string()), object_streams: false, ..SaveOptions::default() };
+    let save = SaveOptions { mod_date: date.map(str::to_string), object_streams: false, ..SaveOptions::default() };
     let mut out = pdfcraft_cos::write_incremental(&doc, &save)?;
     let (br_at, gap) = locate(&out, TOKEN_RESERVE)?;
     let (start, end) = gap;
@@ -445,15 +517,8 @@ pub fn timestamp_document(doc: &Document, tsa: &dyn crate::timestamp::TimestampA
     }
     br_text.resize(width, b' ');
     out[br_at..br_at + width].copy_from_slice(&br_text);
-    let q = crate::timestamp::TimestampQuery::new(DigestAlg::Sha256, DigestAlg::Sha256.digest(&[&out[..start], &out[end..]]))?;
-    let resp = tsa.timestamp(&q.encode()?)?;
-    let token = crate::timestamp::parse_response(&resp, &q)?;
-    let hex: Vec<u8> = token.raw.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
-    if hex.len() > TOKEN_RESERVE * 2 {
-        return Err(SignError::Pdf("the timestamp token does not fit its placeholder".into()));
-    }
-    out[start + 1..start + 1 + hex.len()].copy_from_slice(&hex);
-    Ok(out)
+    let query = crate::timestamp::TimestampQuery::new(DigestAlg::Sha256, DigestAlg::Sha256.digest(&[&out[..start], &out[end..]]))?;
+    Ok(PreparedTimestamp { out, start, query })
 }
 
 /// Find the placeholders in the written file: the offset of the ByteRange numbers, and the

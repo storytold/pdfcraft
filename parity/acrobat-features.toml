@@ -6416,10 +6416,10 @@ area = "H"
 tier = "P1"
 milestone = "M9"
 status = "partial"
-commands = []
-tools = []
-evidence = ["crates/sign/tests/it/pdf.rs::a_document_timestamp_covers_the_file_and_validates"]
-notes = "timestamp_document appends a standalone /ETSI.RFC3161 signature dictionary over the whole file; validation discovers and verifies these (imprint, token signature, TSA cert validity) and reports the trusted time. Missing: automation tool and timestamp-server configuration (transport is caller-injected)."
+commands = ["sign.timestamp", "sign.timestamp.attach"]
+tools = ["sign_timestamp_request", "sign_timestamp_attach"]
+evidence = ["crates/sign/tests/it/pdf.rs::a_document_timestamp_covers_the_file_and_validates", "crates/sign/tests/it/pdf.rs::a_timestamp_request_answered_outside_the_app_attaches_and_validates", "crates/automation/tests/it/automation.rs::timestamping_with_a_request_answered_outside_the_app_through_tools", "crates/ui-egui/tests/it/signing.rs::a_timestamp_request_saved_and_its_reply_attached"]
+notes = "timestamp_document appends a standalone /ETSI.RFC3161 signature dictionary over the whole file; validation discovers and verifies these (imprint, token signature, TSA cert validity) and reports the trusted time. Use a certificate ▸ Timestamp and the sign_timestamp_request / sign_timestamp_attach tools do it without PdfCraft opening a connection: the RFC 3161 request is saved as a file (.tsq) for the user to send to their authority, and its reply (.tsr, or a bare token) is checked and attached; a reply for another file, or for the document before it changed, is refused. The request step writes no /M or ModDate so the same document always gives the same request. Missing: sending the request from PdfCraft (sign.timestamp-servers, which waits on the outbound-network decision in #3375)."
 
 [[feature]]
 id = "sign.timestamp-servers"

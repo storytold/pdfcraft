@@ -3624,6 +3624,44 @@ fn signing_an_encrypted_form_through_tools() {
     assert_eq!((list["all_valid"].as_bool(), list["signatures"][0]["status"].as_str()), (Some(true), Some("valid")), "{list}");
 }
 
+/// A document timestamp whose authority PdfCraft never contacts: the request goes out as a file,
+/// the reply comes back as one and is attached, and a reply that no longer fits is refused.
+#[test]
+fn timestamping_with_a_request_answered_outside_the_app_through_tools() {
+    use pdfcraft_engine::sign::timestamp::{TimestampIssuance, TimestampSigner, parse_request, respond};
+    let dir = workdir("timestamp-offline");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "sign_timestamp_request", json!({ "doc": doc, "out": "a.tsq" }));
+    // The authority, answering as a timestamp server would.
+    let p12 = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sign/tests/data/ec-p256.p12")).unwrap();
+    let tsa = pdfcraft_engine::sign::pkcs12::open(&p12, "test").unwrap();
+    let query = parse_request(&std::fs::read(dir.join("a.tsq")).unwrap()).unwrap();
+    let signer =
+        TimestampSigner { key: &tsa.key, certificate: &tsa.certificate, chain: &tsa.chain, digest: pdfcraft_engine::sign::DigestAlg::Sha256 };
+    let at = pdfcraft_engine::sign::Time::from_unix(1_700_000_100);
+    let issuance = TimestampIssuance { query: &query, policy: "1.2.3.4", generation_time: at, serial: 1 };
+    std::fs::write(dir.join("a.tsr"), respond(signer, issuance).unwrap()).unwrap();
+    let r = ok(&mut a, "sign_timestamp_attach", json!({ "doc": doc, "reply": "a.tsr", "out": "stamped.pdf" }));
+    assert_eq!(r["timestamp"]["sub_filter"].as_str(), Some("ETSI.RFC3161"), "{r}");
+    let original = std::fs::read(dir.join("a.pdf")).unwrap();
+    assert!(std::fs::read(dir.join("stamped.pdf")).unwrap().starts_with(&original), "an incremental update");
+    // The document now holds the timestamp, so the same reply no longer answers it.
+    match a.call("sign_timestamp_attach", &json!({ "doc": doc, "reply": "a.tsr", "out": "again.pdf" })) {
+        Err(ToolError::InvalidArgs(m)) => assert!(m.contains("doesn't answer this document's request"), "{m}"),
+        other => panic!("a reply for the document before it changed is refused: {other:?}"),
+    }
+    assert!(!dir.join("again.pdf").exists());
+    // A reply too large to hold a token that fits is refused before it is read whole.
+    let doc = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    std::fs::write(dir.join("huge.tsr"), vec![0u8; 1024 * 1024 + 1]).unwrap();
+    match a.call("sign_timestamp_attach", &json!({ "doc": doc, "reply": "huge.tsr", "out": "huge.pdf" })) {
+        Err(ToolError::InvalidArgs(m)) => assert!(m.contains("at most 1 MiB"), "{m}"),
+        other => panic!("an oversized reply is the caller's to fix: {other:?}"),
+    }
+    assert!(!dir.join("huge.pdf").exists());
+}
+
 #[test]
 fn combine_opens_protected_files_with_their_passwords() {
     let dir = workdir("combine-passwords");
