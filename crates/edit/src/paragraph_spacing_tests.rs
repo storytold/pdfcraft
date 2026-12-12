@@ -86,3 +86,17 @@ fn reapplying_paragraph_spacing_replaces_the_gap() {
     let s = steps(&doc);
     assert!(close(&s, &[12.0, 12.0, 12.0]), "none: {s:?}");
 }
+
+/// Typed words that push a row over its width start a new row at the paragraph's ordinary row
+/// step. Rows of 10 pt text at baselines 700, 688 and 672: a 12 pt row step and a 4 pt gap before
+/// the last row. The new row goes 12 pt below the first, and the rows after it keep their own
+/// steps. Before, it took the step above the paragraph's last row: 16, 12, 16.
+#[test]
+fn a_wrapped_row_takes_the_ordinary_row_step() {
+    let mut doc =
+        page("BT /F1 10 Tf 72 700 Td (The quick brown fox jumps over) Tj 0 -12 Td (the lazy dog and runs.) Tj 0 -16 Td (The end of it.) Tj ET");
+    let draft = "The very quick brown fox jumps over\nthe lazy dog and runs.\nThe end of it.";
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &text::BlockStyle::default()).unwrap();
+    let s = steps(&doc);
+    assert!(close(&s, &[12.0, 12.0, 16.0]), "{s:?}");
+}
