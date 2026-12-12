@@ -2,6 +2,7 @@
 //! Bookmarks from Structure turns into bookmarks.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -97,13 +98,15 @@ impl Walker<'_> {
         !self.full && !matches!(k, Object::Ref(r) if !self.seen.insert(*r))
     }
 
-    fn element_of(&self, k: &Object) -> Option<(Option<ObjRef>, Dict)> {
-        let d = match k {
-            Object::Ref(r) => self.doc.get(*r).as_dict().cloned()?,
-            Object::Dict(d) => d.clone(),
+    /// The structure element `k` names, borrowed or shared: a deep copy of each level would copy
+    /// everything beneath it once per level of nesting.
+    fn element_of<'k>(&self, k: &'k Object) -> Option<(Option<ObjRef>, Held<'k>)> {
+        let held = match k {
+            Object::Ref(r) => Held::Shared(self.doc.get(*r)),
+            Object::Dict(d) => Held::Direct(d),
             _ => return None,
         };
-        d.contains(b"S").then(|| (k.as_ref(), d))
+        held.dict()?.contains(b"S").then(|| (k.as_ref(), held))
     }
 
     fn walk(&mut self, k: &Object, pg: Option<ObjRef>, sections: u8, depth: usize) {
@@ -114,7 +117,8 @@ impl Walker<'_> {
             a.iter().for_each(|x| self.walk(x, pg, sections, depth + 1));
             return;
         }
-        let Some((obj, d)) = self.element_of(k) else { return };
+        let Some((obj, held)) = self.element_of(k) else { return };
+        let Some(d) = held.dict() else { return };
         let pg = d.get(b"Pg").and_then(Object::as_ref).or(pg);
         let ty = d.name(b"S").map(|s| standard(self.doc, &self.role_map, s)).unwrap_or_default();
         let level = match ty.as_slice() {
@@ -128,7 +132,7 @@ impl Walker<'_> {
                 self.full = true;
                 return;
             }
-            self.heading(obj, &d, pg, level, depth);
+            self.heading(obj, d, pg, level, depth);
             return;
         }
         let sections = if matches!(ty.as_slice(), b"Sect" | b"Part" | b"Art") { sections.saturating_add(1) } else { sections };
@@ -151,7 +155,8 @@ impl Walker<'_> {
                 }
             }
             _ => {
-                if let Some((_, d)) = self.element_of(k)
+                if let Some((_, held)) = self.element_of(k)
+                    && let Some(d) = held.dict()
                     && let Some(kids) = d.get(b"K")
                 {
                     self.marks(kids, d.get(b"Pg").and_then(Object::as_ref).or(pg), depth + 1, out);
@@ -225,8 +230,25 @@ impl Walker<'_> {
     }
 }
 
-fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
-    d.get(key).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
+/// A structure element's dictionary: shared with the document, or borrowed from its parent.
+enum Held<'a> {
+    Shared(Arc<Object>),
+    Direct(&'a Dict),
+}
+
+impl Held<'_> {
+    fn dict(&self) -> Option<&Dict> {
+        match self {
+            Held::Shared(o) => o.as_dict(),
+            Held::Direct(d) => Some(d),
+        }
+    }
+}
+
+/// The resolved value of `key`, shared with the document (copying a resource dictionary per page
+/// copies every font and property list beneath it).
+fn sub(doc: &Document, d: Option<&Dict>, key: &[u8]) -> Arc<Object> {
+    d.and_then(|d| d.get(key)).map(|x| doc.resolve(x)).unwrap_or_else(|| Arc::new(Object::Null))
 }
 
 /// The text each marked-content id shows on a page (text drawn directly in the page content).
@@ -237,8 +259,9 @@ fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Dict {
 /// Text-positioning operators alone don't break words: producers that place every glyph with its
 /// own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
-    let res = sub(doc, page, b"Resources");
-    let (fonts, props) = (sub(doc, &res, b"Font"), sub(doc, &res, b"Properties"));
+    let res = sub(doc, Some(page), b"Resources");
+    let (fonts, props) = (sub(doc, res.as_dict(), b"Font"), sub(doc, res.as_dict(), b"Properties"));
+    let (fonts, props) = (fonts.as_dict(), props.as_dict());
     let mut metrics: HashMap<Vec<u8>, std::rc::Rc<Metrics>> = HashMap::new();
     // Built once per font object, however many resource names alias it.
     let mut by_font: HashMap<ObjRef, std::rc::Rc<Metrics>> = HashMap::new();
@@ -262,9 +285,10 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
             b"BDC" => stack.push(
                 match op.operands.get(1) {
                     Some(Object::Dict(d)) => d.get(b"MCID").and_then(Object::as_int),
-                    Some(Object::Name(n)) => {
-                        props.get(n).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().and_then(|d| d.get(b"MCID").and_then(Object::as_int)))
-                    }
+                    Some(Object::Name(n)) => props
+                        .and_then(|p| p.get(n))
+                        .map(|x| doc.resolve(x))
+                        .and_then(|x| x.as_dict().and_then(|d| d.get(b"MCID").and_then(Object::as_int))),
                     _ => None,
                 }
                 .or(id),
@@ -293,7 +317,7 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
                 {
                     // Keyed by the object at the end of the reference chain, so names that reach one
                     // font through different chains share its metrics (the hop limit is resolve's).
-                    let font = fonts.get(name).and_then(|o| {
+                    let font = fonts.and_then(|fonts| fonts.get(name)).and_then(|o| {
                         let (mut cur, mut last) = (o.clone(), None);
                         for _ in 0..16 {
                             let Object::Ref(r) = cur else { break };
@@ -304,9 +328,10 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
                     });
                     let built = match font.and_then(|r| by_font.get(&r)) {
                         Some(m) => Some(m.clone()),
-                        None => {
-                            fonts.get(name).map(|f| doc.resolve(f)).and_then(|f| f.as_dict().map(|d| std::rc::Rc::new(Metrics::from_dict(doc, d))))
-                        }
+                        None => fonts
+                            .and_then(|fonts| fonts.get(name))
+                            .map(|f| doc.resolve(f))
+                            .and_then(|f| f.as_dict().map(|d| std::rc::Rc::new(Metrics::from_dict(doc, d)))),
                     };
                     if let Some(m) = built {
                         if let Some(r) = font {
