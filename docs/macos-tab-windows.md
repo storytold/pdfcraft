@@ -14,8 +14,9 @@ The process has one native menu bar. Its document list, enabled actions and menu
 follow the focused window, including after the original window closes. AppKit's Window
 menu also lists the native windows. Command-W closes the current tab, or its empty window.
 Command-Q, the Quit menu item and an operating-system Quit request ask each window's save
-guard in turn. Cancel or a failed save stops the remaining quit operation. Closing the
-original window leaves the other document windows running.
+guard in turn. Quit keeps all windows and tabs open until the last decision. Cancel or a failed
+save leaves them open, including tabs in windows already approved. A file saved in response
+to a prompt stays saved. Closing the original window by itself leaves other windows running.
 
 Opening another native window is refused while the framework cannot supply one, including
 from full screen. Leave full screen and try again. If the original window enters full screen

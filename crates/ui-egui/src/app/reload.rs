@@ -57,7 +57,7 @@ impl PdfCraftApp {
         let mut latest: Vec<Changed<DocId>> = Vec::new();
         self.watch_changes.extend(self.watch.take_changes());
         let changes = std::mem::take(&mut self.watch_changes);
-        for mut change in changes {
+        for change in changes {
             if !self.reload_changed_files
                 || self.session.get(change.key).and_then(|doc| doc.path.as_deref()).is_none_or(|path| Path::new(path) != change.path)
             {
@@ -65,9 +65,8 @@ impl PdfCraftApp {
             }
             if !self.views.iter().any(|view| view.id == change.key) {
                 if self.session.get(change.key).is_some() {
-                    // Another window may apply this after a newer write. Retain the notice,
-                    // and read the current file only once its view can handle the change.
-                    change.bytes = None;
+                    // Keep the worker's bounded, complete snapshot. The owner will
+                    // check its stamp; a newer version is fetched by the watcher.
                     if let Some(previous) = self.watch_changes.iter_mut().find(|previous| previous.key == change.key) {
                         *previous = change;
                     } else {
@@ -95,36 +94,27 @@ impl PdfCraftApp {
         self.modal_open() || self.prompts.full_screen.is_some() || self.pending_save.as_ref().is_some_and(|p| p.asking())
     }
 
-    /// A watched file has a new version: reload its document, or say so when it has unsaved
-    /// changes. Retained notices read the current file before comparing it with the saved bytes;
-    /// the unsaved-work check still precedes replacing the document.
+    /// Only reload a complete, stable snapshot read by the watcher. A newer write may
+    /// have superseded a notice while it waited for the document's owning window.
     fn file_changed(&mut self, ctx: &egui::Context, change: Changed<DocId>) {
         let Some(i) = self.views.iter().position(|v| v.id == change.key) else { return };
-        let retained = change.bytes.is_none();
-        let (bytes, stamp) = match change.bytes {
-            Some(bytes) => (bytes, Some(change.stamp)),
-            None => {
-                let Some(version) = self.read_disk_version(change.key, &change.path) else { return };
-                version
-            }
-        };
-        // Metadata-only changes, including ones retained for another window, do not replace
-        // the document or offer a reload. A retained notice acknowledges the version just read.
-        if self.session.get(change.key).is_some_and(|d| d.saved_bytes().as_slice() == bytes.as_slice()) {
-            self.watch.known_as(change.key, &change.path, stamp);
+        let Some(bytes) = change.bytes else { return };
+        if FileStamp::at(&change.path) != Some(change.stamp) {
             return;
         }
-        if self.has_unsaved_work(i) {
+        if self.session.get(change.key).is_some_and(|d| d.saved_bytes().as_slice() == bytes.as_slice()) {
+            self.watch.known_as(change.key, &change.path, Some(change.stamp));
+            return;
+        }
+        if self.views.iter().enumerate().any(|(index, view)| view.id == change.key && self.has_unsaved_work(index)) {
             if let Some(view) = self.views.get_mut(i) {
                 view.disk_changed = true;
             }
             return;
         }
-        if retained {
-            self.watch.known_as(change.key, &change.path, stamp);
-            self.watch_changes.retain(|notice| notice.key != change.key);
+        if self.reload_view(ctx, i, bytes) {
+            self.watch.known_as(change.key, &change.path, Some(change.stamp));
         }
-        self.reload_view(ctx, i, bytes);
     }
 
     /// The notice bar's Reload: read the file now and replace the document, unsaved changes and
@@ -134,13 +124,14 @@ impl PdfCraftApp {
         let Some(path) = self.session.get(doc).and_then(|d| d.path.clone()) else { return };
         let path = Path::new(&path);
         let Some((bytes, stamp)) = self.read_disk_version(doc, path) else { return };
-        self.watch.known_as(doc, path, stamp);
-        self.watch_changes.retain(|change| change.key != doc);
-        self.reload_view(ctx, i, bytes);
+        if self.reload_view(ctx, i, bytes) {
+            self.watch.known_as(doc, path, stamp);
+            self.watch_changes.retain(|change| change.key != doc);
+        }
     }
 
-    /// Read one version, with its stamp taken before the read so a later write remains visible
-    /// to the watch. Explicit reloads and retained notices use the same read and error handling.
+    /// Read an explicitly requested version, with its stamp taken before the read so a
+    /// later write remains visible to the watch.
     fn read_disk_version(&mut self, doc: DocId, path: &Path) -> Option<(Arc<Vec<u8>>, Option<FileStamp>)> {
         // Taken before reading: a write that lands after the read is found as a new version.
         let stamp = FileStamp::at(path);
@@ -157,8 +148,8 @@ impl PdfCraftApp {
     /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
     /// version that can't be opened leaves the document as it was, and says so. The one place a
     /// reload resets what the view holds about the old version.
-    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
-        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
+    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) -> bool {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         match self.session.reload(id, bytes) {
             Ok(()) => {
                 // Whatever was unsaved is gone, so there is nothing left to recover, and no
@@ -171,10 +162,12 @@ impl PdfCraftApp {
                 // What the form's scripts said while it opened, as on opening.
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);
+                true
             }
             Err(e) => {
                 let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
                 self.notify_fmt("Couldn't reload {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
+                false
             }
         }
     }
@@ -346,7 +339,10 @@ mod tests {
         r.app().views = views;
         // One pass sees the next write, before the watch can settle and report it.
         r.app().watch_files(&ctx);
-        assert_eq!(r.doc().saved_bytes().as_slice(), latest.as_slice(), "the retained change applies the current file");
+        assert_ne!(r.doc().saved_bytes().as_slice(), latest.as_slice(), "the new write still has to settle");
+        assert_eq!(r.doc().info.pages.len(), 1, "the older snapshot is not applied either");
+        r.app().watch_files(&ctx);
+        assert_eq!(r.doc().saved_bytes().as_slice(), latest.as_slice(), "the current file is applied once stable");
     }
 
     #[test]
@@ -365,6 +361,7 @@ mod tests {
 
         rebuild(&path, &fixture(3), 2);
         r.app().views = views;
+        r.app().watch_files(&ctx);
         r.app().watch_files(&ctx);
         assert!(r.doc().dirty, "the edit is still unsaved");
         assert!(r.doc().can_undo().is_some(), "the edit history is preserved");
@@ -397,6 +394,7 @@ mod tests {
                 // of what is on disk when the view returns. Only the current contents count.
                 rebuild(&path, current, 2);
                 r.app().views = views;
+                r.app().watch_files(&ctx);
                 r.app().watch_files(&ctx);
                 let unchanged = current == &saved;
                 assert_eq!(r.app().views[0].disk_changed, dirty && !unchanged);

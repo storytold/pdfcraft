@@ -25,8 +25,12 @@ destination, display settings and tool stay with the owning window.
 Each window asks about its own unsaved work before closing. Closing the original window
 leaves the other windows running; the original event loop stays hidden until the last window
 closes. A subsequent file-open request can reveal the original window again. Preferences
-are shared, and reopening a session collects saved-file entries from the windows. Window
-positions and arrangements are not restored across application restarts.
+are shared. Session restore collects saved files from the windows open when Quit begins;
+windows closed individually before Quit are not reopened. Window positions and arrangements
+are not restored across application restarts.
+
+The UI control channel describes and drives the original window. Its synthetic input does
+not follow OS focus into a detached window.
 The host permits sixteen document windows, reserving the original window's slot while it is
 hidden so reopening it cannot exceed that limit. At capacity the move command is disabled
 and automation receives a refusal explaining the window limit.
