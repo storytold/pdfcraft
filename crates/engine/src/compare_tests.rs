@@ -669,7 +669,8 @@ fn review_followup_oversized_direct_and_indirect_widget_colors_are_rejected() {
 
 #[test]
 fn review_positioned_ocr_is_searchable_without_painting_over_the_scan() {
-    let data = "q 200 0 0 200 0 0 cm /Scan Do Q BT /F1 12 Tf 10 160 Td 3 Tr (Recognised) Tj 0 Tr 0 -30 Td (Visible) Tj ET";
+    let data = "q 200 0 0 200 0 0 cm /Scan Do Q BT /F1 12 Tf 10 160 Td 3 Tr (Recognised) Tj 0 Tr 0 -30 Td (Visible) Tj \
+                3 Tr (Overlay) Tj 0 -30 Td (Index) Tj 0 Tr (Caption) Tj ET";
     let doc = document(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -683,7 +684,7 @@ fn review_positioned_ocr_is_searchable_without_painting_over_the_scan() {
     let id = session.open("scan.pdf", None, doc.bytes().clone(), None).unwrap();
     let xml = office_part(&session.get(id).unwrap().export_office(OfficeFormat::Docx), "word/document.xml");
     assert!(xml.contains("<pic:pic"));
-    for (text, hidden) in [("Recognised", true), ("Visible", false)] {
+    for (text, hidden) in [("Recognised", true), ("Visible", false), ("Overlay", true), ("Index", true), ("Caption", false)] {
         let runs: Vec<_> = xml.split("</w:r>").filter(|r| r.contains(text)).collect();
         assert!(!runs.is_empty(), "missing {text}");
         for run in runs {

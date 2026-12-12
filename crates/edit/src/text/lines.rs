@@ -653,8 +653,15 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
-        lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order)
-            && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
+        // A positioned export takes visibility from the first show in each line.
+        // Split OCR here, leaving the editor's whole-line clipping checks intact.
+        lines.last().is_some_and(|l| {
+            l.scope == s.scope
+                && l.paint == s.paint
+                && l.containers == s.containers
+                && l.logical_order == s.logical_order
+                && (l.origin.state.render_mode == 3) == (s.state.render_mode == 3)
+        }) && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
             && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
             && (s.text.trim().is_empty()
                 || lines.last().is_some_and(|l| {
