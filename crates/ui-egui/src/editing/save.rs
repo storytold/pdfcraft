@@ -35,7 +35,18 @@ pub enum SaveTarget {
 #[cfg(target_arch = "wasm32")]
 struct BrowserSave {
     ticket: PickId,
+    snapshot: DeliverySnapshot,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+struct DeliverySnapshot {
+    id: DocId,
+    generation: u64,
+    reload_generation: u64,
+    base: Arc<Vec<u8>>,
     bytes: Arc<Vec<u8>>,
+    redactions: usize,
+    redaction_lineage: Arc<Vec<u64>>,
 }
 
 /// What runs once a save has ended one way or the other, given the context of the pass it ends on.
@@ -152,7 +163,7 @@ impl PdfCraftApp {
         let name = if redacted { pdfcraft_engine::redacted_file_name(&name) } else { name };
         // Undo past a saved Apply redactions brings back content that the file on disk has
         // redacted: ask where instead of writing it over that file.
-        let unredacted = self.views.get(index).is_some_and(restores_saved_redactions);
+        let unredacted = self.views.get(index).is_some_and(|v| restores_saved_redactions(v, self.session.get(v.id)));
         // The restored content is not a redacted copy: propose the name without `_Redacted`, so
         // the dialog's default is not the redacted file.
         let name = if unredacted && !redacted { unredacted_file_name(&name) } else { name };
@@ -255,8 +266,14 @@ impl PdfCraftApp {
         let file_name = if name.to_ascii_lowercase().ends_with(".pdf") { name } else { format!("{name}.pdf") };
         let mut request = PickRequest::save("document").file_name(file_name).suggested_extension("pdf");
         request.filters = vec![FileFilter::new("PDF", &["pdf"])];
-        let ticket = self.host.files().save(request, bytes.to_vec());
-        pending.browser = Some(BrowserSave { ticket, bytes });
+        let Some(snapshot) = self.delivery_snapshot(id, bytes) else {
+            if let Some(failed) = pending.failed.take() {
+                failed(self, ctx);
+            }
+            return false;
+        };
+        let ticket = self.host.files().save(request, snapshot.bytes.to_vec());
+        pending.browser = Some(BrowserSave { ticket, snapshot });
         self.pending_save = Some(pending);
         false
     }
@@ -266,11 +283,15 @@ impl PdfCraftApp {
     pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
         self.host_save.as_ref()?;
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
+        let snapshot = if target == SaveTarget::Copy { None } else { self.delivery_snapshot(id, bytes.clone()) };
+        if target != SaveTarget::Copy && snapshot.is_none() {
+            return Some(false);
+        }
         let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
-        match result {
-            Ok(()) if target == SaveTarget::Copy => Some(true),
-            Ok(()) => Some(self.finish_save(ctx, id, bytes, None)),
-            Err(e) => {
+        match (result, snapshot) {
+            (Ok(()), None) => Some(true),
+            (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),
+            (Err(e), _) => {
                 self.notify_fmt("Couldn't save {name}: {e}", &[("name", name), ("e", &e)]);
                 Some(false)
             }
@@ -290,7 +311,7 @@ impl PdfCraftApp {
             // The picker wrote the file the user chose; the document takes its name.
             Picked::Paths(paths) => match paths.first() {
                 Some(path) => {
-                    let saved = self.finish_save(ctx, id, browser.bytes, Some(path.to_string_lossy().into_owned()));
+                    let saved = self.finish_delivery(ctx, browser.snapshot, Some(path.to_string_lossy().into_owned()));
                     if saved {
                         self.notify_fmt("Saved {name}", &[("name", &short_name(path))]);
                     }
@@ -300,7 +321,7 @@ impl PdfCraftApp {
             },
             // A download names no file the app could write again: the document keeps its own.
             Picked::Downloaded(file) => {
-                let saved = self.finish_save(ctx, id, browser.bytes, None);
+                let saved = self.finish_delivery(ctx, browser.snapshot, None);
                 if saved {
                     self.notify_fmt("Downloaded {name}", &[("name", &file)]);
                 }
@@ -387,7 +408,10 @@ impl PdfCraftApp {
         // proposed wrong: ask again with the name for the current content.
         let asked = self.pending_save.as_ref().filter(|p| p.key == id).map(|p| p.redactions);
         if let Some(asked) = asked
-            && let Some(index) = self.views.iter().position(|v| v.id == id && (v.redactions_applied > 0, restores_saved_redactions(v)) != asked)
+            && let Some(index) = self
+                .views
+                .iter()
+                .position(|v| v.id == id && (v.redactions_applied > 0, restores_saved_redactions(v, self.session.get(v.id))) != asked)
         {
             let (after, failed) = self.pending_save.take().map(|p| (p.after, p.failed)).unwrap_or_default();
             let _ = self.save_flow.cancel(self.host.files());
@@ -490,6 +514,8 @@ impl PdfCraftApp {
     fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
         let dest_text = dest.to_string_lossy().into_owned();
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
+        #[cfg(target_arch = "wasm32")]
+        let Some(snapshot) = self.delivery_snapshot(id, bytes.clone()) else { return false };
         let intent = if target == SaveTarget::InPlace { WriteIntent::Save } else { WriteIntent::SaveAs };
         let to_page = match self.host.files().write(dest, &bytes, intent) {
             Ok(to_page) => to_page,
@@ -506,7 +532,11 @@ impl PdfCraftApp {
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
-        if !self.finish_save(ctx, id, bytes, Some(dest_text)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let saved = self.finish_save(ctx, id, bytes, Some(dest_text));
+        #[cfg(target_arch = "wasm32")]
+        let saved = self.finish_delivery(ctx, snapshot, Some(dest_text));
+        if !saved {
             return false;
         }
         // A page that took the bytes reports where they went itself; the browser's downloads say
@@ -558,6 +588,54 @@ impl PdfCraftApp {
         }
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn delivery_snapshot(&self, id: DocId, bytes: Arc<Vec<u8>>) -> Option<DeliverySnapshot> {
+        let doc = self.session.get(id)?;
+        Some(DeliverySnapshot {
+            id,
+            generation: doc.edit_generation(),
+            reload_generation: doc.reload_generation(),
+            base: doc.saved_bytes(),
+            bytes,
+            redactions: self.views.iter().find(|view| view.id == id).map_or(0, |view| view.redactions_applied),
+            redaction_lineage: doc.redaction_lineage(),
+        })
+    }
+
+    /// Do not rebase a newer edit or reloaded document on an older delivered snapshot.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn finish_delivery(&mut self, ctx: &egui::Context, snapshot: DeliverySnapshot, path: Option<String>) -> bool {
+        let Some(doc) = self.session.get(snapshot.id) else { return false };
+        // A form or text draft can change after the byte snapshot without bumping the engine
+        // generation yet. It must not be hidden by a successful completion or close callback.
+        let pending_typing = self.views.iter().enumerate().any(|(i, view)| view.id == snapshot.id && self.has_unsaved_typing(i));
+        if pending_typing
+            || doc.edit_generation() != snapshot.generation
+            || doc.reload_generation() != snapshot.reload_generation
+            || !Arc::ptr_eq(&doc.saved_bytes(), &snapshot.base)
+        {
+            if doc.reload_generation() == snapshot.reload_generation && Arc::ptr_eq(&doc.saved_bytes(), &snapshot.base) {
+                for view in self.views.iter_mut().filter(|view| view.id == snapshot.id) {
+                    // The older download is real even though newer edits must stay dirty. Record
+                    // what it delivered so a later Undo cannot silently restore redacted content.
+                    view.redactions_downloaded = snapshot.redactions;
+                    view.redactions_delivered_lineage = snapshot.redaction_lineage.clone();
+                }
+            }
+            self.notify_tr("An earlier version was saved.");
+            return false;
+        }
+        if !self.finish_save(ctx, snapshot.id, snapshot.bytes, path) {
+            return false;
+        }
+        for view in self.views.iter_mut().filter(|view| view.id == snapshot.id) {
+            view.redactions_applied = snapshot.redactions;
+            view.redactions_downloaded = snapshot.redactions;
+            view.redactions_delivered_lineage = snapshot.redaction_lineage.clone();
+        }
+        true
+    }
+
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
@@ -590,8 +668,11 @@ impl PdfCraftApp {
 
 /// Whether `view` holds content that a saved or delivered Apply redactions removed: a saved step
 /// is undone, cannot be redone, or fewer steps are in effect than were delivered.
-fn restores_saved_redactions(view: &crate::DocView) -> bool {
-    view.redactions_undone_after_save > 0 || view.saved_redactions_cut_off || view.redactions_applied < view.redactions_downloaded
+fn restores_saved_redactions(view: &crate::DocView, doc: Option<&pdfcraft_engine::Document>) -> bool {
+    view.redactions_undone_after_save > 0
+        || view.saved_redactions_cut_off
+        || view.redactions_applied < view.redactions_downloaded
+        || doc.is_none_or(|d| !d.redaction_lineage().starts_with(&view.redactions_delivered_lineage))
 }
 
 /// `name` without the `_Redacted` that [`pdfcraft_engine::redacted_file_name`] adds before the
@@ -611,4 +692,260 @@ pub(crate) fn unredacted_file_name(name: &str) -> String {
 /// The file name of `path`, for the notice after a save.
 fn short_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+
+    fn app() -> PdfCraftApp {
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "source.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        app
+    }
+
+    fn apply_redaction(app: &mut PdfCraftApp, ctx: &egui::Context) {
+        use pdfcraft_engine::{NewAnnotation, Shape, Style, rect_quad};
+        let previous = app.views[0].redactions_applied;
+        let shape = Shape::Redact { quads: vec![rect_quad([10.0, 140.0, 90.0, 180.0])], overlay: String::new(), look: Default::default() };
+        let mark = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::ApplyRedactions { pages: None }));
+        assert_eq!(app.views[0].redactions_applied, previous + 1);
+    }
+
+    #[test]
+    fn batch_redaction_delivery_tracks_undo_redo_and_rebranch() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style, rect_quad};
+        let shape = Shape::Redact { quads: vec![rect_quad([10.0, 140.0, 90.0, 180.0])], overlay: String::new(), look: Default::default() };
+        let mark = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(&ctx, Edit::AddAnnotation(mark)));
+        let batch = || Edit::Batch { label: "Batch redaction".into(), edits: vec![Edit::ApplyRedactions { pages: None }] };
+        assert!(app.apply_edit(&ctx, batch()));
+        assert_eq!(app.views[0].redactions_applied, 1);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        assert!(app.finish_delivery(&ctx, snapshot, None));
+        app.undo(&ctx);
+        assert_eq!(app.views[0].redactions_applied, 0);
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+        // Even stale UI counters cannot bypass the engine lineage guard.
+        app.views[0].redactions_applied = 1;
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+        app.views[0].redactions_applied = 0;
+        app.redo(&ctx);
+        assert_eq!(app.views[0].redactions_applied, 1);
+        assert!(!super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+        app.undo(&ctx);
+        assert!(app.apply_edit(&ctx, batch()));
+        assert_eq!(app.views[0].redactions_applied, 1);
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+    }
+
+    #[test]
+    fn host_delivery_records_redactions_but_copy_does_not() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        app.host_save = Some(Box::new(|_, _, _| Ok(())));
+        apply_redaction(&mut app, &ctx);
+        assert_eq!(app.save_to_host(&ctx, id, "copy.pdf", SaveTarget::Copy), Some(true));
+        assert_eq!(app.views[0].redactions_downloaded, 0);
+        assert_eq!(app.save_to_host(&ctx, id, "source.pdf", SaveTarget::InPlace), Some(true));
+        assert_eq!(app.views[0].redactions_downloaded, 1);
+        assert_eq!(app.views[0].redactions_delivered_lineage, app.session.get(id).unwrap().redaction_lineage());
+        app.undo(&ctx);
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+    }
+
+    #[test]
+    fn delivered_snapshot_keeps_redaction_count() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let bytes = app.session.save_bytes(id).unwrap();
+        let snapshot = app.delivery_snapshot(id, bytes).unwrap();
+        assert!(app.finish_delivery(&ctx, snapshot, None));
+        assert_eq!((app.views[0].redactions_applied, app.views[0].redactions_downloaded), (1, 1));
+    }
+
+    #[test]
+    fn delayed_delivery_does_not_discard_newer_edits() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let bytes = app.session.save_bytes(id).unwrap();
+        let snapshot = app.delivery_snapshot(id, bytes).unwrap();
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        let generation = app.session.get(id).unwrap().edit_generation();
+        let undo = app.session.get(id).unwrap().can_undo().map(str::to_owned);
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        let doc = app.session.get(id).unwrap();
+        assert_eq!(doc.edit_generation(), generation);
+        assert!(doc.dirty);
+        assert_eq!(doc.can_undo(), undo.as_deref());
+        assert_eq!(app.views[0].redactions_downloaded, 1, "the older download did deliver this redaction");
+        assert!(!app.views[0].saved_redactions_cut_off, "an unrelated edit did not undo the delivered redaction");
+        app.undo(&ctx); // the rotation
+        app.undo(&ctx); // the delivered redaction
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)), "undoing the delivered redaction must be noticed");
+    }
+
+    #[test]
+    fn delayed_delivery_cannot_discard_a_queued_view_edit() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        let generation = app.session.get(id).unwrap().edit_generation();
+        app.views[0].session.pending_edit = Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert_eq!(app.session.get(id).unwrap().edit_generation(), generation);
+        assert!(app.views[0].session.pending_edit.is_some());
+        assert_eq!(app.views[0].redactions_downloaded, 1);
+    }
+
+    #[test]
+    fn delayed_delivery_before_another_redaction_keeps_both_histories_distinct() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        apply_redaction(&mut app, &ctx);
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert_eq!((app.views[0].redactions_applied, app.views[0].redactions_downloaded), (2, 1));
+        assert!(!app.views[0].saved_redactions_cut_off, "adding a redaction did not undo the delivered one");
+        assert!(app.session.get(id).unwrap().dirty);
+    }
+
+    #[test]
+    fn delayed_delivery_after_undo_preserves_redaction_cutoff() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        app.undo(&ctx);
+        assert_eq!(app.views[0].redactions_applied, 0);
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+        assert_eq!(app.views[0].redactions_downloaded, 1);
+    }
+
+    #[test]
+    fn redo_after_delayed_delivery_restores_the_delivered_redaction() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        let delivered = snapshot.redaction_lineage.clone();
+        app.undo(&ctx);
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+        app.redo(&ctx);
+        assert_eq!(app.session.get(id).unwrap().redaction_lineage(), delivered);
+        assert!(!super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+    }
+
+    #[test]
+    fn undo_then_redo_of_delivered_redaction_keeps_its_identity() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        let lineage = snapshot.redaction_lineage.clone();
+        app.undo(&ctx);
+        app.redo(&ctx);
+        assert_eq!(app.views[0].redactions_applied, 1);
+        assert_eq!(app.session.get(id).unwrap().redaction_lineage(), lineage, "redo restored the original identity");
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert!(!super::restores_saved_redactions(&app.views[0], app.session.get(id)), "redo restored the exact delivered step");
+    }
+
+    #[test]
+    fn undo_then_different_redaction_does_not_replace_the_delivered_one() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        let lineage = snapshot.redaction_lineage.clone();
+        app.undo(&ctx);
+        apply_redaction(&mut app, &ctx);
+        assert_eq!(app.views[0].redactions_applied, 1);
+        assert_ne!(app.session.get(id).unwrap().redaction_lineage(), lineage, "the replacement has a new identity");
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)), "a different step did not restore the delivered redaction");
+    }
+
+    #[test]
+    fn delayed_delivery_keeps_a_queued_edit_in_the_other_split_pane() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        app.split_tab(&ctx, 0, false);
+        assert_eq!(app.views.len(), 2);
+        assert_eq!(app.views[1].id, id);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        app.views[1].session.pending_edit = Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert!(app.views[1].session.pending_edit.is_some());
+        assert!(app.views.iter().all(|view| view.redactions_downloaded == 1));
+    }
+
+    #[test]
+    fn revert_after_a_current_redacted_delivery_keeps_that_saved_lineage() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        assert!(app.finish_delivery(&ctx, snapshot, None));
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        app.revert_active(&ctx);
+        assert!(!super::restores_saved_redactions(&app.views[0], app.session.get(id)), "the saved base still has the delivered redaction");
+        assert_eq!(app.views[0].redactions_downloaded, 1);
+    }
+
+    #[test]
+    fn revert_after_a_stale_redacted_delivery_restores_the_older_saved_base() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert!(!super::restores_saved_redactions(&app.views[0], app.session.get(id)));
+        app.revert_active(&ctx);
+        assert!(
+            super::restores_saved_redactions(&app.views[0], app.session.get(id)),
+            "the older saved base does not contain the delivered redaction"
+        );
+    }
+
+    #[test]
+    fn delivery_from_before_reload_cannot_modify_the_replacement() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let base = app.session.get(id).unwrap().saved_bytes();
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        app.session.reload(id, base).unwrap();
+        app.views[0].saved_redactions_cut_off = false;
+        let generation = app.session.get(id).unwrap().edit_generation();
+        assert!(!app.finish_delivery(&ctx, snapshot, None));
+        assert_eq!(app.session.get(id).unwrap().edit_generation(), generation);
+        assert!(!app.views[0].saved_redactions_cut_off);
+    }
 }
