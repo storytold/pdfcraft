@@ -11,6 +11,7 @@ use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _,
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
+use pdfcraft_engine::print::colour::Intent;
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
 
 use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
@@ -45,6 +46,14 @@ const CONTENT: [(Content, &str); 4] = [
     (Content::DocumentAndStamps, "document_and_stamps"),
     (Content::FormFieldsOnly, "form_fields_only"),
 ];
+const INTENT: [(Intent, &str); 4] = [
+    (Intent::Perceptual, "perceptual"),
+    (Intent::RelativeColorimetric, "relative"),
+    (Intent::Saturation, "saturation"),
+    (Intent::AbsoluteColorimetric, "absolute"),
+];
+/// The Color handling choice that leaves colour to the printer.
+const PRINTER_COLOUR: &str = "printer";
 /// The pages-per-sheet counts the dialog offers.
 const PER_SHEET: [usize; 5] = [2, 4, 6, 9, 16];
 /// The id of the typed columns by rows grid among the pages-per-sheet choices.
@@ -425,18 +434,71 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
 
 fn advanced_section(d: &PrintDraft) -> PrintSection {
     let dpi: Vec<(String, Label)> = IMAGE_DPI.iter().map(|v| ((*v as u32).to_string(), lbl(format!("{} dpi", *v as u32)))).collect();
-    PrintSection::new(
-        lbl(tl!("Advanced")),
-        vec![
-            check("as_image", lbl(tl!("Print as image")), d.as_image),
-            choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).enabled_when("as_image", true),
-            note(
-                "note.image",
-                tl!("Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."),
+    // A Color Handling profile converts pictures, so it prints as image; the box shows that without
+    // changing the user's own choice.
+    let managed = d.colour.is_some();
+    let mut as_image = check("as_image", lbl(tl!("Print as image")), d.as_image || managed);
+    if managed {
+        as_image = as_image.disabled();
+    }
+    let mut params = vec![
+        as_image,
+        choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).enabled_when("as_image", true),
+        note(
+            "note.image",
+            tl!(
+                "Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."
             ),
+        ),
+    ];
+    params.extend(colour_rows(d));
+    PrintSection::new(lbl(tl!("Advanced")), params).folded(d.as_image || managed)
+}
+
+/// Color Handling: leave colour to the printer, or convert the pictures into an installed printer
+/// profile with a rendering intent and black point compensation. The browser sets colour itself,
+/// and the web build lists no profiles, so neither shows the rows.
+fn colour_rows(d: &PrintDraft) -> Vec<Param> {
+    let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
+    let Some(profiles) = d.colour_profiles.as_ref().filter(|_| !browser && !cfg!(target_arch = "wasm32")) else { return Vec::new() };
+    let mut choices = vec![(PRINTER_COLOUR.to_owned(), lbl(tl!("Printer manages colors")))];
+    choices.extend(profiles.iter().map(|p| (p.path.to_string_lossy().into_owned(), lbl(&p.name))));
+    // A profile chosen before that is no longer installed still names itself.
+    if let (Some(c), Some(path)) = (&d.colour, &d.colour_path)
+        && !profiles.iter().any(|p| p.path == *path)
+    {
+        choices.push((path.to_string_lossy().into_owned(), lbl(c.profile.name())));
+    }
+    let managed = d.colour.is_some();
+    let intents = options(
+        &INTENT,
+        vec![
+            (Intent::Perceptual, lbl(tl!("Perceptual"))),
+            (Intent::RelativeColorimetric, lbl(tl!("Relative colorimetric"))),
+            (Intent::Saturation, lbl(tl!("Saturation"))),
+            (Intent::AbsoluteColorimetric, lbl(tl!("Absolute colorimetric"))),
         ],
-    )
-    .folded(d.as_image)
+    );
+    let (intent, black_point) = d.colour.as_ref().map_or((Intent::RelativeColorimetric, true), |c| (c.intent, c.black_point));
+    let mut rows = vec![
+        choice("colour", row_label(tl!("Color handling:")), choices, &colour_id(d)),
+        choice("intent", row_label(tl!("Rendering intent:")), intents, id_of(&INTENT, intent)).shown(managed),
+        check("black_point", lbl(tl!("Black point compensation")), black_point).shown(managed),
+        note("note.colour", tl!("The pages print as pictures in this profile. Turn the printer's own color management off in its Properties."))
+            .shown(managed),
+    ];
+    if let Some(e) = &d.colour_error {
+        rows.push(note("note.colour_error", crate::i18n::fmt(tl!("Can't print into that profile: {e}"), &[("e", e)])));
+    }
+    rows
+}
+
+/// The Color handling row's value: the chosen profile's file, or the printer.
+fn colour_id(d: &PrintDraft) -> String {
+    match (&d.colour, &d.colour_path) {
+        (Some(_), Some(path)) => path.to_string_lossy().into_owned(),
+        _ => PRINTER_COLOUR.to_owned(),
+    }
 }
 
 /// The values of every row the draft decides.
@@ -464,8 +526,12 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("label_flip", d.label_flip);
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
     f.set("content", id_of(&CONTENT, d.content));
-    f.set("as_image", d.as_image);
+    f.set("as_image", d.as_image || d.colour.is_some());
     f.set("dpi", (d.dpi.round() as u32).to_string());
+    f.set("colour", colour_id(d));
+    let (intent, black_point) = d.colour.as_ref().map_or((Intent::RelativeColorimetric, true), |c| (c.intent, c.black_point));
+    f.set("intent", id_of(&INTENT, intent));
+    f.set("black_point", black_point);
     f.set("paper", d.paper_name());
     f.set("custom_open", d.custom_new.is_some());
     if let Some((name, width, height)) = &d.custom_new {
@@ -480,6 +546,28 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
         }
     }
     f
+}
+
+/// Applies the Color handling rows the user edited: a profile is read when it is chosen.
+fn colour_from_fields(d: &mut PrintDraft, f: &DialogFields, on: &dyn Fn(&str) -> bool) {
+    if on("colour")
+        && let Some(id) = f.text("colour")
+    {
+        let path = (id != PRINTER_COLOUR).then(|| std::path::PathBuf::from(id));
+        d.choose_colour_profile(path.as_deref());
+    }
+    if let Some(c) = d.colour.as_mut() {
+        if on("intent")
+            && let Some(v) = f.text("intent").and_then(|t| value_of(&INTENT, t))
+        {
+            c.intent = v;
+        }
+        if on("black_point")
+            && let Some(v) = f.bool("black_point")
+        {
+            c.black_point = v;
+        }
+    }
 }
 
 /// Applies the rows the user edited to the draft. `edited` is the keys an edit changed since the last pass: a row nobody
@@ -628,10 +716,12 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         d.content = v;
     }
     if on("as_image")
+        && d.colour.is_none()
         && let Some(v) = f.bool("as_image")
     {
         d.as_image = v;
     }
+    colour_from_fields(d, f, &on);
     if on("dpi")
         && let Some(v) = text("dpi").and_then(|t| t.parse::<f64>().ok()).filter(|v| IMAGE_DPI.contains(v))
     {
