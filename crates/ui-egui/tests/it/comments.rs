@@ -1685,6 +1685,44 @@ fn text_box_properties_choose_the_border_shape() {
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Oval, "the default for new text boxes");
 }
 
+/// Comment Properties ▸ Round corners toggles rounded corners for highlight annotations,
+/// and Make Properties Default carries it into the Highlight tool.
+#[test]
+fn highlight_properties_choose_round_corners() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+    let mut h = harness(|_| {});
+    let q = [40.0, 160.0, 200.0, 160.0, 40.0, 120.0, 200.0, 120.0];
+    let shape = pdfcraft_engine::Shape::TextMarkup { kind: pdfcraft_engine::Markup::Highlight, quads: vec![q] };
+    let style = pdfcraft_engine::Style::default_for(&shape);
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: "Highlight".into(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    h.get_by_label("Round corners");
+    {
+        let s = h.state();
+        assert_eq!(s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap().round_corners, Some(false));
+    }
+    set_prop(&mut h, "round_corners", FieldValue::Bool(true));
+    set_prop(&mut h, "make_default", FieldValue::Bool(true));
+    accept_props(&mut h);
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!(doc.comment_props(0, 0).unwrap().round_corners, Some(true));
+    assert_eq!(doc.can_undo(), Some("Change comment properties"));
+    assert!(s.comment_prefs.style(CommentTool::Highlight).round_corners, "the default for new highlights");
+}
+
 /// Thickness 0 in Comment Properties takes a circle away with the line, as Border ▸ None does on
 /// the toolbar, and a default made from it draws no circle either.
 #[test]
@@ -3551,6 +3589,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             text_opacity: None,
             border_color: None,
             border_shape: pdfcraft_engine::BorderShape::Rectangle,
+            round_corners: false,
         };
         let ctx_h = h.ctx.clone();
         assert!(h.state_mut().apply_edit(
