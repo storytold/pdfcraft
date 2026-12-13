@@ -237,10 +237,11 @@ pub fn classify(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy) -> Optio
     Some(Relation::Angled { degrees, apex, apex_is_real })
 }
 
-/// The unit direction from `apex` to `l`'s pick; `None` for a pick on the apex, to within
+/// The unit direction from `apex` to the foot of `l`'s pick on the line, so a pick a little off
+/// the line does not tilt it; `None` for a pick on the apex, to within
 /// rounding relative to the line's length.
 fn pick_side(l: &PickedLine, apex: Point) -> Option<Point> {
-    let d = sub(l.pick, apex);
+    let d = sub(l.foot(l.pick), apex);
     (d[0].hypot(d[1]) > l.length().max(1.0) * 1e-9).then(|| unit(d)).flatten()
 }
 
@@ -327,7 +328,7 @@ pub fn centre_line(a: &PickedLine, b: &PickedLine, policy: ParallelPolicy, overs
 fn bisector(apex: Point, a: &PickedLine, b: &PickedLine) -> Option<Point> {
     let (pa, pb) = (pick_side(a, apex), pick_side(b, apex));
     let (mut p, mut q) = (pa.or_else(|| a.longer_side(apex))?, pb.or_else(|| b.longer_side(apex))?);
-    if dot(p, q) < 0.0 {
+    if dot(p, q) < -1e-9 {
         if pb.is_none() {
             q = [-q[0], -q[1]];
         } else if pa.is_none() {
@@ -656,11 +657,11 @@ pub fn list(doc: &Document) -> (Vec<Saved>, bool) {
     (out, false)
 }
 
-/// The first `n` numbers of array `key`.
+/// The first `n` numbers of array `key`, none of them past [`crate::MAX_COORD`].
 fn numbers(doc: &Document, o: Option<&Object>, n: usize) -> Option<Vec<f64>> {
     let o = doc.resolve(o?);
     let v: Vec<f64> = o.as_array()?.iter().take(n).map(|x| doc.resolve(x).as_f64()).collect::<Option<_>>()?;
-    (v.len() == n && v.iter().all(|x| x.is_finite())).then_some(v)
+    (v.len() == n && v.iter().all(|x| x.abs() <= crate::MAX_COORD)).then_some(v)
 }
 
 fn read(doc: &Document, d: &Dict, page: usize, index: usize) -> Option<Saved> {

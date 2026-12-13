@@ -371,3 +371,37 @@ fn a_fine_dash_is_not_refused_on_a_mark_whose_extension_lines_are_left_out() {
     add(&mut d, &new, &Meta::default()).unwrap();
     assert_eq!(strokes(&d, &annot_dict(&d, 0)).len(), 2);
 }
+
+#[test]
+fn a_pick_a_little_off_a_crossing_line_means_the_line_not_the_pick() {
+    // Perpendicular lines, one pick 3pt off its line and 20pt from the crossing.
+    let a = PickedLine::new([0.0, 0.0], [100.0, 0.0], Some([20.0, 3.0]));
+    let b = PickedLine::new([0.0, 0.0], [0.0, 100.0], Some([0.0, 20.0]));
+    let fit = centre_line(&a, &b, ParallelPolicy::default(), DEFAULT_OVERSHOOT).unwrap();
+    assert!(matches!(fit.relation, Relation::Angled { degrees, .. } if (degrees - 90.0).abs() < 1e-9), "{fit:?}");
+    let heading = (fit.to[1] - fit.from[1]).atan2(fit.to[0] - fit.from[0]).to_degrees();
+    assert!((heading - 45.0).abs() < 1e-9, "the centre line is not tilted by the off-line pick: {heading}");
+}
+
+#[test]
+fn a_rotated_square_corner_picked_at_its_apex_is_bisected_at_the_corner() {
+    let (s, c) = 30f64.to_radians().sin_cos();
+    let a = PickedLine::new([0.0, 0.0], [100.0 * c, 100.0 * s], Some([0.0, 0.0]));
+    let b = PickedLine::new([0.0, 0.0], [-100.0 * s, 100.0 * c], Some([0.0, 0.0]));
+    let fit = centre_line(&a, &b, ParallelPolicy::default(), DEFAULT_OVERSHOOT).unwrap();
+    let heading = (fit.to[1] - fit.from[1]).atan2(fit.to[0] - fit.from[0]).to_degrees();
+    assert!((heading - 75.0).abs() < 1e-6, "{heading}");
+}
+
+#[test]
+fn a_saved_centre_line_with_an_absurd_coordinate_is_skipped_not_listed() {
+    let mut d = doc();
+    let p = [10.0, 10.0];
+    add(&mut d, &NewCentre::new(0, Geometry::Line { from: p, to: [200.0, 10.0] }), &Meta::default()).unwrap();
+    add(&mut d, &NewCentre::new(0, Geometry::Line { from: p, to: [10.0, 200.0] }), &Meta::default()).unwrap();
+    let (annot_ref, _) = crate::annot(&d, 0, 0).unwrap();
+    let bad = Object::Array([0.0, 0.0, 5e9, 0.0].map(Object::Real).to_vec());
+    d.update_dict(annot_ref, |dict| dict.set(b"L".to_vec(), bad)).unwrap();
+    let (listed, _) = list(&d);
+    assert_eq!(listed.len(), 1, "only the sound line is listed: {listed:?}");
+}
