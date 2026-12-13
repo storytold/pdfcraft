@@ -1284,6 +1284,7 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::MoveAnnotation { page, .. }
         | Edit::ReshapeAnnotation { page, .. }
         | Edit::SetAnnotationPopup { page, .. }
+        | Edit::SetMarkupRange { page, .. }
         | Edit::ResizeAnnotation { page, .. }
         | Edit::StyleAnnotation { page, .. }
         | Edit::FillAnnotation { page, .. }
@@ -1320,6 +1321,8 @@ fn is_form_edit(edit: &Edit) -> bool {
             | Edit::DeleteField { .. }
             | Edit::DeleteWidget { .. }
             | Edit::DuplicateField { .. }
+            | Edit::CopyField { .. }
+            | Edit::PasteField { .. }
             | Edit::SetFieldProps { .. }
             | Edit::SetFieldImage { .. }
             | Edit::SetFieldImageTarget { .. }

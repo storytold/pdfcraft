@@ -225,6 +225,16 @@ impl Session {
         guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
     }
 
+    /// What Convert spots to process would change in `id` for `inks`, and what it would refuse,
+    /// without changing the document.
+    pub fn count_spots_to_process(&self, id: DocId, inks: &[String]) -> Result<pdfcraft_edit::SpotsConverted, String> {
+        let doc = self.get(id).ok_or("no such document")?;
+        let editor = doc.editor.as_ref().ok_or("the document is not editable")?;
+        let mut cos = editor.cos.clone();
+        // The preview decodes the document's own images; a panic in a decoder is an error here.
+        guard(|| pdfcraft_edit::convert_spots_to_process(&mut cos, inks))?.map_err(|e| e.to_string())
+    }
+
     /// How many hairlines [`Edit::FixHairlines`] would change on `pages` of `id`, and on how many
     /// pages, without changing the document (the edit itself refuses when there is nothing to fix).
     pub fn count_hairlines(&self, id: DocId, pages: &[usize], settings: &Hairlines) -> HairlinesFixed {
@@ -232,6 +242,15 @@ impl Session {
         let Some(editor) = doc.editor.as_ref() else { return HairlinesFixed::default() };
         let mut cos = editor.cos.clone();
         pdfcraft_edit::fix_hairlines(&mut cos, pages, settings).unwrap_or_default()
+    }
+
+    /// What [`Edit::RenameInk`] would change in `id`, without changing the document; an error
+    /// when the names are refused or the document isn't open for editing.
+    pub fn count_ink_rename(&self, id: DocId, from: &str, to: &str) -> Result<pdfcraft_edit::InkRenamed, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        let mut cos = editor.cos.clone();
+        pdfcraft_edit::rename_ink(&mut cos, from, to).map_err(EditError::Edit)
     }
 
     /// XFDF with these comments (0-based page, position in the page's `/Annots`) and their
@@ -254,9 +273,11 @@ impl Session {
 
     /// Whether printer's marks fit around `pages` (0-based): [`pdfcraft_edit::add_printer_marks`]
     /// run on a scratch copy, so a page the marks would widen past the largest page a PDF can
-    /// have is refused before anything (the Will Print actions) changes the document. The copy
-    /// is dropped; [`Session::print_pdf_marked`] adds the marks again on the print copy.
-    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<(), EditError> {
+    /// have is refused before anything (the Will Print actions) changes the document. Returns
+    /// every page's displayed size on that copy, the pages [`Session::print_pdf_marked`] lays
+    /// out, so a print job can be told which way its marked sheets run. The copy is dropped;
+    /// [`Session::print_pdf_marked`] adds the marks again on the print copy.
+    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<Vec<(f64, f64)>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let mut cos = match doc.editor.as_ref() {
             Some(e) => e.cos.clone(),
@@ -268,7 +289,7 @@ impl Session {
         pages.sort_unstable();
         pages.dedup();
         pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
-        Ok(())
+        Ok(pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect())
     }
 
     /// [`Session::print_pdf`] with printer's marks (Acrobat's Marks and Bleeds) drawn around each
@@ -288,6 +309,7 @@ impl Session {
         let low_res = doc.permissions().is_some_and(|p| !p.print_high_quality()).then(|| print::Raster {
             dpi: settings.raster.as_ref().map_or(LOW_RESOLUTION_PRINT_DPI, |r| r.dpi.min(LOW_RESOLUTION_PRINT_DPI)),
             grayscale: settings.raster.as_ref().is_some_and(|r| r.grayscale),
+            black_only: settings.raster.as_ref().is_some_and(|r| r.black_only),
             colour: settings.raster.as_ref().and_then(|r| r.colour.clone()),
         });
         // Print as image: the pages used become pictures first, then the picture document is

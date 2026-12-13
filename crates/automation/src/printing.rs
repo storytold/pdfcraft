@@ -411,19 +411,24 @@ impl Automation {
         let (paper, media) = resolve_paper(a.opt_str("paper")?, resolved_printer.as_deref())?;
         // Print as image (Acrobat's Advanced Print Setup): pictures at `dpi`, grey when
         // `grayscale` is also asked for.
-        // App-managed colour converts those pictures into the printer's profile, so it prints
-        // as image whether or not as_image is given.
+        // App-managed colour converts those pictures into the printer's profile, and black_only
+        // makes them black and white, so either prints as image whether or not as_image is given.
         let colour = self.managed_colour(a)?;
+        let black_only = a.opt_bool("black_only")?.unwrap_or(false);
+        if black_only && colour.is_some() {
+            return Err(bad("black_only prints black and white pictures: leave out color_management app"));
+        }
         let as_image = match a.opt_bool("as_image")? {
             Some(false) if colour.is_some() => return Err(bad("color_management app prints the pages as images: leave out as_image false")),
-            asked => asked.unwrap_or(false) || colour.is_some(),
+            Some(false) if black_only => return Err(bad("black_only prints the pages as images: leave out as_image false")),
+            asked => asked.unwrap_or(false) || colour.is_some() || black_only,
         };
         let raster = if as_image {
             let dpi = a.opt_num("dpi")?.unwrap_or(300.0);
             if !(72.0..=600.0).contains(&dpi) {
                 return Err(bad("dpi must be between 72 and 600"));
             }
-            Some(print::Raster { dpi, grayscale: a.opt_bool("grayscale")?.unwrap_or(false), colour })
+            Some(print::Raster { dpi, grayscale: a.opt_bool("grayscale")?.unwrap_or(false), black_only, colour })
         } else {
             None
         };
@@ -455,7 +460,8 @@ impl Automation {
             return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
         }
         let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
-        let laid_out = print::layout(&sizes, &settings).map_err(|e| bad(e.to_string()))?;
+        let allows = self.doc(a)?.allows_printing();
+        let laid_out = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
         let sheets = laid_out.len();
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.
@@ -475,13 +481,6 @@ impl Automation {
             }
             _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
         };
-        // Marks that would widen a page past the largest page a PDF can have fail here, before
-        // the Will Print actions run and could change the document for a print that then fails.
-        if let Some(m) = marks.as_ref()
-            && self.doc(a)?.allows_printing()
-        {
-            self.session.check_printer_marks(id, &settings.pages, m).map_err(failed)?;
-        }
         // The document's Will Print actions run first: what they change is printed (#269).
         let scripts = if self.doc(a)?.allows_printing() {
             self.session.run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint)
@@ -511,6 +510,25 @@ impl Automation {
             }
         }
         Ok(out)
+    }
+
+    /// The sheets `settings` lay the pages of `id` (displayed `sizes`) out on, as the print
+    /// copy has them: with `marks`, the pages are measured on a scratch copy the marks widen, so a
+    /// page the marks turn landscape lays out, and is spooled, as a landscape sheet. Marks that
+    /// would widen a page past the largest page a PDF can have fail here, before the Will Print
+    /// actions run and could change the document for a print that then fails.
+    fn printed_sheets(
+        &self,
+        id: pdfcraft_engine::DocId,
+        sizes: &[(f64, f64)],
+        settings: &print::Settings,
+        marks: Option<&PrinterMarks>,
+    ) -> Result<Vec<print::Sheet>> {
+        let marked = match marks {
+            Some(m) => Some(self.session.check_printer_marks(id, &settings.pages, m).map_err(failed)?),
+            None => None,
+        };
+        print::layout(marked.as_deref().unwrap_or(sizes), settings).map_err(|e| bad(e.to_string()))
     }
 }
 
@@ -606,6 +624,49 @@ mod tests {
         assert_eq!(job(json!({ "options": { "orientation-requested": "5" } }), &landscape), [chosen, media], "the caller's own choice, once");
     }
 
+    /// #7158: a page shown portrait (crop box 400 x 600) inside a landscape media box. The
+    /// marks need room above and below it, so the print copy's page grows to the media box's
+    /// width and 72 points taller: 800 x 672, landscape. The job to a printer follows the marked
+    /// sheet, not the page as the document shows it.
+    #[test]
+    fn marks_that_turn_a_page_landscape_turn_its_printer_job_too() {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /CropBox [200 0 600 600] >>",
+        ];
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+        for o in offsets {
+            pdf.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+        let mut a = Automation::new();
+        let id = a.session.open("tall.pdf", None, std::sync::Arc::new(pdf.into_bytes()), None).unwrap();
+        let sizes = [(400.0, 600.0)];
+        let settings = print::Settings { pages: vec![0], ..Default::default() };
+        let marks = PrinterMarks { color_bars: false, page_info: false, bleed: false, ..PrinterMarks::default() };
+        let unmarked = a.printed_sheets(id, &sizes, &settings, None).unwrap();
+        assert_eq!(print::cups_orientation(&unmarked), None, "the page itself prints portrait");
+        let marked = a.printed_sheets(id, &sizes, &settings, Some(&marks)).unwrap();
+        let landscape = ("orientation-requested".to_string(), "4".to_string());
+        assert_eq!(
+            print::cups_orientation(&marked),
+            Some(landscape.clone()),
+            "the marked sheet runs landscape: {:?}",
+            marked.first().map(|s| s.size)
+        );
+        let job = spool_job(&Args(&json!({})), "Office", "tall.pdf".into(), None, Some("Letter"), None, &marked).unwrap();
+        let media = ("media".to_string(), "Letter".to_string());
+        assert_eq!(job.options, if cfg!(windows) { vec![media] } else { vec![media, landscape] });
+    }
+
     /// #3752: `doc_print` to a printer sent no paper, so the queue's default paper stood in for
     /// the one the sheets were laid out on (A4 under Letter sheets on the report's queue).
     #[test]
@@ -657,8 +718,8 @@ mod tests {
     /// grayscale, which Microsoft Print to PDF keeps no setting for and the job was refused.
     #[test]
     fn grey_pictures_dont_ask_the_driver_for_grayscale() {
-        let grey = print::Raster { dpi: 300.0, grayscale: true, colour: None };
-        let colour = print::Raster { dpi: 300.0, grayscale: false, colour: None };
+        let grey = print::Raster { dpi: 300.0, grayscale: true, black_only: false, colour: None };
+        let colour = print::Raster { dpi: 300.0, grayscale: false, black_only: false, colour: None };
         let job = |args: Value, raster: Option<print::Raster>| {
             spool_job(&Args(&args), "Office", String::new(), None, Some("Letter"), raster.as_ref(), &[]).unwrap().grayscale
         };
