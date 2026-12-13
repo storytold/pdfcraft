@@ -6905,14 +6905,13 @@ with optional TLS, the role-rewriting transport and the limits, `daemon.rs` is o
 over the adapter's `Store`/`Control` with `--documents` seeding, the dev `LocalCabinet` and the
 5 s publication retry, and `service.rs` serves `/health`, `/metrics` and the control plane
 (`POST /v1/sessions`, `resolve`, `revoke`). A URL source is refused with `403` in this build; the
-page's WebSocket client is the next increment. No app links the crate; `xtask/src/layers.rs`
-registers `collab-daemon` as Exempt, so the wasm set is unchanged.
+page's WebSocket client is the next increment. The crate is native-only and Exempt in
+`xtask/src/layers.rs`, so the wasm set is unchanged.
 
-Tests: daemon 23/23 (lib 14, bin 5, `tests/daemon.rs` 4) — an accepted change survives a restart
-as the base, a seed with another etag is a conflict, an editor's change reaches a second
-WebSocket client while a viewer is refused, a ticket for another file is refused at the handshake,
-`/health`/`/metrics` report the room, and the control plane creates, reopens and refuses a
-URL/viewer request.
+Tests: daemon 23/23 (lib 14, bin 5, `tests/daemon.rs` 4) — recovery from the journal, a seed with
+another etag as a conflict, an editor's change reaching a second WebSocket client while a viewer is
+refused, a ticket for another file refused at the handshake, `/health`/`/metrics`, and the control
+plane's create/reopen/refuse paths.
 
 Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`) on the code head
 `3f7e31a4d`: fmt and `metadata --locked` clean, daemon clippy `-D warnings` clean, `cargo xtask
@@ -6922,10 +6921,10 @@ clippy under stable 1.99.1 and the LibreOffice `open_worker` case; workspace nex
 passed (33 skipped), the one failure being `open_worker`. Drift `origin/main` `80acbd070` is `0`
 behind and the merge is clean. `.github` and the `bd573ed6` pin are untouched.
 
-The daemon is a PR separate from `#9753`: fork branch `feat/collab-daemon` is stacked on the
-adapter head `546ce9b7e`; truth `collab/integration` follows the daemon head while the
-upstream-ready `feat/collab-adapter-projection` stays at the adapter head. `#9753`, `#9770` and
-`copoka/pdfcraft#2` keep the adapter head and stay MERGEABLE.
+The daemon is a PR separate from `#9753`: fork `feat/collab-daemon` is stacked on the adapter head
+`546ce9b7e`; truth `collab/integration` follows the daemon head, the upstream-ready
+`feat/collab-adapter-projection` stays at the adapter head, and `#9753`/`#9770`/`copoka#2` stay
+MERGEABLE.
 
 Next: the page's WebSocket client (`craft-web-host`/`craft-cloud`) and the pin move when
 `craft-libs#8139` lands (still OPEN).
