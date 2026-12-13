@@ -3161,3 +3161,116 @@ fn a_rooms_control_plane_waits_for_the_transport_and_settles_on_the_answer() {
     let marker = control.cabinet().expect("the cabinet marker is written");
     assert_eq!((marker.version, marker.etag.as_str()), (1, sha256(&base("one")).as_str()));
 }
+
+// ── increment 1.35: the page's room in a browser store ──────────────────────
+
+/// A page keeps its room in the browser, not on a disk: the state travels as one snapshot the
+/// shell stores (IndexedDB) and reads back on reload. Reopening replays the journal once, and a
+/// commit whose truncate never ran does not apply its records again on top of the base.
+#[test]
+fn a_browser_room_reopens_from_its_snapshot_and_never_applies_a_record_twice() {
+    let seed = room_seed();
+    let mut room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(seed)).expect("the page's room opens in memory");
+    assert_eq!(room.store().dir(), None, "a page's store has no directory");
+    assert_eq!(room.version(), 0);
+    room.submit("ada", Access::Edit, note("one", "first", "ada"), 1_000).expect("the first change is accepted");
+    room.submit("ada", Access::Edit, note("two", "second", "ada"), 2_000).expect("the second change is accepted");
+    assert_eq!(room.version(), 2);
+    let persisted = room.store().snapshot().expect("the room snapshots for the page's store");
+    let committed = room.room().save().expect("the room's document saves");
+    assert!(room.store().generation() >= 3, "two journal writes and the seed moved the generation");
+    drop(room);
+
+    // The page reloaded: IndexedDB hands the snapshot back and the room opens from the journal.
+    let store = Store::from_snapshot(&persisted).expect("the snapshot restores the room");
+    assert_eq!(store.base_state(), (0, 0), "the seed is the base, the edits are the tail");
+    assert_eq!(store.journal().expect("the journal reads").len(), 2);
+    let reopened = RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the room reopens from the page's store");
+    assert_eq!((reopened.version(), reopened.room().view().annotations.len()), (2, 2), "the reload continues the room");
+
+    // A late page joins from the same store: the seed as the base and the two edits as the tail.
+    let joined = reopened.join().expect("the join reads");
+    assert_eq!((joined.version, joined.tail.len()), (2, 2));
+    let mut late = PdfAdapter::open("late", joined.base).expect("the base opens");
+    for record in &joined.tail {
+        late.apply(record.change.clone()).expect("the tail applies");
+    }
+    assert_eq!(late.view().annotations.len(), 2, "base plus tail is the room, once");
+
+    // A commit that wrote the base and was closed before the truncate: the replay skips every
+    // record the base already contains, so a reload does not apply the edits a second time.
+    let mut store = Store::from_snapshot(&persisted).expect("the page's store restores again");
+    store.write_base(2, 0, &committed).expect("the commit's base is written");
+    assert_eq!(store.journal().expect("the journal was not truncated").len(), 2, "the crash left the records behind");
+    assert!(store.replay().expect("the store replays").records.is_empty(), "records at or below CURRENT are skipped");
+    let after = RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the committed room reopens");
+    assert_eq!((after.version(), after.room().view().annotations.len()), (2, 2), "the base carries both notes exactly once");
+}
+
+/// File › Save in a page room is the commit lock over the browser's cabinet: the room's own
+/// replica goes to the cabinet (not the window's build), the answer arrives on a later frame,
+/// and the `.pdf` the cabinet receives is what every participant applied.
+#[test]
+fn the_page_room_commits_its_replica_through_the_later_answer() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::replica::Replica;
+
+    let sink = ScriptedSink::default();
+    let cabinet: Box<dyn Cabinet> = Box::new(SinkCabinet::new(sink.clone()));
+    let room = RoomLoop::open_with(cabinet, "file-1", Store::in_memory(), Some(room_seed())).expect("the page's room opens");
+    let mut page = PageReplica::new(BridgeRoom::new(room), "file-1", "page").expect("the page window binds");
+    page.submit(&note_edit("from the page", "page")).expect("the page's edit is queued");
+    page.tick(1_000).expect("the page serves its own edit");
+    assert_eq!(page.version(), 1);
+
+    // File › Save queues the commit lock; the browser's `fetch` cannot answer inside the click.
+    page.request_commit().expect("the Save is queued");
+    page.tick(2_000).expect("the page runs the commit lock");
+    assert!(matches!(page.take_commits().as_slice(), [(SaveAnswer::Pending, Some(_))]), "the base is queued for the cabinet");
+
+    let started = sink.started();
+    assert_eq!(started.len(), 1, "the shell started exactly one fetch");
+    let request = started[0].clone();
+    let replica = page.base().expect("the room's replica saves");
+    assert!(replica.starts_with(b"%PDF"), "the replica is a PDF");
+    assert_eq!(request.bytes, replica, "the cabinet is asked for the room's replica, not the window's build");
+    assert_eq!(request.version, 1);
+
+    // The answer lands: the window asks for the queued base again and gets its receipt.
+    sink.resolve(request, Ok(Committed { version: 1, etag: sha256(&replica) }));
+    page.request_publish().expect("the retry is queued");
+    page.tick(3_000).expect("the page reads the answer");
+    assert!(matches!(page.take_published(), Some(SaveAnswer::Committed(committed)) if committed.version == 1), "the cabinet took the page's base");
+    assert!(page.published() && !page.pending(), "the room is clean and the queue is empty");
+}
+
+/// The page's room hands its state to the shell's store once per change, not once per frame: the
+/// seed is persisted by the first pump, an untouched room writes nothing, and an accepted edit is
+/// the next snapshot the shell stores for the reload.
+#[test]
+fn the_page_room_hands_the_shell_a_snapshot_only_when_the_room_changed() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+
+    let seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let recorded = Arc::clone(&seen);
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the page's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(move |snapshot: &[u8]| recorded.lock().expect("the shell's store").push(snapshot.to_vec())));
+    let mut page = PageReplica::new(bridge, "file-1", "page").expect("the page window binds");
+    let ada = page.attach();
+
+    page.tick(1_000).expect("the page's first pump stores the seed");
+    assert_eq!(seen.lock().expect("the shell's store").len(), 1, "the seed is restorable before any edit");
+    page.tick(1_100).expect("an untouched room pumps");
+    assert_eq!(seen.lock().expect("the shell's store").len(), 1, "nothing changed, nothing is written");
+
+    ada.join().expect("a participant joins");
+    page.tick(1_200).expect("the join is served");
+    assert_eq!(seen.lock().expect("the shell's store").len(), 1, "a read does not move the store");
+    ada.submit("ada", Access::Edit, &note("hello", "first", "ada")).expect("the participant's edit is written");
+    page.tick(2_000).expect("the page journals the participant's edit");
+    let snapshots = seen.lock().expect("the shell's store").clone();
+    assert_eq!(snapshots.len(), 2, "the accepted change is one snapshot");
+    let stored = Store::from_snapshot(&snapshots[1]).expect("the shell's snapshot restores");
+    assert_eq!(stored.journal().expect("the snapshot's journal reads").len(), 1, "the reload continues from the journal");
+}

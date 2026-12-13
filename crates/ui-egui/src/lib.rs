@@ -883,6 +883,11 @@ pub struct PdfCraftApp {
     /// `session_save` can take it (increment 1.34). A page without `?cabinet=` has none.
     #[cfg(feature = "collab")]
     pub(crate) page_cabinet: Option<PageCabinet>,
+    /// The page's own room the web shell rebuilt from its browser store, from the moment the shell
+    /// hands it over until the document it holds is the one the window shows (increment 1.35). A
+    /// page without `?page-room=` has none, so the single-user app is unchanged.
+    #[cfg(feature = "collab")]
+    pub(crate) page_room_pending: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

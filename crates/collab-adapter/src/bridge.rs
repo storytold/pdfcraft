@@ -43,13 +43,53 @@ pub struct BridgeRoom<C: Cabinet> {
     now_ms: u64,
     /// The next pump that may retry a queued publication after a retryable refusal.
     next_publish_ms: u64,
+    /// Where the shell keeps the room between page loads, when it keeps it anywhere.
+    sink: Option<Box<dyn SnapshotSink>>,
+    /// The store generation the sink last received, so an unchanged room is not written again.
+    saved: Option<u64>,
+}
+
+/// The shell's half of the page room's durability (increment 1.35): the room hands it a portable
+/// snapshot ([`Store::snapshot`](crate::store::Store::snapshot)) whenever its state changed since
+/// the last one, and the shell stores it wherever its platform keeps files — IndexedDB in the
+/// browser. A page without a sink is the in-memory room the tests and headless shells use.
+pub trait SnapshotSink {
+    fn store(&mut self, snapshot: &[u8]);
+}
+
+impl<F: FnMut(&[u8])> SnapshotSink for F {
+    fn store(&mut self, snapshot: &[u8]) {
+        self(snapshot);
+    }
 }
 
 impl<C: Cabinet> BridgeRoom<C> {
     /// The page's room over an opened loop. The socket is the page's bridge: peers are attached by
     /// whoever the shell admits, exactly as the desktop's socket admits a dialled peer.
     pub fn new(room: RoomLoop<C>) -> Self {
-        Self { driver: HostDriver::new(room, BridgeHost::new()), now_ms: 0, next_publish_ms: 0 }
+        Self { driver: HostDriver::new(room, BridgeHost::new()), now_ms: 0, next_publish_ms: 0, sink: None, saved: None }
+    }
+
+    /// Where the room's state goes between page loads. The next pump hands the sink a snapshot if
+    /// the room changed since the previous one; the first pump always does, so even a room with no
+    /// edits is restorable.
+    pub fn set_snapshot_sink(&mut self, sink: Box<dyn SnapshotSink>) {
+        self.sink = Some(sink);
+        self.saved = None;
+    }
+
+    /// Hand the sink a snapshot when the store moved since the last one. Returns whether one was
+    /// written.
+    pub fn persist(&mut self) -> Result<bool, AdapterError> {
+        let Some(sink) = self.sink.as_mut() else { return Ok(false) };
+        let generation = self.driver.room().store().generation();
+        if self.saved == Some(generation) {
+            return Ok(false);
+        }
+        let snapshot = self.driver.room().store().snapshot()?;
+        sink.store(&snapshot);
+        self.saved = Some(generation);
+        Ok(true)
     }
 
     /// The host's end of one participant's bridge: the page attaches a peer when it connects.
@@ -118,6 +158,9 @@ impl<C: Cabinet> BridgeRoom<C> {
             }
             self.next_publish_ms = now_ms.saturating_add(PUBLICATION_RETRY_MS);
         }
+        // The page's store is persisted here, on the frame that served the change: a snapshot
+        // failure must not stop the room, and the next changed generation retries it.
+        let _ = self.persist();
         Ok(served)
     }
 

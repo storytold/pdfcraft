@@ -574,6 +574,8 @@ impl PdfCraftApp {
             page_client: None,
             #[cfg(feature = "collab")]
             page_cabinet: None,
+            #[cfg(feature = "collab")]
+            page_room_pending: None,
         }
     }
 
@@ -960,7 +962,9 @@ impl PdfCraftApp {
         let hosting = self.hosted_room_tick(ctx);
         // The page's own room (increment 1.29), when the web shell attached one.
         #[cfg(feature = "collab")]
-        let paging = self.page_room_tick(ctx);
+        let room_attaching = self.page_room_attach_tick();
+        #[cfg(feature = "collab")]
+        let paging = self.page_room_tick(ctx) || room_attaching;
         // The page's client of a room somebody else hosts (increment 1.32): ticked until its join
         // answer lets it attach to a document, then the per-view loop below serves it.
         #[cfg(feature = "collab")]
@@ -1046,6 +1050,35 @@ impl PdfCraftApp {
     #[cfg(feature = "collab")]
     pub fn attach_page_cabinet(&mut self, cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>, file: Option<String>, copy: Option<(u64, String)>) {
         self.page_cabinet = Some(crate::PageCabinet { cabinet, file, copy });
+    }
+
+    /// Attach the page's own room a web shell rebuilt from its browser store (increment 1.35). The
+    /// shell has already opened the room's document; the room joins the view holding it on the
+    /// next tick, and a page without one is the single-user editor it always was.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_room(&mut self, room: pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>) {
+        self.page_room_pending = Some(room);
+    }
+
+    /// Move a page room the shell handed over onto the document it opened. Returns whether a room
+    /// is still waiting for a document (a frame keeps coming while the open is in flight).
+    #[cfg(feature = "collab")]
+    fn page_room_attach_tick(&mut self) -> bool {
+        if self.page_room_pending.is_none() {
+            return false;
+        }
+        if self.views.is_empty() {
+            // The shell opens the room's document before it hands the room over; nothing on screen
+            // means there is no view to join, and the room is not worth a frame each repaint.
+            self.page_room_pending = None;
+            return false;
+        }
+        let index = self.active_ids().map(|(index, _)| index).unwrap_or(0);
+        let Some(room) = self.page_room_pending.take() else { return false };
+        if let Some(view) = self.views.get_mut(index) {
+            view.attach_page_room(room);
+        }
+        false
     }
 
     /// One pass of the shell's cabinet: attach it to the active document once it is open. A

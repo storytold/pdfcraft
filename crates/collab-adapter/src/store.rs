@@ -23,11 +23,18 @@
 //! cabinet receives is precisely what every participant applied. `CABINET` is kept apart from
 //! `CURRENT` because a commit writes the base first and the cabinet accepts it afterwards: between
 //! those two steps the base is ahead of the cabinet, and the room must still know that it is dirty.
+//!
+//! Increment 1.35 adds the second backing: a browser has no directory to write, so the same state
+//! can live in memory and travel as a portable snapshot ([`Store::snapshot`], [`Store::from_snapshot`])
+//! that the page's shell persists in IndexedDB and reads back on reload. Every method keeps its
+//! contract whichever backing it runs on; `generation` lets the shell persist only when something
+//! changed.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -121,13 +128,38 @@ pub struct Replay {
     pub records: Vec<Replayed>,
 }
 
-/// A room's directory. Not `Sync`: the room owns its adapter and the transport serialises calls,
-/// so one writer appends to the journal and replaces the base.
+/// A room's state on disk: the directory and the two markers the process caches.
 #[derive(Debug, Clone)]
-pub struct Store {
+struct Disk {
     dir: PathBuf,
     current: Option<Current>,
     cabinet: Option<CabinetCopy>,
+}
+
+/// A room's state in memory: the browser's backing. A page has no directory, and its shell is the
+/// one that persists the snapshot wherever its platform keeps files.
+#[derive(Debug, Clone, Default)]
+struct Memory {
+    current: Option<Current>,
+    cabinet: Option<CabinetCopy>,
+    base: Option<Vec<u8>>,
+    journal: Vec<JournalRecord>,
+}
+
+/// Where a room keeps its state. The control plane asks the same questions of both.
+#[derive(Debug, Clone)]
+enum Backing {
+    Disk(Disk),
+    Memory(Memory),
+}
+
+/// A room's state. Not `Sync`: the room owns its adapter and the transport serialises calls, so one
+/// writer appends to the journal and replaces the base.
+#[derive(Debug, Clone)]
+pub struct Store {
+    backing: Backing,
+    /// Bumped by every write: a shell that stores snapshots elsewhere persists only when it moved.
+    generation: u64,
 }
 
 impl Store {
@@ -148,76 +180,118 @@ impl Store {
             Err(error) => return Err(io_error(&path, "read", error)),
         };
         let cabinet = read_cabinet(&dir)?;
-        Ok(Self { dir, current, cabinet })
+        Ok(Self { backing: Backing::Disk(Disk { dir, current, cabinet }), generation: 0 })
     }
 
-    /// The room's directory, so a caller can name the room it opened.
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// A room whose state lives only as long as this value: the browser's backing. Nothing is read
+    /// from or written to a directory; the shell moves the state with [`snapshot`](Self::snapshot)
+    /// and [`from_snapshot`](Self::from_snapshot).
+    pub fn in_memory() -> Self {
+        Self { backing: Backing::Memory(Memory::default()), generation: 0 }
+    }
+
+    /// The room's directory, when it has one.
+    pub fn dir(&self) -> Option<&Path> {
+        match &self.backing {
+            Backing::Disk(disk) => Some(&disk.dir),
+            Backing::Memory(_) => None,
+        }
+    }
+
+    /// A counter that moves on every write: a shell compares it with the one it last persisted.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// What the cabinet holds, when a session recorded it. A room seeded before this marker existed
     /// has none, and the external-change check is skipped instead of guessed.
     pub fn cabinet(&self) -> Option<&CabinetCopy> {
-        self.cabinet.as_ref()
+        match &self.backing {
+            Backing::Disk(disk) => disk.cabinet.as_ref(),
+            Backing::Memory(memory) => memory.cabinet.as_ref(),
+        }
     }
 
-    /// Record what the cabinet holds. `None` forgets it. The write is atomic: a half-written
+    /// Record what the cabinet holds. `None` forgets it. On disk the write is atomic: a half-written
     /// marker would make the next commit compare against a value nobody agreed to.
     pub fn set_cabinet(&mut self, copy: Option<CabinetCopy>) -> Result<(), AdapterError> {
-        let path = self.dir.join(CABINET);
-        match &copy {
-            Some(copy) => {
-                let json = serde_json::to_vec(copy).map_err(|error| AdapterError::Invalid(format!("could not encode CABINET: {error}")))?;
-                write_atomic(&path, &json).map_err(|error| io_error(&path, "write", error))?;
+        match &mut self.backing {
+            Backing::Disk(disk) => {
+                let path = disk.dir.join(CABINET);
+                match &copy {
+                    Some(copy) => {
+                        let json = serde_json::to_vec(copy).map_err(|error| AdapterError::Invalid(format!("could not encode CABINET: {error}")))?;
+                        write_atomic(&path, &json).map_err(|error| io_error(&path, "write", error))?;
+                    }
+                    None => match fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => return Err(io_error(&path, "remove", error)),
+                    },
+                }
+                disk.cabinet = copy;
             }
-            None => match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(io_error(&path, "remove", error)),
-            },
+            Backing::Memory(memory) => memory.cabinet = copy,
         }
-        self.cabinet = copy;
+        self.generation += 1;
         Ok(())
     }
 
     /// The version and epoch of the committed base, or `(0, 0)` before the first base is written.
     pub fn base_state(&self) -> (u64, u64) {
-        self.current.map_or((0, 0), |current| (current.version, current.epoch))
+        let current = match &self.backing {
+            Backing::Disk(disk) => disk.current,
+            Backing::Memory(memory) => memory.current,
+        };
+        current.map_or((0, 0), |current| (current.version, current.epoch))
     }
 
     /// The committed base bytes, when there is a committed base.
     pub fn base(&self) -> Result<Option<Vec<u8>>, AdapterError> {
-        let Some(current) = self.current else { return Ok(None) };
-        let path = base_path(&self.dir, current.version);
-        let bytes = fs::read(&path).map_err(|error| io_error(&path, "read", error))?;
-        Ok(Some(bytes))
+        match &self.backing {
+            Backing::Disk(disk) => {
+                let Some(current) = disk.current else { return Ok(None) };
+                let path = base_path(&disk.dir, current.version);
+                let bytes = fs::read(&path).map_err(|error| io_error(&path, "read", error))?;
+                Ok(Some(bytes))
+            }
+            Backing::Memory(memory) => Ok(memory.base.clone()),
+        }
     }
 
     /// Whether the base `CURRENT` names is ahead of the base `CABINET` names: a commit wrote its
     /// base and the cabinet has not taken it. This is the publication queue's restart rule.
     pub fn unpublished(&self) -> bool {
         let (version, _) = self.base_state();
-        version > self.cabinet.as_ref().map_or(0, |copy| copy.version)
+        version > self.cabinet().map_or(0, |copy| copy.version)
     }
 
     /// Write `bytes` as the base for `version` and make it the one to load. The journal is not
     /// touched: the caller truncates it afterwards (skipping by version is enough for replay, and a
     /// crash before the truncate leaves stale records the replay skips).
     pub fn write_base(&mut self, version: u64, epoch: u64, bytes: &[u8]) -> Result<(), AdapterError> {
-        let path = base_path(&self.dir, version);
-        let parent = path.parent().ok_or_else(|| AdapterError::Invalid("the base has no directory".to_owned()))?;
-        fs::create_dir_all(parent).map_err(|error| io_error(parent, "create", error))?;
-        write_atomic(&path, bytes).map_err(|error| io_error(&path, "write", error))?;
         let current = Current { version, epoch };
-        let json = serde_json::to_vec(&current).map_err(|error| AdapterError::Invalid(format!("could not encode CURRENT: {error}")))?;
-        let marker = self.dir.join(CURRENT);
-        write_atomic(&marker, &json).map_err(|error| io_error(&marker, "write", error))?;
-        self.current = Some(current);
-        // Older bases are unreachable now. Keeping them would grow the disk by a whole PDF per
-        // commit; the cabinet keeps versions on its side. A failure here costs space, not
-        // correctness, so it is not fatal.
-        prune_versions(&self.dir, version);
+        match &mut self.backing {
+            Backing::Disk(disk) => {
+                let path = base_path(&disk.dir, version);
+                let parent = path.parent().ok_or_else(|| AdapterError::Invalid("the base has no directory".to_owned()))?;
+                fs::create_dir_all(parent).map_err(|error| io_error(parent, "create", error))?;
+                write_atomic(&path, bytes).map_err(|error| io_error(&path, "write", error))?;
+                let json = serde_json::to_vec(&current).map_err(|error| AdapterError::Invalid(format!("could not encode CURRENT: {error}")))?;
+                let marker = disk.dir.join(CURRENT);
+                write_atomic(&marker, &json).map_err(|error| io_error(&marker, "write", error))?;
+                disk.current = Some(current);
+                // Older bases are unreachable now. Keeping them would grow the disk by a whole PDF
+                // per commit; the cabinet keeps versions on its side. A failure here costs space,
+                // not correctness, so it is not fatal.
+                prune_versions(&disk.dir, version);
+            }
+            Backing::Memory(memory) => {
+                memory.current = Some(current);
+                memory.base = Some(bytes.to_vec());
+            }
+        }
+        self.generation += 1;
         Ok(())
     }
 
@@ -227,29 +301,35 @@ impl Store {
     pub fn record(&mut self, version: u64, actor: &str, change: &PdfChange, ms: u64) -> Result<(), AdapterError> {
         change.check()?;
         let record = JournalRecord { version, actor: actor.to_owned(), body: change.to_value(), ms };
-        let mut line = serde_json::to_vec(&record).map_err(|error| AdapterError::Invalid(format!("could not encode a change: {error}")))?;
-        line.push(b'\n');
-        let path = self.dir.join(JOURNAL);
-        // A restart after a torn write leaves a final line with no newline. Appending after it
-        // would glue the new record onto the torn one: the replay drops the tail while it is last
-        // and rejects the whole journal once another record follows. Cut the torn bytes off first;
-        // corruption inside the journal still stops the next open, as before.
-        repair_torn_tail(&path)?;
-        // The first append creates the directory entry, and `sync_data` covers the file's data
-        // only: without the directory sync a power loss could lose a change the room has
-        // acknowledged.
-        let created = !path.exists();
-        let mut file = OpenOptions::new().create(true).append(true).open(&path).map_err(|error| io_error(&path, "open", error))?;
-        file.write_all(&line).map_err(|error| io_error(&path, "append", error))?;
-        file.sync_data().map_err(|error| io_error(&path, "sync", error))?;
-        // Windows cannot open a directory as a file to sync it; NTFS journals the directory entry
-        // itself, so the sync is a Unix matter.
-        #[cfg(unix)]
-        if created {
-            File::open(&self.dir).and_then(|dir| dir.sync_all()).map_err(|error| io_error(&self.dir, "sync", error))?;
+        match &mut self.backing {
+            Backing::Disk(disk) => {
+                let mut line = serde_json::to_vec(&record).map_err(|error| AdapterError::Invalid(format!("could not encode a change: {error}")))?;
+                line.push(b'\n');
+                let path = disk.dir.join(JOURNAL);
+                // A restart after a torn write leaves a final line with no newline. Appending after
+                // it would glue the new record onto the torn one: the replay drops the tail while
+                // it is last and rejects the whole journal once another record follows. Cut the
+                // torn bytes off first; corruption inside the journal still stops the next open.
+                repair_torn_tail(&path)?;
+                // The first append creates the directory entry, and `sync_data` covers the file's
+                // data only: without the directory sync a power loss could lose a change the room
+                // has acknowledged.
+                let created = !path.exists();
+                let mut file = OpenOptions::new().create(true).append(true).open(&path).map_err(|error| io_error(&path, "open", error))?;
+                file.write_all(&line).map_err(|error| io_error(&path, "append", error))?;
+                file.sync_data().map_err(|error| io_error(&path, "sync", error))?;
+                // Windows cannot open a directory as a file to sync it; NTFS journals the directory
+                // entry itself, so the sync is a Unix matter.
+                #[cfg(unix)]
+                if created {
+                    File::open(&disk.dir).and_then(|dir| dir.sync_all()).map_err(|error| io_error(&disk.dir, "sync", error))?;
+                }
+                #[cfg(not(unix))]
+                let _ = created;
+            }
+            Backing::Memory(memory) => memory.journal.push(record),
         }
-        #[cfg(not(unix))]
-        let _ = created;
+        self.generation += 1;
         Ok(())
     }
 
@@ -257,30 +337,10 @@ impl Store {
     /// Records are read as bytes, so a crash that tore the final record inside a multi-byte
     /// character loses that record instead of making the room unopenable.
     pub fn journal(&self) -> Result<Vec<JournalRecord>, AdapterError> {
-        let path = self.dir.join(JOURNAL);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(io_error(&path, "read", error)),
-        };
-        let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace)).collect();
-        let last = lines.len().saturating_sub(1);
-        let mut records = Vec::with_capacity(lines.len());
-        for (index, line) in lines.into_iter().enumerate() {
-            let parsed = match std::str::from_utf8(line) {
-                Ok(line) => serde_json::from_str::<JournalRecord>(line).map_err(|error| format!("is corrupt: {error}")),
-                Err(error) => Err(format!("is not UTF-8: {error}")),
-            };
-            match parsed {
-                Ok(record) => records.push(record),
-                // Only the final line may be torn: the client was never told about it.
-                Err(_) if index == last => break,
-                Err(message) => {
-                    return Err(AdapterError::Invalid(format!("{} line {} {message}", path.display(), index + 1)));
-                }
-            }
+        match &self.backing {
+            Backing::Memory(memory) => Ok(memory.journal.clone()),
+            Backing::Disk(disk) => read_journal(&disk.dir),
         }
-        Ok(records)
     }
 
     /// The committed base and the typed changes after it: what a room reapplies on open. Records at
@@ -297,19 +357,103 @@ impl Store {
         Ok(Replay { base, version, epoch, records })
     }
 
-    /// Drop the records the base at `version` already contains. Records are not edited: the file is
-    /// rewritten and replaced atomically.
+    /// Drop the records the base at `version` already contains. Records are not edited: on disk the
+    /// file is rewritten and replaced atomically.
     pub fn truncate(&mut self, version: u64) -> Result<(), AdapterError> {
-        let kept: Vec<JournalRecord> = self.journal()?.into_iter().filter(|record| record.version > version).collect();
-        let mut text = Vec::new();
-        for record in &kept {
-            let mut line = serde_json::to_vec(record).map_err(|error| AdapterError::Invalid(format!("could not encode a change: {error}")))?;
-            line.push(b'\n');
-            text.extend_from_slice(&line);
+        match &mut self.backing {
+            Backing::Memory(memory) => memory.journal.retain(|record| record.version > version),
+            Backing::Disk(disk) => {
+                let kept: Vec<JournalRecord> = read_journal(&disk.dir)?.into_iter().filter(|record| record.version > version).collect();
+                let mut text = Vec::new();
+                for record in &kept {
+                    let mut line =
+                        serde_json::to_vec(record).map_err(|error| AdapterError::Invalid(format!("could not encode a change: {error}")))?;
+                    line.push(b'\n');
+                    text.extend_from_slice(&line);
+                }
+                let path = disk.dir.join(JOURNAL);
+                write_atomic(&path, &text).map_err(|error| io_error(&path, "write", error))?;
+            }
         }
-        let path = self.dir.join(JOURNAL);
-        write_atomic(&path, &text).map_err(|error| io_error(&path, "write", error))
+        self.generation += 1;
+        Ok(())
     }
+
+    /// The room's state as one portable value: the committed base, the journal tail and what the
+    /// cabinet holds. A page's shell stores this in IndexedDB and rebuilds the room from it on
+    /// reload; the bytes travel base64 because a JSON array would multiply their size.
+    pub fn snapshot(&self) -> Result<Vec<u8>, AdapterError> {
+        let (version, epoch) = self.base_state();
+        let base = self.base()?.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+        let snapshot = Snapshot { version, epoch, base, journal: self.journal()?, cabinet: self.cabinet().cloned() };
+        serde_json::to_vec(&snapshot).map_err(|error| AdapterError::Invalid(format!("could not encode the room's snapshot: {error}")))
+    }
+
+    /// A room rebuilt from [`snapshot`](Self::snapshot). A snapshot that names a base version but
+    /// carries no bytes is refused, exactly as a broken `CURRENT` is on disk: replaying a journal
+    /// over an unknown document would diverge every replica.
+    pub fn from_snapshot(bytes: &[u8]) -> Result<Self, AdapterError> {
+        let snapshot: Snapshot =
+            serde_json::from_slice(bytes).map_err(|error| AdapterError::Invalid(format!("the room's snapshot is not valid JSON: {error}")))?;
+        let base = snapshot
+            .base
+            .as_deref()
+            .map(|text| base64::engine::general_purpose::STANDARD.decode(text))
+            .transpose()
+            .map_err(|error| AdapterError::Invalid(format!("the room's snapshot holds a base that is not base64: {error}")))?;
+        if base.is_none() && (snapshot.version != 0 || snapshot.epoch != 0) {
+            return Err(AdapterError::Invalid(format!("the room's snapshot names version {} but carries no base", snapshot.version)));
+        }
+        let current = base.as_ref().map(|_| Current { version: snapshot.version, epoch: snapshot.epoch });
+        let memory = Memory { current, cabinet: snapshot.cabinet, base, journal: snapshot.journal };
+        Ok(Self { backing: Backing::Memory(memory), generation: 0 })
+    }
+}
+
+/// The portable form of [`Store::snapshot`]. Every field is optional so a future writer can extend
+/// it without refusing the old snapshots a page already has in its browser store.
+#[derive(Debug, Serialize, Deserialize)]
+struct Snapshot {
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    epoch: u64,
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    journal: Vec<JournalRecord>,
+    #[serde(default)]
+    cabinet: Option<CabinetCopy>,
+}
+
+/// Read a room directory's journal, oldest first. A torn last line is dropped: it was never
+/// acknowledged. Records are read as bytes, so a crash that tore the final record inside a
+/// multi-byte character loses that record instead of making the room unopenable.
+fn read_journal(dir: &Path) -> Result<Vec<JournalRecord>, AdapterError> {
+    let path = dir.join(JOURNAL);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error(&path, "read", error)),
+    };
+    let lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').filter(|line| !line.iter().all(u8::is_ascii_whitespace)).collect();
+    let last = lines.len().saturating_sub(1);
+    let mut records = Vec::with_capacity(lines.len());
+    for (index, line) in lines.into_iter().enumerate() {
+        let parsed = match std::str::from_utf8(line) {
+            Ok(line) => serde_json::from_str::<JournalRecord>(line).map_err(|error| format!("is corrupt: {error}")),
+            Err(error) => Err(format!("is not UTF-8: {error}")),
+        };
+        match parsed {
+            Ok(record) => records.push(record),
+            // Only the final line may be torn: the client was never told about it.
+            Err(_) if index == last => break,
+            Err(message) => {
+                return Err(AdapterError::Invalid(format!("{} line {} {message}", path.display(), index + 1)));
+            }
+        }
+    }
+    Ok(records)
 }
 
 /// Cut an incomplete final record off the journal, so the next append starts on a line boundary.

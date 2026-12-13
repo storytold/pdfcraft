@@ -31,5 +31,5 @@ serde_json = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Request", "RequestInit", "RequestMode", "Headers", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit", "WebSocket", "BinaryType", "CloseEvent"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Request", "RequestInit", "RequestMode", "Headers", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit", "WebSocket", "BinaryType", "CloseEvent", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbTransaction", "IdbTransactionMode", "IdbObjectStore", "DomException"] }
 js-sys = "0.3"

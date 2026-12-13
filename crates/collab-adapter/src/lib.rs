@@ -37,7 +37,8 @@
 //!   accepted; a remote entry comes back as the edit that shows it (increment 1.15). The room's
 //!   per-user Undo and Redo are new operations, never snapshots (increments 1.16 and 1.17).
 //! - [`store`] — the daemon's durable room state: `CURRENT`, the versioned base, `journal.jsonl`
-//!   and `CABINET`, replayed on open (increment 1.20).
+//!   and `CABINET`, replayed on open (increment 1.20). The same state can live in memory and
+//!   travel as one snapshot the page's shell stores in its browser (increment 1.35).
 //! - [`control`] — the daemon's commit lock and publication queue: a base is written and queued
 //!   under the lock, published after it, retried with the same key and rebuilt from `CURRENT` vs
 //!   `CABINET` on a restart (increment 1.20).
@@ -107,7 +108,7 @@ pub mod worker;
 pub mod worker_replica;
 
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
-pub use bridge::{BridgeRoom, PageReplica};
+pub use bridge::{BridgeRoom, PageReplica, SnapshotSink};
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
 pub use client::{ClientEvent, ClientTransport, JoinedChange, LinkStatus, PresenceValue, RoomClient};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
