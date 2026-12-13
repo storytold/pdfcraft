@@ -12506,7 +12506,7 @@ fn poster_labels_keep_the_page_number_when_printing_as_image() {
     let settings = print::Settings {
         pages: vec![2],
         layout: print::Layout::Poster { scale: 400.0, overlap: 18.0, cut_marks: false, labels: true },
-        raster: Some(print::Raster { dpi: 72.0, grayscale: false, colour: None }),
+        raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None }),
         ..Default::default()
     };
     let bytes = s.print_pdf(id, &settings).unwrap();
