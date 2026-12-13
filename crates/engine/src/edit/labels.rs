@@ -37,6 +37,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Edit attachment description",
     "Add bookmark",
     "Rename bookmark",
+    "Rename ink",
     "Delete bookmark",
     "Move bookmark",
     "Set bookmark destination",

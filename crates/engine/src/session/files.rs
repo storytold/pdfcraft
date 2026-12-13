@@ -234,8 +234,8 @@ impl Session {
         pdfcraft_edit::fix_hairlines(&mut cos, pages, settings).unwrap_or_default()
     }
 
-    /// What [`Edit::RenameInk`] would change in `id`, without changing the document; the
-    /// default (nothing) when the names are refused or the document isn't open for editing.
+    /// What [`Edit::RenameInk`] would change in `id`, without changing the document; an error
+    /// when the names are refused or the document isn't open for editing.
     pub fn count_ink_rename(&self, id: DocId, from: &str, to: &str) -> Result<pdfcraft_edit::InkRenamed, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;

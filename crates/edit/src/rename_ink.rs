@@ -138,7 +138,7 @@ pub fn rename_ink(doc: &mut Document, from: &str, to: &str) -> Result<InkRenamed
     report.alternates_differ = alternates_differ;
     report.complete = r.complete;
     for (at, obj) in r.work {
-        doc.set(at, obj);
+        doc.set_existing(at, obj)?;
     }
     Ok(report)
 }
@@ -179,12 +179,17 @@ impl<'d> Renamer<'d> {
         self.work.get(&at).cloned().unwrap_or_else(|| (*self.doc.get(at)).clone())
     }
 
-    /// A value as the file has it, through one reference.
-    fn original(&self, o: &Object) -> Object {
+    /// Run `f` on a value as the file has it, through one reference, without copying it.
+    fn resolved<R>(&self, o: &Object, f: impl FnOnce(&Object) -> R) -> R {
         match o {
-            Object::Ref(r) => (*self.doc.get(*r)).clone(),
-            other => other.clone(),
+            Object::Ref(r) => f(&self.doc.get(*r)),
+            other => f(other),
         }
+    }
+
+    /// The name `o` is, directly or through a reference.
+    fn name_bytes(&self, o: &Object) -> Option<Vec<u8>> {
+        self.resolved(o, |x| x.as_name().map(<[u8]>::to_vec))
     }
 
     /// Apply `f` to `obj`, or, when it is a reference, to the object it names (recorded as a
@@ -253,36 +258,35 @@ impl<'d> Renamer<'d> {
 
     /// The name or string `from`, directly or through a reference.
     fn is_from(&self, o: &Object) -> bool {
-        match self.original(o) {
+        self.resolved(o, |x| match x {
             Object::Name(n) => n == self.from,
             Object::String(s) => s.bytes == self.from,
             _ => false,
-        }
+        })
     }
 
     /// The family name of an alternate space: its name, or its array's first entry.
     fn family(&self, o: Option<&Object>) -> Option<Vec<u8>> {
-        match self.original(o?) {
-            Object::Name(n) => Some(n),
-            Object::Array(a) => a.first().map(|f| self.original(f)).and_then(|f| f.as_name().map(<[u8]>::to_vec)),
+        self.resolved(o?, |x| match x {
+            Object::Name(n) => Some(n.clone()),
+            Object::Array(a) => a.first().and_then(|f| self.name_bytes(f)),
             _ => None,
-        }
+        })
     }
 
     /// The inks a `Separation` or `DeviceN` array names, and whether it is a `Separation`;
     /// `None` for any other array.
     fn ink_space(&self, items: &[Object]) -> Option<(bool, Vec<Vec<u8>>)> {
-        let family = self.original(items.first()?);
-        let separation = match family.as_name()? {
+        let separation = match self.name_bytes(items.first()?)?.as_slice() {
             b"Separation" => true,
             b"DeviceN" => false,
             _ => return None,
         };
-        let names = match self.original(items.get(1)?) {
-            Object::Name(n) => vec![n],
-            Object::Array(a) => a.iter().filter_map(|n| self.original(n).as_name().map(<[u8]>::to_vec)).collect(),
+        let names = self.resolved(items.get(1)?, |x| match x {
+            Object::Name(n) => vec![n.clone()],
+            Object::Array(a) => a.iter().filter_map(|n| self.name_bytes(n)).collect(),
             _ => Vec::new(),
-        };
+        });
         Some((separation, names))
     }
 
@@ -314,7 +318,7 @@ impl<'d> Renamer<'d> {
         self.report.spaces = self.report.spaces.saturating_add(1);
         self.from_alternates.extend(alternate);
         let mut changed = match items.get_mut(1) {
-            Some(name) if self.original(name).as_name().is_some() => self.entry(name),
+            Some(name) if self.name_bytes(name).is_some() => self.entry(name),
             Some(names) => self.through(names, Self::entries),
             None => false,
         };
@@ -336,7 +340,7 @@ impl<'d> Renamer<'d> {
     /// One ink name, given directly or through a reference. A reference is replaced by the new
     /// name itself, so an indirect name object that other spaces may share is never rewritten.
     fn entry(&self, e: &mut Object) -> bool {
-        if self.original(e).as_name() != Some(self.from) {
+        if self.name_bytes(e).as_deref() != Some(self.from) {
             return false;
         }
         *e = Object::Name(self.to.to_vec());
@@ -405,7 +409,7 @@ impl<'d> Renamer<'d> {
     fn reorder(&mut self, obj: &mut Object) -> bool {
         let Object::Array(order) = obj else { return false };
         // An entry may be an indirect name: compare what it names, as [`Renamer::entry`] does.
-        let names: Vec<Option<Vec<u8>>> = order.iter().map(|o| self.original(o).as_name().map(<[u8]>::to_vec)).collect();
+        let names: Vec<Option<Vec<u8>>> = order.iter().map(|o| self.name_bytes(o)).collect();
         let is = |n: &Option<Vec<u8>>, want: &[u8]| n.as_deref() == Some(want);
         if !names.iter().any(|n| is(n, self.from)) {
             return false;
@@ -490,6 +494,86 @@ mod tests {
         assert!(mentions(&d, b"Silver") >= 6, "{done:?}");
         assert!(done.spaces >= 3 && done.objects >= 2 && done.complete && !done.merged && done.refused == 0, "{done:?}");
         assert_eq!(get(&d, 6), get(&doc(&[TINT]), 1), "tint transforms are kept");
+    }
+
+    #[test]
+    fn an_object_whose_header_has_another_generation_than_the_xref_is_still_renamed() {
+        // Object 3's header and the page's reference say generation 1; the xref row says 0.
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [4 0 R] /Count 1 >>",
+            "[/Separation /Gold /DeviceCMYK << /FunctionType 2 /Domain [0 1] /N 1 >>]",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /CS0 3 1 R >> >> >>",
+        ];
+        let mut out = b"%PDF-1.7
+"
+        .to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            let generation = u32::from(i == 2);
+            out.extend_from_slice(
+                format!(
+                    "{} {generation} obj
+{o}
+endobj
+",
+                    i + 1
+                )
+                .as_bytes(),
+            );
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!(
+                "xref
+0 {}
+0000000000 65535 f 
+",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        for o in offsets {
+            out.extend_from_slice(
+                format!(
+                    "{o:010} 00000 n 
+"
+                )
+                .as_bytes(),
+            );
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+                objs.len() + 1
+            )
+            .as_bytes(),
+        );
+        let mut d = Document::open(Arc::new(out)).unwrap();
+        let before = mentions(&d, b"Gold");
+        let done = rename_ink(&mut d, "Gold", "Silver").unwrap();
+        assert_eq!(before, 1, "the space is reachable before the rename");
+        assert_eq!((mentions(&d, b"Gold"), mentions(&d, b"Silver")), (0, 1), "{done:?}");
+        let page = get(&d, 4);
+        let space = page
+            .as_dict()
+            .and_then(|p| p.get(b"Resources"))
+            .and_then(Object::as_dict)
+            .and_then(|r| r.get(b"ColorSpace"))
+            .and_then(Object::as_dict)
+            .and_then(|c| c.get(b"CS0"))
+            .cloned();
+        let named = space
+            .and_then(|r| r.as_ref())
+            .map(|r| d.get(r))
+            .is_some_and(|o| o.as_array().is_some_and(|a| a.get(1).and_then(Object::as_name) == Some(b"Silver".as_slice())));
+        assert!(named, "the page's reference still reaches the renamed space");
     }
 
     #[test]
