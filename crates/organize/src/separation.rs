@@ -68,7 +68,8 @@ pub(crate) fn copy_info(
             out.set(k.clone(), copy(v)?);
             continue;
         }
-        let copies: Vec<ObjRef> = if repeat {
+        let is_list = src.resolve(v).as_array().is_some();
+        let copies: Vec<ObjRef> = if repeat && is_list {
             vec![this]
         } else {
             let mut seen = HashSet::new();

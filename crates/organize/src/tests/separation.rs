@@ -229,3 +229,30 @@ fn a_bookmark_naming_the_other_alias_of_a_page_still_follows_it() {
     assert_eq!(marks.len(), 1);
     assert_eq!(marks[0].page, Some(0));
 }
+
+#[test]
+fn a_page_with_two_accepted_generations_is_not_counted_as_two_pages_copied() {
+    // Two pages; the first is named by two generations. Copying only it must not look like a
+    // whole-document copy that keeps the bookmark of the page left behind.
+    let mut objects = plate_objects(false);
+    objects[0] = "<< /Type /Catalog /Pages 2 0 R /Outlines 15 0 R >>".into();
+    objects[1] = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into();
+    objects.push("<< /Type /Outlines /First 16 0 R /Last 16 0 R /Count 1 >>".into());
+    objects.push("<< /Title (Left behind) /Parent 15 0 R /Dest [4 0 R /Fit] >>".into());
+    let src = with_header_generation(&objects, 3);
+    let mut dst = plates(false);
+    insert_file_pages(&mut dst, &src, "src", &[0], 0, FieldConflicts::default()).unwrap();
+    assert!(bookmarks(&dst).iter().all(|b| b.page.is_some()), "no bookmark without a page");
+}
+
+#[test]
+fn a_list_that_is_not_an_array_stays_on_every_repeated_copy() {
+    let mut objects = plate_objects(false);
+    objects[1] = objects[1].replace("[3 0 R", "[3 0 R 3 1 R");
+    objects[2] = objects[2].replace("/Pages [3 0 R 4 0 R 5 0 R 6 0 R]", "/Pages 5");
+    let doc = with_header_generation(&objects, 3);
+    let out = full_roundtrip(&extract_pages(&doc, &[0, 1]).unwrap());
+    for page in 0..2 {
+        assert_eq!(separation(&out, page).unwrap().get(b"Pages"), Some(&Object::Int(5)), "page {page}");
+    }
+}
