@@ -4488,6 +4488,36 @@ fn redacting_an_xfa_field_drops_the_xfa_packet_so_its_value_cannot_survive() {
     assert!(cat.get(b"NeedsRendering").is_none(), "/NeedsRendering is cleared");
 }
 
+/// A laid-out XFA text field whose text runs onto page 2 holds its whole value in a widget on
+/// page 1 that draws none of it (`/PCXfaPageText`). A mark over its lines on page 2 doesn't reach
+/// that widget, and the XFA that would lay the text out again goes: the widget is baked into
+/// page 1 and the field goes with its value, so the text under the mark is nowhere in the file.
+#[test]
+fn redacting_the_lines_of_an_xfa_field_that_runs_onto_the_next_page_takes_its_value_too() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm 7 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [9 0 R] >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 250 Td (Row one) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Fields [9 0 R] /XFA [(template) 12 0 R] /PCXfaLayout << /Pages 2 /Fields 1 >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 10 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (notes) /V (Row one SECRET-PAGE-TWO) /Rect [10 0 290 260] /P 3 0 R /F 4 /PCXfaPageText true /AP << /N 11 0 R >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (SECRET-PAGE-TWO) Tj ET"),
+        stream("/Subtype /Form /BBox [0 0 280 260]", b"0 0 280 260 re S"),
+        stream("", b"<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"/>"),
+    ];
+    let mut doc = pdf(objs);
+    mark(&mut doc, 1, &[[5.0, 90.0, 120.0, 115.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.xfa_removed, "{r:?}");
+    assert!(pdfcraft_forms::fields(&doc).is_empty(), "{:?}", pdfcraft_forms::fields(&doc));
+    assert!(content(&doc, 0).contains("Do"), "the widget's box is page content: {}", content(&doc, 0));
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!bytes.windows(15).any(|w| w == b"SECRET-PAGE-TWO"), "the redacted text survived in the field's value");
+}
+
 #[test]
 fn replies_to_a_redacted_comment_go_with_it() {
     // #2659: a highlight under the mark has a reply placed elsewhere, and that reply a reply of

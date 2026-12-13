@@ -809,6 +809,16 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
+    // 3. (cont.) A text field of a laid-out XFA form whose text runs onto the next page
+    // (`PAGE_TEXT_KEY`) holds its whole value in a widget cut at the first page break, so a mark
+    // over its lines on a later page doesn't reach the widget. The XFA goes below (3b), and with it
+    // what lays that text out: the widget, which draws no text, is baked into its page and the
+    // field goes, value and all, as Convert to a static form does.
+    if pdfcraft_xfa::xfa_shape(doc).is_some() {
+        let n = pdfcraft_model::pages(doc).len();
+        pdfcraft_edit::flatten_marked_widgets(doc, &(0..n).collect::<Vec<_>>(), pdfcraft_xfa::PAGE_TEXT_KEY)?;
+    }
+
     // 3a. A tagged PDF's structure tree still points at the removed comments and widgets
     // (`/OBJR`, #2874): drop those references, or a full rewrite keeps them reachable, the
     // comment text and the field value included. Widgets of a removed field on other pages count.
