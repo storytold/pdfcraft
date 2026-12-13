@@ -445,7 +445,7 @@ impl Page<'_> {
     /// rim. Along the right side, over every row between the top and bottom strokes (along the
     /// bottom, every column between the left and right sides), ink runs inward from the
     /// rim's inner edge to the same depth to within [`RAGGED`], the [`RAGGED`] rows at each
-    /// end excepted as ragged corners and the rows beyond them at the far end allowed deeper
+    /// end allowed thinner but not bare, a ragged corner, and the rows beyond them at the far end allowed deeper
     /// where this side's shadow runs into the other's, over no more than that side's own
     /// depth; the side is solid at both corners, with ink in its outer [`RAGGED`] + 1 columns
     /// on every row of the top stroke and of the bottom stroke; and none of the band lies on
@@ -527,7 +527,8 @@ impl Page<'_> {
         out
     }
 
-    /// Every checkbox on the page, top to bottom.
+    /// Every checkbox on the page, in the order of the rows their top runs were found on
+    /// (a walked-up top may lie a few rows above the one found before it).
     fn squares(&self, limits: &Limits) -> Vec<Square> {
         let mut found: Vec<Square> = Vec::new();
         for y in 0..self.h {
@@ -548,7 +549,7 @@ impl Page<'_> {
                 // stops at the first whose bottom lies above it (CodeRabbit on #9805: a page
                 // of thousands of boxes made the scan quadratic). The walk up a thick top
                 // puts a square's top at most a stroke and the ragged margin above the run it
-                // was found on, so the stop allows that much more.
+                // was found on, so the stop allows that much more, and a row to spare.
                 let reaches = |s: &Square| s.y0 + limits.max_side + limits.max_thick + 2 * RAGGED + 1 > y;
                 if len < limits.min_side || len > limits.max_side || found.iter().rev().take_while(|s| reaches(s)).any(|s| s.contains_about(start, y))
                 {
