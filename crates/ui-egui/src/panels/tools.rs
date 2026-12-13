@@ -12,6 +12,7 @@ use craft::ui::contract::{
 use craft::ui::display::Badge;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
+use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use egui::Color32;
@@ -191,10 +192,10 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         return;
     }
     if let Availability::Planned(m) = g.availability {
-        caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today.")), false);
+        Notice::new(Tone::Info, format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today."))).show(ui);
     }
     if g.id == "measure" {
-        crate::measure_ui::panel(app, ui);
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));
         return;
     }
     // Add a stamp: the palette.
