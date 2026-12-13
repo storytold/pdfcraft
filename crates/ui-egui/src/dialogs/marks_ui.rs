@@ -473,6 +473,8 @@ const BOX_NAMES: [&str; 6] =
     ["Left Header Text", "Center Header Text", "Right Header Text", "Left Footer Text", "Center Footer Text", "Right Footer Text"];
 
 const BATES_KEYS: [&str; 4] = ["bates.digits", "bates.start", "bates.prefix", "bates.suffix"];
+/// Whether the dialog shows the Bates row: set when it opens with a Bates number in a box, or one is inserted.
+const BATES_SHOWN: &str = "bates.shown";
 
 /// Strips Bates token delimiter characters (`#`, `<`, `>`) from a prefix or suffix.
 fn sanitize_bates_affix(text: &str) -> String {
@@ -727,6 +729,9 @@ fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFiel
             f.set("page_format", FieldValue::Text(d.page_format.to_string()));
             f.set("date_format", FieldValue::Text(d.date_format.to_string()));
             f.set("hf.start", FieldValue::Int(i64::from(d.hf.start_number)));
+            // The Bates row stands only while a box holds a Bates number (Bates numbering, or Insert Bates Number), so the
+            // plain header and footer dialog keeps its height.
+            f.set(BATES_SHOWN, FieldValue::Bool(d.hf.text.iter().any(|t| t.contains("<<Bates"))));
             f.set("bates.digits", FieldValue::Int(d.bates_digits.clamp(1, 15) as i64));
             f.set("bates.start", FieldValue::Int(d.bates_start.clamp(1, 999_999) as i64));
             f.set("bates.prefix", FieldValue::Text(sanitize_bates_affix(&d.bates_prefix)));
@@ -1012,10 +1017,16 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             rows.push(Param::new("page_format", tl!("Page number format"), choice(list(&PAGE_FORMATS), "0")));
             rows.push(Param::new("date_format", tl!("Date format"), choice(list(&DATE_FORMATS), "0")).beside_previous());
             rows.push(Param::new("hf.start", tl!("Start page number"), ParamKind::int(Some(1), Some(999_999), 1)).beside_previous());
-            rows.push(Param::new("bates.digits", tl!("Digits"), ParamKind::int(Some(1), Some(15), 6)));
-            rows.push(Param::new("bates.start", tl!("Start"), ParamKind::int(Some(1), Some(999_999), 1)).beside_previous());
-            rows.push(Param::new("bates.prefix", tl!("Prefix"), ParamKind::text("")).field_chars(8).beside_previous());
-            rows.push(Param::new("bates.suffix", tl!("Suffix"), ParamKind::text("")).field_chars(8).beside_previous());
+            rows.push(Param::new("bates.digits", tl!("Digits"), ParamKind::int(Some(1), Some(15), 6)).visible_when(BATES_SHOWN, true));
+            rows.push(
+                Param::new("bates.start", tl!("Start"), ParamKind::int(Some(1), Some(999_999), 1)).beside_previous().visible_when(BATES_SHOWN, true),
+            );
+            rows.push(
+                Param::new("bates.prefix", tl!("Prefix"), ParamKind::text("")).field_chars(8).beside_previous().visible_when(BATES_SHOWN, true),
+            );
+            rows.push(
+                Param::new("bates.suffix", tl!("Suffix"), ParamKind::text("")).field_chars(8).beside_previous().visible_when(BATES_SHOWN, true),
+            );
             rows.push(Param::new("shrink", tl!("Shrink the page content to make room for the header and footer"), ParamKind::bool(false)));
         }
         MarkKind::Watermark => {
@@ -1632,6 +1643,9 @@ impl PdfCraftApp {
                 fields.set(box_key.clone(), FieldValue::Text(text.clone()));
                 if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
                     dialog.set_field(box_key, FieldValue::Text(text));
+                    if action == "insert.bates" {
+                        dialog.set_field(BATES_SHOWN, FieldValue::Bool(true));
+                    }
                 }
             }
         }

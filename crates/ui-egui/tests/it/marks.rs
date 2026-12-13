@@ -868,6 +868,21 @@ fn update_previews_the_page_without_the_marks_it_replaces() {
 /// Verifies that the Bates numbering controls in the Header & Footer dialog configure digit
 /// zero-padding, start number, prefix, and suffix, insert and update the Bates token in the
 /// target box, and render zero-padded Bates numbers onto the document pages (#4853).
+/// The plain header and footer dialog keeps its height: the Bates row stands only once a box holds a Bates number.
+#[test]
+fn bates_row_shows_only_with_a_bates_number() {
+    let mut h = harness();
+    assert!(h.execute("edit.header_footer"));
+    h.steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Prefix").is_none(), "no Bates row without a Bates number");
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, BOX_LABELS[3]).click();
+    h.steps(2);
+    h.get_by_label("Insert Bates Number").click();
+    h.steps(2);
+    assert_eq!(fields(&h, MarkKind::HeaderFooter).text("hf.text.3"), Some("<<Bates Number#6#1##>>"));
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Prefix");
+}
+
 #[test]
 fn bates_numbering_dialog_configures_digits_and_padding() {
     let mut h = harness();
@@ -905,7 +920,7 @@ fn bates_numbering_dialog_configures_digits_and_padding() {
     h.steps(1);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Suffix").type_text("-CONF");
     h.steps(2);
-    h.get_by_label(BOX_LABELS[3]).click();
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, BOX_LABELS[3]).click();
     h.steps(2);
     h.get_by_label("Insert Bates Number").click();
     h.steps(2);
