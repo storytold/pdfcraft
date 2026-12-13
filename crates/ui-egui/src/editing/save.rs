@@ -229,6 +229,13 @@ impl PdfCraftApp {
             }
             return false;
         }
+        if let Some(saved) = self.save_to_host(ctx, id, &name, target) {
+            let then = if saved { pending.after.take() } else { pending.failed.take() };
+            if let Some(then) = then {
+                then(self, ctx);
+            }
+            return saved;
+        }
         if target == SaveTarget::InPlace
             && let Some(path) = path
         {
@@ -252,6 +259,22 @@ impl PdfCraftApp {
         pending.browser = Some(BrowserSave { ticket, bytes });
         self.pending_save = Some(pending);
         false
+    }
+
+    /// Deliver through a connected embedding page; `None` leaves an unhosted save to the picker.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
+        self.host_save.as_ref()?;
+        let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
+        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+        match result {
+            Ok(()) if target == SaveTarget::Copy => Some(true),
+            Ok(()) => Some(self.finish_save(ctx, id, bytes, None)),
+            Err(e) => {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", name), ("e", &e)]);
+                Some(false)
+            }
+        }
     }
 
     /// The browser's save picker answered: where the bytes went, a failure or a cancel.
@@ -475,6 +498,11 @@ impl PdfCraftApp {
                 return false;
             }
         };
+        // Windows: a tab opened from an attachment keeps its parent's Mark-of-the-Web (#7888).
+        #[cfg(not(target_arch = "wasm32"))]
+        if !to_page {
+            self.mark_written_from(id, dest);
+        }
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
