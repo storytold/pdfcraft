@@ -952,20 +952,24 @@ fn type3_glyph_byte_limits_leave_honest_metrics() {
 }
 
 /// A Type 3 font's glyph descriptions are paid for from the allowance its metrics are read within,
-/// each what it decodes to: one the allowance can't pay for is left unread, and the metrics say so.
+/// each what it decodes to or what its encoded bytes cost to read, whichever is more: one the
+/// allowance can't pay for is left unread, and the metrics say so.
 #[test]
 fn type3_glyph_boxes_are_paid_for_from_the_allowance() {
     let mut doc = Document::new_empty();
     let procs = ["1 0 0 -20 1 300 d1", "1 0 0 0 1 400 d1"];
     let f = type3(&mut doc, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0, 0, 0, 0], &procs);
-    let cost: usize = procs.iter().map(|p| p.len()).sum();
+    let paid: Vec<usize> = procs.iter().map(|p| p.len().max(Stream::flate(Dict::new(), p.as_bytes()).raw.len())).collect();
+    let cost: usize = paid.iter().sum();
     let whole = Metrics::from_dict(&doc, &f);
     assert!(!whole.past_allowance);
     assert_eq!((whole.ascent, whole.descent), (400.0, -20.0));
     let mut budget = DecodeBudget::new(cost, 0);
     assert_eq!(Metrics::from_dict_within(&doc, &f, &mut budget), whole);
     assert_eq!(budget.remaining(), 0);
-    let m = Metrics::from_dict_within(&doc, &f, &mut DecodeBudget::new(cost - 1, 0));
+    // A byte short of what the second description decodes to once the first is paid for.
+    let short = paid[0] + procs[1].len() - 1;
+    let m = Metrics::from_dict_within(&doc, &f, &mut DecodeBudget::new(short, 0));
     assert!(m.past_allowance, "a byte short, the second description is left unread");
 }
 
