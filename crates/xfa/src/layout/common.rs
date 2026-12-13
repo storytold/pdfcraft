@@ -183,6 +183,18 @@ pub(super) fn divide(item: Item, cut: f64) -> (Option<Item>, Option<Item>) {
             }
         }
         Item::Polygon { points, color } => {
+            // A polygon ending on the cut, or within the fill arm's tolerance of it, is whole on one
+            // side; clipping it would leave a zero-area piece, and a page, on the other.
+            let (top, bottom) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+            if points.is_empty() {
+                return (None, None);
+            }
+            if bottom <= cut + 0.01 {
+                return (Some(Item::Polygon { points, color }), None);
+            }
+            if top >= cut - 0.01 {
+                return (None, Some(Item::Polygon { points, color }));
+            }
             let part = |above: bool| {
                 let points = stroke::clip_polygon(&points, cut, above);
                 (!points.is_empty()).then_some(Item::Polygon { points, color })

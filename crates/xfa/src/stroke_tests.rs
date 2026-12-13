@@ -290,3 +290,21 @@ fn a_dashed_square_keeps_its_pattern_on_each_side() {
         assert!(drawn.iter().all(|l| l.4 == dash && l.5 == Cap::Butt), "{stroke}: {drawn:?}");
     }
 }
+
+/// The pages a 1440pt box with `edge` takes on 720pt content areas.
+fn pages_of_tall_box(edge: &str) -> usize {
+    let draw = format!(r#"<draw name="r" x="0pt" y="0pt" w="100pt" h="1440pt"><value><rectangle><edge {edge}/></rectangle></value></draw>"#);
+    let xdp = form(&draw).replace(r#" w="540pt" h="720pt">"#, r#" w="540pt">"#);
+    layout_xml(&xdp).unwrap().pages.len()
+}
+
+/// A shaded box ending exactly on a page cut takes the pages a plain one does: the points on
+/// the cut belong to the page above, not to a zero-area piece on the next.
+#[test]
+fn a_shaded_box_ending_on_a_page_cut_adds_no_page() {
+    let plain = pages_of_tall_box(r#"stroke="solid" thickness="2pt""#);
+    assert_eq!(plain, 2, "a 1440pt box fills two 720pt pages");
+    for stroke in ["etched", "embossed", "raised", "lowered"] {
+        assert_eq!(pages_of_tall_box(&format!(r#"stroke="{stroke}" thickness="2pt""#)), plain, "{stroke}");
+    }
+}
