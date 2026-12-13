@@ -6959,3 +6959,34 @@ clean, wasm32 checks of the adapter and `pdfcraft-web --features collab`, `cargo
 `origin/main` `80acbd070` is `0` behind; `.github` and the `bd573ed6` pin are untouched.
 Next: draw the room's events in the page window (`DocView` attach and `room_tick`), then the pin
 move when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.32: the room's events in the page window (2026-12-13)
+
+`crates/collab-adapter/src/page_client.rs` adds `ClientRoom`: the join's base opens a `PdfAdapter`,
+its tail is replayed into it, `Applied` becomes `window_edit_of` + `apply` queued for the window,
+`Published`/`Idle`/`conflict` become `SaveAnswer`s the Save path reads, `Refused`/`Resolved`/
+`Closed` (`ClientLink::Down { reason }`) are surfaced; as a `Replica` it refuses a viewer before the
+wire and makes Undo/Redo new operations.
+
+The window: `DocView::attach_client`/`client_room` (also in `has_room`, `with_room_replica`,
+`can_step`), `PdfCraftApp::attach_page_client` and `page_client_tick` — the client is ticked until
+`Joined`, then attached to a document already holding the committed bytes (no reload) or the base
+opens as the room's document; `room_tick` applies `take_edits` and feeds `PresenceView` with the
+role and link (a close frame's reason shows as `Sync error: … session revoked`). File › Save at
+`InPlace` is the room's commit; a viewer reads `View only`. The web shell builds `ClientRoom` from
+`?room=`/`#ticket=`/`?role=` and the window ticks it (the 100 ms console pump is gone); a room page
+takes its document from the room, not `?file=`.
+
+Tests: ui-egui `tests/it/page_client.rs` 3/3 on the real daemon listener — a second editor's note
+reaches the first window without a reload, a revoke shows its reason, a viewer's edit is refused,
+a window without a client is single-user; four unit cases pin the join/tail fold, applied edit,
+viewer gate and close reason. Adapter 121/121, ui-egui `it` 1745/1745 (9 ignored), daemon 26/26.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD_JOBS=4`,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, clippy adapter and ui-egui
+`-D warnings`, `wasm32` check of `pdfcraft-web --features collab`, `xtask layers` 41 crates (a
+listed dev edge lets the window test start the daemon); the fork-CI dispatch still answers `422`
+(Actions disabled, known item). Drift `origin/main` 0 behind, clean `merge-tree`; `.github` and the
+`bd573ed6` pin untouched.
+
+Next: the pin move when `craft-libs#8139` lands (still OPEN), then the remote caret.

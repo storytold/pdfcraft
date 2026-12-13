@@ -1097,3 +1097,46 @@ pin are untouched.
 
 Next: draw the room's events in the page window (`DocView` attach and `room_tick`), then the pin
 move when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.32: the room's events in the page window (2026-12-13)
+
+The client (1.31) pumped the daemon's frames and the window drew none of them. This increment is
+the seam: the page's document is now the room's copy, and every accepted change is an edit the
+window applies, so a peer's write shows up without a reload.
+
+- `crates/collab-adapter/src/page_client.rs` — `ClientRoom` holds `RoomClient<Box<dyn
+  ClientTransport>>` and the window's `PdfAdapter`. The join's base opens that copy and its tail is
+  replayed into it; `Applied` becomes `window_edit_of` + `apply`, and the edit waits for the
+  window in `take_edits`. `Published`/`Idle`/a `conflict` become `SaveAnswer`s the Save path reads;
+  `Resolved` and `Refused` are surfaced; `Closed { reason }` sets `ClientLink::Down { reason }`.
+  The type is a `Replica`: a viewer's `submit`/`commit` is refused before the wire (the daemon
+  refuses it again), and Undo/Redo submit the inverse/forward change as new operations. Text
+  properties travel whole-string here, matching the room loop (no `Texts` session on this side).
+- `crates/ui-egui`: `DocView::attach_client`/`client_room`; `has_room`, `with_room_replica` and
+  `can_step` include the client so the window's edit path and Save go through it.
+  `PdfCraftApp::attach_page_client` holds it until `Joined`, then `attach_joined_client` attaches
+  to a document already holding the committed bytes (no reload) or opens the base as the room's
+  document; `page_room_tick` ticks the client each frame, applies `take_edits` through
+  `apply_remote_edit`, writes the conflict, and feeds `PresenceView` with the role and the link
+  (`Connecting`/`Live`/the close reason). File › Save at `InPlace` is the room's commit; a viewer
+  reads `View only` and does not commit. Without `?room=` no client exists and the window is the
+  single-user editor it was.
+- `apps/pdfcraft-web`: `client_from_window()` builds the `ClientRoom` from `?room=`, `#ticket=`
+  and `?role=`; the window ticks it, so the old 100 ms console pump is gone. A room page takes its
+  document from the room's base, not `?file=`; `?name=` names the tab and `?author=` the actor.
+
+Tests: `crates/ui-egui/tests/it/page_client.rs` drives the real daemon listener behind a
+`tungstenite` `ClientTransport`: a second editor's note reaches the first window's open document
+(annotation present, version counted), a revocation closes the socket and the participants row
+shows `Sync error: … session revoked`, a viewer's edit is refused and the document unchanged, and
+a window without a client stays single-user. Four unit cases in `page_client.rs` pin the join/tail
+fold, the applied edit, the viewer gate and the close reason.
+
+Gate on `agents`: fmt, `metadata --locked`, adapter 121/121, ui-egui `it` 1745/1745 (9 ignored,
+`--features collab`), clippy adapter and ui-egui `-D warnings`, `wasm32` check of `pdfcraft-web
+--features collab`, `cargo xtask layers` 41 crates (the daemon joins the test graph as a listed
+dev edge; the product graph is unchanged). `.github` and the `bd573ed6` pin are untouched; drift
+`origin/main` is 0 behind with a clean merge.
+
+Next: the pin move when `craft-libs#8139` lands (still OPEN), then the remote caret
+(`accessibility-panel`).
