@@ -905,7 +905,7 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             );
             rows.push(
                 Param::new("wm.font", tl!("Font:"), choice(FACES.iter().map(|(id, f)| ((*id).to_string(), f.label().to_string())), "helvetica"))
-                    .enabled_when("source", "text"),
+                    .visible_when("source", "text"),
             );
             rows.push(Param::new("wm.fit", tl!("Fit to page"), ParamKind::bool(true)).enabled_when("source", "text"));
             rows.push(Param::number("wm.size", tl!("Size"), 72.0, 1.0, 0).bounds(Some(6.0), Some(300.0)).enabled_when("wm.fit", false));
