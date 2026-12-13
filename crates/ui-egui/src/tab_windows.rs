@@ -2948,6 +2948,26 @@ mod native {
         }
 
         #[test]
+        fn each_print_switch_alone_updates_the_other_window() {
+            let mut root = app();
+            let mut child = PdfCraftApp::for_unit_tests();
+            child.initialize_window_preferences(&root);
+            child.print_draft.range = "2-4".into();
+            let mut settings = serde_json::to_value(root.settings_snapshot()).unwrap();
+            let print = settings["print"].as_object().unwrap().clone();
+            for (key, value) in print {
+                if let serde_json::Value::Bool(on) = value {
+                    settings["print"][&key] = serde_json::Value::Bool(!on);
+                    root.apply_settings(&serde_json::from_value(settings.clone()).unwrap());
+                    assert_ne!(root.settings_snapshot().print, child.settings_snapshot().print, "{key}");
+                    child.sync_window_preferences(&root);
+                    assert_eq!(root.settings_snapshot().print, child.settings_snapshot().print, "{key}");
+                    assert_eq!(child.print_draft.range, "2-4");
+                }
+            }
+        }
+
+        #[test]
         fn window_preferences_follow_saved_switches_except_local_panels() {
             // Exercise every switch in the preference schema, including newly added ones.
             let mut root = app();

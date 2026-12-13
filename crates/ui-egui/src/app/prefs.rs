@@ -136,10 +136,8 @@ impl PdfCraftApp {
         self.preferences(true)
     }
 
-    /// The same schema supplies window defaults. The live engine, reopen list and stamp
-    /// library never need to be serialized to give a document window its preferences.
-    fn preferences(&self, persist: bool) -> PdfCraftSettings {
-        let layout = settings::Layout {
+    fn layout_preferences(&self, persist: bool) -> settings::Layout {
+        settings::Layout {
             reopen_last_session: Some(self.reopen_last_session),
             restore_last_view: Some(self.restore_last_view),
             last_views: persist.then(|| json_text(&self.last_views_to_save())).flatten(),
@@ -161,7 +159,36 @@ impl PdfCraftApp {
             combine_view: Some(self.combine_view.as_str().to_string()),
             combine_zoom: Some(self.combine_zoom),
             organize_zoom: Some(self.organize_zoom),
-        };
+        }
+    }
+
+    fn print_preferences(&self) -> settings::Print {
+        let d = &self.print_draft;
+        let size = d.paper_size();
+        settings::Print {
+            print_custom_papers: json_text(&d.custom_papers),
+            // Canonical names survive changes to the order of PAPERS and do not depend on UI
+            // language; a custom paper is stored by the name it was given.
+            print_paper: (d.paper < d.paper_count()).then(|| d.paper_name().to_string()),
+            print_paper_size: Some([size.0, size.1]),
+            print_paper_overridden: Some(d.paper_overridden),
+            print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
+            duplex: Some(print_names::duplex(d.duplex).to_string()),
+            grayscale: Some(d.grayscale),
+            collate: Some(d.collate),
+            custom_scale: Some(d.custom_scale),
+            size: Some(print_names::size_mode(d.size).to_string()),
+            comments_forms: Some(print_names::content(d.content).to_string()),
+            binding: Some(print_names::binding(d.binding).to_string()),
+            as_image: Some(d.as_image),
+            dpi: Some(d.dpi),
+        }
+    }
+
+    /// The same schema supplies window defaults. The live engine, reopen list and stamp
+    /// library never need to be serialized to give a document window its preferences.
+    fn preferences(&self, persist: bool) -> PdfCraftSettings {
+        let layout = self.layout_preferences(persist);
         let print = self.print_preferences();
         let behavior = settings::Behavior {
             default_page_gaps: Some(self.view_defaults.page_gaps),
@@ -385,29 +412,6 @@ impl PdfCraftApp {
     fn apply_session(&mut self, s: &settings::Session) {
         let value = parsed(&s.last_session).unwrap_or(serde_json::Value::Null);
         self.last_session = craft::platform::session::Session::from_json(&value);
-    }
-
-    fn print_preferences(&self) -> settings::Print {
-        let d = &self.print_draft;
-        let size = d.paper_size();
-        settings::Print {
-            print_custom_papers: json_text(&d.custom_papers),
-            // Canonical names survive changes to the order of PAPERS and do not depend on UI
-            // language; a custom paper is stored by the name it was given.
-            print_paper: (d.paper < d.paper_count()).then(|| d.paper_name().to_string()),
-            print_paper_size: Some([size.0, size.1]),
-            print_paper_overridden: Some(d.paper_overridden),
-            print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
-            duplex: Some(print_names::duplex(d.duplex).to_string()),
-            grayscale: Some(d.grayscale),
-            collate: Some(d.collate),
-            custom_scale: Some(d.custom_scale),
-            size: Some(print_names::size_mode(d.size).to_string()),
-            comments_forms: Some(print_names::content(d.content).to_string()),
-            binding: Some(print_names::binding(d.binding).to_string()),
-            as_image: Some(d.as_image),
-            dpi: Some(d.dpi),
-        }
     }
 
     /// The Print dialog's papers, each printer's setup and the choices it keeps (#2001).

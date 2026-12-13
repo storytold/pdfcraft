@@ -105,23 +105,7 @@ impl PdfCraftApp {
         copy_fields!(current, other;
             engine, strategy, output_mode, auto_rotate, deskew, denoise, binarize, skip_text_files, skip_text_pages, force_ocr,
         );
-        let (current, other) = (&self.print_draft, &source.print_draft);
-        if current.custom_papers != other.custom_papers
-            || current.papers.get(current.paper) != other.papers.get(other.paper)
-            || current.paper.checked_sub(current.papers.len()) != other.paper.checked_sub(other.papers.len())
-            || current.paper_size() != other.paper_size()
-            || current.paper_overridden != other.paper_overridden
-            || current.setups != other.setups
-            || current.duplex != other.duplex
-            || current.grayscale != other.grayscale
-            || current.collate != other.collate
-            || current.custom_scale != other.custom_scale
-            || current.size != other.size
-            || current.content != other.content
-            || current.binding != other.binding
-            || current.as_image != other.as_image
-            || current.dpi != other.dpi
-        {
+        if !self.print_draft.same_print_preferences(&source.print_draft) {
             self.apply_print(&source.print_preferences());
         }
     }

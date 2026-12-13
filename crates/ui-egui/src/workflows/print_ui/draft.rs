@@ -180,6 +180,28 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// Compare saved defaults without serializing printer setups or comparing window-local page selections.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn same_print_preferences(&self, other: &Self) -> bool {
+        self.custom_papers == other.custom_papers
+            && self.papers.get(self.paper) == other.papers.get(other.paper)
+            && self.paper.checked_sub(self.papers.len()) == other.paper.checked_sub(other.papers.len())
+            && self.paper_size() == other.paper_size()
+            && self.paper_overridden == other.paper_overridden
+            && self.setups == other.setups
+            && self.duplex == other.duplex
+            && self.collate == other.collate
+            && self.custom_scale == other.custom_scale
+            && self.size == other.size
+            && self.content == other.content
+            && self.binding == other.binding
+            // Compare the effective raster mode and the choices retained even when raster printing is off.
+            && self.raster() == other.raster()
+            && self.as_image == other.as_image
+            && self.grayscale == other.grayscale
+            && self.dpi == other.dpi
+    }
+
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
