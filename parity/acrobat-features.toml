@@ -3231,9 +3231,9 @@ tier = "P1"
 milestone = "M4"
 status = "shipped"
 commands = ["page.boxes"]
-tools = ["page_set_box"]
-evidence = ["crates/ui-egui/tests/it/pageboxes.rs::set_page_boxes_dialog_applies_margins_to_the_chosen_pages", "crates/organize/src/tests.rs::page_boxes_default_inherit_and_set"]
-notes = "crop/trim/bleed/art/media, margins in pt/in/mm, page ranges, preview; no Remove white margins yet"
+tools = ["page_set_box", "doc_info"]
+evidence = ["crates/ui-egui/tests/it/pageboxes.rs::set_page_boxes_dialog_applies_margins_to_the_chosen_pages", "crates/organize/src/tests.rs::page_boxes_default_inherit_and_set", "crates/automation/tests/it/automation.rs::doc_info_reports_the_five_page_boxes", "crates/automation/tests/it/doc_info_boxes.rs::doc_info_page_boxes_are_normalized_as_the_page_displays"]
+notes = "crop/trim/bleed/art/media, margins in pt/in/mm, page ranges, preview; doc_info reads the five boxes back for the pages named in box_pages (normalized and clipped as displayed; displayed-page coordinates as page_set_box takes them, and user space); no Remove white margins yet"
 
 [[feature]]
 id = "organize.crop-tool"
@@ -3956,8 +3956,8 @@ milestone = "M5"
 status = "shipped"
 commands = ["comment.attach"]
 tools = ["comment_add"]
-evidence = ["crates/annot/src/tests.rs::files_attach_as_comments", "crates/ui-egui/tests/it/comments.rs::attaching_a_file_as_a_comment", "crates/ui-egui/tests/it/comments.rs::comment_menu_rows_follow_permissions_and_run_their_action", "crates/ui-egui/tests/it/comments.rs::panel_and_card_actions_become_engine_edits", "crates/automation/tests/it/automation.rs::drawing_comments_through_tools", "crates/ui-egui/tests/it/comments.rs::add_comments_attach_file_places_an_icon_where_clicked"]
-notes = "All tools ▸ Add comments ▸ Attach file, or the quick toolbar's comment tools: click the page where the icon goes, then pick the file (#8172). Push pin, paperclip, graph or tag icon; the file is embedded and listed in the Attachments panel. The comment's menu, on the page and in the Comments panel, saves the file or opens a PDF in a new tab (#2565)"
+evidence = ["crates/annot/src/tests.rs::files_attach_as_comments", "crates/ui-egui/tests/it/comments.rs::attaching_a_file_as_a_comment", "crates/ui-egui/tests/it/comments.rs::comment_menu_rows_follow_permissions_and_run_their_action", "crates/ui-egui/tests/it/comments.rs::panel_and_card_actions_become_engine_edits", "crates/automation/tests/it/automation.rs::drawing_comments_through_tools", "crates/ui-egui/tests/it/comments.rs::add_comments_attach_file_places_an_icon_where_clicked", "crates/automation/tests/it/attachment_mime.rs::a_page_attachment_keeps_the_media_type_and_date_a_document_attachment_gets"]
+notes = "All tools ▸ Add comments ▸ Attach file, or the quick toolbar's comment tools: click the page where the icon goes, then pick the file (#8172). Push pin, paperclip, graph or tag icon; the file is embedded, with the media type and date a document attachment gets, and listed in the Attachments panel. The comment's menu, on the page and in the Comments panel, saves the file or opens a PDF in a new tab (#2565)"
 
 [[feature]]
 id = "comment.record-audio"
@@ -7613,8 +7613,8 @@ milestone = "M11"
 status = "partial"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
-evidence = ["crates/optimize/tests/it/optimize.rs::images_are_measured_where_drawn_and_downsampled", "crates/optimize/tests/it/optimize.rs::settings_choose_what_happens", "crates/optimize/tests/it/jpeg_color_transform.rs::optimize_keeps_the_colours_of_an_rgb_jpeg_whatever_its_colour_transform"]
-notes = "JPEG (quality steps) and ZIP; a JPEG is decoded with its colour transform (Adobe marker, else /ColorTransform), and one whose marker and /ColorTransform disagree is left as it is; no JPEG 2000"
+evidence = ["crates/optimize/tests/it/optimize.rs::images_are_measured_where_drawn_and_downsampled", "crates/optimize/tests/it/optimize.rs::settings_choose_what_happens", "crates/optimize/tests/it/jpeg_color_transform.rs::optimize_keeps_the_colours_of_an_rgb_jpeg_whatever_its_colour_transform", "crates/optimize/tests/it/optimize.rs::png_prediction_shrinks_resampled_images_and_their_masks_to_the_same_samples", "crates/optimize/tests/it/optimize.rs::with_a_predictor_a_zip_image_at_its_size_is_stored_again_only_when_smaller", "crates/automation/tests/it/automation.rs::image_samples_are_png_predicted_through_tools"]
+notes = "JPEG (quality steps) and ZIP; a JPEG is decoded with its colour transform (Adobe marker, else /ColorTransform), and one whose marker and /ColorTransform disagree is left as it is. ZIP output can be PNG-predicted (flate_predictor: off by default, png, or auto keeping the smaller), for colour and grey images, the soft masks resampled with them, and 1-bit Flate images; with a predictor, an 8-bit grey or RGB ZIP image is also stored again at its size, kept only if smaller. Not in the optimizer panel yet (automation only). No JPEG 2000"
 
 [[feature]]
 id = "optimize.mono-compression"
@@ -7889,8 +7889,8 @@ milestone = "M11"
 status = "partial"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
-evidence = ["crates/optimize/tests/it/optimize.rs::discards_and_clean_up", "crates/optimize/tests/it/optimize.rs::lzw_streams_become_flate_and_decode_to_the_same_bytes", "crates/optimize/tests/it/optimize.rs::a_page_drawn_from_lzw_streams_renders_the_same_after_conversion"]
-notes = "Two Clean Up options, as in Acrobat: unencoded streams are Flate-compressed, and LZW streams (content and image XObjects; EarlyChange 0 and 1, with or without a predictor, LZW anywhere in a filter chain) are decoded and stored with Flate instead, keeping the predictor and the filters after the LZW one; LZW data that doesn't decode cleanly is left as it is. Not yet: LZW inline images inside content streams."
+evidence = ["crates/optimize/tests/it/optimize.rs::discards_and_clean_up", "crates/optimize/tests/it/optimize.rs::lzw_streams_become_flate_and_decode_to_the_same_bytes", "crates/optimize/tests/it/optimize.rs::a_page_drawn_from_lzw_streams_renders_the_same_after_conversion", "crates/optimize/tests/it/optimize.rs::clean_up_predicts_unencoded_images_of_more_than_eight_bits_and_four_components"]
+notes = "Two Clean Up options, as in Acrobat: unencoded streams are Flate-compressed (an image XObject whose layout is known from direct entries PNG-predicted first under flate_predictor png or auto), and LZW streams (content and image XObjects; EarlyChange 0 and 1, with or without a predictor, LZW anywhere in a filter chain) are decoded and stored with Flate instead, keeping the predictor and the filters after the LZW one; LZW data that doesn't decode cleanly is left as it is. Not yet: LZW inline images inside content streams."
 
 [[feature]]
 id = "optimize.remove-invalid-links"
@@ -8459,6 +8459,18 @@ commands = ["print.dialog"]
 tools = ["doc_print"]
 evidence = ["crates/engine/src/tests.rs::printing_as_image_sends_pictures_instead_of_pages", "crates/ui-egui/tests/it/print.rs::print_as_image_is_an_advanced_choice_that_saves_pictures", "crates/automation/tests/it/automation.rs::doc_print_as_image", "crates/automation/src/printing.rs::grey_pictures_dont_ask_the_driver_for_grayscale", "crates/ui-egui/src/workflows/print_ui.rs::grey_pictures_dont_ask_the_driver_for_grayscale"]
 notes = "asks the printer for monochrome (lp -o, and the Windows page settings as the job's); with Print as image the pictures themselves are rendered grey (Rec. 601 luma), so the print-ready PDF is grayscale too and the printer isn't asked for it: a driver that keeps no grayscale setting (Microsoft Print to PDF) prints them (#5806). Still missing against Acrobat: a grey conversion of the vector pages without rendering them, so vector pages to such a driver are refused rather than printed in colour."
+
+[[feature]]
+id = "print.colours-as-black"
+title = "Print colours as black"
+area = "L"
+tier = "P2"
+milestone = "M10"
+status = "shipped"
+commands = ["print.dialog"]
+tools = ["doc_print"]
+evidence = ["crates/engine/src/tests.rs::printing_colours_as_black_leaves_only_black_and_white", "crates/engine/src/print_raster.rs::black_only_keeps_white_paper_and_blackens_the_rest", "crates/engine/src/tests.rs::low_resolution_printing_keeps_colours_as_black", "crates/automation/tests/it/automation.rs::doc_print_colours_as_black", "crates/ui-egui/src/workflows/print_ui.rs::colours_as_black_print_black_and_white_pictures", "crates/ui-egui/tests/it/print.rs::print_colours_as_black_is_an_advanced_choice"]
+notes = "The Print dialog's Advanced section, and doc_print black_only: the pages print as images (at the Print as image resolution) in pure black and white. Every pixel with a channel below 250 of 255 over white paper prints solid black, the rest white, so colour, grey and antialiased edges come out black and a monochrome printer has no grey to screen. It can't be combined with app-managed colour. Not yet: black-only for vector pages without rendering them, and a threshold of the user's own."
 
 [[feature]]
 id = "print.print-as-image"
@@ -9356,6 +9368,18 @@ evidence = ["crates/automation/tests/it/automation.rs::finding_untagged_content_
 notes = "Lists findings for untagged painted page content, non-widget annotations and form widgets, optionally on selected pages. It reuses the checker and does not identify untagged table structure, links already represented by an annotation, or structure-tree elements that lack content."
 
 [[feature]]
+id = "a11y.mark-untagged-artifact"
+title = "Mark leftover untagged content as artifacts"
+area = "M"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["accessibility_mark_untagged_artifact"]
+evidence = ["crates/a11y/src/tests/untagged.rs::untagged_content_on_a_tagged_page_becomes_an_artifact", "crates/a11y/src/tests/untagged.rs::an_image_with_a_struct_parent_is_never_enclosed", "crates/a11y/src/tests/untagged.rs::a_path_built_in_one_stream_and_ended_in_the_next_is_left_and_disclosed", "crates/automation/tests/it/automation.rs::marking_untagged_content_as_artifacts_through_automation_is_one_undo_step_and_saved"]
+notes = "Automation only, no panel yet. On pages with tags it wraps painted content that is neither in claimed marked content nor an artifact in /Artifact marked content, nested inside the page's q/Q, BT/ET, BX/EX and marked-content pairs and inside one content stream, in one undo step; only the streams that change are rewritten. Treating the content as decorative is an inference and the result says so. Pages without tags or with damaged, unreadable or unpaired content are skipped with a reason; marked content with an MCID the tree doesn't claim, forms holding MCID-marked content beside unmarked content, forms too deep to read and paths built in one content stream and ended in the next are left and reported. Images and forms with /StructParent are structure content and are never enclosed. Annotation appearances aren't touched or reported."
+
+[[feature]]
 id = "a11y.table-editor"
 title = "Table editor (headers, scope, spans)"
 area = "M"
@@ -9524,8 +9548,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["doc.compare"]
 tools = ["doc_compare"]
-evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools"]
-notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them."
+evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools"]
+notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared; the GUI does not show it yet."
 
 [[feature]]
 id = "misc.compare-side-by-side"
