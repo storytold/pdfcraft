@@ -569,7 +569,6 @@ impl PdfCraftApp {
             hosted_saves: Vec::new(),
             #[cfg(feature = "collab")]
             page_saves: Vec::new(),
-            #[cfg(feature = "collab")]
             session_saves: Vec::new(),
             #[cfg(feature = "collab")]
             page_client: None,

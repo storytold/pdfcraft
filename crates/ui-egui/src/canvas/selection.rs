@@ -245,6 +245,7 @@ impl PageSession {
     /// text selection, one text line tall, in the page's view space. `None` when nothing is
     /// selected, or when the head page's text layer is not read yet — the room draws a caret only
     /// for a reader who has one.
+    #[cfg(feature = "collab")]
     pub(crate) fn caret_of_text(&self, rotation: u16, sizes: &[(f32, f32)]) -> Option<pdfcraft_collab_adapter::PageCaret> {
         let selection = self.text.selection?;
         let head_page = head_page_of(&selection);

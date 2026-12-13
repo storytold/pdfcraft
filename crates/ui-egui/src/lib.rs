@@ -872,8 +872,7 @@ pub struct PdfCraftApp {
     pub(crate) page_saves: Vec<editing::save::PageSave>,
     /// Saves the cabinet's asynchronous transport took and has not answered yet (increment 1.34):
     /// the click handed the base to the page's `fetch` and returned, and the receipt or refusal
-    /// finishes the save on a later frame. Empty without the `collab` feature.
-    #[cfg(feature = "collab")]
+    /// finishes the save on a later frame.
     pub(crate) session_saves: Vec<editing::save::SessionSavePending>,
     /// The page's client of a room somebody else hosts, from the moment the shell hands it over
     /// until its join answer lets this window attach it to a document (increment 1.32). A page

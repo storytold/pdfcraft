@@ -1207,7 +1207,9 @@ the contract in two without moving what travels:
   already in a room keeps the room's commit), File › Save is `SessionSave`'s commit as in 1.13,
   and a `Pending` answer remembers the save as `SessionSavePending`; `retry_session_save` finishes
   that same save when the answer arrives, so the document is marked saved only at the bytes the
-  cabinet took. A page without `?cabinet=` is the single-user editor it was.
+  cabinet took. The pending save lives outside the `collab` feature (the cabinet link exists
+  without it), and `PageSession::caret_of_text` is now gated to `collab`, which is the only path
+  that reads it. A page without `?cabinet=` is the single-user editor it was.
 
 Tests: adapter 129/129 (four new: a pending base stays queued and the link does not move until the
 answer; a pending commit holds its `expectedVersion` and a `409` keeps the copy it named; a `403`

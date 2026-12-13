@@ -69,8 +69,8 @@ pub(crate) struct PageSave {
 
 /// A session's Save waiting for an asynchronous cabinet (increment 1.34): the page's `fetch`
 /// took the base and answers on a later frame. The bytes are the base that is queued, so a receipt
-/// marks the document saved at exactly what the cabinet took.
-#[cfg(feature = "collab")]
+/// marks the document saved at exactly what the cabinet took. The cabinet link exists without the
+/// `collab` feature, so this does too.
 pub(crate) struct SessionSavePending {
     pub(crate) view: usize,
     pub(crate) id: DocId,
@@ -431,17 +431,11 @@ impl PdfCraftApp {
             }
             // The transport (the page's `fetch`, increment 1.34) took the base and answers on a
             // later frame: the document stays dirty and `retry_session_save` finishes this Save
-            // when the receipt or the refusal arrives. A synchronous cabinet never answers
-            // `Pending`, so a build without `collab` has nothing to remember.
+            // when the receipt or the refusal arrives.
             SaveAnswer::Pending => {
-                #[cfg(feature = "collab")]
-                {
-                    let save = SessionSavePending { view: index, id, name, bytes, after: Box::new(after), failed: Box::new(failed) };
-                    self.session_saves.push(save);
-                    ctx.request_repaint();
-                }
-                #[cfg(not(feature = "collab"))]
-                let _ = (ctx, index, id, name, bytes, after, failed);
+                let save = SessionSavePending { view: index, id, name, bytes, after: Box::new(after), failed: Box::new(failed) };
+                self.session_saves.push(save);
+                ctx.request_repaint();
                 false
             }
             SaveAnswer::Idle => false,
@@ -729,12 +723,9 @@ impl PdfCraftApp {
         };
         // A Save that handed its base to the transport finishes when this answer arrives; without
         // one waiting the answer is only news.
-        #[cfg(feature = "collab")]
         if self.finish_session_pending(ctx, index, answer.clone()) {
             return;
         }
-        #[cfg(not(feature = "collab"))]
-        let _ = ctx;
         match answer {
             SaveAnswer::Committed(committed) => {
                 if let Some(view) = self.views.get_mut(index) {
@@ -760,7 +751,6 @@ impl PdfCraftApp {
     /// Finish the session Save that waited for `answer`, when one did (increment 1.34). Returns
     /// whether a save was completed or refused; `Pending`/`Idle` leave it waiting and return
     /// `true` so the caller does not report the same answer twice.
-    #[cfg(feature = "collab")]
     fn finish_session_pending(&mut self, ctx: &egui::Context, index: usize, answer: SaveAnswer) -> bool {
         let Some(position) = self.session_saves.iter().position(|save| save.view == index) else { return false };
         if matches!(answer, SaveAnswer::Pending | SaveAnswer::Idle) {
