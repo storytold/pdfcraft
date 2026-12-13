@@ -850,6 +850,11 @@ pub struct PdfCraftApp {
     /// or when hosting is off.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
     pub(crate) hosted_error: Option<String>,
+    /// Saves a hosted window queued on its room's worker and has not seen the answer to yet
+    /// (increment 1.27): the click returned, and the receipt or refusal finishes the save on a
+    /// later frame. Empty without the `collab` feature.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_saves: Vec<editing::save::HostedSave>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

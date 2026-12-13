@@ -42,6 +42,18 @@ struct BrowserSave {
 /// What runs once a save has ended one way or the other, given the context of the pass it ends on.
 type SaveThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 
+/// A hosted window's Save waiting for the room's worker (increment 1.27): the click queued the
+/// commit and returned, and its answer finishes the save on a later frame. The view index names
+/// the room whose answer completes it, in the order the requests were made.
+#[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+pub(crate) struct HostedSave {
+    pub(crate) view: usize,
+    pub(crate) id: DocId,
+    pub(crate) name: String,
+    pub(crate) after: SaveThen,
+    pub(crate) failed: SaveThen,
+}
+
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
 pub struct PendingLock {
     pub id: DocId,
@@ -168,7 +180,7 @@ impl PdfCraftApp {
         // does a document without a hosted room.
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
         if target == SaveTarget::InPlace && self.views.get(index).is_some_and(|view| view.hosted_room().is_some()) {
-            return self.commit_hosted_room(ctx, index, id, after, failed);
+            return self.request_hosted_save(ctx, index, id, after, failed);
         }
         // A hosted session's Save is the cabinet's commit, not a file write: the room owns the
         // stored copy, and a version written beside it would leave the room's marker on the
@@ -379,17 +391,18 @@ impl PdfCraftApp {
         }
     }
 
-    /// The hosted window's Save (increment 1.26): the room this window serves commits itself.
+    /// The hosted window's Save (increments 1.26–1.27): the room this window serves commits
+    /// itself, in the room's worker.
     ///
     /// The room's replica is the base — every participant's edits, which this window's build does
     /// not carry — and the room loop's commit lock, journal and publication queue are the ones a
-    /// peer's commit uses, so Save and a forced commit cannot produce two versions. An accepted
-    /// commit marks the document saved at the room's bytes; `Idle` means the cabinet already holds
-    /// them, the same state; a refusal leaves the room dirty (the base stays queued for the room's
-    /// own retry) and is what `failed` sees, so an offline Save neither closes the tab nor writes
-    /// a file beside the cabinet's copy.
+    /// peer's commit uses, so Save and a forced commit cannot produce two versions. The request is
+    /// queued on the worker and returns at once: the cabinet's answer (a receipt, `Idle`, or a
+    /// refusal) arrives on a later frame and [`Self::finish_hosted_save`] runs `after` or `failed`
+    /// then. Until the receipt the document stays dirty, so a close that waited on this save does
+    /// not close the tab, and a refusal never writes a file beside the cabinet's copy.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
-    fn commit_hosted_room(
+    fn request_hosted_save(
         &mut self,
         ctx: &egui::Context,
         index: usize,
@@ -401,70 +414,86 @@ impl PdfCraftApp {
             failed(self, ctx);
             return false;
         };
-        // A replica that cannot write its bytes is a refusal, never a silent fallback to the
-        // window's build: the cabinet's copy has to be the room's.
-        let bytes = match self.views.get(index).and_then(|view| view.hosted.as_ref()).map(pdfcraft_collab_adapter::Replica::base) {
-            Some(Ok(bytes)) => Arc::new(bytes),
-            Some(Err(error)) => {
-                self.notify_error(error);
-                failed(self, ctx);
-                return false;
-            }
-            None => {
-                failed(self, ctx);
-                return false;
-            }
+        let queued = match self.views.get_mut(index).and_then(|view| view.hosted.as_mut()) {
+            Some(room) => room.request_commit().is_ok(),
+            None => false,
         };
-        let answer = match self.views.get_mut(index).and_then(|view| view.hosted.as_mut()) {
-            Some(room) => room.commit_now(),
-            None => {
-                failed(self, ctx);
-                return false;
-            }
-        };
+        if !queued {
+            self.notify_tr("The room's Save could not start.");
+            failed(self, ctx);
+            return false;
+        }
+        self.hosted_saves.push(HostedSave { view: index, id, name, after: Box::new(after), failed: Box::new(failed) });
+        // The worker runs the commit and the publication; the window keeps drawing.
+        ctx.request_repaint();
+        // The click did not write anything yet: the answer finishes the save on a later frame.
+        false
+    }
+
+    /// A hosted Save's answer, read on a later frame (increment 1.27): the room committed and
+    /// published the base, answered `Idle` (the cabinet already held it), or refused. Runs the
+    /// pending save's continuation, exactly as the synchronous 1.26 path did.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) fn finish_hosted_save(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        answer: pdfcraft_collab_adapter::SaveAnswer,
+        base: Option<Vec<u8>>,
+    ) {
+        let Some(position) = self.hosted_saves.iter().position(|save| save.view == index) else { return };
+        let save = self.hosted_saves.remove(position);
+        let published = self.views.get(index).and_then(|view| view.hosted.as_ref()).is_some_and(pdfcraft_collab_adapter::HostedReplica::published);
+        let id = save.id;
+        let finish = |app: &mut Self, bytes: Vec<u8>| app.finish_save(ctx, id, Arc::new(bytes), None);
         match answer {
-            SaveAnswer::Committed(committed) => {
+            pdfcraft_collab_adapter::SaveAnswer::Committed(committed) => {
+                let Some(bytes) = base else {
+                    self.notify_error("the room committed but its base could not be read");
+                    (save.failed)(self, ctx);
+                    return;
+                };
                 if let Some(view) = self.views.get_mut(index) {
                     view.save_conflict = None;
                     view.save_ticks = 0;
                 }
-                if !self.finish_save(ctx, id, bytes, None) {
-                    failed(self, ctx);
-                    return false;
+                if !finish(self, bytes) {
+                    (save.failed)(self, ctx);
+                    return;
                 }
-                self.notify(format!("Committed {name} as version {}", committed.version));
-                after(self, ctx);
-                true
+                self.notify(format!("Committed {} as version {}", save.name, committed.version));
+                (save.after)(self, ctx);
             }
-            SaveAnswer::Refused(error) => {
+            pdfcraft_collab_adapter::SaveAnswer::Refused(error) => {
                 // The room stays dirty: the base did not reach the cabinet and stays queued for
                 // the room's retry. A stale etag is the save conflict the interface shows.
                 let conflict = matches!(&error, pdfcraft_collab_adapter::AdapterError::Conflict(_)).then(|| error.to_string());
                 if let Some(view) = self.views.get_mut(index) {
                     view.save_conflict = conflict;
                 }
-                self.notify_fmt("Couldn't publish {name}: {e}", &[("name", &name), ("e", &error.to_string())]);
-                failed(self, ctx);
-                false
+                self.notify_fmt("Couldn't publish {name}: {e}", &[("name", &save.name), ("e", &error.to_string())]);
+                (save.failed)(self, ctx);
             }
-            // Nothing new to publish. If the cabinet already holds the room's base, the document is
-            // saved at these bytes. A room the cabinet has never taken has no base to publish
+            // Nothing new to publish. If the cabinet already holds the room's base, the document
+            // is saved at these bytes. A room the cabinet has never taken has no base to publish
             // without an edit (its first base is version 1), so the Save is refused rather than
             // staged as saved.
-            SaveAnswer::Idle => {
-                let published =
-                    self.views.get(index).and_then(|view| view.hosted.as_ref()).is_some_and(pdfcraft_collab_adapter::HostedReplica::published);
+            pdfcraft_collab_adapter::SaveAnswer::Idle => {
+                let Some(bytes) = base else {
+                    self.notify_tr("There is nothing new to publish: make a change before saving this room.");
+                    (save.failed)(self, ctx);
+                    return;
+                };
                 if !published {
                     self.notify_tr("There is nothing new to publish: make a change before saving this room.");
-                    failed(self, ctx);
-                    return false;
+                    (save.failed)(self, ctx);
+                    return;
                 }
-                if !self.finish_save(ctx, id, bytes, None) {
-                    failed(self, ctx);
-                    return false;
+                if !finish(self, bytes) {
+                    (save.failed)(self, ctx);
+                    return;
                 }
-                after(self, ctx);
-                true
+                (save.after)(self, ctx);
             }
         }
     }

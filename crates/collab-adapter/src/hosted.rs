@@ -12,11 +12,14 @@
 //! publishing over it. A room directory that already has a committed base reopens its own state
 //! and ignores the seed, exactly like the daemon's restart.
 //!
-//! Nothing here runs a timer: [`HostedRoom::pump`] is what the shell calls once per frame, and its
-//! clock is the object's own. [`HostedReplica`] is this room's edit path (increment 1.25): the
-//! window's own edits are submitted through the same loop, and the changes peers submit are
-//! applied to the window's copy and handed back as the edits that show them.
+//! [`HostedRoom`] itself is the loop; increment 1.27 moved it onto [`RoomWorker`]'s thread, so a
+//! frame never serves the socket and never waits for a cabinet. [`HostedReplica`] is this room's
+//! edit path (increment 1.25): the window's own edits are queued on the worker and applied to the
+//! window's copy at once, and the changes peers submit are applied to that copy and handed back as
+//! the edits that show them. A Save queues the room's commit and its answer arrives on a later
+//! frame.
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -34,6 +37,7 @@ use crate::replica::{Replica, Step, Submitted, change_of, step_of, window_edit_o
 use crate::room::{Accepted, RoomLoop, Seed};
 use crate::schema::PdfSchema;
 use crate::view::PdfView;
+use crate::worker::{RoomStatus, RoomUpdate, RoomWorker};
 
 /// The socket the shell hosts the room on, e.g. `127.0.0.1:8790`. Unset means the feature is off.
 pub const LISTEN_VAR: &str = "PDFCRAFT_COLLAB_LISTEN";
@@ -204,9 +208,10 @@ fn endpoint(config: &HostConfig) -> Result<HttpCabinet, AdapterError> {
 /// One document's room as the desktop shell owns it: the socket peers dial, the cabinet the base
 /// goes to, and the clock the forced-commit policy runs on.
 ///
-/// The shell calls [`pump`](Self::pump) once per frame; [`address`](Self::address) is what an
-/// invitation names, and [`conflict`](Self::conflict) / [`pending`](Self::pending) are what the
-/// window shows about the publication.
+/// [`pump`](Self::pump) serves the socket and ticks the room's clock; since increment 1.27 the
+/// [`RoomWorker`] calls it on its own thread, and the window only asks the room for its state.
+/// [`address`](Self::address) is what an invitation names, and [`conflict`](Self::conflict) /
+/// [`pending`](Self::pending) are what the window shows about the publication.
 pub struct HostedRoom {
     driver: HostDriver<HttpCabinet, SocketHost>,
     started: Instant,
@@ -328,7 +333,17 @@ impl HostedRoom {
     /// goes to the publication queue, which runs after the lock. `Idle` when the cabinet already
     /// holds the base; a refusal (an unreachable cabinet, a `409`) leaves the room dirty.
     pub fn commit_now(&mut self) -> SaveAnswer {
-        self.driver.room_mut().commit_now()
+        let answer = self.driver.room_mut().commit_now();
+        // A refusal just asked the cabinet: the next attempt is the retry cadence away, not the
+        // very next frame, so a cabinet that is down is not hammered by every tick.
+        self.next_publish_ms = self.elapsed_ms().saturating_add(PUBLICATION_RETRY_MS);
+        answer
+    }
+
+    /// Publish what the queue holds without a new commit: the worker's retry cadence, or a window
+    /// that asks for the queued base again.
+    pub fn publish_now(&mut self) -> SaveAnswer {
+        self.driver.room_mut().publish()
     }
 
     /// Accept one change the window itself made: the same role, bounds, journal record and forced
@@ -349,18 +364,21 @@ impl HostedRoom {
     }
 }
 
-/// The window's own edit path when it hosts the room (increment 1.25): the room it serves and its
-/// copy of that room's document.
+/// The window's own edit path when it hosts the room (increments 1.25–1.27): the room's worker and
+/// the window's copy of that room's document.
 ///
-/// [`PdfReplica`](crate::replica::PdfReplica) joins a relay session; this replica owns the loop the
-/// window serves. Every window edit is mapped to a [`PdfChange`], accepted by the same
-/// [`RoomLoop`] (role, bounds, journal, forced commit), applied to the window's copy, and only then
-/// applied to the window. A change a peer submitted is read off the host driver after
-/// [`pump`](Self::pump), applied to the same copy and handed back as the edit that shows it. The
-/// whole-string properties take the merge-class path: this room has no `Texts` behind it, so a
-/// concurrent body write is ordered by the room, not merged character by character.
+/// [`PdfReplica`](crate::replica::PdfReplica) joins a relay session; this replica serves the room
+/// the window hosts. Every window edit is mapped to a [`PdfChange`], queued on the room's
+/// [`RoomWorker`] (role, bounds, journal, forced commit), and applied to the window's copy at once.
+/// A change a peer submitted is read off the worker after [`pump`](Self::pump), applied to the same
+/// copy and handed back as the edit that shows it. The whole-string properties take the
+/// merge-class path: this room has no `Texts` behind it, so a concurrent body write is ordered by
+/// the room, not merged character by character. A submission the room refuses after the window
+/// applied it comes back as a notice, and nothing the window calls reaches the network.
 pub struct HostedReplica {
-    room: HostedRoom,
+    /// The room's own loop, on its thread (increment 1.27): submissions and a Save are requests,
+    /// and the network never runs on the window's frame.
+    worker: RoomWorker,
     /// The window's copy of the room's document: what an edit is mapped against and what the
     /// window applies originally showed.
     window: PdfAdapter,
@@ -369,6 +387,17 @@ pub struct HostedReplica {
     next_name: u64,
     /// Peer changes the room accepted but the window has not shown yet, in the room's order.
     pending: Vec<PdfChange>,
+    /// The room's last reported state, read without asking the room.
+    status: RoomStatus,
+    /// Save answers the room handed over and the window has not acted on yet.
+    answers: VecDeque<(SaveAnswer, Option<Vec<u8>>)>,
+    /// Publications the room ran on its own (a forced commit or the retry cadence).
+    published: Option<SaveAnswer>,
+    /// Submissions the room refused after the window had applied them.
+    refusals: Vec<String>,
+    file: String,
+    address: SocketAddr,
+    started: Instant,
     history: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -384,78 +413,122 @@ impl HostedReplica {
     pub fn with_actor(room: HostedRoom, actor: impl Into<String>) -> Result<Self, AdapterError> {
         let bytes = room.base_bytes()?;
         let file = room.file().to_owned();
+        let address = room.address();
+        let status = RoomStatus::of(&room);
         let window = PdfAdapter::open(&file, bytes)?;
-        Ok(Self { room, window, actor: actor.into(), next_name: 0, pending: Vec::new(), history: Vec::new(), redo: Vec::new() })
-    }
-
-    /// The room this replica serves.
-    pub fn room(&self) -> &HostedRoom {
-        &self.room
-    }
-
-    pub fn room_mut(&mut self) -> &mut HostedRoom {
-        &mut self.room
+        // The room moves to its thread only once the window's copy exists: a refused document
+        // leaves the room on the caller's stack, where `HostedRoom`'s owner marker is released.
+        let worker = RoomWorker::spawn(room)?;
+        Ok(Self {
+            worker,
+            window,
+            actor: actor.into(),
+            next_name: 0,
+            pending: Vec::new(),
+            status,
+            answers: VecDeque::new(),
+            published: None,
+            refusals: Vec::new(),
+            file,
+            address,
+            started: Instant::now(),
+            history: Vec::new(),
+            redo: Vec::new(),
+        })
     }
 
     /// The address peers dial.
     pub fn address(&self) -> SocketAddr {
-        self.room.address()
+        self.address
     }
 
     /// The cabinet's identifier of the document.
     pub fn file(&self) -> &str {
-        self.room.file()
+        &self.file
     }
 
-    /// The last accepted version.
+    /// The last accepted version, as the room last reported it.
     pub fn version(&self) -> u64 {
-        self.room.version()
+        self.status.version
     }
 
     /// The cabinet's last refusal, when it answered `409`.
     pub fn conflict(&self) -> Option<&str> {
-        self.room.conflict()
+        self.status.conflict.as_deref()
     }
 
     /// Whether a base waits for the cabinet.
     pub fn pending(&self) -> bool {
-        self.room.pending()
+        self.status.pending
     }
 
     /// Whether the cabinet is known to hold this room's base; see [`HostedRoom::published`].
     pub fn published(&self) -> bool {
-        self.room.published()
-    }
-
-    /// File › Save in the hosted window (increment 1.26): the room's own commit lock and
-    /// publication, so the base, the journal and the cabinet's version are one state. `Idle` when
-    /// the cabinet already holds the base; a refusal leaves the base queued and the room dirty.
-    pub fn commit_now(&mut self) -> SaveAnswer {
-        self.room.commit_now()
+        self.status.published
     }
 
     /// Why the room stopped accepting changes.
     pub fn poisoned(&self) -> Option<&str> {
-        self.room.poisoned()
+        self.status.poisoned.as_deref()
     }
 
-    /// Milliseconds since the room opened.
+    /// Milliseconds since the room opened: the window's clock, not the room's, so this never
+    /// waits for the worker.
     pub fn elapsed_ms(&self) -> u64 {
-        self.room.elapsed_ms()
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    /// Serve the socket and tick the forced-commit policy, then queue the changes peers submitted
-    /// so the window shows them on its next poll. The window's own edits never land in the queue:
-    /// [`submit_edit`](Self::submit_edit) applies them directly.
+    /// File › Save in the hosted window (increments 1.26–1.27): queue the room's commit lock and
+    /// publication. The answer — `Committed`, `Idle` or `Refused` — arrives on a later frame as
+    /// [`take_commits`](Self::take_commits), so the click returns without waiting for the cabinet.
+    pub fn request_commit(&mut self) -> Result<(), AdapterError> {
+        self.worker.commit()
+    }
+
+    /// Queue a publication of what the queue already holds, with no new commit.
+    pub fn request_publish(&mut self) -> Result<(), AdapterError> {
+        self.worker.publish()
+    }
+
+    /// The Save answers the room handed over, oldest first, each with the base it committed.
+    pub fn take_commits(&mut self) -> Vec<(SaveAnswer, Option<Vec<u8>>)> {
+        self.answers.drain(..).collect()
+    }
+
+    /// The publications the room ran on its own since the last call, with the newest last.
+    pub fn take_published(&mut self) -> Option<SaveAnswer> {
+        self.published.take()
+    }
+
+    /// The submissions the room refused since the last call, with the reason it gave.
+    pub fn take_refusals(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.refusals)
+    }
+
+    /// Read what the room reported since the last call. Nothing here waits for the worker: the
+    /// socket, the journal and the publication are the worker's, this only takes its answers.
     pub fn pump(&mut self) -> Result<Served, AdapterError> {
-        self.pump_at(self.room.elapsed_ms())
+        self.pump_at(self.elapsed_ms())
     }
 
-    /// [`pump`](Self::pump) at a supplied millisecond count, so a test drives the clock.
-    pub fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
-        let served = self.room.pump_at(now_ms)?;
-        self.pending.extend(self.room.take_accepted().into_iter().map(|(_, change)| change));
-        Ok(served)
+    /// [`pump`](Self::pump) at a supplied millisecond count. The count is the window's; the room
+    /// ticks on its own clock, so a test still drives the room through [`HostedRoom`] or through
+    /// the worker's real cadence.
+    pub fn pump_at(&mut self, _now_ms: u64) -> Result<Served, AdapterError> {
+        let mut handled = 0;
+        for update in self.worker.drain()? {
+            handled += 1;
+            match update {
+                RoomUpdate::Status(status) => self.status = status,
+                RoomUpdate::Accepted(changes) => self.pending.extend(changes),
+                RoomUpdate::Published(answer) => self.published = Some(answer),
+                RoomUpdate::Committed { answer, base } => self.answers.push_back((answer, base)),
+                RoomUpdate::Refused(reason) => self.refusals.push(reason),
+            }
+        }
+        // The room publishes on its own thread: what it published is read with
+        // [`take_published`](Self::take_published), not in a frame's return value.
+        Ok(Served { handled, committed: None })
     }
 
     /// A name for a comment the window adds: the room addresses it by `/NM`, so this replica writes
@@ -474,16 +547,15 @@ impl HostedReplica {
         Ok(Some(window))
     }
 
-    /// Submit one window edit through the room and apply the edit the room accepted.
+    /// Submit one window edit through the room's worker and apply it to this copy: the room takes
+    /// it in this order and broadcasts it to the peers, and this copy shows it at once. A refusal
+    /// the room reports later is a notice, not a silent divergence.
     fn submit_edit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
         let view = self.window.view();
         let change = change_of(edit, &view, &mut || self.name())?;
         // A locally built change must fail the same bounds a body read from the wire fails.
         change.check()?;
-        let accepted = self.room.submit_local(&self.actor, change.clone())?;
-        // The host is not a peer: its own accepted change has no answer to travel on, so it is
-        // broadcast explicitly. A transport that lost a peer is not this edit's failure.
-        let _ = self.room.broadcast(accepted.version, &change);
+        self.worker.submit(&self.actor, change.clone())?;
         let applied = self.window.apply(change.clone())?;
         let window = match &change {
             PdfChange::AddAnnotation { .. } => window_edit_of(&change, &view)?,
@@ -503,8 +575,7 @@ impl HostedReplica {
         change.check()?;
         let before = self.window.view();
         let window = window_edit_of(&change, &before)?;
-        let accepted = self.room.submit_local(&self.actor, change.clone())?;
-        let _ = self.room.broadcast(accepted.version, &change);
+        self.worker.submit(&self.actor, change.clone())?;
         self.window.apply(change)?;
         Ok(window)
     }
@@ -540,8 +611,10 @@ impl Replica for HostedReplica {
         self.window.view()
     }
 
+    /// This copy's bytes: the window's own state, which is what it shows. A Save publishes the
+    /// room's base, and the answer carries those bytes, so this is not the published document.
     fn base(&self) -> Result<Vec<u8>, AdapterError> {
-        self.room.base_bytes()
+        self.window.save()
     }
 
     fn submit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
@@ -860,6 +933,33 @@ mod tests {
         }
     }
 
+    /// Drive the window's clock until the room reports `done`, which the worker does on its own
+    /// thread: the window never waits for the answer inside the call that asked for it.
+    fn wait_for(replica: &mut HostedReplica, mut done: impl FnMut(&mut HostedReplica) -> bool) -> bool {
+        for _ in 0..600 {
+            replica.pump_at(0).expect("the window reads the room");
+            if done(replica) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        false
+    }
+
+    /// File › Save from the window's side: the request returns at once and the answer arrives on
+    /// a later window tick.
+    fn commit_answer(replica: &mut HostedReplica) -> SaveAnswer {
+        replica.request_commit().expect("the Save is queued for the room");
+        let mut answer = None;
+        let asked = wait_for(replica, |replica| {
+            let Some((next, _base)) = replica.take_commits().into_iter().next() else { return false };
+            answer = Some(next);
+            true
+        });
+        assert!(asked, "the room answers the Save");
+        answer.expect("the answer was taken")
+    }
+
     #[test]
     fn the_windows_edit_reaches_the_room_and_every_peer() {
         let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
@@ -877,7 +977,7 @@ mod tests {
         let submitted = replica.submit(&edit_note("from the window", "owner")).expect("the room takes the window's edit");
         assert!(matches!(submitted.window, Edit::AddAnnotationNamed(..)), "the window writes the room's name");
         assert!(submitted.entries.is_empty(), "the hosted room has no relay entries");
-        assert_eq!(replica.version(), 1);
+        assert!(wait_for(&mut replica, |replica| replica.version() == 1), "the room reports the accepted version");
         assert_eq!(replica.view().annotations.len(), 1, "the window's own copy shows the edit");
         assert!(replica.can_undo(), "the window has its own edit to undo");
 
@@ -931,7 +1031,7 @@ mod tests {
         replica.submit(&edit_note("take me back", "owner")).expect("the add is accepted");
         let undone = replica.undo().expect("the undo is a new change");
         assert_eq!(undone.len(), 1, "the undo is one window edit");
-        assert_eq!(replica.version(), 2, "the undo is a second ordered change");
+        assert!(wait_for(&mut replica, |replica| replica.version() == 2), "the undo is a second ordered change");
         assert!(replica.view().annotations.is_empty(), "the window's copy is back to before the add");
         assert!(replica.can_redo(), "the undone edit can be redone");
 
@@ -954,7 +1054,7 @@ mod tests {
         let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
         replica.submit(&edit_note("save me", "owner")).expect("the room takes the window's edit");
 
-        let answer = replica.commit_now();
+        let answer = commit_answer(&mut replica);
         let SaveAnswer::Committed(committed) = answer else { panic!("the Save commits the room: {answer:?}") };
         assert_eq!(committed.version, 1, "the receipt names the room's own version");
         assert_eq!(committed.etag, "etag-1");
@@ -993,12 +1093,12 @@ mod tests {
         let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
         replica.submit(&edit_note("offline", "owner")).expect("the room takes the edit with no cabinet");
 
-        assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "an unreachable cabinet refuses the Save");
+        assert!(matches!(commit_answer(&mut replica), SaveAnswer::Refused(_)), "an unreachable cabinet refuses the Save");
         assert!(replica.pending(), "the base waits for the cabinet");
         assert_eq!(replica.conflict(), None, "an unreachable cabinet is not a 409");
         assert_eq!(replica.version(), 1, "the room keeps the version it accepted");
 
-        assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "a retry is refused while the cabinet is away");
+        assert!(matches!(commit_answer(&mut replica), SaveAnswer::Refused(_)), "a retry is refused while the cabinet is away");
         assert!(replica.pending(), "the base is still queued, never silently dropped");
         let entries: Vec<_> = std::fs::read_dir(&dir).expect("the data folder reads").map(|entry| entry.expect("an entry").file_name()).collect();
         assert_eq!(
@@ -1019,7 +1119,7 @@ mod tests {
         let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
         assert!(!replica.published(), "the seed is the room's base, not a copy the cabinet named");
 
-        assert!(matches!(replica.commit_now(), SaveAnswer::Idle), "an empty journal has nothing to commit");
+        assert!(matches!(commit_answer(&mut replica), SaveAnswer::Idle), "an empty journal has nothing to commit");
         assert!(!replica.pending(), "and nothing waits for the cabinet");
         assert!(!replica.published(), "the cabinet still has no copy");
     }
@@ -1075,21 +1175,57 @@ mod tests {
         assert!(!error.contains("secret"), "the configured URL's credentials are not echoed: {error}");
     }
 
-    /// A queued publication is retried on the room's own cadence: the forced-commit policy stops
-    /// looking once the journal is empty, so a frame tick is what recovers a cabinet that was down.
+    /// A queued publication is retried by the room's worker, not by a window frame: the
+    /// forced-commit policy stops looking once the journal is empty, so the retry cadence (or the
+    /// window asking for it) is what recovers a cabinet that was down.
     #[test]
-    fn a_queued_publication_is_retried_on_the_frame_cadence() {
+    fn a_queued_publication_is_republished_by_the_room() {
         let (cabinet, seen) = cabinet_stub_answers(vec![(503, r#"{"error":"down"}"#), (200, r#"{"version":1,"etag":"etag-1"}"#)]);
         let dir = scratch_dir("hosted-retry");
         let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
         let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
         let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
         replica.submit(&edit_note("retry me", "owner")).expect("the room takes the edit");
-        assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "the first publication is refused and stays queued");
+        assert!(matches!(commit_answer(&mut replica), SaveAnswer::Refused(_)), "the first publication is refused and stays queued");
         assert!(replica.pending());
 
-        replica.pump_at(0).expect("the pump retries the queued base");
-        assert!(!replica.pending(), "the retry drained the queue");
+        replica.request_publish().expect("the window asks the room to publish again");
+        assert!(wait_for(&mut replica, |replica| !replica.pending()), "the retry drained the queue");
         assert_eq!(seen.lock().expect("the stub's record opens").len(), 2, "one attempt per answer");
+    }
+
+    /// The Save does not run the cabinet's answer on the window's thread (1.27): a cabinet that
+    /// takes its time holds neither the click nor the frame, and the receipt arrives later.
+    #[test]
+    fn a_slow_cabinet_does_not_hold_the_window() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the cabinet stub listens");
+        let cabinet = listener.local_addr().expect("the stub has an address");
+        let seen: std::sync::Arc<std::sync::Mutex<usize>> = std::sync::Arc::default();
+        let recorded = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("the stub accepts");
+            let _request = read_request(&mut stream);
+            // The cabinet is slow but alive: the window must not wait for this sleep.
+            std::thread::sleep(Duration::from_millis(500));
+            *recorded.lock().expect("the stub's record opens") += 1;
+            let body = r#"{"version":1,"etag":"etag-1"}"#;
+            let response =
+                format!("HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            stream.write_all(response.as_bytes()).expect("the stub answers");
+        });
+        let dir = scratch_dir("hosted-slow-cabinet");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+        replica.submit(&edit_note("slow", "owner")).expect("the room takes the edit");
+
+        let asked = std::time::Instant::now();
+        replica.request_commit().expect("the Save is queued");
+        assert!(asked.elapsed() < Duration::from_millis(200), "the Save returns before the cabinet answers");
+
+        // A window frame in between still runs: it reads the room's reports, not its network.
+        replica.pump_at(0).expect("the window keeps drawing while the cabinet answers");
+        assert!(wait_for(&mut replica, |replica| !replica.take_commits().is_empty()), "the receipt arrives on a later frame");
+        assert_eq!(*seen.lock().expect("the stub's record opens"), 1, "the one publication reached the cabinet");
     }
 }

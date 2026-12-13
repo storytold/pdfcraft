@@ -565,6 +565,8 @@ impl PdfCraftApp {
             hosted_config_read: false,
             #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
             hosted_error: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            hosted_saves: Vec::new(),
         }
     }
 
@@ -1045,7 +1047,10 @@ impl PdfCraftApp {
             }
         }
         let mut served = false;
-        for view in &mut self.views {
+        let mut answers = Vec::new();
+        let mut published = Vec::new();
+        let mut refusals = Vec::new();
+        for (index, view) in self.views.iter_mut().enumerate() {
             let Some(room) = view.hosted.as_mut() else { continue };
             served = true;
             if let Err(error) = room.pump() {
@@ -1053,6 +1058,29 @@ impl PdfCraftApp {
             }
             // The cabinet's last refusal is the same conflict surface a hosted Save shows.
             view.save_conflict = room.conflict().map(str::to_owned);
+            // The room's worker answers a queued Save and reports what it published on its own.
+            for (answer, base) in room.take_commits() {
+                answers.push((index, answer, base));
+            }
+            if let Some(answer) = room.take_published() {
+                published.push(answer);
+            }
+            refusals.extend(room.take_refusals());
+        }
+        // A Save that finished on the worker runs its continuation here, on the window's frame.
+        for (index, answer, base) in answers {
+            self.finish_hosted_save(ctx, index, answer, base);
+        }
+        // A base the room published without being asked (a forced commit or its retry) is a
+        // success worth telling; a refusal is already the conflict surface above and repeating it
+        // every retry would be noise.
+        for answer in published {
+            if let pdfcraft_collab_adapter::SaveAnswer::Committed(committed) = answer {
+                self.notify(format!("Published the room as version {}", committed.version));
+            }
+        }
+        for reason in refusals {
+            self.notify_error(&reason);
         }
         if served {
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);

@@ -85,6 +85,8 @@ pub mod store;
 pub mod text;
 pub mod transport;
 pub mod view;
+#[cfg(not(target_arch = "wasm32"))]
+mod worker;
 
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};

@@ -699,11 +699,12 @@ impl DocView {
         false
     }
 
-    /// Host this document's own room (increment 1.24): `room_tick` serves the loopback socket once
-    /// a frame, lets the room's clock tick its forced commit, and publishes each base to the
-    /// cabinet over HTTP. The replica it is handed also carries the window's own edit path
-    /// (increment 1.25): every edit this view applies is submitted through the room first. A
-    /// document without one keeps the single-user app exactly as before.
+    /// Host this document's own room (increments 1.24, 1.27): the room's loop — socket, journal,
+    /// commit lock and publication — runs on its worker thread, and `room_tick` only reads what it
+    /// reported. The replica it is handed also carries the window's own edit path (increment
+    /// 1.25): every edit this view applies is queued on the room first, and a Save is a request
+    /// whose answer arrives on a later frame. A document without one keeps the single-user app
+    /// exactly as before.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
     pub fn attach_hosted_room(&mut self, room: pdfcraft_collab_adapter::HostedReplica) {
         self.hosted = Some(room);

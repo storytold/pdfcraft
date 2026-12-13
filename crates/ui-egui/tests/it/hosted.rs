@@ -11,6 +11,7 @@ use pdfcraft_collab_adapter::{
     AccessWire, HostConfig, HostedReplica, HostedRoom, Mark, PdfChange, PeerMessage, Publication, RoomMessage, StyleOverride,
 };
 use pdfcraft_engine::{Edit, NewAnnotation, NoteIcon, Shape, Style};
+use pdfcraft_ui_egui::PdfCraftApp;
 
 /// A cabinet endpoint on loopback: one connection, one prepared answer, and the callback body it
 /// read. The request is read before the answer is written, so the test sees the record.
@@ -113,6 +114,19 @@ fn note_edit(contents: &str, author: &str) -> Edit {
     Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: contents.to_owned(), author: author.to_owned() })
 }
 
+/// Drive the window's frames until `done` holds: the room's worker answers on its own thread, so
+/// a state change reaches the window on a later frame, never inside the click that asked for it.
+fn frames_until(h: &mut Harness<'_, PdfCraftApp>, mut done: impl FnMut(&PdfCraftApp) -> bool) -> bool {
+    for _ in 0..400 {
+        h.run_steps(1);
+        if done(h.state()) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
 /// A data folder no other test uses, so a re-run never reopens another run's room.
 fn data_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_nanos()).unwrap_or_default();
@@ -188,7 +202,10 @@ fn room_tick_serves_the_window_room_and_its_commit_reaches_the_cabinet() {
         "the commit is published through the cabinet's callback from the window's frame"
     );
     assert_eq!(seen.lock().expect("the stub's record opens").len(), 1, "the window published one base");
-    assert_eq!(h.state().views[0].hosted_room().map(HostedReplica::version), Some(1), "the window's room counts the accepted version");
+    assert!(
+        frames_until(&mut h, |app| app.views[0].hosted_room().map(HostedReplica::version) == Some(1)),
+        "the window's room counts the accepted version"
+    );
 }
 
 #[test]
@@ -262,7 +279,7 @@ fn a_window_edit_goes_through_the_hosted_room_and_reaches_the_peer() {
     };
     assert_eq!(version, 1, "the window's edit is the room's first version");
     assert!(change["nm"].as_str().is_some_and(|name| name.starts_with("host-c")), "the room names the window's comment");
-    assert_eq!(h.state().views[0].hosted_room().map(HostedReplica::version), Some(1));
+    assert!(frames_until(&mut h, |app| app.views[0].hosted_room().map(HostedReplica::version) == Some(1)), "the worker reports the accepted version");
 }
 
 /// A peer's edit reaches the serving window: the room applies it, the pump queues it, and the
@@ -358,8 +375,11 @@ fn a_hosted_window_save_commits_the_room_and_writes_no_file() {
     assert!(h.state_mut().apply_edit(&ctx, note_edit("save me", "Ada")), "the room takes the window's edit");
     assert!(h.state().session.get(id).expect("the document").dirty, "the window has unsaved work");
 
-    assert!(h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the room's own commit takes the Save");
-    assert!(!h.state().session.get(id).expect("the document").dirty, "an accepted commit marks the document saved");
+    // The click queues the commit on the room's worker and returns, so the window keeps drawing
+    // while the cabinet answers (increment 1.27).
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the room's commit is queued, not run in the click");
+    assert!(h.state().session.get(id).expect("the document").dirty, "the document stays dirty until the receipt");
+    assert!(frames_until(&mut h, |app| app.session.get(id).is_some_and(|document| !document.dirty)), "an accepted commit marks the document saved");
     assert!(files.requests().is_empty(), "a hosted Save opens no picker and writes no file");
     let seen = seen.lock().expect("the stub's record opens");
     assert_eq!(seen.len(), 1, "one callback for the Save");
@@ -400,9 +420,11 @@ fn a_hosted_window_save_offline_keeps_the_document_dirty_and_writes_no_file() {
     let id = h.state().views[0].id;
     assert!(h.state_mut().apply_edit(&ctx, note_edit("offline", "Ada")), "the room takes the edit with no cabinet");
 
-    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "an unreachable cabinet refuses the Save");
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the room's commit is queued, not run in the click");
+    // The worker tries the cabinet and refuses; the refusal arrives as a notice and the base
+    // stays queued, so the window never falls back to a file write.
+    assert!(frames_until(&mut h, |app| app.views[0].hosted_room().is_some_and(HostedReplica::pending)), "the base waits for the room's retry");
     assert!(h.state().session.get(id).expect("the document").dirty, "the room stays dirty");
     assert!(files.requests().is_empty(), "the refusal never falls back to a file write");
-    assert!(h.state().views[0].hosted_room().is_some_and(HostedReplica::pending), "the base waits for the room's retry");
     assert_eq!(h.state().views[0].save_conflict(), None, "an unreachable cabinet is not a 409");
 }
