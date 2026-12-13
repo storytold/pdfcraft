@@ -2762,7 +2762,6 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
-/// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// For the `Do` at `index` clipped by a path inside a scope that holds only that image: the
 /// scope's range and the `cm` that moves it by `offset`. None when the clip is shared or absent.
 fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> Result<Option<(usize, usize, Matrix)>, EditError> {
@@ -2777,6 +2776,7 @@ fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> 
     Ok(Some((start, end, local)))
 }
 
+/// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
     if indexes.is_empty() {
