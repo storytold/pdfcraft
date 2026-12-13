@@ -1312,10 +1312,12 @@ fn xobject(
             let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
             let res = own.clone().unwrap_or_else(|| resources.clone());
             let saved_fonts = std::mem::take(&mut scope.fonts);
+            let saved_gs_fonts = std::mem::take(&mut scope.gs_fonts);
             scope.depth += 1;
             let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, ..gs.clone() });
             scope.depth -= 1;
             scope.fonts = saved_fonts;
+            scope.gs_fonts = saved_gs_fonts;
             out.residue += inner.residue;
             out.vertical |= inner.vertical;
             out.dropped_codes |= inner.dropped_codes;

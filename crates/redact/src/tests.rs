@@ -981,6 +981,29 @@ fn a_font_name_with_a_null_byte_does_not_take_an_extgstates_cached_font() {
     assert_eq!(apply(&mut doc, None), Err(RedactError::VerticalText(1)));
 }
 
+/// A form's `/GS1` is its own resource, not the page's: the page's cached ExtGState font must not
+/// stand in for the vertical one the form's `/GS1 gs` sets.
+#[test]
+fn a_forms_extgstate_does_not_take_the_pages_cached_font() {
+    let program = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /WMode 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /Fm 8 0 R >> /ExtGState << /GS1 << /Font [7 0 R 10] >> >> >> >>"
+            .to_vec(),
+        stream("", b"/GS1 gs /Fm Do"),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>".to_vec(),
+        stream("/Type /CMap /CMapName /Custom", program.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /ExtGState << /GS1 << /Font [5 0 R 10] >> >> >>",
+            b"/GS1 gs BT 100 50 Td <0001000200030004> Tj ET",
+        ),
+    ]);
+    mark(&mut doc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert_eq!(apply(&mut doc, None), Err(RedactError::VerticalText(1)));
+}
+
 /// Hidden-text removal measures vertical text horizontally, so it can't tell whether the text is
 /// off the page: the scan counts it and the removal refuses, rather than report it sanitized.
 #[test]
