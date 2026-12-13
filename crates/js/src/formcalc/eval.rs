@@ -263,7 +263,11 @@ impl Interp<'_> {
                 }
                 "resetdata" => {
                     let list = self.arg_str(args, 0)?;
-                    self.h.push(XfaEffect::ResetData(reset_names(&list)));
+                    // Relative indexes are worked out from the object the script runs on.
+                    let current = self.h.nodes.get(self.h.current).map(|n| n.som.to_string()).unwrap_or_default();
+                    if let Some(names) = reset_names(&list, &current) {
+                        self.h.push(XfaEffect::ResetData(names));
+                    }
                     Ok(Val::Null)
                 }
                 "print" => {

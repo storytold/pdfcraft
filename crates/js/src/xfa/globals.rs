@@ -1,12 +1,11 @@
-use std::collections::HashSet;
-
-use super::host::host;
+use super::host::{FieldNode, host};
 use super::instances::instance_manager;
-use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
+use super::model::{MAX_DEPTH, MAX_NODES, XfaDoc, XfaEffect, XfaEvent, XfaKind, clip, payload, reset_names};
 use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use super::som_names::SomNames;
 use super::{
-    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
-    printf, printx, s, scand, text,
+    Attribute, Context, HashMap, HashSet, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, error, function,
+    js_string, platform, printd, printf, printx, s, scand, text,
 };
 
 // ── xfa.host, xfa.layout, xfa.event, app, console ───────────────────────────────────────────
@@ -21,6 +20,142 @@ fn effect(ctx: &mut Context, e: XfaEffect) -> JsResult<()> {
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open) = data_object(args, ctx)?;
     effect(ctx, XfaEffect::OpenAttachment { name, open })?;
+    Ok(JsValue::undefined())
+}
+
+/// `event.target.getField(name)`: the document's field whose fully qualified name is `name`.
+/// A field PdfCraft laid out is named by the SOM expression of its XFA field with every index
+/// written (`form1[0].page1[0].total[0]`), as form tools name the PDF fields of an XFA form
+/// (XFA 3.3, ch. 2, "Field Names", pp. 72-74), and only that spelling finds it: no other
+/// spelling, short name or missing index does. A subform's SOM expression gives an object that
+/// names the subform. A signature field isn't found by an initialize script (it is from later
+/// events). A field in a row the script removed isn't found either. Anything else gives
+/// `null`; no name at all is an error.
+fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(wanted) = args.first() else { return Err(error("getField: a field name is required")) };
+    let name = clip(text(wanted, ctx)?);
+    if name.is_empty() {
+        return Ok(JsValue::null());
+    }
+    let kind = crate::host::host(ctx)?.borrow().fields.iter().find(|f| f.name == name).map(|f| f.kind);
+    let removed = matches!(host(ctx)?.borrow().field_node(&name), FieldNode::Removed);
+    match kind {
+        Some(_) if removed => Ok(JsValue::null()),
+        Some(crate::FieldType::Signature) if host(ctx)?.borrow().activity == "initialize" => Ok(JsValue::null()),
+        Some(_) => Ok(crate::document::field_object(ctx, &name).into()),
+        None => {
+            let h = host(ctx)?.borrow();
+            let subform = h.nodes.iter().enumerate().any(|(i, n)| *n.som == *name && n.kind == XfaKind::Subform && h.is_live(i));
+            drop(h);
+            Ok(if subform {
+                ObjectInitializer::new(ctx).property(js_string!("name"), s(&name), Attribute::READONLY).build().into()
+            } else {
+                JsValue::null()
+            })
+        }
+    }
+}
+
+/// `event.target.resetForm(names)`: resets the named fields (an array of names, or one name; a
+/// name is matched as [`SomNames`] matches it, each name read once), or every field when no
+/// names are given; a list that names no field (an empty array, only missing or empty entries,
+/// or names no field answers to) resets nothing. Buttons and signature fields hold no value and
+/// are not reset. Fields and exclusion groups of the live form that have no document field (a
+/// hidden floating field) are matched by the same names and reset too, as with no names. The
+/// script reads the document fields' default values back at once; the form itself is
+/// reset by the effect when the script is done (the fields the script matched, by name, or the
+/// whole form as for `xfa.host.resetData()`). When the run's limits leave that effect out,
+/// nothing is reset, for the script either.
+fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let given = arg(args, 0);
+    let all = given.is_undefined() || given.is_null();
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for name in crate::host::strings(&given, ctx)? {
+        let name = clip(name.trim().to_string());
+        if !name.is_empty() && names.len() < MAX_NODES && seen.insert(name.clone()) {
+            names.push(name);
+        }
+    }
+    if !all && names.is_empty() {
+        return Ok(JsValue::undefined());
+    }
+    let named = if all {
+        None
+    } else {
+        let h = host(ctx)?.borrow();
+        let current = h.nodes.get(h.current).map(|n| n.som.to_string()).unwrap_or_default();
+        Some(SomNames::new(&names, &current).map_err(|e| error(format!("resetForm: {e}")))?)
+    };
+    // The fields reset, by their places in the document's fields.
+    let picked: Vec<usize> = crate::host::host(ctx)?
+        .borrow()
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !matches!(f.kind, crate::FieldType::Button | crate::FieldType::Signature))
+        .filter(|(_, f)| named.as_ref().is_none_or(|n| n.matches(&f.name)))
+        .map(|(i, _)| i)
+        .collect();
+    // Fields and exclusion groups of the live form that have no document field (a hidden
+    // floating field has no widget), matched by the same names: their data goes back to the
+    // default too, as `resetForm()` with no names resets it.
+    let unshown: Vec<String> = match &named {
+        None => Vec::new(),
+        Some(named) => {
+            let fields = crate::host::host(ctx)?.borrow();
+            let known: HashSet<&str> = fields.fields.iter().map(|f| f.name.as_str()).collect();
+            let h = host(ctx)?.borrow();
+            h.nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, n)| matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) && h.is_live(*i))
+                .filter(|(_, n)| !known.contains(&*n.som) && named.matches(&n.som))
+                .map(|(_, n)| n.som.to_string())
+                .take(MAX_NODES)
+                .collect()
+        }
+    };
+    let effect = if all {
+        XfaEffect::ResetData(Vec::new())
+    } else if picked.is_empty() && unshown.is_empty() {
+        return Ok(JsValue::undefined());
+    } else {
+        let fields = crate::host::host(ctx)?.borrow();
+        XfaEffect::ResetFields(picked.iter().filter_map(|&i| fields.fields.get(i)).map(|f| f.name.clone()).chain(unshown).collect())
+    };
+    if !host(ctx)?.borrow_mut().admit(effect) {
+        return Ok(JsValue::undefined());
+    }
+    // What the script reads from now on: each reset field's default value.
+    let reset: Vec<(String, String)> = {
+        let mut fields = crate::host::host(ctx)?.borrow_mut();
+        let fields = std::sync::Arc::make_mut(&mut fields.fields);
+        let mut out = Vec::with_capacity(picked.len());
+        for &i in &picked {
+            let Some(f) = fields.get_mut(i) else { continue };
+            f.value = f.default.clone();
+            out.push((f.name.clone(), f.default.join("\n")));
+        }
+        out
+    };
+    let mut h = host(ctx)?.borrow_mut();
+    // The live field or exclusion group holding each field's value (a radio button group's value
+    // is its group's), found once for all the fields reset.
+    let live: HashMap<std::sync::Arc<str>, usize> = h
+        .nodes
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(i, n)| matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) && h.is_live(*i))
+        .map(|(i, n)| (n.som.clone(), i))
+        .collect();
+    for (som, value) in reset {
+        if let Some(n) = live.get(som.as_str()).and_then(|&i| h.nodes.get_mut(i)) {
+            n.value = value;
+            n.formatted = None;
+        }
+    }
     Ok(JsValue::undefined())
 }
 
@@ -41,6 +176,108 @@ fn set_runtime_highlight(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
         h.record(e);
     }
     Ok(JsValue::undefined())
+}
+
+/// The value document field `f` has when its XFA field or exclusion group holds `text`, as the
+/// engine gives a field the value a script set: a check box is on when `text` is its on value
+/// (or, when it has none, anything but an off value), a radio group holds the selected value, a
+/// list box one value per line. `None` for buttons and signatures, which hold no value.
+fn field_value(f: &crate::FieldState, text: &str) -> Option<Vec<String>> {
+    use crate::FieldType as T;
+    let t = text.trim();
+    Some(match f.kind {
+        T::Button | T::Signature => return None,
+        T::CheckBox => {
+            let on = f.options.first().map_or("1", |o| o.0.as_str());
+            let off = matches!(t.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no");
+            if t == on.trim() || (on.trim().is_empty() && !off) { vec![on.to_string()] } else { Vec::new() }
+        }
+        T::RadioButton if t.is_empty() => Vec::new(),
+        T::RadioButton => vec![t.to_string()],
+        T::ListBox => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+        _ if text.is_empty() => Vec::new(),
+        _ => vec![text.to_string()],
+    })
+}
+
+/// Document field `f` as an XFA script reads it now: with the value its XFA field holds, so a
+/// value the script set through `rawValue`, reset, or moved by removing a row reads the same
+/// through `getField`; and read-only as its XFA field's `access` now makes it, so a script that
+/// set `access` reads that through `getField` too.
+pub(crate) fn field_now(ctx: &Context, f: &mut crate::FieldState) -> JsResult<()> {
+    let h = host(ctx)?.borrow();
+    let FieldNode::Live(i) = h.field_node(&f.name) else { return Ok(()) };
+    let Some(n) = h.nodes.get(i) else { return Ok(()) };
+    if let Some(v) = field_value(f, &n.value) {
+        f.value = v;
+    }
+    if let Some(readonly) = access_read_only(&n.access) {
+        f.readonly = readonly;
+    }
+    Ok(())
+}
+
+/// Whether an XFA field with `access` takes no input from the user: `readOnly` and `protected`
+/// fields are laid out read-only, a `nonInteractive` one as text, not as a field; an `open`
+/// one takes input (XFA 3.3, "access" property). `None` for a value that is none of these.
+fn access_read_only(access: &str) -> Option<bool> {
+    match access {
+        "readOnly" | "protected" | "nonInteractive" => Some(true),
+        "open" => Some(false),
+        _ => None,
+    }
+}
+
+/// A script changed `before` (the field as it read it) into `after` through `getField`: a new
+/// value is set on the XFA field the same way `rawValue` sets it, and the field keeps the value
+/// the form took (cut to the length a value keeps, or the old one when the run's limits left the
+/// write out). Properties XFA fields have no counterpart for here are noted and keep their old
+/// values. A change to the items (`setItems`) is one of them, and the value it moves the field
+/// to with them is not set either, so the value never points at items the field doesn't have.
+/// Returns the field as it now stands.
+pub(crate) fn field_written(ctx: &mut Context, before: &crate::FieldState, after: &crate::FieldState) -> JsResult<crate::FieldState> {
+    let mut h = host(ctx)?.borrow_mut();
+    let mut now = before.clone();
+    let items = before.options != after.options;
+    if before.value != after.value && !items {
+        match h.field_node(&after.name) {
+            FieldNode::Live(i) if h.set_value(i, after.value.join("\n")) => {
+                if let Some(v) = h.nodes.get(i).and_then(|n| field_value(before, &n.value)) {
+                    now.value = v;
+                }
+            }
+            _ => h.unapplied(format!("{}: value", after.name)),
+        }
+    }
+    let others = [
+        ("readonly", before.readonly != after.readonly),
+        ("required", before.required != after.required),
+        ("display", before.display != after.display),
+        ("textColor", before.text_color != after.text_color),
+        ("fillColor", before.fill_color != after.fill_color),
+        ("rect", before.rect != after.rect),
+        ("strokeColor", before.stroke_color != after.stroke_color),
+        ("textSize", before.text_size.to_bits() != after.text_size.to_bits()),
+        ("lineWidth", before.line_width.to_bits() != after.line_width.to_bits()),
+        ("borderStyle", before.border_style != after.border_style),
+        ("userName", before.user_name != after.user_name),
+        // `setItems` (above), `setAction`; `charLimit` and `defaultValue` have no setter on the
+        // field object, and would not be applied either.
+        ("items", items),
+        ("actions", before.actions != after.actions),
+        ("charLimit", before.char_limit != after.char_limit),
+        ("defaultValue", before.default != after.default || before.default_known != after.default_known),
+        // `buttonSetCaption` / `buttonSetIcon`: a push button's caption and icon are its XFA
+        // caption and image, not written here.
+        ("caption", before.caption != after.caption || before.caption_written != after.caption_written),
+        ("icon", before.icon != after.icon || before.icon_written != after.icon_written),
+    ];
+    for (property, changed) in others {
+        if changed {
+            h.unapplied(format!("{}: {property}", after.name));
+        }
+    }
+    Ok(now)
 }
 
 /// Shows message box `m` and returns the button picked ([`XHost::message_box`]).
@@ -64,11 +301,20 @@ fn app_alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     show(ctx, m)
 }
 
-/// `xfa.host.resetData(names)`: asks to reset the comma-separated fields, or every field when
-/// the list is empty.
+/// `xfa.host.resetData(names)`: asks to reset the comma-separated objects, or every field when
+/// none are given. A name is matched as [`SomNames`] matches it (an index written selects that
+/// instance); its relative indexes are worked out here, from the object the script runs on. A
+/// list whose names all name nothing resets nothing. More index patterns than the engine
+/// matches is an error.
 fn reset_data(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let list = text(&arg(args, 0), ctx)?;
-    effect(ctx, XfaEffect::ResetData(reset_names(&list)))?;
+    let current = {
+        let h = host(ctx)?.borrow();
+        h.nodes.get(h.current).map(|n| n.som.to_string()).unwrap_or_default()
+    };
+    let Some(names) = reset_names(&list, &current) else { return Ok(JsValue::undefined()) };
+    SomNames::new(&names, "").map_err(|e| error(format!("resetData: {e}")))?;
+    effect(ctx, XfaEffect::ResetData(names))?;
     Ok(JsValue::undefined())
 }
 
@@ -234,8 +480,11 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // Two event objects, as in Acrobat's XFA scripting: `xfa.event`, whose target is the form
     // node the event happened on, and Acrobat's own `event`, whose target is the document
     // (`event.target.exportDataObject(…)` is how forms open their attached files).
-    let acrobat_doc =
-        ObjectInitializer::new(ctx).function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4).build();
+    let acrobat_doc = ObjectInitializer::new(ctx)
+        .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
+        .function(NativeFunction::from_fn_ptr(get_field), js_string!("getField"), 1)
+        .function(NativeFunction::from_fn_ptr(reset_form), js_string!("resetForm"), 1)
+        .build();
     let event_object = |ctx: &mut Context, target: JsValue| {
         ObjectInitializer::new(ctx)
             .property(js_string!("name"), s(&event.activity), Attribute::all())

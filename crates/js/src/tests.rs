@@ -564,6 +564,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         kept: 0,
         retained: 0,
         dropped: 0,
+        xfa: false,
         layers_changed: Default::default(),
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
@@ -880,6 +881,20 @@ fn scripts_cannot_compile_code_from_strings() {
         let o = go(s, &Event::field("Calculate", "a", ""));
         assert!(o.error.as_deref().is_some_and(|e| e.contains("compile code from strings")), "{s}: {o:?}");
     }
+}
+
+/// A signature field's `signatureInfo().status` and `signatureValidate()` give its signature
+/// state as a number; any other field gives -1.
+#[test]
+fn signature_fields_report_their_signature_state() {
+    let mut sig = FieldState::new("sig", FieldType::Signature, vec![]);
+    sig.signature = SignatureState::Valid;
+    let mut all = fields();
+    all.push(sig);
+    let script = "[getField('sig').signatureInfo().status, getField('sig').signatureValidate(), getField('price').signatureInfo().status].join('|')";
+    let o = run(script, &Event::doc("Console"), &doc(), &all, &[], Limits::default());
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.result.as_deref(), Some("4|4|-1"));
 }
 
 mod xfa_model {
@@ -1458,6 +1473,473 @@ mod xfa_model {
         // A script that finishes without saying it started (refused at once) isn't abandoned.
         let o = run_within_limits("test", ms(10_000), ms(200), |_| XfaOutcome { error: Some("refused".into()), ..Default::default() });
         assert!(!o.abandoned && o.error.as_deref() == Some("refused"), "{o:?}");
+    }
+
+    /// The document's fields as the engine hands them to the test form's scripts, each named by
+    /// its SOM expression: `qty` and `price` (text fields also in [`form`], `qty` with a default
+    /// value), and a signature field in each state under `form1[0].foot[0]`.
+    fn doc_fields() -> std::sync::Arc<Vec<crate::FieldState>> {
+        use crate::{FieldState, FieldType, SignatureState};
+        let signature = |name: &str, state: SignatureState| {
+            let mut f = FieldState::new(format!("form1[0].foot[0].{name}[0]"), FieldType::Signature, Vec::new());
+            f.signature = state;
+            f
+        };
+        let mut qty = FieldState::new("form1[0].page1[0].qty[0]", FieldType::Text, vec!["4".into()]);
+        qty.default = vec!["1".into()];
+        std::sync::Arc::new(vec![
+            qty,
+            FieldState::new("form1[0].page1[0].price[0]", FieldType::Text, vec!["2.5".into()]),
+            signature("blank", SignatureState::Unsigned),
+            signature("unknown", SignatureState::Unknown),
+            signature("invalid", SignatureState::Invalid),
+            signature("valid", SignatureState::Valid),
+        ])
+    }
+
+    /// `script` run for `activity` on the button `go`, with the document's fields
+    /// ([`doc_fields`]).
+    fn go_with_fields(script: &str, activity: &str) -> XfaOutcome {
+        let ev = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: doc_fields(), ..Default::default() };
+        run_xfa(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    /// `event.target.getField` finds a field only by its SOM expression with every index written
+    /// (how form tools name an XFA form's PDF fields, XFA 3.3 ch. 2 pp. 72-74); other spellings,
+    /// short names and unknown names give null, a subform's SOM expression an object naming it,
+    /// and no name at all is an error.
+    #[test]
+    fn event_target_get_field_finds_a_field_by_its_full_som_expression() {
+        let o = go_with_fields(
+            "var d = event.target; [d.getField('form1[0].page1[0].qty[0]').name, d.getField('form1[0].page1[0].qty[0]').value, \
+             d.getField('form1[0].page1[0].qty[0]').type, d.getField('form.form1.page1.qty') === null, d.getField('form1.page1.qty') === null, \
+             d.getField('xfa[0].form[0].form1[0].page1[0].qty[0]') === null, d.getField('form1[0].page1[0].qty') === null, \
+             d.getField('qty') === null, d.getField('form1[0].page1[0].nothing[0]') === null, d.getField('') === null, \
+             d.getField('form1[0].page1[0]').name, d.getField('form1[0].page1[0]').type].join('|')",
+            "click",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("form1[0].page1[0].qty[0]|4|text|true|true|true|true|true|true|true|form1[0].page1[0]|"));
+        let o = go_with_fields("event.target.getField()", "click");
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("field name is required")), "{o:?}");
+        // Without the document's fields, nothing is found (and nothing fails).
+        let o = go("event.target.getField('form1[0].page1[0].qty[0]') === null", "form1[0].page1[0].go[0]", "click");
+        assert_eq!((o.error, o.result.as_deref()), (None, Some("true")));
+    }
+
+    /// A signature field's `signatureInfo().status` and `signatureValidate()` give its state as a
+    /// number (0 unsigned, 1 unknown, 2 invalid, 4 valid); other fields have neither method; an
+    /// initialize script doesn't find signature fields at all.
+    #[test]
+    fn signature_info_and_validate_report_the_signature_state() {
+        let o = go_with_fields(
+            "var d = event.target, out = []; \
+             ['blank', 'unknown', 'invalid', 'valid'].forEach(function (n) { var f = d.getField('form1[0].foot[0].' + n + '[0]'); \
+             out.push(f.signatureInfo().status + '/' + f.signatureValidate()); }); \
+             var q = d.getField('form1[0].page1[0].qty[0]'); out.push(typeof q.signatureInfo, typeof q.signatureValidate); out.join('|')",
+            "click",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("0/0|1/1|2/2|4/4|undefined|undefined"));
+        let o = go_with_fields(
+            "[event.target.getField('form1[0].foot[0].valid[0]') === null, event.target.getField('form1[0].page1[0].qty[0]').value].join('|')",
+            "initialize",
+        );
+        assert_eq!((o.error, o.result.as_deref()), (None, Some("true|4")));
+    }
+
+    /// A value set through `getField` sets the XFA field, as `rawValue` would (the script reads
+    /// it back there); a property the XFA field doesn't take this way is noted and left alone.
+    #[test]
+    fn a_value_set_through_get_field_sets_the_xfa_field() {
+        let o = go_with_fields(
+            "var f = event.target.getField('form1[0].page1[0].qty[0]'); f.value = 7; f.readonly = true; f.rect = [0, 9, 9, 0]; \
+             [qty.rawValue, f.value, f.readonly, f.rect].join('|')",
+            "click",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        // The properties left alone read as they were.
+        assert_eq!(o.result.as_deref(), Some("7|7|false|"));
+        assert_eq!(o.effects, vec![XfaEffect::SetValue { som: "form1[0].page1[0].qty[0]".into(), value: "7".into() }]);
+        assert!(o.notes.iter().any(|n| n.contains("form1[0].page1[0].qty[0]: readonly")), "{:?}", o.notes);
+        assert!(o.notes.iter().any(|n| n.contains("form1[0].page1[0].qty[0]: rect")), "{:?}", o.notes);
+    }
+
+    /// `readonly` read through `getField` follows the XFA field's `access` as the script sets
+    /// it: `readOnly`, `protected` and `nonInteractive` read true, `open` false.
+    #[test]
+    fn readonly_through_get_field_follows_the_access_a_script_sets() {
+        let o = go_with_fields(
+            "var f = event.target.getField('form1[0].page1[0].qty[0]'), out = [f.readonly];              ['readOnly', 'open', 'protected', 'open', 'nonInteractive'].forEach(function (a) { qty.access = a;              out.push(event.target.getField('form1[0].page1[0].qty[0]').readonly, f.readonly); }); out.join('|')",
+            "click",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("false|true|true|false|false|true|true|false|false|true|true"));
+    }
+
+    /// A push button's caption set through `event.target.getField(…).buttonSetCaption` is noted
+    /// and not applied, like the other properties besides the value, and reads as it was.
+    #[test]
+    fn a_caption_set_through_get_field_is_noted_and_not_applied() {
+        let mut fields = doc_fields().as_ref().clone();
+        let mut go = crate::FieldState::new("form1[0].page1[0].go[0]", crate::FieldType::Button, Vec::new());
+        go.caption = Some("Go".into());
+        fields.push(go);
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() };
+        let o = run_xfa(
+            "var f = event.target.getField('form1[0].page1[0].go[0]'); f.buttonSetCaption('Send'); f.buttonGetCaption()",
+            &ev,
+            &doc,
+            &form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("Go"));
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+        assert!(o.notes.iter().any(|n| n.contains("form1[0].page1[0].go[0]: caption")), "{:?}", o.notes);
+    }
+
+    /// [`doc_fields`] with `qty` a combo box holding one item, `4`, and each field carrying an
+    /// object id, as every field the engine hands in does.
+    fn doc_fields_with_ids_and_a_combo_box() -> XfaDoc {
+        let mut fields = doc_fields().as_ref().clone();
+        for (id, f) in (1u64..).zip(fields.iter_mut()) {
+            f.object_id = Some(id);
+            if f.name == "form1[0].page1[0].qty[0]" {
+                f.kind = crate::FieldType::ComboBox;
+                f.options = vec![("4".into(), "4".into())];
+            }
+        }
+        XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() }
+    }
+
+    /// `setFocus()` on a field from `getField` focuses its XFA field, whether the field carries
+    /// an object id (and asks to focus that field object) or not.
+    #[test]
+    fn set_focus_through_get_field_focuses_the_xfa_field() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "event.target.getField('form1[0].page1[0].price[0]').setFocus()",
+            &ev,
+            &doc_fields_with_ids_and_a_combo_box(),
+            &form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, vec![XfaEffect::SetFocus("form1[0].page1[0].price[0]".into())]);
+        let o = go_with_fields("event.target.getField('form1[0].page1[0].qty[0]').setFocus()", "click");
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.effects, vec![XfaEffect::SetFocus("form1[0].page1[0].qty[0]".into())]);
+    }
+
+    /// `setItems` and `setAction` through `getField` are noted and change nothing: not the
+    /// items, not the script, and not the value `setItems` would move to the first new item.
+    #[test]
+    fn set_items_and_set_action_through_get_field_are_noted_and_not_applied() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa(
+            "var f = event.target.getField('form1[0].page1[0].qty[0]'); f.setItems(['a', 'b']); f.setAction('MouseUp', 'app.alert(1)'); \
+             [f.value, qty.rawValue, f.numItems, f.getItemAt(0)].join('|')",
+            &ev,
+            &doc_fields_with_ids_and_a_combo_box(),
+            &form(),
+            Limits::default(),
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("4|4|1|4"));
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+        for property in ["items", "actions"] {
+            assert!(o.notes.iter().any(|n| n.contains(&format!("form1[0].page1[0].qty[0]: {property}"))), "{property}: {:?}", o.notes);
+        }
+        assert!(!o.notes.iter().any(|n| n.contains("qty[0]: value")), "{:?}", o.notes);
+    }
+
+    /// The appearance properties a field object also has (`strokeColor`, `textSize`,
+    /// `lineWidth`, `borderStyle`, `userName`) are not the XFA field's either: set through
+    /// `getField`, each is noted and reads as it was.
+    #[test]
+    fn appearance_properties_set_through_get_field_are_noted_and_not_applied() {
+        let o = go_with_fields(
+            "var f = event.target.getField('form1[0].page1[0].qty[0]'); var was = [f.textSize, f.lineWidth, f.borderStyle, f.userName,              f.strokeColor].join('|'); f.strokeColor = ['RGB', 1, 0, 0]; f.textSize = 20; f.lineWidth = 3; f.borderStyle = 'dashed';              f.userName = 'Quantity'; [f.textSize, f.lineWidth, f.borderStyle, f.userName, f.strokeColor].join('|') === was",
+            "click",
+        );
+        assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("true")), "{o:?}");
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+        for property in ["strokeColor", "textSize", "lineWidth", "borderStyle", "userName"] {
+            assert!(o.notes.iter().any(|n| n.contains(&format!("form1[0].page1[0].qty[0]: {property}"))), "{property}: {:?}", o.notes);
+        }
+    }
+
+    /// `event.target.resetForm` resets the fields it names (one name, or an array whose missing
+    /// entries are skipped; full SOM expressions or dotted names without indexes), or every
+    /// field when it names none; a list naming nothing resets nothing. The script reads the
+    /// default back at once (an empty numeric field reads null).
+    #[test]
+    fn event_target_reset_form_resets_the_named_fields_or_all() {
+        let reset = |script: &str| {
+            let o = go_with_fields(script, "click");
+            assert_eq!(o.error, None, "{script}: {o:?}");
+            (o.effects, o.result.unwrap_or_default())
+        };
+        // Named: the fields the names matched, by their own names; none: the whole form.
+        let fields = |n: &[&str]| vec![XfaEffect::ResetFields(n.iter().map(|s| s.to_string()).collect())];
+        let read = "; qty.rawValue + '|' + price.rawValue + '|' + event.target.getField('form1[0].page1[0].qty[0]').value";
+        assert_eq!(
+            reset(&format!("event.target.resetForm('form1[0].page1[0].qty[0]'){read}")),
+            (fields(&["form1[0].page1[0].qty[0]"]), "1|2.5|1".into())
+        );
+        assert_eq!(
+            reset(&format!("var f = new Array(1); f[1] = 'form1.page1.qty'; event.target.resetForm(f){read}")),
+            (fields(&["form1[0].page1[0].qty[0]"]), "1|2.5|1".into())
+        );
+        assert_eq!(reset(&format!("event.target.resetForm(){read}")), (vec![XfaEffect::ResetData(Vec::new())], "1|null|1".into()));
+        // Names no field answers to reset nothing.
+        assert_eq!(reset(&format!("event.target.resetForm('form1.page1.nothing'){read}")), (Vec::new(), "4|2.5|4".into()));
+        assert_eq!(reset(&format!("event.target.resetForm([]){read}")), (Vec::new(), "4|2.5|4".into()));
+        assert_eq!(reset(&format!("event.target.resetForm(['']){read}")), (Vec::new(), "4|2.5|4".into()));
+    }
+
+    /// The test form with a radio button group `pick` (value 2) on `page1`, and the document's
+    /// fields of [`doc_fields`] with the table's two amounts (default 3) and `pick` (no default).
+    fn form_with_rows_and_group() -> (XfaNode, Vec<crate::FieldState>) {
+        use crate::{FieldState, FieldType};
+        let mut root = form();
+        if let Some(page1) = root.children.first_mut() {
+            page1.children.push(XfaNode {
+                name: "pick".into(),
+                som: "form1[0].page1[0].pick[0]".into(),
+                kind: Some(XfaKind::ExclGroup),
+                value: "2".into(),
+                presence: "visible".into(),
+                ..Default::default()
+            });
+        }
+        let mut fields = doc_fields().to_vec();
+        for (i, value) in ["10", "5"].into_iter().enumerate() {
+            let mut amount = FieldState::new(format!("form1[0].page1[0].table[0].row[{i}].amount[0]"), FieldType::Text, vec![value.into()]);
+            amount.default = vec!["3".into()];
+            fields.push(amount);
+        }
+        let mut pick = FieldState::new("form1[0].page1[0].pick[0]", FieldType::RadioButton, vec!["2".into()]);
+        pick.options = vec![("1".into(), "1".into()), ("2".into(), "2".into())];
+        fields.push(pick);
+        (root, fields)
+    }
+
+    /// `script` run for a click on the button `go` of [`form_with_rows_and_group`].
+    fn click_rows_and_group(script: &str) -> XfaOutcome {
+        let (root, fields) = form_with_rows_and_group();
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() };
+        run_xfa(script, &ev, &doc, &root, Limits::default())
+    }
+
+    /// What `getField` gives follows the form: a value set through `rawValue` reads back
+    /// through it, a value the form cut or left out reads as the form holds it, and a field in a
+    /// removed row is gone while the row that moved up is found with its own value (and takes a
+    /// value equal to the removed row's).
+    #[test]
+    fn get_field_reads_what_the_form_holds() {
+        let run = |script: &str| {
+            let o = click_rows_and_group(script);
+            assert_eq!(o.error, None, "{script}: {o:?}");
+            o
+        };
+        let qty = "var d = event.target, f = d.getField('form1[0].page1[0].qty[0]'); ";
+        let o = run(&format!("{qty}qty.rawValue = 9; price.rawValue = f.value; f.value + '|' + price.rawValue"));
+        assert_eq!(o.result.as_deref(), Some("9|9"));
+        // Cut to the length a value keeps, as `rawValue` reads it.
+        let o = run(&format!("{qty}f.value = new Array(70000).join('x'); f.value.length + '|' + qty.rawValue.length"));
+        assert_eq!(o.result.as_deref(), Some("65536|65536"));
+        // Past the effect cap the write is left out, of the field too.
+        let o = run(&format!("for (var i = 0; i < 30000; i++) xfa.host.beep(); {qty}f.value = 8; f.value + '|' + qty.rawValue"));
+        assert_eq!(o.result.as_deref(), Some("4|4"));
+        let row = |i: usize| format!("d.getField('form1[0].page1[0].table[0].row[{i}].amount[0]')");
+        let o = run(&format!("var d = event.target; table._row.removeInstance(0); [{} === null, {}.value].join('|')", row(1), row(0)));
+        assert_eq!(o.result.as_deref(), Some("true|5"));
+        let o = run(&format!(
+            "var d = event.target; table._row.removeInstance(0); {}.value = 10; xfa.resolveNode('table.row[0]').amount.rawValue",
+            row(0)
+        ));
+        assert_eq!(o.result.as_deref(), Some("10"));
+        assert!(
+            o.effects.contains(&XfaEffect::SetValue { som: "form1[0].page1[0].table[0].row[0].amount[0]".into(), value: "10".into() }),
+            "{:?}",
+            o.effects
+        );
+    }
+
+    /// `resetForm` with an index written resets that instance only; a radio group reset reads
+    /// back at once, through its node and through `getField`; a reset the run's limits leave out
+    /// changes nothing the script reads.
+    #[test]
+    fn reset_form_resets_the_instance_named_and_radio_groups() {
+        let run = |script: &str| {
+            let o = click_rows_and_group(script);
+            assert_eq!(o.error, None, "{script}: {o:?}");
+            o
+        };
+        let amounts = "xfa.resolveNode('table.row[0]').amount.rawValue + '|' + xfa.resolveNode('table.row[1]').amount.rawValue";
+        let o = run(&format!("event.target.resetForm('form1[0].page1[0].table[0].row[1].amount[0]'); {amounts}"));
+        assert_eq!(o.result.as_deref(), Some("10|3"));
+        let o = run(&format!("event.target.resetForm('table.row.amount'); {amounts}"));
+        assert_eq!(o.result.as_deref(), Some("3|3"));
+        let o = run(
+            "event.target.resetForm('form1[0].page1[0].pick[0]'); [pick.rawValue, event.target.getField('form1[0].page1[0].pick[0]').value].join('|')",
+        );
+        assert_eq!(o.result.as_deref(), Some("|Off"));
+        let o = run(
+            "for (var i = 0; i < 30000; i++) xfa.host.beep(); event.target.resetForm(); qty.rawValue + '|' + event.target.getField('form1[0].page1[0].qty[0]').value",
+        );
+        assert_eq!(o.result.as_deref(), Some("4|4"));
+        assert!(!o.effects.iter().any(|e| matches!(e, XfaEffect::ResetData(_))));
+    }
+
+    /// Whether `name`, as given to a script on the object at `current`, names `som`.
+    fn names(som: &str, name: &str, current: &str) -> bool {
+        SomNames::new(&[name.to_string()], current).is_ok_and(|n| n.matches(som))
+    }
+
+    /// A name with indexes names only the instances it writes; a step without one, or with
+    /// `[*]`, names every instance; `xfa.form` and `$form` in front are skipped.
+    #[test]
+    fn som_names_keeps_the_indexes_a_name_writes() {
+        let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].amount[0]");
+        for (som, name, named) in [
+            (row(0), "form1[0].page1[0].table[0].row[1].amount[0]", false),
+            (row(1), "form1[0].page1[0].table[0].row[1].amount[0]", true),
+            (row(0), "row[1].amount", false),
+            (row(1), "row[1]", true),
+            (row(0), "row.amount", true),
+            (row(1), "row[*].amount", true),
+            (row(1), "table.row", true),
+            (row(1), "xfa[0].form[0].form1[0].page1[0].table[0]", true),
+            (row(1), "$form.form1.page1", true),
+            (row(1), "xfa.form.form1.page1.table.row[0]", false),
+            (row(0), "amount[0]", true),
+            (row(0), "amount[1]", false),
+            (row(0), "", false),
+            (row(0), "[0]", false),
+        ] {
+            assert_eq!(names(&som, name, ""), named, "{name} names {som}");
+        }
+    }
+
+    /// An index too large to be one (past `usize`) names no instance, as any other index no
+    /// instance has; it does not take every instance, as `[*]` does, so a reset naming it
+    /// resets nothing.
+    #[test]
+    fn an_index_too_large_to_be_one_names_no_instance() {
+        let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].amount[0]");
+        let huge = "table.row[999999999999999999999999999999].amount";
+        for i in [0, 1, 7] {
+            assert!(!names(&row(i), huge, ""), "{huge} names {}", row(i));
+        }
+        assert!(!names(&row(0), "table[0].row[0].amount[18446744073709551616]", ""));
+        assert!(!names(&row(0), "table[0].row[0].amount[18446744073709551615]", ""));
+        assert!(names(&row(0), "table[0].row[0].amount[ 0 ]", ""));
+        // Through resetForm, no row is reset and the script reads the values it had.
+        let o = click_rows_and_group(&format!(
+            "event.target.resetForm('{huge}'); xfa.resolveNode('table.row[0]').amount.rawValue + '|' + xfa.resolveNode('table.row[1]').amount.rawValue"
+        ));
+        assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some("10|5")), "{o:?}");
+    }
+
+    /// Each name is read once, and a field's lookups don't depend on how many names there are:
+    /// 200,000 names `row[i].x` against 3,000 fields cost a few lookups per field (one for each
+    /// run of its steps a name could be, one for each index pattern under it), where comparing
+    /// every field with every name is 600 million comparisons.
+    #[test]
+    fn matching_many_indexed_names_takes_a_few_lookups_per_field() {
+        let names: Vec<String> = (0..200_000).map(|i| format!("row[{i}].x")).collect();
+        let fields: Vec<String> = (0..3_000).map(|i| format!("form1[0].body[0].table[0].row[{i}].x[0]")).collect();
+        let named = SomNames::new(&names, "").expect("one index pattern");
+        assert_eq!(fields.iter().filter(|f| named.matches(f)).count(), 3_000);
+        assert!(!named.matches("form1[0].body[0].table[0].row[200000].x[0]"));
+        assert!(!named.matches("form1[0].body[0].table[0].row[0].y[0]"));
+        // Five steps, runs of at most two (the names' length) ending at each, one pattern each.
+        let per_field = 5 * 2 * 2;
+        assert!(named.work() <= (fields.len() + 2) * per_field, "{} lookups", named.work());
+    }
+
+    /// More index patterns than [`MAX_PATTERNS`] for one run of step names is refused, as an
+    /// error the script sees; nothing is reset.
+    #[test]
+    fn too_many_index_patterns_are_refused() {
+        let steps =
+            |mask: usize| (0..6).map(|k| if mask & (1 << k) != 0 { format!("s{k}[0]") } else { format!("s{k}") }).collect::<Vec<_>>().join(".");
+        let names: Vec<String> = (0..64).map(steps).collect();
+        assert!(SomNames::new(names.get(..MAX_PATTERNS).unwrap_or_default(), "").is_ok());
+        assert_eq!(SomNames::new(&names, "").err(), Some(TooManyPatterns));
+        let list = names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
+        let o = click_rows_and_group(&format!("try {{ event.target.resetForm([{list}]); 'none' }} catch (e) {{ String(e) }}"));
+        assert!(o.result.as_deref().is_some_and(|r| r.contains("resetForm") && r.contains("indexes")), "{o:?}");
+        assert!(o.effects.is_empty(), "{:?}", o.effects);
+    }
+
+    /// A signed index is relative to the current container's index: `[-1]` the one before, `[+1]`
+    /// the one after (XFA 3.3, ch. 3, "Relative Index", p. 120). With no container of that name
+    /// around the script, the index it is relative to is 0 ("Inferred Index", p. 119). An index
+    /// before the first instance, a signed index in a fully qualified name, or anything else in
+    /// the brackets names nothing.
+    #[test]
+    fn a_signed_index_is_relative_to_the_current_instance() {
+        let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].amount[0]");
+        let in_row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].note[0]");
+        let button = "form1[0].page1[0].go[0]".to_string();
+        for (name, current, named) in [
+            ("row[-1].amount", in_row(2), vec![1]),
+            ("row[+1].amount", in_row(2), vec![3]),
+            ("row[ - 2 ].amount", in_row(2), vec![0]),
+            ("row[-1].amount", in_row(0), vec![]),
+            ("row[+1].amount", button.clone(), vec![1]),
+            ("row[-1].amount", button.clone(), vec![]),
+            ("xfa.form.form1.page1.table.row[-1].amount", in_row(2), vec![]),
+            ("$form.form1.page1.table.row[+1].amount", in_row(2), vec![]),
+            ("row[-x].amount", in_row(2), vec![]),
+            ("row[a > 1].amount", in_row(2), vec![]),
+            ("row[-18446744073709551616].amount", in_row(2), vec![]),
+        ] {
+            let got: Vec<usize> = (0..5).filter(|&i| names(&row(i), name, &current)).collect();
+            assert_eq!(got, named, "{name} from {current}");
+        }
+        // Through resetForm, from the button outside the table: `row[+1]` is the second row.
+        let amounts = "xfa.resolveNode('table.row[0]').amount.rawValue + '|' + xfa.resolveNode('table.row[1]').amount.rawValue";
+        for (name, read) in [("row[+1].amount", "10|3"), ("row[-1].amount", "10|5")] {
+            let o = click_rows_and_group(&format!("event.target.resetForm('{name}'); {amounts}"));
+            assert_eq!((o.error.as_deref(), o.result.as_deref()), (None, Some(read)), "{name}: {o:?}");
+        }
+    }
+
+    /// `xfa.host.resetData` works out a relative index where the script runs: from the second
+    /// row, `row[-1]` is the first row and `row[+1]` the third (XFA 3.3, ch. 3, "Relative
+    /// Index", p. 120). A name whose relative index names no row is left out, and a list of only
+    /// such names resets nothing (not the whole form); names without a relative index pass as
+    /// they are.
+    #[test]
+    fn reset_data_works_out_relative_indexes_where_the_script_runs() {
+        let (root, fields) = form_with_rows_and_group();
+        let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, fields: std::sync::Arc::new(fields), ..Default::default() };
+        let run = |script: &str, target: &str| {
+            let ev = XfaEvent { activity: "click".into(), target: target.into(), ..Default::default() };
+            let o = run_xfa(script, &ev, &doc, &root, Limits::default());
+            assert_eq!(o.error, None, "{script}: {o:?}");
+            o.effects
+        };
+        let second = "form1[0].page1[0].table[0].row[1].amount[0]";
+        let first = "form1[0].page1[0].table[0].row[0].amount[0]";
+        let names = |n: &[&str]| vec![XfaEffect::ResetData(n.iter().map(|s| s.to_string()).collect())];
+        assert_eq!(run("xfa.host.resetData('row[-1].amount, row[+1].amount, qty')", second), names(&["row[0].amount", "row[2].amount", "qty"]));
+        assert_eq!(run("xfa.host.resetData('row[-1].amount, qty')", first), names(&["qty"]));
+        assert_eq!(run("xfa.host.resetData('row[-1].amount')", first), Vec::new());
+        assert_eq!(run("xfa.host.resetData('xfa.form.form1.page1.table.row[-1].amount')", second), Vec::new());
+        assert_eq!(run("xfa.host.resetData()", second), names(&[]));
+        // FormCalc's $host.resetData the same way.
+        let ev = XfaEvent { activity: "click".into(), target: second.into(), ..Default::default() };
+        let o = crate::formcalc::run_formcalc("$host.resetData(\"row[-1].amount\")", &ev, &doc, &root, Limits::default());
+        assert_eq!((o.error, o.effects), (None, names(&["row[0].amount"])));
     }
 }
 
@@ -2215,6 +2697,7 @@ mod session {
             root: std::sync::Arc::new(form()),
             limits: Limits::default(),
             timeout: std::time::Duration::from_secs(3),
+            fields: None,
         }
     }
 

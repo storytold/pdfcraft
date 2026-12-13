@@ -143,6 +143,11 @@ pub(crate) struct XfaRun<'a> {
     /// start and each script's own): 1, unless the session was given another
     /// ([`crate::Session::with_xfa_time_scale`]).
     pub time_scale: u32,
+    /// How each signature field's signature checks, by field name
+    /// ([`crate::js::signature_states`]), for
+    /// `signatureInfo()` and `signatureValidate()` on the fields `event.target.getField(…)`
+    /// gives.
+    pub signatures: Arc<HashMap<String, pdfcraft_js::SignatureState>>,
     /// The answers to the event's message boxes.
     pub answers: XfaAnswers,
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
@@ -397,52 +402,22 @@ fn plain_som(som: &str) -> String {
     out
 }
 
-/// The names a script passed to a reset (`qty`, `page1.qty`, `xfa.form.form.page1.qty`, or a
-/// container such as `table`), indexed, so matching an object against them costs the same
-/// however many names there are.
-struct ResetTargets {
-    /// Each name's steps without indexes, joined by `.`.
-    wants: HashSet<String>,
-    /// The most steps of a name.
-    longest: usize,
+/// What a reset takes back to its default.
+#[derive(Clone, Copy)]
+enum Pick<'n> {
+    /// `xfa.host.resetData(names)`: what the names name ([`pdfcraft_js::xfa::SomNames`]: an
+    /// index written selects that instance), or the whole form when there are none.
+    Names(&'n [String]),
+    /// `event.target.resetForm(names)`: these document fields, by the names scripts get them by
+    /// (a field's SOM expression with every index written), as the script matched them
+    /// ([`pdfcraft_js::xfa::XfaEffect::ResetFields`]).
+    Fields(&'n [String]),
 }
 
-impl ResetTargets {
-    fn new(names: &[String]) -> Self {
-        let mut wants = HashSet::new();
-        let mut longest = 0;
-        for name in names {
-            let n = plain_som(name.trim());
-            let n = n.strip_prefix("xfa.form.").or_else(|| n.strip_prefix("$form.")).unwrap_or(&n);
-            let steps: Vec<&str> = n.split('.').filter(|s| !s.is_empty()).collect();
-            if !steps.is_empty() {
-                longest = longest.max(steps.len());
-                wants.insert(steps.join("."));
-            }
-        }
-        ResetTargets { wants, longest }
-    }
-
-    /// Does a name name this SOM or one of its ancestors: is it a run of the SOM's steps? The
-    /// runs are looked up, at most [`Self::longest`] steps each, so the work depends on the
-    /// SOM's depth and not on how many names there are.
-    fn matches(&self, som: &str) -> bool {
-        let plain = plain_som(som);
-        let have: Vec<&str> = plain.split('.').filter(|s| !s.is_empty()).collect();
-        for start in 0..have.len() {
-            let mut run = String::new();
-            for (k, step) in have.iter().skip(start).take(self.longest).enumerate() {
-                if k > 0 {
-                    run.push('.');
-                }
-                run.push_str(step);
-                if self.wants.contains(&run) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
+/// [`Pick`] made ready to match objects against.
+enum Targets<'n> {
+    Names(pdfcraft_js::xfa::SomNames),
+    Fields(HashSet<&'n str>),
 }
 
 /// A generated field as the runner tracks it: kind, value and on state.
@@ -494,6 +469,9 @@ fn data_text(info: &FieldInfo) -> String {
     }
 }
 
+/// The document's fields as scripts get them, with each one's place by field name.
+type DocFields = (Arc<Vec<pdfcraft_js::FieldState>>, HashMap<String, usize>);
+
 /// Runs the scripts of one event (opening, a change, a click) against one document: what
 /// they change is kept in memory (data, field values, overrides) and written once, when the
 /// event ends or the form has to be laid out again.
@@ -528,6 +506,10 @@ struct Runner<'a, 'b> {
     /// Widget names by the data node they bind to (built with `by_som`).
     by_path: Option<HashMap<pdfcraft_xfa::DataPath, Vec<String>>>,
     fields: Option<HashMap<String, FieldInfo>>,
+    /// The document's fields as `event.target.getField(…)` gives them (named by SOM, values as
+    /// the scripts left them), with each one's place by field name; built for the first script
+    /// and kept up to date as values change, rebuilt when the fields themselves change.
+    doc_fields: Option<DocFields>,
     /// The live form as last built; dropped when a script changed the form.
     cached: Option<LiveForm>,
     /// `cached` as the scripts get it, made once and sent to each script until the live form
@@ -577,6 +559,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             focus_requests: Vec::new(),
             by_path: None,
             fields: None,
+            doc_fields: None,
             cached: None,
             js_root: None,
             session: None,
@@ -595,7 +578,8 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
+        let doc_info =
+            XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight, ..Default::default() };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
@@ -669,6 +653,38 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn widgets_at(&mut self, path: &pdfcraft_xfa::DataPath) -> Vec<String> {
         self.by_som();
         self.by_path.as_ref().and_then(|m| m.get(path)).cloned().unwrap_or_default()
+    }
+
+    /// The document's fields for [`Script::fields`], see [`Runner::doc_fields`].
+    fn doc_fields(&mut self) -> Arc<Vec<pdfcraft_js::FieldState>> {
+        if let Some((fields, _)) = &self.doc_fields {
+            return Arc::clone(fields);
+        }
+        let som_of: HashMap<String, String> = self.by_som().iter().map(|(som, name)| (name.clone(), som.clone())).collect();
+        let values: HashMap<String, Vec<String>> = self.fields().iter().map(|(name, info)| (name.clone(), info.value.clone())).collect();
+        let mut at = HashMap::new();
+        let mut out = Vec::new();
+        // No page geometry: the XFA event target has no `getPageBox`, and a field's `rect` set
+        // through it is noted and not applied, so it is read in unrotated page space.
+        let geometry = pdfcraft_js::DocInfo::default();
+        for f in pdfcraft_forms::fields(self.doc) {
+            let mut state = crate::js::field_state(self.doc, &f, &geometry);
+            if let Some(v) = values.get(&f.name) {
+                state.value = v.clone();
+            }
+            // Not among the signatures checked (signed since?): as its value shows it.
+            if let Some(s) = self.run.signatures.get(&f.name) {
+                state.signature = *s;
+            }
+            if let Some(som) = som_of.get(&f.name) {
+                state.name = som.clone();
+            }
+            at.insert(f.name, out.len());
+            out.push(state);
+        }
+        let out = Arc::new(out);
+        self.doc_fields = Some((Arc::clone(&out), at));
+        out
     }
 
     fn fields(&mut self) -> &mut HashMap<String, FieldInfo> {
@@ -763,6 +779,11 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             self.fields().insert(name.clone(), updated);
+            if let Some((fields, at)) = self.doc_fields.as_mut()
+                && let Some(f) = at.get(name).and_then(|i| Arc::make_mut(fields).get_mut(*i))
+            {
+                f.value = new_value.clone();
+            }
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
@@ -797,6 +818,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 .collect();
             pdfcraft_forms::apply_script_changes(self.doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
             self.fields = None;
+            self.doc_fields = None;
         }
         if self.ov_dirty {
             pdfcraft_xfa::set_overrides(self.doc, &self.ov).map_err(|e| e.to_string())?;
@@ -839,17 +861,35 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.by_som = None;
         self.by_path = None;
         self.fields = None;
+        self.doc_fields = None;
         self.invalidate();
         Ok(())
     }
 
-    /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data.
-    fn reset(&mut self, names: &[String]) -> Result<(), String> {
+    /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data; or
+    /// `event.target.resetForm(names)`: the document fields the script picked.
+    fn reset(&mut self, pick: Pick<'_>) -> Result<(), String> {
         self.flush()?;
         let by_som = self.by_som().clone();
-        let targets = (!names.is_empty()).then(|| ResetTargets::new(names));
-        let wanted = |som: &str| targets.as_ref().is_none_or(|t| t.matches(som));
-        let listed: Option<Vec<String>> = targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
+        let targets = match pick {
+            Pick::Names([]) => None,
+            // The script checked the names' index patterns; a run of resets merges several
+            // scripts' names, which may hold more.
+            Pick::Names(names) => Some(Targets::Names(pdfcraft_js::xfa::SomNames::new(names, "").map_err(|e| format!("xfa.host.resetData: {e}"))?)),
+            Pick::Fields(fields) => Some(Targets::Fields(fields.iter().map(String::as_str).collect())),
+        };
+        let wanted = |som: &str| match &targets {
+            None => true,
+            Some(Targets::Names(t)) => t.matches(som),
+            Some(Targets::Fields(f)) => f.contains(som),
+        };
+        let mut listed: Option<Vec<String>> =
+            targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
+        // A picked document field with no SOM expression is named by its own field name.
+        if let (Some(listed), Pick::Fields(fields)) = (listed.as_mut(), pick) {
+            let known = self.fields();
+            listed.extend(fields.iter().filter(|f| !by_som.contains_key(*f) && known.contains_key(*f)).cloned());
+        }
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
         // script added, before the form is laid out again): their data goes back to the
         // template's default too, or the value would stay and be laid out and saved.
@@ -868,10 +908,14 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             out
         };
+        // The instances of floating fields with no widget that the names name, each row's by its
+        // own SOM expression (`row[1].amount` names the second row's only), by their SOM
+        // expressions without indexes.
+        let mut floating: HashMap<String, Vec<String>> = HashMap::new();
         for som in unshown {
-            // A floating field rich text embeds goes back to its default with every row that
-            // holds it (below).
+            // A floating field rich text embeds goes back to its default (below).
             if pdfcraft_xfa::field_is_embedded(self.tpl, &som) {
+                floating.entry(plain_som(&som)).or_default().push(som);
                 continue;
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
@@ -884,6 +928,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             pdfcraft_forms::reset(self.doc, listed.as_deref()).map_err(|e| e.to_string())?;
         }
         self.fields = None;
+        self.doc_fields = None;
         let infos = self.fields().clone();
         let listed: Option<HashSet<&String>> = listed.as_ref().map(|l| l.iter().collect());
         for (som, name) in by_som.iter().filter(|_| widgets) {
@@ -900,12 +945,17 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
         for (som, default) in pdfcraft_xfa::embedded_fields(self.tpl) {
-            if by_som.contains_key(&som) || !wanted(&som) {
+            if by_som.contains_key(&som) {
                 continue;
             }
-            // Every row that holds it, not only the first.
-            let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let paths = if targets.is_some() {
+                // Named: the rows the names name, matched instance by instance.
+                floating.get(&plain_som(&som)).into_iter().flatten().map(|f| pdfcraft_xfa::data_path(self.tpl, f)).collect()
+            } else {
+                // Every row that holds it, not only the first.
+                let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
+                self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default()
+            };
             for path in paths {
                 if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
                     self.embedded_changed = true;
@@ -1006,13 +1056,14 @@ impl<'a, 'b> Runner<'a, 'b> {
                     relayout = true;
                 }
                 XfaEffect::MessageBox(m) => self.alert(m.clone()),
+                XfaEffect::ResetFields(fields) => self.reset(Pick::Fields(fields))?,
                 XfaEffect::ResetData(names) => {
                     // A script resetting several subforms in a row (`resetData` once for each)
                     // resets them together: the same fields end up at their defaults.
                     pending_reset.get_or_insert_with(ResetRun::default).add(names);
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
-                        self.reset(run.names())?;
+                        self.reset(Pick::Names(run.names()))?;
                     }
                 }
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),
@@ -1072,6 +1123,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 r
             }
         };
+        let fields = Some(self.doc_fields());
         let script = Script {
             source: ev.script.clone(),
             formcalc: ev.formcalc,
@@ -1079,6 +1131,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             root,
             limits: limits_for(&ev.activity),
             timeout: timeout_for(&ev.activity).saturating_mul(self.run.time_scale),
+            fields,
         };
         let o = self.session().run(script);
         if o.abandoned {
@@ -1705,17 +1758,22 @@ mod tests {
     }
 
     /// Matching objects against a reset's names costs the same however many names there are:
-    /// 5,000 objects against 50,000 names that miss them all is 250 million comparisons when
-    /// each object is compared with every name.
+    /// 5,000 objects against 50,000 names that miss them all, or against 50,000 names that each
+    /// write a row's index, is a few lookups per object, where comparing each object with every
+    /// name is 250 million comparisons.
     #[test]
     fn matching_many_objects_against_many_reset_names_is_bounded() {
+        let row = |i: usize| format!("form1[0].page1[0].table[0].row[{i}].item[0]");
         let names: Vec<String> = (0..50_000).map(|i| format!("form1.page1.other{i}")).collect();
-        let started = std::time::Instant::now();
-        let targets = ResetTargets::new(&names);
-        let hits = (0..5_000).filter(|i| targets.matches(&format!("form1[0].page1[0].table[0].row[{i}].item[0]"))).count();
-        assert_eq!(hits, 0);
+        let targets = pdfcraft_js::xfa::SomNames::new(&names, "").unwrap();
+        assert_eq!((0..5_000).filter(|&i| targets.matches(&row(i))).count(), 0);
         assert!(targets.matches("form1[0].page1[0].other49999[0]"));
-        assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+        // Six steps, runs of at most three ending at each.
+        assert!(targets.work() <= 5_001 * 6 * 3 * 2, "{} lookups", targets.work());
+        let names: Vec<String> = (0..50_000).map(|i| format!("table.row[{}].item", i * 2)).collect();
+        let targets = pdfcraft_js::xfa::SomNames::new(&names, "").unwrap();
+        assert_eq!((0..5_000).filter(|&i| targets.matches(&row(i))).count(), 2_500);
+        assert!(targets.work() <= 5_000 * 6 * 3 * 2, "{} lookups", targets.work());
     }
 
     /// Verify that a shared layout name cannot cause a data-binding index to redirect pending focus.
@@ -1744,20 +1802,28 @@ mod tests {
 
     #[test]
     fn script_names_match_indexed_som_paths() {
-        let som_matches = |som: &str, name: &str| ResetTargets::new(&[name.to_string()]).matches(som);
+        let named = |names: &[&str]| pdfcraft_js::xfa::SomNames::new(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), "").unwrap();
+        let som_matches = |som: &str, name: &str| named(&[name]).matches(som);
         assert!(som_matches("form[0].page1[0].qty[0]", "qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "page1.qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "xfa.form.form.page1.qty"));
         assert!(som_matches("form[0].page1[0].qty[0]", "$form.form.page1.qty"));
         assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table"));
-        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[0].amount"));
+        // An index written in a name names that instance only; a step without one, every one.
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row.amount"));
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[2].amount"));
+        assert!(som_matches("form[0].page1[0].table[0].row[2].amount[0]", "form[0].page1[0].table[0].row[2].amount[0]"));
+        assert!(!som_matches("form[0].page1[0].table[0].row[2].amount[0]", "table.row[0].amount"));
         assert!(!som_matches("form[0].page1[0].qty[0]", "qt"));
         assert!(!som_matches("form[0].page1[0].price[0]", "qty"));
         assert!(!som_matches("form[0].page1[0].qty[0]", "page1.page1.qty"));
         assert!(!som_matches("form[0].page1[0].qty[0]", " . "));
-        assert!(!ResetTargets::new(&[]).matches("form[0].qty[0]"));
-        let many = ResetTargets::new(&["price".into(), "page1.qty".into()]);
+        assert!(!named(&[]).matches("form[0].qty[0]"));
+        let many = named(&["price", "page1.qty"]);
         assert!(many.matches("form[0].page1[0].qty[0]") && many.matches("form[0].page2[0].price[0]"));
+        let rows = named(&["row[1].amount", "row[3].amount", "total"]);
+        assert!(rows.matches("form[0].row[1].amount[0]") && rows.matches("form[0].row[3].amount[0]") && rows.matches("form[0].total[0]"));
+        assert!(!rows.matches("form[0].row[2].amount[0]") && !rows.matches("form[0].row[0].amount[0]"));
         assert_eq!(
             split_instance(&Template::default(), "form[0].table[0].row[2]").map(|(p, ps, n, i)| (p.len(), ps, n, i)),
             Some((2, "form[0].table[0]".into(), "row".into(), 2))
