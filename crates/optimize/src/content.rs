@@ -23,6 +23,8 @@ const MAX_SAVE_DEPTH: usize = 1024;
 const MAX_OPERAND_DEPTH: u8 = 32;
 /// Most operators, and most operands, read from one stream; a stream with more is left as it is.
 const MAX_OPS: usize = 2_000_000;
+/// The most pieces one page's contents may have for the page to be compacted.
+const MAX_PIECES: usize = 4096;
 
 /// The operators of ISO 32000-2 Annex A. A stream with any other is left as it is.
 const KNOWN: &[&[u8]] = &[
@@ -83,8 +85,12 @@ pub(crate) fn run(
     let units = units(doc, pages);
     let mut done: BTreeMap<ObjRef, (Outcome, Option<Edges>)> = BTreeMap::new();
     let mut vetoed = Vec::new();
-    for unit in &units {
-        for r in unit {
+    for unit in units {
+        if !progress(Stage::CleanUp) {
+            return Err(OptimizeError::Cancelled);
+        }
+        let unit = pieces(doc, unit);
+        for r in &unit {
             if done.contains_key(r) {
                 continue;
             }
@@ -98,7 +104,7 @@ pub(crate) fn run(
             done.insert(*r, outcome);
         }
         let unreadable = unit.iter().any(|r| matches!(done.get(r), Some((Outcome::Unreadable, _))));
-        if unit.len() > 1 && (unreadable || !joins_between_tokens(unit, &done)) {
+        if unit.len() > 1 && (unreadable || !joins_between_tokens(&unit, &done)) {
             vetoed.extend(unit.iter().copied());
         }
     }
@@ -152,35 +158,49 @@ fn joins_between_tokens(unit: &[ObjRef], done: &BTreeMap<ObjRef, (Outcome, Optio
     })
 }
 
-/// The streams to compact, grouped as they are read: each page's contents (one stream, or the
-/// pieces of an array, which are read as one stream, §7.8.2), then each form XObject and tiling
-/// pattern on its own.
-fn units(doc: &Document, pages: &[ObjRef]) -> Vec<Vec<ObjRef>> {
-    let mut units = Vec::new();
-    for p in pages {
-        let page = doc.get(*p);
-        let refs = match page.as_dict().and_then(|d| d.get(b"Contents")) {
-            Some(Object::Ref(r)) => match &*doc.get(*r) {
-                Object::Stream(_) => vec![*r],
-                Object::Array(items) => items.iter().filter_map(Object::as_ref).collect(),
-                _ => Vec::new(),
-            },
-            Some(Object::Array(items)) => items.iter().filter_map(Object::as_ref).collect(),
-            _ => Vec::new(),
-        };
-        if !refs.is_empty() {
-            units.push(refs);
-        }
-    }
+/// Where a group of streams that are read together comes from.
+#[derive(Clone, Copy)]
+enum Unit {
+    /// A page's contents: one stream, or the pieces of an array, which are read as one stream
+    /// (§7.8.2).
+    Page(ObjRef),
+    /// A form XObject or tiling pattern, on its own.
+    Single(ObjRef),
+}
+
+/// The groups to compact: each page, then each form XObject and tiling pattern. Only the
+/// references are listed here; the pieces of a page are listed by [`pieces`] as its turn comes.
+fn units(doc: &Document, pages: &[ObjRef]) -> Vec<Unit> {
+    let mut units: Vec<Unit> = pages.iter().copied().map(Unit::Page).collect();
     for num in doc.object_numbers() {
         let r = ObjRef { num, generation: doc.generation(num) };
         let drawn = matches!(&*doc.get(r), Object::Stream(s)
             if s.dict.name(b"Subtype") == Some(b"Form") || s.dict.get(b"PatternType") == Some(&Object::Int(1)));
         if drawn {
-            units.push(vec![r]);
+            units.push(Unit::Single(r));
         }
     }
     units
+}
+
+/// The streams of one unit, in reading order. A page with more than [`MAX_PIECES`] pieces has none:
+/// it is left as it is, so a list of references shared by many pages is never copied whole.
+fn pieces(doc: &Document, unit: Unit) -> Vec<ObjRef> {
+    let page = match unit {
+        Unit::Single(r) => return vec![r],
+        Unit::Page(p) => p,
+    };
+    let refs = |items: &[Object]| (items.len() <= MAX_PIECES).then(|| items.iter().filter_map(Object::as_ref).collect());
+    let page = doc.get(page);
+    match page.as_dict().and_then(|d| d.get(b"Contents")) {
+        Some(Object::Ref(r)) => match &*doc.get(*r) {
+            Object::Stream(_) => vec![*r],
+            Object::Array(items) => refs(items).unwrap_or_default(),
+            _ => Vec::new(),
+        },
+        Some(Object::Array(items)) => refs(items).unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 /// `s` compacted, if that is certain to draw the same and is smaller as the later passes store
@@ -190,6 +210,10 @@ fn compact(s: &Stream, settings: &Settings, budget: &mut ImageBudget) -> (Outcom
     let Some(chain) = rewritable_filters(s) else { return (Outcome::Unreadable, None) };
     let Ok(data) = budget.decode_chain(&chain, &s.raw, MAX_PAGE_DECODED) else { return (Outcome::Unreadable, None) };
     let edges = Edges::of(&data);
+    // PdfCraft's own wrapper and backdrop streams are rewritten by the code that made them.
+    if s.dict.name(b"PCMark") == Some(b"Wrap") || s.dict.get(b"PCBackdrop").is_some() {
+        return (Outcome::Kept, edges);
+    }
     (compact_decoded(s, &chain, &data, settings, budget), edges)
 }
 

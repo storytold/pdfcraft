@@ -6137,3 +6137,44 @@ fn a_piece_starting_with_a_comment_keeps_a_separator_before_it() {
     let joined = |sep: &[u8]| content_ops(&[first, sep, &second].concat());
     assert_eq!(joined(b""), joined(b" "));
 }
+
+const LOOSE: &str = "q   Q   10.0 10.0 50.0 50.0 re   f\n";
+
+/// A page whose contents array lists one stream more than 4096 times is left as it is, while the
+/// same stream listed twice is compacted: a list of references is never copied whole.
+#[test]
+fn a_page_with_a_huge_contents_array_is_left_as_it_is() {
+    let settings = Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() };
+    for (times, compacted) in [(2usize, 1usize), (4097, 0)] {
+        let (mut doc, c) = with_content(Stream::from_raw(Dict::new(), LOOSE.repeat(20).into_bytes()));
+        let pg = doc.object_numbers().into_iter().find_map(|n| {
+            let r = ObjRef { num: n, generation: doc.generation(n) };
+            matches!(doc.get(r).as_dict().and_then(|d| d.name(b"Type")), Some(b"Page")).then_some(r)
+        });
+        let pg = pg.unwrap();
+        doc.update_dict(pg, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(c); times]))).unwrap();
+        let before = stream(&doc, c);
+        let r = optimize(&mut doc, &settings).unwrap();
+        assert_eq!(r.content_streams, compacted, "{times} pieces: {r:?}");
+        assert_eq!(stream(&doc, c) == before, compacted == 0);
+    }
+}
+
+/// A stream PdfCraft tagged as its own `q`/`Q` wrapper or backdrop is left as written; the same
+/// bytes untagged are compacted.
+#[test]
+fn streams_tagged_as_pdfcrafts_own_are_left_as_written() {
+    let settings = Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() };
+    let body = LOOSE.repeat(20).into_bytes();
+    for (tag, compacted) in [(None, 1usize), (Some((&b"PCMark"[..], Object::name("Wrap"))), 0), (Some((&b"PCBackdrop"[..], Object::Int(1))), 0)] {
+        let mut dict = Dict::new();
+        if let Some((key, value)) = tag {
+            dict.set(key.to_vec(), value);
+        }
+        let (mut doc, c) = with_content(Stream::from_raw(dict, body.clone()));
+        let before = stream(&doc, c);
+        let r = optimize(&mut doc, &settings).unwrap();
+        assert_eq!(r.content_streams, compacted, "{r:?}");
+        assert_eq!(stream(&doc, c) == before, compacted == 0);
+    }
+}
