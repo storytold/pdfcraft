@@ -197,11 +197,6 @@ impl Scopes {
     }
 }
 
-fn identity(m: Matrix) -> bool {
-    let i = Matrix::IDENTITY.0;
-    m.0.iter().zip(i).all(|(a, b)| (a - b).abs() < 1e-9)
-}
-
 /// A colour space and the colour set in it, as the operators that set them. `cs` resets the
 /// colour to the space's initial one, so a restated colour is written after its space.
 #[derive(Clone, Default)]
@@ -1139,8 +1134,13 @@ impl Sheet {
         let mut bytes = b"q\n".to_vec();
         let mut current = insert;
         let cm = |from: Matrix, to: Matrix| -> Result<Vec<u8>, EditError> {
+            // Only equal transforms need no step: a tolerance on the step would drop a small local
+            // offset under a large scale, which is a real shift on the page.
+            if from.0 == to.0 {
+                return Ok(Vec::new());
+            }
             let step = to.then(&from.invert().ok_or_else(degenerate)?);
-            Ok(if identity(step) { Vec::new() } else { serialize_ops(&[Op::new("cm", step.0.map(num).to_vec())]) })
+            Ok(serialize_ops(&[Op::new("cm", step.0.map(Object::Real).to_vec())]))
         };
         for clip in &frame.clips {
             bytes.extend(cm(current, clip.ctm)?);

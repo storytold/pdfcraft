@@ -367,3 +367,25 @@ fn moving_text_that_sets_the_leading_with_td_is_refused() {
     let error = restack_object(&mut doc, 0, target, Restack::Front).unwrap_err();
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
 }
+
+/// A tiny unscoped translation under a huge CTM is a real page-space shift: the moved picture
+/// must be corrected for it, not rounded to "no transform".
+#[test]
+fn restacking_under_a_huge_scale_keeps_a_tiny_offset() {
+    let content = "10000000000.0 0 0 10000000000.0 0 0 cm \
+        q 0.00000002 0 0 0.00000001 0.00000001 0.00000001 cm /Im0 Do Q \
+        1 0 0 1 0.0000000002 0 cm \
+        q 0.00000002 0 0 0.00000001 0.00000003 0.00000001 cm /Im0 Do Q";
+    let mut doc = image_page_with(content);
+    let sorted = |d: &Document| {
+        let mut rects: Vec<_> = images::page_images(d, 0).unwrap().into_iter().map(|i| i.rect).collect();
+        rects.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        rects
+    };
+    let before = sorted(&doc);
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Front).unwrap());
+    let after = sorted(&reopen(&doc));
+    for (a, b) in after.iter().zip(&before) {
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5), "{before:?} -> {after:?}");
+    }
+}
