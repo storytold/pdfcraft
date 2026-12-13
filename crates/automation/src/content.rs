@@ -385,7 +385,14 @@ impl Automation {
             if a.get("objects").is_some() {
                 return Err(bad("give objects or all, not both"));
             }
-            let all: Vec<_> = doc.editable_objects(page).map_err(failed)?.into_iter().map(|o| o.target).collect();
+            let inventory = doc.object_inventory(page).map_err(failed)?;
+            if inventory.graphics_omitted {
+                return Err(failed(format!(
+                    "page {} has graphics object_list can't list, so all would leave them out; pass objects from object_list instead",
+                    page + 1
+                )));
+            }
+            let all: Vec<_> = inventory.objects.into_iter().map(|o| o.target).collect();
             if all.is_empty() || all.len() > MAX_MOVE_OBJECTS {
                 return Err(failed(format!("page {} has {} objects; select 1–1000", page + 1, all.len())));
             }

@@ -17035,6 +17035,30 @@ fn a_vector_graphic_lists_deletes_and_round_trips_through_tools() {
     );
 }
 
+/// `all` is every object on the page; when the page's graphics can't be listed it would leave them
+/// out and still report success, so it is refused, while explicit references keep working.
+#[test]
+fn selecting_all_objects_is_refused_when_graphics_are_omitted() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("vector-select-all-omitted");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = format!("BT /F1 12 Tf 20 100 Td (Keep) Tj ET {}", "q 0 0 1 1 re f Q ".repeat(12_000));
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("many.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"many.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(before["graphicsOmitted"], true, "{before}");
+    assert!(a.call("object_move", &json!({"doc":doc,"page":1,"all":true,"offset":[5,5]})).is_err());
+    assert!(a.call("object_copy", &json!({"doc":doc,"page":1,"all":true})).is_err());
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+    let text = before["objects"].as_array().unwrap().iter().find(|o| o["kind"] == "text").unwrap().clone();
+    ok(&mut a, "object_move", json!({"doc":doc,"page":1,"objects":[{"kind":"text","index":text["index"]}],"offset":[5,5]}));
+}
+
 #[test]
 fn a_vector_graphic_moves_and_resizes_through_tools() {
     use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
