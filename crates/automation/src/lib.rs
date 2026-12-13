@@ -28,6 +28,7 @@ mod links;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 mod measure;
+mod measure_groups;
 mod model3d;
 mod model_render;
 mod ocr_engines;
