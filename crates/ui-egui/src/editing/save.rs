@@ -54,6 +54,18 @@ pub(crate) struct HostedSave {
     pub(crate) failed: SaveThen,
 }
 
+/// A page room's Save waiting for its inline loop (increment 1.29): the click queued the commit
+/// and returned, and its answer finishes the save on a later frame. The view index names the room
+/// whose answer completes it, in the order the requests were made.
+#[cfg(feature = "collab")]
+pub(crate) struct PageSave {
+    pub(crate) view: usize,
+    pub(crate) id: DocId,
+    pub(crate) name: String,
+    pub(crate) after: SaveThen,
+    pub(crate) failed: SaveThen,
+}
+
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
 pub struct PendingLock {
     pub id: DocId,
@@ -181,6 +193,15 @@ impl PdfCraftApp {
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
         if target == SaveTarget::InPlace && self.views.get(index).is_some_and(|view| view.hosted_room().is_some()) {
             return self.request_hosted_save(ctx, index, id, after, failed);
+        }
+        // File › Save in a window that serves a page room is the room's own commit (increment
+        // 1.29): the page's inline loop runs the commit lock, clears the journal and queues the
+        // base for the cabinet, so Save and a participant's commit cannot produce two versions. A
+        // refusal keeps the room dirty and never falls back to writing a file; Save As and Save a
+        // Copy stay ordinary saves.
+        #[cfg(feature = "collab")]
+        if target == SaveTarget::InPlace && self.views.get(index).is_some_and(|view| view.page_room().is_some()) {
+            return self.request_page_save(ctx, index, id, after, failed);
         }
         // A hosted session's Save is the cabinet's commit, not a file write: the room owns the
         // stored copy, and a version written beside it would leave the room's marker on the
@@ -483,6 +504,99 @@ impl PdfCraftApp {
             // is saved at these bytes. A room the cabinet has never taken has no base to publish
             // without an edit (its first base is version 1), so the Save is refused rather than
             // staged as saved.
+            pdfcraft_collab_adapter::SaveAnswer::Idle => {
+                let Some(bytes) = base else {
+                    self.notify_tr("There is nothing new to publish: make a change before saving this room.");
+                    (save.failed)(self, ctx);
+                    return;
+                };
+                if !published {
+                    self.notify_tr("There is nothing new to publish: make a change before saving this room.");
+                    (save.failed)(self, ctx);
+                    return;
+                }
+                if !finish(self, bytes) {
+                    (save.failed)(self, ctx);
+                    return;
+                }
+                (save.after)(self, ctx);
+            }
+        }
+    }
+
+    /// The page room's Save (increment 1.29): the page's inline loop runs the commit lock, and the
+    /// answer arrives on a later tick, exactly as the desktop's worker does. The click queues the
+    /// request and returns; [`Self::finish_page_save`] runs the continuation when the receipt,
+    /// `Idle` or a refusal arrives. Until then the document stays dirty, and a refusal never
+    /// writes a file beside the cabinet's copy.
+    #[cfg(feature = "collab")]
+    fn request_page_save(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        id: DocId,
+        after: impl FnOnce(&mut Self, &egui::Context) + 'static,
+        failed: impl FnOnce(&mut Self, &egui::Context) + 'static,
+    ) -> bool {
+        let Some(name) = self.session.get(id).map(|document| document.name.clone()) else {
+            failed(self, ctx);
+            return false;
+        };
+        let queued = match self.views.get_mut(index).and_then(|view| view.page.as_mut()) {
+            Some(room) => room.request_commit().is_ok(),
+            None => false,
+        };
+        if !queued {
+            self.notify_tr("The room's Save could not start.");
+            failed(self, ctx);
+            return false;
+        }
+        self.page_saves.push(PageSave { view: index, id, name, after: Box::new(after), failed: Box::new(failed) });
+        ctx.request_repaint();
+        // The click did not write anything yet: the answer finishes the save on a later frame.
+        false
+    }
+
+    /// A page Save's answer, read on a later frame (increment 1.29): the room committed and
+    /// published the base, answered `Idle`, or refused. Runs the pending save's continuation,
+    /// exactly as the desktop's hosted save does.
+    #[cfg(feature = "collab")]
+    pub(crate) fn finish_page_save(&mut self, ctx: &egui::Context, index: usize, answer: pdfcraft_collab_adapter::SaveAnswer, base: Option<Vec<u8>>) {
+        let Some(position) = self.page_saves.iter().position(|save| save.view == index) else { return };
+        let save = self.page_saves.remove(position);
+        // A tab discarded while its Save waited (Don't save) has no document to mark.
+        if self.session.get(save.id).is_none() {
+            return;
+        }
+        let published = self.views.get(index).and_then(|view| view.page_room()).is_some_and(|room| room.published());
+        let id = save.id;
+        let finish = |app: &mut Self, bytes: Vec<u8>| app.finish_save(ctx, id, Arc::new(bytes), None);
+        match answer {
+            pdfcraft_collab_adapter::SaveAnswer::Committed(committed) => {
+                let Some(bytes) = base else {
+                    self.notify_error("the room committed but its base could not be read");
+                    (save.failed)(self, ctx);
+                    return;
+                };
+                if let Some(view) = self.views.get_mut(index) {
+                    view.save_conflict = None;
+                    view.save_ticks = 0;
+                }
+                if !finish(self, bytes) {
+                    (save.failed)(self, ctx);
+                    return;
+                }
+                self.notify(format!("Committed {} as version {}", save.name, committed.version));
+                (save.after)(self, ctx);
+            }
+            pdfcraft_collab_adapter::SaveAnswer::Refused(error) => {
+                let conflict = matches!(&error, pdfcraft_collab_adapter::AdapterError::Conflict(_)).then(|| error.to_string());
+                if let Some(view) = self.views.get_mut(index) {
+                    view.save_conflict = conflict;
+                }
+                self.notify_fmt("Couldn't publish {name}: {e}", &[("name", &save.name), ("e", &error.to_string())]);
+                (save.failed)(self, ctx);
+            }
             pdfcraft_collab_adapter::SaveAnswer::Idle => {
                 let Some(bytes) = base else {
                     self.notify_tr("There is nothing new to publish: make a change before saving this room.");

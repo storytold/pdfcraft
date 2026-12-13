@@ -2943,3 +2943,115 @@ fn the_page_room_retries_a_queued_base_on_its_clock() {
     assert!(matches!(last_status(&updates), Some(status) if status.published && !status.pending));
     assert_eq!(cabinet.accepted().len(), 1);
 }
+
+// ── increment 1.29: the page's window over the bridge ──────────────────────
+
+/// The page's own window opens on the room it hosts (increment 1.29): a participant's edit becomes
+/// the window edit that shows it, the page's own edit reaches every participant, and both sides end
+/// on the same document. This is the bridge wiring the web shell's room tick drives.
+#[test]
+fn two_pages_converge_through_the_bridge() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::replica::Replica;
+
+    let dir = scratch_dir("page-shell-converge");
+    let cabinet = FakeCabinet::default();
+    let room = RoomLoop::open(cabinet, "file-1", &dir, Some(room_seed())).expect("the room opens");
+    let mut page = PageReplica::new(BridgeRoom::new(room), "file-1", "page").expect("the page window binds");
+    let ada = page.attach();
+    let bo = page.attach();
+
+    ada.join().expect("ada joins");
+    bo.join().expect("bo joins");
+    page.tick(1_000).expect("the page serves the joins");
+    assert!(matches!(ada.receive(Duration::from_millis(10)), Some(RoomMessage::Joined { .. })));
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Joined { .. })));
+
+    // A participant's accepted change is the window edit that shows it.
+    ada.submit("ada", Access::Edit, &note("hello", "first", "ada")).expect("ada's edit is written");
+    page.tick(2_000).expect("the page serves ada's edit");
+    assert!(page.catch_up().expect("the window reads the room").len() == 1, "the peer's note is one window edit");
+    assert_eq!(page.view().annotations.len(), 1, "the page's window shows the peer's note");
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Applied { version: 1, .. })), "bo hears ada");
+    // Ada's own `Accepted` is still waiting; drain it so the next assertion reads the broadcast.
+    let _ = ada.drain();
+
+    // The page's own edit is a queued request: it reaches the room, the window and both peers.
+    let submitted = page.submit(&note_edit("from the page", "page")).expect("the page's edit is queued");
+    assert!(matches!(submitted.window, pdfcraft_engine::Edit::AddAnnotationNamed(..)), "the page writes the room's name");
+    page.tick(3_000).expect("the page serves its own edit");
+    assert_eq!(page.version(), 2, "the room accepted the page's edit as the next version");
+    assert!(matches!(ada.receive(Duration::from_millis(10)), Some(RoomMessage::Applied { version: 2, .. })), "ada hears the page");
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Applied { version: 2, .. })), "bo hears the page");
+    assert_eq!(page.view().annotations.len(), 2, "the page's copy holds both notes");
+    assert!(page.catch_up().expect("nothing peer-written is left").is_empty());
+}
+
+/// A page that joins after edits catches up from the committed base and the journal tail, the same
+/// answer a desktop participant receives (increment 1.29): the tail before the commit, the base
+/// after it.
+#[test]
+fn a_reconnecting_page_catches_up_from_the_base_and_the_tail() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+
+    let dir = scratch_dir("page-shell-reconnect");
+    let cabinet = FakeCabinet::default();
+    let room = RoomLoop::open(cabinet, "file-1", &dir, Some(room_seed())).expect("the room opens");
+    let mut page = PageReplica::new(BridgeRoom::new(room), "file-1", "page").expect("the page window binds");
+    let ada = page.attach();
+    ada.join().expect("ada joins");
+    page.tick(1_000).expect("the page serves the join");
+    assert!(matches!(ada.receive(Duration::from_millis(10)), Some(RoomMessage::Joined { .. })));
+    ada.submit("ada", Access::Edit, &note("hello", "first", "ada")).expect("ada's edit is written");
+    page.tick(2_000).expect("the page serves ada's edit");
+
+    // A page that reconnects before the commit gets the seed as the base and the accepted change
+    // as the tail: applying both reproduces the room.
+    let late = page.attach();
+    late.join().expect("the late page joins");
+    page.tick(3_000).expect("the page serves the late join");
+    let Some(RoomMessage::Joined { version, base, tail, .. }) = late.receive(Duration::from_millis(10)) else {
+        panic!("the late page's join is answered");
+    };
+    assert_eq!(version, 1, "the join reports the room's version");
+    assert_eq!(tail.len(), 1, "the accepted change is the tail");
+    assert!(base.starts_with("JVBERi0"), "the base is the seed, base64");
+
+    // Once the room commits, a reconnecting page's base carries the edit and the tail is empty.
+    page.request_commit().expect("the Save is queued");
+    page.tick(4_000).expect("the page runs the commit");
+    assert!(matches!(page.take_commits().as_slice(), [(SaveAnswer::Committed(committed), Some(_))] if committed.version == 1));
+    let after = page.attach();
+    after.join().expect("the next page joins");
+    page.tick(5_000).expect("the page serves the next join");
+    let Some(RoomMessage::Joined { version, base, tail, .. }) = after.receive(Duration::from_millis(10)) else {
+        panic!("the next page's join is answered");
+    };
+    let base = base64::engine::general_purpose::STANDARD.decode(base).expect("the base decodes");
+    assert_eq!((version, tail.len()), (1, 0), "the committed base and no tail");
+    assert!(base.windows(5).any(|window| window == b"hello"), "the committed base carries the accepted note");
+}
+
+/// A viewer's submission is refused over the page bridge (increment 1.29): the page's window does
+/// not change and the room's version does not move, exactly as the socket host refuses it.
+#[test]
+fn a_viewer_cannot_write_through_the_page() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::replica::Replica;
+
+    let dir = scratch_dir("page-shell-viewer");
+    let cabinet = FakeCabinet::default();
+    let room = RoomLoop::open(cabinet, "file-1", &dir, Some(room_seed())).expect("the room opens");
+    let mut page = PageReplica::new(BridgeRoom::new(room), "file-1", "page").expect("the page window binds");
+    let viewer = page.attach();
+    viewer.join().expect("the viewer joins");
+    page.tick(1_000).expect("the page serves the join");
+    assert!(matches!(viewer.receive(Duration::from_millis(10)), Some(RoomMessage::Joined { .. })));
+
+    viewer.submit("viewer", Access::View, &note("denied", "first", "viewer")).expect("the viewer's edit is written");
+    page.tick(2_000).expect("the page serves the refusal");
+    assert!(matches!(viewer.receive(Duration::from_millis(10)), Some(RoomMessage::Refused { kind, .. }) if kind == "forbidden"));
+    assert_eq!(page.version(), 0, "the room did not accept the viewer's change");
+    assert!(page.catch_up().expect("the window reads the room").is_empty(), "a refused change is never a window edit");
+    assert!(page.view().annotations.is_empty(), "the page's window is unchanged");
+}

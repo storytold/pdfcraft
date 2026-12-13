@@ -567,6 +567,8 @@ impl PdfCraftApp {
             hosted_error: None,
             #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
             hosted_saves: Vec::new(),
+            #[cfg(feature = "collab")]
+            page_saves: Vec::new(),
         }
     }
 
@@ -951,6 +953,9 @@ impl PdfCraftApp {
         // The desktop's own room (increment 1.24), when the `collab` feature opened one.
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
         let hosting = self.hosted_room_tick(ctx);
+        // The page's own room (increment 1.29), when the web shell attached one.
+        #[cfg(feature = "collab")]
+        let paging = self.page_room_tick(ctx);
         let elapsed = ctx.input(|input| std::time::Duration::from_secs_f32(input.stable_dt));
         let mut shared = false;
         let mut publishing = false;
@@ -1002,6 +1007,57 @@ impl PdfCraftApp {
             // is open, exactly as for the presence pump.
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
         }
+        #[cfg(feature = "collab")]
+        if paging {
+            // The page's room is an inline loop: it only serves the bridge when it is ticked, so
+            // the frame cadence keeps a peer's message from waiting for a redraw.
+            ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
+        }
+    }
+
+    /// Tick each page room this window serves (increment 1.29): the inline loop on the page's own
+    /// clock, then the answers it produced. A participant's change becomes the window edit that
+    /// shows it (the replica's `catch_up` reads it on the app's existing cadence), the cabinet's
+    /// refusal feeds `save_conflict`, and a Save's receipt finishes on a later frame. Returns
+    /// whether a page room is served, so the caller keeps the frame cadence alive.
+    #[cfg(feature = "collab")]
+    fn page_room_tick(&mut self, ctx: &egui::Context) -> bool {
+        // The page's milliseconds: `input.time` is the app's monotonic clock, in seconds.
+        let now_ms = (ctx.input(|input| input.time) * 1_000.0).max(0.0) as u64;
+        let mut served = false;
+        let mut answers = Vec::new();
+        let mut published = Vec::new();
+        let mut refusals = Vec::new();
+        for (index, view) in self.views.iter_mut().enumerate() {
+            let Some(room) = view.page.as_mut() else { continue };
+            served = true;
+            if let Err(error) = room.tick(now_ms) {
+                view.presence.sync_failed(error.to_string());
+            }
+            // The cabinet's last refusal is the same conflict surface a hosted Save shows.
+            view.save_conflict = room.conflict().map(str::to_owned);
+            for (answer, base) in room.take_commits() {
+                answers.push((index, answer, base));
+            }
+            if let Some(answer) = room.take_published() {
+                published.push(answer);
+            }
+            refusals.extend(room.take_refusals());
+        }
+        for (index, answer, base) in answers {
+            self.finish_page_save(ctx, index, answer, base);
+        }
+        // A base the room published without being asked is a success worth telling; a refusal is
+        // already the conflict surface above and repeating it every retry would be noise.
+        for answer in published {
+            if let pdfcraft_collab_adapter::SaveAnswer::Committed(committed) = answer {
+                self.notify(format!("Published the room as version {}", committed.version));
+            }
+        }
+        for reason in refusals {
+            self.notify_error(&reason);
+        }
+        served
     }
 
     /// Record a hosted-room startup failure and show it: a room that cannot open leaves the

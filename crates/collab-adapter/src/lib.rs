@@ -90,9 +90,10 @@ pub mod text;
 pub mod transport;
 pub mod view;
 pub mod worker;
+pub mod worker_replica;
 
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
-pub use bridge::BridgeRoom;
+pub use bridge::{BridgeRoom, PageReplica};
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
 pub use control::{Control, Pending};
@@ -118,6 +119,7 @@ pub use text::{TEXT_KIND, TextBody, TextTarget};
 pub use transport::{ROOM_INTERVAL, RoomFeed, RoomPump, Step};
 pub use view::{AnnotationNode, FieldNode, OutlineNode, PageNode, PdfView};
 pub use worker::{HostedLoop, InlineRoom, PUBLICATION_RETRY_MS, RoomStatus, RoomUpdate, RoomWorker};
+pub use worker_replica::WorkerReplica;
 
 #[cfg(test)]
 mod tests;

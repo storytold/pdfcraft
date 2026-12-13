@@ -308,6 +308,11 @@ impl<L: HostedLoop> InlineRoom<L> {
     pub fn room(&self) -> &L {
         &self.room
     }
+
+    /// The room mutably, so a page can attach a participant to its bridge between ticks.
+    pub fn room_mut(&mut self) -> &mut L {
+        &mut self.room
+    }
 }
 
 /// One pass after the requests: the transport, the forced-commit tick, the accepted changes, the

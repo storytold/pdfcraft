@@ -19,7 +19,6 @@
 //! the edits that show them. A Save queues the room's commit and its answer arrives on a later
 //! frame.
 
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -27,17 +26,16 @@ use std::time::Instant;
 use craft_live::Entry;
 use pdfcraft_engine::Edit;
 
-use crate::apply::{Access, AdapterError, PdfAdapter};
+use crate::apply::{Access, AdapterError};
 use crate::change::PdfChange;
 use crate::commit::{CabinetError, SaveAnswer, sha256};
 use crate::host::{HostDriver, HostTransport, PeerId, Served, SocketHost};
 use crate::http::HttpCabinet;
-use crate::hub::DocSchema;
-use crate::replica::{Replica, Step, Submitted, change_of, step_of, window_edit_of};
+use crate::replica::{Replica, Submitted};
 use crate::room::{Accepted, RoomLoop, Seed};
-use crate::schema::PdfSchema;
 use crate::view::PdfView;
-use crate::worker::{HostedLoop, PUBLICATION_RETRY_MS, RoomStatus, RoomUpdate, RoomWorker};
+use crate::worker::{HostedLoop, PUBLICATION_RETRY_MS, RoomStatus, RoomWorker};
+use crate::worker_replica::WorkerReplica;
 
 /// The socket the shell hosts the room on, e.g. `127.0.0.1:8790`. Unset means the feature is off.
 pub const LISTEN_VAR: &str = "PDFCRAFT_COLLAB_LISTEN";
@@ -435,30 +433,11 @@ impl HostedLoop for HostedRoom {
 /// the room, not merged character by character. A submission the room refuses after the window
 /// applied it comes back as a notice, and nothing the window calls reaches the network.
 pub struct HostedReplica {
-    /// The room's own loop, on its thread (increment 1.27): submissions and a Save are requests,
-    /// and the network never runs on the window's frame.
-    worker: RoomWorker,
-    /// The window's copy of the room's document: what an edit is mapped against and what the
-    /// window applies originally showed.
-    window: PdfAdapter,
-    /// The author a submission carries, and the prefix of the `/NM` a new comment writes.
-    actor: String,
-    next_name: u64,
-    /// Peer changes the room accepted but the window has not shown yet, in the room's order.
-    pending: Vec<PdfChange>,
-    /// The room's last reported state, read without asking the room.
-    status: RoomStatus,
-    /// Save answers the room handed over and the window has not acted on yet.
-    answers: VecDeque<(SaveAnswer, Option<Vec<u8>>)>,
-    /// Publications the room ran on its own (a forced commit or the retry cadence).
-    published: Option<SaveAnswer>,
-    /// Submissions the room refused after the window had applied them.
-    refusals: Vec<String>,
+    /// The window's copy and edit path over the room's worker, shared with the page's replica.
+    core: WorkerReplica,
     file: String,
     address: SocketAddr,
     started: Instant,
-    history: Vec<Step>,
-    redo: Vec<Step>,
 }
 
 impl HostedReplica {
@@ -474,26 +453,11 @@ impl HostedReplica {
         let file = room.file().to_owned();
         let address = room.address();
         let status = RoomStatus::of(&room);
-        let window = PdfAdapter::open(&file, bytes)?;
         // The room moves to its thread only once the window's copy exists: a refused document
         // leaves the room on the caller's stack, where `HostedRoom`'s owner marker is released.
         let worker = RoomWorker::spawn(room)?;
-        Ok(Self {
-            worker,
-            window,
-            actor: actor.into(),
-            next_name: 0,
-            pending: Vec::new(),
-            status,
-            answers: VecDeque::new(),
-            published: None,
-            refusals: Vec::new(),
-            file,
-            address,
-            started: Instant::now(),
-            history: Vec::new(),
-            redo: Vec::new(),
-        })
+        let core = WorkerReplica::new(worker, &file, bytes, actor, status)?;
+        Ok(Self { core, file, address, started: Instant::now() })
     }
 
     /// The address peers dial.
@@ -508,27 +472,27 @@ impl HostedReplica {
 
     /// The last accepted version, as the room last reported it.
     pub fn version(&self) -> u64 {
-        self.status.version
+        self.core.status().version
     }
 
     /// The cabinet's last refusal, when it answered `409`.
     pub fn conflict(&self) -> Option<&str> {
-        self.status.conflict.as_deref()
+        self.core.status().conflict.as_deref()
     }
 
     /// Whether a base waits for the cabinet.
     pub fn pending(&self) -> bool {
-        self.status.pending
+        self.core.status().pending
     }
 
     /// Whether the cabinet is known to hold this room's base; see [`HostedRoom::published`].
     pub fn published(&self) -> bool {
-        self.status.published
+        self.core.status().published
     }
 
     /// Why the room stopped accepting changes.
     pub fn poisoned(&self) -> Option<&str> {
-        self.status.poisoned.as_deref()
+        self.core.status().poisoned.as_deref()
     }
 
     /// Milliseconds since the room opened: the window's clock, not the room's, so this never
@@ -541,190 +505,80 @@ impl HostedReplica {
     /// publication. The answer — `Committed`, `Idle` or `Refused` — arrives on a later frame as
     /// [`take_commits`](Self::take_commits), so the click returns without waiting for the cabinet.
     pub fn request_commit(&mut self) -> Result<(), AdapterError> {
-        self.worker.commit()
+        self.core.request_commit()
     }
 
     /// Queue a publication of what the queue already holds, with no new commit.
     pub fn request_publish(&mut self) -> Result<(), AdapterError> {
-        self.worker.publish()
+        self.core.request_publish()
     }
 
     /// The Save answers the room handed over, oldest first, each with the base it committed.
     pub fn take_commits(&mut self) -> Vec<(SaveAnswer, Option<Vec<u8>>)> {
-        self.answers.drain(..).collect()
+        self.core.take_commits()
     }
 
     /// The publications the room ran on its own since the last call, with the newest last.
     pub fn take_published(&mut self) -> Option<SaveAnswer> {
-        self.published.take()
+        self.core.take_published()
     }
 
     /// The submissions the room refused since the last call, with the reason it gave.
     pub fn take_refusals(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.refusals)
+        self.core.take_refusals()
     }
 
     /// Read what the room reported since the last call. Nothing here waits for the worker: the
     /// socket, the journal and the publication are the worker's, this only takes its answers.
     pub fn pump(&mut self) -> Result<Served, AdapterError> {
-        self.pump_at(self.elapsed_ms())
+        self.core.pump()
     }
 
     /// [`pump`](Self::pump) at a supplied millisecond count. The count is the window's; the room
     /// ticks on its own clock, so a test still drives the room through [`HostedRoom`] or through
     /// the worker's real cadence.
     pub fn pump_at(&mut self, _now_ms: u64) -> Result<Served, AdapterError> {
-        let mut handled = 0;
-        for update in self.worker.drain()? {
-            handled += 1;
-            match update {
-                RoomUpdate::Status(status) => self.status = status,
-                RoomUpdate::Accepted(changes) => self.pending.extend(changes),
-                RoomUpdate::Published(answer) => self.published = Some(answer),
-                RoomUpdate::Committed { answer, base } => self.answers.push_back((answer, base)),
-                RoomUpdate::Refused(reason) => self.refusals.push(reason),
-            }
-        }
-        // The room publishes on its own thread: what it published is read with
-        // [`take_published`](Self::take_published), not in a frame's return value.
-        Ok(Served { handled, committed: None })
-    }
-
-    /// A name for a comment the window adds: the room addresses it by `/NM`, so this replica writes
-    /// the one it will show.
-    fn name(&mut self) -> String {
-        let number = self.next_name;
-        self.next_name = self.next_name.saturating_add(1);
-        format!("{}-c{number}", self.actor)
-    }
-
-    /// The window edit that puts one model change into this copy.
-    fn receive_change(&mut self, change: &PdfChange) -> Result<Option<Edit>, AdapterError> {
-        let before = self.window.view();
-        let window = window_edit_of(change, &before)?;
-        self.window.apply(change.clone())?;
-        Ok(Some(window))
-    }
-
-    /// Submit one window edit through the room's worker and apply it to this copy: the room takes
-    /// it in this order and broadcasts it to the peers, and this copy shows it at once. A refusal
-    /// the room reports later is a notice, not a silent divergence.
-    fn submit_edit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
-        let view = self.window.view();
-        let change = change_of(edit, &view, &mut || self.name())?;
-        // A locally built change must fail the same bounds a body read from the wire fails.
-        change.check()?;
-        self.worker.submit(&self.actor, change.clone())?;
-        let applied = self.window.apply(change.clone())?;
-        let window = match &change {
-            PdfChange::AddAnnotation { .. } => window_edit_of(&change, &view)?,
-            _ => edit.clone(),
-        };
-        if let Some(step) = step_of(&change, &applied).or_else(|| text_step(&change, &view)) {
-            self.history.push(step);
-        }
-        // A new edit is a new branch: what Undo took back is no longer the next Redo.
-        self.redo.clear();
-        Ok(Submitted { window, entries: Vec::new() })
-    }
-
-    /// Submit a change as an ordinary operation: the room sequences it, this copy applies it and
-    /// the window gets the edit that shows it. An undo or a redo is such a submission.
-    fn publish(&mut self, change: PdfChange) -> Result<Edit, AdapterError> {
-        change.check()?;
-        let before = self.window.view();
-        let window = window_edit_of(&change, &before)?;
-        self.worker.submit(&self.actor, change.clone())?;
-        self.window.apply(change)?;
-        Ok(window)
-    }
-}
-
-/// The per-user undo of a whole-string change: the value it replaced. The hosted room has no
-/// `Texts`, so the inverse is an ordinary change submitted again and ordered by the room.
-fn text_step(change: &PdfChange, view: &PdfView) -> Option<Step> {
-    match change {
-        PdfChange::SetAnnotationContents { name, text } => {
-            let before = view.annotation(name)?.contents.clone().unwrap_or_default();
-            if &before == text {
-                return None;
-            }
-            Some(Step::Change {
-                redo: Box::new(change.clone()),
-                undo: Box::new(PdfChange::SetAnnotationContents { name: name.clone(), text: before }),
-            })
-        }
-        PdfChange::SetFieldValue { name, value } => {
-            let before = view.field(name)?.value.clone().unwrap_or_default();
-            if &before == value {
-                return None;
-            }
-            Some(Step::Change { redo: Box::new(change.clone()), undo: Box::new(PdfChange::SetFieldValue { name: name.clone(), value: before }) })
-        }
-        _ => None,
+        self.core.pump()
     }
 }
 
 impl Replica for HostedReplica {
     fn view(&self) -> PdfView {
-        self.window.view()
+        self.core.view()
     }
 
     /// This copy's bytes: the window's own state, which is what it shows. A Save publishes the
     /// room's base, and the answer carries those bytes, so this is not the published document.
     fn base(&self) -> Result<Vec<u8>, AdapterError> {
-        self.window.save()
+        self.core.base()
     }
 
     fn submit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
-        self.submit_edit(edit)
+        self.core.submit(edit)
     }
 
     fn receive(&mut self, entry: &Entry) -> Result<Option<Edit>, AdapterError> {
-        let change = PdfSchema.change(&entry.body)?;
-        self.receive_change(&change)
+        self.core.receive(entry)
     }
 
     fn catch_up(&mut self) -> Result<Vec<Edit>, AdapterError> {
-        let pending = std::mem::take(&mut self.pending);
-        let mut edits = Vec::with_capacity(pending.len());
-        for change in &pending {
-            if let Some(edit) = self.receive_change(change)? {
-                edits.push(edit);
-            }
-        }
-        Ok(edits)
+        self.core.catch_up()
     }
 
     fn can_undo(&self) -> bool {
-        !self.history.is_empty()
+        self.core.can_undo()
     }
 
     fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.core.can_redo()
     }
 
     fn undo(&mut self) -> Result<Vec<Edit>, AdapterError> {
-        let Some(step) = self.history.pop() else { return Ok(Vec::new()) };
-        let edits = match &step {
-            Step::Change { undo, .. } => vec![self.publish((**undo).clone())?],
-            Step::Batch { undo, .. } => undo.iter().cloned().map(|change| self.publish(change)).collect::<Result<Vec<_>, _>>()?,
-            // This replica never records a `Texts` step: a whole-string edit is a `Change` above.
-            Step::Text { .. } => Vec::new(),
-        };
-        self.redo.push(step);
-        Ok(edits)
+        self.core.undo()
     }
 
     fn redo(&mut self) -> Result<Vec<Edit>, AdapterError> {
-        let Some(step) = self.redo.pop() else { return Ok(Vec::new()) };
-        let edits = match &step {
-            Step::Change { redo, .. } => vec![self.publish((**redo).clone())?],
-            Step::Batch { redo, .. } => redo.iter().cloned().map(|change| self.publish(change)).collect::<Result<Vec<_>, _>>()?,
-            Step::Text { .. } => Vec::new(),
-        };
-        self.history.push(step);
-        Ok(edits)
+        self.core.redo()
     }
 }
 

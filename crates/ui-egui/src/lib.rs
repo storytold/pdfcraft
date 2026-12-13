@@ -855,6 +855,11 @@ pub struct PdfCraftApp {
     /// later frame. Empty without the `collab` feature.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
     pub(crate) hosted_saves: Vec<editing::save::HostedSave>,
+    /// Saves a page's room queued on its inline loop and has not seen the answer to yet
+    /// (increment 1.29): the click returned, and the receipt or refusal finishes the save on a
+    /// later frame. Empty without the `collab` feature.
+    #[cfg(feature = "collab")]
+    pub(crate) page_saves: Vec<editing::save::PageSave>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

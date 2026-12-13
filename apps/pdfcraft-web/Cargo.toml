@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The page's own room (RFC-0020, increment 1.29): `PdfCraftApp::room_tick` ticks the room the
+# shell attaches through `attach_page_room`, over the page bridge. Off by default.
+collab = ["pdfcraft-ui-egui/collab"]
+
 [lints]
 workspace = true
 

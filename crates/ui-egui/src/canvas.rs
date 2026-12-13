@@ -195,6 +195,12 @@ pub struct DocView {
     /// was.
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
     pub(crate) hosted: Option<pdfcraft_collab_adapter::HostedReplica>,
+    /// The page room this window serves (increment 1.29): the loop over the page bridge, driven by
+    /// the page's own clock, with the window's edit path through it. `room_tick` ticks it once a
+    /// frame, its conflict feeds `save_conflict`, and every edit this view applies is submitted
+    /// through it first. `None` for a single-user document and for the desktop's socket room.
+    #[cfg(feature = "collab")]
+    pub(crate) page: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
     /// Frames since the replica last read what the relay accepted; the in-process relay has no
     /// push channel, so the app probes on a slower cadence than presence.
     pub(crate) replica_ticks: u8,
@@ -671,11 +677,16 @@ impl DocView {
         if self.hosted.is_some() {
             return true;
         }
+        #[cfg(feature = "collab")]
+        if self.page.is_some() {
+            return true;
+        }
         false
     }
 
-    /// Run `edit` on the room's edit path, whichever room it is: the joined relay replica or the
-    /// hosted room's own. `None` when this document has no room, so the single-user path stays.
+    /// Run `edit` on the room's edit path, whichever room it is: the joined relay replica, the
+    /// hosted room's own, or the page's. `None` when this document has no room, so the single-user
+    /// path stays.
     pub(crate) fn with_room_replica<T>(&mut self, edit: impl FnOnce(&mut dyn pdfcraft_collab_adapter::Replica) -> T) -> Option<T> {
         if let Some(replica) = self.replica.as_mut() {
             return Some(edit(replica.as_mut()));
@@ -683,6 +694,10 @@ impl DocView {
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
         if let Some(hosted) = self.hosted.as_mut() {
             return Some(edit(hosted));
+        }
+        #[cfg(feature = "collab")]
+        if let Some(page) = self.page.as_mut() {
+            return Some(edit(page));
         }
         None
     }
@@ -695,6 +710,10 @@ impl DocView {
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
         if let Some(hosted) = self.hosted.as_ref() {
             return if undo { pdfcraft_collab_adapter::Replica::can_undo(hosted) } else { pdfcraft_collab_adapter::Replica::can_redo(hosted) };
+        }
+        #[cfg(feature = "collab")]
+        if let Some(page) = self.page.as_ref() {
+            return if undo { pdfcraft_collab_adapter::Replica::can_undo(page) } else { pdfcraft_collab_adapter::Replica::can_redo(page) };
         }
         false
     }
@@ -720,6 +739,22 @@ impl DocView {
     #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
     pub fn hosted_address(&self) -> Option<std::net::SocketAddr> {
         self.hosted.as_ref().map(pdfcraft_collab_adapter::HostedReplica::address)
+    }
+
+    /// Serve this document's own room through the page bridge (increment 1.29): the page's web
+    /// shell hands the replica it opened, and `room_tick` ticks it on the page's clock. Every edit
+    /// this view applies joins the room's order first, a peer's change becomes the window edit
+    /// that shows it, and File › Save is the room's commit. A document without one keeps the
+    /// single-user app exactly as before.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_room(&mut self, room: pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>) {
+        self.page = Some(room);
+    }
+
+    /// The page room this window serves, when the `collab` feature attached one.
+    #[cfg(feature = "collab")]
+    pub fn page_room(&self) -> Option<&pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>> {
+        self.page.as_ref()
     }
 
     /// The cabinet's last `409` for this session's Save: the room is dirty and the cabinet holds
@@ -782,6 +817,8 @@ impl DocView {
             replica: None,
             #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
             hosted: None,
+            #[cfg(feature = "collab")]
+            page: None,
             replica_ticks: 0,
             save_conflict: None,
             save_ticks: 0,

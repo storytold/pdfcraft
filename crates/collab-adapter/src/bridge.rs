@@ -18,12 +18,18 @@
 //! every pump, and a room directory is whatever store the shell opened for it. The 1.13 cabinet
 //! contract is untouched — this module only owns the transport, the clock and the retry cadence.
 
+use craft_live::Entry;
+use pdfcraft_engine::Edit;
+
 use crate::apply::{Access, AdapterError};
 use crate::change::PdfChange;
 use crate::commit::{Cabinet, SaveAnswer};
 use crate::host::{BridgeHost, BridgePeer, HostDriver, HostTransport, PeerId, Served};
+use crate::replica::{Replica, Submitted};
 use crate::room::{Accepted, RoomLoop};
-use crate::worker::{HostedLoop, PUBLICATION_RETRY_MS};
+use crate::view::PdfView;
+use crate::worker::{HostedLoop, InlineRoom, PUBLICATION_RETRY_MS, RoomStatus};
+use crate::worker_replica::WorkerReplica;
 
 /// One document's room as the browser shell owns it: the page bridge the participants join and
 /// the cabinet its commits go to.
@@ -216,5 +222,139 @@ impl<C: Cabinet> HostedLoop for BridgeRoom<C> {
 
     fn peers(&self) -> Vec<PeerId> {
         BridgeRoom::peers(self)
+    }
+}
+
+/// The page window's own edit path (increment 1.29): the same [`WorkerReplica`] the desktop room
+/// wraps, driven by an [`InlineRoom`] on the page's clock instead of a worker thread.
+///
+/// The shell opens a [`BridgeRoom`], hands it here, and ticks the replica once a frame with the
+/// page's milliseconds. `tick` runs the inline loop first — the queued submissions, the bridge's
+/// frames and the forced-commit policy — and then reads the answers; so a page's own edit reaches
+/// the room and the peers, a peer's accepted change becomes the window edit that shows it, and a
+/// Save's commit lock answer arrives on a later frame exactly as on the desktop. The page attaches
+/// its participants through [`attach`](Self::attach); they join, submit and commit over the same
+/// wire the socket carries.
+pub struct PageReplica<C: Cabinet> {
+    /// The page's loop: the bridge transport and its clock.
+    room: InlineRoom<BridgeRoom<C>>,
+    /// The window's copy and edit path, shared with the desktop's replica.
+    core: WorkerReplica,
+}
+
+impl<C: Cabinet> PageReplica<C> {
+    /// Bind the window's copy to the page's room. `file` names the document for the engine and
+    /// the errors; `actor` is the name the page's own submissions carry.
+    pub fn new(room: BridgeRoom<C>, file: &str, actor: impl Into<String>) -> Result<Self, AdapterError> {
+        let bytes = room.base_bytes()?;
+        let status = RoomStatus::of(&room);
+        let (inline, worker) = InlineRoom::new(room);
+        let core = WorkerReplica::new(worker, file, bytes, actor, status)?;
+        Ok(Self { room: inline, core })
+    }
+
+    /// The host's end of one participant's bridge: the page admits a peer when it connects.
+    pub fn attach(&mut self) -> BridgePeer {
+        self.room.room_mut().attach()
+    }
+
+    /// Tick the page's loop and read what it reported since the last tick. The page's clock is the
+    /// caller's; the forced-commit policy and the publication retry run on it.
+    pub fn tick(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
+        self.room.tick(now_ms)?;
+        self.core.pump()
+    }
+
+    /// The participants still connected.
+    pub fn peers(&self) -> Vec<PeerId> {
+        self.room.room().peers()
+    }
+
+    /// The last accepted version, as the room last reported it.
+    pub fn version(&self) -> u64 {
+        self.core.status().version
+    }
+
+    /// The cabinet's last refusal, when it answered `409`.
+    pub fn conflict(&self) -> Option<&str> {
+        self.core.status().conflict.as_deref()
+    }
+
+    /// Whether a base waits for the cabinet.
+    pub fn pending(&self) -> bool {
+        self.core.status().pending
+    }
+
+    /// Whether the cabinet is known to hold this room's base.
+    pub fn published(&self) -> bool {
+        self.core.status().published
+    }
+
+    /// Why the room stopped accepting changes.
+    pub fn poisoned(&self) -> Option<&str> {
+        self.core.status().poisoned.as_deref()
+    }
+
+    /// File › Save: queue the room's commit lock and publication, answered on a later tick.
+    pub fn request_commit(&mut self) -> Result<(), AdapterError> {
+        self.core.request_commit()
+    }
+
+    /// Queue a publication of what the queue already holds, with no new commit.
+    pub fn request_publish(&mut self) -> Result<(), AdapterError> {
+        self.core.request_publish()
+    }
+
+    /// The Save answers the room handed over, oldest first, each with the base it committed.
+    pub fn take_commits(&mut self) -> Vec<(SaveAnswer, Option<Vec<u8>>)> {
+        self.core.take_commits()
+    }
+
+    /// The publications the room ran on its own since the last call.
+    pub fn take_published(&mut self) -> Option<SaveAnswer> {
+        self.core.take_published()
+    }
+
+    /// The submissions the room refused since the last call, with the reason it gave.
+    pub fn take_refusals(&mut self) -> Vec<String> {
+        self.core.take_refusals()
+    }
+}
+
+impl<C: Cabinet> Replica for PageReplica<C> {
+    fn view(&self) -> PdfView {
+        self.core.view()
+    }
+
+    fn base(&self) -> Result<Vec<u8>, AdapterError> {
+        self.core.base()
+    }
+
+    fn submit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
+        self.core.submit(edit)
+    }
+
+    fn receive(&mut self, entry: &Entry) -> Result<Option<Edit>, AdapterError> {
+        self.core.receive(entry)
+    }
+
+    fn catch_up(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        self.core.catch_up()
+    }
+
+    fn can_undo(&self) -> bool {
+        self.core.can_undo()
+    }
+
+    fn can_redo(&self) -> bool {
+        self.core.can_redo()
+    }
+
+    fn undo(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        self.core.undo()
+    }
+
+    fn redo(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        self.core.redo()
     }
 }

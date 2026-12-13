@@ -428,3 +428,109 @@ fn a_hosted_window_save_offline_keeps_the_document_dirty_and_writes_no_file() {
     assert!(files.requests().is_empty(), "the refusal never falls back to a file write");
     assert_eq!(h.state().views[0].save_conflict(), None, "an unreachable cabinet is not a 409");
 }
+
+// ── increment 1.29: the page's own room in `room_tick` ─────────────────────
+
+/// A cabinet that answers like the contract: an accepted commit becomes the copy it holds, and a
+/// commit that names another etag is stale. Records every request for the assertion.
+#[derive(Clone, Default)]
+struct PageCabinet {
+    held: Arc<std::sync::Mutex<Option<pdfcraft_collab_adapter::Committed>>>,
+    received: Arc<std::sync::Mutex<Vec<pdfcraft_collab_adapter::CommitRequest>>>,
+}
+
+impl PageCabinet {
+    fn accepted(&self) -> Vec<pdfcraft_collab_adapter::CommitRequest> {
+        self.received.lock().expect("the page cabinet's lock").clone()
+    }
+}
+
+impl pdfcraft_collab_adapter::Cabinet for PageCabinet {
+    fn commit(
+        &mut self,
+        request: &pdfcraft_collab_adapter::CommitRequest,
+    ) -> Result<pdfcraft_collab_adapter::Committed, pdfcraft_collab_adapter::CabinetError> {
+        let mut held = self.held.lock().expect("the page cabinet's lock");
+        let actual = held.as_ref().map(|committed| committed.etag.clone());
+        if actual.as_deref() != request.expected.as_deref() {
+            return Err(pdfcraft_collab_adapter::CabinetError::Stale { expected: request.expected.clone(), actual: actual.unwrap_or_default() });
+        }
+        self.received.lock().expect("the page cabinet's lock").push(request.clone());
+        let committed = pdfcraft_collab_adapter::Committed { version: request.version, etag: pdfcraft_collab_adapter::sha256(&request.bytes) };
+        *held = Some(committed.clone());
+        Ok(committed)
+    }
+}
+
+/// The page's room in the app's `room_tick` (increment 1.29): the window's own edit is submitted
+/// through the page bridge and reaches the participant, a participant's edit becomes the window
+/// edit that shows it, and a Save is the room's commit rather than a file write.
+#[test]
+fn room_tick_drives_the_page_room_and_its_commit_reaches_the_cabinet() {
+    use pdfcraft_collab_adapter::{BridgeRoom, Cabinet, PageReplica, RoomLoop, Seed};
+
+    let cabinet = PageCabinet::default();
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let dir = data_dir("page-room");
+    let seed = Seed { bytes: bytes.clone(), etag: None, cabinet_version: None };
+    let room = RoomLoop::open(Box::new(cabinet.clone()) as Box<dyn Cabinet>, "file-1", &dir, Some(seed)).expect("the page's room opens");
+    let mut replica = PageReplica::new(BridgeRoom::new(room), "file-1", "page").expect("the page's window binds");
+    let participant = replica.attach();
+
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "page.pdf", None, bytes.clone()).unwrap();
+        app.views[0].attach_page_room(replica);
+        app
+    });
+    h.run_steps(1);
+    assert!(h.state().views[0].page_room().is_some(), "the app serves the page's own room");
+
+    // The participant joins through the bridge, answered by the app's room tick.
+    participant.join().expect("the participant's join is written");
+    let mut joined = None;
+    for _ in 0..200 {
+        h.run_steps(1);
+        if let Some(answer) = participant.receive(Duration::from_millis(1)) {
+            joined = Some(answer);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(joined, Some(RoomMessage::Joined { version: 0, .. })), "the join is answered from the window's frame");
+
+    // The window's own edit goes into the room and the participant receives the broadcast.
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().apply_edit(&ctx, note_edit("from the page", "Ada")), "the page's room takes the window's edit");
+    let mut applied = None;
+    for _ in 0..200 {
+        h.run_steps(1);
+        if let Some(answer) = participant.receive(Duration::from_millis(1)) {
+            applied = Some(answer);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(applied, Some(RoomMessage::Applied { version: 1, .. })), "the participant receives the page's edit");
+    assert_eq!(h.state().session.get(id).expect("the window's document").info.annotations.len(), 1);
+
+    // The participant's edit becomes the window edit that shows it.
+    participant.submit("bo", pdfcraft_collab_adapter::Access::Edit, &note()).expect("the participant's edit is written");
+    let mut shown = false;
+    for _ in 0..300 {
+        h.run_steps(1);
+        if h.state().session.get(id).is_some_and(|document| document.info.annotations.len() == 2) {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(shown, "the participant's note reaches the window on the room's cadence");
+
+    // File › Save is the room's commit: queued, then published through the cabinet's callback.
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the page's Save is queued, not run in the click");
+    assert!(frames_until(&mut h, |app| app.session.get(id).is_some_and(|document| !document.dirty)), "the room's receipt marks the document saved");
+    assert_eq!(cabinet.accepted().len(), 1, "the cabinet took the page room's base");
+}
