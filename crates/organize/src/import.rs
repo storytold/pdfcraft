@@ -236,6 +236,12 @@ fn import_pages_mapped(
             (*page, new, inherited.clone())
         })
         .collect();
+    // Destinations and outlines may name the page by any accepted generation.
+    for (page, new, _) in &targets {
+        for alias in crate::separation::aliases(src, *page) {
+            copier.pages.entry(alias).or_insert(*new);
+        }
+    }
     if src_pages.iter().collect::<HashSet<_>>().len() < source.len() {
         copier.kept = Some(Rc::new(fields_on(src, copier.pages.keys().copied())));
     }

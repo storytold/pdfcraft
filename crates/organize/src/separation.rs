@@ -12,7 +12,7 @@ use crate::OrganizeError;
 
 /// The references that reach the page `r` names: those of its accepted generations, none when
 /// `r` carries a generation the page does not accept.
-fn aliases(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
+pub(crate) fn aliases(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
     let accepted = doc.accepted_generations(r.num);
     if accepted.contains(&r.generation) { accepted.into_iter().map(|g| ObjRef::new(r.num, g)).collect() } else { Vec::new() }
 }

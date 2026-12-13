@@ -216,3 +216,16 @@ fn a_page_listed_under_two_accepted_generations_is_one_page_and_its_repeat_lists
     assert_eq!(members(&out, 0), Some(vec![Some(0)]));
     assert_eq!(members(&out, 1), Some(vec![Some(1)]), "the repeated copy lists itself only");
 }
+
+#[test]
+fn a_bookmark_naming_the_other_alias_of_a_page_still_follows_it() {
+    let mut objects = plate_objects(false);
+    objects[0] = "<< /Type /Catalog /Pages 2 0 R /Outlines 15 0 R >>".into();
+    objects.push("<< /Type /Outlines /First 16 0 R /Last 16 0 R /Count 1 >>".into());
+    objects.push("<< /Title (Plate) /Parent 15 0 R /Dest [3 1 R /Fit] >>".into());
+    let doc = with_header_generation(&objects, 3);
+    let out = full_roundtrip(&extract_pages(&doc, &[0]).unwrap());
+    let marks = bookmarks(&out);
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].page, Some(0));
+}
