@@ -7495,6 +7495,63 @@ fn latin_ocr_keeps_widely_separated_labels_apart() {
     }
 }
 
+/// A German offer on a scan at 300 dpi, the resolution a camera or a flatbed delivers: the
+/// words come back whole, umlauts and eszett included. A word is a word here even where the
+/// detector's boxes do not say so: a box can end in the middle of a word, and the rest of that
+/// word then falls in the gap to the next box. Such a gap holds ink, so it is not a space
+/// between two words, and the reading is not cut there.
+#[test]
+fn latin_ocr_keeps_the_words_of_a_scan_at_300_dpi_whole() {
+    if !ocr::available_for("de") {
+        eprintln!("skipped: Latin OCR models not installed");
+        return;
+    }
+    let png = german_offer_scan();
+    let mut s = Session::new();
+    let scan = s.create_from_images_with_resolution(&[("scan.png".into(), png)], pdfcraft_create::ImageResolution::Dpi(300.0)).unwrap();
+    let id = s.open("scan.pdf", None, scan, None).unwrap();
+    let text = s.recognize_text(id, &[], ocr::OcrSettings { language: "de".into(), ..Default::default() }).unwrap()[0].text();
+    assert!(text.contains("Förderband"), "the word the detector split is read whole: {text}");
+    assert!(text.contains("Großformat"), "{text}");
+    assert!(text.contains("Grüßen"), "{text}");
+}
+
+/// A German offer on a 1900 × 340 pixel sheet at 300 dpi, as a camera or a flatbed delivers it:
+/// the two lines in the committed Inter face at 64 pixels, and a JPEG of them.
+fn german_offer_scan() -> Vec<u8> {
+    use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+    let font = FontRef::try_from_slice(include_bytes!("../../../assets/fonts/Inter-Regular.ttf")).unwrap();
+    let size = 64.0;
+    let scaled = font.as_scaled(PxScale::from(size));
+    let (w, h) = (1900u32, 340u32);
+    let mut image = image::RgbaImage::from_pixel(w, h, image::Rgba([255; 4]));
+    for (row, line) in
+        ["Gerne übersenden wir Ihnen unser Angebot für den", "Großformat-Drucker mit Förderband. Mit freundlichen Grüßen"].iter().enumerate()
+    {
+        let mut x = 40.0;
+        let baseline = 162.0 + 150.0 * row as f32;
+        for ch in line.chars() {
+            let id = scaled.glyph_id(ch);
+            assert_ne!(id.0, 0, "fixture font must cover {ch}");
+            let glyph = id.with_scale_and_position(size, point(x, baseline));
+            if let Some(outline) = font.outline_glyph(glyph) {
+                let bounds = outline.px_bounds();
+                outline.draw(|gx, gy, coverage| {
+                    let (px, py) = (bounds.min.x as i32 + gx as i32, bounds.min.y as i32 + gy as i32);
+                    if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+                        let v = (255.0 * (1.0 - coverage)) as u8;
+                        image.put_pixel(px as u32, py as u32, image::Rgba([v, v, v, 255]));
+                    }
+                });
+            }
+            x += scaled.h_advance(id);
+        }
+    }
+    let mut bytes = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    bytes
+}
+
 /// A JPEG scan, the way a photographed page arrives, still keeps the French accents.
 #[test]
 fn latin_ocr_keeps_french_on_a_jpeg_scan() {

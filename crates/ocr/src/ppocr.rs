@@ -205,6 +205,23 @@ impl Frame {
     }
 }
 
+/// The luminance at page point (`x`, `y`) of an RGB image: 0 is ink, 255 is paper. The nearest
+/// pixel, not a blend: this asks whether a spot carries ink at all, and a stroke is several
+/// pixels wide. Paper white outside the image.
+pub(crate) fn luminance_at(rgb: &[u8], width: u32, height: u32, x: f32, y: f32) -> f32 {
+    if !(x.is_finite() && y.is_finite()) {
+        return 255.0;
+    }
+    let xi = x.round();
+    let yi = y.round();
+    if xi < 0.0 || yi < 0.0 || xi >= width as f32 || yi >= height as f32 {
+        return 255.0;
+    }
+    let offset = ((yi as usize) * width as usize + xi as usize) * 3;
+    let channel = |i: usize| rgb.get(offset + i).copied().unwrap_or(255) as f32;
+    (channel(0) + channel(1) + channel(2)) / 3.0
+}
+
 /// The colour at page point (`x`, `y`) of an RGB image, bilinear between pixel centres; paper
 /// white outside the image.
 fn sample(rgb: &[u8], width: u32, height: u32, x: f32, y: f32, out: &mut [f32; 3]) {

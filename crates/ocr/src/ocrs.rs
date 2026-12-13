@@ -293,8 +293,12 @@ impl Ocr {
                     let crop = pad_piece(box_, word_height);
                     // The spaces the detector found between its boxes: the model reads the piece
                     // in one go and can run two words together, so the reading is cut where the
-                    // detector found them apart.
-                    let spaces = gaps(&held, word_height);
+                    // detector found them apart. A gap that holds ink is not a space (a box can
+                    // end in the middle of a word), so it is checked against the paper.
+                    let band = [crop[1], crop[3]];
+                    let threshold = ink_threshold(&rgb, width, height, &frame, band, crop[0], crop[2]);
+                    let spaces: Vec<[f32; 2]> =
+                        gaps(&held, word_height).into_iter().filter(|gap| blank_space(&rgb, width, height, &frame, band, *gap, threshold)).collect();
                     let piece = crate::ppocr::Piece { rect: crop, gaps: spaces };
                     for (text, rect) in ppocr.words(&rgb, width, height, frame, &piece, preferred)? {
                         read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, box_)), "ppocr"));
@@ -622,6 +626,47 @@ fn gaps(words: &[[f32; 4]], height: f32) -> Vec<[f32; 2]> {
     out
 }
 
+/// The ink threshold of a piece of a line: the midpoint between its darkest and its lightest
+/// paper, as `preprocess` binarizes (ink is everything darker). The stride keeps the scan of a
+/// long line cheap; a line of text carries both its darkest and its lightest paper everywhere.
+fn ink_threshold(rgb: &[u8], width: u32, height: u32, frame: &crate::ppocr::Frame, band: [f32; 2], from: f32, to: f32) -> f32 {
+    const STRIDE: f32 = 4.0;
+    let (mut darkest, mut lightest) = (255.0f32, 0.0f32);
+    let mut s = from;
+    while s < to {
+        let mut t = band[0];
+        while t < band[1] {
+            let [x, y] = frame.to_page(s, t);
+            let value = crate::ppocr::luminance_at(rgb, width, height, x, y);
+            darkest = darkest.min(value);
+            lightest = lightest.max(value);
+            t += STRIDE;
+        }
+        s += STRIDE;
+    }
+    (darkest + lightest) / 2.0
+}
+
+/// Whether the space between two of the detector's boxes is blank paper: nothing in it is
+/// darker than the ink threshold. A detector's box can end in the middle of a word, and the
+/// rest of that word then falls in the gap to the next box; such a gap is not a space between
+/// words, and cutting a reading there would put a space inside a word.
+fn blank_space(rgb: &[u8], width: u32, height: u32, frame: &crate::ppocr::Frame, band: [f32; 2], gap: [f32; 2], threshold: f32) -> bool {
+    let mut s = gap[0];
+    while s < gap[1] {
+        let mut t = band[0];
+        while t < band[1] {
+            let [x, y] = frame.to_page(s, t);
+            if crate::ppocr::luminance_at(rgb, width, height, x, y) < threshold {
+                return false;
+            }
+            t += 1.0;
+        }
+        s += 1.0;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use rten_imageproc::{PointF, Vec2};
@@ -722,6 +767,34 @@ mod tests {
         assert_eq!(gaps(&[box_(120.0, 200.0), box_(0.0, 100.0)], height), [[100.0, 120.0]]);
         // Three words, two spaces.
         assert_eq!(gaps(&[box_(0.0, 100.0), box_(120.0, 200.0), box_(240.0, 300.0)], height), [[100.0, 120.0], [200.0, 240.0]]);
+    }
+
+    /// A space between two words is blank paper. A detector's box can end in the middle of a
+    /// word, and the rest of that word then falls in the gap to the next box; such a gap holds
+    /// ink, and it is not a space between two words.
+    #[test]
+    fn a_gap_that_holds_ink_is_not_a_space() {
+        // A white page with a black bar in the middle of it.
+        let (w, h) = (40u32, 10u32);
+        let mut rgb = vec![255u8; (w * h * 3) as usize];
+        for x in 18..22 {
+            for y in 0..h {
+                let i = ((y * w + x) * 3) as usize;
+                rgb[i] = 0;
+                rgb[i + 1] = 0;
+                rgb[i + 2] = 0;
+            }
+        }
+        let frame = crate::ppocr::Frame::PAGE;
+        let band = [0.0, h as f32];
+        let threshold = ink_threshold(&rgb, w, h, &frame, band, 0.0, w as f32);
+        assert!(threshold > 0.0 && threshold < 255.0, "the threshold lies between the ink and the paper: {threshold}");
+        // The gap over the bar holds ink: not a space.
+        assert!(!blank_space(&rgb, w, h, &frame, band, [18.0, 22.0], threshold));
+        // A gap over blank paper is a space.
+        assert!(blank_space(&rgb, w, h, &frame, band, [4.0, 8.0], threshold));
+        // A gap that reaches past the page is blank paper, not a reason to fail.
+        assert!(blank_space(&rgb, w, h, &frame, band, [38.0, 44.0], threshold));
     }
 
     /// Raw dimensions are untrusted (they come from callers, ultimately from documents): zero
