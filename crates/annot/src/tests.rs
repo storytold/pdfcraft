@@ -4548,8 +4548,9 @@ fn every_callout_edit_keeps_four_or_six_numbers() {
 /// Review on #4094: a `/CL` that is neither four nor six finite numbers (two, three, five or eight
 /// numbers, an infinite or not-a-number value, an empty array, a nested array, a name or a string)
 /// is not a callout line PdfCraft can reshape. No edit panics, the arrow point and knee are
-/// refused, and none writes a `/CL` of another length: resizing leaves it as it was and moving
-/// shifts its numbers in place. A `/CL` held as an indirect object is read as the line it is.
+/// refused, and none writes a `/CL` of another length: resizing leaves it as it was, and moving
+/// shifts numeric arrays in place or refuses non-numeric entries unchanged. A `/CL` held as an
+/// indirect object is read as the line it is.
 #[test]
 fn a_hostile_callout_line_is_never_rewritten_into_another_shape() {
     let reals = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
@@ -4581,7 +4582,7 @@ fn a_hostile_callout_line_is_never_rewritten_into_another_shape() {
         let _ = set_rect(&mut doc, 0, c, [300.0, 580.0, 520.0, 640.0], &meta("r"));
         assert!(same(&doc), "{what}: resizing leaves it as it was");
         let _ = move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m"));
-        assert_eq!(list(&doc, 0)[c].get(b"CL").and_then(Object::as_array).map(Vec::len), len, "{what}: moved in place");
+        assert_eq!(list(&doc, 0)[c].get(b"CL").and_then(Object::as_array).map(Vec::len), len, "{what}: length preserved");
         reopen(&doc);
     }
     // Held as an indirect object, a six-number line is a callout line like any other.
@@ -5779,4 +5780,108 @@ fn moving_a_comment_with_unreadable_geometry_is_refused() {
     let moved = list(&doc, 1)[0].clone();
     let numbers: Vec<f64> = doc.resolve(moved.get(b"QuadPoints").unwrap()).as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
     assert_eq!(numbers, [110.0, 130.0, 210.0, 130.0, 110.0, 80.0, 210.0, 80.0]);
+}
+
+/// Direct and live indirect `null` entries in geometry, `/InkList` and pop-up `/Rect` are all
+/// treated as absent (ISO 32000-2 §7.3.9) and skipped when moving, while dangling, freed or
+/// stale-generation references are still refused.
+#[test]
+fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_refs() {
+    let rect_nums = |d: &Dict| -> Vec<f64> { d.get(b"Rect").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect() };
+    let setup_rect = |doc: &mut Document, annot: ObjRef| {
+        doc.update_dict(annot, |d| d.set(b"Rect".to_vec(), num_array(&[100.0, 100.0, 200.0, 150.0]))).unwrap();
+    };
+    let check_ok = |doc: &mut Document, label: &str| {
+        move_annotation(doc, 1, 0, 10.0, -20.0, &meta("m")).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        let moved = &list(doc, 1)[0];
+        assert_eq!(rect_nums(moved), [110.0, 80.0, 210.0, 130.0], "{label}: /Rect moved");
+        assert!(moved.get(b"M").is_some(), "{label}: /M stamped");
+    };
+    let check_err = |doc: &mut Document, label: &str, needle: &str| {
+        match move_annotation(doc, 1, 0, 10.0, -20.0, &meta("m")) {
+            Err(AnnotError::Invalid(m)) => assert!(m.contains(needle), "{label}: {m}"),
+            other => panic!("{label}: expected Invalid, got {other:?}"),
+        }
+        let d = &list(doc, 1)[0];
+        assert_eq!(rect_nums(d), [100.0, 100.0, 200.0, 150.0], "{label}: /Rect unchanged");
+        assert!(d.get(b"M").is_none(), "{label}: /M absent");
+    };
+
+    // 1. Geometry entry (`/QuadPoints`): direct null, in-memory indirect null, reopened indirect
+    // null, and a 2-hop indirect chain to null all allow `/Rect` to move.
+    for (label, reopen_first, chained) in [
+        ("direct null", false, false),
+        ("indirect null (overlay)", false, false),
+        ("indirect null (reopened)", true, false),
+        ("chained indirect null", true, true),
+    ] {
+        let mut doc = fixture();
+        let (_, annot) = annot_ref(&mut doc, 1, 0).unwrap();
+        setup_rect(&mut doc, annot);
+        let value = if label == "direct null" {
+            Object::Null
+        } else {
+            let null_obj = doc.add(Object::Null);
+            let target = if chained { doc.add(Object::Ref(null_obj)) } else { null_obj };
+            Object::Ref(target)
+        };
+        doc.update_dict(annot, |d| d.set(b"QuadPoints".to_vec(), value)).unwrap();
+        let mut doc = if reopen_first { reopen(&doc) } else { doc };
+        check_ok(&mut doc, label);
+    }
+
+    // Dangling, stale-generation and freed references on `/QuadPoints` are refused without moving.
+    for bad_kind in ["dangling", "stale-gen", "freed"] {
+        let mut doc = fixture();
+        let (_, annot) = annot_ref(&mut doc, 1, 0).unwrap();
+        setup_rect(&mut doc, annot);
+        let null_obj = doc.add(Object::Null);
+        let bad_ref = match bad_kind {
+            "dangling" => ObjRef::new(9999, 0),
+            "stale-gen" => ObjRef::new(null_obj.num, null_obj.generation + 1),
+            _ => {
+                doc.free(null_obj);
+                null_obj
+            }
+        };
+        doc.update_dict(annot, |d| d.set(b"QuadPoints".to_vec(), Object::Ref(bad_ref))).unwrap();
+        check_err(&mut doc, bad_kind, "/QuadPoints");
+    }
+
+    // 2. Ink entry (`/InkList`): direct null and reopened indirect null skip, dangling refuses.
+    for (label, indirect, dangling) in [("direct null", false, false), ("indirect null (reopened)", true, false), ("dangling ref", false, true)] {
+        let mut doc = fixture();
+        let (_, annot) = annot_ref(&mut doc, 1, 0).unwrap();
+        setup_rect(&mut doc, annot);
+        let value = if dangling {
+            Object::Ref(ObjRef::new(9999, 0))
+        } else if indirect {
+            Object::Ref(doc.add(Object::Null))
+        } else {
+            Object::Null
+        };
+        doc.update_dict(annot, |d| d.set(b"InkList".to_vec(), value)).unwrap();
+        let mut doc = if indirect { reopen(&doc) } else { doc };
+        if dangling { check_err(&mut doc, label, "/InkList") } else { check_ok(&mut doc, label) }
+    }
+
+    // 3. Pop-up entry (pop-up `/Rect`): direct null and reopened indirect null skip, dangling refuses.
+    for (label, indirect, dangling) in [("direct null", false, false), ("indirect null (reopened)", true, false), ("dangling ref", false, true)] {
+        let mut doc = fixture();
+        let (_, annot) = annot_ref(&mut doc, 1, 0).unwrap();
+        setup_rect(&mut doc, annot);
+        let popup_rect = if dangling {
+            Object::Ref(ObjRef::new(9999, 0))
+        } else if indirect {
+            Object::Ref(doc.add(Object::Null))
+        } else {
+            Object::Null
+        };
+        let mut popup = Dict::new();
+        popup.set(b"Rect".to_vec(), popup_rect);
+        let popup = doc.add(Object::Dict(popup));
+        doc.update_dict(annot, |d| d.set(b"Popup".to_vec(), Object::Ref(popup))).unwrap();
+        let mut doc = if indirect { reopen(&doc) } else { doc };
+        if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
+    }
 }

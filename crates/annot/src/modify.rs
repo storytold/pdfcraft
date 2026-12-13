@@ -11,6 +11,8 @@ use super::types::{
     Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
+use std::sync::Arc;
+
 use pdfcraft_fonts::Std14;
 
 /// A comment another program drew, whose text the standard fonts can't draw. Redrawing it would
@@ -606,6 +608,35 @@ fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, mod
     mine.iter().rev().copied().find(|r| !answered.contains(r))
 }
 
+/// Resolve an optional geometry entry without turning a dangling, freed, stale-generation, cyclic
+/// or unreadable reference into `null`. A direct `null` or a live indirect chain to `null` is
+/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`.
+fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
+    let broken = || AnnotError::Invalid(format!("{what} is not a list of numbers"));
+    let mut cur = match o {
+        Object::Null => return Ok(None),
+        Object::Ref(_) => None,
+        other => return Ok(Some(Arc::new(other.clone()))),
+    };
+    let mut seen = HashSet::new();
+    for _ in 0..33 {
+        let next = match cur.as_deref().unwrap_or(o) {
+            Object::Null => return Ok(None),
+            Object::Ref(r) => *r,
+            _ => return Ok(cur),
+        };
+        if !seen.insert(next) || !doc.accepted_generations(next.num).contains(&next.generation) {
+            return Err(broken());
+        }
+        cur = Some(doc.try_get(next.num).map_err(|_| broken())?);
+    }
+    match cur.as_deref() {
+        Some(Object::Null) => Ok(None),
+        Some(Object::Ref(_)) | None => Err(broken()),
+        Some(_) => Ok(cur),
+    }
+}
+
 /// Move a comment (and its pop-up) by `(dx, dy)` points. The appearance moves with `/Rect`.
 pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, dy: f64, meta: &Meta) -> Result<(), AnnotError> {
     if !finite(&[dx, dy]) {
@@ -630,8 +661,8 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     };
     // Geometry that is there but cannot be read as a list of numbers refuses the move before
     // anything is written: shifting the rest and reporting success would leave the comment behind.
-    // A null entry is absent (ISO 32000-2 §7.3.9); a reference to no object is not, so a dangling
-    // `/Rect 5 0 R` is reported rather than skipped.
+    // A direct or live indirect null entry is absent (ISO 32000-2 §7.3.9); a reference to no
+    // object is not, so a dangling `/Rect 5 0 R` is reported rather than skipped.
     let broken = |what: &str| AnnotError::Invalid(format!("{what} is not a list of numbers"));
     let annot = annot_dict(doc, r);
     let popup = annot.reference(b"Popup");
@@ -644,18 +675,14 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
         (b"Vertices", "the comment's /Vertices", true),
     ] {
         let Some(o) = annot.get(k) else { continue };
-        if matches!(o, Object::Null) {
-            continue;
-        }
-        let resolved = doc.resolve(o);
+        let Some(resolved) = resolve_present(doc, o, name)? else { continue };
         let Some(a) = resolved.as_array() else { return Err(broken(name)) };
         let Some(v) = shift(doc, a, every) else { return Err(broken(name)) };
         moved.push((k, v));
     }
     if let Some(list) = annot.get(b"InkList")
-        && !matches!(list, Object::Null)
+        && let Some(resolved) = resolve_present(doc, list, "the comment's /InkList")?
     {
-        let resolved = doc.resolve(list);
         let Some(list) = resolved.as_array() else { return Err(broken("the comment's /InkList")) };
         // Each stroke is copied into the comment's own array, so a file that lists one large
         // stroke again and again must stay inside the point budget the rest of the crate uses for
@@ -680,9 +707,8 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     let mut popup_rect = None;
     if let Some(p) = popup
         && let Some(rect) = doc.get(p).as_dict().and_then(|pd| pd.get(b"Rect").cloned())
-        && !matches!(rect, Object::Null)
+        && let Some(resolved) = resolve_present(doc, &rect, "the comment's pop-up /Rect")?
     {
-        let resolved = doc.resolve(&rect);
         let Some(a) = resolved.as_array() else { return Err(broken("the comment's pop-up /Rect")) };
         let Some(v) = shift(doc, a, false) else { return Err(broken("the comment's pop-up /Rect")) };
         popup_rect = Some((p, v));
@@ -906,7 +932,7 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
 
 /// Scale a drawing's strokes into `rect`. The margin between the strokes and the old `/Rect` (half
 /// the line width and a little more) stays the same on each side, so the line isn't clipped.
-/// Most stroke points a stored drawing may have for resizing or erasing it. Counted as each
+/// Most stroke points a stored drawing may have for moving, resizing or erasing it. Counted as each
 /// stroke is resolved, so one stroke array referenced again and again can't expand past it.
 const MAX_STORED_INK_POINTS: usize = 1_000_000;
 /// Most points the eraser densifies a drawing into before testing them against its path.
