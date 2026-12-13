@@ -70,6 +70,8 @@ pub mod xfa;
 pub mod xfa_session;
 
 #[cfg(test)]
+mod document_event_tests;
+#[cfg(test)]
 mod tests;
 
 mod geometry;
