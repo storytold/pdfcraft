@@ -391,20 +391,23 @@ mod tests {
 
     #[test]
     fn a_language_set_must_be_read_in_full() {
-        let mut settings = OcrSettings { language: "en+fr".into(), ..Default::default() };
+        // The built-in engine reads English and the accented Latin languages when their models
+        // are installed, so the code no engine reads ("zz") is the one a set must name to be
+        // refused, and "ru" is the one only Tesseract reads.
+        let mut settings = OcrSettings { language: "en+zz".into(), ..Default::default() };
         let err = check_language_set(&settings, None).unwrap_err();
-        assert!(err.contains("fr") && err.contains("nothing was read"), "{err}");
-        let stated = ["en".to_string(), "fr".to_string()];
+        assert!(err.contains("zz") && err.contains("nothing was read"), "{err}");
+        let stated = ["en".to_string(), "zz".to_string()];
         assert!(check_language_set(&settings, Some(&stated)).is_ok(), "an add-on that states both reads both");
         settings.language = "de".into();
         assert!(check_language_set(&settings, None).is_ok(), "one code keeps the engine's own fallback");
         assert!(check_language_set(&settings, Some(&stated)).is_err(), "an add-on is held to the codes it states");
-        let auto = OcrSettings { engine: EngineChoice::Auto, language: "en+fr".into(), ..Default::default() };
+        let auto = OcrSettings { engine: EngineChoice::Auto, language: "en+ru".into(), ..Default::default() };
         let err = check_language_set(&auto, None).unwrap_err();
-        assert!(err.contains("does not read fr"), "Automatic's second engine never stands in for a language: {err}");
+        assert!(err.contains("does not read ru"), "Automatic's second engine never stands in for a language: {err}");
         #[cfg(not(target_arch = "wasm32"))]
         {
-            settings.language = "en+fr".into();
+            settings.language = "en+ru".into();
             settings.engine = EngineChoice::Tesseract;
             assert!(check_language_set(&settings, None).is_ok());
         }
