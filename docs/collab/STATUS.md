@@ -7056,33 +7056,30 @@ Next: the pin drops to the merge commit when `#8139`/`#8201` land; the page's ca
 ## Increment 1.34: the page's cabinet over `fetch` (2026-12-13)
 
 The cabinet's commit is synchronous and a browser's `fetch` is not, so the contract gained a timing
-seam, not a new contract: `crates/collab-adapter/src/sink.rs` adds `CommitSink` (the shell's half:
+seam, not a new one: `crates/collab-adapter/src/sink.rs` adds `CommitSink` (the shell's half:
 `send`/`take`) and `SinkCabinet` (the room's `Cabinet`: one request in flight, the answer matched by
 `fileId:version:sha256`). `CabinetError::{InFlight,Forbidden}`, `AdapterError::Pending`,
 `SaveAnswer::Pending` and `Publication::Pending` carry the wait: `SessionSave`/`Control` keep the
-queue front on a pending answer and drop it on a `403`, and the link's version/etag still move only
-on `committed {version, etag}`. `apps/pdfcraft-web/src/cabinet.rs` is the page's transport —
-`POST CommitRequest::callback` with `Authorization: Bearer`, `200/201` committed, `409` →
-`Stale {expected, actual}` with the copy the cabinet names (etag or version), `403` → `Forbidden`,
-anything else retried — opened by `?cabinet=` with `#ticket=`, `?file-id=`, `?version=`/`#etag=`.
-`PdfCraftApp::attach_page_cabinet`/`page_cabinet_tick` attach it to the open document, a pending
-Save is remembered as `SessionSavePending` and `retry_session_save(ctx, ..)` finishes it on the
-answer's frame; the pending save lives outside the `collab` feature (the cabinet link does too),
-and `PageSession::caret_of_text` is now gated to `collab`.
+queue front on a pending answer and drop it on a `403`; version/etag move only on `committed`.
+`apps/pdfcraft-web/src/cabinet.rs` is the page's transport — `POST CommitRequest::callback` with
+`Authorization: Bearer`, `200/201` committed, `409` → `Stale {expected, actual}` with the cabinet's
+copy (etag or version), `403` → `Forbidden`, anything else retried — opened by `?cabinet=` with
+`#ticket=`, `?file-id=`, `?version=`/`#etag=`. `attach_page_cabinet`/`page_cabinet_tick` attach it
+to the open document, a pending Save is `SessionSavePending` and `retry_session_save(ctx, ..)`
+finishes it on the answer's frame; the pending path and the cabinet link live outside `collab`,
+and `PageSession::caret_of_text` is gated to it.
 
-Tests: adapter 129/129, ui-egui `it` 1747/1747 (9 ignored, `--features collab`; the workspace run
-without the feature is green too), daemon 26/26, `apps/pdfcraft-web` native 10/10, the new ui-egui
-case `editing::a_page_saves_through_a_transport_that_answers_on_a_later_frame`.
+Tests: adapter 129/129, ui-egui `it` 1747/1747 (9 ignored, and the workspace run without `collab` is
+green), daemon 26/26, `apps/pdfcraft-web` native 10/10, the new ui-egui case
+`editing::a_page_saves_through_a_transport_that_answers_on_a_later_frame`.
 
-Gate on `agents` (gate-env: `CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `-j 8`): fmt and `metadata
---locked` clean, clippy adapter/daemon/ui-egui `-D warnings` (both ui-egui feature sets), wasm32
-`pdfcraft-web --features collab`, `xtask layers` 41 crates. `cargo xtask ci` is 9/11 on the known
-environment reds — upstream `crates/render` clippy under stable 1.99.1, and the LibreOffice
-`open_worker` test (the full workspace run after the fix fails only that case). Drift `origin/main`
-moved to `fcbf3af54` (133 commits, the 2026-12-13 batch: measurement groups, spot inks, image
-opacity) and is merged as `dee2b6703`, 0 behind; the one textual conflict,
-`crates/engine/src/edit/labels.rs`, keeps both the upstream `MeasurementGroup` arm and this
-branch's `AddAnnotationNamed` arm, and `.github` takes origin/main whole. `.github` and the
-`83724dbd` pin are untouched by the increment;
-`#9753`/`#9770`/`copoka#2`/`copoka#3` MERGEABLE. Next: the page's own room in the web shell needs a
-browser store for `BridgeRoom`; the pin drops when `craft-libs#8139`/`#8201` land.
+Gate on `agents` (gate-env, `-j 8`): fmt and `metadata --locked` clean, clippy adapter/daemon/ui-egui
+`-D warnings` (both feature sets), wasm32 `pdfcraft-web --features collab`, `xtask layers` 41.
+`cargo xtask ci` is 9/11 on the known env reds (upstream `crates/render` clippy; LibreOffice
+`open_worker`, the only failure of the full workspace run after the fix). Drift `origin/main`
+`fcbf3af54` (133 commits, 2026-12-13 batch) is merged as `dee2b6703`, 0 behind: the one conflict,
+`crates/engine/src/edit/labels.rs`, keeps upstream's `MeasurementGroup` beside this branch's
+`AddAnnotationNamed`; `.github` takes origin/main, the `83724dbd` pin is untouched. `#9753` is
+MERGEABLE again via the same merge on `feat/collab-adapter-projection` (`b2c66ddd7`), and
+`#9770`/`copoka#2`/`copoka#3` follow. Next: the page's own room needs a browser store for
+`BridgeRoom`; the pin drops when `craft-libs#8139`/`#8201` land.
