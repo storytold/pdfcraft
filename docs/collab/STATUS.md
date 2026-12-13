@@ -6779,3 +6779,32 @@ LibreOffice `open_worker` case). Drift `origin/main` (53 commits) merged; `.gith
 
 Next: the page bridge under the worker (`BridgeHost`, the browser half), then the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.28: the browser room under the worker (2026-12-13)
+
+`crates/collab-adapter/src/bridge.rs` is the page's half of a hosted room: `BridgeRoom` wraps the
+`HostDriver` over `BridgeHost` and carries the same commit lock, forced-commit policy and
+publication-retry cadence as `HostedRoom`, so a page attaches participants, pumps on its own clock
+and runs a Save through one object. `worker.rs` gains the `HostedLoop` trait both rooms implement,
+and `InlineRoom` — the same `RoomCommand`/`RoomUpdate`/`RoomStatus` contract without a thread, for
+a browser that has none: the page's worker calls `tick(now_ms)` and the window reads the same
+answers `RoomWorker` gives on the desktop. `PUBLICATION_RETRY_MS` lives in `worker.rs` now, and a
+base the retry publishes is reported as `RoomUpdate::Published`, so a page's window sees it. The
+1.13 cabinet contract (`Cabinet`/`SessionSave`) and the single-user path are unchanged; `collab`
+stays off by default.
+
+Tests: adapter 114/114 (two new: two page peers join/submit/commit through `InlineRoom` over
+`BridgeRoom`, a peer's change reaching the page's own window and the page's edit reaching both
+peers; a down cabinet's queued base retried on the page's clock with nothing inside the cadence).
+ui-egui untouched by this increment (the desktop room and its Save path do not change).
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`): fmt and
+`metadata --locked` clean, adapter 114/114, adapter clippy `-D warnings` and wasm32 check green,
+`cargo xtask layers` 40 crates OK; `cargo xtask ci` 9 of 11, red only on the known environment ones
+(upstream `crates/render` clippy under stable 1.99.1; the LibreOffice `open_worker` case and one
+timing flake that passes alone — 9964 of 9966 workspace tests). Drift
+`origin/main` `8d72729cf` (3 commits) is clean under `merge-tree` and is merged before the push;
+`.github` and the `bd573ed6` pin are untouched.
+
+Next: wire `BridgeRoom`/`InlineRoom` into the web shell's room tick, then the pin move when
+`craft-libs#8139` lands (still OPEN).

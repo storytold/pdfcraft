@@ -57,6 +57,9 @@
 //!   reads the environment, and [`HostedRoom`](hosted::HostedRoom) opens one document's room over
 //!   a real [`SocketHost`](host::SocketHost) with [`HttpCabinet`](http::HttpCabinet) publishing
 //!   its commits, so the app's `room_tick` serves participants and the cabinet from one object.
+//! - [`bridge`] — the browser shell's own room (increment 1.28): [`BridgeRoom`](bridge::BridgeRoom)
+//!   opens one document's room over the page bridge and implements the same [`HostedLoop`] the
+//!   desktop room does, so a page's worker drives it with [`InlineRoom`](worker::InlineRoom).
 //!
 //! Two properties are the whole `Texts` surface here (adapters.md §3): a comment body
 //! (`annotation.set_contents`) and a form-field value (`field.set_value`). Both are edited through
@@ -68,6 +71,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod apply;
+pub mod bridge;
 pub mod change;
 pub mod commit;
 pub mod control;
@@ -85,10 +89,10 @@ pub mod store;
 pub mod text;
 pub mod transport;
 pub mod view;
-#[cfg(not(target_arch = "wasm32"))]
-mod worker;
+pub mod worker;
 
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
+pub use bridge::BridgeRoom;
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
 pub use control::{Control, Pending};
@@ -113,6 +117,7 @@ pub use store::{CABINET, CURRENT, CabinetCopy, JOURNAL, JournalRecord, Replay, R
 pub use text::{TEXT_KIND, TextBody, TextTarget};
 pub use transport::{ROOM_INTERVAL, RoomFeed, RoomPump, Step};
 pub use view::{AnnotationNode, FieldNode, OutlineNode, PageNode, PdfView};
+pub use worker::{HostedLoop, InlineRoom, PUBLICATION_RETRY_MS, RoomStatus, RoomUpdate, RoomWorker};
 
 #[cfg(test)]
 mod tests;

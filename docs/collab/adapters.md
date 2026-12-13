@@ -954,3 +954,35 @@ untouched.
 
 Next: the page bridge (`BridgeHost`) under the worker — the browser half — and the pin move when
 `craft-libs#8139` lands.
+
+## Increment 1.28: the browser room under the worker (2026-12-13)
+
+`crates/collab-adapter/src/bridge.rs` opens the page's half of a hosted room. `BridgeRoom` is the
+`HostDriver` over `BridgeHost` — the page bridge carries the participants, the cabinet is whatever
+the build attaches — with the same commit lock, forced-commit policy and publication-retry cadence
+as the desktop's `HostedRoom`: `attach` admits a participant, `pump_at(now_ms)` serves the bridge
+on the page's clock, `commit_now` runs the Save, and `room()`/`version()`/`pending()`/`conflict()`
+feed the shell. `worker.rs` grows the `HostedLoop` trait both rooms implement, so `RoomWorker` and
+the new `InlineRoom` share `RoomCommand`/`RoomUpdate`/`RoomStatus`: on the desktop the loop runs on
+its thread; a page has no thread to move it to, so its worker calls `InlineRoom::tick(now_ms)` with
+the requests in the same order and reads the same answers through `RoomWorker`.
+`PUBLICATION_RETRY_MS` moved to `worker.rs` for both, and a base the retry publishes is reported as
+`RoomUpdate::Published`, so the page's window learns the publication reached the cabinet exactly as
+the desktop's does. The 1.13 cabinet contract (`Cabinet`/`SessionSave`) is untouched, and the
+module builds on every target, so the wasm check covers it.
+
+Tests: adapter 114/114 (two new: two page peers join, submit and commit through `InlineRoom` over
+`BridgeRoom` — a peer's change reaches the page's own window and the page's edit reaches both
+peers; and a down cabinet's queued base is retried on the page's clock, with nothing attempted
+inside the cadence).
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`): fmt and
+`metadata --locked` clean, adapter 114/114, adapter clippy `-D warnings` and the wasm32 check
+green, `cargo xtask layers` 40 crates OK. `cargo xtask ci` is 9 of 11: the reds are the known
+environment ones — upstream `crates/render` clippy under stable 1.99.1, and the workspace test
+step (9964 of 9966) with the LibreOffice `open_worker` case and the timing flake
+`full_screen_press_made_during_a_transition_opens_nothing_when_released`, which passes alone. All
+three files are `git diff origin/main` empty, so none is this change.
+
+Next: wire `BridgeRoom`/`InlineRoom` into the web shell's room tick, then the pin move when
+`craft-libs#8139` lands (still OPEN).

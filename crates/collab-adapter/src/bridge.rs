@@ -1,0 +1,220 @@
+//! The browser shell's own room: the page bridge carries the participants and the cabinet is
+//! whatever the build attaches (the page's `fetch` in a real browser, a test double headlessly).
+//!
+//! Increment 1.22 gave the loop a browser transport ([`BridgeHost`](crate::host::BridgeHost)) but
+//! nothing opened it for a document a page had on screen; increments 1.24–1.27 did that for the
+//! desktop's socket room. [`BridgeRoom`] is the page's counterpart: one document's room over the
+//! page bridge, opened by the caller from the same [`RoomLoop`], with the same commit lock, the
+//! same forced-commit policy and the same publication-retry cadence as the desktop's
+//! [`HostedRoom`](crate::hosted::HostedRoom).
+//!
+//! The room implements [`HostedLoop`], so the browser's worker is
+//! [`InlineRoom`](crate::worker::InlineRoom): a page has no thread to move the loop to, so its
+//! worker calls `tick(now_ms)` on the page's clock and the page's own participant joins as a
+//! [`BridgePeer`]. The window's edit path and the peers' answers are the desktop's messages, so
+//! the shell code is one path whichever transport carries it.
+//!
+//! The browser build has no clock and no files: the caller supplies the page's milliseconds to
+//! every pump, and a room directory is whatever store the shell opened for it. The 1.13 cabinet
+//! contract is untouched — this module only owns the transport, the clock and the retry cadence.
+
+use crate::apply::{Access, AdapterError};
+use crate::change::PdfChange;
+use crate::commit::{Cabinet, SaveAnswer};
+use crate::host::{BridgeHost, BridgePeer, HostDriver, HostTransport, PeerId, Served};
+use crate::room::{Accepted, RoomLoop};
+use crate::worker::{HostedLoop, PUBLICATION_RETRY_MS};
+
+/// One document's room as the browser shell owns it: the page bridge the participants join and
+/// the cabinet its commits go to.
+///
+/// The page's clock is not read here: [`pump_at`](Self::pump_at) takes it, and a submission
+/// carries the clock of the last pump, so the forced-commit policy measures the page's time and
+/// nothing in this module waits.
+pub struct BridgeRoom<C: Cabinet> {
+    driver: HostDriver<C, BridgeHost>,
+    /// The page's clock at the last pump.
+    now_ms: u64,
+    /// The next pump that may retry a queued publication after a retryable refusal.
+    next_publish_ms: u64,
+}
+
+impl<C: Cabinet> BridgeRoom<C> {
+    /// The page's room over an opened loop. The socket is the page's bridge: peers are attached by
+    /// whoever the shell admits, exactly as the desktop's socket admits a dialled peer.
+    pub fn new(room: RoomLoop<C>) -> Self {
+        Self { driver: HostDriver::new(room, BridgeHost::new()), now_ms: 0, next_publish_ms: 0 }
+    }
+
+    /// The host's end of one participant's bridge: the page attaches a peer when it connects.
+    pub fn attach(&mut self) -> BridgePeer {
+        self.driver.transport_mut().attach()
+    }
+
+    /// The forced-commit policy this room chose (the room's default until called).
+    pub fn set_policy(&mut self, policy: crate::room::CommitPolicy) {
+        self.driver.set_policy(policy);
+    }
+
+    /// The loop behind the page bridge, for the shell's own state.
+    pub fn room(&self) -> &RoomLoop<C> {
+        self.driver.room()
+    }
+
+    /// The last accepted version.
+    pub fn version(&self) -> u64 {
+        self.driver.room().version()
+    }
+
+    /// The epoch of the committed base.
+    pub fn epoch(&self) -> u64 {
+        self.driver.room().epoch()
+    }
+
+    /// The participants still connected.
+    pub fn peers(&self) -> Vec<PeerId> {
+        self.driver.transport().peers()
+    }
+
+    /// The last refused publication, when the cabinet answered `409`.
+    pub fn conflict(&self) -> Option<&str> {
+        self.driver.room().conflict()
+    }
+
+    /// Whether a base waits for the cabinet.
+    pub fn pending(&self) -> bool {
+        self.driver.room().pending()
+    }
+
+    /// Whether the cabinet is known to hold this room's base; see
+    /// [`HostedRoom::published`](crate::hosted::HostedRoom::published).
+    pub fn published(&self) -> bool {
+        self.driver.room().control().cabinet().is_some()
+    }
+
+    /// Why the room stopped accepting changes, when a journal write failed after an apply.
+    pub fn poisoned(&self) -> Option<&str> {
+        self.driver.room().poisoned()
+    }
+
+    /// Serve the page's frames and tick the forced-commit policy on the page's clock. A base the
+    /// cabinet refused for a retryable reason is published again on the retry cadence: the
+    /// forced-commit policy alone would never look at it once the journal is empty.
+    pub fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
+        self.now_ms = now_ms;
+        let mut served = self.driver.pump(now_ms)?;
+        if self.driver.room().pending() && now_ms >= self.next_publish_ms {
+            let answer = self.driver.room_mut().publish();
+            // The retry is a publication the page did not ask for; the worker's update carries it
+            // so the window learns the base reached the cabinet, exactly as a forced commit does.
+            if served.committed.is_none() {
+                served.committed = Some(answer);
+            }
+            self.next_publish_ms = now_ms.saturating_add(PUBLICATION_RETRY_MS);
+        }
+        Ok(served)
+    }
+
+    /// The commit lock, as the page's Save calls it: the room's replica becomes the base at its
+    /// last accepted version, the journal is dropped and the base goes to the publication queue.
+    pub fn commit_now(&mut self) -> SaveAnswer {
+        let answer = self.driver.room_mut().commit_now();
+        // A refusal just asked the cabinet: the next attempt is the retry cadence away, not the
+        // very next tick, so a cabinet that is down is not hammered by every frame.
+        self.next_publish_ms = self.now_ms.saturating_add(PUBLICATION_RETRY_MS);
+        answer
+    }
+
+    /// Publish what the queue holds without a new commit: the retry cadence, or a window that
+    /// asks for the queued base again.
+    pub fn publish_now(&mut self) -> SaveAnswer {
+        self.driver.room_mut().publish()
+    }
+
+    /// The document as the room stands now — its committed base plus every journaled change.
+    pub fn base_bytes(&self) -> Result<Vec<u8>, AdapterError> {
+        self.driver.room().room().save()
+    }
+
+    /// Accept one change the window itself made: the same role, bounds, journal record and forced
+    /// commit order a peer's submission takes.
+    pub(crate) fn submit_local(&mut self, actor: &str, change: PdfChange) -> Result<Accepted, AdapterError> {
+        let ms = self.now_ms;
+        self.driver.room_mut().submit(actor, Access::Edit, change, ms)
+    }
+
+    /// The changes peers submitted since the last call, oldest first, with their accepted versions.
+    pub(crate) fn take_accepted(&mut self) -> Vec<(u64, PdfChange)> {
+        self.driver.take_accepted()
+    }
+
+    /// Send a change the window itself had accepted to every peer still connected.
+    pub(crate) fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
+        self.driver.broadcast(version, change)
+    }
+}
+
+/// The page's room as the worker sees it: the bridge transport behind the same contract the
+/// desktop's socket room implements.
+impl<C: Cabinet> HostedLoop for BridgeRoom<C> {
+    fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
+        BridgeRoom::pump_at(self, now_ms)
+    }
+
+    /// The page's clock has no timer to read: the room stores the one the last pump carried.
+    fn set_now(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.now_ms
+    }
+
+    fn submit_local(&mut self, actor: &str, change: PdfChange) -> Result<Accepted, AdapterError> {
+        BridgeRoom::submit_local(self, actor, change)
+    }
+
+    fn take_accepted(&mut self) -> Vec<(u64, PdfChange)> {
+        BridgeRoom::take_accepted(self)
+    }
+
+    fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
+        BridgeRoom::broadcast(self, version, change)
+    }
+
+    fn commit_now(&mut self) -> SaveAnswer {
+        BridgeRoom::commit_now(self)
+    }
+
+    fn publish_now(&mut self) -> SaveAnswer {
+        BridgeRoom::publish_now(self)
+    }
+
+    fn base_bytes(&self) -> Result<Vec<u8>, AdapterError> {
+        BridgeRoom::base_bytes(self)
+    }
+
+    fn version(&self) -> u64 {
+        BridgeRoom::version(self)
+    }
+
+    fn pending(&self) -> bool {
+        BridgeRoom::pending(self)
+    }
+
+    fn published(&self) -> bool {
+        BridgeRoom::published(self)
+    }
+
+    fn conflict(&self) -> Option<&str> {
+        BridgeRoom::conflict(self)
+    }
+
+    fn poisoned(&self) -> Option<&str> {
+        BridgeRoom::poisoned(self)
+    }
+
+    fn peers(&self) -> Vec<PeerId> {
+        BridgeRoom::peers(self)
+    }
+}

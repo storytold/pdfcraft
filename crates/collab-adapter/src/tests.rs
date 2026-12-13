@@ -2524,6 +2524,7 @@ use crate::host::{BridgeHost, HostDriver, Publication, RoomMessage};
 use crate::host::{HostTransport, PeerMessage};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::http::HttpCabinet;
+use crate::worker::RoomUpdate;
 
 #[test]
 fn the_page_bridge_joins_submits_and_broadcasts_one_loop() {
@@ -2834,4 +2835,111 @@ fn the_host_driver_publishes_the_room_over_the_http_callback() {
     let bytes =
         base64::engine::general_purpose::STANDARD.decode(seen[0]["bytes"].as_str().expect("the callback carries base64")).expect("the bytes decode");
     assert!(bytes.starts_with(b"%PDF"), "the cabinet receives the room's document");
+}
+
+// ── increment 1.28: the browser room under the worker ───────────────────────
+
+/// The newest status a pass sent, or `None` when this pass changed nothing.
+fn last_status(updates: &[crate::worker::RoomUpdate]) -> Option<&crate::worker::RoomStatus> {
+    updates.iter().rev().find_map(|update| match update {
+        crate::worker::RoomUpdate::Status(status) => Some(status),
+        _ => None,
+    })
+}
+
+/// A page and its participants: the room over the page bridge, the window's end of the worker,
+/// and the peers the page admitted. The page has no clock, so the test supplies it.
+#[test]
+fn the_page_room_runs_under_the_worker_on_the_pages_clock() {
+    let dir = scratch_dir("page-room");
+    let cabinet = FakeCabinet::default();
+    let room = RoomLoop::open(cabinet.clone(), "file-1", &dir, Some(room_seed())).expect("the room opens");
+    let mut page = crate::bridge::BridgeRoom::new(room);
+    let ada = page.attach();
+    let bo = page.attach();
+    let (mut inline, worker) = crate::worker::InlineRoom::new(page);
+
+    // The page's own participant joins the room the page is hosting: the page bridge is the
+    // transport, and the answer is the committed base and the tail after it.
+    ada.join().expect("ada's join is written");
+    inline.tick(1_000).expect("the page's tick serves the join");
+    assert!(matches!(ada.receive(Duration::from_millis(10)), Some(RoomMessage::Joined { version: 0, base, .. }) if base.starts_with("JVBERi0")));
+    bo.join().expect("bo's join is written");
+    inline.tick(1_001).expect("the page's tick serves bo's join");
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Joined { version: 0, .. })));
+
+    // A peer's accepted change reaches the other peer and the page's own window: the page hosts
+    // the room, so it shows what the room accepted.
+    ada.submit("ada", Access::Edit, &note("hello", "first", "ada")).expect("ada's edit is written");
+    inline.tick(2_000).expect("the page's tick serves the edit");
+    assert!(ada.drain().iter().any(|answer| matches!(answer, RoomMessage::Accepted { version: 1, published: None })));
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Applied { version: 1, .. })), "bo hears ada");
+    let updates = worker.drain().expect("the page's window reads the room");
+    assert!(matches!(last_status(&updates), Some(status) if status.version == 1), "the window reads the version");
+    assert!(updates.iter().any(|update| matches!(update, RoomUpdate::Accepted(changes) if changes.len() == 1)), "the window shows the peer's change");
+
+    // The page's own edit is a worker request: it is applied to the room in the window's order
+    // and broadcast to the participants, exactly as the desktop's hosted window does.
+    worker.submit("page", note("page", "second", "page")).expect("the page's edit is queued");
+    inline.tick(3_000).expect("the page's tick serves its own edit");
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Applied { version: 2, .. })), "bo hears the page");
+    assert!(matches!(ada.receive(Duration::from_millis(10)), Some(RoomMessage::Applied { version: 2, .. })), "ada hears the page");
+    assert!(matches!(last_status(&worker.drain().expect("the window reads the room")), Some(status) if status.version == 2));
+
+    // A viewer is refused over the page bridge and stays connected.
+    bo.submit("bo", Access::View, &note("denied", "third", "bo")).expect("bo's edit is written");
+    inline.tick(4_000).expect("the page's tick serves the refusal");
+    assert!(matches!(bo.receive(Duration::from_millis(10)), Some(RoomMessage::Refused { kind, .. }) if kind == "forbidden"));
+
+    // File › Save is a worker request too: the commit lock runs in the page's loop and the
+    // receipt arrives on a later frame.
+    worker.commit().expect("the Save is queued");
+    inline.tick(5_000).expect("the page's tick runs the commit");
+    let updates = worker.drain().expect("the window reads the Save");
+    assert!(
+        updates.iter().any(|update| matches!(update, RoomUpdate::Committed { answer: SaveAnswer::Committed(committed), base } if committed.version == 2 && base.as_ref().is_some_and(|bytes| bytes.starts_with(b"%PDF")))),
+        "the window gets the room's base and its receipt"
+    );
+    assert!(matches!(last_status(&updates), Some(status) if status.published && !status.pending), "the room is published and its queue is empty");
+    assert_eq!(cabinet.accepted().len(), 1, "the cabinet took the room's base");
+}
+
+/// A queued base is retried by the page's clock, not by every frame: the forced-commit policy
+/// stops looking once the journal is empty, so the cadence is the only thing that looks again.
+#[test]
+fn the_page_room_retries_a_queued_base_on_its_clock() {
+    let dir = scratch_dir("page-retry");
+    let cabinet = FakeCabinet::down_for(1);
+    let room = RoomLoop::open(cabinet.clone(), "file-1", &dir, Some(room_seed())).expect("the room opens");
+    let mut page = crate::bridge::BridgeRoom::new(room);
+    let ada = page.attach();
+    let (mut inline, worker) = crate::worker::InlineRoom::new(page);
+
+    ada.join().expect("ada's join is written");
+    inline.tick(1_000).expect("the page's tick serves the join");
+    worker.submit("page", note("hello", "first", "page")).expect("the page's edit is queued");
+    inline.tick(2_000).expect("the page's tick serves its edit");
+    worker.commit().expect("the Save is queued");
+    inline.tick(3_000).expect("the page's tick runs the commit");
+
+    let updates = worker.drain().expect("the window reads the refusal");
+    assert!(
+        updates.iter().any(|update| matches!(update, RoomUpdate::Committed { answer: SaveAnswer::Refused(_), .. })),
+        "the down cabinet refuses the Save"
+    );
+    assert!(matches!(last_status(&updates), Some(status) if status.pending && !status.published), "the base stays queued");
+
+    // Inside the cadence nothing is attempted, so a cabinet that is down is not hammered.
+    inline.tick(7_999).expect("the page's tick runs inside the cadence");
+    assert!(!worker.drain().expect("the window reads nothing").iter().any(|update| matches!(update, RoomUpdate::Published(_))));
+
+    // The cadence (5 s after the refused Save) publishes the queued base.
+    inline.tick(8_000).expect("the page's tick runs the retry");
+    let updates = worker.drain().expect("the window reads the retry");
+    assert!(
+        updates.iter().any(|update| matches!(update, RoomUpdate::Published(SaveAnswer::Committed(committed)) if committed.version == 1)),
+        "the retry publishes the queued base"
+    );
+    assert!(matches!(last_status(&updates), Some(status) if status.published && !status.pending));
+    assert_eq!(cabinet.accepted().len(), 1);
 }

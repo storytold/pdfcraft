@@ -37,7 +37,7 @@ use crate::replica::{Replica, Step, Submitted, change_of, step_of, window_edit_o
 use crate::room::{Accepted, RoomLoop, Seed};
 use crate::schema::PdfSchema;
 use crate::view::PdfView;
-use crate::worker::{RoomStatus, RoomUpdate, RoomWorker};
+use crate::worker::{HostedLoop, PUBLICATION_RETRY_MS, RoomStatus, RoomUpdate, RoomWorker};
 
 /// The socket the shell hosts the room on, e.g. `127.0.0.1:8790`. Unset means the feature is off.
 pub const LISTEN_VAR: &str = "PDFCRAFT_COLLAB_LISTEN";
@@ -122,10 +122,6 @@ fn room_slug(file: &str) -> String {
     let digest = sha256(file.as_bytes());
     format!("{slug}-{}", &digest[..16])
 }
-
-/// How often a hosted window retries a base its cabinet has not taken yet (the daemon's
-/// publication-retry cadence, increment 1.26's follow-up).
-pub const PUBLICATION_RETRY_MS: u64 = 5_000;
 
 /// A marker naming the process that owns a room directory.
 const OWNER: &str = "OWNER";
@@ -361,6 +357,69 @@ impl HostedRoom {
     /// Send a change the window itself had accepted to every peer still connected.
     pub(crate) fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
         self.driver.broadcast(version, change)
+    }
+}
+
+/// The desktop room as the worker sees it: the socket transport and the cabinet behind the same
+/// contract the browser's page room implements, so one loop serves both shells.
+impl HostedLoop for HostedRoom {
+    fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
+        HostedRoom::pump_at(self, now_ms)
+    }
+
+    /// The desktop room reads its own clock; the page's clock is the one its room stores.
+    fn set_now(&mut self, _now_ms: u64) {}
+
+    fn elapsed_ms(&self) -> u64 {
+        HostedRoom::elapsed_ms(self)
+    }
+
+    fn submit_local(&mut self, actor: &str, change: PdfChange) -> Result<Accepted, AdapterError> {
+        HostedRoom::submit_local(self, actor, change)
+    }
+
+    fn take_accepted(&mut self) -> Vec<(u64, PdfChange)> {
+        HostedRoom::take_accepted(self)
+    }
+
+    fn broadcast(&mut self, version: u64, change: &PdfChange) -> Result<(), AdapterError> {
+        HostedRoom::broadcast(self, version, change)
+    }
+
+    fn commit_now(&mut self) -> SaveAnswer {
+        HostedRoom::commit_now(self)
+    }
+
+    fn publish_now(&mut self) -> SaveAnswer {
+        HostedRoom::publish_now(self)
+    }
+
+    fn base_bytes(&self) -> Result<Vec<u8>, AdapterError> {
+        HostedRoom::base_bytes(self)
+    }
+
+    fn version(&self) -> u64 {
+        HostedRoom::version(self)
+    }
+
+    fn pending(&self) -> bool {
+        HostedRoom::pending(self)
+    }
+
+    fn published(&self) -> bool {
+        HostedRoom::published(self)
+    }
+
+    fn conflict(&self) -> Option<&str> {
+        HostedRoom::conflict(self)
+    }
+
+    fn poisoned(&self) -> Option<&str> {
+        HostedRoom::poisoned(self)
+    }
+
+    fn peers(&self) -> Vec<PeerId> {
+        HostedRoom::peers(self)
     }
 }
 
