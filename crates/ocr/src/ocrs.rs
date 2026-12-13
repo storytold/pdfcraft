@@ -642,10 +642,10 @@ pub(crate) fn spaces(
 }
 
 /// The ink threshold of a piece of a line: the midpoint between its darkest and its lightest
-/// paper, as `preprocess` binarizes (ink is everything darker). The stride keeps the scan of a
-/// long line cheap; a line of text carries both its darkest and its lightest paper everywhere.
+/// paper, as `preprocess` binarizes (ink is everything darker). Both are taken over every pixel
+/// of the piece, as `preprocess` takes them over the whole image: a stride would miss a thin
+/// stroke, and a missed stroke raises the threshold until no paper counts as ink.
 fn ink_threshold(rgb: &[u8], width: u32, height: u32, frame: &crate::ppocr::Frame, band: [f32; 2], from: f32, to: f32) -> f32 {
-    const STRIDE: f32 = 4.0;
     let (mut darkest, mut lightest) = (255.0f32, 0.0f32);
     let mut s = from;
     while s < to {
@@ -655,9 +655,9 @@ fn ink_threshold(rgb: &[u8], width: u32, height: u32, frame: &crate::ppocr::Fram
             let value = crate::ppocr::luminance_at(rgb, width, height, x, y);
             darkest = darkest.min(value);
             lightest = lightest.max(value);
-            t += STRIDE;
+            t += 1.0;
         }
-        s += STRIDE;
+        s += 1.0;
     }
     (darkest + lightest) / 2.0
 }
@@ -810,6 +810,31 @@ mod tests {
         assert!(blank_space(&rgb, w, h, &frame, band, [4.0, 8.0], threshold));
         // A gap that reaches past the page is blank paper, not a reason to fail.
         assert!(blank_space(&rgb, w, h, &frame, band, [38.0, 44.0], threshold));
+    }
+
+    /// The threshold is the midpoint between the darkest and the lightest paper of the piece, as
+    /// `preprocess` binarizes: ink is everything darker. A thin stroke counts, wherever it falls:
+    /// a scan that sampled every fourth pixel would miss it, and the threshold would then rise
+    /// until no paper counts as ink.
+    #[test]
+    fn a_thin_grey_stroke_counts_as_ink() {
+        let (w, h) = (40u32, 10u32);
+        let mut rgb = vec![255u8; (w * h * 3) as usize];
+        // One column of grey ink, away from the sampling of a stride of four.
+        for y in 0..h {
+            let i = ((y * w + 19) * 3) as usize;
+            rgb[i] = 120;
+            rgb[i + 1] = 120;
+            rgb[i + 2] = 120;
+        }
+        let frame = crate::ppocr::Frame::PAGE;
+        let band = [0.0, h as f32];
+        let threshold = ink_threshold(&rgb, w, h, &frame, band, 0.0, w as f32);
+        assert_eq!(threshold, 187.5, "the midpoint between the grey ink and the paper: {threshold}");
+        // The gap over the stroke holds ink: not a space.
+        assert!(!blank_space(&rgb, w, h, &frame, band, [18.0, 20.0], threshold));
+        // A gap over blank paper is a space.
+        assert!(blank_space(&rgb, w, h, &frame, band, [4.0, 8.0], threshold));
     }
 
     /// Raw dimensions are untrusted (they come from callers, ultimately from documents): zero
