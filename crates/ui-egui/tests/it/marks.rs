@@ -1090,6 +1090,6 @@ fn a_picture_behind_the_page_is_covered_where_the_page_paints() {
     let (page, ()) = wait_for(&mut h, "the picture behind the page", |h, page| is_red(shown_at(h, on_page(page, 40.0, 320.0))).then_some(()));
     let blue = shown_at(&h, on_page(page, 150.0, 200.0));
     assert!(blue.b() > 200 && blue.r() < 60 && blue.g() < 60, "the blue box stays blue over the picture: {blue:?}");
-    // Above the picture: the page's lower edge is behind the dialog's scroll area's edge, out of view.
     assert_eq!(shown_at(&h, on_page(page, 150.0, 380.0)), egui::Color32::WHITE, "above the picture, white paper");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 20.0)), egui::Color32::WHITE, "below the picture, white paper");
 }

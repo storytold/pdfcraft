@@ -11,9 +11,10 @@ use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Props, Show};
+use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, PagerStep, PagerUnit, PanePager, Param, ParamDialog, ParamKind, ParamResult, PreviewState,
     SharedOverlay,
@@ -877,18 +878,24 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             rows.push(
                 Param::custom(WATERMARK_TEXT_KEY, label, move |ui, fields, _| {
                     let text = fields.text(WATERMARK_TEXT_KEY).unwrap_or_default().to_owned();
-                    // Scroll the text within the field so it cannot push other rows out of view.
-                    let shown = TextField::new(label, craft::ui::contract::Bind::given(text))
-                        .id_salt("text")
-                        .lines(2)
-                        .max_lines(2)
-                        .placeholder("CONFIDENTIAL")
-                        .show(ui);
-                    if let Some(text) = shown.value() {
+                    // The caption stands beside the field, as every other row's does: a custom row's own
+                    // caption would head it, so the row spans the form and names itself.
+                    let field = Row::new().show(ui, |ui, _| {
+                        Text::new(label).show(ui);
+                        // Scroll the text within the field so it cannot push other rows out of view.
+                        TextField::new(label, craft::ui::contract::Bind::given(text.clone()))
+                            .id_salt("text")
+                            .lines(2)
+                            .max_lines(2)
+                            .placeholder("CONFIDENTIAL")
+                            .show(ui)
+                    });
+                    if let Some(text) = field.inner.as_ref().and_then(|shown| shown.value()) {
                         fields.set(WATERMARK_TEXT_KEY, FieldValue::Text(text.clone()));
                     }
-                    shown.response
+                    field.inner.map_or(field.output, |shown| shown.response)
                 })
+                .full_width()
                 .opens_with(FieldValue::Text(String::new()))
                 .enabled_when("source", "text"),
             );
