@@ -27,6 +27,9 @@ pub(crate) struct ObjectSelection {
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
+    /// Where a restack put each object of `pending`, as `(before, after)`: pictures that look
+    /// alike are told apart by this, not by their geometry.
+    moved: Vec<(ObjectTarget, ObjectTarget)>,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -46,10 +49,12 @@ impl ObjectSelection {
     }
 
     /// Keep the selection across a restack: the edit only moves the drawings in the page's paint
-    /// order, so the same objects are remapped by their unchanged geometry and text.
-    pub(crate) fn keep_after_restack(&mut self) {
+    /// order, so the same objects are remapped by their unchanged geometry and text. `moved` says
+    /// where the engine put each one, which decides between objects that look alike.
+    pub(crate) fn keep_after_restack(&mut self, moved: &[(ObjectTarget, ObjectTarget)]) {
         if !self.selected.is_empty() {
             self.pending = Some(self.selected.clone());
+            self.moved = moved.to_vec();
         }
     }
 
@@ -107,6 +112,7 @@ impl ObjectSelection {
         self.page = None;
         self.selected.clear();
         self.pending = None;
+        self.moved.clear();
         self.select_paragraph = None;
     }
 
@@ -126,18 +132,33 @@ impl ObjectSelection {
         if self.generation != Some(generation) {
             self.cache.clear();
             let expected = self.pending.take();
+            let moved = std::mem::take(&mut self.moved);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
                 let mut out = Vec::new();
                 for old in expected {
-                    let mut matches = inventory.iter().filter(|o| {
+                    let alike = |o: &EditableObject| {
                         o.target.kind == old.target.kind
                             && o.content_type == old.content_type
                             && o.text == old.text
                             && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
-                    });
-                    let object = matches.next()?;
-                    if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
+                    };
+                    // Where the restack put it, when that is still what it looks like; otherwise
+                    // the one object that looks like it, and no guess between several.
+                    let placed =
+                        moved.iter().find(|(from, _)| *from == old.target).and_then(|(_, to)| inventory.iter().find(|o| o.target == *to && alike(o)));
+                    let object = match placed {
+                        Some(object) => object,
+                        None => {
+                            let mut matches = inventory.iter().filter(|o| alike(o));
+                            let object = matches.next()?;
+                            if matches.next().is_some() {
+                                return None;
+                            }
+                            object
+                        }
+                    };
+                    if out.iter().any(|o: &EditableObject| o.target == object.target) {
                         return None;
                     }
                     out.push(object.clone());
@@ -153,6 +174,7 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.moved.clear();
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)

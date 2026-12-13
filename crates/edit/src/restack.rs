@@ -1463,6 +1463,29 @@ impl Sheet {
 /// order and moves above or below the object it is next to, or to the page's front or back.
 /// Returns whether anything moved: an object already at the end it is sent to changes nothing.
 pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], direction: Restack) -> Result<bool, EditError> {
+    restack_inner(doc, page, targets, direction, false).map(|(moved, _)| moved)
+}
+
+/// Where each of `targets` is listed after [`restack_objects`] moves it, as `(before, after)`
+/// pairs, for a caller that keeps a selection on the objects it moved. Objects that look alike
+/// (two pictures in one box) are told apart by this, not by their geometry. `doc` is not
+/// changed; nothing moved gives no pairs.
+pub fn restack_mapping(
+    doc: &Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    direction: Restack,
+) -> Result<Vec<(ObjectTarget, ObjectTarget)>, EditError> {
+    restack_inner(&mut doc.clone(), page, targets, direction, true).map(|(_, mapping)| mapping)
+}
+
+fn restack_inner(
+    doc: &mut Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    direction: Restack,
+    want_mapping: bool,
+) -> Result<(bool, Vec<(ObjectTarget, ObjectTarget)>), EditError> {
     let sheet = Sheet::open(doc, page)?;
     let levels = sheet.levels(doc, page)?;
     let mut indexes = Vec::with_capacity(targets.len());
@@ -1484,7 +1507,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         return Err(EditError::Invalid(why.clone()));
     }
     if selected.iter().any(|level| matches!(level.unit, Unit::Only)) {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
     let moved_ranges: Vec<Range<usize>> = selected
         .iter()
@@ -1524,7 +1547,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         Restack::Backward => contiguous && first == 0,
     };
     if nothing_to_do {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
     // A following text object can inherit a font this move would take away; the check is after the
     // no-op branch so a request that changes nothing is still reported as unchanged.
@@ -1629,8 +1652,22 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     // count; the inventory also enforces its nesting and object limits.
     Sheet::open(&work, page)?;
     crate::objects::editable_objects(&work, page)?;
+    // The group lands after the unselected levels that start before the cut, in its own order, so
+    // the levels at those places in the rebuilt page are the moved objects.
+    let mut mapping = Vec::new();
+    if want_mapping {
+        let now = Sheet::open(&work, page)?.levels(&work, page)?;
+        let before_cut = levels.iter().enumerate().filter(|(i, l)| !indexes.contains(i) && l.first < pos).count();
+        if now.len() == levels.len() {
+            for (n, old) in selected.iter().enumerate() {
+                if let Some(new) = now.get(before_cut + n).filter(|new| new.target.kind == old.target.kind) {
+                    mapping.push((old.target, new.target));
+                }
+            }
+        }
+    }
     *doc = work;
-    Ok(true)
+    Ok((true, mapping))
 }
 
 /// Restack one object on `page` (0-based) as one undoable rewrite; whether it moved.

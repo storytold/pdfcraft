@@ -339,6 +339,20 @@ impl Document {
         pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())
     }
 
+    /// Where each of `targets` is listed after a restack of them in `direction`, as `(before,
+    /// after)` pairs (empty when nothing would move or the restack is refused). The document is not
+    /// changed: a caller uses it to keep a selection on the objects that moved, including ones that
+    /// look alike.
+    pub fn restack_mapping(
+        &self,
+        page: usize,
+        targets: &[pdfcraft_edit::ObjectTarget],
+        direction: crate::Restack,
+    ) -> Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)> {
+        let Some(editor) = self.editor.as_ref() else { return Vec::new() };
+        pdfcraft_edit::restack_mapping(&editor.cos, page, targets, direction).unwrap_or_default()
+    }
+
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,
     /// so even a large crop-box origin cannot erase a small drag by cancellation.
     pub fn object_move_offset(&self, page: usize, delta: [f64; 2]) -> Result<[f64; 2], String> {

@@ -10166,6 +10166,58 @@ fn arrange_duplicate_image_clears_selection_when_ambiguous() {
     assert!(h.state().views[0].session.image_selection.is_none(), "selection is safely cleared when reordering ambiguous duplicate images");
 }
 
+/// Two pictures that look alike can't be told apart by their box, so the engine's own account of
+/// where a restack put the selected one keeps the selection on it.
+#[test]
+fn restacking_one_of_two_look_alike_pictures_keeps_it_selected() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_incremental};
+    let mut doc = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut form = Dict::new();
+    form.set(b"Subtype".to_vec(), Object::name("Form"));
+    form.set(b"BBox".to_vec(), Object::Array([0, 0, 200, 300].map(Object::Int).to_vec()));
+    let artwork = doc.add(Object::Stream(Stream::flate(form, b"0.2 0.5 0.9 rg 20 20 160 260 re f")));
+    let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), b"q 1 0 0 1 0 0 cm /Figure Do Q q 1 0 0 1 0 0 cm /Figure Do Q")));
+    doc.update_dict(page.obj, |d| {
+        d.set(b"Contents".to_vec(), Object::Ref(contents));
+        let mut xo = Dict::new();
+        xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+        let mut resources = Dict::new();
+        resources.set(b"XObject".to_vec(), Object::Dict(xo));
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+    })
+    .unwrap();
+    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "dup.pdf", None, bytes.clone()).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let doc_id = h.state().views[0].id;
+    let images = h.state().session.get(doc_id).unwrap().page_images(0);
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].rect, images[1].rect);
+
+    h.state_mut().views[0].session.image_selection = Some(pdfcraft_ui_egui::ImageSelection::at(0, 0));
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    let object = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Image, index: 0 };
+    let applied =
+        h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RestackObject { page: 0, object, direction: pdfcraft_engine::Restack::Forward });
+    assert!(applied);
+    h.run_steps(2);
+    // The picture that was lowest is now the highest: its selection follows it, not the other one.
+    let selection = h.state().views[0].session.image_selection.as_ref().map(|s| s.index);
+    assert_eq!(selection, Some(1), "the selection follows the moved picture");
+}
+
 #[test]
 fn arrange_unique_image_preserves_selection() {
     use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_incremental};

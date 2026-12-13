@@ -168,6 +168,7 @@ fn form_edit_pages(
 /// picture or added item stays selected for the next Manage levels button.
 struct RestackSelection {
     page: usize,
+    target: pdfcraft_engine::ObjectTarget,
     kind: pdfcraft_engine::ObjectKind,
     content_type: &'static str,
     text: Option<String>,
@@ -184,6 +185,7 @@ fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine
     let found = |target: ObjectTarget| {
         objects.iter().find(|o| o.target == target).map(|object| RestackSelection {
             page,
+            target,
             kind: object.target.kind,
             content_type: object.content_type,
             text: object.text.clone(),
@@ -220,31 +222,44 @@ fn after_restack(
     edit: &Edit,
     before: Vec<RestackSelection>,
     unchanged: bool,
+    moved: &[(pdfcraft_engine::ObjectTarget, pdfcraft_engine::ObjectTarget)],
 ) {
     if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
-        session.objects.keep_after_restack();
+        session.objects.keep_after_restack(moved);
     }
     // A no-op restack (the object was already at that end) leaves every index as it was: keep the
     // selection's index instead of matching it to a look-alike object.
     if !unchanged {
         for old in before {
-            re_resolve_restacked_selection(session, doc, old);
+            re_resolve_restacked_selection(session, doc, old, moved);
         }
     }
 }
 
 /// Follows the single tool's selection to the index a restack moved it to, or drops it when it
 /// cannot be found again.
-fn re_resolve_restacked_selection(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document, old: RestackSelection) {
+fn re_resolve_restacked_selection(
+    session: &mut crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    old: RestackSelection,
+    moved: &[(pdfcraft_engine::ObjectTarget, pdfcraft_engine::ObjectTarget)],
+) {
     use pdfcraft_engine::ObjectKind;
     // Restacking keeps an object's text, type and box, so those identify it at its new index.
     let remapped = doc.editable_objects(old.page).ok().and_then(|objects| {
-        let mut matches = objects.into_iter().filter(|o| {
+        let alike = |o: &pdfcraft_engine::EditableObject| {
             o.target.kind == old.kind
                 && o.content_type == old.content_type
                 && o.text == old.text
                 && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
-        });
+        };
+        // Where the engine put it, when that is still what it looks like.
+        if let Some((_, to)) = moved.iter().find(|(from, _)| *from == old.target)
+            && let Some(object) = objects.iter().find(|o| o.target == *to && alike(o))
+        {
+            return Some(object.clone());
+        }
+        let mut matches = objects.into_iter().filter(|o| alike(o));
         // Two images can share a box: an ambiguous match must not select the first one.
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
@@ -314,6 +329,12 @@ impl PdfCraftApp {
         let generation_before = self.session.get(id).map(|d| d.edit_generation());
         let restacked =
             self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
+        // And where the engine will put each object it moves, which tells apart pictures that look alike.
+        let restack_moved = match (&edit, self.session.get(id)) {
+            (Edit::RestackObject { page, object, direction }, Some(doc)) => doc.restack_mapping(*page, &[*object], *direction),
+            (Edit::RestackObjects { page, objects, direction }, Some(doc)) => doc.restack_mapping(*page, objects, *direction),
+            _ => Vec::new(),
+        };
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -321,7 +342,7 @@ impl PdfCraftApp {
                 let view = &mut self.views[i];
                 view.session.applied_editor = None;
                 let unchanged = generation_before.is_some_and(|g| g == doc.edit_generation());
-                after_restack(&mut view.session, doc, &edit, restacked, unchanged);
+                after_restack(&mut view.session, doc, &edit, restacked, unchanged, &restack_moved);
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
