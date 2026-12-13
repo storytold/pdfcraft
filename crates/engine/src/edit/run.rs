@@ -1114,7 +1114,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::ImportData { name, bytes } if bytes.starts_with(b"%PDF-") => {
             let src = comment_source(bytes).map_err(|p| EditError::Source(format!("{name}: {p}")))?;
-            import_pdf_comments(doc, &src)?;
+            let actions_dropped = import_pdf_comments(doc, &src)?;
+            note_actions_dropped(doc, &pdfcraft_xfdf::Report { actions_dropped, ..Default::default() });
         }
         Edit::ImportData { name, bytes } => {
             // An XFA form takes XFA data files (XDP, datasets, or a data document) as its data;
@@ -1150,7 +1151,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             *doc = data;
                         }
                         Err(e) if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => match comment_source(bytes) {
-                            Ok(src) => import_pdf_comments(doc, &src)?,
+                            Ok(src) => {
+                                let actions_dropped = import_pdf_comments(doc, &src)?;
+                                note_actions_dropped(doc, &pdfcraft_xfdf::Report { actions_dropped, ..Default::default() });
+                            }
                             Err(SourceProblem::Unreadable(_)) => return Err(e.into()),
                             Err(p) => return Err(EditError::Source(format!("{name}: {p}"))),
                         },

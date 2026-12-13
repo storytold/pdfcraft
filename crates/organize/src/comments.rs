@@ -50,6 +50,23 @@ struct Incoming {
 /// comment (a link, a redaction mark, a form widget), is not replaced: the copy is added beside it
 /// without the name. Returns the number of comments copied.
 pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, OrganizeError> {
+    import_comments_reported(dst, src).map(|imported| imported.count)
+}
+
+/// What [`import_comments_reported`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportedComments {
+    /// The comments copied.
+    pub count: usize,
+    /// Each comment whose action (`/A` or `/AA`) was left out, by its name (`/NM`, else "comment"):
+    /// an action can run code or open a file, and the PDF it came from is someone else's, so none
+    /// is carried in, as the FDF and XFDF imports don't carry one (#9783).
+    pub actions_dropped: Vec<String>,
+}
+
+/// [`import_comments`], also saying which comments' actions were left out.
+pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<ImportedComments, OrganizeError> {
+    let mut actions_dropped = Vec::new();
     let from = walk(src)?;
     let to = walk(dst)?;
     let pages: Vec<(ObjRef, ObjRef)> = from.iter().zip(&to).map(|((s, _), (d, _))| (*s, *d)).collect();
@@ -73,10 +90,14 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
             continue;
         }
         let mut annots = PageAnnots::read(dst, *page);
-        for Incoming { entry, dict } in list {
+        for Incoming { entry, mut dict } in list {
             // The same comment listed twice on a page is copied once.
             if entry.as_ref().is_some_and(|r| copier.map.contains_key(&r)) {
                 continue;
+            }
+            if drop_actions(&mut dict) {
+                let name = dict.get(b"NM").and_then(|n| src.resolve(n).as_string().map(|s| s.to_text()));
+                actions_dropped.push(name.unwrap_or_else(|| "comment".to_string()));
             }
             let (target, dict) = reserve(dst, src, &mut annots, dict);
             if let Some(r) = entry.as_ref() {
@@ -97,6 +118,12 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
         if let Some(popup) = dst.get(*target).as_dict().and_then(|d| d.reference(b"Popup"))
             && let Some(annots) = lists[*i].as_mut()
         {
+            // The copied pop-up carries no action either.
+            if dst.get(popup).as_dict().is_some_and(|d| d.get(b"A").is_some() || d.get(b"AA").is_some()) {
+                dst.update_dict(popup, |d| {
+                    drop_actions(d);
+                })?;
+            }
             annots.push(popup);
             annot_pages.insert(popup, pages[*i].1);
         }
@@ -110,7 +137,11 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
             }
             let r = dst.add(Object::Null);
             copier.map.insert(popup, r);
-            let copy = copier.copy_value(dst, &src.get(popup), Some(r))?;
+            let mut popup_dict = (*src.get(popup)).clone();
+            if let Object::Dict(d) = &mut popup_dict {
+                drop_actions(d);
+            }
+            let copy = copier.copy_value(dst, &popup_dict, Some(r))?;
             dst.set(r, copy);
             annots.push(r);
             annot_pages.insert(r, *to);
@@ -123,7 +154,14 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
     }
     copier.fix_annotations(dst, &annot_pages)?;
     register_layers(dst, src, &copier.ocgs)?;
-    Ok(planned.len())
+    Ok(ImportedComments { count: planned.len(), actions_dropped })
+}
+
+/// Leaves out an annotation's action (`/A`) and additional actions (`/AA`); whether it had either.
+fn drop_actions(dict: &mut Dict) -> bool {
+    let a = dict.remove(b"A").is_some();
+    let aa = dict.remove(b"AA").is_some();
+    a || aa
 }
 
 /// Choose the object a comment is copied into: the comment of `annots` with its name, or a new
@@ -668,6 +706,34 @@ mod tests {
         let one = page_annots(&doc, 0);
         assert_eq!(one.len(), 1, "the inline comment is replaced, not kept beside the copy");
         assert_eq!(text(&by_contents(&one, "newer text").1, b"NM").as_deref(), Some("inline"));
+    }
+
+    /// #9783: a comment's action (page-open JavaScript, a Launch) is not carried in from another
+    /// PDF; the comment is, and the result names it once for both entries.
+    #[test]
+    fn comment_actions_are_not_imported_from_a_pdf() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /NM (note-js) /Contents (hi) /Rect [10 10 30 30] /Popup 7 0 R /AA << /PO << /S /JavaScript /JS (app.alert(1)) >> >> /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Square /Contents (box) /Rect [50 50 90 90] /A << /S /Launch /F (calc.exe) >> /AA << /U << /S /JavaScript /JS (x) >> >> /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Highlight /NM (plain) /Contents (marked) /Rect [0 0 50 20] /QuadPoints [0 20 50 20 0 0 50 0] /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /Parent 4 0 R /A << /S /JavaScript /JS (y) >> /P 3 0 R >>",
+        ]);
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let imported = import_comments_reported(&mut doc, &src).unwrap();
+        assert_eq!(imported.count, 3);
+        assert_eq!(imported.actions_dropped, vec!["note-js".to_string(), "comment".to_string()]);
+        let one = page_annots(&doc, 0);
+        assert!(one.iter().all(|(_, d)| d.get(b"A").is_none() && d.get(b"AA").is_none()), "no copied annotation keeps an action: {one:?}");
+        assert!(one.iter().any(|(_, d)| d.name(b"Subtype") == Some(b"Popup".as_slice())), "the pop-up still comes along");
+        assert_eq!(text(&by_contents(&one, "hi").1, b"NM").as_deref(), Some("note-js"));
+        by_contents(&one, "box");
     }
 
     #[test]
