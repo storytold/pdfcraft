@@ -1354,6 +1354,48 @@ fn a_content_stream_another_page_draws_through_an_alias_stays_after_redaction() 
     }
 }
 
+/// The unmarked page draws the original through an object that is only a reference to it: as a
+/// form its resources name, or as an annotation's appearance (#7922). That alias sits where a page
+/// draws, so the page keeps the original and never shows the redacted copy; if what the pages draw
+/// can't be told, Apply refuses instead.
+#[test]
+fn a_content_stream_another_page_draws_through_an_alias_in_its_resources_or_appearance_stays() {
+    let mark_rect = [[90.0, 90.0, 170.0, 115.0]];
+    let mut form =
+        content_another_page_names("", "/Resources << /Font << /F1 6 0 R >> /XObject << /S 9 0 R >> >>", b"/S Do", vec![b"5 0 R".to_vec()]);
+    match apply(&mut form, None) {
+        Ok(report) => {
+            assert!(report.glyphs > 0, "nothing was redacted");
+            assert_eq!(under(&mut form, 0, &mark_rect), 0, "the marked page still shows it");
+            assert!(shows_token(&form, 9), "the unmarked page's form shows the redacted copy");
+            assert!(full_save_holds(&form, b"SECRETTOKEN"), "the unmarked page lost the form it draws");
+        }
+        Err(refused) => assert!(matches!(refused, RedactError::Refused(_)), "{refused:?}"),
+    }
+    let mut appearance = content_another_page_names(
+        "",
+        "/Annots [9 0 R]",
+        b"",
+        vec![b"<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 10 0 R >> >>".to_vec(), b"5 0 R".to_vec()],
+    );
+    match apply(&mut appearance, None) {
+        Ok(report) => {
+            assert!(report.glyphs > 0, "nothing was redacted");
+            assert_eq!(under(&mut appearance, 0, &mark_rect), 0, "the marked page still shows it");
+            assert!(shows_token(&appearance, 10), "the appearance on the unmarked page shows the redacted copy");
+            assert!(full_save_holds(&appearance, b"SECRETTOKEN"), "the unmarked page lost the appearance it shows");
+        }
+        Err(refused) => assert!(matches!(refused, RedactError::Refused(_)), "{refused:?}"),
+    }
+}
+
+/// Whether the stream object `alias` leads to, as a reader follows it, still draws `SECRETTOKEN`:
+/// the original, not the redacted copy.
+fn shows_token(doc: &Document, alias: u32) -> bool {
+    let drawn = doc.resolve(&Object::Ref(ObjRef::new(alias, 0)));
+    matches!(&*drawn, Object::Stream(s) if s.decoded().is_ok_and(|d| d.windows(11).any(|w| w == b"SECRETTOKEN")))
+}
+
 /// The marked page names its content through an alias, and the catalog names the stream itself:
 /// the whole chain is the original, and none of it may keep the text in a full save (#7922).
 #[test]

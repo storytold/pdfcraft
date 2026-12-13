@@ -27,11 +27,13 @@ const MAX_DIRECT_DEPTH: usize = 256;
 ///
 /// # Errors
 ///
-/// [`RedactError::TooDeep`] for an object nested past [`MAX_DIRECT_DEPTH`], and
-/// [`RedactError::Residue`] if an original sits where a page could draw it other than through its
-/// `/Contents` ([`in_drawn_place`]) and what the pages draw can't be told, an original (as a form, a tiling pattern's
-/// cell or a Type 3 glyph, whatever its dictionary says) is reached only through a pattern, soft
-/// mask or Type 3 font some content selects, or an original is still reachable afterwards.
+/// - [`RedactError::TooDeep`] for an object nested past [`MAX_DIRECT_DEPTH`].
+/// - [`RedactError::Refused`] if an original sits where a page could draw it other than through
+///   its `/Contents` ([`in_drawn_place`]) and what the pages draw can't be told, or an original (as
+///   a form, a tiling pattern's cell or a Type 3 glyph, whatever its dictionary says) is reached
+///   only through a pattern, soft mask or Type 3 font some content selects.
+/// - [`RedactError::Residue`] if an original is still reachable after its references were pointed
+///   at the copy.
 pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Result<(), RedactError> {
     if replaced.is_empty() {
         return Ok(());
@@ -112,16 +114,23 @@ const DRAWS: [&[u8]; 4] = [b"N", b"R", b"D", b"G"];
 /// nor refuse any, and needn't run: an original that only an orphan page or `/Pages` node lists,
 /// say, is pointed at its copy as any other reference is. A dictionary held by reference counts
 /// as a list when it is referenced under one of `LISTS`, or as the whole value of another object.
-/// Nesting past [`MAX_DIRECT_DEPTH`] counts as such a place.
+/// An object that is only a reference along a chain to an original names that original wherever
+/// it sits, as the renderer follows it. Nesting past [`MAX_DIRECT_DEPTH`] counts as such a place.
 fn in_drawn_place(doc: &Document, nums: impl Iterator<Item = u32> + Clone, copies: &HashMap<u32, ObjRef>) -> bool {
     let mut lists = HashSet::new();
+    let mut originals: HashSet<u32> = copies.keys().copied().collect();
     for num in nums.clone() {
-        if !note_lists(&doc.get(ObjRef::new(num, doc.generation(num))), Place::Whole, &mut lists, 0) {
+        let r = ObjRef::new(num, doc.generation(num));
+        let object = doc.get(r);
+        if !note_lists(&object, Place::Whole, &mut lists, 0) {
             return true;
+        }
+        if matches!(&*object, Object::Ref(_)) && crate::interp::chain(doc, r).iter().any(|c| copies.contains_key(&c.num)) {
+            originals.insert(num);
         }
     }
     let mut nums = nums;
-    nums.any(|num| finds(&doc.get(ObjRef::new(num, doc.generation(num))), lists.contains(&num), copies, 0))
+    nums.any(|num| finds(&doc.get(ObjRef::new(num, doc.generation(num))), lists.contains(&num), &originals, 0))
 }
 
 /// Where a value sits in an object.
@@ -156,17 +165,18 @@ fn note_lists(object: &Object, place: Place<'_>, lists: &mut HashSet<u32>, depth
     }
 }
 
-/// Whether `object` holds a reference to an original as a value of a list (`list`: `object` is
-/// one) or of a key of [`DRAWS`]. True when nested past [`MAX_DIRECT_DEPTH`].
-fn finds(object: &Object, list: bool, copies: &HashMap<u32, ObjRef>, depth: usize) -> bool {
+/// Whether `object` holds a reference to one of `originals` (an original or an object that is only a
+/// reference to one) as a value of a list (`list`: `object` is one) or of a key of [`DRAWS`]. True
+/// when nested past [`MAX_DIRECT_DEPTH`].
+fn finds(object: &Object, list: bool, originals: &HashSet<u32>, depth: usize) -> bool {
     if depth > MAX_DIRECT_DEPTH {
         return true;
     }
     match object {
-        Object::Array(items) => items.iter().any(|item| finds(item, false, copies, depth + 1)),
+        Object::Array(items) => items.iter().any(|item| finds(item, false, originals, depth + 1)),
         Object::Dict(dict) | Object::Stream(Stream { dict, .. }) => dict.iter().any(|(k, v)| match v {
-            Object::Ref(r) => copies.contains_key(&r.num) && (list || DRAWS.contains(&k.as_slice())),
-            _ => finds(v, LISTS.contains(&k.as_slice()), copies, depth + 1),
+            Object::Ref(r) => originals.contains(&r.num) && (list || DRAWS.contains(&k.as_slice())),
+            _ => finds(v, LISTS.contains(&k.as_slice()), originals, depth + 1),
         }),
         _ => false,
     }

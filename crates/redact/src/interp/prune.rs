@@ -363,16 +363,18 @@ impl Uses {
     }
 }
 
+/// The most references [`FormWalk`] queues, each walk.
+const MAX_QUEUED: usize = 1 << 20;
+
 /// [`forms_pages_draw`] for the pages that draw through one resource dictionary. Each name a
 /// stream uses is looked up where that stream draws from, as the interpreter reads it: its own
 /// /Resources, or, with none, those of what draws it (a Type 3 glyph: its font's, then those).
 /// So a name nothing uses in a dictionary keeps nothing, though a stream drawing from another
-/// dictionary uses the same name there. Each stream is decoded once, and walked once for each
-/// dictionary it draws from and each of [`FormsDrawn`]'s sets it counts towards; every walk is
-/// charged to one budget, which bounds the total.
-/// The most references [`FormWalk`] queues, each walk.
-const MAX_QUEUED: usize = 1 << 20;
-
+/// dictionary uses the same name there. Within one walk each stream is decoded once, and walked
+/// once for each dictionary it draws from and each of [`FormsDrawn`]'s sets it counts towards,
+/// all charged to the walk's own budget (a page's). Each resource dictionary the pages draw
+/// through gets its own walk and budget, so a form many such dictionaries draw is decoded once for
+/// each: the work is bounded per dictionary, not for the document as a whole.
 struct FormWalk<'a> {
     doc: &'a Document,
     /// The resource dictionaries streams draw from, the pages' first.

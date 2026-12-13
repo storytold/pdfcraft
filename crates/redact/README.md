@@ -206,7 +206,8 @@ resource name nothing draws, the trailer) is pointed at the redacted copy. A wal
 save writes then proves no such original is left, or `apply` fails with `RedactError::Residue`.
 It refuses (`RedactError::Refused`) when an original sits where a page could draw it other than
 through its `/Contents` (in a resource dictionary's `/XObject`, `/Pattern` or `/CharProcs`, an
-appearance, or a soft mask's `/G`) and what the pages draw can't be told: a page listed twice in
+appearance, or a soft mask's `/G`, named there directly or through an object that is only a
+reference to it) and what the pages draw can't be told: a page listed twice in
 the page tree, a stream that won't decode, or more to read than one walk allows. An original named nowhere like that, such as one only an orphan
 page or `/Pages` node outside the page tree lists, is pointed at its copy without reading the
 pages (#7922).
