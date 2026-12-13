@@ -10,18 +10,26 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::OrganizeError;
 
+/// The references that reach the page `r` names: those of its accepted generations, none when
+/// `r` carries a generation the page does not accept.
+fn aliases(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
+    let accepted = doc.accepted_generations(r.num);
+    if accepted.contains(&r.generation) { accepted.into_iter().map(|g| ObjRef::new(r.num, g)).collect() } else { Vec::new() }
+}
+
 /// After the `gone` pages leave `doc`, the separation lists of the pages that stay drop them.
 /// A list that named none of them is left as it is, and so is one that is not an array.
 pub(crate) fn drop_deleted_plates(doc: &mut Document, kept: &[ObjRef], gone: &[ObjRef]) -> Result<(), OrganizeError> {
-    let gone: HashSet<ObjRef> = gone.iter().copied().collect();
+    let gone: HashSet<ObjRef> = gone.iter().flat_map(|r| aliases(doc, *r)).collect();
     for page in kept {
         let Some(stored) = doc.get(*page).as_dict().and_then(|d| d.get(b"SeparationInfo").cloned()) else { continue };
         let Some(mut info) = doc.dict(&stored) else { continue };
         let Some(list) = info.get(b"Pages").and_then(|p| doc.resolve(p).as_array().cloned()) else { continue };
-        if !list.iter().any(|e| e.as_ref().is_some_and(|r| gone.contains(&r))) {
+        let is_gone = |e: &Object| e.as_ref().is_some_and(|r| aliases(doc, r).iter().any(|a| gone.contains(a)));
+        if !list.iter().any(is_gone) {
             continue;
         }
-        let list: Vec<Object> = list.into_iter().filter(|e| e.as_ref().is_none_or(|r| !gone.contains(&r))).collect();
+        let list: Vec<Object> = list.into_iter().filter(|e| !is_gone(e)).collect();
         info.set(b"Pages".to_vec(), Object::Array(list));
         // Plates sharing one dictionary are all fixed by this one write; the next finds nothing gone.
         match stored.as_ref() {
@@ -63,7 +71,11 @@ pub(crate) fn copy_info(
                 out.set(k.clone(), copy(v)?);
                 continue;
             };
-            list.iter().filter_map(|e| e.as_ref()).filter_map(|r| pages.get(&r).copied()).filter(|c| seen.insert(*c)).collect()
+            list.iter()
+                .filter_map(|e| e.as_ref())
+                .filter_map(|r| aliases(src, r).iter().find_map(|a| pages.get(a).copied()))
+                .filter(|c| seen.insert(*c))
+                .collect()
         };
         out.set(k.clone(), Object::Array(copies.into_iter().map(Object::Ref).collect()));
     }

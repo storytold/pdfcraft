@@ -82,6 +82,46 @@ fn a_shared_dictionary_whose_header_generation_differs_is_kept_for_both_referenc
     }
 }
 
+/// `objects` with object `num`'s header saying generation 1 where the xref says 0.
+fn with_header_generation(objects: &[String], num: u32) -> Document {
+    let mut bytes = build(objects, "/Root 1 0 R");
+    let head = format!(
+        "
+{num} 0 obj"
+    );
+    let at = bytes.windows(head.len()).position(|w| w == head.as_bytes()).unwrap();
+    bytes[at + 1 + num.to_string().len() + 1] = b'1';
+    open(bytes)
+}
+
+#[test]
+fn a_deleted_plate_listed_by_its_header_generation_leaves_every_list() {
+    // Magenta (object 4) is in the tree as `4 0 R` and listed by Cyan as `4 1 R`, its header's.
+    let mut objects = plate_objects(false);
+    objects[2] = objects[2].replace("4 0 R", "4 1 R");
+    let mut doc = with_header_generation(&objects, 4);
+    delete_pages(&mut doc, &[1, 4]).unwrap();
+    let out = full_roundtrip(&doc);
+    for page in 0..3 {
+        assert_eq!(members(&out, page), Some(vec![Some(0), Some(1), Some(2)]), "page {page}");
+    }
+    // A generation the page does not accept names no page, so that entry is left alone.
+    let mut objects = plate_objects(false);
+    objects[2] = objects[2].replace("4 0 R", "4 7 R");
+    let mut doc = with_header_generation(&objects, 4);
+    delete_pages(&mut doc, &[1, 4]).unwrap();
+    assert_eq!(members(&full_roundtrip(&doc), 0), Some(vec![Some(0), None, Some(1), Some(2)]));
+}
+
+#[test]
+fn a_plate_listed_by_its_header_generation_is_its_own_copy() {
+    let mut objects = plate_objects(false);
+    objects[3] = objects[3].replace("4 0 R", "4 1 R");
+    let doc = with_header_generation(&objects, 4);
+    let out = full_roundtrip(&extract_pages(&doc, &[1]).unwrap());
+    assert_eq!(members(&out, 0), Some(vec![Some(0)]));
+}
+
 #[test]
 fn a_list_that_is_not_an_array_is_copied_as_it_is() {
     let mut objects = plate_objects(false);
