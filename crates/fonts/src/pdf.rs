@@ -1960,7 +1960,7 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                 }
             }
             // Symbol and ZapfDingbats with no Latin base named stay unread, as above.
-            let latin = named.is_some() || !symbolic_builtin;
+            let latin = named.is_some() || (!symbolic_builtin && base_name.as_deref() != Some(b"MacExpertEncoding".as_slice()));
             if latin && matches!(font.name(b"Subtype"), Some(b"Type1" | b"MMType1" | b"Type3")) {
                 let unread: Vec<(u32, String)> = unread.into_iter().collect();
                 let guesses = numbered_name_texts(&unread, named);
@@ -2163,6 +2163,17 @@ mod encoding_tests {
         assert_eq!(glyph_unicode("uni20AC"), Some('\u{20ac}'));
         assert_eq!(glyph_unicode("a.sc"), Some('a'));
         assert_eq!(glyph_unicode("f_i"), None, "a ligature is not one character");
+    }
+
+    #[test]
+    fn numbered_glyph_names_under_mac_expert_read_as_nothing() {
+        let mut enc = Dict::new();
+        enc.set(b"BaseEncoding".to_vec(), Object::name("MacExpertEncoding"));
+        enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x41), Object::name("G41")]));
+        let (doc, d) = simple("Expert", None, Some(Object::Dict(enc)));
+        let m = Metrics::from_dict(&doc, &d);
+        assert_eq!(m.text_of(0x41), None);
+        assert!(!m.text_is_guess(0x41));
     }
 
     #[test]
