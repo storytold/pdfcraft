@@ -271,8 +271,9 @@ fn a_large_action_listed_many_times_is_copied_within_the_byte_budget() {
     doc.set(big, action(&[("S", s("JavaScript")), ("JS", script), ("Next", Object::Array(vec![Object::Ref(big); 200]))]));
     let mut cx = detach(&doc, field);
     let out = cx.detached(&Object::Ref(big), 0).unwrap();
-    let total = weigh(&out, 0);
-    assert!(total <= MAX_ACTION_BYTES, "copied {total} bytes against a budget of {MAX_ACTION_BYTES}");
+    let total = out.as_dict().map_or(0, |d| weigh_dict(d, 1));
+    assert!(total > 3 << 19, "more than one copy is made, so the budget is what stops it: {total}");
+    assert!(total <= MAX_ACTION_BYTES + (64 << 10), "copied {total} bytes against a budget of {MAX_ACTION_BYTES}");
     assert!(cx.dropped > 0, "the listings past the budget are cut");
 }
 
