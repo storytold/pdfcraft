@@ -149,10 +149,12 @@ impl ObjectSelection {
                     let mut matches = inventory.iter().filter(|o| {
                         let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
                         if by_index && old.target.kind == ObjectKind::Graphic && o.target.kind == ObjectKind::Graphic {
-                            // The graphic is the same drawing; its listed box is the one it asked for
-                            // cut to the crop box (and any clip), so it lies inside it. Match by box,
-                            // not by index: a resize may have regrouped the page's graphics.
-                            return o.rect[0] >= old.rect[0] - 0.01
+                            // The graphic is the same drawing: a resize keeps its index and the
+                            // page's graphic count, or is refused. Its listed box is the one it asked
+                            // for cut to the crop box (and any clip), so it lies inside it; the box
+                            // only checks that, so an enclosed independent graphic can't match.
+                            return o.target == old.target
+                                && o.rect[0] >= old.rect[0] - 0.01
                                 && o.rect[1] >= old.rect[1] - 0.01
                                 && o.rect[2] <= old.rect[2] + 0.01
                                 && o.rect[3] <= old.rect[3] + 0.01;
@@ -848,6 +850,40 @@ mod tests {
         assert!(selection.selected[0].rect[2] <= 200.01, "it is listed cut to the crop box: {:?}", selection.selected[0].rect);
         selection.prepare(session.get(id).unwrap(), true);
         assert_eq!(selection.count(), 1, "and the next prepare keeps it");
+    }
+
+    /// A page with two graphics, the second inside the first's enlarged box.
+    fn two_graphics(content: &[u8]) -> (pdfcraft_engine::Session, pdfcraft_engine::DocId) {
+        use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(300.0, 300.0, 1).unwrap();
+        let mut cos = Cos::open(blank).unwrap();
+        let page = pdfcraft_model::pages(&cos)[0].obj;
+        let stream = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), content)));
+        cos.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
+        let id = session.open_new("g.pdf", std::sync::Arc::new(write_full(&cos, &SaveOptions::default()).unwrap())).unwrap();
+        (session, id)
+    }
+
+    /// Growing a graphic around another one keeps the resized graphic selected: the other, whose
+    /// box lies inside the new one, is not taken for it.
+    #[test]
+    fn resizing_a_graphic_around_another_keeps_it_selected() {
+        let (mut session, id) = two_graphics(b"q 40 140 50 20 re f Q q 110 130 10 10 re f Q");
+        let mut selection = ObjectSelection::default();
+        selection.prepare(session.get(id).unwrap(), true);
+        selection.select_graphic(session.get(id).unwrap(), 0, 0);
+        assert_eq!(selection.count(), 1);
+        let old = selection.selected[0].rect;
+        let mut expected = selection.selected[0].clone();
+        expected.rect = [40.0, 120.0, 140.0, 160.0];
+        selection.pending = Some(vec![expected]);
+        selection.pending_by_index = true;
+        session.apply(id, Edit::ResizePageGraphic { page: 0, index: 0, rect: [40.0, 120.0, 140.0, 160.0] }).unwrap();
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 1, "the resized graphic is still selected");
+        assert_eq!(selection.selected[0].target.index, 0);
+        assert!(selection.selected[0].rect[2] - selection.selected[0].rect[0] > old[2] - old[0], "{:?}", selection.selected[0].rect);
     }
 
     #[test]
