@@ -47,3 +47,17 @@ fn a_type3_font_bbox_does_not_widen_a_narrow_glyph() {
     let mut doc = one_page(b"BT /T3 10 Tf 10 100 Td (A) Tj ET", "/Font << /T3 7 0 R >>", vec![font.to_vec(), stream("", b"0 0 200 1000 re f")]);
     assert_eq!(under(&mut doc, 0, &[[15.0, 95.0, 40.0, 115.0]]), 0);
 }
+
+/// `1 50 Ts` raises text by 50, the operand before the operator, as the renderer reads it; the
+/// surplus `1` before it is ignored. Reading the first operand put the glyphs 49 pt too low, so a
+/// mark over the text the page shows missed it.
+#[test]
+fn surplus_text_state_operands_do_not_move_the_glyphs() {
+    let mut doc = one_page(b"BT /F1 10 Tf 1 50 Ts 10 100 Td (SECRET) Tj ET", "", vec![]);
+    assert_eq!(under(&mut doc, 0, &[SECRET_AT_10_100]), 0, "nothing is drawn at y 100");
+    let raised = [5.0, 145.0, 45.0, 160.0];
+    assert_eq!(under(&mut doc, 0, &[raised]), 6);
+    mark(&mut doc, 0, &[raised], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 6);
+    assert!(!content(&doc, 0).contains("SECRET"));
+}
