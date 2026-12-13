@@ -149,7 +149,9 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || offset == [0.0, 0.0] {
         return Err(EditError::Invalid("the move must be finite and non-zero".into()));
     }
-    let inventory: BTreeMap<_, _> = editable_objects(doc, page)?.into_iter().map(|o| (o.target, o)).collect();
+    let before = object_inventory(doc, page)?;
+    let graphics_listed = !before.graphics_omitted;
+    let inventory: BTreeMap<_, _> = before.objects.into_iter().map(|o| (o.target, o)).collect();
     let mut unique = BTreeSet::new();
     for target in targets {
         if !unique.insert(*target) {
@@ -170,7 +172,11 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     crate::graphics::translate_graphics(&mut work, page, &indexes(ObjectKind::Graphic), offset)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
-    editable_objects(&work, page)?;
+    let after = object_inventory(&work, page)?;
+    // The graphics were listed and the move would leave them out: they could no longer be selected.
+    if graphics_listed && after.graphics_omitted {
+        return Err(EditError::Invalid("after this move the page's graphics could no longer be listed as objects".into()));
+    }
     *doc = work;
     Ok(())
 }

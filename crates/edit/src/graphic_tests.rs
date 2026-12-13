@@ -604,6 +604,31 @@ fn a_zero_width_rule_is_listed_resized_and_deleted() {
     assert!(page_graphics(&reopen(&fresh), 0).unwrap().is_empty());
 }
 
+/// A graphic that moves out of the inventory is the one that would be listed last: a count of
+/// independent graphics, then a scope that splits once its union becomes a page-sized background.
+fn crowded_page(independent: usize) -> Document {
+    text_page(&format!("{}q -50 0 10 800 re f 530 0 70 800 re f Q", "q 300 300 1 1 re f Q ".repeat(independent)))
+}
+
+/// A move that leaves the page with more graphics than the inventory lists is refused, so the
+/// graphics stay selectable; a page that already left them out still moves its text.
+#[test]
+fn a_move_that_would_leave_the_graphics_unlisted_is_refused() {
+    let mut doc = crowded_page(9_999);
+    assert!(!object_inventory(&doc, 0).unwrap().graphics_omitted);
+    let strip = page_graphics(&doc, 0).unwrap().iter().position(|g| close(g.rect, [530.0, 0.0, 600.0, 800.0])).unwrap();
+    let before = bytes(&doc);
+    assert!(move_objects(&mut doc, 0, &[graphic(strip)], [50.0, 0.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+    let mut one_fewer = crowded_page(9_998);
+    let strip = page_graphics(&one_fewer, 0).unwrap().iter().position(|g| close(g.rect, [530.0, 0.0, 600.0, 800.0])).unwrap();
+    move_objects(&mut one_fewer, 0, &[graphic(strip)], [50.0, 0.0]).unwrap();
+    assert!(!object_inventory(&one_fewer, 0).unwrap().graphics_omitted);
+    let mut omitted = text_page(&format!("BT /F1 12 Tf 50 600 Td (Keep) Tj ET {}", "q 0 0 1 1 re f Q ".repeat(12_000)));
+    assert!(object_inventory(&omitted, 0).unwrap().graphics_omitted);
+    move_objects(&mut omitted, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 0.0]).unwrap();
+}
+
 /// A fixed clip keeps the graphic from the requested size: the result is judged against the
 /// request to the rounding of the numbers, not a share of its size.
 #[test]
