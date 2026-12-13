@@ -301,6 +301,11 @@ impl PaintState {
         } else if keyword == b"gs" {
             let key = op.operands.first().and_then(Object::as_name);
             self.order += 1;
+            // Past the cap the frame can't be replayed (see `frames_at`) and `Q` restores a
+            // bounded one, so stop retaining and scanning instead of doing quadratic work.
+            if self.too_many {
+                return;
+            }
             self.gs.retain(|(_, g)| g.operands.first().and_then(Object::as_name) != key);
             self.gs.push((self.order, op.clone()));
             self.too_many = self.gs.len() > MAX_RESTATED;
@@ -687,8 +692,11 @@ impl Sheet {
         // An ExtGState sets only its own entries, so each one that a moved operator applied stays
         // a dependency until the same resource is applied again by an operator that stays.
         let mut moved_gs: BTreeSet<&[u8]> = BTreeSet::new();
+        // More moved resources than are tracked: every later paint in this saved state counts as
+        // dependent, and `Q` restores the bounded set.
+        let mut gs_overflow = false;
         let mut text_mode = 0u8;
-        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>);
+        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool);
         let mut saved: Vec<Saved> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
             let slots: &[usize] = match op.op.as_slice() {
@@ -699,8 +707,11 @@ impl Sheet {
                 b"gs" => {
                     let name = op.operands.first().and_then(Object::as_name).unwrap_or(b"");
                     if selected(i) {
-                        moved_gs.insert(name);
-                    } else {
+                        if !gs_overflow {
+                            moved_gs.insert(name);
+                            gs_overflow = moved_gs.len() > MAX_RESTATED;
+                        }
+                    } else if !gs_overflow {
                         moved_gs.remove(name);
                     }
                     continue;
@@ -724,14 +735,15 @@ impl Sheet {
                     &TEXT[5..6]
                 }
                 b"q" => {
-                    saved.push((setters, text_mode, moved_gs.clone()));
+                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow));
                     continue;
                 }
                 b"Q" => {
-                    if let Some((previous, mode, gs)) = saved.pop() {
+                    if let Some((previous, mode, gs, overflow)) = saved.pop() {
                         setters = previous;
                         text_mode = mode;
                         moved_gs = gs;
+                        gs_overflow = overflow;
                     }
                     continue;
                 }
@@ -786,7 +798,8 @@ impl Sheet {
             let line = LINE.iter().any(|slot| setters[*slot].is_some_and(selected));
             let text_state = TEXT.iter().any(|slot| setters[*slot].is_some_and(selected));
             let in_force = |slot: usize| setters[slot].is_some_and(selected);
-            let leaks = !moved_gs.is_empty()
+            let leaks = gs_overflow
+                || !moved_gs.is_empty()
                 || (paint.fills && (in_force(FILL) || in_force(FILL_SPACE)))
                 || (paint.strokes && (in_force(STROKE) || in_force(STROKE_SPACE) || line))
                 || (paint.text && (in_force(FONT) || text_state))
