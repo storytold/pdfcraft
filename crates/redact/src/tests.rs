@@ -408,6 +408,36 @@ fn removed_glyphs_with_no_known_text_clear_the_metadata() {
     assert!(info.contains(b"Title") && info.contains(b"Producer"));
 }
 
+/// A glyph named only by number (`/G65` at code 65) reads as a guess at its character, which the
+/// metadata check can't rely on: the font may be in another encoding, and the removed text
+/// would stay in the metadata under its real spelling. Such glyphs clear every `/Info` string.
+#[test]
+fn removed_glyphs_with_numbered_names_clear_the_metadata() {
+    let page = |font: &str| -> Document {
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream("", b"BT /F1 10 Tf 10 100 Td (ABC) Tj ET"),
+            font.replace("95 0 R", "6 0 R").into_bytes(),
+            widths(),
+            b"<< /Title (Project Nightjar) /Producer (Test) >>".to_vec(),
+        ];
+        Document::open(Arc::new(Pdf::new().objs(objs).trailer_entry("/Info 7 0 R").build())).unwrap()
+    };
+    let survivors = |font: &str| {
+        let mut doc = page(font);
+        mark(&mut doc, 0, &[[5.0, 95.0, 200.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        info_keys(&doc).len()
+    };
+    let type1 = FONT.replace("/TrueType", "/Type1");
+    let numbered = type1.replace(" /Widths", " /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /G65 /G66 /G67] >> /Widths");
+    let named = type1.replace(" /Widths", " /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /A /B /C] >> /Widths");
+    assert_eq!(survivors(&named), 2, "stated glyph names keep the targeted check");
+    assert_eq!(survivors(&numbered), 0, "numbered glyph names are a guess, so the metadata goes");
+}
+
 /// One page showing `content`, with `/Info` `info` and catalog XMP whose `rdf:RDF` holds
 /// `xmp_body`.
 fn with_metadata(content: &[u8], info: &str, xmp_body: &str) -> Document {
