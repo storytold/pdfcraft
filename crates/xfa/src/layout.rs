@@ -250,6 +250,8 @@ struct Layouter<'t> {
     levels: Vec<leaders::Level<'t>>,
     /// Leader and trailer lookups made so far ([`Self::find_subform`]).
     found: HashMap<String, Option<&'t Node>>,
+    /// Nodes the lookups may still walk, all of them together.
+    walk_left: usize,
     /// The bookends being laid out, innermost last, so one inside itself is skipped.
     bookends: Vec<usize>,
     /// The leader and trailer of the break being made ([`Self::break_frames_into`]).
@@ -384,6 +386,7 @@ impl<'t> Layouter<'t> {
             options,
             levels: Vec::new(),
             found: HashMap::new(),
+            walk_left: leaders::MAX_WALK,
             bookends: Vec::new(),
             break_extras: None,
             reserving: true,

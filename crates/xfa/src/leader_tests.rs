@@ -507,3 +507,18 @@ fn the_room_kept_for_a_moved_tables_trailer_row_uses_its_new_columns() {
     });
     assert!(bottom.is_some_and(|b| b <= 36.0 + 720.0 + 0.01), "the trailer row ends inside the area: {bottom:?}");
 }
+
+/// Looking leaders and trailers up has one budget for the whole layout, not one per name: a
+/// template of many subforms each naming its own leader stops looking, with a warning, instead
+/// of walking the template once for each of them.
+#[test]
+fn looking_up_many_leader_names_walks_the_template_a_bounded_number_of_times() {
+    let n = 1500;
+    let proto: String = (0..n).map(|i| part(&format!("L{i}"), 10, None)).collect();
+    let body: String = (0..n)
+        .map(|i| format!(r##"<subform name="d{i}" layout="tb"><overflow leader="#L{i}"/><field name="x{i}" w="10pt" h="1pt"/></subform>"##))
+        .collect();
+    let f = lay_default(&proto, &body);
+    let unfound = f.warnings.iter().filter(|w| w.contains("names no single subform")).count();
+    assert!(unfound > 0 && unfound < n, "{unfound} of {n} names were left out");
+}

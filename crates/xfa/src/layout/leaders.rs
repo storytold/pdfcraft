@@ -8,8 +8,8 @@ use super::options::{BreakLeaders, LeaderWithoutOccur, MovedWhole, NestedOverflo
 use super::{Ctx, Frame, Layout, Layouter, Node, Rect, Subform, XfaError};
 use crate::model::BreakMode;
 
-/// Most nodes a lookup of a leader or trailer walks; the template's own limits bound it too.
-const MAX_WALK: usize = 1_000_000;
+/// Most nodes the lookups of leaders and trailers walk in one layout, all names together.
+pub(super) const MAX_WALK: usize = 1_000_000;
 
 /// Most names a leader or trailer list is read for.
 const MAX_LIST: usize = 64;
@@ -84,12 +84,13 @@ impl<'t> Layouter<'t> {
         let tpl = self.tpl;
         let declared_twice = tpl.declared_twice.contains(if by_id { spec } else { want });
         let mut stack: Vec<&'t Node> = tpl.root.children.iter().chain(&tpl.root.protos).collect();
-        let (mut found, mut count, mut seen) = (None, 0usize, 0usize);
+        let (mut found, mut count) = (None, 0usize);
         while let Some(n) = stack.pop() {
-            seen += 1;
-            if seen > MAX_WALK {
+            if self.walk_left == 0 {
+                count = 0;
                 break;
             }
+            self.walk_left -= 1;
             match n {
                 Node::Subform(s) => {
                     let key = if by_id { s.common.id.as_deref() } else { s.common.name.as_deref() };
