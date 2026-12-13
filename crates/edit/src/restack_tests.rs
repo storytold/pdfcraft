@@ -59,8 +59,7 @@ fn restacking_refuses_an_unknown_object_and_a_shared_text_object() {
 #[test]
 fn restacking_an_image_keeps_its_place_in_scoped_and_shared_content() {
     let rects = |doc: &Document| images::page_images(doc, 0).unwrap().into_iter().map(|i| i.rect).collect::<Vec<_>>();
-    for content in
-        ["q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q", "200 0 0 100 100 100 cm /Im0 Do 1 0 0 1 1 0 cm /Im0 Do"]
+    for content in ["q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q", "200 0 0 100 100 100 cm /Im0 Do 1 0 0 1 1 0 cm /Im0 Do"]
     {
         let mut doc = image_page_with(content);
         let before = rects(&doc);
@@ -195,5 +194,176 @@ fn moving_text_past_a_form_still_refuses() {
 fn moving_text_that_sets_character_spacing_for_later_text_is_refused() {
     let mut doc = text_page("BT 20 Tc /F1 12 Tf 72 700 Td (A) Tj ET BT /F1 12 Tf 72 300 Td (BBBB) Tj ET");
     let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// A group sent to the back from a stream it fills entirely stays below an added item that comes
+/// after that stream.
+#[test]
+fn sending_a_group_back_keeps_it_below_a_following_added_item() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+    let mut doc = image_page_with("q 200 0 0 100 100 100 cm /Im0 Do Q");
+    added::add_content(
+        &mut doc,
+        0,
+        &Content::Text(added::AddedText { text: "Added label".into(), rect: [50.0, 300.0, 200.0, 330.0], ..Default::default() }),
+    )
+    .unwrap();
+    // A third stream, after the added item, that is nothing but the second picture.
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let contents = page.dict.get(b"Contents").cloned().unwrap();
+    let mut array = match &*doc.resolve(&contents) {
+        Object::Array(array) => array.clone(),
+        _ => vec![contents],
+    };
+    array.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), b"q 200 0 0 100 300 100 cm /Im0 Do Q")))));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(array))).unwrap();
+
+    let images: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().filter(|o| o.target.kind == ObjectKind::Image).collect();
+    assert_eq!(images.len(), 2);
+    assert!(restack_objects(&mut doc, 0, &[images[0].target, images[1].target], Restack::Back).unwrap());
+    let doc = reopen(&doc);
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let Object::Array(contents) = &*doc.resolve(page.dict.get(b"Contents").unwrap()) else { panic!("contents are a list") };
+    assert_eq!(contents.last(), Some(&Object::Ref(added::list_added(&doc)[0].obj)), "the added item is still painted last");
+    assert_eq!(images::page_images(&doc, 0).unwrap().len(), 2);
+    assert_eq!(added::list_added(&doc).len(), 1);
+}
+
+fn target_of_text(doc: &Document, text: &str) -> ObjectTarget {
+    editable_objects(doc, 0).unwrap().into_iter().find(|o| o.text.as_deref() == Some(text)).unwrap().target
+}
+
+/// A Form XObject inherits the text state as well: a font or spacing set in a moved paragraph is
+/// still a dependency of a later Form.
+#[test]
+fn moving_text_that_sets_text_state_before_a_form_is_refused() {
+    let mut doc = form_page_with("BT 20 Tc /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// A Form still depends on the flatness and rendering intent set in a moved paragraph, though
+/// neither is a stroke parameter.
+#[test]
+fn moving_text_that_sets_flatness_before_a_form_is_refused() {
+    for setter in ["0.5 i", "/Saturation ri"] {
+        let mut doc = form_page_with(&format!("BT {setter} /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q"));
+        let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+        assert!(error.to_string().contains("colour or graphics state"), "{setter}: {error}");
+    }
+}
+
+/// The rendering intent governs every colour conversion, not only strokes: a fill after a moved
+/// paragraph that set `ri` would be converted differently.
+#[test]
+fn moving_text_that_sets_the_rendering_intent_for_a_later_fill_is_refused() {
+    let mut doc = text_page("BT /Saturation ri /F1 12 Tf 72 700 Td (Label) Tj ET 100 100 20 20 re f");
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// An inline image mask paints with the fill colour, as an image-mask XObject does.
+#[test]
+fn moving_text_that_sets_the_fill_colour_for_an_inline_image_mask_is_refused() {
+    let mut doc = text_page("BT 0 0 1 rg /F1 12 Tf 72 700 Td (Label) Tj ET q 20 0 0 20 100 100 cm BI /W 8 /H 1 /IM true /BPC 1 ID A EI Q");
+    let target = target_of_text(&doc, "Label");
+    let error = restack_object(&mut doc, 0, target, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// A colour set with `sc` and no `cs` is read in the colour space set earlier: moving the text
+/// that set the space would change the later fill.
+#[test]
+fn moving_text_that_sets_the_colour_space_for_a_later_colour_is_refused() {
+    let mut doc = text_page("BT /DeviceRGB cs /F1 12 Tf 72 700 Td (Label) Tj ET 0 0 1 sc 100 100 20 20 re f");
+    let before = page_content_bytes(&doc, 0);
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// An ExtGState sets only its own entries: a later, different one does not undo the opacity a
+/// moved paragraph's `gs` set, so later paint still inherits it.
+#[test]
+fn moving_text_whose_graphics_state_later_paint_still_inherits_is_refused() {
+    let mut doc = image_page_with("BT /F1 12 Tf 72 500 Td (Z) Tj ET BT /GSalpha gs /F1 12 Tf 72 700 Td (A) Tj ET /GSblend gs 100 100 20 20 re f");
+    let before = page_content_bytes(&doc, 0);
+    let target = target_of_text(&doc, "A");
+    let error = restack_object(&mut doc, 0, target, Restack::Back).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// Applying the same ExtGState again restores everything it sets, so nothing is left to inherit.
+#[test]
+fn moving_text_whose_graphics_state_is_applied_again_is_allowed() {
+    let mut doc =
+        image_page_with("BT /F1 12 Tf 72 500 Td (Z) Tj ET BT /GSalpha gs /F1 12 Tf 72 700 Td (A) Tj ET /GSblend gs /GSalpha gs 100 100 20 20 re f");
+    let target = target_of_text(&doc, "A");
+    assert!(restack_object(&mut doc, 0, target, Restack::Back).unwrap());
+}
+
+/// Bring forward crosses one level even when that level can't move itself: the picture goes above
+/// the shared text object, not above the next picture too.
+#[test]
+fn forward_and_backward_cross_one_blocked_level() {
+    let content = "q 200 0 0 100 100 100 cm /Im0 Do Q \
+                   BT /F1 12 Tf 50 600 Td (One) Tj 0 -200 Td (Two) Tj ET \
+                   q 200 0 0 100 300 100 cm /Im0 Do Q";
+    let image_at = |doc: &Document, x: f64| {
+        let images: Vec<_> = editable_objects(doc, 0).unwrap().into_iter().filter(|o| o.target.kind == ObjectKind::Image).collect();
+        images.into_iter().find(|o| (o.rect[0] - x).abs() < 1.0).unwrap().target
+    };
+    let xs = |doc: &Document| images::page_images(doc, 0).unwrap().iter().map(|i| i.rect[0]).collect::<Vec<_>>();
+
+    let mut doc = image_page_with(content);
+    let first = image_at(&doc, 100.0);
+    assert!(restack_object(&mut doc, 0, first, Restack::Forward).unwrap());
+    let doc = reopen(&doc);
+    let order = xs(&doc);
+    assert!(order[0] < 200.0 && order[1] > 200.0, "the first picture is still painted below the second: {order:?}");
+    let text = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(text.find("(Two) Tj").unwrap() < text.find("/Im0 Do").unwrap(), "it moved above the text: {text}");
+
+    let mut doc = image_page_with(content);
+    let second = image_at(&doc, 300.0);
+    assert!(restack_object(&mut doc, 0, second, Restack::Backward).unwrap());
+    let doc = reopen(&doc);
+    let order = xs(&doc);
+    assert!(order[0] < 200.0 && order[1] > 200.0, "the second picture is still painted above the first: {order:?}");
+    let text = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(text.rfind("/Im0 Do").unwrap() < text.find("(One) Tj").unwrap(), "it moved below the text: {text}");
+}
+
+/// `aw ac string "` sets word and character spacing that later text inherits.
+#[test]
+fn moving_text_that_sets_spacing_with_the_quote_operator_is_refused() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td 5 20 (A) \" ET BT /F1 12 Tf 72 300 Td (BBBB) Tj ET");
+    let target = target_of_text(&doc, "A");
+    let error = restack_object(&mut doc, 0, target, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+}
+
+/// A paragraph that inherited spacing from `"` keeps it at its new level.
+#[test]
+fn a_paragraph_keeps_spacing_set_by_the_quote_operator_when_moved() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td 5 20 (A) \" ET BT /F1 12 Tf 72 300 Td (BBBB) Tj ET");
+    let width = |doc: &Document| {
+        let object = editable_objects(doc, 0).unwrap().into_iter().find(|o| o.text.as_deref() == Some("BBBB")).unwrap();
+        object.rect[2] - object.rect[0]
+    };
+    let before = width(&doc);
+    let target = target_of_text(&doc, "BBBB");
+    assert!(restack_object(&mut doc, 0, target, Restack::Back).unwrap());
+    assert!((width(&doc) - before).abs() < 1e-6, "{before} -> {}", width(&doc));
+}
+
+/// `TD` sets the leading as well as moving the line: later `T*` lines depend on it.
+#[test]
+fn moving_text_that_sets_the_leading_with_td_is_refused() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td 0 -20 TD (A) Tj ET BT /F1 12 Tf 72 300 Td (B) Tj T* (C) Tj ET");
+    let target = target_of_text(&doc, "A");
+    let error = restack_object(&mut doc, 0, target, Restack::Front).unwrap_err();
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
 }

@@ -3,7 +3,7 @@
 //!
 //! A PDF paints its content in stream order, so an object's level is where its own drawing
 //! operators sit. Restacking takes the operators of one object — a paragraph, an image or Form,
-//! an inline vector graphic, or an added item — out of their place and draws them again at the
+//! or an added item — out of their place and draws them again at the
 //! new level:
 //!
 //! * a paragraph, image or graphic painted inside a `q … Q` scope (or the `BT … ET` text object
@@ -291,6 +291,11 @@ impl PaintState {
         } else if let Some(name) = line_name(keyword) {
             self.order += 1;
             self.line.insert(name, (self.order, op.clone()));
+        } else if keyword == b"TD" {
+            // `tx ty TD` also sets the leading to `-ty`.
+            if let Some(ty) = op.operands.get(1).and_then(Object::as_f64) {
+                self.text.insert("TL", Op::new("TL", vec![num(-ty)]));
+            }
         } else if let Some(name) = text_name(keyword) {
             if name == "Tf" {
                 self.order += 1;
@@ -324,7 +329,9 @@ impl PaintState {
             Op::new("M", vec![Object::Int(10)]),
             Op::new("d", vec![Object::Array(Vec::new()), Object::Int(0)]),
             Op::new("ri", vec![Object::name("RelativeColorimetric")]),
-            Op::new("i", vec![Object::Int(0)]),
+            // The initial flatness is 1.0 (table "Device-dependent graphics state parameters"); `0 i`
+            // would mean the device's own default instead.
+            Op::new("i", vec![Object::Int(1)]),
         ] {
             ops.push(default);
         }
@@ -416,6 +423,13 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>) -> Result<BTreeMap<usize, 
                 if in_text && mode >= 4.0 {
                     now.unsupported = Some("the object is drawn under a clip made by text, which can't be restacked");
                 }
+                // `aw ac string "` sets the word and character spacing before it shows.
+                if op.is("\"")
+                    && let (Some(word), Some(character)) = (op.operands.first(), op.operands.get(1))
+                {
+                    now.paint.text.insert("Tw", Op::new("Tw", vec![word.clone()]));
+                    now.paint.text.insert("Tc", Op::new("Tc", vec![character.clone()]));
+                }
             }
             _ => now.paint.apply(op),
         }
@@ -462,6 +476,23 @@ enum XObjectKind {
     ImageMask,
 }
 
+/// Which inherited state an unselected paint operator reads.
+#[derive(Clone, Copy, Default)]
+struct PaintUse {
+    /// Paints with the nonstroking colour.
+    fills: bool,
+    /// Paints with the stroking colour and the line parameters.
+    strokes: bool,
+    /// Shows text, so it reads the font and the text state.
+    text: bool,
+    /// Converts colour, so the rendering intent applies.
+    colour: bool,
+    /// Paints a path, so the flatness applies.
+    path: bool,
+    /// Reads the whole state (a Form XObject).
+    all: bool,
+}
+
 struct Sheet {
     page: pdfcraft_model::Page,
     /// The page's XObject resources by name, classified for the dependency check.
@@ -498,9 +529,7 @@ impl Sheet {
                         } else {
                             // A null entry, or a reference to a null, is absent: the image uses
                             // the rendering intent in force.
-                            XObjectKind::Image {
-                                own_intent: s.dict.get(b"Intent").is_some_and(|i| !matches!(*doc.resolve(i), Object::Null)),
-                            }
+                            XObjectKind::Image { own_intent: s.dict.get(b"Intent").is_some_and(|i| !matches!(*doc.resolve(i), Object::Null)) }
                         }
                     }
                     Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form") => XObjectKind::Form,
@@ -637,93 +666,154 @@ impl Sheet {
     /// text matrices but not `/F1`, the colour, the named graphics state or the line parameters,
     /// so removing a range that sets them changes what is painted after it.
     fn state_leak(&self, ranges: &[Range<usize>]) -> bool {
-        let selected = |i: usize| ranges.iter().any(|r| r.contains(&i));
+        let mut mask = vec![false; self.ops.len()];
+        for range in ranges {
+            if let Some(chosen) = mask.get_mut(range.start.min(range.end)..range.end.min(self.ops.len())) {
+                chosen.fill(true);
+            }
+        }
+        let selected = |i: usize| mask.get(i).copied().unwrap_or(false);
         // The last setter of each kind that is still in force. Each line parameter and each text
         // state parameter keeps its own provenance: setting the line cap does not reset the line
-        // width, and setting a font does not reset character spacing. `q`/`Q` save and restore
-        // them, and the rendering mode decides whether text also strokes.
+        // width, and setting a font does not reset character spacing. A colour space and the
+        // colour in it are separate: `sc` sets only the colour and relies on the space set before.
+        // `q`/`Q` save and restore them, and the rendering mode decides whether text also strokes.
         const FILL: usize = 0;
         const STROKE: usize = 1;
-        const GS: usize = 2;
-        const LINE: [usize; 7] = [3, 4, 5, 6, 7, 8, 9];
-        const FONT: usize = 10;
-        const TEXT: [usize; 6] = [11, 12, 13, 14, 15, 16];
-        let mut setters = [None; 17];
+        const FILL_SPACE: usize = 2;
+        const STROKE_SPACE: usize = 3;
+        const LINE: [usize; 5] = [4, 5, 6, 7, 8];
+        const INTENT: usize = 9;
+        const FLATNESS: usize = 10;
+        const FONT: usize = 11;
+        const TEXT: [usize; 6] = [12, 13, 14, 15, 16, 17];
+        const SLOTS: usize = 18;
+        let mut setters: [Option<usize>; SLOTS] = [None; SLOTS];
+        // An ExtGState sets only its own entries, so each one that a moved operator applied stays
+        // a dependency until the same resource is applied again by an operator that stays.
+        let mut moved_gs: BTreeSet<&[u8]> = BTreeSet::new();
         let mut text_mode = 0u8;
-        let mut saved: Vec<([Option<usize>; 17], u8)> = Vec::new();
+        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>);
+        let mut saved: Vec<Saved> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
-            let slot = match op.op.as_slice() {
-                b"cs" | b"sc" | b"scn" | b"g" | b"rg" | b"k" => Some(FILL),
-                b"CS" | b"SC" | b"SCN" | b"G" | b"RG" | b"K" => Some(STROKE),
-                b"gs" => Some(GS),
-                b"w" => Some(LINE[0]),
-                b"J" => Some(LINE[1]),
-                b"j" => Some(LINE[2]),
-                b"M" => Some(LINE[3]),
-                b"d" => Some(LINE[4]),
-                b"ri" => Some(LINE[5]),
-                b"i" => Some(LINE[6]),
-                b"Tf" => Some(FONT),
-                b"Tc" => Some(TEXT[0]),
-                b"Tw" => Some(TEXT[1]),
-                b"Tz" => Some(TEXT[2]),
-                b"TL" => Some(TEXT[3]),
-                b"Ts" => Some(TEXT[4]),
+            let slots: &[usize] = match op.op.as_slice() {
+                b"cs" | b"g" | b"rg" | b"k" => &[FILL, FILL_SPACE],
+                b"sc" | b"scn" => &[FILL],
+                b"CS" | b"G" | b"RG" | b"K" => &[STROKE, STROKE_SPACE],
+                b"SC" | b"SCN" => &[STROKE],
+                b"gs" => {
+                    let name = op.operands.first().and_then(Object::as_name).unwrap_or(b"");
+                    if selected(i) {
+                        moved_gs.insert(name);
+                    } else {
+                        moved_gs.remove(name);
+                    }
+                    continue;
+                }
+                b"w" => &LINE[0..1],
+                b"J" => &LINE[1..2],
+                b"j" => &LINE[2..3],
+                b"M" => &LINE[3..4],
+                b"d" => &LINE[4..5],
+                b"ri" => &[INTENT],
+                b"i" => &[FLATNESS],
+                b"Tf" => &[FONT],
+                b"Tc" => &TEXT[0..1],
+                b"Tw" => &TEXT[1..2],
+                b"Tz" => &TEXT[2..3],
+                // `TD` also sets the leading.
+                b"TL" | b"TD" => &TEXT[3..4],
+                b"Ts" => &TEXT[4..5],
                 b"Tr" => {
                     text_mode = op.operands.first().and_then(|value| value.as_f64()).unwrap_or(0.0) as u8;
-                    Some(TEXT[5])
+                    &TEXT[5..6]
                 }
                 b"q" => {
-                    saved.push((setters, text_mode));
+                    saved.push((setters, text_mode, moved_gs.clone()));
                     continue;
                 }
                 b"Q" => {
-                    if let Some((previous, mode)) = saved.pop() {
+                    if let Some((previous, mode, gs)) = saved.pop() {
                         setters = previous;
                         text_mode = mode;
+                        moved_gs = gs;
                     }
                     continue;
                 }
-                _ => None,
+                _ => &[],
             };
-            if let Some(slot) = slot {
-                setters[slot] = Some(i);
+            if !slots.is_empty() {
+                for slot in slots {
+                    setters[*slot] = Some(i);
+                }
                 continue;
             }
+            // `aw ac string "` sets the word and character spacing as well as showing the string.
+            let spacing = op.is("\"");
             if selected(i) {
+                if spacing {
+                    setters[TEXT[0]] = Some(i);
+                    setters[TEXT[1]] = Some(i);
+                }
                 continue;
             }
-            let (fills, strokes, text) = match op.op.as_slice() {
-                b"f" | b"F" | b"f*" => (true, false, false),
-                b"S" | b"s" => (false, true, false),
-                b"B" | b"B*" | b"b" | b"b*" => (true, true, false),
+            let mut paint = PaintUse::default();
+            match op.op.as_slice() {
+                b"f" | b"F" | b"f*" => paint = PaintUse { fills: true, colour: true, path: true, ..paint },
+                b"S" | b"s" => paint = PaintUse { strokes: true, colour: true, path: true, ..paint },
+                b"B" | b"B*" | b"b" | b"b*" => paint = PaintUse { fills: true, strokes: true, colour: true, path: true, ..paint },
                 // Rendering modes 1, 2, 5 and 6 stroke text with the stroke colour and width.
-                b"Tj" | b"TJ" | b"'" | b"\"" => (true, matches!(text_mode, 1 | 2 | 5 | 6), true),
-                // A Form XObject inherits the invoking graphics state; without reading it, treat
-                // every paint state as a dependency of an unselected `Do`. An ordinary image
-                // paints its own samples and uses none of it; an image mask uses the fill colour.
+                b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    paint = PaintUse { fills: true, strokes: matches!(text_mode, 1 | 2 | 5 | 6), text: true, colour: true, ..paint }
+                }
+                // A Form XObject inherits the whole graphics state, the text state included;
+                // without reading it, every state is a dependency of an unselected `Do`. An
+                // ordinary image paints its own samples and uses none of the paint state, but
+                // without its own `/Intent` it takes the rendering intent from the graphics state.
+                // An image mask paints with the fill colour.
                 b"Do" => match op.operands.first().and_then(|o| o.as_name()).and_then(|name| self.xobjects.get(name)) {
-                    Some(XObjectKind::Image { own_intent }) => {
-                        // An image without its own `/Intent` uses the current rendering intent.
-                        if !own_intent && setters[LINE[5]].is_some_and(selected) {
-                            return true;
-                        }
-                        (false, false, false)
-                    }
-                    Some(XObjectKind::ImageMask) => (true, false, false),
-                    _ => (true, true, false),
+                    Some(XObjectKind::Image { own_intent }) => paint.colour = !own_intent,
+                    Some(XObjectKind::ImageMask) => paint = PaintUse { fills: true, colour: true, ..paint },
+                    _ => paint.all = true,
                 },
-                b"sh" | b"BI" => (false, false, false),
+                b"sh" => paint.colour = true,
+                b"BI" => {
+                    // An inline image mask paints with the fill colour; one with its own
+                    // `/Intent` does not use the current rendering intent.
+                    let (mask, own_intent) = op.inline.as_ref().map_or((false, false), |(dict, _)| {
+                        let mask = ["IM", "ImageMask"].iter().any(|key| matches!(dict.get(key.as_bytes()), Some(Object::Bool(true))));
+                        (mask, dict.get(b"Intent").is_some_and(|intent| !matches!(intent, Object::Null)))
+                    });
+                    paint = PaintUse { fills: mask, colour: mask || !own_intent, ..paint };
+                }
                 _ => continue,
-            };
+            }
             let line = LINE.iter().any(|slot| setters[*slot].is_some_and(selected));
             let text_state = TEXT.iter().any(|slot| setters[*slot].is_some_and(selected));
-            let leaks = setters[GS].is_some_and(selected)
-                || (fills && setters[FILL].is_some_and(selected))
-                || (strokes && (setters[STROKE].is_some_and(selected) || line))
-                || (text && (setters[FONT].is_some_and(selected) || text_state));
+            let in_force = |slot: usize| setters[slot].is_some_and(selected);
+            let leaks = !moved_gs.is_empty()
+                || (paint.fills && (in_force(FILL) || in_force(FILL_SPACE)))
+                || (paint.strokes && (in_force(STROKE) || in_force(STROKE_SPACE) || line))
+                || (paint.text && (in_force(FONT) || text_state))
+                // The rendering intent governs every colour conversion; flatness only paths.
+                || (paint.colour && in_force(INTENT))
+                || (paint.path && in_force(FLATNESS))
+                || (paint.all
+                    && (in_force(FILL)
+                        || in_force(FILL_SPACE)
+                        || in_force(STROKE)
+                        || in_force(STROKE_SPACE)
+                        || line
+                        || in_force(INTENT)
+                        || in_force(FLATNESS)
+                        || in_force(FONT)
+                        || text_state));
             if leaks {
                 return true;
+            }
+            if spacing {
+                setters[TEXT[0]] = Some(i);
+                setters[TEXT[1]] = Some(i);
             }
         }
         false
@@ -1086,7 +1176,8 @@ impl Sheet {
             match &level.unit {
                 Unit::Entry(e) => {
                     let first = self.entry_ops[*e];
-                    let frame = frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+                    let frame =
+                        frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
                     let parts = vec![Part::Bytes(self.opening(frame, insert)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())];
                     order.push((first, parts));
                 }
@@ -1153,6 +1244,14 @@ impl Sheet {
         let data = self.data();
 
         for e in 0..self.entries.len() {
+            // A cut in an earlier entry whose bytes were all removed belongs before this entry.
+            if let Some((Place::Offset(at), parts)) = &pending
+                && *at < self.entry_range(e).start
+            {
+                flush(&mut buf, &mut out);
+                out.extend(parts.iter().cloned());
+                pending = None;
+            }
             // A pending insertion goes before this entry even when the entry itself is removed:
             // skipping it would fall through to the append at the end of the page.
             if let Some((Place::Before(at), parts)) = &pending
@@ -1293,7 +1392,13 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let back_floor = sheet.entry_ops.get(back_after).copied().unwrap_or(sheet.ops.len());
     let min_start = selected.iter().map(|l| l.first).min().unwrap_or(0);
     let max_end = selected.iter().map(|l| l.end).max().unwrap_or(0);
-    let selected_op = |i: usize| moved_ranges.iter().any(|r| r.contains(&i));
+    let mut moved_mask = vec![false; sheet.ops.len()];
+    for range in &moved_ranges {
+        if let Some(chosen) = moved_mask.get_mut(range.start.min(range.end)..range.end.min(sheet.ops.len())) {
+            chosen.fill(true);
+        }
+    }
+    let selected_op = |i: usize| moved_mask.get(i).copied().unwrap_or(false);
     let paint_after = |end: usize| sheet.ops.iter().enumerate().skip(end).any(|(_, op)| is_paint(op));
     let paint_before = |start: usize| sheet.ops.iter().enumerate().take(start).skip(back_floor).any(|(_, op)| is_paint(op));
     // Unselectable paint between two members is crossed by moving the group as one.
@@ -1328,24 +1433,17 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
             (op, op)
         }
         Restack::Forward => {
-            // A blocked level (a paragraph sharing its text object, say) can be crossed, as Front
-            // already does; a group whose top member is already last goes to the front.
-            let mut at = last + 1;
-            while matches!(levels.get(at).map(|a| &a.unit), Some(Unit::Blocked(_))) {
-                at += 1;
-            }
-            let op = match levels.get(at) {
+            // A blocked neighbour (a paragraph sharing its text object, say) is crossed like any
+            // other: `place_after` leaves its `BT … ET` and marked content. A group whose top
+            // member is already last goes to the front.
+            let op = match levels.get(last + 1) {
                 Some(anchor) => sheet.place_after(anchor.end, &keep)?,
                 None => sheet.ops.len(),
             };
             (op, op)
         }
         Restack::Backward => {
-            let mut at = first;
-            while at > 0 && matches!(levels.get(at - 1).map(|a| &a.unit), Some(Unit::Blocked(_))) {
-                at -= 1;
-            }
-            let op = match at.checked_sub(1).and_then(|i| levels.get(i)) {
+            let op = match first.checked_sub(1).and_then(|i| levels.get(i)) {
                 Some(anchor) => sheet.place_before(anchor.first, &keep)?,
                 None => sheet.place_before(back_floor, &keep)?,
             };
@@ -1363,9 +1461,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     let mut positions = sheet.frame_positions(&selected);
     positions.insert(insert_op);
     let frames = frames_at(&sheet.ops, &positions)?;
-    let insert_frame = frames
-        .get(&insert_op)
-        .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+    let insert_frame = frames.get(&insert_op).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
     let insert = insert_frame.ctm;
     let same_clip = |a: &Clip, b: &Clip| a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path;
     let names = |frame: &Frame| -> BTreeSet<Vec<u8>> {
@@ -1380,14 +1476,10 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         })
         .collect();
     for start in starts {
-        let source = frames
-            .get(&start)
-            .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+        let source = frames.get(&start).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
         // A clip added between where the object was and where it lands would cut it differently.
         if insert_frame.clips.iter().any(|c| !source.clips.iter().any(|s| same_clip(c, s))) {
-            return Err(EditError::Invalid(
-                "a clip at the new level would cut the moved object; it can't be restacked there".into(),
-            ));
+            return Err(EditError::Invalid("a clip at the new level would cut the moved object; it can't be restacked there".into()));
         }
         // A graphics state at the destination that the source did not have (opacity, say) can't
         // be reset to its default by restating the source state: refuse rather than change it.
