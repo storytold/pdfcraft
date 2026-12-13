@@ -4900,6 +4900,56 @@ fn copied_comments_paste_into_another_document() {
     assert!(h.state().views[1].session.comments.paste.is_some());
 }
 
+/// Copied comments pasted while another page is current land on it at once, where they were on
+/// their own page (#7404); on their own page they would cover the originals, so they hang on the
+/// pointer as before.
+#[test]
+fn copied_comments_paste_onto_another_page_where_they_were() {
+    let mut h = harness(|_| {});
+    let id = h.state().views[0].id;
+    add_two_boxes_and_a_reply(&mut h);
+    {
+        let cv = &mut h.state_mut().views[0].session.comments;
+        cv.select_only((0, 0));
+        cv.toggle((0, 1));
+    }
+    assert!(h.execute("comment.copy"));
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(2);
+    let notice = support::shown_notice(&h);
+    assert!(h.execute("comment.paste"));
+    h.run_steps(2);
+    assert!(h.state().views[0].session.comments.paste.is_none(), "placed at once, not hung on the pointer");
+    assert_ne!(support::shown_notice(&h), notice, "the paste is announced");
+    let annots = h.state().session.get(id).unwrap().info.annotations.clone();
+    let boxes = |page: usize| {
+        let mut rects: Vec<_> = annots.iter().filter(|a| a.page == page && a.in_reply_to.is_none()).map(|a| a.rect).collect();
+        rects.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        rects
+    };
+    let (originals, copies) = (boxes(0), boxes(1));
+    assert_eq!(copies.len(), originals.len(), "{annots:?}");
+    for (o, c) in originals.iter().zip(&copies) {
+        assert!(o.iter().zip(c).all(|(a, b)| (a - b).abs() < 0.01), "the copy {c:?} sits where its original {o:?} does");
+    }
+    assert!(annots.iter().any(|a| a.page == 1 && a.in_reply_to.is_some()), "the reply comes along");
+    let selection = h.state().views[0].session.comments.selection();
+    assert!(selection.len() == 2 && selection.iter().all(|(page, _)| *page == 1), "the copies are selected: {selection:?}");
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Paste comments"));
+    let count = annots.len();
+    h.state_mut().views[0].go_to_page(0);
+    h.run_steps(2);
+    assert!(h.execute("comment.paste"));
+    assert!(h.state().views[0].session.comments.paste.is_some(), "on their own page they wait for a click");
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), count, "nothing placed yet");
+    // Pasting again on another page places the copies there and lets the waiting bundle go, so
+    // the next click adds nothing.
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(2);
+    assert!(h.execute("comment.paste"));
+    assert!(h.state().views[0].session.comments.paste.is_none(), "the waiting bundle is let go");
+}
+
 /// Connected lines (and polygons) finish from the right-click menu too, as other editors do;
 /// the menu also takes the last point back and cancels the drawing.
 #[test]
