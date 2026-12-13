@@ -6810,3 +6810,30 @@ upstream PR `#9753` and fork PR `copoka/pdfcraft#2` carry the same head.
 
 Next: wire `BridgeRoom`/`InlineRoom` into the web shell's room tick, then the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.29: the page's room in the app tick (2026-12-13)
+
+`crates/collab-adapter/src/worker_replica.rs` is the window's edit path over any `RoomWorker`; the
+desktop's `HostedReplica` and the page's new `PageReplica` (`bridge.rs`, `InlineRoom<BridgeRoom<C>>`)
+share it, so a page's `tick(now_ms)` runs the loop and reads the same reports. `DocView` grows
+`attach_page_room`/`page_room` and `has_room`/`with_room_replica`/`can_step` include it, so
+`apply_edit` and `history_step` take the page room's path. `PdfCraftApp::page_room_tick` in
+`room_tick` ticks the page room on the app's clock, feeds `save_conflict` from a refusal, applies a
+peer's edit through the existing `poll_room_edits` cadence, and finishes a Save when its receipt
+arrives; `save_then` sends File › Save (`InPlace`) to the room's commit. `apps/pdfcraft-web` passes
+the `collab` feature through. The wire payload, the 1.13 cabinet contract and the single-user app
+are unchanged; the page's `fetch` cabinet stays craft-cloud's half.
+
+Tests: adapter 117/117 (two pages converge through the bridge, a reconnecting page catches up from
+the tail then the base, a viewer is refused); ui-egui `it` 1740/1740 with `--features collab` (9
+ignored; the new page-room tick/save case). Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`,
+`-j 4`): fmt and `metadata --locked` clean, adapter clippy `-D warnings`, ui-egui clippy with
+`collab`, wasm32 checks of the adapter and `pdfcraft-web --features collab`, `cargo xtask layers`
+40 crates OK. `cargo xtask ci` is 9 of 11, red only on the known environment ones — upstream
+`crates/render/src/text/layout.rs:291` under stable 1.99.1 and the LibreOffice `open_worker` test.
+Drift: `origin/main` `8d72729cf` is `0` behind. `.github` and the `bd573ed6` pin untouched. Truth
+`collab/integration` and the upstream-ready `feat/collab-adapter-projection` carry this head;
+`#9753`/`#9770` and fork PR `copoka/pdfcraft#2` stay mergeable.
+
+Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when
+`craft-libs#8139` lands (still OPEN).

@@ -984,5 +984,36 @@ step (9964 of 9966) with the LibreOffice `open_worker` case and the timing flake
 `full_screen_press_made_during_a_transition_opens_nothing_when_released`, which passes alone. All
 three files are `git diff origin/main` empty, so none is this change.
 
-Next: wire `BridgeRoom`/`InlineRoom` into the web shell's room tick, then the pin move when
+## Increment 1.29: the page's room in the app tick (2026-12-13)
+
+The page's room now runs in the window's own tick. `crates/collab-adapter/src/worker_replica.rs`
+holds the edit path over any `RoomWorker` — the window's copy, the queued submission applied at
+once, a peer's accepted change read off the worker and returned as the window edit, per-user
+undo/redo and the Save answers — so the desktop's `HostedReplica` and the page's `PageReplica`
+share it instead of keeping two copies. `bridge.rs::PageReplica` wraps an
+`InlineRoom<BridgeRoom<C>>` and the shared copy: `tick(now_ms)` runs the page's loop and then reads
+its reports, `attach()` admits a participant to the bridge, and `request_commit`/`take_commits`
+are the Save. `worker.rs` gains `InlineRoom::room_mut` for that admit.
+
+`DocView` grows `page` (feature `collab`, every target): `attach_page_room`, `page_room`,
+`has_room`/`with_room_replica`/`can_step` include it, so `apply_edit` and `history_step` take the
+page room's path exactly as the desktop room's. `PdfCraftApp::page_room_tick` in `room_tick` ticks
+each page room on the app's clock (`input.time`), feeds `save_conflict` from the cabinet's refusal,
+and finishes a Save on the frame its receipt arrives; a peer's edit reaches the window through the
+existing `poll_room_edits` cadence. `save_then` sends File › Save (`InPlace`) to the room's commit
+for pages too, with `PageSave` as the pending continuation. `apps/pdfcraft-web` passes the `collab`
+feature through, so the wasm build carries the same path. The wire payload, the 1.13 cabinet
+contract and the single-user app are unchanged; the page's real cabinet (`fetch`) stays
+`craft-cloud`'s half, as `http.rs` says.
+
+Tests: adapter 117/117 (three new: two pages converge through the bridge — a participant's change is
+the window edit that shows it and the page's edit reaches both peers; a reconnecting page catches up
+from the tail before the commit and from the base after it; a viewer is refused and the window and
+version do not change). ui-egui `it` 1740/1740 with `--features collab` (9 ignored; one new: the
+app's `room_tick` serves a page room — join, the window's edit reaching the participant, the
+participant's note reaching the window, and Save committing to the cabinet). `cargo xtask ci` is 9
+of 11, red only on the known environment clippy (`crates/render/src/text/layout.rs:291`) and the
+LibreOffice `open_worker` test; `.github` and the `bd573ed6` pin untouched.
+
+Next: the page's cabinet over `fetch` (craft-cloud's half) and the pin move when
 `craft-libs#8139` lands (still OPEN).
