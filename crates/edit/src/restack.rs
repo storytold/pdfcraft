@@ -766,8 +766,12 @@ impl Sheet {
         // More moved resources than are tracked: every later paint in this saved state counts as
         // dependent, and `Q` restores the bounded set.
         let mut gs_overflow = false;
+        // A moved operator added to the clipping path (`W`, or text drawn in a clipping mode).
+        // Modes 4-7 add the glyph outlines at `ET` and the clip lasts until the enclosing `Q`
+        // (ISO 32000-2 §9.3.6), so all later paint in the saved state depends on it.
+        let mut moved_clip = false;
         let mut text_mode = 0u8;
-        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool);
+        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool, bool);
         let mut saved: Vec<Saved> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
             let slots: &[usize] = match op.op.as_slice() {
@@ -806,15 +810,16 @@ impl Sheet {
                     &TEXT[5..6]
                 }
                 b"q" => {
-                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow));
+                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow, moved_clip));
                     continue;
                 }
                 b"Q" => {
-                    if let Some((previous, mode, gs, overflow)) = saved.pop() {
+                    if let Some((previous, mode, gs, overflow, clip)) = saved.pop() {
                         setters = previous;
                         text_mode = mode;
                         moved_gs = gs;
                         gs_overflow = overflow;
+                        moved_clip = clip;
                     }
                     continue;
                 }
@@ -829,6 +834,9 @@ impl Sheet {
             // `aw ac string "` sets the word and character spacing as well as showing the string.
             let spacing = op.is("\"");
             if selected(i) {
+                if matches!(op.op.as_slice(), b"W" | b"W*") || (text_mode >= 4 && matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"")) {
+                    moved_clip = true;
+                }
                 if spacing {
                     setters[TEXT[0]] = Some(i);
                     setters[TEXT[1]] = Some(i);
@@ -870,6 +878,7 @@ impl Sheet {
             let text_state = TEXT.iter().any(|slot| setters[*slot].is_some_and(selected));
             let in_force = |slot: usize| setters[slot].is_some_and(selected);
             let leaks = gs_overflow
+                || moved_clip
                 || !moved_gs.is_empty()
                 || (paint.fills && (in_force(FILL) || in_force(FILL_SPACE)))
                 || (paint.strokes && (in_force(STROKE) || in_force(STROKE_SPACE) || line))

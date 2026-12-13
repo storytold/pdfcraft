@@ -486,3 +486,24 @@ fn a_group_with_text_keeps_the_colour_its_member_inherited() {
     restack_objects(&mut doc, 0, &targets, Restack::Front).unwrap();
     assert_eq!(colour(&reopen(&doc)), before);
 }
+
+/// Text drawn in a clipping mode clips the paint after it in the same saved state: moving the
+/// paragraph alone would take that clip away from the picture (it would flood its rectangle).
+#[test]
+fn moving_text_that_clips_later_paint_is_refused() {
+    let mut doc =
+        image_page_with("q BT 4 Tr /F1 12 Tf 50 600 Td (Clip) Tj ET q 200 0 0 100 40 560 cm /Im0 Do Q Q q 200 0 0 100 300 100 cm /Im0 Do Q");
+    let before = page_content_bytes(&doc, 0);
+    let target = target_of_text(&doc, "Clip");
+    let error = restack_object(&mut doc, 0, target, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("colour or graphics state"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// The same paragraph in its own `q … Q` keeps its clip to itself and still moves.
+#[test]
+fn moving_clipping_text_in_its_own_scope_is_allowed() {
+    let mut doc = image_page_with("q BT 4 Tr /F1 12 Tf 50 600 Td (Clip) Tj ET Q q 200 0 0 100 40 560 cm /Im0 Do Q");
+    let target = target_of_text(&doc, "Clip");
+    assert!(restack_object(&mut doc, 0, target, Restack::Front).unwrap());
+}
