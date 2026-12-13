@@ -65,6 +65,12 @@
 //!   daemon's `Joined`/`Accepted`/`Applied`/`Published`/`Refused`/close frames into typed events.
 //!   The socket is the shell's [`ClientTransport`] (a `web-sys` `WebSocket` in the browser, a
 //!   `tungstenite` one in the headless test); the daemon stays the authority on the role.
+//! - [`page_client`] — the page window over that client (increment 1.32):
+//!   [`ClientRoom`](page_client::ClientRoom) holds the window's copy of the room's document, folds
+//!   the join's base and tail and every `Applied` change into it as the window edit that shows it,
+//!   records the publication answers a Save waits for, and reports a closed socket with its
+//!   reason. It is a [`Replica`](replica::Replica), so a viewer is gated before the wire and Undo
+//!   and Redo are new operations.
 //!
 //! Two properties are the whole `Texts` surface here (adapters.md §3): a comment body
 //! (`annotation.set_contents`) and a form-field value (`field.set_value`). Both are edited through
@@ -87,6 +93,7 @@ pub mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 pub mod hub;
+pub mod page_client;
 pub mod presence;
 pub mod replica;
 pub mod room;
@@ -115,6 +122,7 @@ pub use hosted::{HostConfig, HostedReplica, HostedRoom};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};
+pub use page_client::{ClientLink, ClientRoom};
 pub use presence::{PAGE_KIND, PageSelection, Room, RoomPeer};
 pub use replica::{PdfReplica, Replica, Submitted};
 pub use room::{

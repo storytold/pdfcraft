@@ -148,6 +148,15 @@ fn standalone_allowed(from: &str, to: &str) -> bool {
     STANDALONE_DEPS.iter().any(|(f, ok)| *f == short_name(from) && ok.contains(&short_name(to)))
 }
 
+/// Dev-dependency edges that may cross the layer order: the tests need a higher-layer crate the
+/// product graph never sees. The page client's headless test (increment 1.32) starts the real
+/// daemon listener and drives the page window against it.
+const DEV_EDGES: &[(&str, &str)] = &[("ui-egui", "collab-daemon")];
+
+fn dev_edge_allowed(from: &str, to: &str) -> bool {
+    DEV_EDGES.iter().any(|(f, ok)| *f == short_name(from) && *ok == short_name(to))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DepKind {
     Normal,
@@ -215,7 +224,11 @@ fn check_workspace_dep(c: &Crate, class: Class, layer: u8, d: &Dep, out: &mut Ve
         Some(Class::Testkit) => {}
         Some(dc) => {
             let to = dc.layer().unwrap_or(u8::MAX);
-            let ok = to < layer || (to == layer && sideways_allowed(&c.name, &d.name));
+            // A dev-dependency is in the test graph only: the page client's window test
+            // (increment 1.32) drives the real daemon listener behind the app, and the daemon's
+            // layer is the app layer above. It never reaches a published or product graph.
+            let dev_edge = d.kind == DepKind::Dev && dev_edge_allowed(&c.name, &d.name);
+            let ok = to < layer || (to == layer && sideways_allowed(&c.name, &d.name)) || dev_edge;
             if !ok {
                 out.push(Violation::Upward { krate: c.name.clone(), dep: d.name.clone(), from: layer, to: to.min(8), kind: d.kind });
             }
@@ -312,6 +325,14 @@ mod tests {
         // forms -> js must go through the ActionRunner trait, never directly.
         let v = check(&[c("pdfcraft-forms", &[("pdfcraft-js", Normal, true)])]);
         assert!(matches!(v[..], [Violation::Upward { from: 3, to: 3, .. }]));
+    }
+
+    #[test]
+    fn a_listed_dev_edge_crosses_the_layers_but_a_normal_one_does_not() {
+        // The page client's window test starts the real daemon listener; it is a dev-dependency
+        // and never reaches the product graph.
+        assert!(check(&[c("pdfcraft-ui-egui", &[("pdfcraft-collab-daemon", Dev, true)])]).is_empty());
+        assert!(!check(&[c("pdfcraft-ui-egui", &[("pdfcraft-collab-daemon", Normal, true)])]).is_empty());
     }
 
     #[test]

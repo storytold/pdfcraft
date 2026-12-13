@@ -80,6 +80,27 @@ pub trait ClientTransport {
     fn close_reason(&self) -> Option<String>;
 }
 
+/// A boxed transport is a transport: the shell decides the socket at run time (a `web-sys`
+/// `WebSocket` in the browser, a `tungstenite` one in a headless test), and the window holds one
+/// [`RoomClient`](crate::ClientRoom) whichever it was.
+impl<T: ClientTransport + ?Sized> ClientTransport for Box<T> {
+    fn send(&mut self, body: &[u8]) -> Result<(), AdapterError> {
+        (**self).send(body)
+    }
+
+    fn poll(&mut self) -> Result<Option<Vec<u8>>, AdapterError> {
+        (**self).poll()
+    }
+
+    fn status(&self) -> LinkStatus {
+        (**self).status()
+    }
+
+    fn close_reason(&self) -> Option<String> {
+        (**self).close_reason()
+    }
+}
+
 /// The most events one [`pump`](RoomClient::pump) returns before yielding to the frame loop.
 const MAX_EVENTS: usize = 256;
 

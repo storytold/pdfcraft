@@ -214,6 +214,19 @@ impl PresenceView {
         self.set_sync(SyncState::Error(error.into()));
     }
 
+    /// The page's client link changed (increment 1.32): a socket that is opening reads
+    /// `Connecting`, a joined room `Live`, and a closed one the close frame's reason — a revoked
+    /// session names itself there instead of showing a stale `Live`.
+    pub fn set_client_link(&mut self, link: &pdfcraft_collab_adapter::ClientLink) {
+        self.set_sync(match link {
+            pdfcraft_collab_adapter::ClientLink::Connecting => SyncState::Connecting,
+            pdfcraft_collab_adapter::ClientLink::Open => SyncState::Live,
+            pdfcraft_collab_adapter::ClientLink::Down { reason } => {
+                SyncState::Error(reason.clone().unwrap_or_else(|| crate::i18n::t("the room's connection closed").to_owned()))
+            }
+        });
+    }
+
     /// The local reader's page changed. A single-user view ignores it.
     pub fn set_page(&mut self, page: usize) {
         if let Some(me) = &mut self.me {

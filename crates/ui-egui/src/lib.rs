@@ -860,6 +860,11 @@ pub struct PdfCraftApp {
     /// later frame. Empty without the `collab` feature.
     #[cfg(feature = "collab")]
     pub(crate) page_saves: Vec<editing::save::PageSave>,
+    /// The page's client of a room somebody else hosts, from the moment the shell hands it over
+    /// until its join answer lets this window attach it to a document (increment 1.32). A page
+    /// without `?room=` has none, so the single-user app is unchanged.
+    #[cfg(feature = "collab")]
+    pub(crate) page_client: Option<pdfcraft_collab_adapter::ClientRoom>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

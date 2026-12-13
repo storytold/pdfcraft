@@ -54,9 +54,10 @@ pub(crate) struct HostedSave {
     pub(crate) failed: SaveThen,
 }
 
-/// A page room's Save waiting for its inline loop (increment 1.29): the click queued the commit
-/// and returned, and its answer finishes the save on a later frame. The view index names the room
-/// whose answer completes it, in the order the requests were made.
+/// A page room's Save waiting for its inline loop (increment 1.29), or a page client's waiting
+/// for the daemon's publication frame (increment 1.32): the click queued the commit and returned,
+/// and its answer finishes the save on a later frame. The view index names the room whose answer
+/// completes it, in the order the requests were made.
 #[cfg(feature = "collab")]
 pub(crate) struct PageSave {
     pub(crate) view: usize,
@@ -202,6 +203,13 @@ impl PdfCraftApp {
         #[cfg(feature = "collab")]
         if target == SaveTarget::InPlace && self.views.get(index).is_some_and(|view| view.page_room().is_some()) {
             return self.request_page_save(ctx, index, id, after, failed);
+        }
+        // File › Save in a window that follows a room somebody else hosts is that room's commit
+        // (increment 1.32): the client sends the commit and the daemon's publication answers on a
+        // later frame. A viewer may not commit, and a refusal never falls back to writing a file.
+        #[cfg(feature = "collab")]
+        if target == SaveTarget::InPlace && self.views.get(index).is_some_and(|view| view.client_room().is_some()) {
+            return self.request_client_save(ctx, index, id, after, failed);
         }
         // A hosted session's Save is the cabinet's commit, not a file write: the room owns the
         // stored copy, and a version written beside it would leave the room's marker on the
@@ -557,9 +565,42 @@ impl PdfCraftApp {
         false
     }
 
-    /// A page Save's answer, read on a later frame (increment 1.29): the room committed and
-    /// published the base, answered `Idle`, or refused. Runs the pending save's continuation,
-    /// exactly as the desktop's hosted save does.
+    /// The page client's Save (increment 1.32): the client writes the commit and the daemon's
+    /// publication answer arrives on a later frame, exactly as a page room's commit does. A viewer
+    /// may not commit; the click says so and never falls back to writing a file.
+    #[cfg(feature = "collab")]
+    fn request_client_save(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        id: DocId,
+        after: impl FnOnce(&mut Self, &egui::Context) + 'static,
+        failed: impl FnOnce(&mut Self, &egui::Context) + 'static,
+    ) -> bool {
+        let Some(name) = self.session.get(id).map(|document| document.name.clone()) else {
+            failed(self, ctx);
+            return false;
+        };
+        if !self.views.get(index).and_then(|view| view.client_room()).is_some_and(|room| room.may_write()) {
+            self.notify_tr("View only");
+            failed(self, ctx);
+            return false;
+        }
+        let queued = self.views.get_mut(index).and_then(|view| view.client.as_mut()).is_some_and(|room| room.request_commit().is_ok());
+        if !queued {
+            self.notify_tr("The room's Save could not start.");
+            failed(self, ctx);
+            return false;
+        }
+        self.page_saves.push(PageSave { view: index, id, name, after: Box::new(after), failed: Box::new(failed) });
+        ctx.request_repaint();
+        // The click did not write anything yet: the answer finishes the save on a later frame.
+        false
+    }
+
+    /// A page room's or page client's Save answer, read on a later frame (increments 1.29/1.32):
+    /// the room committed and published the base, answered `Idle`, or refused. Runs the pending
+    /// save's continuation, exactly as the desktop's hosted save does.
     #[cfg(feature = "collab")]
     pub(crate) fn finish_page_save(&mut self, ctx: &egui::Context, index: usize, answer: pdfcraft_collab_adapter::SaveAnswer, base: Option<Vec<u8>>) {
         let Some(position) = self.page_saves.iter().position(|save| save.view == index) else { return };
@@ -568,7 +609,10 @@ impl PdfCraftApp {
         if self.session.get(save.id).is_none() {
             return;
         }
-        let published = self.views.get(index).and_then(|view| view.page_room()).is_some_and(|room| room.published());
+        let published = self
+            .views
+            .get(index)
+            .is_some_and(|view| view.page_room().is_some_and(|room| room.published()) || view.client_room().is_some_and(|room| room.published()));
         let id = save.id;
         let finish = |app: &mut Self, bytes: Vec<u8>| app.finish_save(ctx, id, Arc::new(bytes), None);
         match answer {

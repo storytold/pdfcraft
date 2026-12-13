@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use pdfcraft_collab_adapter::client::{ClientTransport, LinkStatus, RoomClient};
-use pdfcraft_collab_adapter::{Access, AdapterError};
+use pdfcraft_collab_adapter::{Access, AdapterError, ClientRoom};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
@@ -139,14 +139,14 @@ impl ClientTransport for WebSocketLink {
     }
 }
 
-/// Open one document's client and join it. The shell ticks the returned client and reads its
-/// [`ClientEvent`](pdfcraft_collab_adapter::ClientEvent)s; a viewer's writes still go on the wire
-/// and the daemon refuses them, so the page never has to be trusted with the role rule.
-pub fn join(url: &str, ticket: &str, role: Access) -> Result<RoomClient<WebSocketLink>, AdapterError> {
+/// Open one document's client and join it. The window ticks the returned room and reads its
+/// [`ClientEvent`](pdfcraft_collab_adapter::ClientEvent)s; a viewer's writes are gated in the room
+/// before the wire and the daemon refuses them again, so the page never has to be trusted with the
+/// role rule.
+pub fn join(url: &str, ticket: &str, role: Access, name: &str, actor: &str) -> Result<ClientRoom, AdapterError> {
     let link = WebSocketLink::connect(url, ticket)?;
-    let mut client = RoomClient::new(link, role);
-    client.join()?;
-    Ok(client)
+    let client = RoomClient::new(Box::new(link) as Box<dyn ClientTransport>, role);
+    ClientRoom::new(client, name, actor)
 }
 
 /// Map a ticket's role name to the interface's gate, for a shell that learned it from the cabinet.
@@ -158,60 +158,31 @@ pub fn role_of(name: &str) -> Access {
     }
 }
 
-/// Start the page's room when the shell was opened with `?room=<ws-url>`. The ticket comes from
+/// Build the page's room when the shell was opened with `?room=<ws-url>`. The ticket comes from
 /// the URL fragment (`#ticket=<jwt>&role=<role>`), which browsers never put in the request line or
 /// a server log; a page that learns it from the cabinet can call [`join`] itself instead.
 ///
-/// Returns whether a room was started. The client's events are logged and repaint is left to the
-/// window: the window integration that draws them is the next increment.
-pub fn attach_from_window() -> bool {
-    let Some(url) = query_param("room") else { return false };
+/// The window owns the returned room: `room_tick` ticks it, the join answer opens the room's
+/// document (or matches the one already open), and every change after it is applied to the window
+/// without a reload. The document comes from the room, so a page with `?room=` does not also fetch
+/// `?file=`; `?name=` names the tab.
+pub fn client_from_window() -> Option<pdfcraft_collab_adapter::ClientRoom> {
+    let url = query_param("room")?;
     let Some(ticket) = fragment_param("ticket").or_else(|| query_param("ticket")) else {
         eframe::web_sys::console::warn_1(&"PdfCraft: ?room= needs a cabinet ticket in #ticket=<jwt>".into());
-        return false;
+        return None;
     };
     let role = role_of(&query_param("role").unwrap_or_default());
-    match join(&url, &ticket, role) {
-        Ok(client) => {
-            wasm_bindgen_futures::spawn_local(pump(client));
-            true
-        }
+    let name = query_param("name").unwrap_or_else(|| "room.pdf".to_owned());
+    let actor = query_param("author").filter(|author| !author.trim().is_empty()).unwrap_or_else(|| "page".to_owned());
+    match join(&url, &ticket, role, &name, &actor) {
+        Ok(room) => Some(room),
         Err(error) => {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: the room did not open: {error}").into());
-            false
+            None
         }
     }
 }
-
-/// Read the room's events on a browser timer: a page without a 60 Hz repaint still joins, catches
-/// up and sees the room's answers.
-async fn pump(mut client: RoomClient<WebSocketLink>) {
-    loop {
-        let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-            if let Some(window) = web_sys::window() {
-                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ROOM_TICK_MS);
-            }
-        });
-        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-        match client.pump() {
-            Ok(events) => {
-                for event in events {
-                    eframe::web_sys::console::log_1(&format!("PdfCraft room: {event:?}").into());
-                    if let pdfcraft_collab_adapter::ClientEvent::Closed { reason } = event {
-                        eframe::web_sys::console::warn_1(&format!("PdfCraft room closed: {reason:?}").into());
-                    }
-                }
-            }
-            Err(error) => eframe::web_sys::console::warn_1(&format!("PdfCraft room: {error}").into()),
-        }
-        if !client.is_open() && !client.is_connecting() {
-            break;
-        }
-    }
-}
-
-/// How often the page reads the room's frames when the window is not repainting.
-const ROOM_TICK_MS: i32 = 100;
 
 fn query_param(key: &str) -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;

@@ -201,6 +201,12 @@ pub struct DocView {
     /// through it first. `None` for a single-user document and for the desktop's socket room.
     #[cfg(feature = "collab")]
     pub(crate) page: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
+    /// The page's client of a room somebody else hosts (increment 1.32): the joined
+    /// [`pdfcraft_collab_adapter::ClientRoom`] the web shell attached. `room_tick` ticks it, a
+    /// peer's `Applied` change becomes the window edit that shows it, and File › Save is the
+    /// room's commit. `None` for a single-user document and for the desktop's socket room.
+    #[cfg(feature = "collab")]
+    pub(crate) client: Option<pdfcraft_collab_adapter::ClientRoom>,
     /// Frames since the replica last read what the relay accepted; the in-process relay has no
     /// push channel, so the app probes on a slower cadence than presence.
     pub(crate) replica_ticks: u8,
@@ -681,6 +687,10 @@ impl DocView {
         if self.page.is_some() {
             return true;
         }
+        #[cfg(feature = "collab")]
+        if self.client.is_some() {
+            return true;
+        }
         false
     }
 
@@ -699,6 +709,10 @@ impl DocView {
         if let Some(page) = self.page.as_mut() {
             return Some(edit(page));
         }
+        #[cfg(feature = "collab")]
+        if let Some(client) = self.client.as_mut() {
+            return Some(edit(client));
+        }
         None
     }
 
@@ -714,6 +728,10 @@ impl DocView {
         #[cfg(feature = "collab")]
         if let Some(page) = self.page.as_ref() {
             return if undo { pdfcraft_collab_adapter::Replica::can_undo(page) } else { pdfcraft_collab_adapter::Replica::can_redo(page) };
+        }
+        #[cfg(feature = "collab")]
+        if let Some(client) = self.client.as_ref() {
+            return if undo { pdfcraft_collab_adapter::Replica::can_undo(client) } else { pdfcraft_collab_adapter::Replica::can_redo(client) };
         }
         false
     }
@@ -755,6 +773,23 @@ impl DocView {
     #[cfg(feature = "collab")]
     pub fn page_room(&self) -> Option<&pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>> {
         self.page.as_ref()
+    }
+
+    /// Attach the page's client of a room somebody else hosts (increment 1.32): the web shell
+    /// hands the joined client, `room_tick` ticks it, a peer's change becomes the window edit that
+    /// shows it, and File › Save is the room's commit. The participants row shows the role the
+    /// page was opened with and the socket's state; a single-user document keeps its empty row.
+    #[cfg(feature = "collab")]
+    pub fn attach_client(&mut self, room: pdfcraft_collab_adapter::ClientRoom) {
+        let role = crate::presence::role_of(room.role());
+        self.presence = crate::presence::PresenceView::join(room.actor().to_owned(), role);
+        self.client = Some(room);
+    }
+
+    /// The client room this window follows, when the page attached one.
+    #[cfg(feature = "collab")]
+    pub fn client_room(&self) -> Option<&pdfcraft_collab_adapter::ClientRoom> {
+        self.client.as_ref()
     }
 
     /// The cabinet's last `409` for this session's Save: the room is dirty and the cabinet holds
@@ -819,6 +854,8 @@ impl DocView {
             hosted: None,
             #[cfg(feature = "collab")]
             page: None,
+            #[cfg(feature = "collab")]
+            client: None,
             replica_ticks: 0,
             save_conflict: None,
             save_ticks: 0,

@@ -15,10 +15,13 @@ mod room;
 fn main() {
     use std::sync::Arc;
 
-    // The page's room (increment 1.31): `?room=<ws-url>` with the cabinet ticket in the fragment
-    // joins the daemon; without it the page is the single-user editor it always was.
+    // The page's room (increments 1.31–1.32): `?room=<ws-url>` with the cabinet ticket in the
+    // fragment joins the daemon and the window draws its events; without it the page is the
+    // single-user editor it always was.
     #[cfg(feature = "collab")]
-    room::attach_from_window();
+    let room = room::client_from_window();
+    #[cfg(feature = "collab")]
+    let has_room = room.is_some();
 
     use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
 
@@ -29,7 +32,7 @@ fn main() {
             .start(
                 canvas,
                 options,
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
                     let settings = pdfcraft_ui_egui::settings::open();
                     install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
@@ -64,12 +67,24 @@ fn main() {
                     app.renderer = Some("WebGL (glow)".to_owned());
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);
+                    // The room the page joined (increment 1.32): `room_tick` ticks it and attaches
+                    // it to the document the join answer names.
+                    #[cfg(feature = "collab")]
+                    if let Some(room) = room {
+                        app.attach_page_client(room);
+                    }
                     // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
                     if query_flag("embedded") {
                         app.embedded = true;
                     }
-                    // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
-                    if let Some(url) = query_param("file") {
+                    // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled). A page
+                    // with `?room=` takes its document from the room's committed base instead, so
+                    // the two cannot open the room's file twice.
+                    #[cfg(feature = "collab")]
+                    let file_url = if has_room { None } else { query_param("file") };
+                    #[cfg(not(feature = "collab"))]
+                    let file_url = query_param("file");
+                    if let Some(url) = file_url {
                         let opens = opens.clone();
                         let ctx = cc.egui_ctx.clone();
                         wasm_bindgen_futures::spawn_local(async move {
