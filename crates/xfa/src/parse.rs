@@ -26,41 +26,19 @@ const MAX_TEXT: usize = 1 << 20;
 /// which `next_area` walks before starting a new page, costs time quadratic in the paragraphs.
 const MAX_CONTENT_AREAS: usize = 128;
 
-/// Parse a measurement `s` such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points, scaling a
-/// bare number (no unit) by `bare_scale`. `None` for anything else (including `em` and `%`).
-fn parse_measure(s: &str, bare_scale: f64) -> Option<f64> {
-    let s = s.trim();
-    let split = s.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(s.len());
-    let (num, unit) = s.split_at(split);
-    let v: f64 = num.trim().parse().ok()?;
-    if !v.is_finite() {
-        return None;
-    }
-    let k = match unit.trim() {
-        "" => bare_scale,
-        "pt" => 1.0,
-        "mm" => 72.0 / 25.4,
-        "cm" => 72.0 / 2.54,
-        "in" => 72.0,
-        "px" => 0.75,
-        "pc" => 12.0,
-        _ => return None,
-    };
-    Some((v * k).clamp(-100_000.0, 100_000.0))
-}
-
 /// Parse an XFA template measurement such as `12.7mm`, `72pt`, `1in`, `2.54cm` into points.
 /// Per XFA 3.3 §Measurements (p. 36–38), a bare number with no unit means inches (`72pt`).
-/// `None` for anything else (including `em` and `%`).
+/// `None` for anything else (including `em` and `%`). The rule lives in
+/// [`crate::prop_rules::measure`], which script writes are checked with too.
 pub fn measure(s: &str) -> Option<f64> {
-    parse_measure(s, 72.0)
+    crate::prop_rules::measure(s)
 }
 
 /// Parse a rich-text XHTML/CSS measurement (such as `font-size`) into points. Unlike XFA
 /// template attributes, a bare number with no unit is treated as points (`1pt`). `None` for
 /// anything else (including `em` and `%`).
 pub(crate) fn measure_css(s: &str) -> Option<f64> {
-    parse_measure(s, 1.0)
+    crate::prop_rules::measure_css(s)
 }
 
 /// The attribute `name` of `n` read as a measurement in points (see [`measure`]); `None`
@@ -281,6 +259,8 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
         traversal: parse_traversal(child(n, "traversal")),
+        // Numbered once the whole template is read ([`crate::numbering`]).
+        som_index: 0,
     }
 }
 
@@ -338,9 +318,9 @@ pub const MAX_OBJECT_PROPS: usize = 256;
 /// designer's field holds well under 2 KiB.
 pub const MAX_OBJECT_PROP_BYTES: usize = 16 << 10;
 /// Deepest property element kept below an object (`ui > textEdit > border > edge > color` is 5).
-const MAX_PROP_DEPTH: usize = 8;
+pub(crate) const MAX_PROP_DEPTH: usize = 8;
 /// Most attributes kept on one element.
-const MAX_PROP_ATTRS: usize = 64;
+pub(crate) const MAX_PROP_ATTRS: usize = 64;
 /// Longest validation or calculation script kept for scripts to read, in bytes: the script
 /// engine's own limit on a script (`pdfcraft_js`'s `MAX_SCRIPT_BYTES`), past which it would not run anyway.
 const MAX_VALIDATE_SCRIPT_BYTES: usize = 256 * 1024;
@@ -389,7 +369,7 @@ impl PropBudget {
 /// shown list and the saved values (XFA 3.3 p. 726, `<items/> [0..2]`), the two the field's own
 /// lists are read from. Forms do carry more (one public form has a third, empty, saved list);
 /// any further one is kept as an ordinary property, every entry charged to the object's budget.
-const MAX_ITEM_LISTS: usize = 2;
+pub(crate) const MAX_ITEM_LISTS: usize = 2;
 
 /// An `<items>` element (XFA 3.3 p. 758) as scripts read it: its attributes and its entries,
 /// each with its tag and text, as the choice list or check button shows them ([`parse_items`]:
@@ -541,7 +521,7 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     if b.cut && !warnings.iter().any(|w| w == PROPS_CUT_WARNING) {
         warnings.push(PROPS_CUT_WARNING.into());
     }
-    Props { attrs, elements: out }
+    Props { attrs, elements: out, cut: b.cut }
 }
 
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
@@ -794,6 +774,91 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
     (shown, saved)
 }
 
+/// The trimmed text of the `inner` child of `n`'s `outer` child (`<ui><picture>`), when it has any.
+fn inner_text(n: XmlNode, outer: &str, inner: &str) -> Option<String> {
+    child(n, outer).and_then(|o| child(o, inner)).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// A field's character limit: `value/text@maxChars`, or `exData@maxLength` (XFA 3.3, a limit
+/// excluding markup; -1 is unlimited). Zero and unreadable values set none, the existing
+/// convention of generated form fields.
+fn max_chars_of(value_el: Option<XmlNode>) -> Option<usize> {
+    value_el
+        .and_then(|v| child(v, "text"))
+        .and_then(|t| t.attribute("maxChars"))
+        .and_then(|m| m.trim().parse::<usize>().ok())
+        .or_else(|| value_el.and_then(|v| child(v, "exData")).and_then(|e| e.attribute("maxLength")).and_then(|m| m.trim().parse::<usize>().ok()))
+        .filter(|m| *m > 0)
+}
+
+/// The message a failed validation script shows: the validation's text named `scriptTest`, else
+/// its first text.
+fn validate_message_of(validate_el: Option<XmlNode>) -> Option<String> {
+    validate_el
+        .and_then(|v| child(v, "message"))
+        .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
+        .map(text_of)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+}
+
+/// A field's validation script, unless its `scriptTest` is `disabled` ("Do not perform this
+/// test", XFA 3.3 p. 881).
+fn validate_script_of(validate_el: Option<XmlNode>) -> Option<Script> {
+    let v = validate_el?;
+    if v.attribute("scriptTest").map(str::trim) == Some("disabled") {
+        return None;
+    }
+    child(v, "script").map(|s| parse_script(s, "validate"))
+}
+
+/// Read again what a script's property changes affect: `x` is an element holding the object's
+/// property elements as they now are (see [`crate::restyle`]), and `touched` says which property
+/// elements the changes were under (`assist`, `validate`, …). Only what those properties give
+/// the object's field is read again, by the same functions that read the template, so the
+/// object stays as the template laid it out in everything else: a field's tooltip (`assist`),
+/// character limit (`value`), data picture (`bind`) and validation (`validate`: required, its
+/// message, its script test turned off or on), an exclusion group's tooltip and whether it
+/// must be answered. None of them moves anything on the page.
+pub(crate) fn restyle_from(node: &mut Node, x: XmlNode, touched: &dyn Fn(&str) -> bool) {
+    match node {
+        Node::Field(f) => {
+            if touched("value") {
+                f.max_chars = max_chars_of(child(x, "value"));
+            }
+            if touched("assist") {
+                f.tooltip = inner_text(x, "assist", "toolTip");
+            }
+            if touched("bind") {
+                f.data_picture = inner_text(x, "bind", "picture");
+            }
+            if touched("validate") {
+                let v = child(x, "validate");
+                f.required = must_be_filled(v);
+                f.validate_message = validate_message_of(v);
+                // The script stays as the template gives it (the copy here may be cut short): a
+                // test turned off sets it aside, and one turned on again takes it back.
+                if v.and_then(|v| v.attribute("scriptTest")).map(str::trim) == Some("disabled") {
+                    if let Some(s) = f.validate.take() {
+                        f.validate_off = Some(s);
+                    }
+                } else if f.validate.is_none() {
+                    f.validate = f.validate_off.take();
+                }
+            }
+        }
+        Node::ExclGroup(g) => {
+            if touched("assist") {
+                g.tooltip = inner_text(x, "assist", "toolTip");
+            }
+            if touched("validate") {
+                g.required = must_be_filled(child(x, "validate"));
+            }
+        }
+        Node::Subform(_) | Node::Area(_) | Node::Draw(_) => {}
+    }
+}
+
 /// A `<field>` element as the model's [`Field`]: its widget kind, caption, value, items,
 /// pictures (edit and data), scripts and access.
 fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
@@ -813,14 +878,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         Some(_) => Ui::Unknown,
     };
     let value_el = child(n, "value");
-    let max_chars = value_el
-        .and_then(|v| child(v, "text"))
-        .and_then(|t| t.attribute("maxChars"))
-        .and_then(|m| m.trim().parse::<usize>().ok())
-        // XFA 3.3, exData/maxLength: a character limit excluding markup; -1 is unlimited.
-        .or_else(|| value_el.and_then(|v| child(v, "exData")).and_then(|e| e.attribute("maxLength")).and_then(|m| m.trim().parse::<usize>().ok()))
-        // Preserve the existing zero/unbounded convention of generated form fields.
-        .filter(|m| *m > 0);
+    let max_chars = max_chars_of(value_el);
     let scripts = parse_events(n);
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
@@ -839,12 +897,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     };
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
-    let validate_message = validate_el
-        .and_then(|v| child(v, "message"))
-        .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
-        .map(text_of)
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty());
+    let validate_message = validate_message_of(validate_el);
     Field {
         common: parse_common(n, warnings),
         ui: kind,
@@ -860,7 +913,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         item_values,
         choice,
         max_chars,
-        tooltip: child(n, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        tooltip: inner_text(n, "assist", "toolTip"),
         access: match n.attribute("access") {
             Some("readOnly") => Access::ReadOnly,
             Some("protected") => Access::Protected,
@@ -868,12 +921,16 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
             _ => Access::Open,
         },
         picture: ui.and_then(|u| child(u, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
-        data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        data_picture: inner_text(n, "bind", "picture"),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
-        validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
+        validate: validate_script_of(validate_el),
+        validate_off: validate_el
+            .filter(|v| v.attribute("scriptTest").map(str::trim) == Some("disabled"))
+            .and_then(|v| child(v, "script"))
+            .map(|s| parse_script(s, "validate")),
         validate_message,
         required: must_be_filled(validate_el),
         numeric,
@@ -1090,7 +1147,7 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             common: parse_common(c, warnings),
             layout: Layout::parse(c.attribute("layout")),
             fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
-            tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+            tooltip: inner_text(c, "assist", "toolTip"),
             scripts: parse_events(c),
             required: must_be_filled(child(c, "validate")),
         })),
@@ -1383,19 +1440,32 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         }
         apply_saved_state(&mut root_sf.children, saved_root, 0);
     }
+    crate::numbering::number(&mut root_sf);
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
-    let paths = crate::data::fields_with_ids(&tpl)
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        cache: Default::default(),
+        owners: Default::default(),
+        numbered_by_container: false,
+    };
+    tpl.embedded_paths = embedded_paths(&tpl);
+    Ok((tpl, warnings))
+}
+
+/// The data paths of the fields rich text embeds ([`Template::embedded_paths`]), by name alone.
+pub(crate) fn embedded_paths(tpl: &Template) -> std::collections::BTreeSet<Vec<String>> {
+    crate::data::fields_with_ids(tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, _)| crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect())
-        .collect();
-    tpl.embedded_paths = paths;
-    Ok((tpl, warnings))
+        .map(|(_, som, _)| crate::data::data_path(tpl, &som).into_iter().map(|(name, _)| name).collect())
+        .collect()
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {

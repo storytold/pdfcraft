@@ -5106,16 +5106,6 @@ fn strip_marks_document_as_requiring_full_save() {
     assert!(doc.full_save_required(), "stripping XFA packets must require a full save to prevent data exposure in incremental saves");
 }
 
-#[test]
-fn som_indices_count_earlier_same_named_siblings() {
-    let draw = |name: Option<&str>| {
-        Node::Draw(Box::new(Draw { common: Common { name: name.map(str::to_string), ..Default::default() }, ..Default::default() }))
-    };
-    let children = [draw(Some("a")), draw(Some("b")), draw(Some("a")), draw(None), draw(Some("a")), draw(Some("b"))];
-    let sibs = SomIndices::of(&children);
-    assert_eq!((0..=children.len()).map(|i| sibs.at(i)).collect::<Vec<_>>(), [0, 0, 1, 0, 2, 1, 0]);
-}
-
 /// A TIFF is drawn as viewers show it, turned by its Orientation tag: a 2 × 1 picture (red,
 /// blue) tagged 6 (turn 90° clockwise) is 1 × 2, red above blue, in layout and in the PDF.
 #[test]
@@ -8743,6 +8733,140 @@ two"
         let before = tree.clone();
         tree.apply(&DataOp::Value { path: path.clone(), text: "millet".into() });
         assert_eq!(tree, before, "{structured}");
+    }
+}
+
+/// Which SOM paths more than one object of the form has or may have ([`crate::som_is_shared`]):
+/// two unnamed fields or exclusion groups of one container (`field[0]`, `group[0]`), a field
+/// named `field` beside an unnamed one, unnamed buttons of one group, the content of an unnamed
+/// subform that occurs twice (each instance names it as the first does), a repeating subform's
+/// second instance and a same-named subform after it (both `row[1]`) with what they hold, and
+/// what two page areas of one name hold. Not shared: a lone unnamed object, a repeating
+/// subform's later instance that nothing else is numbered as, a named subform holding an unnamed
+/// one (which takes its path), and same-named objects in unnamed subforms of one container,
+/// which count up through them (XFA 3.3 p. 95; form 052's `verified` subforms, each in an
+/// unnamed subform). The answer agrees with the live form's paths: every path its objects own
+/// (not taken from their parent) is shared exactly when more than one owns it.
+#[test]
+fn som_paths_several_objects_share_are_told() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet>
+  <pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/>
+   <field x="1in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field><field x="3in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field><field name="pn" x="5in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field></pageArea>
+  <pageArea><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/>
+   <field x="1in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field><field x="3in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field><field name="pn" x="5in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field></pageArea>
+  <pageArea name="q"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/>
+   <field x="1in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field><field name="pn" x="5in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field></pageArea>
+  <pageArea name="q"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/>
+   <field x="1in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field><field name="pn" x="5in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui></field></pageArea>
+ </pageSet>
+ <subform name="two" layout="tb">
+  <field name="named" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <exclGroup><field w="1in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer></items></field></exclGroup>
+  <exclGroup><field w="1in" h="0.3in"><ui><checkButton/></ui><items><integer>2</integer></items></field></exclGroup>
+ </subform>
+ <subform name="one" layout="tb">
+  <field w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <exclGroup name="g"><field w="1in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer></items></field><field name="b" w="1in" h="0.3in"><ui><checkButton/></ui><items><integer>2</integer></items></field></exclGroup>
+  <exclGroup name="h"><field w="1in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer></items></field><field w="1in" h="0.3in"><ui><checkButton/></ui><items><integer>2</integer></items></field></exclGroup>
+ </subform>
+ <subform name="literal" layout="tb">
+  <field name="field" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+ <subform name="nested" layout="tb">
+  <field name="x" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <subform layout="tb"><field name="x" w="2in" h="0.3in"><ui><textEdit/></ui></field><field name="y" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ </subform>
+ <subform name="rows" layout="tb">
+  <subform name="row" layout="tb"><occur min="3" max="-1" initial="3"/><field name="item" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ </subform>
+ <subform name="twice" layout="tb">
+  <subform layout="tb"><occur min="2" max="2" initial="2"/><field name="a" w="2in" h="0.3in"><ui><textEdit/></ui></field><field w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ </subform>
+ <subform name="rows2" layout="tb">
+  <subform name="row" layout="tb"><occur min="2" max="-1" initial="2"/><field name="item" w="2in" h="0.3in"><ui><textEdit/></ui></field><field w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+  <subform name="row" layout="tb"><field name="item" w="2in" h="0.3in"><ui><textEdit/></ui></field><field w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ </subform>
+ <subform name="tax" layout="tb">
+  <subform layout="tb"><subform name="verified" layout="tb"><field name="yes" w="1in" h="0.3in"><ui><checkButton/></ui></field><field name="no" w="1in" h="0.3in"><ui><checkButton/></ui></field></subform></subform>
+  <subform layout="tb"><subform name="verified" layout="tb"><field name="yes" w="1in" h="0.3in"><ui><checkButton/></ui></field><field name="no" w="1in" h="0.3in"><ui><checkButton/></ui></field></subform></subform>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let shared = |som: &str| crate::som_is_shared(&tpl, som);
+    for som in [
+        "form[0].two[0].field[0]",
+        "form[0].two[0].group[0]",
+        "form[0].two[0].group[0].field[0]",
+        "form[0].one[0].h[0].field[0]",
+        "form[0].literal[0].field[0]",
+        "form[0].twice[0].field[0]",
+        "form[0].rows2[0].row[1].field[0]",
+        "form[0].rows2[0].row[1].item[0]",
+        "form[0].rows2[0].row[1]",
+        "form[0].twice[0].a[0]",
+        "p[0].field[0]",
+        "#pageArea[1].field[0]",
+        "q[0].field[0]",
+        "q[0].pn[0]",
+        "q[0]",
+    ] {
+        assert!(shared(som), "{som}");
+    }
+    for som in [
+        "form[0]",
+        "form[0].two[0]",
+        "form[0].two[0].named[0]",
+        "form[0].one[0].field[0]",
+        "form[0].one[0].g[0].field[0]",
+        "form[0].one[0].g[0].b[0]",
+        "form[0].nested[0]",
+        "form[0].nested[0].x[0]",
+        "form[0].nested[0].x[1]",
+        "form[0].nested[0].y[0]",
+        "form[0].rows[0].row[2].item[0]",
+        "form[0].rows[0].row[7].item[0]",
+        "form[0].rows2[0].row[0]",
+        "form[0].rows2[0].row[0].field[0]",
+        "form[0].rows2[0].row[2].item[0]",
+        "form[0].tax[0].verified[0]",
+        "form[0].tax[0].verified[0].yes[0]",
+        "form[0].tax[0].verified[1]",
+        "form[0].tax[0].verified[1].no[0]",
+        "p[0].pn[0]",
+        "#pageArea[1].pn[0]",
+        "#pageArea[7].field[0]",
+        "#pageArea[1]",
+        "p[0]",
+        "form[0].nowhere[0].field[0]",
+        "elsewhere[0].field[0]",
+        "",
+    ] {
+        assert!(!shared(som), "{som}");
+    }
+    // Against the live form's own paths, page areas' content included.
+    let live = crate::form_tree(&tpl, None, &crate::Overrides::default());
+    let mut owners: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    fn walk(n: &crate::FormNode, parent: &str, owners: &mut std::collections::HashMap<String, usize>) {
+        if n.som != parent {
+            *owners.entry(n.som.clone()).or_default() += 1;
+        }
+        n.children.iter().for_each(|c| walk(c, &n.som, owners));
+    }
+    walk(&live.root, "", &mut owners);
+    assert!(owners.len() > 30, "{owners:?}");
+    assert!(owners.values().any(|&n| n > 1), "{owners:?}");
+    for (som, &n) in &owners {
+        assert_eq!(shared(som), n > 1, "{som}: {n} owner(s)");
     }
 }
 
