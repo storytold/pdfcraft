@@ -37,15 +37,25 @@
 //! the ragged margin and no taller than the side, which a scanned frame's own faint outer
 //! column also looks like: that stroke is taken for the frame's edge and goes with it.
 //! A shadowed checkbox, a thick top and right edge with a thin left and bottom (one of the
-//! checkbox glyphs a word processor offers), is matched only where its top stroke starts
-//! clean. Where the top-left corner tapers, the ink runs on the stroke's first rows are
-//! short, the first row long enough to be a top lies two or three rows into the stroke, and
-//! the test for paper above it sees the stroke's own upper rows; where the right edge is
-//! thicker than the rim the top's measured stroke sets (the rows under the run taken for the
-//! top, plus the ragged margin), it is deep ink against the side's middle and reads as a
-//! glyph. Such a box is left as it is and read as before (two of the nine on a reviewer's
-//! scanned form were erased, the rest left whole); the glyph is to be matched as a shape of
-//! its own in a later change.
+//! checkbox glyphs a word processor offers), is a checkbox too. Where its top-left corner
+//! tapers, the runs on the stroke's first rows stop short of the left side, and the first run
+//! whose end reaches it lies two or three rows into the stroke, so the rows above a run that
+//! are ink over [`STROKE_ROW`] of it, and run no further than it past the ragged margin, are
+//! the same stroke, and the top is found by walking up through them: the test for paper
+//! above, the stroke's thickness, the sides and the square itself are taken from the stroke's
+//! own top row. A row that runs on past the run, a rule or a neighbour the box is glued to,
+//! stops the walk, and that box is left as before. The paper beside the square is counted
+//! over the rows between the strokes, since a thick top's corner overshoots the side by a
+//! column on every row of the stroke. Where the right side or the bottom is thicker than the
+//! frame's rim (the top's stroke plus the ragged margin), its deep ink is the side's shadow
+//! and not a glyph when it runs to the same depth from corner to corner, the side solid at
+//! both corners, with nothing leaving it ([`Page::shadows`]): a glyph's stem is left by its
+//! bars or bowl, a label's stem glued to a side leaves a corner open, and a stem shorter than
+//! the side is missing under the top stroke. The shadow goes with the frame. The top's
+//! thickness is the frame's own and the left side carries no shadow, so a bold glyph's stem
+//! flush with the left side is deep ink still. A shadow that starts below the top corner or
+//! right of the left one, as the classic glyph draws its offset shadow, is no band from corner
+//! to corner, and that box is left as it is.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! squares as they are.
 
@@ -71,6 +81,12 @@ const INSIDE_INK_MAX: usize = 50;
 /// margin) for the side to be the shape's edge: a letter's bowl bulges past the row where it
 /// is widest, a square's stroke is its edge.
 const OUTSIDE_INK_MAX: usize = 10;
+/// The least ink, in percent of a top run's columns, on a row above the run for that row to be
+/// the same stroke, which the run then lies inside: on a shadowed checkbox's thick top the
+/// corner tapers a column a row, so the rows above the first run whose end reaches the left
+/// side are 89 to 100 % ink over it and the faint row above the stroke 27 to 35 % (Wilboc85's
+/// CERFA scan at 300 dpi on #9600, eight boxes of 26 to 27 px).
+const STROKE_ROW: usize = 80;
 /// The paper beside a checkbox, on both sides, in word heights: a letter sits at letter
 /// spacing from its neighbours, a fifth of a word height or less, where a form's checkbox has a
 /// millimetre of paper beside it (a third of a word height beside 10 pt lettering, more beside
@@ -372,13 +388,20 @@ impl Page<'_> {
     /// drawn to the frame is a diagonal or a slant with a short upright share, or runs out of
     /// the square. Measured on the #9600 pages at 150 to 300 dpi, a digit or letter in a tight
     /// frame has 0 to 22 % of its ink past the rim on diagonals and 53 to 100 % upright; a tick
-    /// 41 to 77 % on diagonals and 13 to 24 % upright; a cross 85 to 100 % on diagonals.
+    /// 41 to 77 % on diagonals and 13 to 24 % upright; a cross 85 to 100 % on diagonals. A
+    /// right side's or the bottom's own thickening past the rim, a shadowed checkbox's shadow
+    /// ([`Page::shadows`]), is the frame's and is taken out before the ink is judged.
     fn frames_a_glyph(&self, square: &Square, joined: &Joined) -> bool {
         if joined.escaped {
             return false;
         }
         let rim = square.thick + RAGGED;
         let deep: Vec<(usize, usize)> = joined.pixels.iter().copied().filter(|&(x, y)| square.inner(x, y, rim)).collect();
+        if deep.is_empty() {
+            return false;
+        }
+        let shadows = self.shadows(square, rim);
+        let deep: Vec<(usize, usize)> = deep.into_iter().filter(|p| !shadows.contains(p)).collect();
         if deep.is_empty() {
             return false;
         }
@@ -412,6 +435,92 @@ impl Page<'_> {
         }
         let (diagonal, upright) = self.strokes(&deep, w.max(h));
         diagonal * 100 < deep.len() * DIAGONAL_SHARE && upright >= diagonal
+    }
+
+    /// The deep ink against a square's sides that is a side's own thickening and not a glyph
+    /// the frame runs through: the shadow of a shadowed checkbox glyph (a thick right and
+    /// bottom edge, or top and right, over a thin frame) where it is thicker than the frame's
+    /// rim. Along a side, over every row between the top and bottom strokes (every column
+    /// between the left and right sides, for the top and bottom), ink runs inward from the
+    /// rim's inner edge to the same depth to within [`RAGGED`], the [`RAGGED`] rows at each
+    /// end excepted as ragged corners and the rows beyond them at the far end allowed deeper
+    /// where this side's shadow runs into the other's, over no more than that side's own
+    /// depth; the side is solid at both corners, with ink in its outer [`RAGGED`] + 1 columns
+    /// on every row of the top stroke and of the bottom stroke; and none of the band lies on
+    /// a diagonal stroke. A glyph's stem against a side is deeper on the rows where its bars,
+    /// bowl or flag leave it, a stem shorter than the side is missing from the rows under the
+    /// top stroke or over the bottom one, a label's stem glued to a side leaves the corner
+    /// above or below it open, and a cross or a tick meets a side over part of its length (a
+    /// glyph in its middle half, [`Page::frames_a_glyph`]), where a side's thickening is the
+    /// same from corner to corner. Only the right side and the bottom carry a shadow, the
+    /// sides the glyphs in use thicken: the top's thickness is the frame's own, measured as
+    /// `thick`, and a bold glyph's stem flush with the left side, with its bar flush with the
+    /// bottom, would be two bands otherwise, each excusing the other at the corner. The band's
+    /// depth is the median over its rows. Measured on
+    /// Wilboc85's CERFA scan at 300 dpi (#9600): a 5 px right edge over a top measured at 2 px
+    /// (a rim of 4) ran 16 deep pixels, one deep, down all 16 rows of the side's inner length,
+    /// every one upright, and the glyph rule took them for a digit's stem.
+    fn shadows(&self, square: &Square, rim: usize) -> std::collections::HashSet<(usize, usize)> {
+        let (w, h) = (square.x1 - square.x0, square.y1 - square.y0);
+        let thick = square.thick;
+        let (inner_w, inner_h) = (w.saturating_sub(2 * rim), h.saturating_sub(2 * rim));
+        // Side `i` (top, bottom, left, right): the pixel `d` deep from the rim's inner edge, `a`
+        // along the side from the first row (column) past the stroke at its start.
+        let at = |i: usize, a: usize, d: usize| match i {
+            0 => (square.x0 + thick + a, square.y0 + rim + d),
+            1 => (square.x0 + thick + a, square.y1 - 1 - rim - d),
+            2 => (square.x0 + rim + d, square.y0 + thick + a),
+            _ => (square.x1 - 1 - rim - d, square.y0 + thick + a),
+        };
+        let depths: Vec<Vec<usize>> = (0..4)
+            .map(|i| {
+                let (along, across) = if i < 2 { (w.saturating_sub(2 * thick), inner_h) } else { (h.saturating_sub(2 * thick), inner_w) };
+                (0..along)
+                    .map(|a| {
+                        (0..across)
+                            .take_while(|&d| {
+                                let (x, y) = at(i, a, d);
+                                self.ink(x, y)
+                            })
+                            .count()
+                    })
+                    .collect()
+            })
+            .collect();
+        let band: Vec<usize> = depths.iter().map(|d| median(d.iter().copied()).unwrap_or(0)).collect();
+        // Whether side `i` is solid at the corner where the stroke `k` along it (0 the first,
+        // 1 the last) meets it: ink in the side's outer columns on every row of that stroke.
+        let solid_corner = |i: usize, k: usize| {
+            let outer = 0..=RAGGED;
+            let stroke = |len: usize| if k == 0 { 0..thick.min(len) } else { len.saturating_sub(thick)..len };
+            match i {
+                0 => stroke(w).all(|c| outer.clone().any(|r| self.ink(square.x0 + c, square.y0 + r))),
+                1 => stroke(w).all(|c| outer.clone().any(|r| self.ink(square.x0 + c, square.y1 - 1 - r))),
+                2 => stroke(h).all(|r| outer.clone().any(|c| self.ink(square.x0 + c, square.y0 + r))),
+                _ => stroke(h).all(|r| outer.clone().any(|c| self.ink(square.x1 - 1 - c, square.y0 + r))),
+            }
+        };
+        let mut out = std::collections::HashSet::new();
+        // The bottom (1) and the right side (3); a side's far end is where it meets the other.
+        for (i, other) in [(1, 3), (3, 1)] {
+            let (rows, depth) = (&depths[i], band[i]);
+            if depth == 0 || !solid_corner(i, 0) || !solid_corner(i, 1) {
+                continue;
+            }
+            let uniform = rows.iter().enumerate().all(|(a, &d)| {
+                let from_end = rows.len() - 1 - a;
+                a < RAGGED || from_end < RAGGED || (d > 0 && d.abs_diff(depth) <= RAGGED) || (d >= depth && from_end < band[other] + RAGGED)
+            });
+            if !uniform {
+                continue;
+            }
+            let pixels: Vec<(usize, usize)> =
+                rows.iter().enumerate().flat_map(|(a, &d)| (0..d.min(depth + RAGGED)).map(move |k| at(i, a, k))).collect();
+            if self.strokes(&pixels, w.max(h)).0 == 0 {
+                out.extend(pixels);
+            }
+        }
+        out
     }
 
     /// Every checkbox on the page, top to bottom.
@@ -449,32 +558,49 @@ impl Page<'_> {
         found
     }
 
-    /// The checkbox whose top stroke is the run `x0..x1` on row `y`, if that is what the run
-    /// is: a top stroke no thicker than a checkbox's, two sides running down from its ends as
-    /// far as it is long (to within [`SQUARE`]), both as thin, a bottom stroke joining them,
+    /// The checkbox whose top stroke holds the run `x0..x1` on row `y`, if that is what the
+    /// run is: a top stroke no thicker than a checkbox's, two sides running down from its ends
+    /// as far as it is long (to within [`SQUARE`]), both as thin, a bottom stroke joining them,
     /// paper beyond each of the four and for a while beside it, and paper, or a cross or a
-    /// tick, inside.
+    /// tick, inside. The run is the stroke's top row where the row above it is paper; where
+    /// that row is still the stroke, the top is found by walking up through it.
     fn square_under(&self, x0: usize, x1: usize, y: usize, limits: &Limits) -> Option<Square> {
         let len = x1 - x0;
         let cap = limits.max_thick + RAGGED + 1;
-        // The row above the stroke, past the ragged margin, is paper: the run is the top of
-        // the shape, not the widest row of a bowl.
         let clear_row = |row: usize| self.ink_along_row(x0, x1, row) * 100 <= len * OUTSIDE_INK_MAX;
-        if y > RAGGED && !clear_row(y - RAGGED - 1) {
+        // The stroke's top row. The runs on a stroke's rows are tried top to bottom, so the
+        // run is the first whose band of columns at each end reaches a side; on a shadowed
+        // checkbox's thick top the corner tapers a column a row and that run lies two or three
+        // rows into the stroke (Wilboc85's scan on #9600), so where the rows above the run are
+        // ink over [`STROKE_ROW`] of its columns, and run no further than it past the ragged
+        // margin, they are the same stroke, and the top is the first of them, at most the
+        // thickest stroke plus the ragged margin up. Where the row above is paper or a ragged
+        // edge, the run is the top; where it runs on, a rule or a neighbour the box is glued
+        // to, the run is the top too and the test for paper above it fails, as before.
+        let stroke_row = |row: usize| {
+            self.ink_along_row(x0, x1, row) * 100 >= len * STROKE_ROW
+                && !x0.checked_sub(RAGGED + 1).is_some_and(|x| self.ink(x, row))
+                && !self.ink(x1 + RAGGED, row)
+        };
+        let top = y - (1..cap).take_while(|&k| k <= y && stroke_row(y - k)).count();
+        // The row above the stroke, past the ragged margin, is paper: the top is the top of
+        // the shape, not the widest row of a bowl.
+        if top > RAGGED && !clear_row(top - RAGGED - 1) {
             return None;
         }
-        // The top stroke's thickness: the median of the ink running down from the run, in the
-        // middle three fifths of it (the corners carry the sides, a cross its arms).
-        let probes = (x0 + len / 5..x1 - len / 5).map(|x| self.ink_down(x, y, cap));
+        // The top stroke's thickness: the median of the ink running down from the top, in the
+        // middle three fifths of the run (the corners carry the sides, a cross its arms).
+        let probes = (x0 + len / 5..x1 - len / 5).map(|x| self.ink_down(x, top, cap));
         let thick = median(probes)?;
         if thick > limits.max_thick {
             return None;
         }
-        // The sides: the ink running down the stroke's columns at each end of the run.
+        // The sides: the ink running down the stroke's columns at each end of the run, from
+        // the top (the band is wider than the taper the walk allows for).
         let reach = limits.max_side + RAGGED + 1;
         let band = (thick + RAGGED).min(len / 2).max(1);
-        let left = self.ink_down_band(x0, x0 + band, y, reach);
-        let right = self.ink_down_band(x1 - band, x1, y, reach);
+        let left = self.ink_down_band(x0, x0 + band, top, reach);
+        let right = self.ink_down_band(x1 - band, x1, top, reach);
         let side = left.min(right);
         let square = |a: usize, b: usize| a * SQUARE.1 >= b * SQUARE.0 && b * SQUARE.1 >= a * SQUARE.0;
         if side < limits.min_side || side > limits.max_side || !square(side, len) || left.abs_diff(right) > thick + RAGGED {
@@ -491,7 +617,7 @@ impl Page<'_> {
         // side, no wider than the margin and no taller than the side, is taken for the side's own
         // ragged edge (see the module doc). The sides are the shape's width: the bottom stroke is measured across
         // them, and the paper beside the square from them.
-        let between = y + thick + 1..(y + side).saturating_sub(thick + 1);
+        let between = top + thick + 1..(top + side).saturating_sub(thick + 1);
         let left_edge_on = |row: usize| {
             let start = (x0..=x0 + RAGGED).find(|&x| self.ink(x, row))?;
             Some((start.saturating_sub(RAGGED)..start).rev().take_while(|&x| self.ink(x, row)).last().unwrap_or(start))
@@ -501,7 +627,7 @@ impl Page<'_> {
             Some((start + 1..start + 1 + RAGGED).take_while(|&x| self.ink(x, row)).last().unwrap_or(start) + 1)
         };
         let left_edge = between.clone().filter_map(left_edge_on).min().unwrap_or(x0);
-        let right_edge = between.filter_map(right_edge_on).max().unwrap_or(x1);
+        let right_edge = between.clone().filter_map(right_edge_on).max().unwrap_or(x1);
         let span = right_edge - left_edge;
         // The sides are strokes, not the edges of a filled area or a letter's bowl: as thin
         // as the top, and the ink between them is paper for the most part. Each side's
@@ -509,7 +635,7 @@ impl Page<'_> {
         // or from the ragged margin outward of it where the edge's reach stopped short of the
         // ink. The widest edge stands outward of the row's own where another row bulges, and
         // probes from there landed on paper and counted nothing (eliets2 on #9600).
-        let mid = y + side / 2;
+        let mid = top + side / 2;
         let inset = |x: usize, step: isize| (0..=RAGGED).map(move |k| x.checked_add_signed(step * k as isize)).map(Option::unwrap_or_default);
         let left_thick = inset(left_edge_on(mid).unwrap_or(left_edge), -1).map(|x| self.ink_right(x, mid, cap)).max()?;
         let right_stroke =
@@ -520,7 +646,7 @@ impl Page<'_> {
         // The bottom stroke: a row within the ragged margin of the sides' end that is ink over
         // half its length itself and nearly all the way across once the ragged rows above it
         // fill its corners, which a faint outer column or a cross's arm leaves a pixel short.
-        let y1 = y + side;
+        let y1 = top + side;
         let across = |row: usize| (left_edge..right_edge).filter(|&x| (row.saturating_sub(RAGGED)..=row).any(|r| self.ink(x, r))).count();
         let bottom = (y1.saturating_sub(RAGGED + 1)..y1)
             .rev()
@@ -528,8 +654,11 @@ impl Page<'_> {
         // Paper below the bottom stroke, past the ragged margin, and beside the sides for
         // `clear` columns: the strokes are the shape's edges, and no letter sits at letter
         // spacing from the square, as the letters of a word sit from a bold capital shaped like
-        // one. A column off the page is paper.
-        let clear_column = |x: usize| x >= self.w || (y..=bottom).filter(|&row| self.ink(x, row)).count() * 100 <= side * OUTSIDE_INK_MAX;
+        // one. The paper beside is counted over the rows between the strokes, where a
+        // neighbour stands: the top stroke's corner overshoots the side by a column, over
+        // every row of a thick stroke (4 of 26 on a shadowed box of Wilboc85's scan, #9600),
+        // as a cross's arm does. A column off the page is paper.
+        let clear_column = |x: usize| x >= self.w || between.clone().filter(|&row| self.ink(x, row)).count() * 100 <= between.len() * OUTSIDE_INK_MAX;
         if (bottom + RAGGED + 1 < self.h && !clear_row(bottom + RAGGED + 1))
             || !(left_edge.saturating_sub(limits.clear)..left_edge).all(clear_column)
             || !(right_edge..right_edge + limits.clear).all(clear_column)
@@ -537,7 +666,7 @@ impl Page<'_> {
             return None;
         }
         let inside_x = (left_edge + thick + 1, right_edge.saturating_sub(thick + 1));
-        let inside_y = (y + thick + 1, bottom.saturating_sub(thick));
+        let inside_y = (top + thick + 1, bottom.saturating_sub(thick));
         if inside_x.1 <= inside_x.0 || inside_y.1 <= inside_y.0 {
             return None;
         }
@@ -546,7 +675,7 @@ impl Page<'_> {
         if inside_ink * 100 > inside_area * INSIDE_INK_MAX {
             return None;
         }
-        Some(Square { x0: left_edge, y0: y, x1: right_edge, y1: bottom + 1, thick })
+        Some(Square { x0: left_edge, y0: top, x1: right_edge, y1: bottom + 1, thick })
     }
 
     /// The pixels a checkbox's erasure paints, with the grey each takes: the square's outline
@@ -965,8 +1094,9 @@ mod tests {
     /// a hollow shape with sides too thick passed for a checkbox once a side had a ragged pixel.
     /// The sides are a pixel over the limit, so they lie within the frame's rim (`thick` +
     /// [`RAGGED`]) and the thickness check alone must tell them (a thicker side is deep ink,
-    /// which `frames_a_glyph` rejects on its own); the fixture is drawn beside 12 px words to
-    /// keep it small, a 10 to 24 px box with a 3 px stroke.
+    /// which `frames_a_glyph` rejects on its own, unless it is a shadow band on the right or
+    /// the bottom, `Page::shadows`); the fixture is drawn beside 12 px words to keep it small,
+    /// a 10 to 24 px box with a 3 px stroke.
     #[test]
     fn thick_sides_are_told_from_a_ragged_edge() {
         // A 20 px hollow shape, 3 px top and bottom, 4 px sides: no checkbox, with straight
@@ -1016,5 +1146,90 @@ mod tests {
         assert_eq!(ink_bounds(&e.pixels, 200, 1, e.threshold, [10, 10, 60, 60]), None, "nothing is left in the square's part");
         assert_eq!(ink_bounds(&e.pixels, 200, 1, e.threshold, [60, 10, 80, 60]), Some([68, 20, 76, 50]));
         assert_eq!(ink_bounds(&e.pixels, 200, 1, e.threshold, [190, 10, 400, 60]), None, "off the image");
+    }
+
+    /// A shadowed checkbox glyph, a thick top and right edge over a thin left and bottom
+    /// (Wilboc85's CERFA scan on #9600, 27 px boxes at 300 dpi with a 4 to 5 px top and right
+    /// and a 2 to 3 px left and bottom): the top-left corner tapers a column a row, so the
+    /// runs on the stroke's first rows stop short of the left side, the first run whose end
+    /// reaches it lies three rows into the top stroke, and the rows above it are the stroke,
+    /// not paper; the top is found by walking up through them. The
+    /// top stroke also overshoots the right side by a column on every one of its rows, as
+    /// one box's did, which is no neighbour at letter spacing: the paper beside the square is
+    /// counted over the rows between the strokes. At 46bc21b21 the runs on the stroke's first
+    /// rows missed the left side and the later ones failed the test for paper above them, so
+    /// the box was left and read as a letter.
+    #[test]
+    fn a_shadowed_box_with_a_tapered_thick_top_is_found_from_the_strokes_top() {
+        let mut img = page(200, 100, 255);
+        // A 30 px box at (20, 30): left and bottom 2 px, right 5 px, top 5 px starting four
+        // columns in on its first row and reaching the left side on its last, and reaching a
+        // column past the right side on every row.
+        fill(&mut img, 20, 30, 2, 30, 0);
+        fill(&mut img, 20, 58, 30, 2, 0);
+        fill(&mut img, 45, 30, 5, 30, 0);
+        for (k, start) in [24u32, 23, 22, 21, 20].into_iter().enumerate() {
+            fill(&mut img, start, 30 + k as u32, 51 - start, 1, 0);
+        }
+        // The label's first stem, `clear` (8 px) of paper from the right side.
+        fill(&mut img, 58, 32, 4, 26, 0);
+        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("the shadowed box is a checkbox");
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 50, y1: 60, thick: 5 }]);
+        let out = (e.pixels, 200, 100);
+        assert_eq!(ink_in(&out, 10, 20, 56, 70), 0, "the box, its thick top and right edge and the taper");
+        assert_eq!(ink_in(&out, 56, 20, 70, 70), 104, "the label's stem");
+    }
+
+    /// A side thicker than the frame's rim (the stroke the top measures plus the ragged
+    /// margin) is deep upright ink meeting the side along its whole length, which the glyph
+    /// rule took for a digit's stem (one box of Wilboc85's scan on #9600: a 5 px right edge
+    /// over a top measured at 2 px, 16 deep pixels down all 16 rows of the side's inner
+    /// length). A band of the same depth from corner to corner, with the side solid at both
+    /// corners, is the side's own thickening and goes with the frame; a stem that a bar leaves
+    /// is a glyph still, and that square is left whole. At 46bc21b21 both squares were left.
+    #[test]
+    fn a_sides_shadow_thicker_than_the_rim_goes_with_the_frame() {
+        let mut img = page(300, 100, 255);
+        // A 30 px box with a 2 px top, left and bottom and a 6 px right side (rim 4).
+        hollow(&mut img, 20, 30, 30, 2);
+        fill(&mut img, 44, 30, 6, 30, 0);
+        // The same, with a 4 px bar from the right side into the square at mid-height.
+        hollow(&mut img, 120, 30, 30, 2);
+        fill(&mut img, 144, 30, 6, 30, 0);
+        fill(&mut img, 132, 43, 12, 4, 0);
+        let e = erase_squares(&img.0, 300, 100, 1, WORD).expect("the shadowed box is a checkbox");
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 50, y1: 60, thick: 2 }], "{:?}", e.squares);
+        let out = (e.pixels, 300, 100);
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 0, "the box and its shadow");
+        assert_eq!(ink_in(&out, 110, 20, 160, 70), ink_in(&img, 110, 20, 160, 70), "the framed glyph is left as it is");
+    }
+
+    /// A bold L in a tight frame, its stem flush with the left side and its bar flush with the
+    /// bottom, both a pixel deeper than the rim: each would be a band of the same depth from
+    /// corner to corner if the left side and the bottom could both carry a shadow, the bar's
+    /// rows excusing the stem's band at its corner and the stem's columns the bar's, and the
+    /// glyph would go with the frame. The left side carries no shadow, so the stem is deep ink
+    /// and the square is kept, as it was at 46bc21b21.
+    #[test]
+    fn a_bold_l_flush_with_the_left_side_and_the_bottom_is_kept() {
+        let mut img = page(100, 100, 255);
+        hollow(&mut img, 20, 30, 30, 2);
+        fill(&mut img, 20, 30, 5, 30, 0);
+        fill(&mut img, 20, 55, 30, 5, 0);
+        assert!(erase_squares(&img.0, 100, 100, 1, WORD).is_none(), "the framed L is a glyph");
+    }
+
+    /// A checkbox glued under a horizontal rule: the rule's rows are ink over the whole top
+    /// run, and walking up through them would take the rule for the box's top (a 6 px stroke
+    /// within the limit), after which the flood escapes along the rule and the box and a
+    /// stretch of the rule are painted out. A row that runs on past the run beyond the ragged
+    /// margin is not the stroke, so the run is the top, the rule is the ink above it, and the
+    /// box is left as it was at 46bc21b21.
+    #[test]
+    fn a_box_glued_under_a_rule_is_left_as_before() {
+        let mut img = page(200, 100, 255);
+        fill(&mut img, 0, 37, 200, 3, 0);
+        hollow(&mut img, 20, 40, 30, 3);
+        assert!(erase_squares(&img.0, 200, 100, 1, WORD).is_none(), "the box under the rule is left");
     }
 }

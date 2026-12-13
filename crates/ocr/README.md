@@ -80,11 +80,19 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   bottom stroke a pixel short at a ragged corner is still a stroke. Letters, filled squares, frames and
   cells are kept, a letter against a square leaves both as they are (a stroke no wider than the ragged margin and no taller than the side, standing against it, is taken for the frame's own ragged edge), and a page without squares
   is read as it is. A shadowed checkbox (a thick top and right edge with a thin left and
-  bottom, one of the checkbox glyphs a word processor offers) is matched only where its top
-  stroke starts clean: a tapered corner puts the first full-length row inside the stroke,
-  where the test for paper above the top fails, and a right edge thicker than the rim the
-  top's measured stroke sets reads as a glyph the frame runs through; such boxes are read as
-  before, and the glyph is to be matched as a shape of its own in a later change. The page
+  bottom, one of the checkbox glyphs a word processor offers) is a checkbox too: where its
+  corner tapers and the first run that reaches the left side lies inside the thick top
+  stroke, the top is found by walking up through the rows that are ink over four fifths of
+  the run and run no further than it (a rule or a neighbour the box is glued to stops the
+  walk, and that box is left as before), and the paper above, the stroke's thickness and the
+  sides are measured from it; the paper beside the square is counted over the rows between
+  the strokes, which a thick top's corner overshoots by a column; and a right side or bottom
+  thicker than the frame's rim is the frame's own shadow, not a glyph, when its deep ink runs
+  to the same depth from corner to corner with the side solid at both corners and nothing
+  leaving it (a glyph's stem is left by its bars, a glued label stem leaves a corner open, a
+  bold stem flush with the left side is deep ink still), and goes with the frame. A shadow
+  that starts below the top corner or right of the left one, as the classic glyph draws its
+  offset shadow, is no band from corner to corner, and that box is left as it is. The page
   itself is untouched; the square's state (empty or ticked) is not yet reported.
 - **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
   normalization to 300 (only when one of the steps below is on, since they are calibrated for
