@@ -456,6 +456,7 @@ fn no_rotate_comments_are_shown_upright_from_their_corner_and_back() {
         author: None,
         contents: None,
         modified: None,
+        modified_pdf: None,
         name: None,
         in_reply_to: None,
         parent: None,
@@ -1161,6 +1162,50 @@ fn repeated_annotations_are_listed_once_within_a_byte_budget() {
     assert!(notes.iter().map(retained).sum::<usize>() <= MAX_ANNOTATION_BYTES);
 }
 
+/// Blank text is not kept, so only reading it is charged: many comments sharing one large blank
+/// string stop being built at the budget instead of decoding it once each.
+#[test]
+fn comments_sharing_a_blank_string_stop_at_the_read_budget() {
+    let small = "<< /Subtype /Text /Rect [0 0 1 1] /Contents 7 0 R >> ".repeat(1200);
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{small}] >> endobj\n\
+             7 0 obj ({}) endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        " ".repeat(64 << 10),
+    );
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let page = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![page], ..Default::default() };
+    Inspector::new(&doc).fill(&mut info);
+    assert!(!info.annotations.is_empty() && info.annotations.len() < 1200, "{}", info.annotations.len());
+}
+
+/// Many fields sharing one large tooltip, and one layer listed many times, are read within a byte
+/// allowance rather than once each.
+#[test]
+fn fields_sharing_a_tooltip_and_repeated_layers_stop_at_the_text_budget() {
+    let fields = (0..1300).map(|i| format!("<< /FT /Tx /T (f{i}) /TU 7 0 R /V 7 0 R >> ")).collect::<String>();
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> \
+             /OCProperties << /OCGs [{}] >> >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+             6 0 obj << /Type /OCG /Name (Ink) >> endobj\n\
+             7 0 obj ({}) endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        "6 0 R ".repeat(1000),
+        "x".repeat(32 << 10),
+    );
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let page = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![page], ..Default::default() };
+    Inspector::new(&doc).fill(&mut info);
+    let kept: usize = info.fields.iter().map(|f| f.tooltip.as_ref().map_or(0, String::len) + f.value.as_ref().map_or(0, String::len)).sum();
+    assert!(kept > 0 && kept <= super::core::MAX_FIELD_TEXT_BYTES, "{kept}");
+    assert!(info.fields.iter().any(|f| f.tooltip.is_none()), "text past the allowance is left out");
+    assert_eq!(info.layers.len(), 1);
+}
+
 /// A link reached through an indirect object that holds only a reference to it is the same
 /// annotation as the link itself, and so is a page array reached the same way: each is listed once.
 #[test]
@@ -1754,6 +1799,226 @@ fn launch_actions_that_name_a_pdf_open_it_like_a_remote_link() {
     );
 }
 
+/// Embedded Go-To actions (§12.6.4.4, Tables 204–205) to a child of this document are read
+/// with the attachment they name; the parent, a nested path, another root document or a
+/// malformed target stays an action that isn't followed.
+#[test]
+fn links_read_embedded_go_to_actions_to_attached_pdfs() {
+    let actions = [
+        "<< /S /GoToE /T << /R /C /N (inner.pdf) >> /D [2 /FitH 100] /NewWindow true >>",
+        "<< /S /GoToE /T << /R /C /P 0 /A 1 >> >>",
+        "<< /S /GoToE /T << /R /C /P 0 /A (att-1) >> /D (chapter) >>",
+        "<< /S /GoToE /T << /R /C /P (here) /A 1 >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /P >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /P /N (inner.pdf) >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /C /N (inner.pdf) /T << /R /C /N (deeper.pdf) >> >> /D [0 /Fit] >>",
+        "<< /S /GoToE /F (other.pdf) /T << /R /C /N (inner.pdf) >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /C /N /inner.pdf >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /C /P 0 /A (no-such-name) >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /C /P -1 /A 1 >> /D [0 /Fit] >>",
+        "<< /S /GoToE /T << /R /C /N (inner.pdf) >> /D [/Fit] >>",
+        "<< /S /GoToE >>",
+    ];
+    let mut pdf = String::from(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [(here) [3 0 R /Fit]] >> >> >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n",
+    );
+    let annots: Vec<String> = (0..=actions.len()).map(|k| format!("{} 0 R", 30 + k)).collect();
+    pdf.push_str(&format!("3 0 obj << /Type /Page /Parent 2 0 R /Annots [{}] >> endobj\n", annots.join(" ")));
+    // Index 0 is a link; index 1 the file attachment annotation, named att-1.
+    pdf.push_str(&format!("30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A {} >> endobj\n", actions[0]));
+    pdf.push_str("31 0 obj << /Type /Annot /Subtype /FileAttachment /Rect [0 0 10 10] /NM (att-1) >> endobj\n");
+    for (k, a) in actions.iter().enumerate().skip(1) {
+        pdf.push_str(&format!("{} 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A {a} >> endobj\n", 31 + k));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    let targets: Vec<_> = info.links.iter().map(|l| l.target.clone()).collect();
+    let annotation = AttachmentSource::Annotation { page: 0, index: 1 };
+    let embedded = |source: &AttachmentSource, destination, new_window| LinkTarget::EmbeddedGoTo { source: source.clone(), destination, new_window };
+    let other = || LinkTarget::Other("GoToE".into());
+    assert_eq!(
+        targets,
+        [
+            embedded(
+                &AttachmentSource::Document { key: "inner.pdf".into() },
+                RemoteDestination::Page { page: 2, view: DestView::FitH { top: Some(100.0) } },
+                Some(true)
+            ),
+            // No /D: the document's default view.
+            embedded(&annotation, RemoteDestination::Default, None),
+            // /A by the annotation's /NM; a named destination in the target.
+            embedded(&annotation, RemoteDestination::Named("chapter".into()), None),
+            // /P by a named destination of this document.
+            embedded(&annotation, RemoteDestination::Page { page: 0, view: DestView::Fit }, None),
+            other(),
+            other(),
+            other(),
+            other(),
+            other(),
+            other(),
+            other(),
+            other(),
+            other(),
+        ]
+    );
+}
+
+/// Many GoToE links naming a file attachment annotation by `/NM` read the page's annotations
+/// once, not once per link, and a repeated `/NM` is the first annotation that has it.
+#[test]
+fn embedded_go_to_links_by_annotation_name_read_the_page_once() {
+    const N: usize = 400;
+    let att = |k: usize| 10 + k;
+    let link = |k: usize| 10 + N + k;
+    let mut pdf =
+        String::from("%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+    let annots: Vec<String> = (0..N).map(att).chain((0..N).map(link)).map(|o| format!("{o} 0 R")).collect();
+    pdf += &format!("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{}] >> endobj\n", annots.join(" "));
+    for k in 0..N {
+        // The last two attachments share a name: the first of them is the one named.
+        let name = if k == N - 1 { N - 2 } else { k };
+        pdf += &format!("{} 0 obj << /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /NM (a{name}) >> endobj\n", att(k));
+    }
+    for k in 0..N {
+        pdf +=
+            &format!("{} 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /GoToE /T << /R /C /P 0 /A (a{k}) >> >> >> endobj\n", link(k));
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let counting = CountingReads { doc: &doc, reads: std::cell::Cell::new(0) };
+    let page = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![page], ..Default::default() };
+    Inspector::new(&counting).fill(&mut info);
+    let indexes: Vec<Option<usize>> = info
+        .links
+        .iter()
+        .map(|l| match &l.target {
+            LinkTarget::EmbeddedGoTo { source: AttachmentSource::Annotation { page: 0, index }, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<Option<usize>> = (0..N).map(|k| (k < N - 1).then_some(k)).collect();
+    assert_eq!(indexes, want);
+    // A handful of reads per annotation; scanning `/Annots` for each link read about 80,000.
+    let reads = counting.reads.get();
+    assert!(reads < 20 * 2 * N, "{reads} object reads");
+}
+
+/// The `/NM` indexes for GoToE targets stay within `MAX_ANNOTATION_NAME_INDEX_BYTES` when many
+/// pages share one `/Annots` array holding one very long name and many short ones, and every
+/// target still resolves: the long name and the pages past the budget are scanned instead.
+#[test]
+fn embedded_go_to_annotation_name_indexes_share_a_byte_budget() {
+    use super::annotations::MAX_ANNOTATION_NAME_INDEX_BYTES;
+    const PAGES: usize = 32;
+    const SHORT: usize = 1100;
+    let page = |k: usize| 100 + k;
+    let short = |j: usize| 1000 + j;
+    let link = |k: usize, which: usize| 10_000 + 2 * k + which;
+    let links_page = page(PAGES);
+    let kids: Vec<String> = (0..=PAGES).map(|k| format!("{} 0 R", page(k))).collect();
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [{}] /Count {} >> endobj\n",
+        kids.join(" "),
+        PAGES + 1
+    );
+    let shared: Vec<String> = std::iter::once(6).chain((0..SHORT).map(short)).map(|o| format!("{o} 0 R")).collect();
+    pdf += &format!("4 0 obj [{}] endobj\n", shared.join(" "));
+    // One name of a mebibyte, which every page's index would otherwise hash.
+    pdf += &format!("7 0 obj ({}) endobj\n", "x".repeat(1 << 20));
+    pdf += "6 0 obj << /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /NM 7 0 R >> endobj\n";
+    for j in 0..SHORT {
+        pdf += &format!("{} 0 obj << /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /NM (n{j:0>999}) >> endobj\n", short(j));
+    }
+    for k in 0..PAGES {
+        pdf += &format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots 4 0 R >> endobj\n", page(k));
+    }
+    let links: Vec<String> = (0..PAGES).flat_map(|k| [link(k, 0), link(k, 1)]).map(|o| format!("{o} 0 R")).collect();
+    pdf += &format!("{links_page} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{}] >> endobj\n", links.join(" "));
+    let target = |k: usize| (k * 37) % SHORT;
+    for k in 0..PAGES {
+        let action = |a: String| format!("<< /S /GoToE /T << /R /C /P {k} /A {a} >> /D [0 /Fit] >>");
+        pdf += &format!("{} 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A {} >> endobj\n", link(k, 0), action("7 0 R".into()));
+        pdf += &format!(
+            "{} 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A {} >> endobj\n",
+            link(k, 1),
+            action(format!("(n{:0>999})", target(k)))
+        );
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let blank = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![blank; PAGES + 1], ..Default::default() };
+    let inspector = Inspector::new(&doc);
+    inspector.fill(&mut info);
+    let indexes: Vec<(usize, usize)> = info
+        .links
+        .iter()
+        .filter_map(|l| match &l.target {
+            LinkTarget::EmbeddedGoTo { source: AttachmentSource::Annotation { page, index }, .. } => Some((*page, *index)),
+            _ => None,
+        })
+        .collect();
+    let want: Vec<(usize, usize)> = (0..PAGES).flat_map(|k| [(k, 0), (k, 1 + target(k))]).collect();
+    assert_eq!(indexes, want);
+    let indexed: Vec<usize> = inspector
+        .annotation_names
+        .get()
+        .into_iter()
+        .flatten()
+        .filter_map(|page| page.get().cloned().flatten())
+        .flat_map(|names| names.into_keys())
+        .map(|name| name.len())
+        .collect();
+    let total: usize = indexed.iter().sum();
+    assert!(total > 0 && total <= MAX_ANNOTATION_NAME_INDEX_BYTES, "{total} name bytes indexed");
+    // The mebibyte name is scanned for, never copied into an index.
+    assert!(indexed.iter().all(|&len| len < 1 << 20), "the long name was indexed");
+}
+
+/// A `/NM` repeated across a page's `/Annots` is charged to the index budget once: one long name
+/// on 17,000 annotations would otherwise spend the whole budget, drop the page's index and send
+/// every GoToE target on that page back to scanning `/Annots`.
+#[test]
+fn embedded_go_to_repeated_annotation_name_is_charged_once() {
+    use super::annotations::MAX_ANNOTATION_NAME_INDEX_BYTES;
+    const REPEATS: usize = 17_000;
+    let long = "r".repeat(1000);
+    let annots = format!("{} 6 0 R", "5 0 R ".repeat(REPEATS));
+    let mut pdf =
+        String::from("%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n");
+    pdf += &format!("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >> endobj\n");
+    pdf += "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [8 0 R 9 0 R] >> endobj\n";
+    pdf += &format!("5 0 obj << /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /NM ({long}) >> endobj\n");
+    pdf += "6 0 obj << /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /NM (last) >> endobj\n";
+    let link = |o: usize, nm: &str| {
+        format!("{o} 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /GoToE /T << /R /C /P 0 /A ({nm}) >> /D [0 /Fit] >> >> endobj\n")
+    };
+    pdf += &link(8, &long);
+    pdf += &link(9, "last");
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let blank = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![blank; 2], ..Default::default() };
+    let inspector = Inspector::new(&doc);
+    inspector.fill(&mut info);
+    let indexes: Vec<usize> = info
+        .links
+        .iter()
+        .filter_map(|l| match &l.target {
+            LinkTarget::EmbeddedGoTo { source: AttachmentSource::Annotation { page: 0, index }, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(indexes, [0, REPEATS]);
+    let page = inspector.annotation_names.get().and_then(|pages| pages.first()).and_then(|page| page.get());
+    let Some(Some(names)) = page else { panic!("page 0's /NM index was dropped: {page:?}") };
+    assert_eq!(names.len(), 2);
+    let spent = MAX_ANNOTATION_NAME_INDEX_BYTES - inspector.annotation_name_budget.get();
+    assert!(spent < 2 * (1000 + 64), "{spent} budget bytes spent on two names");
+}
+
 #[test]
 fn links_read_bounded_local_remote_go_to_actions() {
     use DestView::{Fit, Xyz};
@@ -2129,8 +2394,8 @@ fn outline_items_carry_their_colour_and_style() {
 /// A bookmark's action (`/A`, ISO 32000-2 §12.3.3 Table 151) is read as a link's is. Only a
 /// go-to's `/D` is a page of this document: a remote go-to's names a page or destination of the
 /// other file (§12.6.4.3), so `[0 /FitH 200]` there is not this file's first page. A web address,
-/// another PDF and actions PdfCraft doesn't run are kept for the bookmark to run or report. An
-/// action without a type is still read as the go-to its `/D` suggests.
+/// another PDF, a PDF attached to this one (GoToE, §12.6.4.4) and actions PdfCraft doesn't run
+/// are kept for the bookmark to run or report. An action without a type is still read as the go-to its `/D` suggests.
 #[test]
 fn bookmark_actions_are_read_as_links_read_them() {
     use DestView::*;
@@ -2140,6 +2405,7 @@ fn bookmark_actions_are_read_as_links_read_them() {
         ("Other file", "/A << /S /GoToR /F (other.pdf) /D [0 /FitH 200] /NewWindow true >>"),
         ("Other file, named", "/A << /S /GoToR /F (other.pdf) /D (sec) >>"),
         ("Launch", "/A << /S /Launch /F (other.pdf) >>"),
+        ("Attached", "/A << /S /GoToE /T << /R /C /N (inner.pdf) >> /D [1 /Fit] >>"),
         ("Menu item", "/A << /S /Named /N /NextPage >>"),
         ("Script", "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
         ("No type", "/A << /D [3 0 R /Fit] >>"),
@@ -2169,6 +2435,16 @@ fn bookmark_actions_are_read_as_links_read_them() {
                 None,
                 Top,
                 Some(LinkTarget::RemoteGoTo { launch: true, file: "other.pdf".into(), destination: RemoteDestination::Default, new_window: None })
+            ),
+            (
+                "Attached",
+                None,
+                Top,
+                Some(LinkTarget::EmbeddedGoTo {
+                    source: AttachmentSource::Document { key: "inner.pdf".into() },
+                    destination: RemoteDestination::Page { page: 1, view: Fit },
+                    new_window: None
+                })
             ),
             ("Menu item", None, Top, Some(LinkTarget::Other("Named".into()))),
             ("Script", None, Top, Some(LinkTarget::Other("JavaScript".into()))),
@@ -2393,6 +2669,7 @@ fn carriage_returns_in_comment_text_become_line_breaks() {
         "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
         // Acrobat ends lines in /Contents with CR; the interface only breaks lines at LF.
         "Contents" => Object::string_literal("one\r\rtwo\r\nthree"),
+        "M" => Object::string_literal("D:20261201080217+08'00'"),
     });
     let page_id = doc.add_object(dictionary! {
         "Type" => "Page",
@@ -2408,6 +2685,7 @@ fn carriage_returns_in_comment_text_become_line_breaks() {
 
     let info = inspect(Arc::new(bytes), None).expect("opens");
     assert_eq!(info.annotations[0].contents.as_deref(), Some("one\n\ntwo\nthree"));
+    assert_eq!(info.annotations[0].modified_pdf.as_deref(), Some("D:20261201080217+08'00'"));
 }
 
 /// A comment's pop-up (`/Popup`) is read with its place and state; one without reads none.
@@ -2476,6 +2754,7 @@ mod group_tests {
             author: None,
             contents: None,
             modified: None,
+            modified_pdf: None,
             name: Some(index.to_string()),
             in_reply_to: parent.map(|p| p.to_string()),
             parent: parent.map(|p| (0, p)),
@@ -2684,6 +2963,42 @@ fn inspection_keeps_no_private_page_data() {
         format!("{info:?}")
     };
     assert_eq!(report(with), report(without), "what inspection reports does not change");
+}
+
+/// A field with several widgets reports an action on any of them, not only the first, and so does
+/// the document's JavaScript flag.
+#[test]
+fn a_field_reports_an_action_on_a_later_widget() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n\
+             4 0 obj << /FT /Tx /T (f) /Kids [5 0 R 6 0 R] >> endobj\n\
+             5 0 obj << /Subtype /Widget /Rect [0 0 1 1] >> endobj\n\
+             6 0 obj << /Subtype /Widget /Rect [0 0 1 1] /A << /S /JavaScript /JS (app.alert(1)) >> >> endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let page = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![page], ..Default::default() };
+    Inspector::new(&doc).fill(&mut info);
+    assert!(info.fields.iter().any(|f| f.name == "f" && f.has_actions), "{:?}", info.fields);
+    assert!(info.has_javascript);
+}
+
+/// A shared descendant first reached at the depth limit (its action-bearing child cut) is read
+/// again from a shallower path, so the action is still found.
+#[test]
+fn an_action_below_a_shared_field_first_met_deep_is_found_from_a_shallower_path() {
+    // 1 is the root, 2..=32 a chain of 31 fields, 33 the shared field, 34 holds the action,
+    // 35 a short path to 33.
+    let mut bodies = vec!["<< /Kids [2 0 R 35 0 R] >>".to_string()];
+    for i in 2..=32 {
+        bodies.push(format!("<< /Kids [{} 0 R] >>", i + 1));
+    }
+    bodies.push("<< /Kids [34 0 R] >>".into());
+    bodies.push("<< /A << /S /JavaScript /JS (x) >> >>".into());
+    bodies.push("<< /Kids [33 0 R] >>".into());
+    let doc = Document::load_mem(&pdf_of(&bodies)).expect("loads");
+    assert!(Inspector::new(&doc).has_action(&Object::Reference((1, 0)), 0));
 }
 
 /// A `/Kids` entry that loops back, or names a root field that doesn't name this one as its
@@ -2920,4 +3235,113 @@ fn efopen_filters_named_by_the_file_open_and_older_handlers_do_not() {
     assert!(attachment_data(&named, None, &note).is_err());
     let legacy = Arc::new(efopen_pdf_with("EFOpen", false, "/V 2 /R 3 /Length 128"));
     assert!(matches!(check_pages(legacy, None, 1), Err(OpenError::NeedsPassword)));
+}
+
+#[cfg(test)]
+mod javascript_links_tests {
+    use super::*;
+    use lopdf::dictionary;
+
+    #[test]
+    fn shared_javascript_actions_have_a_document_wide_source_budget() {
+        let mut d = Document::with_version("1.7");
+        let pages = d.new_object_id();
+        let page = d.new_object_id();
+        let action = d.add_object(dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(vec![b'x'; 256 << 10]) });
+        // Distinct annotations share the action: repeated references to the same annotation
+        // are intentionally deduplicated by inspection before the source budget is charged.
+        let mut annots: Vec<_> = (0..33)
+            .map(|_| {
+                Object::Reference(d.add_object(
+                    dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(),0.into(),50.into(),50.into()], "A" => action },
+                ))
+            })
+            .collect();
+        let ordinary = d.add_object(dictionary! { "Subtype" => "Link", "Rect" => vec![0.into(),0.into(),50.into(),50.into()], "Dest" => vec![Object::Reference(page), Object::Name(b"Fit".to_vec())] });
+        annots.push(Object::Reference(ordinary));
+        d.objects.insert(page, dictionary! { "Type" => "Page", "Parent" => pages, "Annots" => annots }.into());
+        d.objects.insert(
+            pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1, "MediaBox" => vec![0.into(),0.into(),200.into(),200.into()] }
+                .into(),
+        );
+        let root = d.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        d.trailer.set("Root", root);
+        let mut bytes = Vec::new();
+        d.save_to(&mut bytes).unwrap();
+        let info = inspect(Arc::new(bytes), None).unwrap();
+        assert_eq!(info.links.len(), 34, "the resource limit must not drop annotations");
+        assert!(info.has_javascript);
+        let total: usize = info
+            .links
+            .iter()
+            .map(|link| match &link.target {
+                LinkTarget::JavaScript(source) => source.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(total <= 4 << 20, "shared action sources expanded to {total} bytes");
+        assert!(matches!(&info.links[0].target, LinkTarget::JavaScript(_)));
+        assert!(matches!(&info.links[32].target, LinkTarget::Other(kind) if kind == "JavaScript"));
+        assert!(matches!(&info.links[33].target, LinkTarget::Page(0, _)), "ordinary links after the limit must still resolve");
+        assert_eq!(info.warnings.iter().filter(|warning| warning.contains("4 MiB")).count(), 1);
+    }
+
+    #[test]
+    fn javascript_link_sources_direct_indirect_stream_and_utf16() {
+        for storage in 0..7 {
+            let mut d = Document::with_version("1.7");
+            let pages = d.new_object_id();
+            let source = "app.alert('é');";
+            let string = if storage == 3 {
+                {
+                    let mut bytes = vec![0xfe, 0xff];
+                    for unit in source.encode_utf16() {
+                        bytes.extend_from_slice(&unit.to_be_bytes());
+                    }
+                    Object::String(bytes, lopdf::StringFormat::Hexadecimal)
+                }
+            } else {
+                Object::string_literal(source)
+            };
+            let js = match storage {
+                1 => Object::Reference(d.add_object(string)),
+                2 => {
+                    let mut stream = lopdf::Stream::new(dictionary! {}, source.as_bytes().to_vec());
+                    stream.compress().unwrap();
+                    Object::Reference(d.add_object(stream))
+                }
+                4 => {
+                    let cycle = d.new_object_id();
+                    d.objects.insert(cycle, Object::Reference(cycle));
+                    Object::Reference(cycle)
+                }
+                5 => {
+                    let mut stream = lopdf::Stream::new(dictionary! {}, vec![b'x'; 300 << 10]);
+                    stream.compress().unwrap();
+                    Object::Reference(d.add_object(stream))
+                }
+                6 => Object::Integer(42),
+                _ => string,
+            };
+            let action = d.add_object(dictionary! { "S" => "JavaScript", "JS" => js });
+            let annotation = d.add_object(
+                dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(),0.into(),50.into(),50.into()], "A" => action },
+            );
+            let page = d.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "Annots" => vec![annotation.into()] });
+            d.objects.insert(pages, dictionary!{ "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1, "MediaBox" => vec![0.into(),0.into(),200.into(),200.into()] }.into());
+            let root = d.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            d.trailer.set("Root", root);
+            let mut bytes = Vec::new();
+            d.save_to(&mut bytes).unwrap();
+            let info = inspect(Arc::new(bytes), None).unwrap();
+            assert!(info.has_javascript);
+            if storage >= 4 {
+                assert!(matches!(&info.links[0].target, LinkTarget::Other(kind) if kind == "JavaScript"));
+                continue;
+            }
+            let LinkTarget::JavaScript(script) = &info.links[0].target else { panic!("missing source") };
+            assert_eq!(script, source);
+        }
+    }
 }
