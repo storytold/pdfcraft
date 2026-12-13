@@ -101,6 +101,25 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// An import brought embedded files into the document with its comments (an FDF file
+    /// attachment's file, or any other file specification a comment carries). They are kept, so
+    /// this is an import notice, not a repair: the file was not damaged. `files` lists the first
+    /// few; `total` counts every file.
+    ImportedFiles { files: Vec<crate::ImportedFile>, total: usize },
+}
+
+/// `file` for a notice: its name quoted (with control characters escaped, so a name from the file
+/// can't break the line) and its size, said as stored, or beside what the file declares, when that
+/// is what is known.
+pub(crate) fn imported_file_text(file: &crate::ImportedFile) -> String {
+    let mut size = format!("{} bytes", file.size);
+    if file.stored {
+        size.push_str(" as stored");
+    }
+    if let Some(declared) = file.declared {
+        size.push_str(&format!("; the file declares {declared}"));
+    }
+    format!("{:?} ({size}) in comment {:?}", file.file, file.comment)
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -131,6 +150,19 @@ impl std::fmt::Display for EditNotice {
                 match standards_with(id, Claim::Lost) {
                     Some(lost) => write!(f, "; its {lost} identification couldn't be kept, so the file no longer says it conforms to {lost}"),
                     None => Ok(()),
+                }
+            }
+            EditNotice::ImportedFiles { files, total } => {
+                let shown: Vec<String> = files.iter().take(5).map(imported_file_text).collect();
+                write!(
+                    f,
+                    "the import brought {total} embedded file{} into the document with its comments: {}",
+                    if *total == 1 { "" } else { "s" },
+                    shown.join("; ")
+                )?;
+                match total.saturating_sub(shown.len()) {
+                    0 => Ok(()),
+                    more => write!(f, "; and {more} more"),
                 }
             }
         }

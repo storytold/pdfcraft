@@ -7139,6 +7139,26 @@ fn tab_order_and_field_appearance_through_tools() {
     ));
 }
 
+/// #9101: an FDF comment's embedded file is returned in `imported_files` with the size of its data
+/// (not what the file declares), and is not one of the import's repairs.
+#[test]
+fn fdf_import_response_lists_the_embedded_files_its_comments_bring_in() {
+    let dir = workdir("import-files");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    std::fs::write(
+        dir.join("notes.fdf"),
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /UF (report.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n\
+         2 0 obj\n<< /Length 11 /Params << /Size 40 >> >>\nstream\nhello world\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    )
+    .unwrap();
+    let r = ok(&mut a, "doc_import_data", json!({ "doc": doc, "path": "notes.fdf" }));
+    assert_eq!(r["import_repairs"], json!([]), "{r}");
+    assert_eq!(r["imported_files_total"], json!(1), "{r}");
+    let f = &r["imported_files"][0];
+    assert!(f["file"] == "report.txt" && f["comment"] == "att1" && f["size"] == 11 && f["declared_size"] == 40, "{r}");
+}
+
 /// #7429: an import that took some values and had the form refuse another says which one in its own
 /// response (a CLI or MCP caller need not call `doc_info`); one the form refused whole still fails;
 /// one the form took whole carries an empty list.

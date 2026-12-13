@@ -101,10 +101,11 @@ pub struct Report {
     pub skipped: Vec<String>,
     /// Files an imported comment brought into the document (the embedded files of any file
     /// specification an FDF comment carries, such as a file-attachment comment's file). Imported,
-    /// not skipped: listed so the user knows the document now holds them.
+    /// not skipped: listed so the user knows the document now holds them. Each file is listed
+    /// once, with the first comment that brought it, however many comments share it.
     pub attachments: Vec<Attachment>,
-    /// Files beyond the few `attachments` lists per comment (a comment crowding its file
-    /// specification with streams): imported too, counted here so they are not silent.
+    /// Files beyond the few `attachments` lists for the whole import (a file crowding its
+    /// comments with streams): imported too, counted here so they are not silent.
     pub attachments_unlisted: usize,
     /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
     /// so none is carried in. The comment itself is imported; each entry is its name.
@@ -118,12 +119,15 @@ pub struct Attachment {
     pub comment: String,
     /// The file's name, from its file specification.
     pub file: String,
-    /// Its size in bytes: as the file gives it (`/Params /Size`), else decoded from its stream,
-    /// else the stored length (`stored`), which a compressed file's real size exceeds.
+    /// Its size in bytes, from the data the document now holds: decoded from its stream, else the
+    /// stored length (`stored`), which a compressed file's real size exceeds.
     pub size: usize,
     /// `size` is the stored length of the data (it could not be decoded within the import's
     /// allowance), not the file's size.
     pub stored: bool,
+    /// The size the embedded file's stream claims (`/Params /Size`) when it differs from `size`:
+    /// only what the file says, never taken as the size.
+    pub declared: Option<usize>,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).

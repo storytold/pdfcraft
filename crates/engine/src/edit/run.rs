@@ -199,33 +199,12 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
 }
 
 /// The files an imported comment brought into the document (an FDF file-attachment comment
-/// carries its file), in the repair log as one line: the file is kept, and said, not slipped in.
-fn note_attachments(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
-    if report.attachments.is_empty() && report.attachments_unlisted == 0 {
-        return;
-    }
-    let shown: Vec<String> = report
-        .attachments
-        .iter()
-        .take(5)
-        .map(|a| {
-            format!(
-                "\"{}\" ({} bytes{}) in comment \"{}\"",
-                skipped_text(&a.file),
-                a.size,
-                if a.stored { " as stored" } else { "" },
-                skipped_text(&a.comment)
-            )
-        })
-        .collect();
-    let total = report.attachments.len() + report.attachments_unlisted;
-    let more = total.saturating_sub(shown.len());
-    let more = if more > 0 { format!("; and {more} more") } else { String::new() };
-    doc.note_repair(format!(
-        "imported {total} embedded file{} the file's comments carry into the document: {}{more}",
-        if total == 1 { "" } else { "s" },
-        shown.join("; ")
-    ));
+/// carries its file), kept for the edit's import notice ([`crate::EditNotice::ImportedFiles`]):
+/// the file is kept, and said, not slipped in. Not in the repair log: nothing was damaged or left
+/// out, so the document must not read as repaired.
+fn note_attachments(cx: &mut EditCtx, report: &pdfcraft_xfdf::Report) {
+    cx.imported_files.extend(report.attachments.iter().cloned());
+    cx.imported_files_total += report.attachments.len() + report.attachments_unlisted;
 }
 
 /// The comments whose actions an import did not carry in (an action can run code or open a file),
@@ -338,6 +317,10 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// The embedded files the edit's imports brought in with their comments (the first few of
+    /// each import), and how many there were in all, for the import notice.
+    pub(crate) imported_files: Vec<pdfcraft_xfdf::Attachment>,
+    pub(crate) imported_files_total: usize,
 }
 
 impl EditCtx {
@@ -391,6 +374,8 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            imported_files: Vec::new(),
+            imported_files_total: 0,
         }
     }
 
@@ -1147,7 +1132,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                                 return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
                             }
                             note_skipped(&mut data, &report);
-                            note_attachments(&mut data, &report);
+                            note_attachments(cx, &report);
                             note_actions_dropped(&mut data, &report);
                             note_rejected(&mut data, &report);
                             *doc = data;

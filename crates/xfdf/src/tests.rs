@@ -1956,10 +1956,13 @@ fn fdf_comment_actions_are_not_imported() {
 }
 
 /// An FDF file-attachment comment brings its file along: the report lists it (comment, file name,
-/// size of the embedded data), and a comment without a file is not listed.
+/// size of the embedded data), once over the import, and a comment without a file is not listed.
+/// The size is the data's own: a `/Params /Size` that says otherwise is kept as what the file
+/// declares, not reported as the size.
 #[test]
 fn fdf_import_reports_the_files_its_comments_bring_in() {
-    // att1: /F and /UF name the same stream (one file). att2: two distinct streams. t1: no file.
+    // att1: /F and /UF name the same stream (one file). att2: that stream again (already reported
+    // with att1) and another whose /Params /Size claims 40 bytes for 5. t1: no file.
     let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
         << /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /F (a.txt) /UF (report.txt) /EF << /F 2 0 R /UF 2 0 R >> >> >> \
         << /Subtype /FileAttachment /NM (att2) /Page 0 /Rect [10 40 30 60] /FS << /Type /Filespec /F (b.txt) /EF << /F 2 0 R /DOS 3 0 R >> >> >> \
@@ -1971,10 +1974,13 @@ fn fdf_import_reports_the_files_its_comments_bring_in() {
     let report = import(&mut doc, fdf).unwrap();
     assert_eq!(report.comments, 3);
     let of = |c: &str| report.attachments.iter().filter(|a| a.comment == c).collect::<Vec<_>>();
-    assert_eq!(of("att1"), vec![&Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: false }]);
+    assert_eq!(of("att1"), vec![&Attachment { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: false, declared: None }]);
     let att2 = of("att2");
-    assert_eq!(att2.len(), 2, "{att2:?}");
-    assert!(att2.iter().any(|a| a.size == 40 && !a.stored), "a declared size is reported as declared: {att2:?}");
+    assert_eq!(att2.len(), 1, "the file att1 brought was listed again: {att2:?}");
+    assert!(
+        att2[0].size == 5 && !att2[0].stored && att2[0].declared == Some(40),
+        "the size is the data's, and the file's claim is kept as declared: {att2:?}"
+    );
     assert!(of("t1").is_empty(), "a comment without a file was listed: {:?}", report.attachments);
     assert!(report.skipped.is_empty(), "an imported file was reported as skipped: {:?}", report.skipped);
 }
@@ -2049,8 +2055,9 @@ fn fdf_import_measures_a_compressed_embedded_file() {
     assert!(a.stored && a.size == junk.len(), "{a:?}");
 }
 
-/// Many comments pointing at one compressed file: it is measured once, so the import's allowance
-/// for measuring is not spent again for each of them and every comment gets the decoded size.
+/// Many comments pointing at one compressed file: it is one file, reported and measured once, so
+/// the import's allowance for measuring is not spent again for each of them and a later file is
+/// still measured.
 #[test]
 fn fdf_import_measures_a_shared_embedded_file_once() {
     // 1 MiB decoded, a few hundred bytes encoded; 24 comments would decode 24 MiB, past the allowance.
@@ -2064,17 +2071,82 @@ fn fdf_import_measures_a_shared_embedded_file_once() {
                 .into_bytes(),
         );
     }
-    f.extend(format!("] >> >>\nendobj\n3 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes());
+    f.extend_from_slice(b"<< /Subtype /FileAttachment /NM (last) /Page 0 /Rect [10 40 30 60] /FS << /UF (other.bin) /EF << /F 4 0 R >> >> >> ");
+    f.extend_from_slice(b"] >> >>\nendobj\n");
+    for n in [3, 4] {
+        f.extend(format!("{n} 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes());
+        f.extend_from_slice(&packed);
+        f.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    f.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut doc = blank();
+    let report = import(&mut doc, &f).unwrap();
+    assert_eq!(report.comments, comments + 1);
+    let files: Vec<&str> = report.attachments.iter().map(|a| a.file.as_str()).collect();
+    assert_eq!(files, ["big.bin", "other.bin"], "a file the comments share is one file: {files:?}");
+    assert_eq!(report.attachments_unlisted, 0);
+    assert!(report.attachments.iter().all(|a| a.size == data.len() && !a.stored), "a file was left with the stored size: {:?}", report.attachments);
+}
+
+/// One comment the file's `/Annots` names again and again (a small file, a long report). Each listing is
+/// imported, but the file it carries is one file: the report holds one entry, not one per listing.
+#[test]
+fn fdf_import_reports_a_file_once_however_often_its_comment_is_listed() {
+    let listings = 500;
+    let annots = "2 0 R ".repeat(listings);
+    let fdf = format!(
+        "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [{annots}] >> >>\nendobj\n\
+         2 0 obj\n<< /Subtype /FileAttachment /NM (att) /Page 0 /Rect [10 10 30 30] /FS << /UF (one.txt) /EF << /F 3 0 R >> >> >>\nendobj\n\
+         3 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    );
+    let mut doc = blank();
+    let report = import(&mut doc, fdf.as_bytes()).unwrap();
+    assert_eq!(report.comments, listings);
+    assert_eq!(report.attachments.len() + report.attachments_unlisted, 1, "{} entries for one file", report.attachments.len());
+}
+
+/// Many comments, each with a file of its own: the report names a bounded number of them for the
+/// whole import, not a bounded number per comment, and counts the rest.
+#[test]
+fn fdf_import_lists_a_bounded_number_of_files_for_the_whole_import() {
+    let comments = 60;
+    let mut annots = String::new();
+    let mut objs = String::new();
+    for n in 0..comments {
+        annots.push_str(&format!(
+            "<< /Subtype /FileAttachment /NM (att{n}) /Page 0 /Rect [10 10 30 30] /FS << /UF (f{n}.txt) /EF << /F {} 0 R >> >> >> ",
+            n + 2
+        ));
+        objs.push_str(&format!("{} 0 obj\n<< /Length 1 >>\nstream\nx\nendstream\nendobj\n", n + 2));
+    }
+    let fdf = format!("%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [{annots}] >> >>\nendobj\n{objs}trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut doc = blank();
+    let report = import(&mut doc, fdf.as_bytes()).unwrap();
+    assert_eq!(report.comments, comments);
+    assert!(!report.attachments.is_empty() && report.attachments.len() < comments, "{} listed", report.attachments.len());
+    assert_eq!(report.attachments.len() + report.attachments_unlisted, comments, "a file was left out of the count");
+}
+
+/// A file stored with an image codec is not decoded to measure it: it is reported as stored and
+/// spends none of the allowance, so a compressed file after it is still measured.
+#[test]
+fn fdf_import_an_image_coded_file_leaves_the_measuring_allowance_to_the_next() {
+    let data = vec![0u8; 1 << 20];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [\
+        << /Subtype /FileAttachment /NM (img) /Page 0 /Rect [10 10 30 30] /FS << /UF (photo.jpg) /EF << /F 2 0 R >> >> >> \
+        << /Subtype /FileAttachment /NM (zip) /Page 0 /Rect [10 40 30 60] /FS << /UF (data.bin) /EF << /F 3 0 R >> >> >>] >> >>\nendobj\n\
+        2 0 obj\n<< /Filter /DCTDecode /Length 4 >>\nstream\n\xff\xd8\xff\xd9\nendstream\nendobj\n"
+        .to_vec();
+    f.extend(format!("3 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n", packed.len()).into_bytes());
     f.extend_from_slice(&packed);
     f.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
     let mut doc = blank();
     let report = import(&mut doc, &f).unwrap();
-    assert_eq!(report.attachments.len(), comments);
-    assert!(
-        report.attachments.iter().all(|a| a.size == data.len() && !a.stored),
-        "a comment was left with the stored size: {:?}",
-        report.attachments.iter().filter(|a| a.stored).count()
-    );
+    let by = |name: &str| report.attachments.iter().find(|a| a.file == name).unwrap_or_else(|| panic!("{name}: {:?}", report.attachments));
+    assert!(by("photo.jpg").stored, "{:?}", report.attachments);
+    let zip = by("data.bin");
+    assert!(zip.size == data.len() && !zip.stored, "the image spent the allowance: {zip:?}");
 }
 
 /// A comment with very many embedded streams and a very long name: the report lists a bounded

@@ -292,6 +292,7 @@ impl PdfCraftApp {
                         pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                             crate::dialogs::identification_note(id).unwrap_or_else(|| n.to_string())
                         }
+                        pdfcraft_engine::EditNotice::ImportedFiles { files, total } => crate::workflows::files::imported_files_message(files, *total),
                     });
                 }
                 let out = self.session.take_js_output(id);
