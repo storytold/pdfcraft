@@ -38,3 +38,12 @@ fn a_type3_glyph_is_placed_with_its_whole_font_matrix() {
     mark(&mut doc, 0, &[top], "");
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);
 }
+
+/// A Type 3 font's `/FontBBox` can be a whole em wide while its glyphs are narrow: a mark beside a
+/// narrow glyph, past its advance, does not touch it.
+#[test]
+fn a_type3_font_bbox_does_not_widen_a_narrow_glyph() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [200] /Encoding << /Differences [65 /A] >> /CharProcs << /A 8 0 R >> >>";
+    let mut doc = one_page(b"BT /T3 10 Tf 10 100 Td (A) Tj ET", "/Font << /T3 7 0 R >>", vec![font.to_vec(), stream("", b"0 0 200 1000 re f")]);
+    assert_eq!(under(&mut doc, 0, &[[15.0, 95.0, 40.0, 115.0]]), 0);
+}

@@ -68,9 +68,9 @@ struct Gs {
     scale: f64,
     leading: f64,
     rise: f64,
-    /// A Type 3 font's glyph box in text space per unit of font size: its `/FontBBox` through its
-    /// whole `/FontMatrix`, translation included, which the metrics' box leaves out.
-    glyph_box: Option<[f64; 4]>,
+    /// A Type 3 font's `/FontMatrix` less its scale: the skew and translation, in text space per
+    /// unit of font size, that the metrics' box leaves out.
+    glyph_shift: Option<Matrix>,
 }
 
 /// What processing a scope produced.
@@ -208,22 +208,22 @@ fn is_vertical(doc: &Document, font: &Dict) -> bool {
     }
 }
 
-/// Where a Type 3 font's glyphs can paint, in text space per unit of font size: its `/FontBBox`
-/// through its whole `/FontMatrix`. The renderer applies the whole matrix, translation and skew
-/// included, so a box from its scale alone can lie beside the glyph a mark covers.
-fn type3_glyph_box(doc: &Document, font: &Dict) -> Option<[f64; 4]> {
+/// What a Type 3 font's `/FontMatrix` does to a glyph beyond the scale the metrics already hold:
+/// its skew and translation, as a matrix on a box in text space per unit of font size. The
+/// renderer applies the whole matrix, so a box from the scale alone can lie beside the glyph a
+/// mark covers. The glyph's own extent stays the metrics' box, not the font's `/FontBBox`, which
+/// can span far more than a glyph (or lie on the other side of the baseline).
+fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
     if font.name(b"Subtype") != Some(b"Type3".as_slice()) {
         return None;
     }
-    let numbers = |key: &[u8]| -> Vec<f64> {
-        font.get(key)
-            .map(|v| doc.resolve(v))
-            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
-            .unwrap_or_default()
-    };
-    let (matrix, bbox) = (numbers(b"FontMatrix"), numbers(b"FontBBox"));
-    let (&[a, b, c, d, e, f], &[x0, y0, x1, y1]) = (matrix.as_slice(), bbox.as_slice()) else { return None };
-    Some(Matrix([a, b, c, d, e, f]).bbox([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
+    let matrix: Vec<f64> = font
+        .get(b"FontMatrix")
+        .map(|v| doc.resolve(v))
+        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
+        .unwrap_or_default();
+    let &[a, b, c, d, e, f] = matrix.as_slice() else { return None };
+    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, b / a, c / d, 1.0, e, f]))
 }
 
 fn fresh_name(scope: &mut Scope<'_>, xobjects: &Dict) -> Vec<u8> {
@@ -259,7 +259,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         scale: 1.0,
         leading: 0.0,
         rise: 0.0,
-        glyph_box: None,
+        glyph_shift: None,
     };
     process_from(doc, scope, streams, resources, gs)
 }
@@ -478,10 +478,10 @@ impl Walk {
             }
             b"Tf" => self.select_font(doc, scope, op),
             _ => {
-                if let Some((font, vertical, size, glyph_box)) =
+                if let Some((font, vertical, size, glyph_shift)) =
                     op.name(0).and_then(|n| extgstate_font(doc, scope, &self.ext_gstates, n, &self.fallback))
                 {
-                    (self.gs.font, self.gs.vertical, self.gs.size, self.gs.glyph_box) = (font, vertical, size, glyph_box);
+                    (self.gs.font, self.gs.vertical, self.gs.size, self.gs.glyph_shift) = (font, vertical, size, glyph_shift);
                 }
             }
         }
@@ -492,7 +492,7 @@ impl Walk {
         let Some(name) = op.name(0) else { return };
         let font_dict = self.fonts_res.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
         self.gs.vertical = font_dict.as_ref().is_some_and(|d| is_vertical(doc, d));
-        self.gs.glyph_box = font_dict.as_ref().and_then(|d| type3_glyph_box(doc, d));
+        self.gs.glyph_shift = font_dict.as_ref().and_then(|d| type3_glyph_shift(doc, d));
         self.gs.font = match scope.fonts.get(name) {
             Some(f) => f.clone(),
             None => {
@@ -697,9 +697,10 @@ fn show(scope: &Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (Vec<O
                     let spacing = gs.char_spacing + if f.is_space(code, len) { gs.word_spacing } else { 0.0 };
                     let trm = Matrix([size * gs.scale, 0.0, 0.0, size, 0.0, gs.rise]).then(tm).then(&gs.ctm);
                     let metrics = trm.bbox([0.0, f.descent, w0, f.ascent]);
-                    // A Type 3 glyph paints where its whole font matrix puts it: the box covers both,
-                    // and the transformed box is kept on its own so it can be tested separately.
-                    let type3 = gs.glyph_box.map(|g| trm.bbox(g));
+                    // A Type 3 glyph paints where its whole font matrix puts it: the metrics' box moved
+                    // by the matrix's skew and translation. The union covers both positions, and the
+                    // moved box is kept on its own so it can be tested separately.
+                    let type3 = gs.glyph_shift.map(|g| g.then(&trm).bbox([0.0, f.descent, w0, f.ascent]));
                     let b = type3.map_or(metrics, |p| [metrics[0].min(p[0]), metrics[1].min(p[1]), metrics[2].max(p[2]), metrics[3].max(p[3])]);
                     let origin = trm.apply(0.0, 0.0);
                     let advance = w0 * size + spacing;
