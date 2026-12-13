@@ -498,6 +498,26 @@ fn clicking_an_inline_vector_icon_selects_and_deletes_only_it() {
     assert!(objects(&h).iter().any(|o| o.target == icon), "undo restores the icon");
 }
 
+/// Graphics are pointer-only like pictures and paragraphs: after a click on one, the selection's
+/// own keys still work, and the clicked part does not capture the arrow keys.
+#[test]
+fn arrow_keys_nudge_a_clicked_inline_vector_icon() {
+    use pdfcraft_engine::ObjectKind;
+    let _gpu = crate::gpu();
+    let mut h = graphics_harness();
+    let icon = objects(&h).into_iter().find(|o| o.target.kind == ObjectKind::Graphic).expect("the inline icon is listed");
+    let p = at(&h, 60.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    h.key_press(Key::ArrowRight);
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Move object"));
+    let moved = objects(&h).into_iter().find(|o| o.target == icon.target).expect("the icon is still listed");
+    assert!(moved.rect[0] > icon.rect[0] && moved.rect[2] > icon.rect[2], "{icon:?} -> {moved:?}");
+    h.get_by_label("1 object selected");
+}
+
 /// Clicking a graphic selects it and the same press starts a move: dragging translates only its
 /// paths, the caption stays, and one undo puts it back.
 #[test]

@@ -654,7 +654,7 @@ pub(crate) fn page_parts(
             out.extend(graphics.into_iter().filter_map(|o| {
                 let r = screen(&xf, info, page, o).expand(2.0).intersect(placed.rect);
                 r.is_positive().then(|| {
-                    PagePart::new(Owner::Graphic { index: o.target.index }, page, HitShape::Rect(r), PageLayer::Graphic).cursor(CursorIcon::Move).focusable()
+                    PagePart::new(Owner::Graphic { index: o.target.index }, page, HitShape::Rect(r), PageLayer::Graphic).cursor(CursorIcon::Move)
                 })
             }));
         }
@@ -679,7 +679,12 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
             if let Owner::Graphic { index } = press.owner {
                 // A paragraph open for typing is applied before the graphic takes the press; simply
                 // dropping its editor would lose the passage typed so far.
-                let commit = session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
+                // `take_paragraph_edit` keeps the draft for restoration if the engine refuses the edit.
+                let commit = if session.line_editor.as_ref().is_some_and(|ed| ed.has_changes()) {
+                    super::edit_text_ui::take_paragraph_edit(session)
+                } else {
+                    None
+                };
                 leave_single(session);
                 if commit.is_some() {
                     // The edit changes the generation: select the graphic through the pending
