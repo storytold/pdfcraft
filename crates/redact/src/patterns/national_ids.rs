@@ -27,7 +27,9 @@ struct Id {
     /// Longest first.
     forms: &'static [Form],
     seps: &'static [char],
-    /// Lowercase words, one of which a labelled form needs before it.
+    /// Lowercase words, one of which a labelled form needs before it. Any form after one of them
+    /// may also stand beside a number the size of its own end group, or look like a chart's
+    /// scale.
     labels: &'static [&'static str],
     /// Whether the characters of a match, without its separators, are a valid number.
     valid: fn(&[char]) -> bool,
@@ -53,17 +55,25 @@ const CA_SIN: Id = Id {
 
 /// ELSTER, "Prüfung der Steuer- und Steueridentifikationsnummer", 2.2; § 139b AO: eleven
 /// digits, printed 2-3-3-3 (BZSt), the last an ISO/IEC 7064 MOD 11,10 check digit.
-const DE_TAX_ID: Id = Id { forms: &[form("dd_ddd_ddd_ddd"), form("ddddddddddd")], seps: SPACES, labels: &[], valid: de_tax_id };
+const DE_TAX_ID: Id = Id { forms: &[form("dd_ddd_ddd_ddd"), form("ddddddddddd")], seps: SPACES, labels: &["idnr", "id"], valid: de_tax_id };
 
 /// § 2 VKVV: area number, birth date, initial of the birth name, serial and check digit,
 /// printed "65 170839 J 08 8" or with the last three digits together.
-const DE_PENSION: Id =
-    Id { forms: &[form("dd_dddddd_L_dd_d"), form("dd_dddddd_L_ddd"), form("ddddddddLddd")], seps: SPACES, labels: &[], valid: de_pension };
+const DE_PENSION: Id = Id {
+    forms: &[form("dd_dddddd_L_dd_d"), form("dd_dddddd_L_ddd"), form("ddddddddLddd")],
+    seps: SPACES,
+    labels: &["vsnr", "rvnr"],
+    valid: de_pension,
+};
 
 /// INSEE, NIR and CleNIR: sex, year and month of birth, département, commune, order number and
 /// a two-digit key, printed "1 84 12 76 451 089 46".
-const FR_NIR: Id =
-    Id { forms: &[form("d_dd_dd_dx_ddd_ddd_dd"), form("ddddddxdddddd_dd"), form("ddddddxdddddddd")], seps: SPACES, labels: &[], valid: fr_nir };
+const FR_NIR: Id = Id {
+    forms: &[form("d_dd_dd_dx_ddd_ddd_dd"), form("ddddddxdddddd_dd"), form("ddddddxdddddddd")],
+    seps: SPACES,
+    labels: &["nir", "insee", "sociale"],
+    valid: fr_nir,
+};
 
 /// Australian Digital Health Agency, HI Service conformance profile, appendix E: eight digits,
 /// a check digit and an issue number, printed "2123 45670 1".
@@ -103,25 +113,43 @@ pub(super) fn au_medicare_at(s: &[char], i: usize) -> Option<usize> {
 /// (a thousands comma, a decimal point, the hyphens of an ISBN), or through a space into a group of
 /// the same size as the one beside it (a table row or chart axis, "222 276 371 322"). Page text
 /// joins lines with a space, so a different number there is more likely the next line
-/// ("SIN 130 692 544" above "12 Main Street") and doesn't stop the match.
+/// ("SIN 130 692 544" above "12 Main Street") and doesn't stop the match. After a label
+/// ("SIN 130 692 544" above "123 Main Street", "SIN: 100 150 200") only the first kind of run
+/// does: the label says what the number is.
 fn matched(id: &Id, s: &[char], i: usize) -> Option<usize> {
-    if i.checked_sub(1).and_then(|p| s.get(p)).is_some_and(|c| c.is_alphanumeric()) || after_calling_code(s, i) || continues(s, i, -1, id.seps) {
+    if i.checked_sub(1).and_then(|p| s.get(p)).is_some_and(|c| c.is_alphanumeric()) || after_calling_code(s, i) {
         return None;
     }
     let mut label = None;
+    let mut labelled = || *label.get_or_insert_with(|| after_label(s, i, id.labels));
+    let before = run(s, i, -1, id.seps);
+    if before == Some(Run::Joined) || before == Some(Run::SameSize) && !labelled() {
+        return None;
+    }
     for f in id.forms {
         let Some((n, chars)) = read(s, i, f.template, id.seps) else { continue };
-        if s.get(i + n).is_some_and(|c| c.is_alphanumeric()) || continues(s, i + n - 1, 1, id.seps) {
+        if s.get(i + n).is_some_and(|c| c.is_alphanumeric()) {
             continue;
         }
-        if f.after_label && !*label.get_or_insert_with(|| after_label(s, i, id.labels)) {
+        let after = run(s, i + n - 1, 1, id.seps);
+        if after == Some(Run::Joined) || f.after_label && !labelled() || !(id.valid)(&chars) {
             continue;
         }
-        if (id.valid)(&chars) && !scale(&s[i..i + n]) {
-            return Some(n);
+        if (after == Some(Run::SameSize) || scale(&s[i..i + n])) && !labelled() {
+            continue;
         }
+        return Some(n);
     }
     None
+}
+
+/// How a number goes on into more digits past one of its ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Run {
+    /// Through anything but a space: one longer number.
+    Joined,
+    /// Through a space into a group as long as the number's own end group: a table row or axis.
+    SameSize,
 }
 
 /// The digits from `k` in the direction `step` (1 or −1).
@@ -137,19 +165,23 @@ fn digits_from(s: &[char], k: usize, step: isize) -> usize {
     n
 }
 
-/// Whether the number whose end digit is at `k` goes on, in the direction `step`, into more
-/// digits: through anything but a space, or through a space into a group as long as the number's
-/// own end group.
-fn continues(s: &[char], k: usize, step: isize, seps: &[char]) -> bool {
+/// How the number whose end digit is at `k` goes on, in the direction `step`, into more digits,
+/// if it does: through a hyphen, comma, full stop or one of `seps` other than a space, or through
+/// a space into a group as long as the number's own end group.
+fn run(s: &[char], k: usize, step: isize, seps: &[char]) -> Option<Run> {
     if !digit(s.get(k)) {
-        return false;
+        return None;
     }
-    let (Some(joint), Some(next)) = (k.checked_add_signed(step), k.checked_add_signed(2 * step)) else { return false };
-    let Some(&c) = s.get(joint) else { return false };
+    let joint = *s.get(k.checked_add_signed(step)?)?;
+    let next = k.checked_add_signed(2 * step)?;
     if !digit(s.get(next)) {
-        return false;
+        return None;
     }
-    if SPACES.contains(&c) { digits_from(s, next, step) == digits_from(s, k, -step) } else { c == ',' || c == '.' || seps.contains(&c) }
+    if SPACES.contains(&joint) {
+        (digits_from(s, next, step) == digits_from(s, k, -step)).then_some(Run::SameSize)
+    } else {
+        (matches!(joint, '-' | '\u{2010}' | '\u{2011}' | ',' | '.') || seps.contains(&joint)).then_some(Run::Joined)
+    }
 }
 
 /// Whether the groups of a number are the labels of a chart's scale: three or more groups of
@@ -424,6 +456,13 @@ mod tests {
         }
         // Lines before and after that start or end with a number of another size.
         assert_eq!(found(Pattern::CaSin, "Employee 1047 130 692 544 12 Main Street"), ["130 692 544"]);
+        // A label outweighs a next line of the same size and a scale-like number.
+        assert_eq!(found(Pattern::CaSin, "SIN 130 692 544 123 Main Street"), ["130 692 544"]);
+        assert_eq!(found(Pattern::CaSin, "SIN: 100 150 200"), ["100 150 200"]);
+        // ...but not a hyphen or comma into more digits.
+        for s in ["SIN 130 692 544-1", "SIN 130 692 544,5"] {
+            none(Pattern::CaSin, s);
+        }
     }
 
     #[test]
@@ -433,9 +472,14 @@ mod tests {
         assert_eq!(found(Pattern::DeTaxId, "65102499798"), ["65102499798"]);
         // A wrong check digit, a leading 0 (ELSTER's test numbers), no repeated digit, three in a row,
         // other grouping, a longer run.
-        for s in ["86 095 742 718", "02476291358", "12345678903", "88827964157", "860 957 427 19", "860957427190"] {
+        for s in ["86 095 742 718", "02476291358", "12345678903", "88827964157", "860 957 427 19", "860957427190", "reference 86095742719-0"] {
             none(Pattern::DeTaxId, s);
         }
+        // Labelled, it may sit above a line that starts with a number the size of its last group.
+        for s in ["IdNr 86 095 742 719 123 Main Street", "Steuer-ID: 86 095 742 719 123 Main Street"] {
+            assert_eq!(found(Pattern::DeTaxId, s), ["86 095 742 719"], "{s}");
+        }
+        none(Pattern::DeTaxId, "86 095 742 719 123 Main Street");
     }
 
     #[test]
@@ -447,6 +491,7 @@ mod tests {
         for s in ["15 070649 C 104", "15 070649 c 103", "15 070649 C 1033", "X15070649C103"] {
             none(Pattern::DePension, s);
         }
+        assert_eq!(found(Pattern::DePension, "RVNR 15 070649 C 103 123 Main Street"), ["15 070649 C 103"]);
     }
 
     #[test]
@@ -461,6 +506,7 @@ mod tests {
         for s in ["1 84 12 76 451 089 47", "2 90 05 2A 004 123 25", "3 84 12 76 451 089 43", "1 84 12 3A 451 089 54"] {
             none(Pattern::FrNir, s);
         }
+        assert_eq!(found(Pattern::FrNir, "N° de sécurité sociale : 1 84 12 76 451 089 46 12 rue de la Paix"), ["1 84 12 76 451 089 46"]);
     }
 
     #[test]
