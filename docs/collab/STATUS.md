@@ -6863,5 +6863,8 @@ untouched by the merge and unchanged on the branch. Truth `collab/integration` a
 `feat/collab-adapter-projection` carry the merge head; `#9753`/`#9770` and fork PR
 `copoka/pdfcraft#2` follow it and stay MERGEABLE.
 
+The pass's one fork-Actions dispatch (`ci.yml` on the head) answers `422` — Actions stay disabled for
+the fork (known item `pdfcraft-fork-actions-disabled`), so the host gate above is the gate.
+
 Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when `craft-libs#8139`
 lands (still OPEN).
