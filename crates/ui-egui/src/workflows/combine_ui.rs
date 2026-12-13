@@ -38,7 +38,7 @@ pub(crate) fn collection_id() -> egui::Id {
 
 /// Files found in a folder are added up to this many at a time.
 #[cfg(not(target_arch = "wasm32"))]
-const MAX_FOLDER_FILES: usize = 1000;
+pub(crate) const MAX_FOLDER_FILES: usize = 1000;
 /// How deep "Add folder and subfolders" looks.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_FOLDER_DEPTH: usize = 16;

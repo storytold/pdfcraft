@@ -168,6 +168,7 @@ Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
   --create-images [images…]   put the images in one PDF and ask for the page DPI
+  --convert-folder <folder>   choose an output folder and create one PDF per image or plain-text file
   --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
@@ -344,7 +345,14 @@ fn main() -> eframe::Result {
     }
     startup.files = rejoin_split_paths(startup.files, |p| std::path::Path::new(p).is_file());
     let may_hand_off = startup.may_hand_off();
-    let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, .. } = startup;
+    if let Some(dir) = &startup.convert_folder
+        && (dir.is_empty() || !startup.files.is_empty() || startup.create_images || startup.combine || startup.two_paged)
+    {
+        usage_error("--convert-folder takes exactly one input folder");
+    }
+    let startup::Arguments {
+        files, options, control_port, control_token, control_token_file, create_images, convert_folder, combine, two_paged, ..
+    } = startup;
     // A bad control configuration stops the launch before any window opens.
     // Nightly disables the control server so inherited stable env vars cannot open one.
     let control = if is_nightly() {
@@ -420,8 +428,19 @@ fn main() -> eframe::Result {
     let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch =
-        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+    let launch = Launch {
+        startup_time,
+        files,
+        options,
+        control,
+        create_images,
+        convert_folder,
+        combine,
+        frame,
+        lang,
+        two_paged,
+        nightly_watch: nightly_watch.clone(),
+    };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -589,6 +608,7 @@ struct Launch {
     /// The control server's port and token, when `--control` asked for one.
     control: Option<(u16, String)>,
     create_images: bool,
+    convert_folder: Option<String>,
     /// `--combine`: the files go to the Combine files tab.
     combine: bool,
     /// Who draws the root window's frame.
@@ -683,7 +703,7 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, convert_folder, combine, frame, lang, two_paged, nightly_watch } = launch;
     // Whether the app's own bar is the title bar, so the window is undecorated.
     #[cfg(target_os = "windows")]
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
@@ -801,7 +821,9 @@ fn app_creator<'a>(
         }
         startup_stage(startup_time, "restoring session and opening requested documents");
         let defer_layout = two_paged && !files.is_empty() && !create_images;
-        if create_images {
+        if let Some(dir) = convert_folder {
+            app.convert_folder(&cc.egui_ctx, std::path::Path::new(&dir));
+        } else if create_images {
             if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
                 app.notify(e);
             }
