@@ -171,8 +171,9 @@ fn hidden_at_open(doc: &Document, how: FlattenAs) -> HashSet<ObjRef> {
     hidden
 }
 
-/// The names of the layers in `kept` that a Print usage rule turns off (their `/Usage /Print
-/// /PrintState` is OFF and a rule for the Print event in the Print category names them), sorted.
+/// The names of the layers in `kept` that the Print usage rules turn off (a rule for the Print
+/// event names them in a category, Print, View or Export, whose state in their `/Usage` is OFF),
+/// sorted.
 pub(super) fn not_printing(doc: &Document, kept: impl Iterator<Item = ObjRef>) -> Vec<String> {
     let Some(ListedStates { all, d, .. }) = listed_states(doc) else { return Vec::new() };
     let off: HashSet<ObjRef> = usage_states(doc, &d, &all, Usage::Print, |_| true).into_iter().filter(|(_, on)| !on).map(|(g, _)| g).collect();
