@@ -18,6 +18,8 @@ mod structure;
 mod system_font;
 pub mod text;
 pub mod transition;
+#[path = "text/vision/mod.rs"]
+pub mod vision;
 
 pub use inspect::{
     Annotation, Attachment, AttachmentSource, DestView, DocInfo, Field, FieldKind, FontInfo, Layer, LayerItem, LayerOp, LayerRow, Link, LinkTarget,
@@ -32,7 +34,7 @@ pub use raster::{
     Retiring, Tile, device_pixels, effective_scale,
 };
 pub use reading::{ReadingColors, ReadingParams};
-pub use text::{PageText, TextGlyph};
+pub use text::{PageLayout, PageText, TextGlyph};
 
 /// Errors surfaced to the user when a document cannot be opened.
 #[derive(Debug, thiserror::Error)]

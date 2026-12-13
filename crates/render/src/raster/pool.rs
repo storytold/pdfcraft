@@ -710,7 +710,7 @@ pub(super) fn worker(
                     gate.entered.wait();
                     gate.release.wait();
                 }
-                let settings = warning_settings(&worker_settings(&config, &request_cancelled), warnings.clone());
+                let settings = warning_settings(&worker_settings(&config, &request_cancelled), warnings.clone(), None);
                 lock(&warnings).clear();
                 let r = catch_unwind(AssertUnwindSafe(|| {
                     #[cfg(test)]
