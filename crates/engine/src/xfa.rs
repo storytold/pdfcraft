@@ -532,6 +532,7 @@ struct Runner<'a, 'b> {
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
+    pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -583,6 +584,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov,
             ov_dirty: false,
             pending: Vec::new(),
+            pending_removals: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -799,6 +801,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
+            let mut candidates = std::mem::take(&mut self.pending_removals).into_iter();
+            for path in r.removed {
+                if let Some((_, som)) = candidates.find(|(candidate, _)| *candidate == path) {
+                    self.run.instances_removed.push(som);
+                }
+            }
             self.console(r.warnings);
             wrote = true;
         }
@@ -1000,7 +1008,6 @@ impl<'a, 'b> Runner<'a, 'b> {
                         counts.insert(key, have + 1);
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent, name, count: (index + 1).max(have + 1) });
                     } else {
-                        self.run.instances_removed.push(som.clone());
                         // The data holds every shown instance before one is taken out.
                         counts.insert(key, have.saturating_sub(1));
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
@@ -1013,6 +1020,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         }
                         let mut path = parent;
                         path.push((name, index));
+                        self.pending_removals.push((path.clone(), som.clone()));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;

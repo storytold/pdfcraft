@@ -1077,13 +1077,19 @@ impl PdfCraftApp {
         let follow = self.plan_widget_follow(i);
         let scroll_first = self.scroll_precedes_pending_edit(i);
         let scroll_field = (!scroll_first).then(|| self.queued_scroll_target(i)).flatten();
-        let mut scroll = if scroll_first { self.scroll_before_pass(ctx, i, reopen) } else { ScrollCommit::Settled };
         let generation = |app: &Self| app.views.get(i).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
+        let before_scroll = generation(self);
+        let mut scroll = if scroll_first { self.scroll_before_pass(ctx, i, reopen) } else { ScrollCommit::Settled };
         let before = generation(self);
+        let id = self.views.get(i).map(|view| view.id);
+        let scroll_exits = id.filter(|_| before != before_scroll).and_then(|id| self.session.xfa_focus_exits(id).map(|exits| (id, exits)));
         // The typed value the pass commits, to tell its refusal (back in the focus) from an editor open elsewhere.
         let typed_key = self.views.get(i).and_then(|v| v.session.forms.committed.as_ref().map(|d| (d.name.clone(), d.widget)));
         let applied = self.apply_pass_edit(ctx, i, reopen);
         let landed = generation(self) != before;
+        if let Some((id, exits)) = scroll_exits {
+            self.session.preserve_xfa_focus_exits(id, exits);
+        }
         if landed && let Some(follow) = follow {
             self.apply_widget_follow(i, follow);
         }
@@ -2215,6 +2221,25 @@ mod revert_draft_tests {
             }
             assert_eq!(value_of(&app, "price"), ["7"]);
         }
+    }
+
+    #[test]
+    fn sequential_scroll_and_pass_edits_run_the_xfa_focus_exit_once() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let xml = pdfcraft_xfa::fixtures::focus_template();
+        app.open_bytes(&ctx, "focus.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        let id = app.views[0].id;
+        let form = app.session.get(id).unwrap().form.clone();
+        let field = form.iter().find(|f| f.name == "probe").unwrap();
+        let forms = &mut app.views[0].session.forms;
+        forms.focus = Some(Focus { name: field.name.clone(), obj: Some(field.obj), ..focus("typed") });
+        forms.focused = Some((field.name.clone(), Some(field.obj), 0));
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        app.views[0].session.pending_edit = Some(Edit::SetFieldValue { name: "hint".into(), value: FieldValue::Text("separate edit".into()) });
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "hint"), ["separate edit"]);
+        assert_eq!(value_of(&app, "exits"), ["1"]);
     }
 
     #[test]
