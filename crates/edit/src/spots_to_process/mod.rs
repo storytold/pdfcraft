@@ -384,7 +384,7 @@ pub fn convert_spots_to_process(doc: &mut Document, inks: &[String]) -> Result<S
     }
     report.objects = writes.len();
     for (at, obj) in writes {
-        doc.set(at, obj);
+        doc.set_existing(at, obj)?;
     }
     Ok(report)
 }
@@ -426,6 +426,8 @@ fn objects(spaces: &mut Spaces<'_>, obj: &mut Object, at: Option<ObjRef>, depth:
             if let Some(converted) = samples::indexed(spaces, items, at, report) {
                 *obj = converted;
                 report.lookups += 1;
+                // An image whose space this is now paints the converted palette.
+                spaces.done.extend(at.map(Painted::Image));
                 return true;
             }
             let mut changed = false;

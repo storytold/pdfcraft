@@ -11,11 +11,16 @@ use std::sync::Arc;
 /// entry is written as a stream holding the text after the colon, with its `/Length`; a
 /// `>>hex:` entry holds the bytes the hex digits after the colon give.
 fn pdf(objs: &[&str]) -> Document {
+    pdf_with_generations(objs, &[])
+}
+
+/// [`pdf`] with the header of each object number in `odd` saying generation 1 where the xref says 0.
+fn pdf_with_generations(objs: &[&str], odd: &[usize]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
         offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(format!("{} {} obj\n", i + 1, u8::from(odd.contains(&(i + 1)))).as_bytes());
         if let Some((dict, data)) = o.split_once(">>stream:") {
             out.extend_from_slice(format!("{dict} /Length {} >>\nstream\n{data}\nendstream", data.len()).as_bytes());
         } else if let Some((dict, hex)) = o.split_once(">>hex:") {
@@ -487,6 +492,35 @@ fn an_overprinted_stencil_mask_in_a_converted_fill_is_reported() {
     let mut doc = page(&res, "/O gs /G cs 0.5 scn /M Do", &[mask]);
     let done = convert_spots_to_process(&mut doc, &[]).unwrap();
     assert!(done.paints > 0 && done.overprint_changed.contains(&r(4)), "the stencil paints the fill colour, now CMYK: {done:?}");
+}
+
+#[test]
+fn an_object_whose_header_has_another_generation_than_the_xref_is_still_converted() {
+    let image =
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace [/Separation /Gold /DeviceCMYK 5 0 R] >>hex:00FF";
+    let page = "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /I 6 1 R >> >> /Contents 4 0 R >>";
+    let mut doc = pdf_with_generations(&[CATALOG, PAGES, page, "<< >>stream:/I Do", GOLD_TINT, image], &[6]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert_eq!(done.images, 1, "{done:?}");
+    let converted = stream(&doc, ObjRef::new(6, 1));
+    assert_eq!(converted.dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]), "the page's reference still reaches the converted image");
+}
+
+#[test]
+fn overprint_is_reported_for_an_image_in_an_indexed_space_over_the_spot() {
+    let res = "/ExtGState << /O << /OP true >> >> /XObject << /I 6 0 R >>";
+    let direct = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed [/Separation /Gold /DeviceCMYK 5 0 R] 1 <80FF>] >>hex:0001";
+    let mut doc = page(res, "/O gs /I Do", &[direct]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(done.lookups == 1 && done.overprint_changed.contains(&r(4)), "a direct Indexed space: {done:?}");
+    let by_reference = "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace 7 0 R >>hex:0001";
+    let indexed = "[/Indexed [/Separation /Gold /DeviceCMYK 5 0 R] 1 <80FF>]";
+    let mut doc = page(res, "/O gs /I Do", &[by_reference, indexed]);
+    let done = convert_spots_to_process(&mut doc, &[]).unwrap();
+    assert!(done.lookups == 1 && done.overprint_changed.contains(&r(4)), "an Indexed space held by reference: {done:?}");
+    let mut plain = page(res, "/I Do", &[direct]);
+    let done = convert_spots_to_process(&mut plain, &[]).unwrap();
+    assert!(done.lookups == 1 && done.overprint_changed.is_empty(), "no overprint, nothing to report: {done:?}");
 }
 
 #[test]

@@ -547,14 +547,31 @@ impl Rewriter<'_, '_> {
             Some(b"Image") if mask => self.fill_overprinted(at, state),
             Some(b"Image") => {
                 if let Some(cs) = cs
-                    && self.spaces.lookup(&cs, Some(x), self.report).is_some()
+                    && let Some(held) = self.image_space_holder(x, &cs)
                     && state.op_fill
                 {
-                    self.marks.painted.insert((Mark::Image(x), at));
+                    self.marks.painted.insert((Mark::Image(held), at));
                 }
             }
             _ => {}
         }
+    }
+
+    /// The object that holds the colour space `cs` of image `x` once it is converted: the image
+    /// itself for a spot space, the space's own object (or the image, when direct) for an `Indexed`
+    /// space over one; `None` for any other space.
+    fn image_space_holder(&mut self, x: ObjRef, cs: &Object) -> Option<ObjRef> {
+        let doc = self.spaces.doc;
+        if self.spaces.lookup(cs, Some(x), self.report).is_some() {
+            return Some(x);
+        }
+        let resolved = doc.resolve(cs);
+        let items = resolved.as_array()?;
+        if doc.resolve(items.first()?).as_name() != Some(b"Indexed") {
+            return None;
+        }
+        self.spaces.lookup(items.get(1)?, Some(x), self.report)?;
+        Some(cs.as_ref().unwrap_or(x))
     }
 
     fn shading(&mut self, at: ObjRef, op: &Op, resources: &Dict, state: GState) {
