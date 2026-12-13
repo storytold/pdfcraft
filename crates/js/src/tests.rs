@@ -71,12 +71,30 @@ fn calculate_now_sets_read_only_fields_and_handles_hundreds() {
     assert!(outcome.changed.iter().all(|field| field.value == ["calculated"] && field.readonly));
 }
 
+/// A calculate script that only calls `calculateNow()`, ahead of a field that copies another
+/// (as forms made in Acrobat have), joins the pass under way: no recursion error, and the copy
+/// is still calculated. It used to recurse to a depth limit and refuse the whole edit.
 #[test]
-fn caught_calculate_now_recursion_has_a_step_limit() {
+fn calculate_now_inside_a_calculation_joins_the_pass() {
+    let calculations = vec![(0, "this.calculateNow();".into()), (1, "event.value = this.getField('source').value;".into())];
+    let state = Arc::new(vec![
+        FieldState::new("helper", FieldType::Text, vec![]),
+        FieldState::new("copy", FieldType::Text, vec![]),
+        FieldState::new("source", FieldType::Text, vec!["typed".into()]),
+    ]);
+    let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded, "{outcome:?}");
+    assert_eq!(outcome.changed.iter().find(|field| field.name == "copy").map(|field| field.value.clone()), Some(vec!["typed".into()]));
+}
+
+/// Every calculate script calling `calculateNow()` costs one pass, not a pass per nesting level.
+#[test]
+fn nested_calculate_now_calls_cost_one_pass() {
     let calculations: Vec<_> = (0..600).map(|index| (index, "try { calculateNow(); } catch (e) {}".into())).collect();
     let state = Arc::new(calculations.iter().map(|(name, _)| FieldState::new(format!("loop{name}"), FieldType::Text, vec![])).collect());
     let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
-    assert!(outcome.calculation_limit_exceeded && outcome.error.is_some(), "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded && outcome.error.is_none(), "{outcome:?}");
 }
 
 #[test]
