@@ -6935,29 +6935,27 @@ Next: the page's WebSocket client (`craft-web-host`/`craft-cloud`) and the pin m
 cabinet's ticket, submits/commits/publishes/resolves one `PeerMessage` at a time, and turns
 `RoomMessage` into `ClientEvent` (`Joined { version, epoch, base, tail }`, `Accepted`, `Applied`,
 `Published`, `Resolved`, `Refused`, `Closed { reason }`). The transport reports
-`Connecting`/`Open`/`Closed`, so the page's join waits in the socket until `onopen`. The daemon
-stays the authority: `submit`/`commit`/`publish` always go on the wire and the ticket's role wins;
-`may_change` is only the interface's gate.
+`Connecting`/`Open`/`Closed`, so the page's join waits in the socket until `onopen`; the daemon
+stays the authority on the role, `may_change` is only the interface's gate.
 
 `apps/pdfcraft-web/src/room.rs` is the browser transport: a `web-sys` `WebSocket` with the ticket
 as the `pdfcraft`/`ticket.<jwt>` sub-protocol pair (no `Authorization` header, no token in the
 URL), binary `ArrayBuffer` frames, a bounded opening queue and the close reason. `?room=<ws-url>`
 with `#ticket=<jwt>&role=<role>` joins and pumps on a 100 ms timer; drawing its events is next.
-`ws.rs` now closes a revoked session, a missing/full room and a protocol close with a close frame
-and a reason, so the page shows `session revoked` instead of a bare drop.
+`ws.rs` now closes a revoked session, a missing/full room and a protocol close with a frame and a
+reason, so the page shows `session revoked` instead of a bare drop.
 
 Tests: daemon `tests/page_client.rs` 3/3 over the real listener — two editors converge (native
 header and browser sub-protocol; `Accepted { version: 1 }` plus `Applied` with the same change), a
 late joiner gets `Joined` at version 1 with the one-change tail, a viewer's client labelled `Edit`
 is refused `forbidden` on `submit`/`commit`/`publish`, a stub cabinet's `409` arrives as
-`Published(Refused { kind: "conflict" })`, and a revoked session closes with
-`reason == "session revoked"`. Adapter 117/117, daemon 26/26.
+`Published(Refused { kind: "conflict" })`, and a revoked session closes with the reason. Adapter
+117/117, daemon 26/26.
 
 Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD_JOBS=4`,
 `CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, adapter and daemon clippy `-D warnings`
 clean, wasm32 checks of the adapter and `pdfcraft-web --features collab`, `cargo xtask layers`
-41 crates OK. `local.rs`'s `manual_option_zip` lint from the newer clippy is fixed in passing.
-Drift `origin/main` `80acbd070` is `0` behind. `.github` and the `bd573ed6` pin are untouched.
-
+41 crates OK (the newer clippy's `manual_option_zip` in `local.rs` fixed in passing). Drift
+`origin/main` `80acbd070` is `0` behind; `.github` and the `bd573ed6` pin are untouched.
 Next: draw the room's events in the page window (`DocView` attach and `room_tick`), then the pin
 move when `craft-libs#8139` lands (still OPEN).
