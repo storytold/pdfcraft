@@ -377,6 +377,9 @@ pub(crate) struct EditCtx {
     /// Fields the edit renamed to keep imported names separate (old → new), for the repair
     /// log and the undo label.
     pub(crate) renamed_fields: Vec<(String, String)>,
+    /// Document-level attachments copied from inserted files (name-tree keys as stored in the
+    /// destination), for [`EditNotice::ImportedAttachments`](crate::EditNotice::ImportedAttachments).
+    pub(crate) imported_attachments: Vec<String>,
     /// The overlay streams the edit's applied redactions added, which alone the renderer's check
     /// leaves out.
     pub(crate) redaction_overlays: Vec<pdfcraft_cos::ObjRef>,
@@ -447,6 +450,7 @@ impl EditCtx {
             count: 0,
             rng: getrandom::fill,
             renamed_fields: Vec::new(),
+            imported_attachments: Vec::new(),
             redaction_overlays: Vec::new(),
             redaction_marks: Vec::new(),
             redaction_elsewhere: None,
@@ -716,7 +720,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             scale_pages(doc, pages, request.clone())?
         }
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
-        Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
+        Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts, carry_attachments } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             let pages = match pages {
                 Some(p) => p.clone(),
@@ -724,8 +728,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             // The file's bookmarks come along under one named after it, as in Combine Files.
             let title = std::path::Path::new(name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-            let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts)?;
-            cx.renamed_fields = outcome.renamed_fields;
+            let outcome =
+                pdfcraft_organize::insert_file_pages_with_attachments(doc, &src, &title, &pages, *at, *field_conflicts, *carry_attachments)?;
+            cx.renamed_fields.extend(outcome.renamed_fields);
+            cx.imported_attachments.extend(outcome.attachments);
             invalidate_form_script_snapshot(cx);
         }
         Edit::AddBookmark { parent, index, title, page, left, top } => {

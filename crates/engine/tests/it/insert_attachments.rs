@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, Stream, write_full};
-use pdfcraft_engine::{Edit, Session};
+use pdfcraft_engine::{Edit, EditNotice, Session};
 use pdfcraft_organize::FieldConflicts;
 
 fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
@@ -13,22 +13,38 @@ fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
 }
 
 fn packet(title: &str, attachment_key: Option<Vec<u8>>, indirect_names: bool) -> Arc<Vec<u8>> {
+    packet_pages(title, 1, attachment_key, indirect_names)
+}
+
+fn packet_pages(title: &str, page_count: usize, attachment_key: Option<Vec<u8>>, indirect_names: bool) -> Arc<Vec<u8>> {
     let mut doc = Document::new_empty();
     let pages = doc.add(Object::Null);
     let font = doc.add(dict([("Type", Object::name("Font")), ("Subtype", Object::name("Type1")), ("BaseFont", Object::name("Helvetica"))]));
-    let body = format!("BT /F1 12 Tf 72 720 Td ({title}) Tj ET");
-    let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), body.into_bytes())));
-    let page = doc.add(dict([
-        ("Type", Object::name("Page")),
-        ("Parent", Object::Ref(pages)),
-        ("MediaBox", Object::Array([0, 0, 612, 792].map(Object::Int).to_vec())),
-        ("Contents", Object::Ref(content)),
-        ("Resources", Object::Dict(dict([("Font", Object::Dict(dict([("F1", Object::Ref(font))])))]))),
-    ]));
-    doc.set(pages, dict([("Type", Object::name("Pages")), ("Kids", Object::Array(vec![Object::Ref(page)])), ("Count", Object::Int(1))]));
+    let mut page_refs = Vec::with_capacity(page_count);
+    for i in 0..page_count {
+        let body = format!("BT /F1 12 Tf 72 720 Td ({title} p{}) Tj ET", i + 1);
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), body.into_bytes())));
+        let page = doc.add(dict([
+            ("Type", Object::name("Page")),
+            ("Parent", Object::Ref(pages)),
+            ("MediaBox", Object::Array([0, 0, 612, 792].map(Object::Int).to_vec())),
+            ("Contents", Object::Ref(content)),
+            ("Resources", Object::Dict(dict([("Font", Object::Dict(dict([("F1", Object::Ref(font))])))]))),
+        ]));
+        page_refs.push(page);
+    }
+    doc.set(
+        pages,
+        dict([
+            ("Type", Object::name("Pages")),
+            ("Kids", Object::Array(page_refs.iter().copied().map(Object::Ref).collect())),
+            ("Count", Object::Int(page_refs.len() as i64)),
+        ]),
+    );
+    let first_page = page_refs[0];
     let destinations = doc.add(dict([(
         "Names",
-        Object::Array(vec![Object::String(PdfString::text("PaymentSchedule")), Object::Array(vec![Object::Ref(page), Object::name("Fit")])]),
+        Object::Array(vec![Object::String(PdfString::text("PaymentSchedule")), Object::Array(vec![Object::Ref(first_page), Object::name("Fit")])]),
     )]));
     let mut names = dict([("Dests", Object::Ref(destinations))]);
     if let Some(key) = attachment_key {
@@ -99,7 +115,14 @@ fn assert_destination_retained(doc: &Document) {
 }
 
 fn insert(bytes: Arc<Vec<u8>>) -> Edit {
-    Edit::InsertPagesFrom { name: "Facilities Compliance Annex.pdf".into(), bytes, pages: None, at: 1, field_conflicts: FieldConflicts::Rename }
+    Edit::InsertPagesFrom {
+        name: "Facilities Compliance Annex.pdf".into(),
+        bytes,
+        pages: None,
+        at: 1,
+        field_conflicts: FieldConflicts::Rename,
+        carry_attachments: true,
+    }
 }
 
 #[test]
@@ -123,6 +146,8 @@ fn inserted_catalog_attachments_follow_native_undo_redo() {
             session.set_javascript(false);
             let id = session.open("Facilities Contract.pdf", None, target, None).unwrap();
             session.apply(id, Edit::Batch { label: "Merge Annex".into(), edits: vec![insert(source.clone())] }).unwrap();
+            let expected_name = if key == b"vendor-compliance.txt" { "vendor-compliance.txt (2)" } else { "合规审查.txt (2)" };
+            assert_eq!(session.get(id).unwrap().imported_attachments(), [expected_name]);
             let bytes = session.save_bytes(id).unwrap();
             let merged = Document::open(bytes).unwrap();
             let entries = attachments(&merged);
@@ -155,10 +180,15 @@ fn inserting_into_a_document_without_attachments_retains_other_names() {
     session.set_javascript(false);
     let id = session.open("Facilities Contract.pdf", None, packet("Facilities Service Agreement", None, true), None).unwrap();
     session.apply(id, insert(packet("Facilities Compliance Annex", Some(b"vendor-compliance.txt".to_vec()), true))).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.imported_attachments(), ["vendor-compliance.txt"]);
+    assert_eq!(doc.edit_notices, [EditNotice::ImportedAttachments(vec!["vendor-compliance.txt".into()])]);
+    assert!(doc.edit_notices[0].to_string().contains("vendor-compliance.txt"));
     let result = Document::open(session.save_bytes(id).unwrap()).unwrap();
     assert_eq!(attachments(&result).len(), 1);
     assert_destination_retained(&result);
     session.undo(id).unwrap();
+    assert!(session.get(id).unwrap().edit_notices.is_empty());
     assert!(attachments(&Document::open(session.save_bytes(id).unwrap()).unwrap()).is_empty());
 }
 
@@ -196,10 +226,13 @@ fn selecting_no_pages_does_not_import_catalog_attachments() {
                 pages: Some(Vec::new()),
                 at: 1,
                 field_conflicts: FieldConflicts::Rename,
+                carry_attachments: true,
             },
         )
         .unwrap();
     assert_eq!(session.get(id).unwrap().info.pages.len(), 1);
+    assert!(session.get(id).unwrap().imported_attachments().is_empty());
+    assert!(session.get(id).unwrap().edit_notices.is_empty());
     let after = Document::open(session.save_bytes(id).unwrap()).unwrap();
     assert_eq!(attachments(&after), attachments(&before));
     assert_destination_retained(&after);
@@ -231,4 +264,83 @@ fn failed_insert_batch_rolls_back_pages_and_attachments() {
     let result = Document::open(session.save_bytes(id).unwrap()).unwrap();
     assert_eq!(attachments(&result).len(), 1);
     assert_destination_retained(&result);
+}
+
+#[test]
+fn partial_page_insert_leaves_catalog_attachments_behind_while_whole_file_brings_and_reports_them() {
+    let mut session = Session::new();
+    session.set_javascript(false);
+    let target = packet("Facilities Service Agreement", Some(b"contract-evidence.txt".to_vec()), true);
+    let source = packet_pages("Facilities Compliance Annex", 3, Some(b"vendor-compliance.txt".to_vec()), true);
+    let id = session.open("Facilities Contract.pdf", None, target, None).unwrap();
+
+    // Subset of pages (including duplicate indices): catalog attachments stay behind, no notice.
+    for subset in [vec![0], vec![0, 0], vec![1, 2]] {
+        session
+            .apply(
+                id,
+                Edit::InsertPagesFrom {
+                    name: "Facilities Compliance Annex.pdf".into(),
+                    bytes: source.clone(),
+                    pages: Some(subset),
+                    at: 1,
+                    field_conflicts: FieldConflicts::Rename,
+                    carry_attachments: true,
+                },
+            )
+            .unwrap();
+        assert!(session.get(id).unwrap().imported_attachments().is_empty());
+        assert!(session.get(id).unwrap().edit_notices.is_empty());
+        let saved = Document::open(session.save_bytes(id).unwrap()).unwrap();
+        assert_eq!(attachments(&saved).len(), 1, "partial insert must not copy catalog attachments");
+        session.undo(id).unwrap();
+    }
+
+    // All pages listed (even out of order): catalog attachments come along and are reported.
+    session
+        .apply(
+            id,
+            Edit::InsertPagesFrom {
+                name: "Facilities Compliance Annex.pdf".into(),
+                bytes: source,
+                pages: Some(vec![2, 0, 1]),
+                at: 1,
+                field_conflicts: FieldConflicts::Rename,
+                carry_attachments: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(session.get(id).unwrap().info.pages.len(), 4);
+    assert_eq!(session.get(id).unwrap().imported_attachments(), ["vendor-compliance.txt"]);
+    assert_eq!(session.get(id).unwrap().edit_notices, [EditNotice::ImportedAttachments(vec!["vendor-compliance.txt".into()])]);
+    let saved = Document::open(session.save_bytes(id).unwrap()).unwrap();
+    assert_eq!(attachments(&saved).len(), 2);
+}
+
+#[test]
+fn paste_without_carry_attachments_does_not_duplicate_same_document_attachments() {
+    let mut session = Session::new();
+    session.set_javascript(false);
+    let doc_bytes = packet("Single Page Contract", Some(b"contract-evidence.txt".to_vec()), true);
+    let id = session.open("Single Page Contract.pdf", None, doc_bytes.clone(), None).unwrap();
+
+    // Even when every page of a 1-page PDF is pasted back into itself, attachments stay untouched.
+    session
+        .apply(
+            id,
+            Edit::InsertPagesFrom {
+                name: "Single Page Contract.pdf".into(),
+                bytes: doc_bytes,
+                pages: Some(vec![0]),
+                at: 1,
+                field_conflicts: FieldConflicts::Merge,
+                carry_attachments: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(session.get(id).unwrap().info.pages.len(), 2);
+    assert!(session.get(id).unwrap().imported_attachments().is_empty());
+    assert!(session.get(id).unwrap().edit_notices.is_empty());
+    let saved = Document::open(session.save_bytes(id).unwrap()).unwrap();
+    assert_eq!(attachments(&saved).len(), 1);
 }

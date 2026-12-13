@@ -111,6 +111,9 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// Insert Pages from File brought these document-level attachments along from the source
+    /// (their name-tree keys in the destination, in arrival order).
+    ImportedAttachments(Vec<String>),
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -142,6 +145,18 @@ impl std::fmt::Display for EditNotice {
                     Some(lost) => write!(f, "; its {lost} identification couldn't be kept, so the file no longer says it conforms to {lost}"),
                     None => Ok(()),
                 }
+            }
+            EditNotice::ImportedAttachments(names) => {
+                let shown: Vec<&str> = names.iter().take(5).map(String::as_str).collect();
+                let more = names.len().saturating_sub(shown.len());
+                let suffix = if more > 0 { format!(", and {more} more") } else { String::new() };
+                write!(
+                    f,
+                    "inserted file brought {} attachment{} ({}{suffix})",
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" },
+                    shown.join(", ")
+                )
             }
         }
     }
@@ -294,6 +309,18 @@ impl Document {
             EditNotice::RedactionIdentification(id) => Some(*id),
             _ => None,
         })
+    }
+
+    /// Document-level attachments brought in by the last edit
+    /// ([`EditNotice::ImportedAttachments`]), empty when none were brought in.
+    pub fn imported_attachments(&self) -> &[String] {
+        self.edit_notices
+            .iter()
+            .find_map(|n| match n {
+                EditNotice::ImportedAttachments(names) => Some(names.as_slice()),
+                _ => None,
+            })
+            .unwrap_or(&[])
     }
 
     /// How the document opens (Document Properties ▸ Initial View).

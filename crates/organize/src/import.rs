@@ -55,12 +55,15 @@ pub enum FieldConflicts {
     Merge,
 }
 
-/// What [`import_pages_with`] did beyond placing the pages.
+/// What [`import_pages_with`] and [`insert_file_pages`] did beyond placing the pages.
 pub struct ImportOutcome {
     /// The new pages, in order.
     pub pages: Vec<ObjRef>,
     /// Every field renamed to keep its name separate: old fully-qualified name → new one.
     pub renamed_fields: Vec<(String, String)>,
+    /// Document-level attachments copied from the source (their keys in the destination, in
+    /// arrival order).
+    pub attachments: Vec<String>,
 }
 
 /// Copy pages `src_pages` (0-based, in the given order) of `src` into `dst`, inserting them at
@@ -111,7 +114,7 @@ fn import_pages_registering(
     };
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
-    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields, attachments: Vec::new() })
 }
 
 /// The objects in `dst` that are not among `before`, the numbers it held before an import: the
@@ -127,8 +130,9 @@ fn added_objects(dst: &Document, before: &HashSet<u32>) -> Vec<ObjRef> {
 /// Files does for each file. That bookmark goes among the top-level bookmarks where the pages went:
 /// before the first one that points after them. Bookmarks to pages left out stay behind, unless a
 /// bookmark below them leads to an inserted page; a file without bookmarks adds none. Catalog
-/// attachments are merged with the destination's attachments, with duplicate name-tree keys
-/// renamed, as in Combine Files.
+/// attachments belong to the whole file and come along only when every page of `src` is inserted,
+/// merged with the destination's attachments with duplicate name-tree keys renamed, as in Combine
+/// Files.
 pub fn insert_file_pages(
     dst: &mut Document,
     src: &Document,
@@ -136,6 +140,20 @@ pub fn insert_file_pages(
     src_pages: &[usize],
     at: usize,
     conflicts: FieldConflicts,
+) -> Result<ImportOutcome, OrganizeError> {
+    insert_file_pages_with_attachments(dst, src, title, src_pages, at, conflicts, true)
+}
+
+/// [`insert_file_pages`], optionally suppressing document-level attachments (`carry_attachments: false`,
+/// used by Organize ▸ Paste which copies pages rather than a whole file).
+pub fn insert_file_pages_with_attachments(
+    dst: &mut Document,
+    src: &Document,
+    title: &str,
+    src_pages: &[usize],
+    at: usize,
+    conflicts: FieldConflicts,
+    carry_attachments: bool,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
     let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
@@ -148,16 +166,21 @@ pub fn insert_file_pages(
         let after = at.min(crate::page_count(dst)?.saturating_sub(imported.pages.len())).saturating_add(imported.pages.len());
         insert_file_bookmark(dst, &Mark { title: title.to_string(), page: *first, outline }, after)?;
     }
-    if !imported.pages.is_empty() {
+    let all_pages = imported.source_pages > 0 && src_pages.iter().collect::<HashSet<_>>().len() == imported.source_pages;
+    let mut added_attachments = Vec::new();
+    if carry_attachments && all_pages {
         let mut incoming = Vec::new();
         carry::collect_attachments(dst, src, &mut incoming)?;
         if !incoming.is_empty() {
             let mut attachments = crate::attachments::entries(dst);
+            let existing = attachments.len();
             attachments.append(&mut incoming);
-            set_attachments(dst, attachments)?;
+            carry::uniquify_keys(&mut attachments);
+            added_attachments = attachments[existing..].iter().map(|(k, _)| carry::key_text(k)).collect();
+            set_attachments_exact(dst, attachments)?;
         }
     }
-    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields, attachments: added_attachments })
 }
 
 /// Add `mark` (a file's bookmark holding its own, collapsed) to the top level of `doc`'s outline,
@@ -200,6 +223,8 @@ pub fn import_pages(dst: &mut Document, src: &Document, src_pages: &[usize], at:
 struct Imported {
     /// The new pages, in order.
     pages: Vec<ObjRef>,
+    /// Number of pages in the source document.
+    source_pages: usize,
     /// Source page → destination page.
     page_map: HashMap<ObjRef, ObjRef>,
     /// Every source object copied → its copy.
@@ -413,7 +438,7 @@ fn import_pages_copied(
     let inserted: Vec<(ObjRef, Dict)> = new_pages.iter().map(|r| (*r, Dict::new())).collect();
     existing.splice(at..at, inserted);
     rebuild(dst, &existing)?;
-    Ok(Imported { pages: new_pages, page_map: copier.pages, objects: copier.map, renamed_fields })
+    Ok(Imported { pages: new_pages, source_pages: source.len(), page_map: copier.pages, objects: copier.map, renamed_fields })
 }
 
 /// A page's `/Resources` with the names that only its page-tree ancestors list, or `None` when

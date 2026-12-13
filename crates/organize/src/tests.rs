@@ -5705,3 +5705,39 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+/// Insert Pages follows Combine Files' whole-file rule for catalog attachments: a subset of pages
+/// (including repeated indices) leaves attachments behind; all pages (in any order) brings them
+/// along, renames colliding keys, and reports the stored names in `ImportOutcome.attachments`.
+/// Suppressing attachments (`carry_attachments: false`) leaves them behind even for every page.
+#[test]
+fn insert_file_pages_carries_and_reports_attachments_only_for_whole_file() {
+    let mut src = open(fixture()); // 3 pages
+    add_attachment(&mut src, "notes.txt", b"source notes", None, Some("text/plain"), None).unwrap();
+    add_attachment(&mut src, "data.csv", b"a,b\n1,2\n", None, Some("text/csv"), None).unwrap();
+
+    // Subset of pages (single page, or repeated indices that still miss a page): no attachments.
+    for subset in [&[0usize][..], &[0, 0], &[0, 2, 0]] {
+        let mut dst = open(fixture());
+        let outcome = insert_file_pages(&mut dst, &src, "src", subset, 0, FieldConflicts::Rename).unwrap();
+        assert!(outcome.attachments.is_empty(), "subset {subset:?} must not report attachments");
+        assert!(attachment_keys(&dst).is_empty(), "subset {subset:?} must not copy attachments");
+    }
+
+    // All pages, out of order and with a duplicate: attachments come along, collisions rename,
+    // and ImportOutcome reports the keys stored in dst.
+    let mut dst = open(fixture());
+    add_attachment(&mut dst, "notes.txt", b"existing notes", None, Some("text/plain"), None).unwrap();
+    let outcome = insert_file_pages(&mut dst, &src, "src", &[2, 0, 1, 0], 1, FieldConflicts::Rename).unwrap();
+    assert_eq!(outcome.attachments, ["data.csv", "notes.txt (2)"]);
+    assert_eq!(attachment_keys(&dst), ["data.csv", "notes.txt", "notes.txt (2)"]);
+
+    // carry_attachments: false (Organize Paste) keeps catalog attachments behind even for all pages.
+    let mut single = open(fixture());
+    delete_pages(&mut single, &[1, 2]).unwrap();
+    add_attachment(&mut single, "only.txt", b"hello", None, Some("text/plain"), None).unwrap();
+    let mut dst = single.clone();
+    let outcome = insert_file_pages_with_attachments(&mut dst, &single, "single", &[0], 1, FieldConflicts::Merge, false).unwrap();
+    assert!(outcome.attachments.is_empty());
+    assert_eq!(attachment_keys(&dst), ["only.txt"]);
+}
