@@ -17491,3 +17491,105 @@ fn xfa_global_copies_keep_the_written_node_when_another_node_is_skipped() {
     let again = s.open("again.pdf", None, saved, None).unwrap();
     assert_eq!(shared_master_shown(&s, again), shown_as("NEW"));
 }
+
+/// Clearing or resetting one copy of a globally bound single-select choice list or drop-down
+/// clears every copy, persists through save/reopen, and distinguishes no selection from a
+/// selected option whose export value is empty.
+#[test]
+fn xfa_global_copies_share_clearing_and_resetting_a_choice_list() {
+    for ui in [
+        r#"<ui><choiceList open="always"/></ui><items><text>Alpha</text><text>Beta</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+        r#"<ui><choiceList/></ui><items><text>Alpha</text><text>Beta</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+    ] {
+        let template = master_round_trip_review_template()
+            .replace(r#"<ui><textEdit/></ui><bind match="global"/>"#, ui)
+            .replace("<shared>GLOBAL_VALUE</shared>", "<shared>A</shared>");
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("clear-list.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let names = shared_master_names(&s, id);
+        let empty: Vec<Vec<String>> = vec![Vec::new(); 3];
+
+        // Clearing via Choice([]) clears all copies and survives save/reopen.
+        let _ = s.take_js_output(id);
+        s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Choice(Vec::new()) }).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(shared_master_shown(&s, id), empty, "{ui}");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some(""));
+        let again = s.open("again-clear.pdf", None, saved, None).unwrap();
+        assert_eq!(shared_master_shown(&s, again), empty, "{ui}: reopened");
+        assert!(s.get(again).unwrap().info.warnings.iter().all(|w| !w.contains("XFA data")), "{:?}", s.get(again).unwrap().info.warnings);
+
+        // Clearing via empty Text("") clears all copies.
+        s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec!["B".into()]) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: names[2].clone(), value: FieldValue::Text(String::new()) }).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(shared_master_shown(&s, id), empty, "{ui}: text clear");
+
+        // Resetting one copy by name clears all copies and survives save/reopen.
+        s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec!["A".into()]) }).unwrap();
+        s.apply(id, Edit::ResetForm { names: Some(vec![names[1].clone()]) }).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(shared_master_shown(&s, id), empty, "{ui}: reset");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some(""));
+        let again = s.open("again-reset.pdf", None, saved, None).unwrap();
+        assert_eq!(shared_master_shown(&s, again), empty, "{ui}: reset reopened");
+    }
+
+    // Empty data means no selection ([]), distinct from a selected option whose export is "".
+    let tpl_empty_export = master_round_trip_review_template()
+        .replace(
+            r#"<ui><textEdit/></ui><bind match="global"/>"#,
+            r#"<ui><choiceList/></ui><items><text>None</text><text>Alpha</text></items><items save="1" presence="hidden"><text></text><text>A</text></items><bind match="global"/>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>A</shared>");
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&tpl_empty_export))).unwrap();
+    crate::xfa_form::xfa_layout(&mut cos).unwrap();
+    let tpl = pdfcraft_xfa::template_of(&cos).unwrap();
+    let data = crate::xfa_form::xfa_field_data(&cos);
+    let som = pdfcraft_xfa::fields_by_som(&cos).into_keys().find(|k| k == "master[0].shared[0]").unwrap();
+    let path = pdfcraft_xfa::data_path(&tpl, &som);
+    pdfcraft_xfa::write_data_value(&mut cos, &path, "None").unwrap();
+    let selected_empty = crate::xfa_form::xfa_updates_from_datasets(&cos, Some(&tpl), &data);
+    assert!(selected_empty.iter().any(|(_, v)| *v == FieldValue::Choice(vec![String::new()])), "{selected_empty:?}");
+    pdfcraft_xfa::write_data_value(&mut cos, &path, "").unwrap();
+    let cleared = crate::xfa_form::xfa_updates_from_datasets(&cos, Some(&tpl), &data);
+    assert!(cleared.iter().any(|(_, v)| *v == FieldValue::Choice(Vec::new())), "{cleared:?}");
+}
+
+/// When one globally bound copy cannot take the edited value (e.g. a choice option it does not
+/// offer), the edit is kept on the edited copy and accepting peers, the refusing copy keeps its
+/// old value without overwriting the data, and a warning is reported.
+#[test]
+fn xfa_global_copies_keep_the_edit_when_another_copy_refuses_the_value() {
+    let template = master_round_trip_review_template()
+        .replace(
+            r#"<subform name="page1" layout="tb">"#,
+            r#"<subform name="page1" layout="tb">
+ <area name="wide"><field name="limited" w="150pt" h="25pt"><ui><choiceList/></ui><items><text>A</text><text>B</text><text>C</text></items><bind match="global"/></field></area>
+ <area name="narrow"><field name="limited" w="150pt" h="25pt"><ui><choiceList/></ui><items><text>A</text><text>B</text></items><bind match="global"/></field></area>
+ <area name="also_wide"><field name="limited" w="150pt" h="25pt"><ui><choiceList/></ui><items><text>A</text><text>B</text><text>C</text></items><bind match="global"/></field></area>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>GLOBAL_VALUE</shared></master><form><page1><limited>A</limited></page1></form><master>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("partial-choice.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+    let som_of = |area: &str| by_som.iter().find(|(som, _)| som.contains(area) && som.contains("limited")).unwrap().1.clone();
+    let (wide, narrow, also_wide) = (som_of("wide"), som_of("narrow"), som_of("also_wide"));
+    let _ = s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name: wide.clone(), value: FieldValue::Choice(vec!["C".into()]) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(!out.errors.is_empty(), "refusing peer should be reported");
+    let shown = |s: &Session, id: DocId, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(shown(&s, id, &wide), ["C"]);
+    assert_eq!(shown(&s, id, &also_wide), ["C"]);
+    assert_eq!(shown(&s, id, &narrow), ["A"]);
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let path = pdfcraft_xfa::data_path(&pdfcraft_xfa::template_of(&cos).unwrap(), "form[0].page1[0].wide[0].limited[0]");
+    assert_eq!(pdfcraft_xfa::data_of(&cos).unwrap().text_at(&path), Some("C"));
+    let again = s.open("again-partial.pdf", None, saved, None).unwrap();
+    assert_eq!(shown(&s, again, &wide), ["C"]);
+    assert_eq!(shown(&s, again, &also_wide), ["C"]);
+}

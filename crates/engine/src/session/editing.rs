@@ -4,7 +4,7 @@ use super::{
     Arc, DocId, Document, Edit, EditCtx, EditError, Label, MAX_UNDO, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session,
     XFA_REMOVED_PREFIX, XFA_SCRIPTS_OFF, carry_verdict_marks, check_permission, comment_list, display_bytes, display_config, editor_signatures,
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
-    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
+    sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa,
 };
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
@@ -333,6 +333,7 @@ impl Session {
         // off: the binding is the form's, not a script's, so a form without scripts (whose
         // template `xfa::template` leaves out) parses its template once, kept only if a field
         // shares a node, so the edits after skip the parse.
+        let mut xfa_skipped = std::collections::HashSet::new();
         if is_xfa && !written.is_empty() {
             let tpl = cx.xfa.clone().or_else(|| doc.xfa_template.clone()).or_else(|| {
                 doc.xfa_shared_template
@@ -341,17 +342,18 @@ impl Session {
             });
             if let Some(tpl) = tpl {
                 let datasets = &mut cx.xfa_datasets;
-                let notes = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, &tpl, &written, datasets))
+                let shared = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, &tpl, &written, datasets))
                     .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
                     .map_err(EditError::Write)
                     .inspect_err(|_| discard_edit_callbacks(&cx))?;
-                cx.xfa_out.errors.extend(notes);
+                cx.xfa_out.errors.extend(shared.warnings);
+                xfa_skipped = shared.skipped;
             }
         }
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
                 let datasets = &mut cx.xfa_datasets;
-                let notes = guard(|| xfa_sync_datasets(&mut next, Some(&tpl), datasets))
+                let notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, Some(&tpl), datasets, &xfa_skipped))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                     .map_err(EditError::Write)?;
                 cx.xfa_out.errors.extend(notes);
@@ -393,12 +395,13 @@ impl Session {
         // view and undo/redo rebuild them instead of refreshing only field values.
         if cx.xfa_relaid {
             scope = Scope::Full;
+            xfa_skipped.clear();
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
             let (tpl, datasets) = (cx.xfa.as_deref(), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| xfa_sync_datasets(&mut next, tpl, datasets))
+            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &xfa_skipped))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;

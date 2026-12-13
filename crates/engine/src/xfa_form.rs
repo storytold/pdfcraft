@@ -32,11 +32,12 @@ pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String
         .collect()
 }
 
-/// The form's fields as the XFA data layer wants them.
-fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
+/// The form's fields as the XFA data layer wants them, omitting `skip`.
+fn xfa_field_data_except(doc: &pdfcraft_cos::Document, skip: &std::collections::HashSet<pdfcraft_cos::ObjRef>) -> Vec<pdfcraft_xfa::FieldDatum> {
     use pdfcraft_forms::FieldKind as K;
     pdfcraft_forms::fields(doc)
         .into_iter()
+        .filter(|f| !skip.contains(&f.obj))
         .map(|f| {
             let data = match f.kind {
                 K::Text | K::Combo | K::List => pdfcraft_xfa::FieldData::Text(f.value.join("\n")),
@@ -49,6 +50,11 @@ fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum>
         .collect()
 }
 
+/// The form's fields as the XFA data layer wants them.
+pub(crate) fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
+    xfa_field_data_except(doc, &std::collections::HashSet::new())
+}
+
 /// Keep the XFA datasets packet in step with the fields after an edit. Returns what could not
 /// be written.
 /// `datasets`: the stream this edit already wrote, replaced in place rather than added again
@@ -59,7 +65,18 @@ pub(crate) fn xfa_sync_datasets(
     tpl: Option<&pdfcraft_xfa::model::Template>,
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
 ) -> Result<Vec<String>, String> {
-    let data = xfa_field_data(doc);
+    xfa_sync_datasets_except(doc, tpl, datasets, &std::collections::HashSet::new())
+}
+
+/// [`xfa_sync_datasets`], omitting any field objects in `skip` (shared copies that refused the
+/// edit's value and must not write their stale value back over it).
+pub(crate) fn xfa_sync_datasets_except(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: Option<&pdfcraft_xfa::model::Template>,
+    datasets: &mut Option<pdfcraft_cos::ObjRef>,
+    skip: &std::collections::HashSet<pdfcraft_cos::ObjRef>,
+) -> Result<Vec<String>, String> {
+    let data = xfa_field_data_except(doc, skip);
     let r = pdfcraft_xfa::write_datasets_with(doc, tpl, &data, *datasets).map_err(|e| e.to_string())?;
     if r.stream.is_some() {
         *datasets = r.stream;
@@ -304,7 +321,7 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
 /// The values the datasets give the fields of `data` that differ from what they hold, each in
 /// the field's own terms: a date in its display pattern, a list's saved values, a radio group's
 /// on state, a check box's state. `tpl`: the form's parsed template (`None` parses it).
-fn xfa_updates_from_datasets(
+pub(crate) fn xfa_updates_from_datasets(
     doc: &pdfcraft_cos::Document,
     tpl: Option<&pdfcraft_xfa::model::Template>,
     data: &[pdfcraft_xfa::FieldDatum],
@@ -321,12 +338,14 @@ fn xfa_updates_from_datasets(
         let new = match value {
             pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List) => {
                 // Saved values, one per line for a multi-select list; shown text stands for
-                // its saved value (an older viewer may have written it).
+                // its saved value (an older viewer may have written it). Empty data means no
+                // selection, distinct from a selected option whose export value is empty.
                 let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
                 let picked: Vec<String> = if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
                     t.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
                 } else {
-                    vec![saved(t.trim())]
+                    let v = t.trim();
+                    if v.is_empty() { Vec::new() } else { vec![saved(v)] }
                 };
                 (f.value != picked).then_some(FieldValue::Choice(picked))
             }
@@ -348,6 +367,15 @@ fn xfa_updates_from_datasets(
     updates
 }
 
+/// What [`xfa_share_bound_values`] reported and which copies could not take the new value.
+#[derive(Default)]
+pub(crate) struct SharedWrite {
+    pub(crate) warnings: Vec<String>,
+    /// Copies whose field rejected the shared value; skipped when writing all fields back so their
+    /// old value does not overwrite the data.
+    pub(crate) skipped: std::collections::HashSet<pdfcraft_cos::ObjRef>,
+}
+
 /// Give every copy of a field that shares its data node (`match="global"`, as on each page a
 /// master page lays out) the value the edit gave one of them. `changed`: the fields the edit gave
 /// values, in order. XFA 3.3 p. 87: a change to one bound field goes to the data node, and from
@@ -360,17 +388,18 @@ fn xfa_updates_from_datasets(
 /// stay read-only; their own scripts don't run (the data changed, not the field).
 ///
 /// Copies take the value whatever their own input limit (`maxChars`): it limits typing into
-/// that copy, not the data it shows. Returns what could not be written into the data; the copies
-/// of a node not written keep the value it holds.
+/// that copy, not the data it shows. Returns what could not be written into the data or onto a
+/// copy; the copies of a node not written keep the value it holds, and a refusing copy is noted in
+/// [`SharedWrite::skipped`] so the edit keeps the accepted value.
 pub(crate) fn xfa_share_bound_values(
     doc: &mut pdfcraft_cos::Document,
     tpl: &pdfcraft_xfa::model::Template,
     changed: &[String],
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
-) -> Result<Vec<String>, String> {
+) -> Result<SharedWrite, String> {
     use std::collections::{HashMap, HashSet};
     if changed.is_empty() || !pdfcraft_xfa::has_shared_bindings(tpl) {
-        return Ok(Vec::new());
+        return Ok(SharedWrite::default());
     }
     let data = xfa_field_data(doc);
     let som_of = |f: &pdfcraft_xfa::FieldDatum| {
@@ -408,13 +437,24 @@ pub(crate) fn xfa_share_bound_values(
         }
     }
     if winners.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SharedWrite::default());
     }
     let won: HashSet<pdfcraft_cos::ObjRef> = winners.iter().map(|f| f.obj).collect();
-    let peers: Vec<pdfcraft_xfa::FieldDatum> =
-        data.iter().filter(|f| !won.contains(&f.obj) && shared_path(f).is_some_and(|p| nodes.contains(&p))).cloned().collect();
+    // Compare the cheaper data_path first so binds_shared_data only runs on fields that match.
+    let peers: Vec<pdfcraft_xfa::FieldDatum> = data
+        .iter()
+        .filter(|f| {
+            if won.contains(&f.obj) || matches!(f.data, pdfcraft_xfa::FieldData::None) {
+                return false;
+            }
+            let som = som_of(f);
+            let path = pdfcraft_xfa::data_path(tpl, &som);
+            !path.is_empty() && nodes.contains(&path) && pdfcraft_xfa::binds_shared_data(tpl, &som)
+        })
+        .cloned()
+        .collect();
     if peers.is_empty() {
-        return Ok(Vec::new());
+        return Ok(SharedWrite::default());
     }
     let report = pdfcraft_xfa::write_datasets_with(doc, Some(tpl), &winners, *datasets).map_err(|e| e.to_string())?;
     if report.stream.is_some() {
@@ -423,8 +463,16 @@ pub(crate) fn xfa_share_bound_values(
     // A node the writer skipped keeps its value, and its copies take that from the data as it
     // is; the nodes written still reach their copies, or the write of every field's value that
     // follows would let a stale copy put the old value back.
-    let on_states: HashMap<String, String> =
-        pdfcraft_forms::fields(doc).into_iter().filter_map(|f| Some((f.name.clone(), f.widgets.iter().find_map(|w| w.on_state.clone())?))).collect();
+    let mut peer_objs: HashMap<&str, pdfcraft_cos::ObjRef> = HashMap::new();
+    for p in &peers {
+        peer_objs.entry(p.name.as_str()).or_insert(p.obj);
+    }
+    let mut on_states: HashMap<String, String> = HashMap::new();
+    for f in pdfcraft_forms::fields(doc) {
+        if let Some(state) = f.widgets.iter().find_map(|w| w.on_state.clone()) {
+            on_states.entry(f.name).or_insert(state);
+        }
+    }
     let changes: Vec<pdfcraft_forms::FieldChange> = xfa_updates_from_datasets(doc, Some(tpl), &peers)
         .into_iter()
         .filter_map(|(name, value)| {
@@ -437,10 +485,27 @@ pub(crate) fn xfa_share_bound_values(
                 // The datasets give only the values above.
                 FieldValue::Widget(_) | FieldValue::ChoiceIndices(_) => return None,
             };
-            Some(pdfcraft_forms::FieldChange { name, value: Some(value), bound: true, ..Default::default() })
+            let object = peer_objs.get(name.as_str()).copied();
+            Some(pdfcraft_forms::FieldChange { name, object, value: Some(value), bound: true, ..Default::default() })
         })
         .collect();
     // As a script's change: a read-only copy takes the value too (a user edit would be refused).
-    pdfcraft_forms::apply_script_changes(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
-    Ok(report.warnings)
+    // Apply independently so one copy refusing its value does not discard the edit or block other
+    // copies from updating.
+    let results = pdfcraft_forms::apply_script_changes_each(doc, &changes, &mut pdfcraft_forms::NoScripts).map_err(|e| e.to_string())?;
+    let mut warnings = report.warnings;
+    let mut skipped = HashSet::new();
+    for (c, res) in changes.into_iter().zip(results) {
+        match res {
+            Ok(()) => {}
+            Err(pdfcraft_forms::FormError::Cos(e)) => return Err(e.to_string()),
+            Err(e) => {
+                warnings.push(format!("shared copy could not take the new value: {e}"));
+                if let Some(obj) = c.object {
+                    skipped.insert(obj);
+                }
+            }
+        }
+    }
+    Ok(SharedWrite { warnings, skipped })
 }
