@@ -4,7 +4,7 @@
 use crate::SignError;
 use crate::der::{self, Time, Tlv, tag};
 use crate::keys::{DigestAlg, PrivateKey, Scheme, signature_algorithm};
-use crate::x509::Certificate;
+use crate::x509::{Certificate, ComparableName};
 
 pub const SIGNED_DATA: &str = "1.2.840.113549.1.7.2";
 pub const DATA: &str = "1.2.840.113549.1.7.1";
@@ -53,8 +53,9 @@ pub struct EssCertId {
     /// SHA-1 for an ESSCertID; the named hash, SHA-256 by default, for an ESSCertIDv2.
     pub digest: DigestAlg,
     pub hash: Vec<u8>,
-    /// The issuer's directory name from `issuerSerial`, when it gives one.
-    pub issuer: Option<Vec<u8>>,
+    /// The issuer's directory name from `issuerSerial`, when it gives one, prepared for comparing
+    /// once: every certificate the SID matches is compared with it.
+    pub issuer: Option<ComparableName>,
     /// The serial number from `issuerSerial`, when it is present.
     pub serial: Option<Vec<u8>>,
 }
@@ -64,7 +65,7 @@ impl EssCertId {
     pub fn names(&self, cert: &Certificate) -> bool {
         self.digest.digest(&[cert.raw.as_slice()]) == self.hash
             && self.serial.as_deref().is_none_or(|s| strip(s) == strip(&cert.serial))
-            && self.issuer.as_deref().is_none_or(|i| cert.issuer.same_as(i))
+            && self.issuer.as_ref().is_none_or(|i| cert.issuer.same_as(i))
     }
 }
 
@@ -331,7 +332,7 @@ fn parse_ess_cert_id(value: &Tlv<'_>, v2: bool) -> Result<EssCertId, SignError> 
         }
         // A directoryName ([4], explicit: Name is a CHOICE) is how a certificate's issuer is named.
         if let Some(name) = names.children()?.into_iter().find(|n| n.tag == tag::ctx(4)) {
-            issuer = Some(name.inner()?.raw.to_vec());
+            issuer = Some(ComparableName::new(name.inner()?.raw.to_vec()));
         }
         serial = Some(number.value.to_vec());
     }
@@ -604,6 +605,36 @@ mod tests {
             assert!(matches!(result, Err(SignError::Crypto(message)) if message == "provider declined"));
         }
         assert_eq!(provider.calls.load(Ordering::SeqCst), 2, "exactly once per request, no retries");
+        Ok(())
+    }
+
+    /// From review: a signing-certificate attribute's issuer is prepared for comparing once, not
+    /// once for every carried certificate the SID matches. Many copies of the signer's
+    /// certificate and an issuer of many RDNs that names none of them read fewer RDNs than copies
+    /// times the issuer's RDNs. Counted, not timed.
+    #[test]
+    fn a_signing_certificate_issuer_is_prepared_once_for_every_candidate() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::x509::{Name, RDNS_PREPARED};
+        const COPIES: usize = 50;
+        const ISSUER_RDNS: usize = 200;
+        let key = PrivateKey::generate_p256()?;
+        let from = Time { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+        let cert = Certificate::self_signed(&Name::build("Signer", "", "", "", ""), &key, from, 1, &[1])?;
+        let digest = DigestAlg::Sha256.digest(&[b"signed".as_slice()]);
+        let mut sd = SignedData::parse(&sign_detached(&key, &cert, &[], DigestAlg::Sha256, &digest)?)?;
+        // An issuer of many RDNs that is not the certificate's, with the certificate's hash and serial.
+        let rdn = der::set_of(&[&der::seq(&[&der::oid("2.5.4.3"), &der::utf8("x")])]);
+        let issuer = der::seq(&vec![rdn.as_slice(); ISSUER_RDNS]);
+        let names = der::seq(&[&der::explicit(4, &issuer)]);
+        let id = der::seq(&[&der::octets(&DigestAlg::Sha256.digest(&[&cert.raw])), &der::seq(&[&names, &der::tlv(tag::INTEGER, &cert.serial)])]);
+        let ess = der::seq(&[&der::seq(&[&id])]);
+        sd.signer.signing_certificate = vec![parse_ess_cert_id(&Tlv::parse_all(&ess)?, true)?];
+        sd.certificates = vec![cert.clone(); COPIES];
+        RDNS_PREPARED.with(|n| n.set(0));
+        let chosen = sd.signer_certificate();
+        let read = RDNS_PREPARED.with(std::cell::Cell::get);
+        assert!(chosen.is_some_and(|c| !sd.signed_attrs_name(c)), "no copy is the one named");
+        assert!(read < COPIES * ISSUER_RDNS, "{read} RDNs read for {COPIES} candidates and an issuer of {ISSUER_RDNS}");
         Ok(())
     }
 

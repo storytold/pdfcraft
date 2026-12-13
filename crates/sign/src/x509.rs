@@ -38,9 +38,10 @@ impl Name {
     /// order, each with the same attribute types. PrintableString and UTF8String values compare
     /// after case folding and insignificant-space handling (RFC 4518, without its Unicode
     /// normalization), so the name written in the other string type or case is still this name.
-    /// Other values compare by their encoding.
-    pub fn same_as(&self, other: &[u8]) -> bool {
-        self.raw == other || prepared(&self.raw).is_some_and(|a| prepared(other).is_some_and(|b| a == b))
+    /// Other values compare by their encoding. `other` was prepared once ([`ComparableName`]), so
+    /// comparing it with many names costs each name's own size, not `other`'s every time.
+    pub fn same_as(&self, other: &ComparableName) -> bool {
+        self.raw == other.raw || other.prepared.as_ref().is_some_and(|b| prepared(&self.raw).is_some_and(|a| a == *b))
     }
 
     fn get(&self, oid: &str) -> Option<&str> {
@@ -116,8 +117,35 @@ impl Name {
     }
 }
 
+/// A DER name to compare with others ([`Name::same_as`]): its bytes, and its RDNs prepared once,
+/// or none when the bytes are not a name (then only the same bytes match).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComparableName {
+    pub raw: Vec<u8>,
+    prepared: Option<PreparedName>,
+}
+
+impl ComparableName {
+    pub fn new(raw: Vec<u8>) -> ComparableName {
+        let prepared = prepared(&raw);
+        ComparableName { raw, prepared }
+    }
+}
+
+impl From<Vec<u8>> for ComparableName {
+    fn from(raw: Vec<u8>) -> ComparableName {
+        ComparableName::new(raw)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many RDNs [`prepared`] has read on this thread.
+    pub(crate) static RDNS_PREPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An attribute value as names compare it: prepared text, or the tag and bytes of anything else.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Prepared {
     Text(String),
     Other(u8, Vec<u8>),
@@ -132,6 +160,8 @@ fn prepared(raw: &[u8]) -> Option<PreparedName> {
     let name = Tlv::parse_all(raw).ok()?.expect(tag::SEQUENCE, "Name").ok()?;
     let mut rdns = Vec::new();
     for rdn in name.children().ok()? {
+        #[cfg(test)]
+        RDNS_PREPARED.with(|n| n.set(n.get() + 1));
         let mut atvs = Vec::new();
         for atv in rdn.children().ok()? {
             let parts = atv.children().ok()?;

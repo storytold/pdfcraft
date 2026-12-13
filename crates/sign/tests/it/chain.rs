@@ -434,6 +434,8 @@ fn another_certificate_for_the_same_key_does_not_take_the_signers_place() {
     assert_eq!(swapped.len(), signed.len());
     let s = check(&swapped);
     assert_ne!(s.status, Status::Valid, "{:?}", s.details);
+    // Refused for naming another certificate, not for an unrelated fault in the rewritten CMS.
+    assert!(s.details.iter().any(|d| d.message == "The signer's certificate is not the one the signature names."), "{:?}", s.details);
     assert!(!s.signer.unwrap_or_default().contains("Director"), "the other certificate's name is not shown as the signer's");
     // Two carried certificates the SID matches: the one the signed attributes name is the signer's,
     // wherever it is in the list.
@@ -451,7 +453,8 @@ fn another_certificate_for_the_same_key_does_not_take_the_signers_place() {
     .unwrap();
     let token = der::Tlv::parse_all(&response).unwrap().children().unwrap()[1].raw.to_vec();
     assert!(parse_token(&token).is_ok());
-    assert!(parse_token(&name_another_signer(&token, &other, &[&other])).is_err());
+    let refused = parse_token(&name_another_signer(&token, &other, &[&other]));
+    assert!(matches!(&refused, Err(pdfcraft_sign::SignError::Malformed(m)) if m.contains("the token's signed attributes name")), "{refused:?}");
     assert!(parse_token(&name_another_signer(&token, &id.certificate, &[&twin, &id.certificate])).is_ok());
 }
 
@@ -465,7 +468,7 @@ fn the_signing_certificate_attribute_gives_the_issuer_as_a_name() {
     let named_by = |rdns: &[&[u8]]| EssCertId {
         digest: DigestAlg::Sha256,
         hash: DigestAlg::Sha256.digest(&[cert.raw.as_slice()]),
-        issuer: Some(der::seq(rdns)),
+        issuer: Some(der::seq(rdns).into()),
         serial: Some(cert.serial.clone()),
     };
     let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
