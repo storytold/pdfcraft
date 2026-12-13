@@ -174,10 +174,16 @@ mod native {
 
     impl WorkDir {
         pub(super) fn new() -> std::io::Result<Self> {
+            Self::in_folder(&std::env::temp_dir())
+        }
+
+        /// A new folder in `base`, named by its full path: LibreOffice runs in it, so a relative
+        /// path (a relative `TMPDIR`) would name a folder inside itself in LibreOffice's arguments.
+        pub(super) fn in_folder(base: &Path) -> std::io::Result<Self> {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-            let dir = std::env::temp_dir().join(format!("pdfcraft-office-{}-{n}-{nanos}", std::process::id()));
+            let dir = std::path::absolute(base.join(format!("pdfcraft-office-{}-{n}-{nanos}", std::process::id())))?;
             // Not recursive: a folder that already exists is not ours. Owner-only on Unix, where the
             // temporary folder is shared: the document and its PDF are not for other users.
             #[cfg_attr(not(unix), allow(unused_mut))]
@@ -690,6 +696,16 @@ mod tests {
             std::fs::write(dir.join("document.docx"), DOCX_HEAD).unwrap();
             drop(work);
             assert!(!dir.exists());
+        }
+
+        /// A relative temporary folder (`TMPDIR=tmp`) still gives a work folder named by its full
+        /// path: LibreOffice runs inside it, where a relative name for the document, profile and
+        /// output would point inside the work folder itself.
+        #[test]
+        fn a_work_folder_in_a_relative_folder_is_named_by_its_full_path() {
+            let work = WorkDir::in_folder(Path::new(".")).unwrap();
+            assert!(work.0.is_absolute(), "{:?}", work.0);
+            assert!(work.0.is_dir(), "{:?}", work.0);
         }
 
         /// A real conversion, when LibreOffice is installed (skipped otherwise).
