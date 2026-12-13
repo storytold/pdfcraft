@@ -664,8 +664,9 @@ fn validated_ranges<'a>(draft: &str, style: &'a BlockStyle) -> Result<Vec<&'a Ra
 fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>, style: &BlockStyle) -> Result<&'a str, EditError> {
     let draft = match text {
         // An explicit text is the caller's draft: the editor passes what was typed, a width handle
-        // passes `reflow_text` (soft wraps rejoined, typed breaks kept).
-        Some(text) => text,
+        // passes `reflow_text` (soft wraps rejoined, typed breaks kept). The paragraph's own joined
+        // text with no width is a style-only change and keeps the rows.
+        Some(text) if text != block.text || style.width.is_some() => text,
         // With no text at all the paragraph keeps what was typed: its wrapped rows rejoin with
         // spaces, a typed break stays a hard one.
         None if style.width.is_some() => &block.reflow_text,
@@ -1875,8 +1876,6 @@ fn splice_with_marker(
     data
 }
 
-/// The source run each part of the draft is styled from: the ones given, which must cover the draft
-/// in order, on character boundaries, from the block's runs, or else the edit's own.
 /// Source runs for a reflow with no text edit: join soft wraps without treating the changed
 /// separators as insertions (the diff limit in [`TextBlock::edited_spans`] otherwise falls back to
 /// one run for a paragraph of many wrapped rows and loses interior styles).
@@ -1892,6 +1891,7 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
     let editor: Vec<(usize, char)> = block.editor_text.char_indices().collect();
     let mut e = 0usize;
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    let mut joining = false;
     for (db, ch) in draft.char_indices() {
         // A soft wrap: the editor's row break is the draft's joining space, styled as the text
         // before it.
@@ -1902,8 +1902,21 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
         {
             range.end = db + 1;
             e += 1;
+            joining = true;
             continue;
         }
+        // The wrap's further spaces (a `/PCSoft` gap of two or more): the editor has no character
+        // for them, so they join the run before the wrap without moving through the editor text.
+        if ch == ' '
+            && joining
+            && editor.get(e).is_none_or(|(_, c)| *c != ' ')
+            && let Some((range, _)) = out.last_mut()
+            && range.end == db
+        {
+            range.end = db + 1;
+            continue;
+        }
+        joining = false;
         while e < editor.len() && editor[e].1 != ch {
             // Only the wrap's own separators may disappear: a typed break or hyphen, or whitespace.
             if !(editor[e].1.is_whitespace() || editor[e].1 == '-') {
@@ -1912,10 +1925,12 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
             e += 1;
         }
         let (eb, _) = *editor.get(e)?;
-        let source = *at.get(eb)?;
-        if source == usize::MAX {
-            return None;
-        }
+        // A character no span covers (a typed line break, a space put between two runs) takes the
+        // run before it; nothing precedes the very first character, so that one can't be placed.
+        let source = match *at.get(eb)? {
+            usize::MAX => out.last().map(|(_, s)| *s)?,
+            source => source,
+        };
         let end = db + ch.len_utf8();
         match out.last_mut() {
             Some((range, last)) if *last == source && range.end == db => range.end = end,
@@ -1926,6 +1941,8 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
     Some(out)
 }
 
+/// The source run each part of the draft is styled from: the ones given, which must cover the draft
+/// in order, on character boundaries, from the block's runs, or else the edit's own.
 fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
     if style.sources.is_empty() {
         // A width change with no text edit is a wrap normalization, not an edit: carry the source
@@ -2283,7 +2300,27 @@ pub(crate) fn rewrite_styled_block(
 
 #[cfg(test)]
 mod tests {
-    use super::{reflow_sources, styled_run_end};
+    use super::{draft_sources, reflow_sources, styled_run_end};
+
+    /// A paragraph whose `spans` are given; every other field as in a plain Helvetica block.
+    fn block(editor_text: &str, reflow_text: &str, spans: Vec<(std::ops::Range<usize>, usize)>, rows: usize) -> crate::text::TextBlock {
+        crate::text::TextBlock {
+            text: reflow_text.replace('\n', " "),
+            rect: [0.0; 4],
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: (0..spans.len()).collect(),
+            rows: (0..rows).map(|r| vec![r]).collect(),
+            editor_text: editor_text.into(),
+            reflow_text: reflow_text.into(),
+            spans,
+            invisible: false,
+        }
+    }
 
     #[test]
     fn a_joined_soft_wrap_keeps_the_source_run_before_it() {
@@ -2305,6 +2342,42 @@ mod tests {
         };
         let sources = reflow_sources(&block, &block.reflow_text).expect("soft wraps reflow without a diff");
         assert_eq!(sources, vec![(0..3, 0), (3..6, 1), (6..8, 2)]);
+    }
+
+    /// A long paragraph with a typed break widens without a diff: every word keeps its own run,
+    /// past the changed-word limit of `edited_spans`.
+    #[test]
+    fn a_long_paragraph_with_a_typed_break_keeps_every_run_when_reflowed() {
+        let words: Vec<String> = (0..40).map(|i| format!("w{i:02}")).collect();
+        let editor = words.join("\n");
+        // Row 10 was ended by a typed break; every other row is a soft wrap.
+        let reflow: String = words
+            .iter()
+            .enumerate()
+            .map(|(i, w)| match i {
+                0 => w.clone(),
+                11 => format!("\n{w}"),
+                _ => format!(" {w}"),
+            })
+            .collect();
+        let spans = words.iter().enumerate().map(|(i, _)| (i * 4..i * 4 + 3, i)).collect();
+        let block = block(&editor, &reflow, spans, 40);
+        let style = crate::text::BlockStyle { width: Some(500.0), ..Default::default() };
+        let sources = draft_sources(&block, &block.reflow_text, &style).unwrap();
+        for (i, w) in words.iter().enumerate() {
+            let at = block.reflow_text.find(w.as_str()).unwrap();
+            let run = sources.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s);
+            assert_eq!(run, Some(i), "{w} lost its run: {sources:?}");
+        }
+    }
+
+    /// A wrap rejoined with two spaces, and a space put between two runs of a row, map without a diff.
+    #[test]
+    fn a_wide_wrap_gap_and_a_space_between_runs_keep_their_runs() {
+        let wide = block("aa\nbb", "aa  bb", vec![(0..2, 0), (3..5, 1)], 2);
+        assert_eq!(reflow_sources(&wide, &wide.reflow_text).expect("a two-space wrap reflows"), vec![(0..4, 0), (4..6, 1)]);
+        let between = block("aa bb", "aa bb", vec![(0..2, 0), (3..5, 1)], 1);
+        assert_eq!(reflow_sources(&between, &between.reflow_text).expect("an inter-run space reflows"), vec![(0..3, 0), (3..5, 1)]);
     }
 
     #[test]
