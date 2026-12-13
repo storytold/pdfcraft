@@ -186,7 +186,9 @@ impl Ocr {
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-        let found = self.detect_words(&rgb, width, height, &input)?;
+        let mut found = self.detect_words(&rgb, width, height, &input)?;
+        // A narrow first character the detector left out of a word's box (#8768).
+        crate::lead::widen_to_lead(&mut found, &rgb, width, height);
         let mut lines = self.engine.find_text_lines(&input, &found);
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
