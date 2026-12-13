@@ -371,7 +371,9 @@ its contract `Body`), `HubAdapter` is the session half (join, submit, replay, pr
   `storytold/craft-libs#8139`. The crate has no dependencies, so it takes one rev of the fork's tree
   and none of the other craft-libs crates move (they stay at the upstream pin). `deny.toml`'s
   `allow-git` gains that one URL, with the same condition; drop the fork pin for the merge commit
-  when the PR lands.
+  when the PR lands. Moved to `83724dbd82aaa8…`, the `#8201` union head stacked on `#8139`, on
+  2026-12-13 (a fast-forward: `bd573ed6` is an ancestor, `crates/live`'s own manifest unchanged);
+  `STATUS.md` has the gate.
 - **Two classes, unchanged.** A merge-class change (comment, reply, field value) travels as a
   lock-free `Body::Crdt { kind: "pdf.change" }` and is resolved when each replica applies it. A
   structural page change travels as `Body::Command` under the `pdf.page-tree` scope, which the

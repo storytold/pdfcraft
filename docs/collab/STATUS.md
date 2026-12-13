@@ -7021,3 +7021,34 @@ Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD
 `origin/main` `80acbd070` is 0 behind, clean `merge-tree`; `.github` and the `bd573ed6` pin are
 untouched; `#9753`/`#9770`/`copoka#2`/`copoka#3` stay MERGEABLE. Next: the pin move when
 `craft-libs#8139` lands (still OPEN), then the page's cabinet over `fetch`.
+
+## Pin move: craft-live `bd573ed6` → `83724dbd` (2026-12-13)
+
+The workspace pin (`Cargo.toml`) moves from `bd573ed6ab04…` (`feat/live-session-contracts`, PR
+`storytold/craft-libs#8139`) to `83724dbd82aa…` (`feat/live-relay-crdt`, PR `#8201` stacked on
+`#8139` — the union head). Measured ancestry: `bd573ed6` is an ancestor nine commits back, so the
+move is a fast-forward in the dependency graph; `crates/live`'s own manifest does not change, so no
+other craft-libs crate moves and `deny.toml` keeps its one `copoka/craft-libs` entry. `Cargo.lock`
+also gains the three `pdfcraft-ui-egui` edges (jsonwebtoken, pdfcraft-collab-daemon, tungstenite)
+that the 1.31–1.33 tests added but the committed lock had not recorded; `cargo metadata --locked`
+is clean on the new lock, so the old one was stale, not the workspace.
+
+What the new rev brings: the chunked `TextState` (`from_ops`/`ops`, iterative release so a shared
+deep history does not recurse on drop), the `craft-live-relay` (journal, relay and wire envelope
+behind `Session`) and `craft-crdt` crates — neither depended on yet — a checked `MockHub` lock
+deadline, and about 130 more conformance lines. The adapter's own text mirror is unchanged and its
+125 cases pass on the new rev, the append-order limitation included (it is the engine's, not this
+pin's).
+
+Gate on `agents` (gate-env: `CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`): fmt and
+`metadata --locked` clean, clippy adapter and ui-egui `-D warnings`, adapter 125/125, daemon 26/26,
+ui-egui `it` 1746/1746 (9 ignored, `--features collab`), wasm32 `pdfcraft-web --features collab`,
+`xtask layers` 41 crates. The ui-egui *lib* suite is 496 passed / 1 failed on the known host env
+(`open_worker::file_open_converts_an_office_document_on_the_worker`, LibreOffice installed —
+`pdfcraft-host-gate-env-20261211`), not this change. Drift `origin/main` `80acbd070` is 0 behind,
+`merge-tree` clean; `.github` is untouched. `#9753` head `546ce9b7e` keeps the old pin and stays
+MERGEABLE (the adapter PR branch is upstream-ready, the pin is truth-only until the merge);
+`copoka#2`/`copoka#3` follow.
+
+Next: the pin drops to the merge commit when `#8139`/`#8201` land; the page's cabinet over `fetch`
+(craft-cloud's half) stays the next increment.
