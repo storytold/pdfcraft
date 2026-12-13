@@ -375,6 +375,10 @@ pub(crate) struct DockSpecs {
     side_labels: Vec<String>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
+    /// Document totals shown alongside their inspector titles.
+    pages: Option<usize>,
+    attachments: Option<usize>,
+    signed: Option<usize>,
     /// The Comments panel's reply count caption, when the document has replies.
     replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
@@ -394,7 +398,8 @@ pub(crate) struct DockSpecs {
 impl DockSpecs {
     /// The specs' inputs as `app` stands.
     fn of(app: &PdfCraftApp) -> Self {
-        let info = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| &doc.info);
+        let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
+        let info = doc.map(|doc| &doc.info);
         let replies = info.map(crate::comments_panel::reply_count).filter(|replies| *replies > 0);
         let calc_order = app.left == LeftPanel::CalculationOrder;
         let tools_title = if calc_order {
@@ -409,6 +414,9 @@ impl DockSpecs {
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
             comments: info.map(crate::comments_panel::count),
+            pages: info.map(|info| info.pages.len()),
+            attachments: info.map(|info| info.attachments.len()),
+            signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
             replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
@@ -440,13 +448,20 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
-                if *side == PanelId::Comments {
-                    if let Some(count) = self.comments {
-                        spec = spec.count(count);
-                    }
-                    if let Some(replies) = &self.replies {
-                        spec = spec.caption(replies.clone());
-                    }
+                let count = match side {
+                    PanelId::Comments => self.comments,
+                    PanelId::Pages => self.pages,
+                    PanelId::Attachments => self.attachments,
+                    PanelId::Signatures => self.signed,
+                    _ => None,
+                };
+                if let Some(count) = count {
+                    spec = spec.count(count);
+                }
+                if *side == PanelId::Comments
+                    && let Some(replies) = &self.replies
+                {
+                    spec = spec.caption(replies.clone());
                 }
                 spec
             }
@@ -546,6 +561,9 @@ impl DockPanels<PanelId> for Panels<'_> {
                     IconButton::command(IconSpec::svg(IconId::new("maximize_2")), CommandRef::new("tools.expand"))
                         .label(crate::commands::control_label("tools.expand"))
                         .show(ui);
+                }
+                if self.app.left == LeftPanel::Tool("edit") && !crate::organize_panel::showing(self.app) {
+                    IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
                 }
             }
             PanelId::Bookmarks => super::bookmarks::header(self.app, ui),
