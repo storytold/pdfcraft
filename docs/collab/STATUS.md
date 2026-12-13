@@ -6750,3 +6750,32 @@ Gate on `agents`: fmt and `metadata --locked` clean, adapter 111/111, adapter an
 (`--features collab`) clippy `-D warnings`, wasm32 adapter check, `cargo xtask layers` 40 OK,
 ui-egui `it` 1738/1738 (9 ignored); `cargo xtask ci` 9 of 11, red only on the known
 `crates/render` clippy and LibreOffice `open_worker` environment. Next: the worker increment.
+
+## Increment 1.27: the hosted room runs on a worker (2026-12-13)
+
+The hosted room's whole loop — socket, journal, commit lock and publication queue — moved off the
+window's thread into `crates/collab-adapter/src/worker.rs`. `RoomWorker::spawn` moves a
+`HostedRoom` onto a thread; the window queues `Submit`/`Commit`/`Publish` and reads `RoomUpdate`s on
+later frames, so a frame never serves the socket and a Save never waits for the cabinet. A refusal is
+a notice (`finish_hosted_save` in `app.rs`/`editing/save.rs`); `version`/`pending`/`published`/
+`conflict` come from `RoomStatus`, sent only when it changed; a queued base is retried on the room's
+own clock (5 s), and `HostedRoom::commit_now` now restarts that cadence after a refused attempt
+instead of the next tick. The 1.13 cabinet contract (`Cabinet`/`SessionSave`) and the single-user
+path are unchanged; `collab` stays off by default.
+
+Tests: adapter 112/112 (new: a slow cabinet answers while the window keeps drawing —
+`request_commit` returns under 200 ms and the receipt arrives on a later tick; a queued publication
+is republished by the room; the 1.25/1.26 cases now drive the room through the worker); ui-egui `it`
+with `--features collab` 1739/1739 (9 ignored), including a hosted Save that returns before the
+cabinet answers and marks the document saved only when the receipt arrives.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`): fmt and
+`metadata --locked` clean, adapter clippy `-D warnings`, ui-egui clippy with `collab`, wasm32 adapter
+check, `cargo xtask layers` 40 crates OK, ui-egui `it` 1739/1739. `cargo xtask ci` is 9 of 11: the
+reds are the known environment ones (upstream `crates/render` clippy under stable 1.99.1, the
+LibreOffice `open_worker` case). Drift `origin/main` (53 commits) merged; `.github` and the
+`bd573ed6` pin untouched. Truth `collab/integration` and the fork branch carry this head;
+`#9753`/`#9770` stay merge-ready.
+
+Next: the page bridge under the worker (`BridgeHost`, the browser half), then the pin move when
+`craft-libs#8139` lands (still OPEN).

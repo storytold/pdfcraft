@@ -944,7 +944,7 @@ The 1.13 cabinet contract (`Cabinet`/`SessionSave`) and the single-user path are
 Tests: adapter 112/112 (new: a slow cabinet answers while the window keeps drawing — `request_commit`
 returns in under 200 ms, the receipt arrives on a later tick; a queued publication is republished by
 the room; the existing 1.25/1.26 cases now drive the room through the worker); ui-egui `it` with
-`--features collab` 1738/1738 (9 ignored), where a hosted Save returns before the cabinet answers
+`--features collab` 1739/1739 (9 ignored), where a hosted Save returns before the cabinet answers
 and the document is marked saved only when the receipt arrives.
 
 Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`): fmt and `metadata --locked`
