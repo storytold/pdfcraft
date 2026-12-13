@@ -2355,6 +2355,42 @@ endstream"
     assert_eq!(untagged_findings(&pdf(&objects, "")), ["Page 1: 1 untagged content item"]);
 }
 
+#[test]
+fn lookups_past_the_work_bound_report_the_page_incomplete_not_untagged() {
+    // An element too large to cache links image /L only. With the bound spent, scanning for /U
+    // must neither report /U untagged nor pass the page: the page is marked incomplete.
+    let mut kids: Vec<String> = (0..70_000).map(|i| format!("<< /Type /OBJR /Obj {} 0 R >>", 1_000 + i)).collect();
+    kids.push("<< /Type /OBJR /Obj 9 0 R >>".into());
+    let image = |key: usize| {
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent {key} /Length 1 >>
+stream
+ 
+endstream"
+        )
+    };
+    let objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /L 9 0 R /U 10 0 R >> >> >>".into(),
+        stream("q 10 0 0 10 0 0 cm /L Do Q q 10 0 0 10 0 0 cm /U Do Q"),
+        "<< /Type /StructTreeRoot /ParentTree 6 0 R >>".into(),
+        "<< /Nums [0 7 0 R 1 7 0 R] >>".into(),
+        "<< /Type /StructElem /S /Figure /K 8 0 R >>".into(),
+        format!("[{}]", kids.join(" ")),
+        image(0),
+        image(1),
+    ];
+    let doc = pdf(&objects, "");
+    let pages = pdfcraft_model::pages(&doc);
+    let funded = crate::content::Scan::run_within(&doc, &pages, &[0], 1 << 20);
+    assert!(funded.incomplete.is_empty());
+    assert_eq!(funded.untagged.get(&0), Some(&1), "/U is reported when the lookups finish");
+    let spent = crate::content::Scan::run_within(&doc, &pages, &[0], 1_000);
+    assert!(spent.incomplete.contains(&0), "the bound ran out, so the page is incomplete");
+    assert_eq!(spent.untagged.get(&0), None, "an unfinished lookup reports nothing");
+}
+
 fn untagged_findings(doc: &Document) -> Vec<String> {
     let r = checked(doc, &[Rule::TaggedContent]);
     r.result(Rule::TaggedContent).unwrap().findings.iter().map(|f| f.message.clone()).collect()

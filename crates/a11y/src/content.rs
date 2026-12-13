@@ -32,6 +32,9 @@ pub(crate) struct Scan {
     uncached: HashMap<(Element, ObjRef), bool>,
     /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
     parent_tree: Option<HashMap<i64, Object>>,
+    /// Kids the lookups may still visit over the check; at 0 a lookup that would scan answers
+    /// "linked" and marks its page incomplete.
+    lookup_work: usize,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
@@ -44,6 +47,10 @@ const MAX_CACHED_TARGETS: usize = 1 << 16;
 /// is not rescanned. Past it each such lookup scans again.
 const MAX_UNCACHED_RESULTS: usize = 1 << 14;
 
+/// Kids all OBJR lookups together may visit in one check, however many elements and images there
+/// are. Past it the pages being walked are reported incomplete.
+const MAX_LOOKUP_WORK: usize = 1 << 24;
+
 /// A parent-tree value: an indirect structure element, shared by every key that names it, or a
 /// direct one, known by its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,11 +59,12 @@ enum Element {
     Direct(i64),
 }
 
-/// The objects structure element `e` points at by OBJR (`/Type /OBJR` with an `/Obj`
-/// reference, ISO 32000-1 §14.7.4.3), or `None` when `e` has no `/S` and so is no element.
-fn objr_kids(doc: &Document, e: &Dict) -> Option<Vec<ObjRef>> {
+/// Hands `visit` each kid of structure element `e`, with the object it points at when the kid is an
+/// OBJR (`/Type /OBJR` with an `/Obj` reference, ISO 32000-1 §14.7.4.3), until `visit` returns
+/// `false`. Returns whether `e` is a structure element: with no `/S` it is not, and nothing is visited.
+fn each_kid(doc: &Document, e: &Dict, visit: &mut dyn FnMut(Option<ObjRef>) -> bool) -> bool {
     if !e.contains(b"S") {
-        return None;
+        return false;
     }
     let mut held = None;
     let kids = match e.get(b"K").map(|k| crate::parent_tree::in_place(doc, k, &mut held)) {
@@ -65,18 +73,24 @@ fn objr_kids(doc: &Document, e: &Dict) -> Option<Vec<ObjRef>> {
         None => &[],
     };
     let objr = |d: &Dict| d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false);
-    let mut targets = Vec::new();
     for k in kids {
         let mut kid = None;
         let d = crate::parent_tree::in_place(doc, k, &mut kid).as_dict().filter(|d| objr(d));
-        targets.extend(d.and_then(|d| d.get(b"Obj")).and_then(Object::as_ref));
+        if !visit(d.and_then(|d| d.get(b"Obj")).and_then(Object::as_ref)) {
+            break;
+        }
     }
-    Some(targets)
+    true
 }
 
 impl Scan {
     pub fn run(doc: &Document, pages: &[Page], list: &[usize]) -> Scan {
-        let mut s = Scan::default();
+        Scan::run_within(doc, pages, list, MAX_LOOKUP_WORK)
+    }
+
+    /// [`Scan::run`] with `lookup_work` kids the OBJR lookups may visit over the whole check.
+    pub(crate) fn run_within(doc: &Document, pages: &[Page], list: &[usize], lookup_work: usize) -> Scan {
+        let mut s = Scan { lookup_work, ..Scan::default() };
         for &p in list {
             let Some(page) = pages.get(p) else { continue };
             let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -126,14 +140,56 @@ impl Walk<'_> {
         if let Some(&linked) = self.scan.uncached.get(&(id, r)) {
             return linked;
         }
-        let kids = doc.resolve(v).as_dict().and_then(|e| objr_kids(doc, e));
-        let linked = kids.as_ref().is_some_and(|k| k.contains(&r));
-        let cost = kids.as_ref().map_or(0, Vec::len).saturating_add(1);
-        if cost <= MAX_CACHED_TARGETS.saturating_sub(self.scan.cached) {
-            self.scan.cached = self.scan.cached.saturating_add(cost);
-            self.scan.objr_targets.insert(id, kids.map(|k| k.into_iter().collect()));
-        } else if self.scan.uncached.len() < MAX_UNCACHED_RESULTS {
-            self.scan.uncached.insert((id, r), linked);
+        let resolved = doc.resolve(v);
+        let Some(e) = resolved.as_dict() else { return self.remember(id, r, None, false) };
+        if self.scan.lookup_work == 0 {
+            self.scan.incomplete.insert(self.page);
+            return true;
+        }
+        // Build the cacheable list only while it fits; a larger element is scanned in place.
+        let room = MAX_CACHED_TARGETS.saturating_sub(self.scan.cached);
+        let (mut kids, mut seen, mut overflow) = (Vec::new(), 0usize, false);
+        let element = each_kid(doc, e, &mut |t| {
+            seen = seen.saturating_add(1);
+            overflow = seen >= room;
+            kids.extend(t);
+            !overflow
+        });
+        self.scan.lookup_work = self.scan.lookup_work.saturating_sub(seen);
+        if !element {
+            return self.remember(id, r, None, false);
+        }
+        if !overflow {
+            let linked = kids.contains(&r);
+            return self.remember(id, r, Some(kids), linked);
+        }
+        drop(kids);
+        let (mut left, mut found) = (self.scan.lookup_work, false);
+        each_kid(doc, e, &mut |t| {
+            found = t == Some(r);
+            left = left.saturating_sub(1);
+            !found && left > 0
+        });
+        self.scan.lookup_work = left;
+        if !found && left == 0 {
+            self.scan.incomplete.insert(self.page);
+            return true;
+        }
+        self.remember(id, r, None, found)
+    }
+
+    /// Keep the answer for `(id, r)`: all of an element's `targets` when the cache has room, else
+    /// the one answer while the per-answer memo has.
+    fn remember(&mut self, id: Element, r: ObjRef, targets: Option<Vec<ObjRef>>, linked: bool) -> bool {
+        match targets {
+            Some(t) => {
+                self.scan.cached = self.scan.cached.saturating_add(t.len().saturating_add(1));
+                self.scan.objr_targets.insert(id, Some(t.into_iter().collect()));
+            }
+            None if self.scan.uncached.len() < MAX_UNCACHED_RESULTS => {
+                self.scan.uncached.insert((id, r), linked);
+            }
+            None => {}
         }
         linked
     }
