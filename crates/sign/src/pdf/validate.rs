@@ -271,7 +271,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     // A signature value that could have been made for another message is invalid whatever else
     // holds, but the rest is still checked and said, so a change after signing that the signature
     // does not permit is still named. Every way out below that is not already invalid makes it so.
-    let refused = match ambiguous_signed_message(&sd) {
+    // The first byte the signature covers: the first range's, or the second's when the first is empty.
+    let first_signed = bytes.get(..l0).and_then(<[u8]>::first).or_else(|| bytes.get(o1..covered).and_then(<[u8]>::first)).copied();
+    let refused = match ambiguous_signed_message(&sd, info.sub_filter.as_deref(), first_signed) {
         Some(why) => {
             invalid(info, why);
             true
@@ -351,10 +353,11 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
 /// Whether `bytes` hold an indirect object header, `N G obj` (ISO 32000-2 §7.3.10), in any form
 /// PdfCraft's reader takes for one when it starts reading at any offset, as a cross-reference
 /// entry lets it: a number (a run of regular characters from that offset, `+`? and digits), a
-/// separator, a number, a separator, and the `obj` keyword ending at a non-regular character or
-/// the end. A separator is any mix of whitespace and comments (`%` to the end of the line), as the
-/// reader skips them. Matching any such header is at least as wide as the reader's own header
-/// parse and its cross-reference rebuild, which look for the same shape.
+/// separator, a number, a separator or none, and the `obj` keyword ending at a non-regular
+/// character or the end. A separator is any mix of whitespace and comments (`%` to the end of the
+/// line), as the reader skips them. `obj` straight after the generation's digits (`1 0obj`) is
+/// taken too, as other lenient readers may. Matching any such header is at least as wide as the
+/// reader's own header parse and its cross-reference rebuild, which look for the same shape.
 ///
 /// Every PDF holds one, whatever else it lacks: its trailer's `/Root` is an indirect reference
 /// (§7.5.5), and cross-reference and object streams are indirect objects themselves. A header,
@@ -399,7 +402,8 @@ fn holds_object_header(bytes: &[u8]) -> bool {
             generation: (r.sep || r.plus || r.generation) && b.is_ascii_digit(),
             gap: (gap && whitespace(b)) || (r.gap_comment && line_end(b)),
             gap_comment: (gap && b == b'%') || (r.gap_comment && !line_end(b)),
-            o: gap && b == b'o',
+            // `obj` may follow the generation's digits directly, as lenient readers take it.
+            o: (gap || r.generation) && b == b'o',
             ob: r.o && b == b'b',
             obj: r.ob && b == b'j',
         };
@@ -422,10 +426,15 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 /// signature over attributes can be presented, without them, as one over a file whose signed bytes
 /// are those attributes. So, failing closed:
 ///
-/// - A detached signature (`adbe.pkcs7.detached`, `ETSI.CAdES.detached`: no encapsulated content,
-///   the signature covers the byte ranges) must have signed attributes. CAdES and PAdES require
-///   them (ETSI EN 319 122-1, EN 319 142-1), mainstream PDF signers write them, and this crate's
-///   own signer always does.
+/// - A signature without signed attributes and without encapsulated content (the detached shape:
+///   it covers the byte ranges themselves) is refused when its signed bytes could be read as a set
+///   of signed attributes: when the first of them, `first_signed`, is a SET tag (0x31), which every
+///   DER attribute set starts with. Signed attributes are DER, so a lenient parse would add nothing
+///   a leading tag does not already say. A PDF starts with its `%PDF-` header, so genuine older
+///   attribute-less signatures (RFC 5652 makes the attributes optional) stay valid. The tag is
+///   read from the joined ranges, not the file: the first range can be empty.
+/// - `ETSI.CAdES.detached` requires signed attributes (ETSI EN 319 122-1, EN 319 142-1), so a
+///   CAdES signature without them is refused whatever it signs.
 /// - Signed attributes must not hold a PDF body: an attribute-less signature of another document,
 ///   presented as signed attributes, holds that document's signed bytes, and so its object
 ///   headers ([`holds_object_header`]). Strict DER would not stop it, since an attribute value of a
@@ -434,12 +443,28 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 ///
 /// An `adbe.pkcs7.sha1` signature without attributes is kept: its signed message is the
 /// encapsulated 20-byte document digest, which is checked against this file and can't be read as
-/// a set of signed attributes, nor any document's signed bytes. A document timestamp is checked
-/// apart (`validate_doc_timestamp`), and an RFC 3161 token always has signed attributes.
-fn ambiguous_signed_message(sd: &SignedData) -> Option<Detail> {
+/// a set of signed attributes, nor any document's signed bytes. `adbe.x509.rsa_sha1` has no
+/// attributes by design and never reaches this check: its `/Contents` is a bare PKCS #1 signature
+/// over the SHA-1 digest of the signed bytes, with no CMS around it to hold any, and is validated
+/// apart (`validate_x509_rsa_sha1`). Presented as signed attributes elsewhere, its signed bytes are
+/// a PDF's, which the object-header rule refuses.
+///
+/// A document timestamp is checked apart (`validate_doc_timestamp`). An RFC 3161 token always has
+/// signed attributes (its content type, TSTInfo, is one), which leaves the reverse: a token whose
+/// signed attributes are another signature's attribute-less signed bytes. That is not reachable in
+/// practice: those bytes would have to be a DER attribute set naming TSTInfo with the digest of
+/// the attacker's TSTInfo, which no PDF a signer is given to sign is, and even then the token
+/// would be signed by the victim's certificate, which counts as a timestamp authority only when it
+/// is issued for time stamping (`Certificate::may_timestamp`), as a document signer's is not.
+fn ambiguous_signed_message(sd: &SignedData, sub_filter: Option<&str>, first_signed: Option<u8>) -> Option<Detail> {
+    /// The DER tag of a SET, which a set of signed attributes starts with.
+    const SET: u8 = 0x31;
     match (&sd.signer.signed_attrs, &sd.content) {
-        (None, None) => Some(Detail::plain(
-            "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
+        (None, None) if sub_filter == Some("ETSI.CAdES.detached") => {
+            Some(Detail::plain("The signature has no signed attributes, which a CAdES signature (ETSI.CAdES.detached) requires."))
+        }
+        (None, None) if first_signed == Some(SET) => Some(Detail::plain(
+            "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.",
         )),
         (Some(attrs), _) if holds_object_header(attrs) => Some(Detail::plain(
             "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",

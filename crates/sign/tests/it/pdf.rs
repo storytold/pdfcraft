@@ -1719,9 +1719,10 @@ fn signed_attributes_must_bind_the_document() {
 
 /// #9110: a CMS signature value covers the signed attributes when they are there and the signed
 /// content when they are not, so without a rule one value could be valid for two messages. A
-/// detached signature must have signed attributes, and signed attributes must not be a PDF's
-/// signed bytes; an `adbe.pkcs7.sha1` signature, whose signed content is the document's digest,
-/// may still go without them.
+/// signature without signed attributes must not sign bytes that read as signed attributes (and a
+/// CAdES one must have them), and signed attributes must not be a PDF's signed bytes; an
+/// `adbe.pkcs7.detached` signature over a PDF, or an `adbe.pkcs7.sha1` one, whose signed content
+/// is the document's digest, may still go without them.
 #[test]
 fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     use pdfcraft_sign::DigestAlg;
@@ -1743,25 +1744,42 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     let (a, b) = contents_span(&signed);
     let covered = |pdf: &[u8]| [&pdf[..a - 1], &pdf[b + 1..]].concat();
 
-    // A detached signature without signed attributes, over this document's signed bytes, as an
-    // attribute-less signer makes it.
+    // A CAdES signature without signed attributes, over this document's signed bytes, as an
+    // attribute-less signer makes it: CAdES requires the attributes, so it is refused whatever it
+    // signs.
+    let cades_bare = "The signature has no signed attributes, which a CAdES signature (ETSI.CAdES.detached) requires.";
     let signature = id.key.sign(DigestAlg::Sha256, &covered(&signed)).unwrap();
     let bare = with_cms(&signed, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: None });
-    invalid_because(
-        &bare,
-        "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
-    );
+    invalid_because(&bare, cades_bare);
     // Refused, it is still checked: a change after signing it does not permit is still named.
     let changed = edit_after(&bare, change_text);
-    invalid_because(
-        &changed,
-        "The signature has no signed attributes, which a detached PDF signature needs: without them its signature value could equally have been made for another document.",
-    );
+    invalid_because(&changed, cades_bare);
     let s = check(&changed);
     assert!(
         s.details.iter().any(|d| d.pattern == "The document has been altered since this signature was applied in ways it does not permit ({})."),
         "{:?}",
         s.details
+    );
+
+    // `adbe.pkcs7.detached` makes the attributes optional (RFC 5652), and older signers left them
+    // out. Over a PDF's signed bytes, which start with its `%PDF-` header and so can't be read as
+    // signed attributes, such a signature stays valid. Over signed bytes that start with a SET tag
+    // (0x31, the digit 1, as a body without a header does), the same value could be another
+    // signature's, made over attributes those bytes spell, so it is refused. (The `/SubFilter` and
+    // the first byte are rewritten, same length, before the value is made.)
+    let pkcs7_bare = |first: u8| {
+        let mut pdf = signed.clone();
+        let at = pdf.windows(20).position(|w| w == b"/ETSI.CAdES.detached").unwrap();
+        pdf[at..at + 20].copy_from_slice(b"/adbe.pkcs7.detached");
+        pdf[0] = first;
+        let signature = id.key.sign(DigestAlg::Sha256, &covered(&pdf)).unwrap();
+        with_cms(&pdf, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: None })
+    };
+    let s = check(&pkcs7_bare(b'%'));
+    assert_eq!((s.status, s.sub_filter.as_deref()), (Status::Valid, Some("adbe.pkcs7.detached")), "{:?}", s.details);
+    invalid_because(
+        &pkcs7_bare(0x31),
+        "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.",
     );
 
     // The transfer: an attribute-less signer that signs a document A the attacker chose has made
@@ -1773,7 +1791,9 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     let message_digest = attribute(MESSAGE_DIGEST, &der::octets(&DigestAlg::Sha256.digest(&[&covered(&signed)])));
     let headerless = &b"\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
     let commented = &b"\n1 %a\n0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 %b\n0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
-    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless, commented] {
+    // `obj` straight after the generation number, as lenient readers take it, counts too.
+    let glued = &b"\n1 0obj\n<< /Type /Catalog >>\nendobj\n"[..];
+    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless, commented, glued] {
         let a_signed_bytes =
             der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(rest_of_a))]);
         if rest_of_a == headerless || rest_of_a == commented {
