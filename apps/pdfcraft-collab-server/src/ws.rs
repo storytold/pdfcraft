@@ -569,6 +569,21 @@ fn rewrite(body: &[u8], session: &Session) -> Rewritten {
                 Err(_) => Rewritten::Refuse,
             }
         }
+        // Presence is ephemeral and carries no change, so a viewer may publish it too (a page, a
+        // selection); only the identity and the role come from the ticket, never from the frame.
+        "presence" => {
+            let access = match session.access() {
+                Access::View => "view",
+                Access::Comment => "comment",
+                Access::Edit => "edit",
+            };
+            object.insert("access".to_owned(), Value::String(access.to_owned()));
+            object.insert("actor".to_owned(), Value::String(session.subject.clone()));
+            match serde_json::to_vec(&value) {
+                Ok(rewritten) => Rewritten::Pass(rewritten),
+                Err(_) => Rewritten::Refuse,
+            }
+        }
         "commit" | "publish" | "resolve" => {
             if session.access() == Access::Edit {
                 Rewritten::Pass(body.to_vec())

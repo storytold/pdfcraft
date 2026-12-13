@@ -25,7 +25,7 @@ use base64::Engine as _;
 
 use crate::apply::{Access, AdapterError};
 use crate::change::PdfChange;
-use crate::host::{PeerMessage, Publication, RoomMessage};
+use crate::host::{PeerMessage, PresenceRecord, Publication, RoomMessage};
 
 /// One change a join's tail carries, read into the projection.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,11 +36,34 @@ pub struct JoinedChange {
     pub change: PdfChange,
 }
 
+/// One latest-wins presence value the room relayed, with its payload read back from the wire.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresenceValue {
+    /// The session's identifier for the person the value belongs to.
+    pub peer: String,
+    /// Their display name, never an identity.
+    pub name: String,
+    /// What they may do here, as the room's ticket granted it.
+    pub access: Access,
+    /// The app-chosen kind (`pdf.page`, `pdf.caret`, `selection`, …).
+    pub kind: String,
+    /// The payload; empty clears the kind.
+    pub payload: Vec<u8>,
+}
+
+impl PresenceValue {
+    fn from_record(record: PresenceRecord) -> Self {
+        let payload = base64::engine::general_purpose::STANDARD.decode(record.payload).unwrap_or_default();
+        PresenceValue { peer: record.peer, name: record.name, access: record.access.into(), kind: record.kind, payload }
+    }
+}
+
 /// What a room client reads from its transport.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientEvent {
-    /// The room accepted the join: its committed base and the journal after it.
-    Joined { version: u64, epoch: u64, base: Vec<u8>, tail: Vec<JoinedChange> },
+    /// The room accepted the join: its committed base and the journal after it. `presence` is the
+    /// room's ephemeral snapshot at the join, so the window draws the carets already here.
+    Joined { version: u64, epoch: u64, base: Vec<u8>, tail: Vec<JoinedChange>, presence: Vec<PresenceValue> },
     /// The room accepted this client's own submission.
     Accepted { version: u64, published: Option<Publication> },
     /// Somebody else's submission the room accepted, in the room's order.
@@ -51,6 +74,10 @@ pub enum ClientEvent {
     Resolved,
     /// The room refused a message; the connection stays open.
     Refused { kind: String, message: String },
+    /// Somebody else's latest presence value. An empty payload clears that kind.
+    Presence(PresenceValue),
+    /// A participant left; everything they published as presence is gone with them.
+    Left { peer: String },
     /// The transport closed; `reason` is the socket's close frame when it carried one.
     Closed { reason: Option<String> },
 }
@@ -181,6 +208,14 @@ impl<T: ClientTransport> RoomClient<T> {
         self.send(&PeerMessage::Resolve { etag: etag.to_owned(), version })
     }
 
+    /// Publish one latest-wins presence value: the display name, the app-chosen kind and its
+    /// payload (an empty payload clears the kind). The daemon overwrites the actor and the access
+    /// from the ticket, so a peer cannot claim to be somebody else.
+    pub fn presence(&mut self, name: &str, kind: &str, payload: &[u8]) -> Result<(), AdapterError> {
+        let payload = base64::engine::general_purpose::STANDARD.encode(payload);
+        self.send(&PeerMessage::Presence { actor: String::new(), name: name.to_owned(), access: self.role.into(), kind: kind.to_owned(), payload })
+    }
+
     /// Read every frame the transport has now, then report a close once. A frame the room cannot
     /// have sent is a protocol error, not a silent skip.
     pub fn pump(&mut self) -> Result<Vec<ClientEvent>, AdapterError> {
@@ -206,7 +241,7 @@ impl<T: ClientTransport> RoomClient<T> {
 
     fn accept(&mut self, message: RoomMessage, events: &mut Vec<ClientEvent>) -> Result<(), AdapterError> {
         match message {
-            RoomMessage::Joined { version, epoch, base, tail } => {
+            RoomMessage::Joined { version, epoch, base, tail, presence } => {
                 let base = base64::engine::general_purpose::STANDARD
                     .decode(base)
                     .map_err(|error| AdapterError::Invalid(format!("the join's base is not base64: {error}")))?;
@@ -217,9 +252,10 @@ impl<T: ClientTransport> RoomClient<T> {
                         Ok(JoinedChange { version: record.version, actor: record.actor, ms: record.ms, change })
                     })
                     .collect::<Result<Vec<_>, AdapterError>>()?;
+                let presence = presence.into_iter().map(PresenceValue::from_record).collect();
                 self.joined = true;
                 self.version = version;
-                events.push(ClientEvent::Joined { version, epoch, base, tail });
+                events.push(ClientEvent::Joined { version, epoch, base, tail, presence });
             }
             RoomMessage::Accepted { version, published } => {
                 self.version = version;
@@ -232,6 +268,10 @@ impl<T: ClientTransport> RoomClient<T> {
             RoomMessage::Published { answer } => events.push(ClientEvent::Published(answer)),
             RoomMessage::Resolved => events.push(ClientEvent::Resolved),
             RoomMessage::Refused { kind, message } => events.push(ClientEvent::Refused { kind, message }),
+            RoomMessage::Presence { peer, name, access, kind, payload } => {
+                events.push(ClientEvent::Presence(PresenceValue::from_record(PresenceRecord { peer, name, access, kind, payload })));
+            }
+            RoomMessage::Left { peer } => events.push(ClientEvent::Left { peer }),
         }
         Ok(())
     }

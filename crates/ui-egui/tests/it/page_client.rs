@@ -14,9 +14,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use pdfcraft_collab_adapter::client::{ClientTransport, LinkStatus, RoomClient};
-use pdfcraft_collab_adapter::{Access, ClientRoom, CommitPolicy, Mark, PdfChange, Seed, StyleOverride, sha256};
+use pdfcraft_collab_adapter::{Access, CARET_KIND, ClientRoom, CommitPolicy, Mark, PageCaret, PdfChange, Seed, StyleOverride, sha256};
 use pdfcraft_collab_daemon::auth::Verifier;
 use pdfcraft_collab_daemon::daemon::{Config, Daemon};
 use pdfcraft_collab_daemon::ws::{Limits, Listener};
@@ -42,7 +43,11 @@ struct Claims<'a> {
 }
 
 fn token(role: &str) -> String {
-    let claims = Claims { sub: "user-7", aud: "lzmkm", doc: "file-1", app: "pdfcraft", role, sid: "session-9", exp: now() + 600 };
+    token_as("user-7", role)
+}
+
+fn token_as(sub: &str, role: &str) -> String {
+    let claims = Claims { sub, aud: "lzmkm", doc: "file-1", app: "pdfcraft", role, sid: "session-9", exp: now() + 600 };
     encode(&Header::new(Algorithm::HS256), &claims, &EncodingKey::from_secret(SECRET)).expect("the test ticket signs")
 }
 
@@ -224,7 +229,11 @@ fn step_until(h: &mut Harness<'static, PdfCraftApp>, what: &str, mut ready: impl
 }
 
 fn second_client(address: SocketAddr) -> RoomClient<SocketLink> {
-    let mut client = RoomClient::new(SocketLink::connect(address, &token("editor")), Access::Edit);
+    second_client_as(address, "user-8")
+}
+
+fn second_client_as(address: SocketAddr, sub: &str) -> RoomClient<SocketLink> {
+    let mut client = RoomClient::new(SocketLink::connect(address, &token_as(sub, "editor")), Access::Edit);
     client.join().expect("the second client joins");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -288,6 +297,43 @@ fn a_viewer_sees_the_room_and_does_not_write() {
     assert!(!h.state_mut().apply_edit(&ctx, note_edit("not mine", "viewer")), "a viewer's edit is refused");
     let after = h.state().session.get(id).map_or(0, |doc| doc.info.annotations.len());
     assert_eq!(before, after, "the viewer's document is unchanged");
+
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn a_peers_caret_reaches_the_page_window_and_leaves_with_the_peer() {
+    let (data, address, _daemon, _clock) = setup("caret", crate::support::fixtures::pdf_pages(1));
+    let token = token("editor");
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+        let link = SocketLink::connect(address, &token);
+        let client = RoomClient::new(Box::new(link) as Box<dyn ClientTransport>, Access::Edit);
+        let room = ClientRoom::new(client, "room.pdf", "page").expect("the join is written");
+        app.attach_page_client(room);
+        app
+    });
+    step_until(&mut h, "the room attached to a document", |app| client_room_index(app).is_some());
+
+    // The second client joins and puts its caret on the first page. The window shows the caret and
+    // names the participant, without a reload of its own document.
+    let mut peer = second_client_as(address, "user-8");
+    let caret = PageCaret { page: 0, offset: [40.0, 120.0] };
+    peer.presence("Bo", CARET_KIND, &caret.to_payload()).expect("the peer's caret is written");
+    step_until(&mut h, "the peer's caret in the window", |app| {
+        app.views.iter().any(|view| {
+            view.presence.peers().iter().any(|peer| peer.caret.as_ref().is_some_and(|c| c.page == caret.page && c.offset == caret.offset))
+        })
+    });
+    h.get_by_role_and_label(egui::accesskit::Role::List, "Participants");
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Bo");
+
+    // The peer leaves: its socket closes, the room says who left, and no caret outlives it.
+    drop(peer);
+    step_until(&mut h, "the peer's leave", |app| app.views.iter().all(|view| view.presence.peers().is_empty()));
+    assert!(h.query_by_label("Bo").is_none(), "the row no longer names the peer who left");
 
     let _ = std::fs::remove_dir_all(&data);
 }

@@ -223,7 +223,7 @@ fn join(client: &mut RoomClient<SocketLink>) -> ClientEvent {
 
 fn joined_parts(event: ClientEvent) -> (u64, u64, Vec<u8>, Vec<pdfcraft_collab_adapter::client::JoinedChange>) {
     match event {
-        ClientEvent::Joined { version, epoch, base, tail } => (version, epoch, base, tail),
+        ClientEvent::Joined { version, epoch, base, tail, .. } => (version, epoch, base, tail),
         other => panic!("expected a join answer, got {other:?}"),
     }
 }

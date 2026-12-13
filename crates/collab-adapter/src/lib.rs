@@ -108,14 +108,14 @@ pub mod worker_replica;
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
 pub use bridge::{BridgeRoom, PageReplica};
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
-pub use client::{ClientEvent, ClientTransport, JoinedChange, LinkStatus, RoomClient};
+pub use client::{ClientEvent, ClientTransport, JoinedChange, LinkStatus, PresenceValue, RoomClient};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
 pub use control::{Control, Pending};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::SocketHost;
 pub use host::{
-    AccessWire, BridgeHost, BridgePeer, HostDriver, HostFrame, HostLink, HostTransport, MAX_FRAME_BYTES, PeerId, PeerMessage, Publication,
-    RoomMessage, Served, TailChange,
+    AccessWire, BridgeHost, BridgePeer, HostDriver, HostFrame, HostLink, HostTransport, MAX_FRAME_BYTES, PeerId, PeerMessage, PresenceRecord,
+    Publication, RoomMessage, Served, TailChange,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use hosted::{HostConfig, HostedReplica, HostedRoom};
@@ -123,7 +123,7 @@ pub use hosted::{HostConfig, HostedReplica, HostedRoom};
 pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};
 pub use page_client::{ClientLink, ClientRoom};
-pub use presence::{PAGE_KIND, PageSelection, Room, RoomPeer};
+pub use presence::{CARET_KIND, PAGE_KIND, PageCaret, PageSelection, Room, RoomPeer};
 pub use replica::{PdfReplica, Replica, Submitted};
 pub use room::{
     Accepted, CommitPolicy, DEFAULT_COMMIT_BYTES, DEFAULT_COMMIT_IDLE_MS, DEFAULT_COMMIT_OPS, Inbound, JoinAnswer, Outbound, RoomLink, RoomLoop, Seed,

@@ -1116,6 +1116,20 @@ impl PdfCraftApp {
         let mut published = Vec::new();
         let mut refusals = Vec::new();
         let mut edits = Vec::new();
+        // This reader's caret per open document (increment 1.33): the head of the text selection in
+        // the page's view space, computed before the loop because it reads the document's info.
+        let carets: Vec<Option<pdfcraft_collab_adapter::PageCaret>> = self
+            .views
+            .iter()
+            .map(|view| {
+                // Only a page client publishes a caret, and only a reader with a selection has one.
+                view.client_room()?;
+                view.session.text.selection.as_ref()?;
+                let sizes: Vec<(f32, f32)> =
+                    self.session.get(view.id).map(|doc| doc.info.pages.iter().map(|page| (page.width, page.height)).collect()).unwrap_or_default();
+                view.session.caret_of_text(view.view.rotation, &sizes)
+            })
+            .collect();
         for (index, view) in self.views.iter_mut().enumerate() {
             let mut failure = None;
             let mut conflict = None;
@@ -1155,6 +1169,12 @@ impl PdfCraftApp {
                     edits.push((index, edit));
                 }
                 refusals.extend(client.take_refusals());
+                // The room's other participants: their page, selection and caret. The local
+                // caret goes out only when it changed, and never for a viewer.
+                if client.may_write() {
+                    let _ = client.publish_caret(carets.get(index).and_then(Option::as_ref));
+                }
+                view.presence.set_peers(crate::presence::peers_of(&client.room()));
             }
             if let Some(error) = failure {
                 view.presence.sync_failed(error);

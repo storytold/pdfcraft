@@ -19,15 +19,16 @@
 //! [`change_of`], [`window_edit_of`] and the per-user [`Step`] history are shared, so a page client
 //! and a hosted window map the same edit the same way.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use pdfcraft_engine::Edit;
 
 use crate::apply::{Access, AdapterError, PdfAdapter};
 use crate::change::PdfChange;
-use crate::client::{ClientEvent, ClientTransport, RoomClient};
+use crate::client::{ClientEvent, ClientTransport, PresenceValue, RoomClient};
 use crate::commit::{Committed, SaveAnswer};
 use crate::host::Publication;
+use crate::presence::{CARET_KIND, PageCaret, Room, RoomPeer};
 use crate::replica::{Replica, Step, Submitted, change_of, step_of, window_edit_of};
 use crate::view::PdfView;
 
@@ -75,6 +76,13 @@ pub struct ClientRoom {
     /// snapshots (the room's document is the authority).
     history: Vec<Step>,
     redo: Vec<Step>,
+    /// The room's other participants, from the join's snapshot and every relayed value since:
+    /// latest-wins per peer and kind, never journaled (increment 1.33).
+    presence: BTreeMap<String, RoomPeer>,
+    /// This reader's caret as last published, so an unchanged caret does not repeat on the wire.
+    caret: Option<PageCaret>,
+    /// Whether a caret value was ever put on the wire (its first `None` is not sent).
+    caret_sent: bool,
 }
 
 impl ClientRoom {
@@ -101,6 +109,9 @@ impl ClientRoom {
             refusals: Vec::new(),
             history: Vec::new(),
             redo: Vec::new(),
+            presence: BTreeMap::new(),
+            caret: None,
+            caret_sent: false,
         })
     }
 
@@ -180,6 +191,37 @@ impl ClientRoom {
         std::mem::take(&mut self.refusals)
     }
 
+    /// The room as the participants pane draws it: the local reader plus everybody else's latest
+    /// page, selection and caret. The local participant carries the name and role this client
+    /// joined with; its page stays the one the view sets.
+    pub fn room(&self) -> Room {
+        let me = RoomPeer::new(self.actor.clone(), self.actor.clone(), self.client.role());
+        let mut peers: Vec<RoomPeer> = self.presence.values().cloned().collect();
+        peers.sort_by(|a, b| a.id.cmp(&b.id));
+        Room { me, peers }
+    }
+
+    /// Publish this reader's caret, or `None` to clear it: the page and the point in that page's
+    /// view space where it sits. Only a change goes on the wire, and a viewer publishes none —
+    /// they see everybody else's caret and have none of their own to show (the daemon refuses a
+    /// viewer's presence too).
+    pub fn publish_caret(&mut self, caret: Option<&PageCaret>) -> Result<(), AdapterError> {
+        if !self.may_write() {
+            return Err(AdapterError::Forbidden);
+        }
+        if !self.joined {
+            return Ok(());
+        }
+        if self.caret.as_ref() == caret && (self.caret_sent || caret.is_none()) {
+            return Ok(());
+        }
+        let payload = caret.map(PageCaret::to_payload).unwrap_or_default();
+        self.client.presence(&self.actor, CARET_KIND, &payload)?;
+        self.caret = caret.cloned();
+        self.caret_sent = true;
+        Ok(())
+    }
+
     /// Read everything the socket has now and fold it into the window's copy. Returns how many
     /// events were handled. Frames that arrive after the socket closed report the close once.
     pub fn tick(&mut self) -> Result<usize, AdapterError> {
@@ -224,13 +266,16 @@ impl ClientRoom {
 
     fn accept(&mut self, event: ClientEvent) -> Result<(), AdapterError> {
         match event {
-            ClientEvent::Joined { version, epoch, base, tail } => {
+            ClientEvent::Joined { version, epoch, base, tail, presence } => {
                 self.window = Some(PdfAdapter::open(&self.file, base.clone())?);
                 self.joined = true;
                 self.version = version;
                 self.epoch = epoch;
                 self.joined_base = Some(base);
                 self.link = ClientLink::Open;
+                for value in presence {
+                    self.fold_presence(value);
+                }
                 for record in tail {
                     self.apply_remote(record.change)?;
                 }
@@ -248,9 +293,23 @@ impl ClientRoom {
             ClientEvent::Published(publication) => self.publication(publication),
             ClientEvent::Resolved => self.resolved = true,
             ClientEvent::Refused { kind, message } => self.refusals.push(format!("{kind}: {message}")),
+            ClientEvent::Presence(value) => self.fold_presence(value),
+            ClientEvent::Left { peer } => {
+                self.presence.remove(&peer);
+            }
             ClientEvent::Closed { reason } => self.link = ClientLink::Down { reason },
         }
         Ok(())
+    }
+
+    /// Fold one relayed presence value into the room: a new peer appears on its first value, an
+    /// empty payload clears its kind, and a payload the app cannot read changes nothing. A peer
+    /// that leaves keeps its place in the participants row only until [`ClientEvent::Left`].
+    fn fold_presence(&mut self, value: PresenceValue) {
+        let peer = self.presence.entry(value.peer.clone()).or_insert_with(|| RoomPeer::new(value.peer, value.name.clone(), value.access));
+        peer.name = value.name;
+        peer.access = value.access;
+        peer.apply(&value.kind, &value.payload);
     }
 
     /// Apply an accepted change to the window's copy and queue the edit that shows it.
@@ -421,7 +480,18 @@ mod tests {
 
     use super::*;
     use crate::client::LinkStatus;
-    use crate::host::{RoomMessage, TailChange};
+    use crate::host::{AccessWire, RoomMessage, TailChange};
+
+    fn presence_frame(peer: &str, kind: &str, payload: &[u8]) -> RoomMessage {
+        use base64::Engine as _;
+        RoomMessage::Presence {
+            peer: peer.to_owned(),
+            name: "Bo".to_owned(),
+            access: AccessWire::Edit,
+            kind: kind.to_owned(),
+            payload: base64::engine::general_purpose::STANDARD.encode(payload),
+        }
+    }
 
     /// A transport the test scripts: frames in, what the window wrote out, a status it can close.
     #[derive(Clone)]
@@ -452,6 +522,11 @@ mod tests {
             let mut state = self.state.borrow_mut();
             state.status = LinkStatus::Closed;
             state.reason = Some(reason.to_owned());
+        }
+
+        fn push(&self, frame: RoomMessage) {
+            let body = serde_json::to_vec(&frame).expect("the frame writes");
+            self.state.borrow_mut().frames.push_back(body);
         }
 
         fn sent(&self) -> usize {
@@ -492,7 +567,13 @@ mod tests {
 
     fn joined(base: &[u8]) -> RoomMessage {
         use base64::Engine as _;
-        RoomMessage::Joined { version: 0, epoch: 0, base: base64::engine::general_purpose::STANDARD.encode(base), tail: Vec::new() }
+        RoomMessage::Joined {
+            version: 0,
+            epoch: 0,
+            base: base64::engine::general_purpose::STANDARD.encode(base),
+            tail: Vec::new(),
+            presence: Vec::new(),
+        }
     }
 
     fn client(frames: Vec<RoomMessage>, role: Access) -> (ClientRoom, Script) {
@@ -564,5 +645,49 @@ mod tests {
             ClientLink::Down { reason } => assert_eq!(reason.as_deref(), Some("session revoked")),
             other => panic!("expected a closed link, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_peers_caret_reaches_the_room_and_leaves_with_its_peer() {
+        let bytes = crate::tests::fixture(1);
+        let caret = PageCaret { page: 0, offset: [40.0, 100.0] };
+        let (mut room, script) = client(vec![joined(&bytes)], Access::Edit);
+        room.tick().expect("the join is read");
+        script.push(presence_frame("user-8", CARET_KIND, &caret.to_payload()));
+        room.tick().expect("the presence frame is read");
+        let peers = room.room();
+        assert_eq!(peers.peers.len(), 1, "the peer appears on its first value");
+        assert_eq!(peers.peers[0].caret.as_ref(), Some(&caret), "the caret is the one the peer published");
+        script.push(RoomMessage::Left { peer: "user-8".to_owned() });
+        room.tick().expect("the leave is read");
+        assert!(room.room().peers.is_empty(), "a peer that left takes its caret with it");
+    }
+
+    #[test]
+    fn a_viewer_sees_a_caret_and_publishes_none_of_its_own() {
+        let bytes = crate::tests::fixture(1);
+        let caret = PageCaret { page: 0, offset: [12.0, 30.0] };
+        let (mut room, script) = client(vec![joined(&bytes)], Access::View);
+        room.tick().expect("the join is read");
+        let refused = room.publish_caret(Some(&caret));
+        assert!(matches!(refused, Err(AdapterError::Forbidden)), "{refused:?}");
+        assert_eq!(script.sent(), 1, "only the join went on the wire");
+        script.push(presence_frame("user-8", CARET_KIND, &caret.to_payload()));
+        room.tick().expect("the peer's caret is read");
+        assert_eq!(room.room().peers[0].caret.as_ref(), Some(&caret), "a viewer still sees the peer's caret");
+    }
+
+    #[test]
+    fn an_editor_publishes_a_caret_only_when_it_changes() {
+        let bytes = crate::tests::fixture(1);
+        let (mut room, script) = client(vec![joined(&bytes)], Access::Edit);
+        room.tick().expect("the join is read");
+        let caret = PageCaret { page: 0, offset: [5.0, 6.0] };
+        room.publish_caret(Some(&caret)).expect("the editor publishes its caret");
+        assert_eq!(script.sent(), 2, "the join and one caret");
+        room.publish_caret(Some(&caret)).expect("an unchanged caret is not repeated");
+        assert_eq!(script.sent(), 2);
+        room.publish_caret(None).expect("clearing the caret is a change of its own");
+        assert_eq!(script.sent(), 3);
     }
 }

@@ -241,6 +241,26 @@ impl PageSession {
         self.marks_waiting = None;
     }
 
+    /// The local reader's caret as the room publishes it (increment 1.33): the head glyph of the
+    /// text selection, one text line tall, in the page's view space. `None` when nothing is
+    /// selected, or when the head page's text layer is not read yet — the room draws a caret only
+    /// for a reader who has one.
+    pub(crate) fn caret_of_text(&self, rotation: u16, sizes: &[(f32, f32)]) -> Option<pdfcraft_collab_adapter::PageCaret> {
+        let selection = self.text.selection?;
+        let head_page = head_page_of(&selection);
+        let texts = self.doc_texts(rotation, sizes);
+        let app = texts.app(head_page)?;
+        let rect = match selection.span {
+            FwSpan::Run { head, .. } => {
+                let head = head.min(app.glyph_count().saturating_sub(1));
+                app.line_rects(head..head.saturating_add(1)).first().copied().or_else(|| selection.rects_on(head_page, app).last().copied())?
+            }
+            _ => selection.rects_on(head_page, app).last().copied()?,
+        };
+        let [_, top, right, _] = app.view_rect(rect);
+        Some(pdfcraft_collab_adapter::PageCaret { page: head_page, offset: [right, top] })
+    }
+
     /// Whether a page the selection covers is still to be read, so a selection is never copied or marked short.
     fn selection_unread(&self, geo: PageGeometry<'_>) -> bool {
         self.text.selection.is_some_and(|s| !s.unread_pages(&self.doc_texts(geo.rotation, geo.sizes)).is_empty())

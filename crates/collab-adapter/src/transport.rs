@@ -42,7 +42,7 @@ pub trait RoomFeed {
 
 impl<H: LiveSession + Presence + Texts> RoomFeed for PdfSession<H> {
     fn local(&self) -> RoomPeer {
-        RoomPeer { id: self.peer().id.as_str().to_owned(), name: self.peer().display.clone(), access: self.access(), page: None, selection: None }
+        RoomPeer::new(self.peer().id.as_str().to_owned(), self.peer().display.clone(), self.access())
     }
 
     fn read_room(&self) -> Result<Room, AdapterError> {

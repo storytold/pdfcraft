@@ -70,6 +70,17 @@ pub struct Selection {
     pub rects: Vec<[f32; 4]>,
 }
 
+/// A caret on one page, in that page's view-space points (x, y, y down): where a peer is about to
+/// write. Unlike a selection a caret marks a point, so a reader with nothing selected still shows
+/// one (increment 1.33).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caret {
+    /// 0-based page index, as the adapter addresses pages.
+    pub page: usize,
+    /// The top-left point of the caret's line, in view space.
+    pub offset: [f32; 2],
+}
+
 /// Somebody else in the document right now.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Peer {
@@ -83,12 +94,14 @@ pub struct Peer {
     pub page: usize,
     /// What they have selected, when the session reports it.
     pub selection: Option<Selection>,
+    /// Where their caret sits, when the session reports it.
+    pub caret: Option<Caret>,
 }
 
 impl Peer {
     /// A peer with nothing selected.
     pub fn new(id: impl Into<String>, name: impl Into<String>, role: Role, page: usize) -> Self {
-        Peer { id: id.into(), name: name.into(), role, page, selection: None }
+        Peer { id: id.into(), name: name.into(), role, page, selection: None, caret: None }
     }
 
     /// This peer's colour, shared with the badge the framework draws.
@@ -116,7 +129,14 @@ fn peer_of(peer: &pdfcraft_collab_adapter::RoomPeer) -> Peer {
         role: role_of(peer.access),
         page: peer.page.unwrap_or(0),
         selection: peer.selection.as_ref().map(|selection| Selection { page: selection.page, rects: selection.rects.clone() }),
+        caret: peer.caret.as_ref().map(|caret| Caret { page: caret.page, offset: caret.offset }),
     }
+}
+
+/// The room's other participants as the pane draws them: the same mapping [`PresenceView::sync_room`]
+/// uses, for a caller that feeds the peers on its own (the page's client of a hosted room).
+pub fn peers_of(room: &pdfcraft_collab_adapter::Room) -> Vec<Peer> {
+    room.peers.iter().map(peer_of).collect()
 }
 
 /// The local participant: who is reading this document and what they may do.
@@ -341,31 +361,57 @@ pub fn sync_indicator(ui: &mut Ui, sync: &SyncState) {
     });
 }
 
-/// Paint every peer's selection on the page it belongs to: a tinted, outlined rectangle and the
-/// peer's name over the first line. A single-user document paints nothing.
+/// Paint every peer's selection and caret on the page they belong to: a tinted, outlined
+/// rectangle with the peer's name over the first line, and a thin line where their caret sits. A
+/// single-user document paints nothing.
 ///
-/// The rectangles are view-space points, so the page's own `/Rotate`, the view's rotation and the
-/// zoom all come from [`PageXform`]; nothing here stores screen coordinates between passes.
+/// The rectangles and the caret point are view-space points, so the page's own `/Rotate`, the
+/// view's rotation and the zoom all come from [`PageXform`]; nothing here stores screen
+/// coordinates between passes.
 pub fn paint_remote(ui: &Ui, pages: &[PlacedPage], rotation: u16, sizes: &[(f32, f32)], presence: &PresenceView) {
     if !presence.is_shared() {
         return;
     }
     let painter = ui.painter();
     for peer in presence.peers() {
-        let Some(selection) = peer.selection.as_ref() else { continue };
-        let Some(placed) = pages.iter().find(|p| p.page == selection.page) else { continue };
-        let Some(size) = sizes.get(selection.page).copied() else { continue };
-        let xf = PageXform::of(placed, rotation, size);
         let colour = peer.colour();
-        let rects = selection_rects(&xf, placed.rect, selection);
-        let Some(first) = rects.first() else { continue };
-        peer_tag(painter, placed, *first, &peer.name, colour);
-        for screen in rects {
-            painter.rect_filled(screen, 2.0, colour.gamma_multiply(0.18));
-            painter.rect_stroke(screen, 2.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+        if let Some(selection) = peer.selection.as_ref()
+            && let Some(placed) = pages.iter().find(|p| p.page == selection.page)
+            && let Some(size) = sizes.get(selection.page).copied()
+        {
+            let xf = PageXform::of(placed, rotation, size);
+            let rects = selection_rects(&xf, placed.rect, selection);
+            if let Some(first) = rects.first() {
+                peer_tag(painter, placed, *first, &peer.name, colour);
+            }
+            for screen in rects {
+                painter.rect_filled(screen, 2.0, colour.gamma_multiply(0.18));
+                painter.rect_stroke(screen, 2.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+            }
+        }
+        if let Some(caret) = peer.caret.as_ref()
+            && let Some(placed) = pages.iter().find(|p| p.page == caret.page)
+            && let Some(size) = sizes.get(caret.page).copied()
+        {
+            let xf = PageXform::of(placed, rotation, size);
+            if let Some(screen) = caret_rect(&xf, placed.rect, caret) {
+                peer_tag(painter, placed, screen, &peer.name, colour);
+                painter.rect_filled(screen, 0.0, colour);
+            }
         }
     }
 }
+
+/// Where a peer's caret lands on the screen for a placed page: a line one point wide and a text
+/// line tall, clipped to the page. `None` when the point is off the page.
+fn caret_rect(xf: &PageXform, page_rect: Rect, caret: &Caret) -> Option<Rect> {
+    let [x, y] = caret.offset;
+    let rect = xf.view_rect([x, y, x + 1.0, y + CARET_POINTS]).intersect(page_rect);
+    (rect.width() > 0.0 && rect.height() > 0.0).then_some(rect)
+}
+
+/// How tall a caret is drawn, in the page's view-space points: one text line.
+const CARET_POINTS: f32 = 14.0;
 
 /// The peer's name over (or under) the first rectangle of their selection, kept on the page.
 fn peer_tag(painter: &egui::Painter, placed: &PlacedPage, anchor: Rect, name: &str, colour: Color32) {
@@ -416,6 +462,7 @@ mod tests {
                 role: Role::Commenter,
                 page: 0,
                 selection: Some(Selection { page: 0, rects: vec![[10.0, 20.0, 60.0, 40.0]] }),
+                caret: Some(Caret { page: 0, offset: [70.0, 20.0] }),
             },
         ]);
         view
@@ -480,5 +527,25 @@ mod tests {
         let xf = PageXform::of(&placed, 0, (300.0, 400.0));
         let selection = Selection { page: 0, rects: vec![[500.0, 500.0, 600.0, 600.0]] };
         assert!(selection_rects(&xf, placed.rect, &selection).is_empty());
+    }
+
+    #[test]
+    fn a_caret_maps_through_the_page_transform_as_a_line() {
+        let placed = PlacedPage::new(0, Rect::from_min_size(pos2(100.0, 50.0), vec2(300.0, 400.0)), 1.0, (0.0, 400.0));
+        let xf = PageXform::of(&placed, 0, (300.0, 400.0));
+        let caret = Caret { page: 0, offset: [30.0, 40.0] };
+        let rect = caret_rect(&xf, placed.rect, &caret).expect("the caret is on the page");
+        assert_eq!(rect.left(), 130.0);
+        assert_eq!(rect.top(), 90.0);
+        assert_eq!(rect.height(), 14.0, "one text line tall");
+        assert_eq!(rect.width(), 1.0, "one point wide");
+    }
+
+    #[test]
+    fn a_caret_off_the_placed_page_is_not_painted() {
+        let placed = PlacedPage::new(0, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 400.0)), 1.0, (0.0, 400.0));
+        let xf = PageXform::of(&placed, 0, (300.0, 400.0));
+        let caret = Caret { page: 0, offset: [900.0, 900.0] };
+        assert!(caret_rect(&xf, placed.rect, &caret).is_none());
     }
 }
