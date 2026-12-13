@@ -9,7 +9,8 @@
 //! (`/SMask`, or `/SMaskInData` above 0); or a transparency group XObject. The resources looked
 //! through are the page's own, those of the form XObjects, tiling patterns and Type 3 fonts they
 //! hold, and those of the appearance streams of the page's annotations. Whether the content uses
-//! a resource is not asked: a resource a page holds is one it may paint with. Blend modes are read
+//! a resource is not asked: a resource a page holds is one it may paint with.
+//! (The print check, `page_draws_transparency`, does ask.) Blend modes are read
 //! from the same graphics states, so private data (`/PieceInfo`) is never taken for one.
 
 use std::collections::{BTreeSet, HashMap};
