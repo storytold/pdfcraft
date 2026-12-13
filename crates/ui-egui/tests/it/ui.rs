@@ -138,6 +138,31 @@ fn open_lines_up_with_the_document_tab_when_a_file_is_open() {
     assert!((open.center().y - tab.center().y).abs() <= 1.0, "Open {open:?} is off the tab {tab:?}");
 }
 
+/// Open follows the last tab at its reading-order end, including when Arabic mirrors the row.
+#[test]
+fn open_stays_next_to_the_last_document_tab_in_each_reading_direction() {
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::i18n::{self, Lang};
+
+    // English-only builds still exercise the LTR row. Release builds also embed Arabic.
+    for lang in [Some(Lang::EN), Lang::from_code("ar")].into_iter().flatten() {
+        let mut h = harness(|app| {
+            for name in ["first.pdf", "last.pdf"] {
+                app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+            }
+        });
+        // Optional-font builds can still check tab placement with the fallback glyph.
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        h.set_option("language", lang.code()).unwrap();
+        h.run_steps(5);
+        let last = h.get_by_role_and_label(Role::Tab, "last.pdf").rect();
+        let label = i18n::tr_id(lang, "file.open", "Open…");
+        let open = h.get_by_role_and_label(Role::Button, label).rect();
+        let gap = if lang.rtl() { last.left() - open.right() } else { open.left() - last.right() };
+        assert!(gap >= 0.0 && gap < open.width(), "{}: Open {open:?} must follow the last tab {last:?}", lang.code());
+    }
+}
+
 /// Starting the app makes its Home and navigation rail icons available to the renderer.
 #[test]
 fn app_start_registers_its_icons() {
