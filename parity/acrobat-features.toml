@@ -2637,11 +2637,11 @@ title = "Remove Bates numbering"
 area = "C"
 tier = "P1"
 milestone = "M7"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["doc_remove_marks"]
+evidence = ["crates/automation/tests/it/bates_remove.rs::removing_bates_numbers_keeps_the_other_header_and_survives_a_save", "crates/automation/tests/it/bates_remove.rs::numbers_the_multi_file_tool_added_are_removed_from_its_output"]
+notes = "`doc_remove_marks` kind `bates` removes the headers and footers that draw Bates numbers and leaves the others; a header and footer with a Bates token is marked `/PCBates true` in its stream dictionary when added. Missing: a menu command (Acrobat: Bates Numbering ▸ Remove), and numbers added before this marker or by other tools are not recognised."
 
 [[feature]]
 id = "edit.spell-check"
