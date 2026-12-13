@@ -669,6 +669,7 @@ impl PdfCraftApp {
             match self.session.insert_source_inline(id, &name, &Arc::new(bytes)) {
                 Ok((pages, bytes)) => {
                     if self.apply_edit(Edit::InsertPagesFrom {
+                        password: None,
                         name,
                         bytes,
                         pages: None,

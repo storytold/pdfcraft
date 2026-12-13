@@ -772,6 +772,8 @@ pub struct DocView {
     pub sign: crate::sign_ui::SignView,
     /// Organize: the pages being dragged to a new place.
     pub org_drag: Option<Vec<usize>>,
+    /// A held page snapshot belongs to its source view (and therefore its window).
+    pub(crate) page_drag: Option<crate::page_transfer::PageDrag>,
     /// Pages panel: the pages being dragged to a new place.
     pub panel_drag: Option<Vec<usize>>,
     /// Transient keyboard owner for this document's Pages sidebar.
@@ -811,6 +813,7 @@ pub struct DocView {
     /// The page-grid gap under the pointer this frame (where dropped files go), when it can
     /// take pages.
     pub grid_gap: Option<usize>,
+    pub(crate) transfer_grid: (Rect, Vec<(usize, Rect)>),
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
     /// (cleared each frame before the panels draw).
     pub pages_panel: Option<Rect>,
@@ -1035,6 +1038,7 @@ impl DocView {
             q.grab = None;
         }
         self.org_drag = None;
+        self.page_drag = None;
         self.panel_drag = None;
         self.selection_drag = false;
         self.selection_drag_ended = false;
@@ -1169,6 +1173,7 @@ impl DocView {
             pending_action: None,
             insert_at: None,
             grid_gap: None,
+            transfer_grid: (Rect::NOTHING, Vec::new()),
             pages_panel: None,
             panel_gap: None,
             panel_followed: None,
@@ -1208,6 +1213,7 @@ impl DocView {
             camera_done: None,
             sign: Default::default(),
             org_drag: None,
+            page_drag: None,
             panel_drag: None,
             pages_focus_id: None,
             marquee: None,
@@ -1255,6 +1261,7 @@ impl DocView {
         self.panel_drag = None;
         self.org_drag = None;
         self.comments.document_changed(info);
+        self.page_drag = None;
         self.reset_coarse_state();
     }
 

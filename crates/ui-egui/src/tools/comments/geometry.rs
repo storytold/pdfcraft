@@ -16,6 +16,9 @@ pub(super) fn on_text(a: &Annotation) -> bool {
 /// resizes its text box ([`frame`]); one whose box can't be read (no `/RD`) only moves, since its
 /// `/Rect` also holds its leader line.
 pub(super) fn resizable(a: &Annotation) -> bool {
+    if a.subtype == "Highlight" {
+        return !a.quads.is_empty();
+    }
     matches!(a.subtype.as_str(), "Square" | "Circle" | "FreeText" | "Stamp" | "Ink")
         && (a.intent.as_deref() != Some("FreeTextCallout") || a.text_box.is_some())
 }

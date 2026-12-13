@@ -52,6 +52,14 @@ pub fn current() -> &'static Portable {
     static CURRENT: OnceLock<Portable> = OnceLock::new();
     CURRENT.get_or_init(|| {
         let exe = std::env::current_exe().ok();
+        // The local Mac build keeps its history, recovery files and settings separate.
+        #[cfg(target_os = "macos")]
+        if exe.as_ref().and_then(|p| p.file_name()).is_some_and(|s| s == "PdfCraftAtelier10")
+            && let Some(dir) = std::env::home_dir().map(|p| p.join("Library/Application Support/PdfCraft Atelier 10"))
+        {
+            let _ = std::fs::create_dir_all(&dir);
+            return Portable { dir: Some(dir), unwritable: None };
+        }
         let portable = resolve(exe.as_deref().and_then(Path::parent));
         if let Some(dir) = &portable.dir {
             log::info!("portable mode: settings are kept in {}", dir.display());

@@ -634,7 +634,10 @@ impl PageHits<'_> {
             let edit_text = tool == QuickTool::EditText;
             let on_paragraphs = edit_text || crate::edit_text_ui::over_paragraph(xf, info, page, lines, p);
             (
-                edit_text.then(|| crate::edit_text_ui::picture_hit(xf, page, info, images, view, p)).flatten(),
+                edit_text.then(|| crate::edit_text_ui::picture_hit(xf, page, info, images, view, p)).flatten().filter(|hit| {
+                    !matches!(hit.owner, Owner::Picture{index,..} if images.get(index).is_some_and(|im|im.is_stencil)
+                        && lines.iter().any(|b|b.invisible && xf.user_rect(info,page,b.rect.map(|v|v as f32)).expand(2.).contains(p)))
+                }),
                 on_paragraphs.then(|| crate::edit_text_ui::hit(xf, info, page, lines, open.map(|e| e.block), p)).flatten(),
                 edit_text.then(|| crate::object_ui::hit(view, xf, info, page, frame, p)).flatten(),
                 edit_text.then(|| crate::edit_text_ui::picture_handle_hit(clip, xf, page, info, images, view, p)).flatten(),

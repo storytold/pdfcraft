@@ -13,7 +13,7 @@ use crate::page_router::{CommentPart, Hit, Owner};
 /// the press.
 pub(super) fn hover_outline<'c>(cx: &'c PageCx<'_>, cv: &CommentView, hover: Option<&Hit>) -> Option<&'c Annotation> {
     let Some(Owner::Comment { index, part: CommentPart::Body }) = hover.map(|h| h.owner) else { return None };
-    let tool_outlines = matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_));
+    let tool_outlines = matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_) | QuickTool::Comment(CommentTool::Highlight));
     (cv.gesture.is_none() && tool_outlines && cv.selected != Some((cx.page, index))).then(|| cx.get(index)).flatten()
 }
 
@@ -68,7 +68,7 @@ pub(crate) fn paint_page(ui: &egui::Ui, painter: &egui::Painter, cx: &PageCx<'_>
                 painter.rect_stroke(r.expand(2.0), CornerRadius::ZERO, Stroke::new(1.0, SELECT_BLUE), egui::StrokeKind::Middle);
             }
         }
-        if is_markup(&a.subtype) && !a.quads.is_empty() {
+        if is_markup(&a.subtype) && !a.quads.is_empty() && !resizable(a) {
             for r in cx.screen_rects(a) {
                 painter.rect_stroke(r.expand(2.0), CornerRadius::ZERO, Stroke::new(1.0, SELECT_BLUE), egui::StrokeKind::Middle);
             }

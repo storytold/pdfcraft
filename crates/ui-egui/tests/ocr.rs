@@ -279,3 +279,26 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
     h.run_steps(4);
     assert_eq!(opened(&h).as_deref(), Some("Recognize"), "moving the pointer away keeps the word open");
 }
+
+#[test]
+fn edit_alone_recognizes_an_image_only_page_with_models() {
+    if !pdfcraft_engine::ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("scan.pdf", None, scan()).unwrap();
+        app.run_inline = true;
+        app
+    });
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    assert!(h.state().session.get(id).unwrap().text_blocks(0).is_empty());
+    assert!(h.state_mut().execute("edit.edit_text"));
+    h.run_steps(8);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.can_undo(), Some("Recognize text"));
+    assert!(doc.text_blocks(0).iter().any(|b| b.invisible && b.text.to_lowercase().contains("scanned")));
+}

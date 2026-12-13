@@ -544,6 +544,17 @@ pub fn key_name(s: &str) -> &str {
 
 /// Translate an English UI string; unknown strings come back unchanged.
 pub fn tr(lang: Lang, s: &str) -> &str {
+    if lang.code() == "fr" {
+        match s {
+            "New window" => return "Nouvelle fenêtre",
+            "Move tab to new window" | "Move to new window" => return "Déplacer dans une nouvelle fenêtre",
+            "Move to window" => return "Déplacer vers la fenêtre",
+            "Merge all windows" => return "Fusionner toutes les fenêtres",
+            "Close window" => return "Fermer la fenêtre",
+            "Too many windows are open" => return "Trop de fenêtres sont ouvertes",
+            _ => {}
+        }
+    }
     lang.i18n().t(lang.lang, s)
 }
 

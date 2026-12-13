@@ -43,6 +43,8 @@ pub struct PageImage {
     pub object: Option<ObjRef>,
     /// Whether this is grouped Form artwork, edited as a whole (including its nested content).
     pub is_form: bool,
+    /// A one-bit stencil painted with the current ink colour.
+    pub is_stencil: bool,
     /// Pixel size; zero for vector/grouped Form artwork.
     pub width: u32,
     pub height: u32,
@@ -351,6 +353,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                 name: String::from_utf8_lossy(name).into_owned(),
                 object: resource.as_ref(),
                 is_form,
+                is_stencil: matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))),
                 width: if is_form { 0 } else { s.dict.int(b"Width").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
                 height: if is_form { 0 } else { s.dict.int(b"Height").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
                 stream: pieces.piece_of(op.span.start),
@@ -427,6 +430,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     name: String::from_utf8_lossy(name).into_owned(),
                     object: Some(r),
                     is_form: false,
+                    is_stencil: matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))),
                     width: s.dict.int(b"Width").unwrap_or(0).max(0) as u32,
                     height: s.dict.int(b"Height").unwrap_or(0).max(0) as u32,
                     stream: stream(op),

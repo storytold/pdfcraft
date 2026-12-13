@@ -730,11 +730,14 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
     };
     let selected = view.image_selection.as_ref().filter(|s| s.page == page).map(|s| s.index).filter(|i| *i < boxes.len());
     let dragging = view.image_selection.as_ref().is_some_and(|s| s.drag.is_some());
+    // A segmented scan often has one stencil per address or line. The OCR
+    // paragraph already outlines that text. Do not outline the scan again.
+    let scan = view.edit_lines.get(&page).is_some_and(|(_, lines)| lines.iter().any(|b| b.invisible));
     let faint_all = boxes.len() <= MAX_OUTLINES;
     let moving = selected.filter(|_| dragging);
     if faint_all {
         for (idx, im) in images.iter().enumerate() {
-            if moving == Some(idx) {
+            if moving == Some(idx) || (scan && im.is_stencil) {
                 continue;
             }
             if let Some(b) = boxes.get(idx).filter(|b| b.is_positive()) {
@@ -752,7 +755,9 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
     }
     let hovered_box = hover_pos.and_then(|p| {
         boxes.iter().enumerate().rposition(|(i, b)| {
-            b.is_positive() && images.get(i).is_some_and(|img| ImageObb::from_image(img, xf, info, page).contains(*b, p)) && image_contains(i, p)
+            b.is_positive()
+                && images.get(i).is_some_and(|img| !(scan && img.is_stencil) && ImageObb::from_image(img, xf, info, page).contains(*b, p))
+                && image_contains(i, p)
         })
     });
     if !faint_all {

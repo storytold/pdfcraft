@@ -21,8 +21,8 @@ pub use setups::PrinterSetup;
 pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
 
 /// The preview pane, and the paper inside it (12 pt inset on each side).
-const PREVIEW_W: f32 = 320.0;
-const PREVIEW_H: f32 = 380.0;
+const PREVIEW_W: f32 = 490.0;
+const PREVIEW_H: f32 = 590.0;
 const PREVIEW_INSET: f32 = 12.0;
 pub(crate) const PREVIEW_BOX: (f32, f32) = (PREVIEW_W - 2.0 * PREVIEW_INSET, PREVIEW_H - 2.0 * PREVIEW_INSET);
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
@@ -75,7 +75,7 @@ pub fn system_two_sided() -> TwoSidedSource {
 #[cfg(not(target_arch = "wasm32"))]
 type PaperInfo = (Vec<spool::Paper>, Option<spool::Paper>);
 #[cfg(not(target_arch = "wasm32"))]
-type PendingPaperInfo = (String, std::sync::mpsc::Receiver<PaperInfo>);
+type PendingPaperInfo = (String, std::sync::mpsc::Receiver<(PaperInfo, spool::PrintableAreas)>);
 
 /// The Print dialog's work in the background: the printer list being read, and the jobs being
 /// spooled, oldest first.
@@ -213,7 +213,7 @@ impl PdfCraftApp {
         // Copies, pages, the layout with its own options and orientation are this job's, and start
         // from the defaults each time the dialog opens: ISO 32000-2 Table 147 initialises them per
         // document when the print dialog opens (NumCopies, "typically 1"; PrintPageRange). The
-        // choices that describe how this computer prints (two-sided, grayscale, collate, sizing,
+        // choices that describe how this computer prints (two-sided, grayscale, collate,
         // Comments & forms, a booklet's binding) carry over, and are remembered across restarts
         // (#2001).
         let fresh = PrintDraft::default();
@@ -254,6 +254,7 @@ impl PdfCraftApp {
         if changed {
             self.print_draft.apply_setup();
         }
+        self.print_draft.use_default_paper();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
             self.read_papers_in_background(p);
@@ -375,6 +376,7 @@ impl PdfCraftApp {
                 }
             }
         }
+        self.print_draft.printable = None;
         self.print_draft.papers_loading = Some(printer.clone());
         if self.print_tasks.papers.iter().any(|(p, _)| *p == printer) {
             return;
@@ -401,7 +403,7 @@ impl PdfCraftApp {
                     (papers, def)
                 }
             };
-            let _ = tx.send(info);
+            let _ = tx.send((info, spool::PrintableAreas::read(&name)));
         });
         match spawned {
             Ok(_) => self.print_tasks.papers.push((printer, rx)),
@@ -445,17 +447,20 @@ impl PdfCraftApp {
             }
             let mut arrived_papers = Vec::new();
             self.print_tasks.papers.retain(|(printer, rx)| match rx.try_recv() {
-                Ok((papers, def)) => {
-                    arrived_papers.push((printer.clone(), papers, def));
+                Ok(((papers, def), areas)) => {
+                    arrived_papers.push((printer.clone(), papers, def, areas));
                     false
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => true,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    arrived_papers.push((printer.clone(), Vec::new(), None));
+                    arrived_papers.push((printer.clone(), Vec::new(), None, Default::default()));
                     false
                 }
             });
-            for (printer, papers, def) in arrived_papers {
+            for (printer, papers, def, areas) in arrived_papers {
+                if self.print_draft.printer.as_deref() == Some(&printer) {
+                    self.print_draft.printable = Some((printer.clone(), areas));
+                }
                 self.receive_papers(printer, papers, def);
             }
             if let Some(printer) = self.print_draft.read_options_for.take() {
@@ -911,6 +916,26 @@ pub(crate) fn preview_rasters(d: &PrintDraft, sizes: &[(f64, f64)], labels: &[St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_defaults_use_printer_bounds_and_keep_explicit_settings() {
+        let mut d = PrintDraft::default();
+        d.use_default_paper();
+        d.apply_printer_papers(vec![("Letter".into(), (612., 792.))]);
+        assert!(d.paper_overridden);
+        assert_eq!(d.paper_name(), "A4");
+        assert_eq!(d.size, SizeMode::Optimized(None));
+        // Missing driver bounds fall back to Fit.
+        let sizes = [(595.26, 841.86)];
+        let output = print::layout(&sizes, &d.settings(1, &["1".into()]).unwrap()).unwrap();
+        assert_eq!(output[0].size, (595.28, 841.89));
+        assert!((output[0].placed[0].matrix.0[0] - 0.94).abs() < 0.001);
+        d.size = SizeMode::Actual;
+        d.use_default_paper();
+        let output = print::layout(&sizes, &d.settings(1, &["1".into()]).unwrap()).unwrap();
+        assert_eq!(output[0].placed[0].matrix.0[0], 1.);
+    }
 
     #[test]
     fn current_page_preview_uses_positions_and_selection_guards() {

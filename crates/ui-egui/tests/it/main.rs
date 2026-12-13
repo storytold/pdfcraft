@@ -103,4 +103,6 @@ mod updates;
 mod view;
 mod viewer;
 mod viewer_prefs;
+mod window_control;
+mod windows;
 mod xfa;

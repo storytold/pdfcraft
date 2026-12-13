@@ -11,6 +11,8 @@ pub enum CloseRequest {
     Quit,
     /// File ▸ Close all: like Quit, but the application stays open.
     All,
+    /// Close this window (not the main one) once every dirty document in it is resolved.
+    Window,
 }
 
 impl PdfCraftApp {
@@ -69,7 +71,7 @@ impl PdfCraftApp {
     /// Close all and Quit close every document, so a document under OCR review holds them too
     /// ([`Self::hold_close_for_ocr_review`]), even when it has no unsaved changes. Whether they
     /// were held.
-    fn hold_for_any_ocr_review(&mut self) -> bool {
+    pub(crate) fn hold_for_any_ocr_review(&mut self) -> bool {
         self.ocr_review_index().is_some_and(|i| self.hold_close_for_ocr_review(i))
     }
 
@@ -127,11 +129,13 @@ impl PdfCraftApp {
                 Some(i) => i,
                 None => return, // already closed
             },
-            CloseRequest::Quit | CloseRequest::All => match self.first_dirty() {
+            CloseRequest::Quit | CloseRequest::All | CloseRequest::Window => match self.first_dirty() {
                 Some(i) => i,
                 None => {
-                    if req == CloseRequest::Quit {
-                        self.quit(ctx);
+                    match req {
+                        CloseRequest::Quit => self.quit(ctx),
+                        CloseRequest::Window => self.queue_window_op(crate::WindowOp::Close(self.current_window())),
+                        _ => {}
                     }
                     return;
                 }
@@ -187,7 +191,7 @@ impl PdfCraftApp {
         self.close_tab(index);
         // A newer prompt wins: the user may have started another close while a save was pending,
         // and seen its question, which keeps counting as seen.
-        if whole && self.close_request.is_none() {
+        if !matches!(req, CloseRequest::Tab(_)) && self.close_request.is_none() {
             match self.first_dirty() {
                 Some(_) => {
                     // A question about the next document is a new one.
@@ -195,19 +199,33 @@ impl PdfCraftApp {
                     self.close_request = Some(req);
                 }
                 None if req == CloseRequest::Quit => self.quit(ctx),
+                None if req == CloseRequest::Window => self.queue_window_op(crate::WindowOp::Close(self.current_window())),
                 None => {}
             }
         }
     }
 
     /// Request a normal application exit, preserving every unsaved document until answered.
-    /// Returns false while the existing save/discard/cancel prompt needs a decision, or while an
-    /// OCR review is still to be accepted or rejected.
-    pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
-        if self.hold_for_any_ocr_review() {
+    /// Returns false while the existing save/discard/cancel prompt needs a decision.
+    pub fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        if let Some((window, doc)) = self.ocr_review_to_preserve() {
+            self.with_window(window, |app| {
+                if let Some(i) = app.asking_tab(doc) {
+                    app.hold_close_for_ocr_review(i);
+                }
+            });
+            self.show_doc_in(window, doc);
             ctx.request_repaint();
-            false
-        } else if self.first_dirty().is_some() {
+            return false;
+        }
+        // Asked from another window: the main window asks, with every window's tabs in it.
+        if self.current_window() != crate::WindowId::ROOT {
+            self.queue_window_op(crate::WindowOp::Quit);
+            return false;
+        }
+        if self.any_unsaved_work() {
+            // Every unsaved document is brought forward to save it, so they all come here first.
+            self.merge_all_windows();
             self.close_request = Some(CloseRequest::Quit);
             ctx.request_repaint();
             false
@@ -220,7 +238,8 @@ impl PdfCraftApp {
 
     fn quit(&mut self, ctx: &egui::Context) {
         self.allow_quit = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // The main window's close is the application's, whichever window asked.
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
     /// Publish whether leaving would lose work, for the browser's reload warning (#812): a
@@ -234,22 +253,19 @@ impl PdfCraftApp {
     /// accepted or rejected. The browser's reload warning and the embedding page (`host_dirty`)
     /// both hear this.
     pub(crate) fn work_at_risk(&self) -> bool {
-        self.first_dirty().is_some() || self.ocr_review_index().is_some()
+        self.any_unsaved_work() || self.ocr_review_to_preserve().is_some()
     }
 
-    /// Intercept window close while documents have unsaved changes or an OCR review is open.
+    fn ocr_review_to_preserve(&self) -> Option<(crate::WindowId, pdfcraft_engine::DocId)> {
+        let doc = self.ocr_verify.doc.filter(|&doc| self.ocr_verify.holds_reading_of(doc))?;
+        self.window_of_doc(doc).map(|window| (window, doc))
+    }
+
+    /// Intercept the main window's close while documents, in any window, have unsaved changes
+    /// (⌘Q is read per window, in `window_logic`).
     pub(crate) fn guard_quit(&mut self, ctx: &egui::Context) {
         // egui's default quit shortcut ignores extra Alt/Shift, including Ctrl+Alt+Q for '@'.
         ctx.options_mut(|o| o.quit_shortcuts.clear());
-        let shortcut = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: egui::Key::Q, pressed: true, modifiers, .. }
-                    if modifiers.matches_exact(egui::Modifiers::COMMAND))
-            })
-        });
-        if shortcut {
-            self.request_quit(ctx);
-        }
         self.hold_close_for_unsaved(ctx);
     }
 
@@ -260,14 +276,19 @@ impl PdfCraftApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if !self.allow_quit && self.hold_for_any_ocr_review() {
+        // `any_unsaved_work` counts text typed into a field as an unsaved change.
+        if !self.allow_quit && self.ocr_review_to_preserve().is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        } else if !self.allow_quit && self.first_dirty().is_some() {
-            // `first_dirty` counts text typed into a field as an unsaved change.
+            self.request_quit(ctx);
+        } else if !self.allow_quit && self.any_unsaved_work() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Every unsaved document is brought forward to save it, so they all come here first.
+            self.merge_all_windows();
             self.close_request = Some(CloseRequest::Quit);
         } else {
-            // A clean quit: nothing is left to recover.
+            // A clean quit: nothing is left to recover, and the last session remembers every
+            // window's files (the other windows go with the app).
+            self.merge_all_windows();
             self.shutdown_recovery();
         }
     }

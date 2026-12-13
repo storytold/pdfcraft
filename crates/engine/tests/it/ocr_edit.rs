@@ -818,3 +818,32 @@ fn a_soft_mask_selected_before_a_cm_stays_put_when_the_edit_is_lifted() {
         assert_eq!(ink(&s, id), ink(&plain, plain_id), "{edit:?}: the mask does not hide the new text");
     }
 }
+
+#[test]
+fn replacing_a_word_with_sampled_letters_keeps_searchable_text_and_scan_colours() {
+    let mut rgba = Vec::new();
+    for y in 0..100 {
+        for x in 0..200 {
+            let colour = match (x, y) {
+                (42..=66, 42..=57) => [15, 25, 80],
+                (73..=97, 42..=57) => [90, 40, 15],
+                _ => PAPER,
+            };
+            rgba.extend(colour);
+            rgba.push(255);
+        }
+    }
+    let png = export::encode_png(200, 100, &rgba).unwrap();
+    let mut s = Session::new();
+    let bytes = s.create_from_images(&[("letters.png".into(), png)]).unwrap();
+    let id = s.open("letters.pdf", None, bytes, None).unwrap();
+    let words = vec![PlacedWord { text: "AB".into(), origin: [40., 40.], across: [60., 0.], up: [0., 20.], confidence: None, source: "ocrs".into() }];
+    s.apply(id, Edit::AddOcrText { page: 0, words }).unwrap();
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "BA".into(), style: Default::default() }).unwrap();
+    let blocks = s.get(id).unwrap().text_blocks(0);
+    assert_eq!(blocks[0].text, "BA");
+    assert!(blocks[0].invisible);
+    let px = word_pixels(&s, id);
+    assert!(near(px[56 * 8 + 9], [90, 40, 15]), "{:?}", px[56 * 8 + 9]);
+    assert!(near(px[56 * 8 + 45], [15, 25, 80]));
+}

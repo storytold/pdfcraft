@@ -334,8 +334,9 @@ impl FileWatch {
 
 impl PdfCraftApp {
     /// The documents to watch: every open one with a file, while the preference is on.
+    /// Every window's documents with a file (the watcher serves the whole app).
     fn watched(&self) -> impl Iterator<Item = (DocId, &str, Option<Stamp>, u64)> {
-        self.views.iter().filter(|_| self.reload_changed_files).filter_map(|v| {
+        self.all_views().map(|(_, v)| v).filter(|_| self.reload_changed_files).filter_map(|v| {
             let path = self.session.get(v.id)?.path.as_deref()?;
             Some((v.id, path, self.watch.known.get(&v.id).copied(), self.watch.epoch(v.id)))
         })
@@ -354,7 +355,7 @@ impl PdfCraftApp {
             && sent.next().is_none();
         if !unchanged {
             let list: Vec<Watched> = self.watched().map(|(doc, path, known, epoch)| Watched { doc, path: path.to_owned(), known, epoch }).collect();
-            let open: Vec<DocId> = self.views.iter().map(|v| v.id).collect();
+            let open: Vec<DocId> = self.all_views().map(|(_, v)| v.id).collect();
             self.watch.known.retain(|doc, _| open.contains(doc));
             self.watch.basis.retain(|doc, _| open.contains(doc));
             self.watch.epoch.retain(|doc, _| open.contains(doc));
@@ -416,7 +417,13 @@ impl PdfCraftApp {
 
     /// A watched file has a new version: reload its document, or ask first when it has unsaved
     /// changes.
+    /// A change the watcher found: handled in the window the document is shown in.
     fn file_changed(&mut self, c: Changed) {
+        let Some(window) = self.window_of_doc(c.doc) else { return };
+        self.with_window(window, |app| app.file_changed_here(c));
+    }
+
+    fn file_changed_here(&mut self, c: Changed) {
         let Some(i) = self.views.iter().position(|v| v.id == c.doc) else { return };
         // A dialog acts on the active document when its OK is pressed: replacing the document
         // under it would apply the dialog to another version (#3917). Keep the newest version
@@ -454,7 +461,13 @@ impl PdfCraftApp {
 
     /// The notice bar's Reload: read the file now and replace the document, unsaved changes and
     /// all.
+    /// Reload `doc` from its file, in the window it is shown in.
     fn reload_from_disk(&mut self, doc: DocId) {
+        let Some(window) = self.window_of_doc(doc) else { return };
+        self.with_window(window, |app| app.reload_from_disk_here(doc));
+    }
+
+    fn reload_from_disk_here(&mut self, doc: DocId) {
         let Some(i) = self.views.iter().position(|v| v.id == doc) else { return };
         let Some(path) = self.session.get(doc).and_then(|d| d.path.clone()) else { return };
         let stamp = Stamp::at(&path);

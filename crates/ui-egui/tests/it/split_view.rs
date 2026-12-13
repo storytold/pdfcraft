@@ -1,7 +1,8 @@
 //! Split view (`view.split-window`): a tab's menu splits right or down, ⌘\ splits the current
 //! document and ends split view again, each pane keeps its own zoom, the same document in both
 //! panes is one document (one edit, one Undo), the pane last clicked is the one menus and keys act
-//! on, and a tab dropped on the right half of the page splits right with it.
+//! on, and a tab dropped on the right half of the page splits right with it (past the strip
+//! elsewhere it leaves for a window of its own, `windows.rs`).
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -290,12 +291,13 @@ fn a_tab_dropped_on_the_right_half_of_the_page_splits_right_with_it() {
     drag_tab(&mut h, "one.pdf", strip.right_center() + egui::vec2(40.0, 0.0));
     assert!(h.state().panes.split.is_none());
     assert_eq!(places(&h), [Place::Main, Place::Main]);
-    // Let go outside the window, a tab moves along the strip as before split view (here to the
-    // front), and nothing splits.
+    // Let go outside the window, over no pane, a tab leaves for a window of its own (M14,
+    // `windows.rs`), and nothing splits.
     let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
     drag_tab(&mut h, "two.pdf", egui::pos2(-200.0, 300.0));
     assert!(h.state().panes.split.is_none());
-    assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[1], ids[0]]);
+    assert_eq!(h.state().window_count(), 2);
+    assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[0]]);
 }
 
 /// Regression: closing the second pane's tab from its own strip, with the same document in both

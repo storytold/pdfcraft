@@ -27,6 +27,9 @@ pub(crate) fn page_input(ui: &egui::Ui, resp: &egui::Response, cx: &PageCx<'_>, 
         PagePress::Mine(Owner::Comment { index, part }) => Some((index, part)),
         _ => None,
     };
+    if cx.tool == QuickTool::Comment(CommentTool::Highlight) && free && over_page && cx.ptr.pressed().is_some() {
+        view.comments.clear_selection();
+    }
     let caret_text = if cx.tool == QuickTool::Comment(CommentTool::Caret) { view.page_text(cx.page) } else { None };
     let cv = &mut view.comments;
     if cv.gesture.is_some() && cx.keys.take(ui.ctx(), egui::Key::Escape) {
@@ -104,6 +107,7 @@ pub(crate) fn hit(cx: &PageCx<'_>, view: &DocView, p: Pos2, on_link: bool) -> Op
     }
     let pick: fn(&Annotation) -> bool = match cx.tool {
         QuickTool::Select => |_| true,
+        QuickTool::Comment(CommentTool::Highlight) => |a| a.subtype == "Highlight",
         QuickTool::Fill(_) => |a| a.fill_sign,
         QuickTool::Comment(tool) if (tool.draws() || tool.clicks_points()) && tool != CommentTool::Eraser => {
             // A polygon being clicked out keeps its clicks, even near an old shape's handle.
@@ -114,7 +118,8 @@ pub(crate) fn hit(cx: &PageCx<'_>, view: &DocView, p: Pos2, on_link: bool) -> Op
         }
         _ => return None,
     };
-    let bodies = matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_));
+    let highlighting = cx.tool == QuickTool::Comment(CommentTool::Highlight);
+    let bodies = highlighting || matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_));
     if let Some(a) = view.comments.selected.filter(|(page, _)| *page == cx.page).and_then(|(_, i)| cx.get(i)).filter(|a| pick(a) && cx.allowed) {
         if reaches_points(cx.tool)
             && reshapable(a)
@@ -145,10 +150,13 @@ pub(crate) fn hit(cx: &PageCx<'_>, view: &DocView, p: Pos2, on_link: bool) -> Op
     if cx.tool == QuickTool::Select && a.subtype == "Highlight" && on_link {
         return None;
     }
-    let markup = on_text(a);
+    let markup = on_text(a) && !highlighting;
     let icon = if cx.allowed && !markup { egui::CursorIcon::Move } else { egui::CursorIcon::PointingHand };
     // Text markup does not move: a click selects it, a drag across it selects the text.
-    Some(Hit { declines_drag: markup || member, ..Hit::new(Owner::Comment { index: a.index, part: CommentPart::Body }, layer(a), icon) })
+    Some(Hit {
+        declines_drag: markup || member,
+        ..Hit::new(Owner::Comment { index: a.index, part: CommentPart::Body }, if highlighting { Layer::Placed } else { layer(a) }, icon)
+    })
 }
 
 /// The layer a comment's body lies on: what a drag moves whole (a note, a shape, a signature, a
@@ -277,7 +285,7 @@ fn select_input(
                 cv.gesture = Some(Gesture::Resize { page: cx.page, index: a.index, handle: (x, y), from: o, aspect_ratio });
                 consumed = true;
             }
-            CommentPart::Body if !on_text(a) => {
+            CommentPart::Body if !on_text(a) || cx.tool == QuickTool::Comment(CommentTool::Highlight) => {
                 // Dragging one of several selected comments moves them all; any other drag starts
                 // a selection of its own.
                 let grabbed = (cx.page, a.index);

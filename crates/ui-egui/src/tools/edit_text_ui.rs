@@ -879,6 +879,12 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[pdfcraft_engine::Text
         let p = ptr.pos.unwrap_or(d.start);
         let dx = p.x - d.start.x;
         let preview = match d.grip {
+            Grip::Move if ui.input(|i| i.modifiers.shift) => {
+                for y in [b.top(), b.bottom()] {
+                    painter.hline(xf.rect.x_range(), y, Stroke::new(1.0, ACCENT));
+                }
+                b.translate(egui::vec2(dx, 0.0))
+            }
             Grip::Move => b.translate(p - d.start),
             Grip::Left => Rect::from_min_max(Pos2::new((b.left() + dx).min(b.right() - 12.0), b.min.y), b.max),
             Grip::Right => Rect::from_min_max(b.min, Pos2::new((b.right() + dx).max(b.left() + 12.0), b.max.y)),
@@ -1040,6 +1046,60 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
         return None;
     }
     ed.rect = xf.user_rect(info, ed.page, ed.source_rect);
+    // The foreground text field owns presses inside an open paragraph.
+    // Track the gesture here as well as on the page behind the field.
+    let drag_id = egui::Id::unique(("inline-shift-move", key, page, ed.block));
+    let (press, pos, down, shift, origin) =
+        ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.pointer.primary_down(), i.modifiers.shift, i.pointer.press_origin()));
+    let mut bounds = ed.rect;
+    if let Some((_, edges, _)) = &view.text_background.scanned
+        && let Some(width) = edges.last()
+    {
+        bounds.max.x = bounds.min.x + ed.rect.width() * width;
+    }
+    if press {
+        ctx.data_mut(|d| d.remove::<Pos2>(drag_id));
+    }
+    if shift
+        && down
+        && let Some(p) = origin
+        && page_clip.contains(p)
+        && bounds.expand(3.).contains(p)
+    {
+        ctx.data_mut(|d| d.insert_temp(drag_id, p));
+    }
+    if let Some(start) = ctx.data(|d| d.get_temp::<Pos2>(drag_id)) {
+        if !down {
+            ctx.data_mut(|d| d.remove::<Pos2>(drag_id));
+        }
+        if let Some(p) = pos {
+            let delta = egui::vec2(p.x - start.x, if shift { 0. } else { p.y - start.y });
+            if delta.length() > 3. {
+                if !down {
+                    let from = user_box(&xf, info, page, ed.rect);
+                    let to = user_box(&xf, info, page, ed.rect.translate(delta));
+                    let offset = [to[0] - from[0], to[1] - from[1]];
+                    let ed = view.line_editor.take()?;
+                    if ed.has_changes() {
+                        view.applied_editor = Some(ed.clone());
+                        let mut style = ed.style();
+                        style.offset = Some(offset);
+                        return Some(Edit::EditTextBlock { page, block: ed.block, text: ed.text, style });
+                    }
+                    return Some(Edit::MoveObjects { page, objects: vec![ObjectTarget { kind: ObjectKind::Text, index: ed.block }], offset });
+                }
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, drag_id)).with_clip_rect(page_clip);
+                let preview = bounds.translate(delta);
+                if shift {
+                    for y in [preview.top(), preview.bottom()] {
+                        painter.hline(page_clip.x_range(), y, Stroke::new(1., ACCENT));
+                    }
+                }
+                painter.rect_stroke(preview, CornerRadius::same(2), Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
+                ctx.set_cursor_icon(egui::CursorIcon::Move);
+            }
+        }
+    }
     ed.max_width = ed.rect.width();
     let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
@@ -1071,7 +1131,10 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
             // source width, and the visible frame grows/shrinks vertically with their rows.
             // An OCR phrase (several stretched words on one scanned line) also grows rightwards.
             let single_run = ed.source.as_ref().is_some_and(|(block, _)| block.rows.len() == 1 || block.invisible);
-            let width = if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
+            let scanned = view.text_background.scanned.as_ref().filter(|(_, edges, _)| edges.len() == ed.text.chars().count() + 1 && xf.rot == 0);
+            let width = if let Some((_, edges, _)) = scanned {
+                edges.last().copied().unwrap_or(1.0) * ed.rect.width()
+            } else if !ed.multiline && single_run && !ed.text.contains('\n') && ed.has_changes() {
                 let job = editor_job(ui, ed, &ed.text, scale, f32::INFINITY);
                 let natural = ui.fonts_mut(|f| f.layout_job(job)).size().x;
                 natural.max(ed.size * 0.4).min((xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width()))
@@ -1085,7 +1148,8 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
             // Unsupported source programs use an interface fallback whose glyph advances
             // can differ from the PDF's. Keep every visible row inside the growing frame.
             let live = draft_rect.map_or(visible, |bounds| bounds.union(visible));
-            ui.painter().rect_stroke(live.expand(2.0), CornerRadius::ZERO, Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
+            let stroke = if scanned.is_some() { Stroke::new(0.8, ACCENT.gamma_multiply(0.55)) } else { Stroke::new(1.5, ACCENT) };
+            ui.painter().rect_stroke(live.expand(2.0), CornerRadius::ZERO, stroke, egui::StrokeKind::Outside);
             // On the frame, a press takes hold of the box (a click selects it, a drag moves it):
             // the pointer says so there, and reads as text inside. Once the text is changed, a
             // press there applies the typing like any click off the text instead of taking the
@@ -1108,6 +1172,7 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
             // the draft no longer occupies. Shrinking the text must never expose a copy. Both are
             // decided after this frame's typing, in places kept under the editor's text.
             let cover = ui.painter().add(egui::Shape::Noop);
+            let strip = ui.painter().add(egui::Shape::Noop);
             let unchanged = !ed.has_changes();
             egui::Frame::NONE.show(ui, |ui| {
                 // A textless PDF preview, or the page itself, keeps its real background through
@@ -1121,7 +1186,7 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
                 // part of it must not paint its stand-in glyphs over that text in the selection
                 // colour (a serif paragraph turned sans when highlighted), nor hide it under an
                 // opaque fill: the selection is a tint the page shows through.
-                if unchanged {
+                if unchanged || scanned.is_some() {
                     let selection = &mut ui.visuals_mut().selection;
                     selection.stroke.color = Color32::TRANSPARENT;
                     selection.bg_fill = selection.bg_fill.gamma_multiply(0.45);
@@ -1130,6 +1195,22 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
                 let snapshot = ed.clone();
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
                     let galley = editor_galley(ui, &snapshot, text.as_str(), scale, wrap_width);
+                    if let Some((_, edges, _)) = scanned
+                        && snapshot.text == text.as_str()
+                    {
+                        let mut scanned_galley = editor_galley(ui, &snapshot, text.as_str(), scale, f32::INFINITY);
+                        let g = Arc::make_mut(&mut scanned_galley);
+                        if g.rows.len() == 1 && g.rows[0].row.glyphs.len() + 1 == edges.len() {
+                            let row = Arc::make_mut(&mut g.rows[0].row);
+                            for (glyph, edge) in row.glyphs.iter_mut().zip(edges.windows(2)) {
+                                glyph.pos.x = edge[0] * snapshot.rect.width();
+                                glyph.advance_width = (edge[1] - edge[0]) * snapshot.rect.width();
+                            }
+                            row.size.x = width;
+                            g.rect.set_width(width);
+                            return unseen(scanned_galley);
+                        }
+                    }
                     if snapshot.changes_with(text.as_str()) { galley } else { unseen(galley) }
                 };
                 let before = ed.text.clone();
@@ -1150,9 +1231,32 @@ pub(crate) fn overlay(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, i
                 if ed.has_changes() {
                     if background_ready {
                         reveal = true;
+                    } else if let Some((_, _, band)) = scanned
+                        && before == ed.text
+                    {
+                        // The scan strip already includes its paper and neighbouring ink.
+                        // Only cover the remainder when the replacement is shorter.
+                        if width < ed.rect.width() {
+                            let mut remainder = ed.rect;
+                            remainder.min.x += width;
+                            remainder.min.y = ed.rect.top() + band[0] * ed.rect.height();
+                            remainder.max.y = ed.rect.top() + band[1] * ed.rect.height();
+                            ui.painter().set(cover, egui::Shape::rect_filled(remainder, CornerRadius::ZERO, fill));
+                        }
                     } else {
                         ui.painter().set(cover, egui::Shape::rect_filled(ed.rect.expand(1.0).union(output.response.rect), CornerRadius::ZERO, fill));
                     }
+                }
+                if let Some((texture, _, band)) = scanned
+                    && before == ed.text
+                {
+                    let mut rect = Rect::from_min_size(ed.rect.min, egui::vec2(width, ed.rect.height()));
+                    rect.min.y = ed.rect.top() + band[0] * ed.rect.height();
+                    rect.max.y = ed.rect.top() + band[1] * ed.rect.height();
+                    ui.painter().set(
+                        strip,
+                        egui::Shape::image(texture.id(), rect, Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE),
+                    );
                 }
                 look = Some((Arc::clone(&output.galley), output.galley_pos));
                 narrow_double_click(ui, input, &ed.text, &output);

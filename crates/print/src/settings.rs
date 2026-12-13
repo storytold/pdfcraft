@@ -13,6 +13,9 @@ pub enum Orientation {
 pub enum SizeMode {
     #[default]
     Fit,
+    /// Printable area in portrait sheet points (left, bottom, right, top).
+    /// None while a queue is unresolved or has no usable paper data.
+    Optimized(Option<[f64; 4]>),
     Actual,
     Shrink,
     /// Percent.

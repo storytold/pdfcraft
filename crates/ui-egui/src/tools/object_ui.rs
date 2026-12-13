@@ -37,6 +37,7 @@ struct Gesture {
     now: Pos2,
     marquee: bool,
     additive: bool,
+    deselect_on_click: bool,
 }
 
 impl ObjectSelection {
@@ -360,8 +361,15 @@ fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, vie
     {
         if let Some(p) = pointer {
             gesture.now = p;
+            if !gesture.marquee && ptr.modifiers.shift && s.selected.iter().any(|o| o.target.kind == ObjectKind::Text) {
+                gesture.now.y = gesture.start.y;
+            }
         }
         if !down {
+            if gesture.deselect_on_click && gesture.start.distance(gesture.now) <= 3.0 {
+                s.clear();
+                return true;
+            }
             if !gesture.marquee && gesture.start.distance(gesture.now) <= 3.0 && resp.double_clicked() {
                 s.clear();
                 return false;
@@ -430,7 +438,20 @@ fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, vie
             }
             match target.and_then(|t| objects.iter().find(|o| o.target == t)) {
                 Some(object) => {
-                    if let Some(index) = s.selected.iter().position(|o| o.target == object.target) {
+                    // Preserve Shift-click selection while allowing Shift-drag
+                    // from either a selected or an unselected text block.
+                    let already = s.selected.iter().any(|o| o.target == object.target);
+                    if ptr.modifiers.shift
+                        && !ptr.modifiers.command
+                        && !ptr.modifiers.ctrl
+                        && object.target.kind == ObjectKind::Text
+                        && (s.selected.is_empty() || (already && s.selected.len() == 1))
+                    {
+                        if !already {
+                            s.selected.push(object.clone());
+                        }
+                        s.gesture = Some(Gesture { deselect_on_click: already, start: p, now: p, marquee: false, additive: false });
+                    } else if let Some(index) = s.selected.iter().position(|o| o.target == object.target) {
                         s.selected.remove(index);
                     } else if s.selected.len() < MAX_MOVE_OBJECTS {
                         s.selected.push(object.clone());
@@ -438,7 +459,7 @@ fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, vie
                         s.notice = Some(tl!("Select at most 1000 objects at a time.").into());
                     }
                 }
-                None => s.gesture = Some(Gesture { start: p, now: p, marquee: true, additive: true }),
+                None => s.gesture = Some(Gesture { deselect_on_click: false, start: p, now: p, marquee: true, additive: true }),
             }
             leave_single(view);
             view.current = page;
@@ -446,7 +467,7 @@ fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, vie
         }
         // The selection moves.
         PagePress::Mine(Owner::Objects { part: ObjectsPart::Selection }) => {
-            s.gesture = Some(Gesture { start: p, now: p, marquee: false, additive: false });
+            s.gesture = Some(Gesture { deselect_on_click: false, start: p, now: p, marquee: false, additive: false });
             return true;
         }
         // The frame of the paragraph open for typing selects its box (for the arrow keys) and
@@ -458,7 +479,7 @@ fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, vie
                 s.clear();
                 s.page = Some(page);
                 s.selected.push(object.clone());
-                s.gesture = Some(Gesture { start: p, now: p, marquee: false, additive: false });
+                s.gesture = Some(Gesture { deselect_on_click: false, start: p, now: p, marquee: false, additive: false });
                 leave_single(view);
                 view.current = page;
                 return true;
@@ -474,7 +495,7 @@ fn input(s: &mut ObjectSelection, cx: PageToolContext<'_>, press: PagePress, vie
     }
     leave_single(view);
     s.page = Some(page);
-    s.gesture = Some(Gesture { start: p, now: p, marquee: true, additive: false });
+    s.gesture = Some(Gesture { deselect_on_click: false, start: p, now: p, marquee: true, additive: false });
     view.current = page;
     true
 }
@@ -566,6 +587,11 @@ pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, page: usize, info: 
         painter.rect_filled(rect, 0.0, BLUE.gamma_multiply(0.05));
         painter.rect_stroke(rect, 0.0, Stroke::new(1.5, BLUE), egui::StrokeKind::Outside);
         union = union.union(rect);
+    }
+    if delta.x.abs() > 3.0 && painter.ctx().input(|i| i.modifiers.shift) && selection.selected.iter().any(|o| o.target.kind == ObjectKind::Text) {
+        for y in [union.top(), union.bottom()] {
+            painter.hline(xf.rect.x_range(), y, Stroke::new(1.0, BLUE));
+        }
     }
     if selection.selected.len() > 1 {
         painter.rect_stroke(union.expand(4.0), 0.0, Stroke::new(1.0, BLUE.gamma_multiply(0.7)), egui::StrokeKind::Outside);

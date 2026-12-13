@@ -105,6 +105,12 @@ impl Document {
         })?
     }
 
+    pub fn scan_line(&self, page: usize, b: &crate::TextBlock) -> Option<crate::ScanLine> {
+        let editor = self.editor.as_ref()?;
+        let info = self.info.pages.get(page)?;
+        guard(|| crate::scan_colours::sample(&editor.cos, info, page, b)).ok()??.2
+    }
+
     /// Measure a draft without changing bytes, dirty state, or undo history.
     pub fn text_edit_layout(
         &self,

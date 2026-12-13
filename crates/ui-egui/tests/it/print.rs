@@ -2060,7 +2060,7 @@ fn print_preferences_that_dont_parse_keep_the_defaults() {
     assert_eq!(d.content, Content::DocumentAndMarkups);
     assert_eq!(d.binding, Binding::Left);
     let d = open(Some(r#"{"print": 5}"#)).print_draft;
-    assert_eq!(d.size, SizeMode::Fit);
+    assert_eq!(d.size, if cfg!(target_os = "macos") { SizeMode::Optimized(None) } else { SizeMode::Fit });
     // Leaving two-sided to the printer is remembered as such, over a different earlier choice.
     let d = open(Some(r#"{"print": {"duplex": "printer"}}"#)).print_draft;
     assert_eq!(d.duplex, None);

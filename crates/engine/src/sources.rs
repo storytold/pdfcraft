@@ -40,12 +40,21 @@ pub(crate) fn open_source_with(name: &str, bytes: &Arc<Vec<u8>>, password: Optio
 /// key and `/Encrypt` values), as when pages cut or copied from a document are pasted back into
 /// it: they never leave its protection (#5081).
 pub(crate) fn open_source_into(name: &str, bytes: &Arc<Vec<u8>>, dest: &pdfcraft_cos::Document) -> Result<pdfcraft_cos::Document, EditError> {
+    open_source_into_with(name, bytes, dest, None)
+}
+
+pub(crate) fn open_source_into_with(
+    name: &str,
+    bytes: &Arc<Vec<u8>>,
+    dest: &pdfcraft_cos::Document,
+    password: Option<&str>,
+) -> Result<pdfcraft_cos::Document, EditError> {
     let same_protection = |src: &pdfcraft_cos::Document| match (src.security(), dest.output_handler()) {
         (Some(s), Some(d)) => s.file_key() == d.file_key() && s.dict() == d.dict(),
         _ => false,
     };
     let permitted = |src: &pdfcraft_cos::Document| src.permissions().is_none_or(|p| p.extract_pages() || (p.assemble() && same_protection(src)));
-    source_document_if(bytes, None, permitted).map_err(|p| EditError::Source(format!("{name}: {p}")))
+    source_document_if(bytes, password, permitted).map_err(|p| EditError::Source(format!("{name}: {p}")))
 }
 
 /// Import the comments of `src` onto the pages of `doc` with the same numbers.

@@ -131,6 +131,20 @@ pub(super) fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32,
         // An OCR phrase is set in one size, as the engine redraws it: each word's own is a guess
         // from its box. Its words still keep their widths.
         let phrase = block.phrase_size();
+        // The invisible OCR font is stretched to each box. Negative tracking on
+        // a different face made adjacent letters collide, even across spaces.
+        let scan = block.invisible
+            && ui.fonts(|f| f.definitions().families.contains_key(&FontFamily::Name("semibold".into())))
+            && !ed.family_chosen
+            && ed.look == ed.look0
+            && !ed.size_chosen;
+        let fit = if scan && block.rows.len() == 1 {
+            let face = FontId::new(ed.size, FontFamily::Name("semibold".into()));
+            let measured = ui.fonts_mut(|f| f.layout_no_wrap(block.editor_text.clone(), face, Color32::BLACK).size().x);
+            ((block.rect[2] - block.rect[0]) as f32 * scale / measured.max(1.0)).clamp(0.65, 1.05)
+        } else {
+            1.0
+        };
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
             let base = phrase.unwrap_or(line.size);
@@ -154,13 +168,21 @@ pub(super) fn editor_job(ui: &egui::Ui, ed: &LineEditor, text: &str, scale: f32,
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let embedded = original_face && ed.fonts.contains_key(&line.font);
+            if scan {
+                font.family = FontFamily::Name("semibold".into());
+                font.size *= fit;
+            }
+            let embedded = !scan && original_face && ed.fonts.contains_key(&line.font);
             if embedded && let Some(name) = ed.fonts.get(&line.font) {
                 font.family = FontFamily::Name(name.clone().into());
             }
             let native_width = ui.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
             let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            let spacing = if original_face && !block.invisible {
+                (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32
+            } else {
+                0.0
+            };
             job.append(
                 text.get(range).unwrap_or_default(),
                 0.0,

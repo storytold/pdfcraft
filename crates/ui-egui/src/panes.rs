@@ -406,9 +406,11 @@ impl PdfCraftApp {
         }
     }
 
-    /// The tabs, one per document (the last session lists each file once).
-    pub(crate) fn first_views(&self) -> impl Iterator<Item = &crate::DocView> {
-        self.views.iter().enumerate().filter(|(i, v)| !self.views.iter().take(*i).any(|w| w.id == v.id)).map(|(_, v)| v)
+    /// The tabs of every window, one per document, the main window's first (the last session
+    /// lists each file once).
+    pub(crate) fn first_views(&self) -> Vec<&crate::DocView> {
+        let all: Vec<&crate::DocView> = self.all_views().map(|(_, v)| v).collect();
+        all.iter().enumerate().filter(|(i, v)| !all.iter().take(*i).any(|w| w.id == v.id)).map(|(_, v)| *v).collect()
     }
 
     /// Whether closing tab `index` asks about unsaved changes first: the document's changes are
@@ -499,10 +501,10 @@ impl PdfCraftApp {
     }
 }
 
-/// Once a frame, before anything is drawn: the panes settle (and a quit or Close all asks about
-/// each document once).
+/// Once a frame, before anything is drawn: the panes settle (and a quit, Close all or closing a
+/// window asks about each document once).
 pub(crate) fn frame(app: &mut PdfCraftApp) {
-    if matches!(app.close_request, Some(CloseRequest::Quit | CloseRequest::All)) {
+    if matches!(app.close_request, Some(CloseRequest::Quit | CloseRequest::All | CloseRequest::Window)) {
         app.one_tab_per_document();
     }
     app.settle_panes();

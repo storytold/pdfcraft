@@ -1,7 +1,7 @@
 //! Window chrome: tab strip (with the integrated macOS title bar), mode bar, right rail.
 
 use craft_ui::panes::{Rail, RailItem, RailRequest};
-use egui::{Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, vec2};
+use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, vec2};
 
 use crate::canvas::{DocView, Fit, PageLayout};
 use crate::panes::{Place, TabDrop};
@@ -52,6 +52,8 @@ fn mac_lights_on_right() -> Option<bool> {
 /// Draw the window's tab strip: home and open controls, shrinkable and scrollable document tabs with drag
 /// reordering, and platform window controls.
 pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    // Resolve the held source once: the strip must stay linear in the number of tabs.
+    let page_source = app.page_drag_source();
     let t = Tokens::get(ui.ctx());
     // macOS: the strip is the 28 pt title bar, so the traffic lights are centred in it; tabs and
     // buttons shrink to keep a margin above and below.
@@ -125,7 +127,9 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         natural.push(tab_natural_width(ui, &t, &name));
                     }
                 }
-                if app.combine_tab.open {
+                // The Combine files tab is the main window's (M14).
+                let combine_here = app.combine_tab.open && app.current_window() == crate::WindowId::ROOT;
+                if combine_here {
                     natural.push(tab_natural_width(ui, &t, tl!("Combine files")));
                 }
                 let gap = ui.spacing().item_spacing.x;
@@ -213,13 +217,25 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                 if changed && app.active == Some(i) && !app.combine_showing() {
                                     response.scroll_to_me(Some(Align::Center));
                                 }
+                                let id = app.views[i].id;
                                 response.context_menu(|ui| tab_menu(app, ui, i, &mut action));
                                 // Double-clicking the tab's name renames its file, as in Finder and File Explorer.
                                 if response.double_clicked() && cfg!(not(target_arch = "wasm32")) && doc.path.is_some() {
                                     action = Some(crate::tab_context::Action::Rename(app.views[i].id));
                                 }
-                                if response.clicked() {
+                                let page_drop_tab = page_source.is_some_and(|source| source != id)
+                                    && !egui::Popup::is_any_open(ui.ctx())
+                                    && !app.modal_open()
+                                    && !app.palette_open
+                                    && ui.input(|input| {
+                                        input.pointer.primary_down()
+                                            && input.pointer.interact_pos().is_some_and(|p| response.rect.intersect(ui.clip_rect()).contains(p))
+                                    });
+                                if response.clicked() || page_drop_tab {
                                     app.active = Some(i);
+                                    if page_drop_tab && !app.views[i].organize {
+                                        app.views[i].open_organize();
+                                    }
                                 }
                                 // A middle click closes the tab, as in Acrobat and browsers (#1853);
                                 // unsaved changes ask first, as the close button does.
@@ -227,7 +243,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                                     close = Some(i);
                                 }
                             }
-                            drag_x = tab_drag(app, ui, &slots, dragged, Place::Main, close.is_some() || action.is_some(), mirrored);
+                            drag_x = tab_drag(app, ui, full, &slots, dragged, Place::Main, close.is_some() || action.is_some(), mirrored);
                             if let Some(i) = close
                                 && let Some(view) = app.views.get(i)
                             {
@@ -236,7 +252,7 @@ pub fn tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             if let Some(action) = action {
                                 app.tab_action(action);
                             }
-                            if !mirrored {
+                            if !mirrored && combine_here {
                                 combine_tab(app, ui, &t, cap, tab_h, changed);
                             }
                         });
@@ -412,60 +428,146 @@ fn tab_menu(app: &PdfCraftApp, ui: &mut egui::Ui, index: usize, action: &mut Opt
         *action = Some(Action::Rename(id));
         ui.close();
     }
+    // Several windows (M14): the same moves as dragging the tab out of the strip or onto
+    // another window (the way where the desktop keeps the windows' places to itself, as Wayland does).
+    ui.separator();
+    if PdfCraftApp::windows_supported() {
+        let room = app.window_count() < crate::windows::MAX_WINDOWS;
+        if ui.add_enabled(app.can_detach(index) && room, egui::Button::new(tl!("Move to new window"))).clicked() {
+            *action = Some(Action::Detach(id));
+            ui.close();
+        }
+        let current = app.current_window();
+        let others: Vec<(crate::WindowId, String)> = app.window_titles().into_iter().filter(|(w, _)| *w != current).collect();
+        if !others.is_empty() {
+            ui.menu_button(tl!("Move to window"), |ui| {
+                for (window, title) in &others {
+                    if ui.button(title).clicked() {
+                        *action = Some(Action::MoveTo(id, *window));
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
 }
 
-/// A tab of `place`'s strip (its tabs `slots`) being dragged (`dragged`: its index, and whether it
+/// A tab of `place`'s strip (the strip `full`, its tabs `slots`) being dragged (`dragged`: its index, and whether it
 /// was let go this frame). It moves the tab along the strip (#1537): a line marks the gap it will
 /// land in, and letting go drops it there. Over the right half of a page area that isn't split, or
 /// over split view's other pane, a hint shows where it would go instead, and letting go puts it
-/// there (`crate::panes`). `busy` is a close or menu choice this frame, which wins. Returns the
-/// pointer's x while the tab moves along the strip, for scrolling at the strip's edges.
+/// there (`crate::panes`). Anywhere else past the strip's detach zone, letting go opens the tab
+/// in a window of its own, or adds it to the PdfCraft window under the pointer (M14); a badge at
+/// the pointer says which. Escape cancels. `busy` is a close or menu choice this frame, which
+/// wins. Returns the pointer's x while the tab moves along the strip, for scrolling at the
+/// strip's edges.
 fn tab_drag(
     app: &mut PdfCraftApp,
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
+    full: Rect,
     slots: &[(usize, Rect)],
     dragged: Option<(usize, bool)>,
     place: Place,
     busy: bool,
     mirrored: bool,
 ) -> Option<f32> {
-    let (from, released) = dragged?;
-    let pos = ui.ctx().pointer_latest_pos()?;
-    match app.drop_target(pos, place) {
-        TabDrop::Strip => {
-            let x = pos.x;
-            // Reading order, with x flipped when the tabs read from the right.
-            let slots = reading_order(slots, mirrored);
-            let flip = |x: f32| if mirrored { -x } else { x };
-            let to = drop_index(&slots, from, flip(x));
-            if released {
-                if !busy {
-                    app.move_tab_in_strip(from, &slots, to);
-                }
-                return None;
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            if let Some(marker) = drop_marker(&slots, from, to, ui.spacing().item_spacing.x).map(flip) {
-                let t = Tokens::get(ui.ctx());
-                let span = slots.first().map_or(ui.max_rect().y_range(), |(_, r)| r.y_range());
-                // In front of the first tab the gap lies outside the scroll area's clip rect
-                // (#2225): keep the whole line inside it.
-                let clip = ui.clip_rect();
-                let marker = marker.clamp(clip.left() + 1.0, (clip.right() - 1.0).max(clip.left() + 1.0));
-                ui.painter().vline(marker, span.shrink(4.0), Stroke::new(2.0, t.accent));
-            }
-            Some(x)
-        }
-        target => {
-            if !released {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                app.panes.drop_hint = app.drop_hint_rect(target);
-            } else if !busy {
-                app.drop_tab(from, target);
-            }
-            None
+    let current = app.current_window();
+    let span = slots.first().map_or(full.y_range(), |(_, r)| r.y_range());
+    let clip = ui.clip_rect();
+    let gap = ui.spacing().item_spacing.x;
+    // The line marking the gap a tab lands in. In front of the first tab the gap lies outside the
+    // scroll area's clip rect (#2225): keep the whole line inside it.
+    let mark = |ui: &mut egui::Ui, x: f32| {
+        let x = x.clamp(clip.left() + 1.0, (clip.right() - 1.0).max(clip.left() + 1.0));
+        let t = Tokens::get(ui.ctx());
+        ui.painter().vline(x, span.shrink(4.0), Stroke::new(2.0, t.accent));
+    };
+    // A tab dragged in from another window joins the main strip.
+    if place == Place::Main {
+        // Where these tabs are, so a tab dragged in from another window knows where it would land.
+        let tab_rects: Vec<(pdfcraft_engine::DocId, Rect)> = slots.iter().filter_map(|(i, r)| app.views.get(*i).map(|v| (v.id, *r))).collect();
+        app.note_strip_geometry(full, tab_rects);
+        // A tab from another window held over this strip: mark where it lands.
+        if let Some(drag) = &app.tab_drag
+            && drag.from != current
+            && !drag.cancelled
+            && let Some((window, index)) = drag.over
+            && window == current
+            && let Some(x) = drop_marker(slots, usize::MAX, index.unwrap_or(slots.len()), gap)
+        {
+            mark(ui, x);
         }
     }
+    let (from, released) = dragged?;
+    let doc = app.views.get(from).map(|v| v.id)?;
+    let p = ui.ctx().pointer_latest_pos().or_else(|| {
+        // Released over another window: the pointer position of that frame is gone with the
+        // pointer (see `TabDrag::pointer`), so the release counts where the drag was last seen.
+        let last = app.tab_drag.as_ref().filter(|d| d.doc == doc && d.from == current).map(|d| d.pointer);
+        ui.ctx().pointer_interact_pos().or(last)
+    })?;
+    let cancelled = app.tab_drag.as_ref().is_some_and(|d| d.cancelled) || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+    // A pane of this window comes first; past the detach zone, and over no pane, the tab leaves.
+    let target = app.drop_target(p, place);
+    let outside = target == TabDrop::Strip && !full.expand2(vec2(0.0, TAB_DETACH_DISTANCE)).contains(p);
+    let screen = app.screen_pos(p);
+    let over =
+        if outside { screen.and_then(|s| app.window_under(s, current)).map(|w| (w, screen.and_then(|s| app.drop_index_in(w, s)))) } else { None };
+    if released {
+        app.tab_drag = None;
+        if !cancelled && !busy {
+            match (target, over) {
+                (TabDrop::Strip, _) if !outside => {
+                    let ordered = reading_order(slots, mirrored);
+                    let flip = |x: f32| if mirrored { -x } else { x };
+                    let to = drop_index(&ordered, from, flip(p.x));
+                    app.move_tab_in_strip(from, &ordered, to);
+                }
+                (TabDrop::Strip, Some((window, index))) => {
+                    app.queue_window_op(crate::WindowOp::MoveTab { doc, from: current, to: Some((window, index)), at: None });
+                }
+                (TabDrop::Strip, None) => {
+                    if app.can_detach(from) {
+                        app.queue_window_op(crate::WindowOp::MoveTab { doc, from: current, to: None, at: screen });
+                    }
+                }
+                (target, _) => app.drop_tab(from, target),
+            }
+        }
+        return None;
+    }
+    app.tab_drag = Some(crate::windows::TabDrag { doc, from: current, pointer: p, over, outside, cancelled });
+    ui.ctx().request_repaint();
+    if cancelled {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+        return None;
+    }
+    if target != TabDrop::Strip {
+        // Over the other pane (or the half that would split): the pane shows a hint where the
+        // tab would land instead of a line in this strip.
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        app.panes.drop_hint = app.drop_hint_rect(target);
+        return None;
+    }
+    if !outside {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let ordered = reading_order(slots, mirrored);
+        let flip = |x: f32| if mirrored { -x } else { x };
+        let to = drop_index(&ordered, from, flip(p.x));
+        if let Some(x) = drop_marker(&ordered, from, to, gap).map(flip) {
+            mark(ui, x);
+        }
+        return Some(p.x);
+    }
+    // Detaching, or joining another window: no marker here, and a badge at the pointer says
+    // what releasing does.
+    ui.ctx().set_cursor_icon(if over.is_some() { egui::CursorIcon::Copy } else { egui::CursorIcon::Grabbing });
+    if over.is_none() && app.can_detach(from) {
+        let name = crate::canvas::tab_label(app, from).unwrap_or_default();
+        let t = Tokens::get(ui.ctx());
+        detach_badge(ui, &t, p, &name);
+    }
+    None
 }
 
 /// The tab strip of split view's second pane, in `strip`: its tabs share the width (no scrolling),
@@ -520,7 +622,7 @@ pub(crate) fn pane_tab_strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, strip: Re
             close = Some(i);
         }
     }
-    tab_drag(app, &row, &slots, dragged, place, close.is_some() || action.is_some(), false);
+    tab_drag(app, &mut row, strip, &slots, dragged, place, close.is_some() || action.is_some(), false);
     if let Some(i) = close
         && let Some(view) = app.views.get(i)
     {
@@ -547,6 +649,28 @@ fn tabs_overflow(natural: &[f32], budget: f32, gap: f32, min: f32) -> bool {
 /// How close to either end of a scrolling strip a dragged tab scrolls it, and how far per frame.
 const TAB_DRAG_EDGE: f32 = 24.0;
 const TAB_DRAG_STEP: f32 = 8.0;
+/// How far above or below the strip a dragged tab is still reordered; past it (or past the
+/// window's sides), and over no pane of split view, releasing detaches the tab into its own
+/// window (M14). Wide enough that a sloppy reorder never detaches.
+const TAB_DETACH_DISTANCE: f32 = 40.0;
+
+/// A badge at the pointer while a tab is dragged past the strip: the window icon and the tab's
+/// name, saying that releasing opens the document in a window of its own. Drawn on the tooltip
+/// layer, kept inside the window (outside it nothing can be drawn).
+fn detach_badge(ui: &mut egui::Ui, t: &Tokens, pointer: Pos2, name: &str) {
+    // Laid out left to right like the tab's own label; epaint orders right-to-left runs.
+    let label = crate::bidi::layout_ltr(ui, tab_name(name), theme::regular(13.0), t.text);
+    let size = vec2(label.size().x + 44.0, 28.0);
+    let screen = ui.ctx().content_rect();
+    let min = (pointer + vec2(14.0, 14.0)).min(screen.max - size - vec2(4.0, 4.0)).max(screen.min);
+    let rect = Rect::from_min_size(min, size);
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("document-tab-detach-badge"));
+    let mut badge = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(rect));
+    badge.set_clip_rect(screen);
+    badge.painter().rect(rect, 6.0, t.chrome, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+    icons::paint(&badge, Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2(16.0, 16.0)), "app-window", 15.0, t.accent);
+    badge.painter().galley(rect.min + vec2(30.0, (rect.height() - label.size().y) / 2.0), label, t.text);
+}
 
 /// Where the tab at `from` lands when dropped with the pointer at `x`: past every other tab
 /// whose centre is left of the pointer. `slots` are the tabs' indices and rects, in order.

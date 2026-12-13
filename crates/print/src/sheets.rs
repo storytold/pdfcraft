@@ -218,15 +218,24 @@ fn layout_size(sizes: &[(f64, f64)], pages: &[usize], settings: &Settings, mode:
     for &p in pages {
         let d = area.map_or(sizes[p], |a| (a[2] - a[0], a[3] - a[1]));
         let size = oriented(settings.paper, settings.orientation, d.0 > d.1);
+        let mut sheet = [0.0, 0.0, size.0, size.1];
         let fit = fit_scale(d, (size.0 - 2.0 * MARGIN, size.1 - 2.0 * MARGIN));
         let s = match mode {
-            SizeMode::Fit => fit,
+            SizeMode::Fit | SizeMode::Optimized(None) => fit,
+            SizeMode::Optimized(Some([l, b, r, t])) => {
+                let (w, h) = (size.0.min(size.1), size.0.max(size.1));
+                if !(l >= 0. && b >= 0. && r <= w && t <= h && r > l && t > b) {
+                    return Err(PrintError::Invalid("invalid printer margins".into()));
+                }
+                // Inverse of the CUPS counter-clockwise landscape rotation.
+                sheet = if size.0 > size.1 { [b, w - r, t, w - l] } else { [l, b, r, t] };
+                fit_scale(d, (sheet[2] - sheet[0], sheet[3] - sheet[1]))
+            }
             SizeMode::Actual => 1.0,
             SizeMode::Shrink => fit.min(1.0),
             SizeMode::Custom(pct) if pct.is_finite() && pct > 0.0 => pct / 100.0,
             SizeMode::Custom(_) => return Err(PrintError::Invalid("the scale must be more than 0%".into())),
         };
-        let sheet = [0.0, 0.0, size.0, size.1];
         // An area is placed as a page of its size would be, and clipped to it.
         let placed = match area {
             Some(a) => place_crop(p, a, sheet, s, 0),

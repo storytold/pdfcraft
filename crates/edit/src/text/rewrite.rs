@@ -1301,6 +1301,15 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
     }
     let n = pdfcraft_content::num;
     let mut ops = Vec::new();
+    let [_, low, _, high] = block.rect;
+    let (first, last, nominal) = match (style.scan_band, &style.scan_pixels) {
+        (Some([a, b, height]), Some((_, h, _))) if a < b && b <= *h && height > 0 => (a, b, height),
+        (_, Some((_, h, _))) => (0, *h, *h),
+        _ => (0, 1, 1),
+    };
+    let dy = (high - low) / nominal.max(1) as f64;
+    let bottom = high - last as f64 * dy;
+    let ceiling = high - first as f64 * dy;
     if let Some(colour) = style.cover {
         if colour.iter().any(|c| !c.is_finite() || !(0.0..=1.0).contains(c)) {
             return Err(EditError::Invalid("the cover colour must be RGB values from 0 to 1".into()));
@@ -1308,7 +1317,13 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
         let back = Matrix(ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it can't be covered in".into()))?;
         ops.push(Op::new("q", vec![]));
         ops.push(Op::new("rg", colour.map(n).to_vec()));
-        for rect in block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| cover_box(l.rect, style.cover_between)) {
+        for rect in block.lines.iter().filter_map(|i| lines.get(*i)).take(if style.scan_pixels.is_some() { 1 } else { usize::MAX }).map(|l| {
+            if style.scan_pixels.is_some() {
+                [block.rect[0] - dy * 2., bottom, block.rect[2] + dy * (style.scan_bleed.min(4) + 2) as f64, ceiling]
+            } else {
+                cover_box(l.rect, style.cover_between)
+            }
+        }) {
             let corners = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
             for (i, [x, y]) in corners.into_iter().enumerate() {
                 let (x, y) = back.apply(x, y);
@@ -1322,7 +1337,35 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
         ops.push(Op::new("f", vec![]));
         ops.push(Op::new("Q", vec![]));
     }
-    ops.push(Op::new("Tr", vec![Object::Int(0)]));
+    if let Some((w, h, rgb)) = &style.scan_pixels
+        && *w > 0
+        && *h > 0
+        && w.checked_mul(*h).is_some_and(|n| n <= 300_000 && n * 3 == rgb.len())
+        && style.cover.is_some()
+        && block.rows.len() == 1
+        && block.rotation.abs() < 0.01
+        && let Some(back) = Matrix(ctm).invert()
+    {
+        let [x, _, right, _] = block.rect;
+        let width = (right - x) * *w as f64 / style.scan_source_width.unwrap_or(*w).max(1) as f64;
+        let [dx, dy] = style.offset.unwrap_or_default();
+        let place = Matrix([width, 0.0, 0.0, ceiling - bottom, x + dx, bottom + dy]).then(&back);
+        let mut dict = Dict::new();
+        dict.set(b"W".to_vec(), Object::Int(*w as i64));
+        dict.set(b"H".to_vec(), Object::Int((last - first) as i64));
+        dict.set(b"BPC".to_vec(), Object::Int(8));
+        dict.set(b"CS".to_vec(), Object::name("RGB"));
+        let mut image = Op::new("BI", vec![]);
+        image.inline = Some((dict, rgb[first * w * 3..last * w * 3].to_vec()));
+        ops.push(Op::new("q", vec![]));
+        ops.push(Op::new("cm", place.0.into_iter().map(n).collect()));
+        ops.push(image);
+        ops.push(Op::new("Q", vec![]));
+        // Preserve the replacement as searchable, editable OCR text.
+        ops.push(Op::new("Tr", vec![Object::Int(3)]));
+    } else {
+        ops.push(Op::new("Tr", vec![Object::Int(0)]));
+    }
     Ok(ops)
 }
 

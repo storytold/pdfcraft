@@ -55,6 +55,7 @@ pub struct PrintDraft {
     pub reverse: bool,
     pub handling: Handling,
     pub size: SizeMode,
+    pub printable: Option<(String, spool::PrintableAreas)>,
     pub custom_scale: f64,
     pub per_sheet: usize,
     /// Pages per sheet: Custom, `cols` across by `rows` down instead of `per_sheet`.
@@ -141,7 +142,8 @@ impl Default for PrintDraft {
             subset: Subset::All,
             reverse: false,
             handling: Handling::Size,
-            size: SizeMode::Fit,
+            size: if cfg!(target_os = "macos") { SizeMode::Optimized(None) } else { SizeMode::Fit },
+            printable: None,
             custom_scale: 100.0,
             per_sheet: 2,
             custom_grid: false,
@@ -191,6 +193,13 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    pub(super) fn use_default_paper(&mut self) {
+        if cfg!(target_os = "macos") && !self.paper_overridden && let Some(a4) = self.paper_index("A4") {
+            self.paper = a4;
+            self.paper_overridden = true;
+        }
+    }
+
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {
@@ -206,7 +215,8 @@ impl PrintDraft {
     /// printer's media sizes and default paper are still being read in the background off the GUI thread.
     pub fn papers_loading(&self) -> bool {
         let Some(p) = self.printer.as_deref() else { return false };
-        !self.paper_overridden && (self.papers_loading.as_deref() == Some(p) || self.read_papers_for.as_deref() == Some(p))
+        (!self.paper_overridden || matches!(self.size, SizeMode::Optimized(_)))
+            && (self.papers_loading.as_deref() == Some(p) || self.read_papers_for.as_deref() == Some(p))
     }
 
     /// Reset an automatically selected custom paper to a standard preset on printer change.
@@ -434,10 +444,21 @@ impl PrintDraft {
         printers.iter().find(|p| p.name == *last)
     }
 
+    pub fn printable_area(&self) -> Option<[f64; 4]> {
+        let (printer, areas) = self.printable.as_ref()?;
+        if self.printer.as_ref() != Some(printer) || self.paper_is_custom() {
+            return None;
+        }
+        let size = self.paper_size();
+        let (_, media) = print::paper_media_option(Some(&self.paper_name()), size);
+        areas.area(&media, size)
+    }
+
     /// The engine settings for this draft (page count and labels from the document).
     pub fn settings(&self, count: usize, labels: &[String]) -> Result<print::Settings, String> {
         let size = Layout::Size(match self.size {
             SizeMode::Custom(_) => SizeMode::Custom(self.custom_scale),
+            SizeMode::Optimized(_) => SizeMode::Optimized(self.printable_area()),
             m => m,
         });
         let paper = self.paper_size();

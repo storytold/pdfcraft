@@ -669,6 +669,37 @@ pub fn set_rect(doc: &mut Document, page: usize, index: usize, rect: [f64; 4], m
         })?;
         return Ok(());
     }
+    if subtype == "Highlight" {
+        // PDF viewers use QuadPoints for both hit testing and rendering.
+        // Transform every line with the same map, preserving point order.
+        let rect = normalize(rect);
+        let numbers = |key: &[u8]| -> Option<Vec<f64>> { doc.resolve(d.get(key)?).as_array()?.iter().map(|n| doc.resolve(n).as_f64()).collect() };
+        let invalid = || AnnotError::Invalid("invalid highlight geometry".into());
+        let old: [f64; 4] = numbers(b"Rect").and_then(|v| v.try_into().ok()).ok_or_else(invalid)?;
+        let old = normalize(old);
+        let mut points = numbers(b"QuadPoints").ok_or_else(invalid)?;
+        if points.is_empty()
+            || points.len() % 8 != 0
+            || !finite(&old)
+            || !finite(&rect)
+            || (0..2).any(|axis| old[axis + 2] <= old[axis] || rect[axis + 2] - rect[axis] < 1.)
+        {
+            return Err(invalid());
+        }
+        for (i, p) in points.iter_mut().enumerate() {
+            let axis = i % 2;
+            *p = rect[axis] + (*p - old[axis]) * (rect[axis + 2] - rect[axis]) / (old[axis + 2] - old[axis]);
+        }
+        if !finite(&points) {
+            return Err(invalid());
+        }
+        doc.update_dict(r, |dict| {
+            dict.set(b"QuadPoints".to_vec(), num_array(&points));
+            dict.set(b"Rect".to_vec(), num_array(&rect));
+            touch(dict, meta);
+        })?;
+        return redraw_or_restore(doc, r, d);
+    }
     if subtype == "Ink" {
         return resize_ink(doc, r, normalize(rect), meta);
     }

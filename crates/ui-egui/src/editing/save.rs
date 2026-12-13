@@ -106,6 +106,8 @@ impl PdfCraftApp {
                     let dialog = rfd::AsyncFileDialog::new().add_filter_any_case("PDF", &["pdf"]).set_file_name(name);
                     let dialog = in_document_folder(dialog, doc_path.as_deref());
                     // The bytes are taken once the user has chosen, so edits made meanwhile are saved too.
+                    // The choice runs with the state of the window that asked (`process_picked`),
+                    // so the save, and the close that follows it, happen there.
                     self.ask_one(crate::pickers::Ask::Save(dialog), None, move |app, dest| {
                         // An Apply redactions or an Undo of one while the dialog was open makes the
                         // name it proposed wrong: ask again with the name for the current content.

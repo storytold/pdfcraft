@@ -15,16 +15,23 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     Some(match edit {
         Edit::EditTextBlock { page, block, text, mut style } => {
             let plain = style == pdfcraft_edit::BlockStyle::default();
+            let keep_scan = style == (pdfcraft_edit::BlockStyle { offset: style.offset, ..Default::default() });
             // Only invisible text is sampled; the blocks are usually cached from opening it.
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
                 && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
+                && let Some((paper, ink, pixels)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
             {
                 style.cover = Some(paper);
+                if keep_scan && let Some(draft) = pixels.and_then(|line| line.draft(&text)) {
+                    style.scan_bleed = draft.bleed;
+                    style.scan_band = Some([draft.band[0], draft.band[1], draft.source_height]);
+                    style.scan_source_width = Some(draft.source_width);
+                    style.scan_pixels = Some((draft.width, draft.height, draft.rgb));
+                }
                 style.color = style.color.or(Some(ink));
                 // A text edit alone leaves the words it doesn't change as the scan shows them.
-                style.changed_words_only = plain;
+                style.changed_words_only = plain && style.scan_pixels.is_none();
                 // Nothing to redraw: leave undo history and the dirty flag alone.
                 if plain && b.same_words(&text) {
                     return None;
@@ -168,6 +175,34 @@ impl Session {
         if let Some(p) = editor.cos.permissions() {
             check_permission(&edit, &p)?;
         }
+        // A text-only translation moves only the invisible OCR operators.
+        // Transfer the visible strip and its search layer in one undo step.
+        let edit = if let Edit::MoveObjects { page, objects, offset } = &edit
+            && let [target] = objects.as_slice()
+            && target.kind == ObjectKind::Text
+            && let Some(b) = editor.text_blocks(*page).ok().and_then(|v| v.get(target.index).filter(|b| b.invisible).cloned())
+        {
+            let (paper, ink, draft) = doc
+                .info
+                .pages
+                .get(*page)
+                .and_then(|info| guard(|| scan_colours::sample(&editor.cos, info, *page, &b)).ok().flatten())
+                .and_then(|(paper, ink, line)| Some((paper, ink, line?.for_move()?)))
+                .ok_or_else(|| EditError::Invalid("Cannot isolate this scanned line for moving".into()))?;
+            let style = pdfcraft_edit::BlockStyle {
+                offset: Some(*offset),
+                cover: Some(paper),
+                color: Some(ink),
+                scan_bleed: draft.bleed,
+                scan_band: Some([draft.band[0], draft.band[1], draft.source_height]),
+                scan_source_width: Some(draft.source_width),
+                scan_pixels: Some((draft.width, draft.height, draft.rgb)),
+                ..Default::default()
+            };
+            Edit::EditTextBlock { page: *page, block: target.index, text: b.editor_text, style }
+        } else {
+            edit
+        };
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };

@@ -769,6 +769,7 @@ fn launch_layout_waits_for_cli_opens_and_preserves_restored_tabs() {
                         then: None,
                         display_override: Some((PageLayout::TwoUp, false)),
                         ready: None,
+                        window: crate::WindowId::ROOT,
                     });
                     replies.push((
                         sender,
@@ -827,6 +828,7 @@ fn launch_layout_failed_or_cancelled_opens_do_not_target_existing_documents() {
             then: None,
             display_override: Some((PageLayout::TwoUp, false)),
             ready: None,
+            window: crate::WindowId::ROOT,
         });
         app.set_launch_layout("single").unwrap();
         assert!(app.set_launch_layout("invalid").is_err());

@@ -535,6 +535,13 @@ pub struct BlockStyle {
     /// For an invisible paragraph ([`TextBlock::invisible`]): fill its old area with this colour
     /// (RGB 0–1) before the new text, hiding the scanned word beneath it.
     pub cover: Option<[f64; 3]>,
+    /// Original scan samples, in reading order, when every replacement glyph was identified.
+    pub scan_source_width: Option<usize>,
+    /// Ink rows [start,end) and nominal box height, measured from the top of the original OCR box.
+    pub scan_band: Option<[usize; 3]>,
+    /// Extra pixels of the last letter beyond the OCR word boundary.
+    pub scan_bleed: usize,
+    pub scan_pixels: Option<(usize, usize, Vec<u8>)>,
     /// The source run each byte range of the new text keeps the style of (indexes into
     /// [`text_lines`], as in [`TextBlock::spans`]), covering the text in order. Empty:
     /// [`TextBlock::edited_spans`] works it out by aligning the old and new text, where a changed

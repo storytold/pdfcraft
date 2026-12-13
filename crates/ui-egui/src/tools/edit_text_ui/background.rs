@@ -9,6 +9,8 @@ pub(crate) struct TextBackground {
     pub(super) texture: Option<egui::TextureHandle>,
     pub(super) tag: Option<u64>,
     received: Option<u64>,
+    scan: Option<pdfcraft_engine::ScanLine>,
+    pub(super) scanned: Option<(egui::TextureHandle, Vec<f32>, [f32; 2])>,
     draft_key: Option<(String, pdfcraft_engine::BlockStyle)>,
     draft_rect: Option<[f64; 4]>,
     /// This frame's place for the textless page under the open paragraph's editor. It stays
@@ -83,6 +85,12 @@ impl TextBackground {
         }
         if self.key != key {
             *self = Self { key, ..Default::default() };
+            if let Some(ed) = editor
+                && let Some((b, _)) = &ed.source
+                && b.invisible
+            {
+                self.scan = doc.scan_line(ed.page, b);
+            }
             if let Some((_, page, target)) = key {
                 self.renderer = match target {
                     TextTarget::Block(block) => doc.text_edit_preview(page, block),
@@ -96,6 +104,23 @@ impl TextBackground {
             let draft_key = (ed.text.clone(), ed.style());
             if self.draft_key.as_ref() != Some(&draft_key) {
                 self.draft_rect = doc.text_edit_layout(ed.page, ed.block, &ed.text, &draft_key.1).ok().and_then(|layout| layout.draft_rect);
+                self.scanned = None;
+                if draft_key.1 == Default::default()
+                    && let Some(draft) = self.scan.as_ref().and_then(|line| line.draft(&ed.text))
+                    && draft.width <= ctx.input(|i| i.max_texture_side)
+                {
+                    let [a, b] = draft.band;
+                    let image = egui::ColorImage::from_rgb([draft.width, b - a], &draft.rgb[a * draft.width * 3..b * draft.width * 3]);
+                    let mut edges: Vec<f32> = draft.edges.into_iter().map(|x| x as f32 / draft.source_width as f32).collect();
+                    if let Some(last) = edges.last_mut() {
+                        *last = draft.width as f32 / draft.source_width as f32;
+                    }
+                    self.scanned = Some((
+                        ctx.load_texture("scan-draft", image, egui::TextureOptions::LINEAR),
+                        edges,
+                        draft.band.map(|v| v as f32 / draft.source_height as f32),
+                    ));
+                }
                 self.draft_key = Some(draft_key);
             }
         }

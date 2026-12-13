@@ -5695,3 +5695,19 @@ endstream",
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
+
+#[test]
+fn resizing_a_highlight_keeps_both_lines_and_their_gap_after_reopening() {
+    let mut doc = fixture();
+    let shape = Shape::TextMarkup {
+        kind: Markup::Highlight,
+        quads: vec![types::rect_quad([10., 40., 110., 50.]), types::rect_quad([10., 20., 60., 30.])],
+    };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("highlight")).unwrap();
+    set_rect(&mut doc, 0, index, [20., 10., 220., 70.], &meta("resize")).unwrap();
+    let doc = reopen(&doc);
+    let annotation = &list(&doc, 0)[index];
+    let actual: Vec<_> = annotation.get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect();
+    assert_eq!(actual, [types::rect_quad([20., 50., 220., 70.]), types::rect_quad([20., 10., 120., 30.])].concat());
+    assert!(annotation.get(b"AP").is_some());
+}

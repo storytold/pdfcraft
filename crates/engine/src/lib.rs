@@ -53,6 +53,7 @@ mod rename;
 mod rich_copy;
 pub mod scan_clean;
 mod scan_colours;
+pub use scan_colours::{ScanDraft, ScanLine};
 mod scan_fields;
 mod session;
 pub mod signature_image;

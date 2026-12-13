@@ -2003,6 +2003,18 @@ pub(crate) fn rewrite_styled_block(
     let n = pdfcraft_content::num;
     let mut block_ops = vec![Op::new("q", vec![])];
     block_ops.extend(reveal_ops(block, lines, style, o.ctm)?);
+    // Keep the invisible search and edit layer as wide as the reassembled scan.
+    // OCR emits these rows in page coordinates. Do not transform other contexts.
+    if let (Some((pixels, _, _)), Some(original), [advance]) = (&style.scan_pixels, style.scan_source_width, measured.as_slice())
+        && original > 0
+        && *advance > 0.0
+        && o.ctm == [1., 0., 0., 1., 0., 0.]
+    {
+        let factor = (block.rect[2] - block.rect[0]) * *pixels as f64 / (original as f64 * advance);
+        if (0.5..=2.0).contains(&factor) {
+            block_ops.push(Op::new("cm", vec![n(factor), n(0.), n(0.), n(1.), n((block.rect[0] + dx) * (1. - factor)), n(0.)]));
+        }
+    }
     let back = Matrix([o.ctm[0], o.ctm[1], o.ctm[2], o.ctm[3], 0.0, 0.0])
         .invert()
         .ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it cannot be edited in".into()))?;
@@ -2016,7 +2028,7 @@ pub(crate) fn rewrite_styled_block(
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
     let crop = p.crop(doc);
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    let centered = style.scan_pixels.is_none() && is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
         .windows(2)

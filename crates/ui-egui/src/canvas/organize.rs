@@ -308,6 +308,74 @@ pub(super) fn organize_grid(
         let rows = info.pages.len().div_ceil(cols);
         let left = (ui.available_width() - cols as f32 * cell.x) / 2.0;
         let (grid, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * cell.y), Sense::hover());
+        // A gesture begun on paper reorders pages. A gesture begun on the
+        // surrounding canvas selects the paper intersecting the rectangle.
+        let key = ui.scope_id().with(("page-marquee", view.id));
+        let (pressed, down, released, pointer, cancel, additive) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.interact_pos(),
+                !i.focused || i.key_pressed(egui::Key::Escape),
+                i.modifiers.command,
+            )
+        });
+        let origin = grid.min + vec2(left, 0.0);
+        let bounds = |i: usize| Rect::from_min_size(origin + vec2((i % cols) as f32 * cell.x, (i / cols) as f32 * cell.y), cell);
+        let paper = |i: usize| {
+            let page = &info.pages[i];
+            grid_page_rect(bounds(i), vec2(page.width, page.height))
+        };
+        type Marquee = (Vec2, Vec<usize>);
+        if pressed || cancel || !unobstructed || (!down && !released) {
+            ui.ctx().data_mut(|d| d.remove::<Marquee>(key));
+        }
+        if pressed
+            && unobstructed
+            && !cancel
+            && !middle_gesture
+            && !crate::page_transfer::incoming(ui.ctx())
+            && let Some(p) = pointer.filter(|p| viewport.shrink2(vec2(12.0, 0.0)).contains(*p))
+        {
+            let offset = p - origin;
+            let col = (offset.x / cell.x).floor();
+            let row = (offset.y / cell.y).floor();
+            let i = (row as usize).saturating_mul(cols).saturating_add(col as usize);
+            let on_control = col >= 0.0 && row >= 0.0 && col < cols as f32 && i < info.pages.len() && {
+                let c = bounds(i);
+                paper(i).contains(p)
+                    || Rect::from_min_size(c.min + vec2(8.0, 8.0), Vec2::splat(20.0)).contains(p)
+                    || Rect::from_center_size(pos2(c.center().x, c.bottom() - 24.0), vec2(90.0, 30.0)).contains(p)
+            };
+            if !on_control {
+                let base: Vec<usize> = if additive { view.selected.iter().copied().collect() } else { Vec::new() };
+                ui.ctx().data_mut(|d| d.insert_temp(key, (offset, base)));
+            }
+        }
+        let marquee = ui.ctx().data(|d| d.get_temp::<Marquee>(key));
+        let mut selection_box = None;
+        if let (Some((offset, base)), Some(p)) = (&marquee, pointer) {
+            let start = origin + *offset;
+            if start.distance(p) >= 3.0 {
+                let area = Rect::from_two_pos(start, p);
+                let first = (((area.top() - origin.y) / cell.y).floor() as usize).min(rows) * cols;
+                let end = ((((area.bottom() - origin.y) / cell.y).floor() as usize).saturating_add(1)).min(rows) * cols;
+                view.selected = base.iter().copied().chain((first..end.min(info.pages.len())).filter(|&i| paper(i).intersects(area))).collect();
+                view.select_anchor = view.selected.iter().copied().min();
+                selection_box = Some(area);
+                if down {
+                    let delta = (p.y - viewport.bottom() + 16.0).max(0.0) + (p.y - viewport.top() - 16.0).min(0.0);
+                    if delta != 0.0 {
+                        ui.scroll_with_delta(vec2(0.0, -delta.clamp(-14.0, 14.0)));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+        if released {
+            ui.ctx().data_mut(|d| d.remove::<Marquee>(key));
+        }
         // The page Organize opened on may lie in a row the virtualized grid has not laid out,
         // so its cell is computed rather than found.
         if let Some(page) = reveal.filter(|p| *p < info.pages.len()) {
@@ -328,7 +396,9 @@ pub(super) fn organize_grid(
                 if let Some((_, above)) = anchor.filter(|(page, _)| *page == i) {
                     ui.scroll_to_rect_animation(c.translate(vec2(0.0, -above)), Some(egui::Align::Min), egui::style::ScrollAnimation::none());
                 }
-                drag_pages(view, &resp, i, &mut drop);
+                if marquee.is_none() {
+                    drag_pages(view, &resp, i, &mut drop);
+                }
                 let page_label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &p.label)]);
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, view.selected.contains(&i), page_label.clone()));
                 let pr = grid_page_rect(c, vec2(p.width, p.height));
@@ -449,7 +519,11 @@ pub(super) fn organize_grid(
             }
         }
         // Between pages (and at both ends): insert files right there.
-        if editable && !middle_gesture && view.org_drag.is_none() {
+        if let Some(area) = selection_box {
+            ui.painter().rect_filled(area, CornerRadius::ZERO, t.accent.gamma_multiply(0.15));
+            ui.painter().rect_stroke(area, CornerRadius::ZERO, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+        }
+        if editable && !middle_gesture && view.org_drag.is_none() && marquee.is_none() {
             let mid = |r: &Rect| r.top() + 16.0 + (cell.y - 88.0) / 2.0;
             for (i, c) in &cells {
                 let label = info
@@ -472,7 +546,9 @@ pub(super) fn organize_grid(
         if let (Some(pages), Some(p)) = (view.org_drag.clone(), ui.input(|i| i.pointer.hover_pos())) {
             // Ctrl (Option on macOS) held over the drop copies the pages; see #2997.
             let copying = copy_modifier(ui.ctx(), &ui.input(|i| i.modifiers));
-            if let Some(gap) = drop_gap(&cells, p) {
+            if viewport.contains(p)
+                && let Some(gap) = drop_gap(&cells, p)
+            {
                 let x = match cells.iter().find(|(i, _)| *i == gap) {
                     Some((_, r)) => r.left() + 3.0,
                     None => cells.last().map_or(0.0, |(_, r)| r.right() - 3.0),
@@ -499,7 +575,9 @@ pub(super) fn organize_grid(
             }
             if drop {
                 view.org_drag = None;
-                if let Some(gap) = drop_gap(&cells, p) {
+                if viewport.contains(p)
+                    && let Some(gap) = drop_gap(&cells, p)
+                {
                     if copying {
                         // The copies land at the gap as it is: nothing leaves its place.
                         view.pending_edit = Some(Edit::DuplicatePages { pages: pages.clone(), at: Some(gap) });
@@ -524,8 +602,10 @@ pub(super) fn organize_grid(
     // Files dragged in from outside go to the gap under the pointer. Some platforms don't say
     // where the pointer is until the files are dropped; then the whole grid is the target.
     let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| viewport.contains(*p));
+    view.transfer_grid.0 = viewport;
+    view.transfer_grid.1.clone_from(&cells);
     view.grid_gap = pointer.filter(|_| editable && view.org_drag.is_none()).and_then(|p| drop_gap(&cells, p));
-    if editable && ui.input(|i| !i.raw.hovered_files.is_empty()) {
+    if editable && (crate::page_transfer::incoming(ui.ctx()) || ui.input(|i| !i.raw.hovered_files.is_empty())) {
         let painter = ui.painter().with_clip_rect(viewport);
         painter.rect_stroke(viewport.shrink(2.0), CornerRadius::same(6), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
         if let Some(gap) = view.grid_gap {
