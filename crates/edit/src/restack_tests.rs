@@ -6,8 +6,8 @@ use super::*;
 fn restacking_a_paragraph_takes_its_colour_and_box_along() {
     let mut doc = text_page(
         "q 1 0 0 rg 0 0 30 30 re f Q \
-         q 0 0 50 50 re W n 0 0 1 rg BT /F1 12 Tf 50 600 Td (Low) Tj ET Q \
-         q 0 0 60 60 re W n BT /F1 12 Tf 150 600 Td (High) Tj ET Q",
+         q 0 590 80 50 re W n 0 0 1 rg BT /F1 40 Tf 50 600 Td (Low) Tj ET Q \
+         q 0 0 60 60 re W n BT /F1 12 Tf 150 500 Td (High) Tj ET Q",
     );
     assert_eq!(editable_objects(&doc, 0).unwrap().iter().filter(|o| o.target.kind == ObjectKind::Text).count(), 2);
     restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap();
@@ -18,7 +18,22 @@ fn restacking_a_paragraph_takes_its_colour_and_box_along() {
     assert!(lines.iter().any(|l| l.text == "Low" && (l.rect[0] - 50.0).abs() < 0.01), "{lines:?}");
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
     assert!(content.contains("0 0 1 rg"), "{content}");
-    assert!(content.contains("50 50 re"), "{content}");
+    assert!(content.contains("0 590 80 50 re"), "{content}");
+    // The clip cuts across the glyphs of "Low" (x 50 to about 123, clipped at 80): after the move the
+    // part inside it is still blue and the rest is still cut away.
+    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let page =
+        renderer.render(pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Pixels, scale: 1.0, ..Default::default() });
+    let blue = |x: u32, y: u32| {
+        let at = ((y * page.width + x) * 4) as usize;
+        let [red, green, blue] = [page.rgba[at], page.rgba[at + 1], page.rgba[at + 2]].map(i32::from);
+        blue > red + 100 && blue > green + 100
+    };
+    // The text is drawn between 170 and 200 pixels from the top (the baseline is at y 600 of 800).
+    let rows = 165..205;
+    assert!((50..80).any(|x| rows.clone().any(|y| blue(x, y))), "the visible part is blue");
+    assert!(!(81..140).any(|x| rows.clone().any(|y| blue(x, y))), "the rest is clipped away");
 }
 
 #[test]
