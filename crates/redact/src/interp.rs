@@ -187,6 +187,9 @@ pub(crate) struct Scope<'a> {
     /// Per font resource name: its metrics, whether it writes vertically, and whether it is a
     /// Type 3 font without resources (reading a CMap program for that once, not at every `Tf`).
     fonts: HashMap<Vec<u8>, (Rc<Metrics>, bool, bool)>,
+    /// Per ExtGState name: the same for its `/Font` entry. A map of its own: a font resource name
+    /// can hold any byte (`#00` is a null byte), so no key in `fonts` is free of a clash.
+    gs_fonts: HashMap<Vec<u8>, (Rc<Metrics>, bool, bool)>,
     /// Apply: the text of the glyphs removed under the regions, one entry per run of adjacent
     /// glyphs (#2448), so the document's metadata can be checked for it. Call [`Scope::flush`]
     /// after processing to close the last run.
@@ -238,6 +241,7 @@ impl<'a> Scope<'a> {
             removed: None,
             shown: 0,
             fonts: HashMap::new(),
+            gs_fonts: HashMap::new(),
             used_names: Vec::new(),
             depth: 0,
             budget,

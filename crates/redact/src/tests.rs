@@ -962,6 +962,25 @@ fn a_cmap_vertical_only_in_its_program_fails_closed() {
     assert!(apply(&mut hdoc, None).is_ok(), "a horizontal program is redacted normally");
 }
 
+/// A font resource named `#00GS1` (a null byte, then `GS1`) is not the font `/GS1 gs` set: the
+/// ExtGState's cached horizontal font must not stand in for the vertical one `Tf` selects.
+#[test]
+fn a_font_name_with_a_null_byte_does_not_take_an_extgstates_cached_font() {
+    let program = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /WMode 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /#00GS1 5 0 R >> /ExtGState << /GS1 << /Font [7 0 R 10] >> >> >> >>"
+            .to_vec(),
+        stream("", b"/GS1 gs BT /#00GS1 10 Tf 100 50 Td <0001000200030004> Tj ET"),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>".to_vec(),
+        stream("/Type /CMap /CMapName /Custom", program.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert_eq!(apply(&mut doc, None), Err(RedactError::VerticalText(1)));
+}
+
 /// Hidden-text removal measures vertical text horizontally, so it can't tell whether the text is
 /// off the page: the scan counts it and the removal refuses, rather than report it sanitized.
 #[test]
