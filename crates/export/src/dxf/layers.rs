@@ -52,16 +52,21 @@ impl Layers {
             return false;
         }
         let groups: Vec<ObjRef> = match d.get(b"OCGs") {
-            Some(Object::Ref(r)) => vec![*r],
-            Some(o) => doc.resolve(o).as_array().map(|a| a.iter().take(MAX_GROUPS).filter_map(Object::as_ref).collect()).unwrap_or_default(),
+            Some(o) => match &*doc.resolve(o) {
+                Object::Array(a) => a.iter().take(MAX_GROUPS).filter_map(Object::as_ref).collect(),
+                _ => o.as_ref().into_iter().collect(),
+            },
             None => return false,
         };
+        if groups.is_empty() {
+            return false;
+        }
         let on = |g: &ObjRef| !self.off.contains(g);
         match d.name(b"P") {
             Some(b"AllOn") => !groups.iter().all(on),
             Some(b"AnyOff") => groups.iter().all(on),
             Some(b"AllOff") => groups.iter().any(on),
-            _ => !groups.is_empty() && !groups.iter().any(on),
+            _ => !groups.iter().any(on),
         }
     }
 }

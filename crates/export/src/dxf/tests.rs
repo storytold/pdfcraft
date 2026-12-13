@@ -216,6 +216,22 @@ fn a_form_or_membership_dictionary_in_an_off_layer_is_left_out() {
     }
 }
 
+/// A membership dictionary naming one group by reference hides with it; one naming none, or
+/// naming groups by an indirect array, follows the spec's reading.
+#[test]
+fn membership_dictionaries_read_single_empty_and_indirect_group_lists() {
+    let marked = form("0 0 5 5 re S", "/OC 7 0 R");
+    for (ocmd, hidden) in [
+        ("<< /Type /OCMD /OCGs 5 0 R >>", 1),
+        ("<< /Type /OCMD /OCGs 8 0 R >>", 1),
+        ("<< /Type /OCMD /OCGs [] /P /AnyOff >>", 0),
+        ("<< /Type /OCMD /OCGs [] >>", 0),
+    ] {
+        let doc = layered("/F Do", OFF_LAYER, &[LAYER, &marked, ocmd, "[5 0 R]"]);
+        assert_eq!(dxf(&doc, 0, &R2000).unwrap().1.skipped_hidden, hidden, "{ocmd}");
+    }
+}
+
 #[test]
 fn a_closed_rectangle_is_one_polyline_with_the_close_flag() {
     for content in ["10 10 100 50 re S", "10 10 m 110 10 l 110 60 l 10 60 l h S", "10 10 m 110 10 l 110 60 l 10 60 l f"] {
