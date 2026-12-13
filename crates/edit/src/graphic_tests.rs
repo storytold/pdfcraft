@@ -461,6 +461,8 @@ fn resizing_a_graphic_refuses_a_missing_index_a_degenerate_box_and_a_no_op() {
     let mut doc = text_page("q 100 100 20 20 re f Q");
     let original = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
     assert!(resize_graphic(&mut doc, 0, 9, [0.0, 0.0, 10.0, 10.0]).unwrap_err().to_string().contains("has no graphic"));
+    assert!(delete_graphic(&mut doc, 0, usize::MAX).is_err(), "the largest index is a missing graphic, not an overflow");
+    assert!(resize_graphic(&mut doc, 0, usize::MAX, [0.0, 0.0, 10.0, 10.0]).is_err());
     assert!(resize_graphic(&mut doc, 0, 0, [0.0, 0.0, 0.0, 10.0]).is_err());
     assert!(resize_graphic(&mut doc, 0, 0, [100.0, 100.0, 120.0, 120.0]).unwrap_err().to_string().contains("already"));
     assert!(resize_graphic(&mut doc, 0, 0, [0.0, 0.0, 1e13, 1e13]).is_err(), "an out-of-range box is refused");
@@ -531,4 +533,106 @@ fn a_flat_stroked_rule_can_change_length() {
     let doc = reopen(&doc);
     let graphic = &page_graphics(&doc, 0).unwrap()[0];
     assert!(close(graphic.rect, [9.0, 49.0, 181.0, 51.0]), "{:?}", graphic.rect);
+}
+
+/// Content that does not decode can change the transform of everything after it, so the listed
+/// geometry would be a guess: the page is refused.
+#[test]
+fn graphics_are_not_listed_after_content_that_does_not_decode() {
+    let mut doc = split_page("", "q 10 10 20 20 re f Q");
+    assert_eq!(page_graphics(&doc, 0).unwrap().len(), 1, "the control lists its graphic");
+    let mut dict = pdfcraft_cos::Dict::new();
+    dict.set(b"Filter".to_vec(), Object::name("NoSuchFilter"));
+    doc.set(pdfcraft_cos::ObjRef::new(4, 0), pdfcraft_cos::Stream::from_raw(dict, b"2 0 0 2 0 0 cm".to_vec()));
+    assert!(page_graphics(&doc, 0).is_err(), "{:?}", page_graphics(&doc, 0));
+}
+
+/// A nested scope that only sets a clip paints nothing and its clip ends at its own `Q`, so it
+/// does not split the icon around it; one with other content still does.
+#[test]
+fn a_clip_only_scope_inside_an_icon_keeps_it_one_graphic() {
+    let mut doc = text_page("q q 0 0 1 1 re W n Q 100 100 10 10 re f 120 100 10 10 re f Q BT /F1 12 Tf 50 600 Td (x) Tj ET");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [100.0, 100.0, 130.0, 110.0]), "{:?}", graphics[0].rect);
+    delete_graphic(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    assert!(page_graphics(&doc, 0).unwrap().is_empty());
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("(x)"));
+    let with_text = text_page("q q 0 0 1 1 re W n BT /F1 12 Tf 50 600 Td (y) Tj ET Q 100 100 10 10 re f 120 100 10 10 re f Q");
+    assert_eq!(page_graphics(&with_text, 0).unwrap().len(), 2, "content in the nested scope still disqualifies the parent");
+}
+
+/// An ExtGState's `/LW` sets the line width as `w` does, and `Q` gives the old one back.
+#[test]
+fn a_line_width_set_by_an_extgstate_sizes_the_stroke() {
+    let mut doc = text_page("q /Wide gs 10 50 m 90 50 l S Q 10 150 m 90 150 l S");
+    let (page, dict) = {
+        let p = &pdfcraft_model::pages(&doc)[0];
+        (p.obj, p.dict.clone())
+    };
+    let mut wide = pdfcraft_cos::Dict::new();
+    wide.set(b"LW".to_vec(), Object::from(20));
+    let mut states = pdfcraft_cos::Dict::new();
+    states.set(b"Wide".to_vec(), Object::Dict(wide));
+    let mut res = doc.resolve(dict.get(b"Resources").unwrap()).as_dict().unwrap().clone();
+    res.set(b"ExtGState".to_vec(), Object::Dict(states));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+    let graphics = page_graphics(&doc, 0).unwrap();
+    let by_w = page_graphics(&text_page("q 20 w 10 50 m 90 50 l S Q"), 0).unwrap();
+    assert!(close(graphics[0].rect, by_w[0].rect), "{:?} vs {:?}", graphics[0].rect, by_w[0].rect);
+    let height = |g: &PageGraphic| g.rect[3] - g.rect[1];
+    assert!(height(&graphics[1]) < height(&graphics[0]), "the width is restored by Q: {graphics:?}");
+}
+
+/// A zero-width line is a hairline, not an invisible stroke: it is listed, resized and deleted.
+#[test]
+fn a_zero_width_rule_is_listed_resized_and_deleted() {
+    let content = "q 0 w 10 50 m 90 50 l S Q";
+    let mut doc = text_page(content);
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    let r = graphics[0].rect;
+    assert!(r[3] > r[1] && r[0] <= 10.0 && r[2] >= 90.0 && r[1] <= 50.0 && r[3] >= 50.0, "{r:?}");
+    resize_graphic(&mut doc, 0, 0, [r[0], r[1], r[0] + 2.0 * (r[2] - r[0]), r[3]]).unwrap();
+    let doc = reopen(&doc);
+    let grown = page_graphics(&doc, 0).unwrap();
+    assert!(grown[0].rect[2] - grown[0].rect[0] > r[2] - r[0], "{:?}", grown[0].rect);
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("0 w"));
+    let mut fresh = text_page(content);
+    delete_graphic(&mut fresh, 0, 0).unwrap();
+    assert!(page_graphics(&reopen(&fresh), 0).unwrap().is_empty());
+}
+
+/// A fixed clip keeps the graphic from the requested size: the result is judged against the
+/// request to the rounding of the numbers, not a share of its size.
+#[test]
+fn a_resize_cut_short_by_a_fixed_clip_is_refused() {
+    let mut clipped = text_page("0 0 30 30 re W n 10 10 20 10 re f");
+    let before = bytes(&clipped);
+    assert!(resize_graphic(&mut clipped, 0, 0, [10.0, 10.0, 31.0, 20.0]).is_err());
+    assert_eq!(bytes(&clipped), before);
+    let mut free = text_page("10 10 20 10 re f");
+    resize_graphic(&mut free, 0, 0, [10.0, 10.0, 31.0, 20.0]).unwrap();
+    assert!(close(page_graphics(&reopen(&free), 0).unwrap()[0].rect, [10.0, 10.0, 31.0, 20.0]));
+}
+
+/// A resize with no part on the page drops the graphic from the inventory: it is refused rather
+/// than matched to another tiny graphic near the origin.
+#[test]
+fn a_resize_off_the_page_is_refused() {
+    let mut doc = text_page("q 100 100 20 20 re f Q q 0.25 0.25 1 1 re f Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [-20.0, -20.0, -10.0, -10.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+}
+
+/// The graphic that was resized must be the one with the requested box: another graphic that
+/// already has that box does not stand in for one that left its clip.
+#[test]
+fn a_resize_that_drops_the_graphic_is_refused_even_if_another_matches() {
+    let mut doc = text_page("q 100 100 20 20 re f Q q 0 0 50 50 re W n 10 10 20 20 re f BT /F1 12 Tf 50 600 Td (x) Tj ET Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 1, [100.0, 100.0, 120.0, 120.0]).is_err());
+    assert_eq!(bytes(&doc), before);
 }

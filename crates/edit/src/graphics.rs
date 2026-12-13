@@ -26,6 +26,9 @@ const MAX_DEPTH: usize = 1_024;
 const MAX_COORDINATE: f64 = 1e12;
 /// A shape covering this much of the page is background artwork, not an object to click.
 const BACKGROUND_SHARE: f64 = 0.9;
+/// A zero-width line is the thinnest the device renders (ISO 32000-1 §8.4.3.2), about one pixel:
+/// half a point either side, in page space, so a flat hairline is still a selectable object.
+const HAIRLINE_REACH: f64 = 0.5;
 
 /// A visible piece of vector artwork on a page.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +145,7 @@ struct Scope {
     real: bool,
     /// It directly contains something other than path painting (text, an image, a Form, …).
     other: bool,
-    /// A nested scope contains something other than path painting.
+    /// A nested scope contains something other than graphics state and path operators.
     impure_child: bool,
     /// It (or a nested pure scope) paints a visible path.
     painted: bool,
@@ -281,14 +284,54 @@ fn marked_content_operator(op: &[u8]) -> bool {
     matches!(op, b"MP" | b"DP" | b"BMC" | b"BDC" | b"EMC")
 }
 
+/// Refuse content that was not completely decoded: unread or damaged content can change the
+/// transform and clip every later stream is drawn in.
+fn complete(streams: &[crate::text::ContentStream]) -> Result<(), EditError> {
+    if streams.iter().any(|s| s.read != crate::text::Read::Whole) {
+        return Err(EditError::Invalid("the page content could not be completely decoded, so its graphics can't be listed".into()));
+    }
+    Ok(())
+}
+
+/// The page's `/ExtGState` resources, which `gs` names.
+fn extgstates(doc: &Document, page: &pdfcraft_cos::Dict) -> Option<pdfcraft_cos::Dict> {
+    let resources = doc.resolve(page.get(b"Resources")?);
+    doc.resolve(resources.as_dict()?.get(b"ExtGState")?).as_dict().cloned()
+}
+
+/// The line width `w` sets, or the one a `gs` operator's ExtGState gives (its `/LW`, ISO 32000-1
+/// Table 58), when it is usable.
+fn line_width_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op: &Op) -> Option<f64> {
+    let width = if op.is("w") {
+        op.nums::<1>().map(|n| n[0])
+    } else {
+        let Some(Object::Name(name)) = op.operands.first() else { return None };
+        crate::hairlines::line_width_of(doc, gstates, name.as_slice())
+    };
+    width.filter(|w| w.is_finite() && *w >= 0.0 && w.abs() <= MAX_COORDINATE)
+}
+
+/// How far a stroke paints beyond its path, in page space. It paints `w / 2` on each side in
+/// device space, so the width is scaled by the transform's largest axis factor; a zero width is
+/// a hairline of [`HAIRLINE_REACH`].
+fn stroke_reach(width: f64, matrix: &Matrix) -> f64 {
+    if width == 0.0 {
+        return HAIRLINE_REACH;
+    }
+    let [a, b, c, d, ..] = matrix.0;
+    width / 2.0 * a.abs().max(b.abs()).max(c.abs()).max(d.abs())
+}
+
 /// The page's visible vector artwork, in drawing order. A whole pure-graphics `q … Q` scope is
 /// one item, including the separate fill operators of a multi-part icon; paths painted in a
 /// scope shared with text, images or Forms are one item each. Clip-only paths and page-sized
-/// background shapes are left out.
+/// background shapes are left out. A page whose content can't be completely decoded is refused:
+/// the part that is unread could change the transform and clip everything after it is drawn in.
 pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, EditError> {
     let p = page_of(doc, page)?;
     let crop = p.crop(doc);
     let streams = content_streams(doc, &p.dict)?;
+    complete(&streams)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
     if ops.len() > MAX_OPERATIONS {
@@ -311,6 +354,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut matrix_ok = true;
     let mut clip = crop;
     let mut stroke_width = 1.0f64;
+    let gstates = extgstates(doc, &p.dict);
     let mut path = Bounds::new();
     let mut path_start: Option<usize> = None;
     let mut path_matrix = Matrix::IDENTITY;
@@ -351,17 +395,19 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             b"Q" => {
                 let state = saved.pop();
                 if let Some(id) = stack.pop().filter(|id| *id != 0) {
-                    let (painted, pure, parent) = {
+                    let (painted, graphics_only, parent) = {
                         let scope = &mut scopes[id];
                         scope.end = index + 1;
                         scope.closed = true;
-                        (scope.painted, scope.pure(), scope.parent)
+                        (scope.painted, !scope.other && !scope.impure_child, scope.parent)
                     };
                     if let Some(parent) = parent {
                         if painted {
                             scopes[parent].painted = true;
                         }
-                        if !pure {
+                        // A nested scope that only sets a clip paints nothing, and its clip ends at
+                        // its own `Q`: it does not affect its siblings, so it keeps the parent whole.
+                        if !graphics_only {
                             scopes[parent].impure_child = true;
                         }
                     }
@@ -402,23 +448,14 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             path_bad |= add_path_points(op, keyword, &mut add);
         } else if keyword == b"W" || keyword == b"W*" {
             pending_clip = true;
-        } else if keyword == b"w" {
-            if let Some(w) = op.nums::<1>().map(|n| n[0]).filter(|w| w.is_finite() && *w >= 0.0 && w.abs() <= MAX_COORDINATE) {
-                stroke_width = w;
-            }
+        } else if keyword == b"w" || keyword == b"gs" {
+            stroke_width = line_width_operator(doc, gstates.as_ref(), op).unwrap_or(stroke_width);
         } else if keyword == b"cm" {
             apply_matrix(&mut matrix, &mut matrix_ok, op);
         } else if keyword == b"n" || paint_operator(keyword) {
             let painted = paint_operator(keyword) && !in_text && !path_bad;
             let stroking = matches!(keyword, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-            // A stroke paints `w / 2` on each side of the path, in device space; the path box is in
-            // page space, so scale the width by the transform's largest axis factor.
-            let reach = if stroking {
-                let [a, b, c, d, ..] = matrix.0;
-                stroke_width / 2.0 * a.abs().max(b.abs()).max(c.abs()).max(d.abs())
-            } else {
-                0.0
-            };
+            let reach = if stroking { stroke_reach(stroke_width, &matrix) } else { 0.0 };
             let path_box = path.rect();
             let bounds = if stroking { path.stroked_rect(reach) } else { path_box };
             if let Some(bounds) = bounds {
@@ -653,7 +690,8 @@ pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Re
     let graphics = page_graphics(doc, page)?;
     let mut spans = Vec::with_capacity(indexes.len());
     for index in indexes {
-        let graphic = graphics.get(*index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index + 1)))?;
+        let graphic =
+            graphics.get(*index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index.saturating_add(1))))?;
         if graphic.start >= graphic.end {
             return Err(EditError::Invalid("the graphic operation could not be located".into()));
         }
@@ -668,8 +706,10 @@ pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Re
     if spans.iter().any(|(_, end, _)| *end > ops.len()) {
         return Err(EditError::Invalid("a graphic operation could not be located".into()));
     }
+    // Whether each range sets a clip is read once here, not again for every operator in it.
+    let spans: Vec<_> = spans.into_iter().map(|(start, end, whole)| (start, end, whole, !whole && sets_clip(&ops, start, end))).collect();
     let data = crate::text::splice(&pieces, &ops, |i| {
-        let Some((start, end, whole)) = spans.iter().find(|(start, end, _)| i >= *start && i < *end) else {
+        let Some((_, _, whole, clips)) = spans.iter().find(|(start, end, ..)| i >= *start && i < *end) else {
             return (Vec::new(), true);
         };
         let Some(op) = ops.get(i) else { return (Vec::new(), true) };
@@ -681,7 +721,7 @@ pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Re
         }
         // A path that also clips keeps its path and `W`: the clip applies to the content after
         // it, so only the paint goes, replaced by `n` (end the path without painting it).
-        if ops[*start..*end].iter().any(|o| o.is("W") || o.is("W*")) {
+        if *clips {
             return if paint_operator(op.op.as_slice()) { (vec![Op::new("n", Vec::new())], false) } else { (Vec::new(), true) };
         }
         let removes = path_operator(op.op.as_slice()) || paint_operator(op.op.as_slice());
@@ -1027,12 +1067,15 @@ pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usi
     }
     let graphics = page_graphics(doc, page)?;
     let mut targets = Targets::default();
+    // The page is parsed once, for the first path in a shared scope, not once per selected path.
+    let mut ops: Option<Vec<Op>> = None;
     for index in indexes {
-        let graphic = graphics.get(*index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index + 1)))?;
+        let graphic =
+            graphics.get(*index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index.saturating_add(1))))?;
         if graphic.whole_scope {
             targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
         } else {
-            if holds_clip(doc, page, graphic)? {
+            if sets_clip(&*ops.get_or_insert(page_ops(doc, page)?), graphic.start, graphic.end) {
                 return Err(EditError::Invalid("a graphic that also clips the content after it can't be moved".into()));
             }
             targets.runs.extend_from_slice(&graphic.runs);
@@ -1049,34 +1092,38 @@ fn page_ops(doc: &Document, page: usize) -> Result<Vec<Op>, EditError> {
 }
 
 /// Whether any path of `graphic` is stroked.
-fn stroked(doc: &Document, page: usize, graphic: &PageGraphic) -> Result<bool, EditError> {
-    let ops = page_ops(doc, page)?;
-    Ok(graphic
+fn stroked(ops: &[Op], graphic: &PageGraphic) -> bool {
+    graphic
         .runs
         .iter()
-        .any(|(_, end, _)| ops.get(end.saturating_sub(1)).is_some_and(|op| matches!(op.op.as_slice(), b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*"))))
+        .any(|(_, end, _)| ops.get(end.saturating_sub(1)).is_some_and(|op| matches!(op.op.as_slice(), b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*")))
 }
 
-/// Whether the scope of `graphic` sets a clip.
-fn holds_clip(doc: &Document, page: usize, graphic: &PageGraphic) -> Result<bool, EditError> {
-    let ops = page_ops(doc, page)?;
-    Ok(ops.get(graphic.start..graphic.end).unwrap_or_default().iter().any(|op| op.is("W") || op.is("W*")))
+/// Whether the operators `start..end` set a clip.
+fn sets_clip(ops: &[Op], start: usize, end: usize) -> bool {
+    ops.get(start..end).unwrap_or_default().iter().any(|op| op.is("W") || op.is("W*"))
 }
 
 /// Resize graphic `index` (from [`page_graphics`]) so its box becomes `rect` (user space): the
 /// paths scale about the box's top-left corner. Stroke widths, dashes and colours keep their
 /// size; only the drawn geometry scales. A graphic that is stroked has its path coordinates
 /// rewritten (a `cm` around a stroke would scale its width, unevenly when the box changes shape),
-/// which a clip inside it can't follow, so that case is refused. One content rewrite, one undo
-/// step in the caller.
+/// which a clip inside it can't follow, so that case is refused. A resize that leaves the page,
+/// or that a fixed clip or the page edge keeps from the requested box, is refused too. One content
+/// rewrite, one undo step in the caller.
 pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64; 4]) -> Result<(), EditError> {
     if !rect.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || rect[2] <= rect[0] || rect[3] <= rect[1] {
         return Err(EditError::Invalid("the graphic rectangle must be finite with positive width and height".into()));
     }
     let graphics = page_graphics(doc, page)?;
-    let graphic = graphics.get(index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index + 1)))?;
+    let graphic = graphics.get(index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index.saturating_add(1))))?;
     let crop = page_of(doc, page)?.crop(doc);
-    let is_stroked = stroked(doc, page, graphic)?;
+    // The part of the requested box that lies on the page is what the page will list.
+    let Some(expected) = intersection(rect, crop) else {
+        return Err(EditError::Invalid("the resized graphic would be entirely off the page".into()));
+    };
+    let ops = page_ops(doc, page)?;
+    let is_stroked = stroked(&ops, graphic);
     // Scaling the stroke-expanded box would shrink the path by the line's reach; a stroke keeps
     // its width, so its coordinates scale from the path's own box. A stroke need not reach equally
     // on either side, and after the rewrite a different run can determine an outer edge, so each
@@ -1100,7 +1147,7 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     let mut work = doc.clone();
     let mut targets = Targets::default();
     if is_stroked {
-        if holds_clip(doc, page, graphic)? {
+        if sets_clip(&ops, graphic.start, graphic.end) {
             return Err(EditError::Invalid("a stroked graphic with a clip of its own can't be resized without changing its line widths".into()));
         }
         // A clip set immediately before the graphic (in the same saved state) cuts the enlarged
@@ -1112,7 +1159,7 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     } else if graphic.whole_scope {
         targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
     } else {
-        if holds_clip(doc, page, graphic)? {
+        if sets_clip(&ops, graphic.start, graphic.end) {
             return Err(EditError::Invalid("a graphic that also clips the content after it can't be resized".into()));
         }
         targets.runs = graphic.runs.clone();
@@ -1123,21 +1170,17 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     if inventory.graphics_omitted {
         return Err(EditError::Invalid("the resized graphic can't be listed with the page's objects".into()));
     }
-    // The edited object must still be the one listed, by identity rather than by index: a resize
-    // that splits it into several graphics (or drops it) must be refused, not silently select a
-    // different object of the same page.
-    let expected = intersection(rect, crop).unwrap_or([0.0; 4]);
-    // A stroked path's box grows by half the line width, so allow a little slack there; a split
-    // graphic's halves are far smaller than the requested box and do not match.
-    let close = |a: [f64; 4], b: [f64; 4]| {
-        (0..4).all(|i| {
-            let span = if i % 2 == 0 { b[2] - b[0] } else { b[3] - b[1] };
-            (a[i] - b[i]).abs() <= 0.05 * span.abs().max(1.0) + 1.5
-        })
-    };
+    // The edited graphic must still be the one listed, by identity: the rewrite keeps every
+    // graphic's order, so it is still at `index` unless it split, merged or left the page, and
+    // then the count differs. A resize that does that is refused, not matched to another graphic.
     let after = page_graphics(&work, page)?;
-    if !after.iter().any(|g| close(g.rect, expected)) {
+    let Some(result) = after.get(index).filter(|_| after.len() == graphics.len()) else {
         return Err(EditError::Invalid("the resized graphic can no longer be listed as one object".into()));
+    };
+    // Only rounding separates the result from the request; a clip or the page edge it can't move
+    // cuts it short.
+    if !(0..4).all(|i| (result.rect[i] - expected[i]).abs() <= 0.01) {
+        return Err(EditError::Invalid("the page edge or a clip keeps the resized graphic from having the requested box".into()));
     }
     *doc = work;
     Ok(())
