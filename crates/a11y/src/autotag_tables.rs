@@ -283,18 +283,20 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
     if columns.len() == 2 && markers.iter().any(|&m| m) {
         return Err("a column of bullets or item numbers beside one of text is a list");
     }
-    if narrow_prose(rows, &printed, &edges, median) {
+    let extents: Vec<(f64, f64)> = columns.iter().map(|c| (c.0, c.1)).collect();
+    if narrow_prose(&extents, &printed, &edges, median) {
         return Err("its columns are lines of text set close together");
     }
     Ok(Grid { rows: cells, header: header(rows) })
 }
 
-/// Whether every gap between neighbouring cells of a row is under [`NARROW_GUTTER_EM`] font sizes
-/// and at least two columns' cells average more than [`NARROW_CELL_CHARS`] printed characters: lines
-/// of prose in columns, not cells.
-fn narrow_prose(rows: &[&Row], printed: &[usize], edges: &[Vec<(f64, f64)>], median: f64) -> bool {
+/// Whether every gutter between neighbouring columns, measured between the widest line of each, is
+/// under [`NARROW_GUTTER_EM`] font sizes and at least two columns' cells average more than
+/// [`NARROW_CELL_CHARS`] printed characters: lines of prose in columns, not cells. Short last lines
+/// of paragraphs do not widen a gutter.
+fn narrow_prose(extents: &[(f64, f64)], printed: &[usize], edges: &[Vec<(f64, f64)>], median: f64) -> bool {
     let limit = NARROW_GUTTER_EM * median;
-    let gaps_narrow = rows.iter().all(|r| r.chunks.windows(2).all(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| b.x0 - a.x1 < limit)));
+    let gaps_narrow = extents.windows(2).all(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| b.0 - a.1 < limit));
     gaps_narrow && printed.iter().zip(edges).filter(|&(&n, e)| n > NARROW_CELL_CHARS.saturating_mul(e.len())).count() >= 2
 }
 
@@ -650,6 +652,18 @@ mod tests {
         let (a, b, c) = ("the quick brown fox jumps over it", "a lazy dog sleeps by the old oak", "and then the rain came down hard");
         let xs = [72.0, 230.0, 388.0];
         let content: String = [700.0, 688.0, 676.0].iter().map(|&y| row("F1", y, &xs, &[a, b, c])).collect();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().and_then(|f| f.not_a_table), Some("its columns are lines of text set close together"));
+    }
+
+    #[test]
+    fn narrow_columns_with_short_last_lines_are_not_a_table() {
+        // Ragged lines in three columns with a gutter of 12 to 16 pt: a short last line leaves a
+        // wide gap in its own row, but the widest lines are what set the gutter.
+        let (a, b, c) = ("the quick brown fox jumps over it", "a lazy dog sleeps by the old oak", "and then the rain came down hard");
+        let (xs, short) = ([72.0, 230.0, 388.0], "and then rain");
+        let mut content: String = [700.0, 688.0].iter().map(|&y| row("F1", y, &xs, &[a, b, c])).collect();
+        content.push_str(&row("F1", 676.0, &xs, &[short, short, short]));
         let found = table_candidates(&page(&content, "")).unwrap();
         assert_eq!(found.first().and_then(|f| f.not_a_table), Some("its columns are lines of text set close together"));
     }
