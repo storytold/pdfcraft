@@ -1565,6 +1565,43 @@ fn pasting_pages_into_their_own_document_keeps_field_names() {
     assert!(doc.form.iter().all(|f| f.name == "Text1"), "{:?}", doc.form.iter().map(|f| &f.name).collect::<Vec<_>>());
 }
 
+/// Copying and pasting pages back into the same document — even every page of a 1-page PDF —
+/// never duplicates the document's attachments.
+#[test]
+fn pasting_pages_within_a_document_never_duplicates_attachments() {
+    let mut app = crate::control::new_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "single.pdf", None, form_pdf("Text1")).unwrap();
+    let id = app.views[0].id;
+    assert!(app.apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAttachment {
+            name: "notes.txt".into(),
+            bytes: b"hello".to_vec(),
+            description: None,
+            mime: Some("text/plain".into()),
+        }
+    ));
+    // Copy the only page of a 1-page PDF and paste back into the same document.
+    app.views[0].select_pages(&[0]);
+    assert!(app.execute(&ctx, "page.copy"));
+    assert!(app.execute(&ctx, "page.paste"));
+    let doc = app.session.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 2);
+    assert_eq!(doc.info.attachments.len(), 1, "pasting 1 of 1 page must not duplicate attachments");
+    assert!(doc.edit_notices.is_empty(), "{:?}", doc.edit_notices);
+
+    // Copy both pages (all pages of a multi-page PDF) and paste back into the same document.
+    app.views[0].select_pages(&[0, 1]);
+    assert!(app.execute(&ctx, "page.copy"));
+    assert!(app.execute(&ctx, "page.paste"));
+    let doc = app.session.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 4);
+    assert_eq!(doc.info.attachments.len(), 1, "pasting all pages must not duplicate attachments");
+    assert!(doc.edit_notices.is_empty(), "{:?}", doc.edit_notices);
+}
+
 fn texts_of(app: &PdfCraftApp, tab: usize) -> Vec<String> {
     let doc = app.session.get(app.views[tab].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
