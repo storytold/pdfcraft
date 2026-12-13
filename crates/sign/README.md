@@ -32,7 +32,9 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   responses and TSTInfo tokens (size-capped, imprint- and signature-checked). `sign_with_timestamp`
   attaches the TSA's token as an unsigned attribute over the signature value; the transport is
   the caller's (`TimestampAuthority` — this crate never opens a socket). Validation verifies
-  embedded tokens; when the TSA chains to the trust store it reports the trusted time in
+  embedded tokens; when the TSA is trusted for timestamps (`TrustStore::tsas`) or chains to a
+  root the user trusts (`TrustStore::certs`), and its certificate is issued for time stamping and
+  was valid when it stamped, it reports the trusted time in
   `SignatureInfo::timestamp_time`, which then anchors certificate-validity and revocation
   checks. An untrusted TSA's time is reported as an unverified timestamp and never used as the
   validation time (the signer's claimed time is). `timestamp::respond` is the TSA-side signer behind the
@@ -114,13 +116,26 @@ needs a prompt to open is listed and asks at signing (issue #179).
 - **Weak algorithms still validate, and say so.** SHA-1 and RIPEMD-160 signatures are common in
   documents signed years ago, so they validate (new signatures never use SHA-1), but the signature's
   details say that the algorithm is weak and shouldn't be relied on.
+- **Trust is the user's decision.** Only the user's own lists are trusted by default, each for one
+  thing: roots (`TrustStore::certs`), which vouch for what they may issue; signers
+  (`TrustStore::signers`), each trusting only the signatures made with exactly that certificate;
+  and timestamp authorities (`TrustStore::tsas`), each trusting only the timestamps it signs. A trust
+  list the user loads from a file (`sign_trust eu_trusted_list`, the EU Trusted Lists' qualified
+  CAs, say) is kept apart from them (`TrustStore::lists`), off until loaded, and named in
+  the details when it vouches. Nothing of the kind is embedded. A list vouches for signers, never
+  for a time-stamp authority: trusted time comes from the user's own roots and timestamp
+  authorities.
+- **Not Adobe's list.** Adobe's AATL is not used: Adobe-authored data outside the closed list in
+  AGENTS.md §1.1 needs the owner's explicit approval, and the EU Trusted Lists (and, planned, the
+  operating system's store) cover the same ground. A signer that chains only to an AATL root stays
+  "unknown" until the user trusts that root.
 - **Validation algorithms:** digests SHA-1, SHA-224/256/384/512, SHA-512/224, SHA-512/256,
   SHA3-224/256/384/512 and RIPEMD-160. RSA PKCS #1 v1.5 and RSASSA-PSS (the hash, MGF1 hash and
   salt length the signature declares), ECDSA on P-256, P-384, P-521, brainpoolP256r1, P384r1 and
   P512r1 (also BSI "plain" ECDSA), and Ed25519 (RFC 8419, over the signed attributes).
-  Signing: RSA, P-256, P-384 with SHA-256/384/512. The RSA padding checks and brainpoolP512r1 are
-  written here (`rsa_pad`, `ec512`) on `crypto-bigint`, because the typed APIs of the `rsa` crate
-  and RustCrypto don't cover them.
+  Signing: RSA, P-256, P-384 with SHA-256/384/512. Verification delegates to the existing pinned `craft-pkcs7` implementation, including
+  RSA padding checks and brainpoolP512r1 arithmetic. PdfCraft keeps its document trust policy,
+  platform signing and user-facing error/diagnostic vocabulary.
 
 Oracles: poppler's `pdfsig` reports our signatures valid; OpenSSL reads our `.p12` files and
 verifies our CMS; `tests/data/openssl-signed.pdf` is a signature OpenSSL made, which we validate.

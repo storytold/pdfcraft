@@ -4,9 +4,11 @@
 //! self-signed root) differs from its `certificate` (the signer); the click must trust the signer.
 
 use crate::support;
+use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::SignatureStatus;
+use pdfcraft_ui_egui::settings::{PdfCraftSettings, import_json};
 use pdfcraft_ui_egui::{PdfCraftApp, SignStep};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -30,14 +32,18 @@ fn dir() -> std::path::PathBuf {
 }
 
 fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("contract.pdf", None, FIXTURE.to_vec()).expect("opens");
-        app.set_option("left", "closed").unwrap();
-        app.export_dir_override = Some(dir.to_string_lossy().into_owned());
-        app.save_override = Some(dir.join("contract_signed.pdf").to_string_lossy().into_owned());
-        app
+    // The signed copy is saved where the pick answers: the test's own folder.
+    let files =
+        std::sync::Arc::new(craft::host::ScriptedFiles::answering((0..4).map(|_| craft::host::Picked::Paths(vec![dir.join("contract_signed.pdf")]))));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::app_with_files(files);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "contract.pdf", None, FIXTURE.to_vec()).expect("opens");
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app
+        }
     });
     h.run_steps(6);
     h
@@ -53,7 +59,7 @@ fn one_click_trust_stores_the_displayed_signer_not_the_embedded_root() {
     let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/chain.p12");
     let id = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap();
     let entry = h.state_mut().add_digital_id(p12, &id.certificate);
-    h.state_mut().start_signing(0, None, None, None);
+    h.start_signing(0, None, None, None);
     {
         let d = h.state_mut().sign_draft.as_mut().unwrap();
         d.selected = Some(entry);
@@ -77,8 +83,13 @@ fn one_click_trust_stores_the_displayed_signer_not_the_embedded_root() {
         (signer, root)
     };
 
-    // Expand the signature row and use the one-click trust button.
-    h.get_by_label_contains("Signed by").click();
+    // Open the signature row (a click picks it, Right opens a tree row) and use the one-click trust button.
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().is_some_and(|l| l.contains("Signed by")))
+        .next()
+        .expect("the signature's row")
+        .click();
+    h.run_steps(1);
+    h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
     h.get_by_label("Add to trusted certificates").click();
     h.run_steps(3);
@@ -95,32 +106,104 @@ fn one_click_trust_stores_the_displayed_signer_not_the_embedded_root() {
     assert_eq!(sig.status, SignatureStatus::Valid, "the trusted signer's own signature is valid");
 }
 
-/// Settings written before trust had a scope (#6758) kept one "trusted" list, filled by one-click
-/// trust. Its entries are read as trusted signers, never as roots; trust saved since keeps roots
-/// and signers apart.
+/// The certificate in `name` under the sign crate's test data.
+fn cert(name: &str) -> pdfcraft_engine::sign::Certificate {
+    let p12 = format!("{}/../sign/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
+    pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate
+}
+
+fn raws(c: &[pdfcraft_engine::sign::Certificate]) -> Vec<Vec<u8>> {
+    c.iter().map(|c| c.raw.clone()).collect()
+}
+
+/// The user's three lists: roots, signers, timestamp authorities.
+fn scopes(app: &PdfCraftApp) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    (raws(app.session.trusted_certificates()), raws(app.session.trusted_signers()), raws(app.session.trusted_tsas()))
+}
+
+fn app() -> PdfCraftApp {
+    let mut app = crate::control::new_app();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    app
+}
+
+/// Releases before scoped trust (#6758) kept one `trusted` list of roots, in 0.23's `config.toml`
+/// and in the older `app.ron`. From either source its entries become trusted signers, never roots,
+/// and a timestamp authority's certificate, which cannot sign, becomes a trusted timestamp
+/// authority, so its timestamps stay trusted time (#6774 review). Trust saved since keeps the three
+/// scopes apart and no longer writes the old list.
 #[test]
-fn trust_from_older_settings_is_read_as_signers_and_scopes_persist() {
-    let cert = |name: &str| {
-        let p12 = format!("{}/../sign/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
-        pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate
-    };
-    let (signer, root, tsa) = (cert("rsa-aes.p12"), cert("ec-p256.p12"), cert("ec-p384.p12"));
+fn trust_from_older_settings_is_migrated_by_scope_and_scopes_persist() {
     let pem = pdfcraft_engine::sign::x509::to_pem;
-    let mut old = PdfCraftApp::new();
-    old.restore(&serde_json::json!({ "trusted": [pem(&signer)] }).to_string());
-    assert!(old.session.trusted_certificates().is_empty(), "an old entry is not a root");
-    assert_eq!(old.session.trusted_signers().iter().map(|c| c.raw.clone()).collect::<Vec<_>>(), std::slice::from_ref(&signer.raw));
+    let (signer, root, tsa) = (cert("rsa-aes.p12"), cert("ec-p256.p12"), TestTsa::new().id.certificate);
+    let migrated = (vec![], vec![signer.raw.clone()], vec![tsa.raw.clone()]);
+    // 0.23's config.toml.
+    let mut config = PdfCraftSettings::default();
+    config.signature.trusted = Some(vec![pem(&signer), pem(&tsa)]);
+    let mut old = app();
+    old.apply_settings(&config);
+    assert_eq!(scopes(&old), migrated, "config.toml: no old entry is a root");
+    // The app.ron import.
+    let ron = serde_json::json!({ "trusted": [pem(&signer), pem(&tsa)] }).to_string();
+    let mut imported = app();
+    imported.apply_settings(&import_json(&ron).0);
+    assert_eq!(scopes(&imported), migrated, "app.ron: the same rule");
+
     old.trust_root(root.clone());
-    old.trust_tsa(tsa.clone());
-    let saved = old.persist();
-    let saved_json: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert!(saved_json.get("trusted").is_none(), "the unscoped list is no longer written");
-    let mut fresh = PdfCraftApp::new();
-    fresh.restore(&saved);
-    let raws = |c: &[pdfcraft_engine::sign::Certificate]| c.iter().map(|c| c.raw.clone()).collect::<Vec<_>>();
-    assert_eq!(raws(fresh.session.trusted_certificates()), std::slice::from_ref(&root.raw));
-    assert_eq!(raws(fresh.session.trusted_signers()), std::slice::from_ref(&signer.raw));
-    assert_eq!(raws(fresh.session.trusted_tsas()), std::slice::from_ref(&tsa.raw), "timestamp authorities persist apart (#6786)");
+    let saved = old.settings_snapshot();
+    assert_eq!(saved.signature.trusted, None, "the unscoped list is no longer written");
+    let mut fresh = app();
+    fresh.apply_settings(&saved);
+    assert_eq!(scopes(&fresh), (vec![root.raw.clone()], vec![signer.raw.clone()], vec![tsa.raw.clone()]), "each scope persists apart");
+}
+
+/// Both forms in one file: the scoped lists this release wrote, and a `trusted` list a 0.23 build
+/// wrote after a downgrade. Both are kept, the old entries migrated into the scoped lists, so
+/// going back and forth loses no trust and makes no old entry a root (#6774 review).
+#[test]
+fn old_and_scoped_trust_in_one_file_are_merged() {
+    let pem = pdfcraft_engine::sign::x509::to_pem;
+    let (signer, root, later) = (cert("rsa-aes.p12"), cert("ec-p256.p12"), cert("ec-p384.p12"));
+    let mut s = PdfCraftSettings::default();
+    s.signature.trusted_roots = Some(vec![pem(&root)]);
+    s.signature.trusted_signers = Some(vec![pem(&signer)]);
+    s.signature.trusted = Some(vec![pem(&later), pem(&signer)]);
+    let mut app = app();
+    app.apply_settings(&s);
+    assert_eq!(scopes(&app), (vec![root.raw.clone()], vec![signer.raw.clone(), later.raw.clone()], vec![]));
+}
+
+/// `config.toml` keeps keys it doesn't know. The old `trusted` key is known and written as nothing,
+/// so saving removes it from the file; a 0.23 build reading the file afterwards finds no old list
+/// to trust as roots (#6774 review).
+#[test]
+fn saving_removes_the_old_trust_list_from_config_toml() {
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+    let pem = pdfcraft_engine::sign::x509::to_pem;
+    let dir = dir();
+    let signer = cert("rsa-aes.p12");
+    let open = || SettingsStore::open_with(OpenOptions::<PdfCraftSettings>::new(Location::Dir(dir.clone()))).0;
+    let mut store = open();
+    let mut old = PdfCraftSettings::default();
+    old.signature.trusted = Some(vec![pem(&signer)]);
+    store.set(old);
+    store.flush().unwrap();
+    let file = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    let old_key = |text: &str| text.lines().any(|l| l.trim_start().starts_with("trusted =") || l.trim_start().starts_with("trusted="));
+    assert!(old_key(&file), "the 0.23 form is written: {file}");
+
+    let mut store = open();
+    let mut current = app();
+    current.apply_settings(store.get());
+    store.set(current.settings_snapshot());
+    store.flush().unwrap();
+    let file = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(!old_key(&file), "the old list is gone: {file}");
+    assert!(file.contains("trusted_signers"), "{file}");
+    let (again, _) = SettingsStore::open_with(OpenOptions::<PdfCraftSettings>::new(Location::Dir(dir.clone())));
+    let mut reread = app();
+    reread.apply_settings(again.get());
+    assert_eq!(scopes(&reread).1, vec![signer.raw.clone()], "the signer is still trusted");
 }
 
 /// A deterministic timestamp authority: a self-signed certificate issued for time stamping alone,
@@ -195,16 +278,16 @@ fn one_click_trust_on_a_document_timestamp_trusts_its_authority_for_timestamps()
     }
     base.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     let stamped = {
-        let mut app = PdfCraftApp::new();
-        app.open_bytes("contract.pdf", None, base).expect("opens");
+        let mut app = app();
+        app.open_bytes(&egui::Context::default(), "contract.pdf", None, base).expect("opens");
         let id = app.views[0].id;
         app.session.timestamp_document(id, &tsa, "D:20261006120000Z".into()).expect("stamps").to_vec()
     };
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("stamped.pdf", None, stamped.clone()).expect("opens");
-        app.set_option("left", "closed").unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app();
+        app.open_bytes(&egui::Context::default(), "stamped.pdf", None, stamped.clone()).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
         app.choose_right_panel(Some(pdfcraft_ui_egui::RightPanel::Signatures));
         app
     });
@@ -215,13 +298,18 @@ fn one_click_trust_on_a_document_timestamp_trusts_its_authority_for_timestamps()
     };
     assert_eq!(timestamp(&h).status, SignatureStatus::Unknown, "untrusted before the click");
 
-    h.get_by_label_contains("Signed by").click();
+    // Open the timestamp's row (a click picks it, Right opens a tree row) and use the one-click trust button.
+    h.query_all_by(|n| n.role() == egui::accesskit::Role::TreeItem && n.label().is_some_and(|l| l.contains("Signed by")))
+        .next()
+        .expect("the timestamp's row")
+        .click();
+    h.run_steps(1);
+    h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
     h.get_by_label("Add to trusted certificates").click();
     h.run_steps(3);
 
     let session = &h.state().session;
-    let raws = |c: &[pdfcraft_engine::sign::Certificate]| c.iter().map(|c| c.raw.clone()).collect::<Vec<_>>();
     assert_eq!(raws(session.trusted_tsas()), std::slice::from_ref(&tsa.id.certificate.raw), "trusted for timestamps");
     assert!(session.trusted_signers().is_empty(), "not as a signer");
     assert!(session.trusted_certificates().is_empty(), "not as a root");
