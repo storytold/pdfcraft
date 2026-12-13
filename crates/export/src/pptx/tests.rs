@@ -35,6 +35,8 @@ fn sample_page() -> Page {
                 color: [0.1, 0.2, 0.3],
                 rotation: 0.0,
                 space_around: [false; 2],
+                invisible: false,
+                font: String::new(),
             },
             Block {
                 text: "Revenue grew 25% year over year across all regions.".into(),
@@ -45,6 +47,8 @@ fn sample_page() -> Page {
                 color: [0.0; 3],
                 rotation: 0.0,
                 space_around: [false; 2],
+                invisible: false,
+                font: String::new(),
             },
             Block {
                 text: "Operational expenses remained flat.".into(),
@@ -55,6 +59,8 @@ fn sample_page() -> Page {
                 color: [0.0; 3],
                 rotation: 0.0,
                 space_around: [false; 2],
+                invisible: false,
+                font: String::new(),
             },
         ],
         images: vec![Image {
@@ -63,9 +69,10 @@ fn sample_page() -> Page {
             rect: [72.0, 150.0, 300.0, 300.0],
             size: [228.0, 150.0],
             rotation: 0.0,
+            flip: false,
         }],
         background: None,
-        rules: Vec::new(),
+        ..Page::default()
     }
 }
 
@@ -113,6 +120,25 @@ pub fn pptx_slide_has_title_body_and_images_in_order() {
     let rels_xml = part(&bytes, "ppt/slides/_rels/slide1.xml.rels");
     assert!(rels_xml.contains("Target=\"../media/image1.png\""));
     assert!(rels_xml.contains("Target=\"../slideLayouts/slideLayout1.xml\""));
+}
+
+#[test]
+fn review_quarter_turned_pictures_keep_their_frame_and_mirror() {
+    for (angle, mirror, clockwise) in [(90.0, false, 270), (-90.0, true, 90)] {
+        let mut page = sample_page();
+        let image = &mut page.images[0];
+        image.rotation = angle;
+        image.flip = mirror;
+        image.rect = [0.0, 0.0, image.size[1], image.size[0]];
+        let [w, h] = image.size;
+        let slide = xml(&part(&pptx(&[page], "Scan"), "ppt/slides/slide1.xml"));
+        let transform = slide.find("p:pic").unwrap().find("a:xfrm").unwrap();
+        assert_eq!(transform.attr_u32("rot"), Some(clockwise * 60_000));
+        assert_eq!(transform.attr("flipV") == Some("1"), mirror);
+        let extent = transform.find("a:ext").unwrap();
+        assert_eq!(extent.attr_u32("cx"), Some((w * 12700.0) as u32));
+        assert_eq!(extent.attr_u32("cy"), Some((h * 12700.0) as u32));
+    }
 }
 
 #[test]
@@ -183,6 +209,8 @@ fn pptx_package_parts_are_complete_and_consistent() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        invisible: false,
+        font: String::new(),
     };
     let table_page = Page {
         width: 612.0,
@@ -197,7 +225,7 @@ fn pptx_package_parts_are_complete_and_consistent() {
         ],
         images: Vec::new(),
         background: None,
-        rules: Vec::new(),
+        ..Page::default()
     };
     let bytes = pptx(&[sample_page(), table_page], "Two");
     let parts = entries(&bytes);
@@ -286,6 +314,8 @@ fn hostile_sizes_do_not_overflow_the_slide_position() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        invisible: false,
+        font: String::new(),
     };
     let mut blocks = vec![huge("Title", f64::MAX, 500.0)];
     for k in 0..40 {
@@ -300,9 +330,10 @@ fn hostile_sizes_do_not_overflow_the_slide_position() {
             rect: [0.0, -1e300, 1e-300, 1e300 - k as f64],
             size: [1.0, 1.0],
             rotation: 0.0,
+            flip: k % 2 == 1,
         })
         .collect();
-    let p = Page { width: f64::MAX, height: f64::NAN, blocks, images, background: None, rules: Vec::new() };
+    let p = Page { width: f64::MAX, height: f64::NAN, blocks, images, ..Page::default() };
     let bytes = pptx(&[p], "Hostile");
     let slide = part(&bytes, "ppt/slides/slide1.xml");
     assert!(slide.contains("Title") && slide.contains("<p:pic>"), "the slide is still written");
@@ -357,6 +388,8 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
         color: [0.0; 3],
         rotation: 0.0,
         space_around: [false; 2],
+        invisible: false,
+        font: String::new(),
     };
     let p = Page {
         width: 720.0,
@@ -372,6 +405,8 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
                 color: [0.0; 3],
                 rotation: 0.0,
                 space_around: [false; 2],
+                invisible: false,
+                font: String::new(),
             },
             // Table where one cell has a very large number (e.g. 36 pt callout in the table)
             cell("Metric", 72.0, 400.0, 100.0, 12.0),
@@ -383,7 +418,7 @@ fn pptx_table_cell_with_largest_font_stays_in_table_and_not_in_title() {
         ],
         images: Vec::new(),
         background: None,
-        rules: Vec::new(),
+        ..Page::default()
     };
     let bytes = pptx(&[p], "Table Check");
     let slide_xml = part(&bytes, "ppt/slides/slide1.xml");
