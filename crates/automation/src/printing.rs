@@ -1,6 +1,7 @@
 //! Printing tools: list printers, and print (or save the print-ready PDF) with Acrobat's Print
 //! dialog options.
 
+use pdfcraft_engine::PrinterMarks;
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Layout, Orientation, PAPERS, PageOrder, SizeMode, Subset, spool};
 use serde_json::{Value, json};
 
@@ -41,9 +42,75 @@ fn printer_in(printers: Vec<spool::Printer>, printer: &str) -> Option<spool::Pri
     printers.into_iter().find(|p| if printer == "default" { p.default } else { p.name == printer })
 }
 
+/// What `doc_print`'s `marks` may name.
+const MARK_NAMES: &str = "marks must be a list of all, trim, bleed, registration, color_bars and page_info";
+
+/// `doc_print`'s `marks` and `marks_weight`: the printer's marks to print around each page, or
+/// `None` when none are asked for. The information line names the document (`name`) and the
+/// date (`today`, year, month, day).
+fn printer_marks(a: &Args, layout: &Layout, name: &str, (y, m, d): (i64, u32, u32)) -> Result<Option<PrinterMarks>> {
+    let Some(asked) = a.get("marks") else {
+        return if a.get("marks_weight").is_some() { Err(bad("marks_weight needs marks")) } else { Ok(None) };
+    };
+    let names = asked.as_array().filter(|names| !names.is_empty()).ok_or_else(|| bad(MARK_NAMES))?;
+    let mut marks = PrinterMarks {
+        trim: false,
+        bleed: false,
+        registration: false,
+        color_bars: false,
+        page_info: false,
+        label: name.to_string(),
+        date: format!("{y:04}-{m:02}-{d:02}"),
+        ..PrinterMarks::default()
+    };
+    for mark in names {
+        match mark.as_str() {
+            Some("all") => (marks.trim, marks.bleed, marks.registration, marks.color_bars, marks.page_info) = (true, true, true, true, true),
+            Some("trim") => marks.trim = true,
+            Some("bleed") => marks.bleed = true,
+            Some("registration") => marks.registration = true,
+            Some("color_bars") => marks.color_bars = true,
+            Some("page_info") => marks.page_info = true,
+            _ => return Err(bad(MARK_NAMES)),
+        }
+    }
+    marks.line_weight = a.opt_num("marks_weight")?.unwrap_or(0.25);
+    if !PrinterMarks::WEIGHTS.contains(&marks.line_weight) {
+        return Err(bad(format!("marks_weight must be from {} to {} points", PrinterMarks::WEIGHTS.start(), PrinterMarks::WEIGHTS.end())));
+    }
+    if !matches!(layout, Layout::Size(_)) {
+        return Err(bad("printer marks print one page a sheet: use layout fit, actual, shrink or custom"));
+    }
+    Ok(Some(marks))
+}
+
 /// An invalid-arguments error saying `m`.
 fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
+}
+
+/// `doc_print`'s `paper`, by its name or a short form ("Letter", "ARCH D"), as its `PAPERS`
+/// index and size; US Letter when none is given.
+///
+/// `pub(crate)` so Create answers the same names as Print: `doc_create` takes a `page_size` that
+/// may be a paper name, and a second copy of this table would drift from this one.
+pub(crate) fn paper_named(name: Option<&str>) -> Result<(usize, (f64, f64))> {
+    let mut papers = PAPERS.iter().enumerate();
+    let found = match name {
+        None => papers.next(),
+        Some(p) => papers.find(|(_, (n, _))| {
+            n.eq_ignore_ascii_case(p)
+                || n.replace("US ", "").eq_ignore_ascii_case(p)
+                || n.split(" (").next().is_some_and(|name| name.eq_ignore_ascii_case(p))
+        }),
+    };
+    found.map(|(index, (_, size))| (index, *size)).ok_or_else(|| {
+        bad(format!(
+            "unknown paper {:?}; choose one of {}",
+            name.unwrap_or_default(),
+            PAPERS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
+        ))
+    })
 }
 
 /// Parse explicit custom dimensions like "300x500", "300 x 500", "300x500 pt", "300pt x 500pt", "Custom.300x500".
@@ -111,7 +178,8 @@ fn resolve_paper(name: Option<&str>, printer: Option<&str>) -> Result<((f64, f64
 /// naming none got (A4 under Letter sheets on the queue in #3752), and tells CUPS which way the
 /// laid-out `sheets` run, as the Print dialog does (#2713): an orientation the caller chose in
 /// `options` stands. It asks the driver for grayscale only when the pages aren't grey pictures
-/// already ([`print::driver_needs_grayscale`]).
+/// already ([`print::driver_needs_grayscale`]). Any caller-supplied `media` option (case-insensitive)
+/// is replaced by the laid-out paper's media.
 fn spool_job(
     a: &Args,
     printer: &str,
@@ -143,7 +211,10 @@ fn spool_job(
         grey_pages: false,
         title,
         options: {
-            let mut options: Vec<(String, String)> = options.into_iter().chain(media.map(|m| ("media".to_string(), m.to_string()))).collect();
+            let mut options: Vec<(String, String)> = options.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("media")).collect();
+            if let Some(m) = media {
+                options.push(("media".to_string(), m.to_string()));
+            }
             print::add_cups_orientation(&mut options, sheets);
             options
         },
@@ -302,6 +373,7 @@ impl Automation {
             },
             l => Layout::Size(print::names::parse_size_mode(l, 100.0).ok_or_else(|| bad(format!("unknown layout {l:?}")))?),
         };
+        let marks = printer_marks(a, &layout, &self.doc(a)?.name, self.session.today())?;
         let printer = a.opt_str("printer")?;
         // The printer whose driver a booklet's both sides were decided for. The job goes to it by
         // name, so "default" can't become another printer while the document is rendered. The
@@ -355,6 +427,19 @@ impl Automation {
         } else {
             None
         };
+        if marks.is_some() && raster.is_some() {
+            return Err(bad("printer marks print with the pages as they are: leave out as_image and color_management app"));
+        }
+        // A document that allows only low-resolution printing is later forced to print as
+        // pictures in Session::print_pdf_marked. Refuse marks here, before Will Print runs
+        // and could change the document for a print that then fails. A document that allows
+        // no printing gets the engine's permission error instead.
+        let doc = self.doc(a)?;
+        if marks.is_some() && doc.allows_printing() && doc.permissions().is_some_and(|p| !p.print_high_quality()) {
+            return Err(bad(
+                "printer marks print with the pages as they are, not as pictures: a document that allows only low-resolution printing always prints as pictures",
+            ));
+        }
         let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
         // Print a selected area: points from the top-left of the displayed page, as other tools
         // take rectangles; the print crate takes it y up.
@@ -366,8 +451,12 @@ impl Automation {
                 Some([r[0].min(r[2]), h - r[1].max(r[3]), r[0].max(r[2]), h - r[1].min(r[3])])
             }
         };
+        if marks.is_some() && area.is_some() {
+            return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
+        }
         let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
-        let laid_out = print::layout(&sizes, &settings).map_err(|e| bad(e.to_string()))?;
+        let allows = self.doc(a)?.allows_printing();
+        let laid_out = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
         let sheets = laid_out.len();
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.
@@ -393,7 +482,7 @@ impl Automation {
         } else {
             Default::default()
         };
-        let bytes = self.session.print_pdf(id, &settings).map_err(failed)?;
+        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(failed)?;
         let mut out = json!({ "sheets": sheets, "pages": settings.pages.len(), "bytes": bytes.len() });
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =
@@ -416,6 +505,25 @@ impl Automation {
             }
         }
         Ok(out)
+    }
+
+    /// The sheets `settings` lay the pages of `id` (displayed `sizes`) out on, as the print
+    /// copy has them: with `marks`, the pages are measured on a scratch copy the marks widen, so a
+    /// page the marks turn landscape lays out, and is spooled, as a landscape sheet. Marks that
+    /// would widen a page past the largest page a PDF can have fail here, before the Will Print
+    /// actions run and could change the document for a print that then fails.
+    fn printed_sheets(
+        &self,
+        id: pdfcraft_engine::DocId,
+        sizes: &[(f64, f64)],
+        settings: &print::Settings,
+        marks: Option<&PrinterMarks>,
+    ) -> Result<Vec<print::Sheet>> {
+        let marked = match marks {
+            Some(m) => Some(self.session.check_printer_marks(id, &settings.pages, m).map_err(failed)?),
+            None => None,
+        };
+        print::layout(marked.as_deref().unwrap_or(sizes), settings).map_err(|e| bad(e.to_string()))
     }
 }
 
@@ -511,6 +619,49 @@ mod tests {
         assert_eq!(job(json!({ "options": { "orientation-requested": "5" } }), &landscape), [chosen, media], "the caller's own choice, once");
     }
 
+    /// #7158: a page shown portrait (crop box 400 x 600) inside a landscape media box. The
+    /// marks need room above and below it, so the print copy's page grows to the media box's
+    /// width and 72 points taller: 800 x 672, landscape. The job to a printer follows the marked
+    /// sheet, not the page as the document shows it.
+    #[test]
+    fn marks_that_turn_a_page_landscape_turn_its_printer_job_too() {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /CropBox [200 0 600 600] >>",
+        ];
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 4\n0000000000 65535 f \n");
+        for o in offsets {
+            pdf.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
+        let mut a = Automation::new();
+        let id = a.session.open("tall.pdf", None, std::sync::Arc::new(pdf.into_bytes()), None).unwrap();
+        let sizes = [(400.0, 600.0)];
+        let settings = print::Settings { pages: vec![0], ..Default::default() };
+        let marks = PrinterMarks { color_bars: false, page_info: false, bleed: false, ..PrinterMarks::default() };
+        let unmarked = a.printed_sheets(id, &sizes, &settings, None).unwrap();
+        assert_eq!(print::cups_orientation(&unmarked), None, "the page itself prints portrait");
+        let marked = a.printed_sheets(id, &sizes, &settings, Some(&marks)).unwrap();
+        let landscape = ("orientation-requested".to_string(), "4".to_string());
+        assert_eq!(
+            print::cups_orientation(&marked),
+            Some(landscape.clone()),
+            "the marked sheet runs landscape: {:?}",
+            marked.first().map(|s| s.size)
+        );
+        let job = spool_job(&Args(&json!({})), "Office", "tall.pdf".into(), None, Some("Letter"), None, &marked).unwrap();
+        let media = ("media".to_string(), "Letter".to_string());
+        assert_eq!(job.options, if cfg!(windows) { vec![media] } else { vec![media, landscape] });
+    }
+
     /// #3752: `doc_print` to a printer sent no paper, so the queue's default paper stood in for
     /// the one the sheets were laid out on (A4 under Letter sheets on the report's queue).
     #[test]
@@ -580,5 +731,27 @@ mod tests {
         for spec in ["0x0mm", "-5x10cm", "5x-10cm", "10x15"] {
             assert_eq!(paper_size(spec), None, "{spec}");
         }
+    }
+
+    /// A user-supplied `media` option must not reach the spooler alongside the
+    /// laid-out paper's own `media` option: the job carries exactly one `media`
+    /// entry, and it is the paper the sheets were laid out on.
+    #[test]
+    fn spool_job_does_not_duplicate_media_option() {
+        let index = 0; // US Letter
+        let media_name = print::cups_media(index).unwrap();
+        let job = spool_job(
+            &Args(&json!({ "options": { "InputSlot": "Tray3", "media": "A4" } })),
+            "Office",
+            "a.pdf".into(),
+            None,
+            Some(media_name),
+            None,
+            &[],
+        )
+        .unwrap();
+        let media: Vec<&(String, String)> = job.options.iter().filter(|(k, _)| k == "media").collect();
+        assert_eq!(media, [print::media_option(index).as_ref().unwrap()]);
+        assert!(job.options.contains(&("InputSlot".to_string(), "Tray3".to_string())));
     }
 }
