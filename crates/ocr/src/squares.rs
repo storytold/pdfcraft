@@ -53,7 +53,9 @@
 //! bars or bowl, a label's stem glued to a side leaves a corner open, and a stem shorter than
 //! the side is missing under the top stroke. The shadow goes with the frame. The top's
 //! thickness is the frame's own and the left side carries no shadow, so a bold glyph's stem
-//! flush with the left side is deep ink still. A shadow that starts below the top corner or
+//! flush with the left side is deep ink still; a bold stem flush with the right side and as
+//! tall as the inside, or a reversed L in the bottom-right corner, is the shadowed box's own
+//! shape and goes with the frame, an accepted exposure. A shadow that starts below the top corner or
 //! right of the left one, as the classic glyph draws its offset shadow, is no band from corner
 //! to corner, and that box is left as it is.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
@@ -440,8 +442,8 @@ impl Page<'_> {
     /// The deep ink against a square's sides that is a side's own thickening and not a glyph
     /// the frame runs through: the shadow of a shadowed checkbox glyph (a thick right and
     /// bottom edge, or top and right, over a thin frame) where it is thicker than the frame's
-    /// rim. Along a side, over every row between the top and bottom strokes (every column
-    /// between the left and right sides, for the top and bottom), ink runs inward from the
+    /// rim. Along the right side, over every row between the top and bottom strokes (along the
+    /// bottom, every column between the left and right sides), ink runs inward from the
     /// rim's inner edge to the same depth to within [`RAGGED`], the [`RAGGED`] rows at each
     /// end excepted as ragged corners and the rows beyond them at the far end allowed deeper
     /// where this side's shadow runs into the other's, over no more than that side's own
@@ -454,9 +456,13 @@ impl Page<'_> {
     /// glyph in its middle half, [`Page::frames_a_glyph`]), where a side's thickening is the
     /// same from corner to corner. Only the right side and the bottom carry a shadow, the
     /// sides the glyphs in use thicken: the top's thickness is the frame's own, measured as
-    /// `thick`, and a bold glyph's stem flush with the left side, with its bar flush with the
-    /// bottom, would be two bands otherwise, each excusing the other at the corner. The band's
-    /// depth is the median over its rows. Measured on
+    /// `thick`, and a bold stem flush with the left side is a glyph. The exposure this leaves
+    /// is the glyph that is the shadowed box's own shape: a bold stem flush with the right
+    /// side and as tall as the inside (a sans-serif I or l), or a reversed L in the corner,
+    /// its bar flush with the bottom, goes with the frame, where before it was kept; it is
+    /// accepted, since nothing in the pixels tells the two apart, and it needs the stem flush
+    /// and full height (datum letters skip I under ASME Y14.5). The band's depth is the
+    /// median over its rows. Measured on
     /// Wilboc85's CERFA scan at 300 dpi (#9600): a 5 px right edge over a top measured at 2 px
     /// (a rim of 4) ran 16 deep pixels, one deep, down all 16 rows of the side's inner length,
     /// every one upright, and the glyph rule took them for a digit's stem.
@@ -464,17 +470,15 @@ impl Page<'_> {
         let (w, h) = (square.x1 - square.x0, square.y1 - square.y0);
         let thick = square.thick;
         let (inner_w, inner_h) = (w.saturating_sub(2 * rim), h.saturating_sub(2 * rim));
-        // Side `i` (top, bottom, left, right): the pixel `d` deep from the rim's inner edge, `a`
-        // along the side from the first row (column) past the stroke at its start.
+        // Side `i` (0 the bottom, 1 the right side): the pixel `d` deep from the rim's inner
+        // edge, `a` along the side from the first column (row) past the stroke at its start.
         let at = |i: usize, a: usize, d: usize| match i {
-            0 => (square.x0 + thick + a, square.y0 + rim + d),
-            1 => (square.x0 + thick + a, square.y1 - 1 - rim - d),
-            2 => (square.x0 + rim + d, square.y0 + thick + a),
+            0 => (square.x0 + thick + a, square.y1 - 1 - rim - d),
             _ => (square.x1 - 1 - rim - d, square.y0 + thick + a),
         };
-        let depths: Vec<Vec<usize>> = (0..4)
+        let depths: Vec<Vec<usize>> = (0..2)
             .map(|i| {
-                let (along, across) = if i < 2 { (w.saturating_sub(2 * thick), inner_h) } else { (h.saturating_sub(2 * thick), inner_w) };
+                let (along, across) = if i == 0 { (w.saturating_sub(2 * thick), inner_h) } else { (h.saturating_sub(2 * thick), inner_w) };
                 (0..along)
                     .map(|a| {
                         (0..across)
@@ -494,22 +498,20 @@ impl Page<'_> {
             let outer = 0..=RAGGED;
             let stroke = |len: usize| if k == 0 { 0..thick.min(len) } else { len.saturating_sub(thick)..len };
             match i {
-                0 => stroke(w).all(|c| outer.clone().any(|r| self.ink(square.x0 + c, square.y0 + r))),
-                1 => stroke(w).all(|c| outer.clone().any(|r| self.ink(square.x0 + c, square.y1 - 1 - r))),
-                2 => stroke(h).all(|r| outer.clone().any(|c| self.ink(square.x0 + c, square.y0 + r))),
+                0 => stroke(w).all(|c| outer.clone().any(|r| self.ink(square.x0 + c, square.y1 - 1 - r))),
                 _ => stroke(h).all(|r| outer.clone().any(|c| self.ink(square.x1 - 1 - c, square.y0 + r))),
             }
         };
         let mut out = std::collections::HashSet::new();
-        // The bottom (1) and the right side (3); a side's far end is where it meets the other.
-        for (i, other) in [(1, 3), (3, 1)] {
-            let (rows, depth) = (&depths[i], band[i]);
+        // A side's far end is the corner where it meets the other side.
+        for (i, rows) in depths.iter().enumerate() {
+            let (depth, other) = (band[i], band[1 - i]);
             if depth == 0 || !solid_corner(i, 0) || !solid_corner(i, 1) {
                 continue;
             }
             let uniform = rows.iter().enumerate().all(|(a, &d)| {
                 let from_end = rows.len() - 1 - a;
-                a < RAGGED || from_end < RAGGED || (d > 0 && d.abs_diff(depth) <= RAGGED) || (d >= depth && from_end < band[other] + RAGGED)
+                a < RAGGED || from_end < RAGGED || (d > 0 && d.abs_diff(depth) <= RAGGED) || (d >= depth && from_end < other + RAGGED)
             });
             if !uniform {
                 continue;
@@ -596,11 +598,15 @@ impl Page<'_> {
             return None;
         }
         // The sides: the ink running down the stroke's columns at each end of the run, from
-        // the top (the band is wider than the taper the walk allows for).
+        // the run's own row, plus the rows walked up to the top. A walked-to top row may lack
+        // a fifth of the run at one end (the taper, or a faint corner on a plain square whose
+        // first full row lies below it), more than the band of columns probed, so the run,
+        // which has ink at both ends, is where the probe starts, as it was before the walk.
         let reach = limits.max_side + RAGGED + 1;
         let band = (thick + RAGGED).min(len / 2).max(1);
-        let left = self.ink_down_band(x0, x0 + band, top, reach);
-        let right = self.ink_down_band(x1 - band, x1, top, reach);
+        let up = y - top;
+        let left = self.ink_down_band(x0, x0 + band, y, reach.saturating_sub(up)) + up;
+        let right = self.ink_down_band(x1 - band, x1, y, reach.saturating_sub(up)) + up;
         let side = left.min(right);
         let square = |a: usize, b: usize| a * SQUARE.1 >= b * SQUARE.0 && b * SQUARE.1 >= a * SQUARE.0;
         if side < limits.min_side || side > limits.max_side || !square(side, len) || left.abs_diff(right) > thick + RAGGED {
@@ -1205,11 +1211,11 @@ mod tests {
     }
 
     /// A bold L in a tight frame, its stem flush with the left side and its bar flush with the
-    /// bottom, both a pixel deeper than the rim: each would be a band of the same depth from
-    /// corner to corner if the left side and the bottom could both carry a shadow, the bar's
-    /// rows excusing the stem's band at its corner and the stem's columns the bar's, and the
-    /// glyph would go with the frame. The left side carries no shadow, so the stem is deep ink
-    /// and the square is kept, as it was at 46bc21b21.
+    /// bottom, both a pixel deeper than the rim: the bottom's band is deeper where the stem
+    /// stands on it, a start the corner exception does not excuse (only the far end, where the
+    /// bottom meets the right side, is), so the bar is deep ink and the square is kept, as it
+    /// was at 46bc21b21. With a corner exception at both ends, the stem's columns excused the
+    /// bar's band and the bar's rows the stem's, and the glyph went with the frame.
     #[test]
     fn a_bold_l_flush_with_the_left_side_and_the_bottom_is_kept() {
         let mut img = page(100, 100, 255);
@@ -1217,6 +1223,40 @@ mod tests {
         fill(&mut img, 20, 30, 5, 30, 0);
         fill(&mut img, 20, 55, 30, 5, 0);
         assert!(erase_squares(&img.0, 100, 100, 1, WORD).is_none(), "the framed L is a glyph");
+    }
+
+    /// A bold stem flush with a side and as tall as the inside, a pixel deeper than the rim.
+    /// Flush with the left side it is a glyph and the square is kept: the left side carries no
+    /// shadow. Flush with the right side it is the shadowed box's own shape, a right edge
+    /// thicker than the rim from corner to corner, and goes with the frame: the accepted
+    /// exposure (`Page::shadows`), where 46bc21b21 kept it as a glyph.
+    #[test]
+    fn a_bold_stem_flush_with_the_left_side_is_a_glyph_and_flush_with_the_right_a_shadow() {
+        let mut img = page(100, 100, 255);
+        hollow(&mut img, 20, 30, 30, 2);
+        fill(&mut img, 20, 30, 5, 30, 0);
+        assert!(erase_squares(&img.0, 100, 100, 1, WORD).is_none(), "the stem flush left is a glyph");
+        let mut img = page(100, 100, 255);
+        hollow(&mut img, 20, 30, 30, 2);
+        fill(&mut img, 45, 30, 5, 30, 0);
+        let out = erased(&img, WORD).expect("the stem flush right is the frame's shadow");
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 0);
+    }
+
+    /// A plain 2 px square whose top row lacks its left five columns at a faint corner: the
+    /// first run long enough lies on the second row, and the row above it is 83 % ink over
+    /// the run and runs no further, so the walk takes it for the top. The sides are probed
+    /// from the run's own row, which has ink at both ends, plus the rows walked: probed from
+    /// the walked-to row, the band of columns under the run's left end (`thick` + `RAGGED`,
+    /// 4 px) found paper there and the box was missed, where 46bc21b21 found it.
+    #[test]
+    fn a_box_whose_top_row_is_short_at_a_corner_is_found_from_the_run_below() {
+        let mut img = page(100, 100, 255);
+        hollow(&mut img, 20, 30, 30, 2);
+        fill(&mut img, 20, 30, 5, 1, 255);
+        let e = erase_squares(&img.0, 100, 100, 1, WORD).expect("the faint-cornered box is a checkbox");
+        assert_eq!(e.squares.len(), 1);
+        assert_eq!(ink_in(&(e.pixels, 100, 100), 10, 20, 60, 70), 0, "the box, its short top row included");
     }
 
     /// A checkbox glued under a horizontal rule: the rule's rows are ink over the whole top

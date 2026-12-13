@@ -90,7 +90,9 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   thicker than the frame's rim is the frame's own shadow, not a glyph, when its deep ink runs
   to the same depth from corner to corner with the side solid at both corners and nothing
   leaving it (a glyph's stem is left by its bars, a glued label stem leaves a corner open, a
-  bold stem flush with the left side is deep ink still), and goes with the frame. A shadow
+  bold stem flush with the left side is deep ink still), and goes with the frame; a bold stem
+  flush with the right side and as tall as the inside, or a reversed L in the bottom-right
+  corner, is that shape itself and goes with the frame, an accepted exposure. A shadow
   that starts below the top corner or right of the left one, as the classic glyph draws its
   offset shadow, is no band from corner to corner, and that box is left as it is. The page
   itself is untouched; the square's state (empty or ticked) is not yet reported.
