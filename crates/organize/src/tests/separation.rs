@@ -205,3 +205,14 @@ fn a_copied_plate_is_a_set_of_its_own() {
     assert_eq!(members(&out, 0), Some(vec![Some(0)]));
     assert_eq!(members(&out, 1), Some(vec![Some(1)]));
 }
+
+#[test]
+fn a_page_listed_under_two_accepted_generations_is_one_page_and_its_repeat_lists_itself() {
+    // Object 3's header says generation 1 and the tree names it as both `3 0 R` and `3 1 R`.
+    let mut objects = plate_objects(false);
+    objects[1] = objects[1].replace("[3 0 R", "[3 0 R 3 1 R");
+    let doc = with_header_generation(&objects, 3);
+    let out = full_roundtrip(&extract_pages(&doc, &[0, 1]).unwrap());
+    assert_eq!(members(&out, 0), Some(vec![Some(0)]));
+    assert_eq!(members(&out, 1), Some(vec![Some(1)]), "the repeated copy lists itself only");
+}

@@ -227,6 +227,7 @@ fn import_pages_mapped(
         .iter()
         .map(|&i| {
             let (page, inherited) = &source[i];
+            let page = &crate::separation::canonical_page(src, *page);
             let new = match copier.pages.get(page) {
                 Some(n) => *n, // the same page requested twice gets a second copy below
                 None => dst.add(Object::Null),

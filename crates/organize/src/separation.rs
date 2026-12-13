@@ -17,6 +17,12 @@ fn aliases(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
     if accepted.contains(&r.generation) { accepted.into_iter().map(|g| ObjRef::new(r.num, g)).collect() } else { Vec::new() }
 }
 
+/// The one reference that stands for every alias of the page `r` names, so a page listed under two
+/// accepted generations is recognised as one page. `r` itself when it names no accepted page.
+pub(crate) fn canonical_page(doc: &Document, r: ObjRef) -> ObjRef {
+    aliases(doc, r).into_iter().min_by_key(|a| a.generation).unwrap_or(r)
+}
+
 /// After the `gone` pages leave `doc`, the separation lists of the pages that stay drop them.
 /// A list that named none of them is left as it is, and so is one that is not an array.
 pub(crate) fn drop_deleted_plates(doc: &mut Document, kept: &[ObjRef], gone: &[ObjRef]) -> Result<(), OrganizeError> {
