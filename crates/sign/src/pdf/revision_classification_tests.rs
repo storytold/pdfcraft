@@ -728,6 +728,9 @@ fn a_value_many_widgets_inherit_is_compared_once() {
 /// whose annotation shows on the page (an area and an appearance) is no timestamp, whatever its
 /// `/Subtype` says: none, another kind of annotation, or `/Widget` written as a reference. A
 /// no-changes certification refuses each; the same field with no area is a timestamp it permits.
+/// A timestamp standing alone is no annotation or field either: one that is also a visible stamp,
+/// an attachment or a text field, or that a page or the form lists, is no timestamp, so P=1 and
+/// P=2 refuse what lists it.
 #[test]
 fn a_visible_timestamp_field_breaks_a_no_changes_certification_whatever_its_subtype() {
     let signed = File::new().revision(&[
@@ -768,12 +771,86 @@ fn a_visible_timestamp_field_breaks_a_no_changes_certification_whatever_its_subt
         let verdict = verdict(&stamped(subtype, "[0 0 0 0]").open(), signed.open(), Some(1));
         assert_eq!(verdict, Modification::Allowed(vec![super::kind::SIGNATURE]), "{subtype:?} hidden");
     }
+    // The timestamp alone (6), with `extra` keys, listed by page 4 and the form as given.
+    let standalone = |extra: &str, annots: &str, fields: &str| {
+        let with_range = |a: usize, b: usize, c: usize| {
+            let stamp = format!("<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> {extra} >>");
+            let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>");
+            signed.clone().revision(&[
+                (1, Row::Obj(0, 0, &catalog)),
+                (4, Row::Obj(0, 0, &page(annots))),
+                (6, Row::Obj(0, 0, &stamp)),
+                (8, Row::Obj(0, 0, &appearance)),
+                (10, Row::Obj(0, 0, "<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream")),
+            ])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    let (listed, unlisted) = ("/Annots [6 0 R]", "/Annots []");
+    let attachment = "/Subtype /FileAttachment /Rect [0 0 20 20] /P 4 0 R /FS << /Type /Filespec /F (a.txt) /EF << /F 10 0 R >> >>";
+    let text = "/Subtype /Widget /FT /Tx /T (Text) /V (Eve) /Rect [0 0 300 300] /AP << /N 8 0 R >> /P 4 0 R";
+    for (what, extra, annots, fields, p) in [
+        ("a visible stamp", "/Subtype /Stamp /Rect [0 0 300 300] /AP << /N 8 0 R >> /P 4 0 R", listed, "5 0 R", 1),
+        ("a visible stamp listed nowhere", "/Subtype /Stamp /Rect [0 0 300 300] /AP << /N 8 0 R >> /P 4 0 R", unlisted, "5 0 R", 1),
+        ("an attachment", attachment, listed, "5 0 R", 2),
+        ("a text field", text, listed, "5 0 R 6 0 R", 2),
+        ("a bare timestamp a page lists", "", listed, "5 0 R", 1),
+        ("a bare timestamp the form lists", "", unlisted, "5 0 R 6 0 R", 1),
+    ] {
+        let verdict = verdict(&standalone(extra, annots, fields).open(), signed.open(), Some(p));
+        assert!(matches!(verdict, Modification::Disallowed(_)), "{what}, P={p}: {verdict:?}");
+    }
+    // Listed nowhere, it is a timestamp.
+    let verdict = verdict(&standalone("", unlisted, "5 0 R").open(), signed.open(), Some(1));
+    assert!(matches!(verdict, Modification::Allowed(_)), "a bare timestamp: {verdict:?}");
+}
+
+/// From review on #7041: a signature field's annotation is a widget. A field that gains a
+/// signature but is an attachment or a screen annotation brings content no signature widget can
+/// carry, so a P=2 certification refuses it; the same field as a widget is signing.
+#[test]
+fn a_signature_field_of_another_annotation_kind_is_not_signing() {
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots [5 0 R]"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+        (5, Row::Obj(0, 0, TEXT_FIELD)),
+    ]);
+    let signing = |kind: &str| {
+        let field = format!("<< /Type /Annot {kind} /FT /Sig /T (S2) /V 7 0 R /Rect [20 60 40 80] /P 4 0 R >>");
+        let with_range = |a: usize, b: usize, c: usize| {
+            let value = format!(
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> >>"
+            );
+            signed.clone().revision(&[
+                (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /SigFlags 3 >> >>")),
+                (4, Row::Obj(0, 0, &page("/Annots [6 0 R]"))),
+                (6, Row::Obj(0, 0, &field)),
+                (7, Row::Obj(0, 0, &value)),
+                (10, Row::Obj(0, 0, "<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream")),
+            ])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    let widget = verdict(&signing("/Subtype /Widget").open(), signed.open(), Some(2));
+    assert_eq!(widget, Modification::Allowed(vec![super::kind::SIGNATURE]));
+    for (what, kind) in [
+        ("an attachment", "/Subtype /FileAttachment /FS << /Type /Filespec /F (a.txt) /EF << /F 10 0 R >> >>"),
+        ("a screen", "/Subtype /Screen"),
+        ("no /Subtype, with a rectangle", ""),
+    ] {
+        let verdict = verdict(&signing(kind).open(), signed.open(), Some(2));
+        assert!(matches!(verdict, Modification::Disallowed(_)), "{what}: {verdict:?}");
+    }
 }
 
 /// From review on #7041: Prepare Form can add a signature field under an existing field, which
 /// grows that field's `/Kids`. Signing the new field is signing at P=2, P=3 and after an approval
 /// signature, the parent's growth with it. The parent also gaining another kid, or changing in
-/// another way, is not.
+/// another way, is not, nor is a parent a field lock covers.
 #[test]
 fn a_signature_field_added_under_an_existing_field_is_signing() {
     let text = "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Name) /Parent 5 0 R /V (Ann) /Rect [20 20 120 40] /P 3 0 R >>";
@@ -822,6 +899,13 @@ fn a_signature_field_added_under_an_existing_field_is_signing() {
             let verdict = verdict(&grown(parent, annots).open(), signed.open(), p);
             assert!(matches!(verdict, Modification::Disallowed(_)), "{what}, P={p:?}: {verdict:?}");
         }
+    }
+    // A field lock on the text field covers the parent above it: no signing may change it, a new
+    // kid included (review of #7041).
+    let locked = LockScope { state: super::locks::Locked::Kept, objects: [5, 6].into_iter().collect() };
+    for p in [Some(2), Some(3), None] {
+        let verdict = judge_changes(&signing.open(), Some(signed.open()), p, &locked);
+        assert_eq!(verdict, Modification::Disallowed(vec![super::kind::LOCKED_FIELD]), "locked, P={p:?}");
     }
 }
 

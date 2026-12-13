@@ -100,6 +100,10 @@ impl Op {
     }
 }
 
+/// Keys that make a dictionary an annotation or a form field: a standalone document timestamp
+/// has none of them.
+const ANNOTATION_OR_FIELD_KEYS: &[&[u8]] = &[b"Subtype", b"Rect", b"AP", b"FT", b"T", b"Parent", b"Kids"];
+
 /// Words for changes no operation can claim, whatever the level.
 const NEVER: &[&str] = &[kind::PAGE_CONTENT, kind::PAGES, kind::STRUCTURE, kind::LINKS, kind::OTHER];
 
@@ -130,6 +134,7 @@ pub(super) fn judge_changes(doc: &Document, old: Option<Document>, p: Option<u8>
         claims: HashMap::new(),
         signed_refs: OnceCell::new(),
         blocked: HashSet::new(),
+        field_stamps: HashSet::new(),
         form: FormChange::Unchanged,
         steps: MAX_CLAIM_STEPS,
         exhausted: false,
@@ -171,6 +176,10 @@ struct Recogniser<'a> {
     signed_refs: OnceCell<Option<HashSet<u32>>>,
     /// Objects a fill or a signature would claim but the signature's locks forbid.
     blocked: HashSet<u32>,
+    /// Fields and widgets claimed as holding a document timestamp ([`Op::Timestamp`]) that draws
+    /// nothing. Only these explain an entry added to a page's `/Annots`, the form's `/Fields`
+    /// or a field's `/Kids` as a timestamp: one standing alone is no annotation or field.
+    field_stamps: HashSet<u32>,
     form: FormChange,
     steps: usize,
     exhausted: bool,
@@ -191,6 +200,19 @@ impl Recogniser<'_> {
 
     fn claimed_by(&self, num: u32, op: Op) -> bool {
         self.claims.get(&num).is_some_and(|ops| ops.contains(&op))
+    }
+
+    /// The signing that explains object `num` added to a page's `/Annots`, the form's `/Fields`
+    /// or a field's `/Kids`: a signature, or a document timestamp held in a field or widget that
+    /// draws nothing. A standalone timestamp explains no such entry (review of #7041).
+    fn signs_entry(&self, num: u32) -> Option<Op> {
+        if self.claimed_by(num, Op::Sign) {
+            Some(Op::Sign)
+        } else if self.claimed_by(num, Op::Timestamp) && self.field_stamps.contains(&num) {
+            Some(Op::Timestamp)
+        } else {
+            None
+        }
     }
 
     /// The signing operation this revision carries out, if it signs anything.
@@ -244,12 +266,35 @@ impl Recogniser<'_> {
                 // A timestamp draws nothing: whatever its `/Subtype` says (none, another kind of
                 // annotation, or a reference), a field or widget that shows on the page is no
                 // timestamp (review of #7041).
-                let op = if stamp && !super::listing::widget_shown(doc, d) { Op::Timestamp } else { Op::Sign };
+                // A signature field's annotation is a widget (ISO 32000-2 §12.7.5.5): a field
+                // or widget of another kind (an attachment, a screen, a stamp), or one whose
+                // `/Subtype` is not a name, signs nothing, whatever it holds. A field node with
+                // no `/Subtype` is signing only when it has no rectangle either, as a field
+                // shown by widgets of its own has none (review of #7041).
+                let subtype = d.get(b"Subtype");
+                let widget = subtype.and_then(Object::as_name) == Some(b"Widget".as_slice());
+                let op = if stamp && (widget || subtype.is_none()) && !super::listing::widget_shown(doc, d) {
+                    Op::Timestamp
+                } else if widget || (subtype.is_none() && !d.contains(b"Rect")) {
+                    Op::Sign
+                } else {
+                    continue;
+                };
+                if op == Op::Timestamp {
+                    self.field_stamps.insert(c.num);
+                }
                 self.claim(c.num, op);
                 if let Some(v) = value.and_then(Object::as_ref).filter(|v| self.is_new(v.num)) {
                     self.claim(v.num, op);
                 }
-            } else if c.before.is_none() && super::validate::is_doc_timestamp(d) && self.signs_its_own_revision(c.num, d) {
+            } else if c.before.is_none()
+                && super::validate::is_doc_timestamp(d)
+                && !ANNOTATION_OR_FIELD_KEYS.iter().any(|k| d.contains(k))
+                && self.signs_its_own_revision(c.num, d)
+            {
+                // A document timestamp standing alone, and no annotation or field as well: one
+                // that also has a rectangle, an appearance or a field's keys could draw on a page
+                // or join the form (review of #7041).
                 self.claim(c.num, Op::Timestamp);
             }
         }
@@ -258,7 +303,9 @@ impl Recogniser<'_> {
     /// A signed field whose inline `/Kids` gained one kid, a signature field added under it with
     /// its signature (Prepare Form adds `Group.Sig` under `Group`): claimed by that signing. Any
     /// other change to the parent, a kid dropped or reordered, more than one kid added, or an
-    /// indirect `/Kids` array is not (review of #7041).
+    /// indirect `/Kids` array is not (review of #7041). A parent that is locked, as the node above
+    /// a locked field is, is not claimed either ([`LockScope`]): no signing may change a locked
+    /// field's objects, a new kid included.
     fn field_parents(&mut self) {
         let doc = self.doc;
         let mut found = Vec::new();
@@ -274,12 +321,16 @@ impl Recogniser<'_> {
             }
             let Some(kid) = added.as_ref() else { continue };
             let names_parent = doc.get(kid).as_dict().and_then(|k| k.get(b"Parent").and_then(Object::as_ref)).is_some_and(|p| p.num == c.num);
-            if let Some(op) = [Op::Sign, Op::Timestamp].into_iter().find(|op| names_parent && self.claimed_by(kid.num, *op)) {
+            if let Some(op) = self.signs_entry(kid.num).filter(|_| names_parent) {
                 found.push((c.num, op));
             }
         }
         for (num, op) in found {
-            self.claim(num, op);
+            if self.locks.objects.contains(&num) {
+                self.blocked.insert(num);
+            } else {
+                self.claim(num, op);
+            }
         }
     }
 
@@ -353,7 +404,7 @@ impl Recogniser<'_> {
             // A field dropped, or the same fields only reordered or respelled.
             explained &= !lost_entries(doc, old, b.get(b"Fields"), n.get(b"Fields")) && !added.is_empty();
             for r in added {
-                match [Op::Sign, Op::Timestamp].into_iter().find(|op| self.claimed_by(r.num, *op)) {
+                match self.signs_entry(r.num) {
                     Some(op) => field_ops.push(op),
                     None => explained = false,
                 }
@@ -468,7 +519,7 @@ impl Recogniser<'_> {
             }
             let mut explained = true;
             for added in now.iter().filter(|r| !had.contains(&r.num)) {
-                if let Some(op) = [Op::Sign, Op::Timestamp].into_iter().find(|op| self.claimed_by(added.num, *op)) {
+                if let Some(op) = self.signs_entry(added.num) {
                     ops.push(op);
                 } else if doc.get(*added).as_dict().is_some_and(is_comment)
                     && (!snapshot.placed_annots.contains(&added.num)
