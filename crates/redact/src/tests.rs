@@ -245,6 +245,44 @@ fn an_image_drawn_again_in_content_with_parameters_by_reference_stays() {
     assert_eq!((image.dict.name(b"Subtype"), image.decoded().ok()), (Some(&b"Image"[..]), Some(vec![255; 4])));
 }
 
+/// #6352 review: a stream that only records a redacted header's settings keeps its `/Filter`
+/// and `/DecodeParms` when the settings are taken off. Read again without its parameters (given by
+/// reference), it seemed to draw nothing, so an image it draws, removed under the mark elsewhere on
+/// the page, lost its resource while the stream still drew it.
+#[test]
+fn an_image_drawn_by_a_stream_keeping_header_settings_stays() {
+    use pdfcraft_cos::{Dict, ObjRef, Object};
+    let img = stream("/Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", [255, 255, 255, 255]);
+    let mut doc = one_page(b"q 10 0 0 10 10 270 cm /Im1 Do Q", "/XObject << /Im1 7 0 R >>", vec![img]);
+    let mut hf = pdfcraft_edit::HeaderFooter::default();
+    hf.text[1] = "SECRET9".into();
+    pdfcraft_edit::add_header_footer(&mut doc, &[0], &hf, false, &pdfcraft_edit::Context { date: (2026, 10, 1) }).unwrap();
+    let page = doc.resolve(&Object::Ref(ObjRef::new(3, 0))).as_dict().unwrap().clone();
+    let mut contents = doc.resolve(page.get(b"Contents").unwrap()).as_array().unwrap().to_vec();
+    let settings = contents
+        .iter()
+        .find_map(|o| match &*doc.resolve(o) {
+            Object::Stream(s) => s.dict.get(b"PCHeaderFooter").cloned(),
+            _ => None,
+        })
+        .unwrap();
+    let mut again = predicted(&mut doc, Dict::new(), b"q 10 0 0 10 200 100 cm /Im1 Do Q");
+    again.dict.set(b"PCHeaderFooter".to_vec(), settings);
+    contents.push(Object::Ref(doc.add(Object::Stream(again))));
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Contents".to_vec(), Object::Array(contents))).unwrap();
+    // Over the header and the image drawn at the top, not the one drawn again below.
+    mark(&mut doc, 0, &[[0.0, 240.0, 300.0, 300.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.images_removed, 1, "{r:?}");
+    let doc = reopen(&doc);
+    assert!(content(&doc, 0).contains("200 100 cm /Im1 Do"), "{}", content(&doc, 0));
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let Some(Object::Stream(image)) = xo.reference(b"Im1").map(|r| (*doc.get(r)).clone()) else { panic!("no /Im1: {xo:?}") };
+    assert_eq!((image.dict.name(b"Subtype"), image.decoded().ok()), (Some(&b"Image"[..]), Some(vec![255; 4])));
+}
+
 /// #2130: a font with no /Widths is drawn with its embedded program's advances. Measured with a
 /// guess from its name instead (Courier's 600 units for "Mono"), the end of the line seemed to
 /// lie past a mark that covers all of it on screen, and was kept.
@@ -685,6 +723,59 @@ fn added_text_parameters_do_not_keep_redacted_text() {
     assert!(!content(&doc, 0).contains("1234"));
     let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
     assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+}
+
+#[test]
+fn a_redacted_header_keeps_no_copy_of_its_text() {
+    // A header and footer records its templates in /PCHeaderFooter, on its own stream and, when
+    // it shrinks the page, on the shrink's `cm` stream too (#5785).
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (AB) Tj ET", "", vec![]);
+    let mut hf = pdfcraft_edit::HeaderFooter { shrink: true, ..Default::default() };
+    hf.text[1] = "SECRET9".into();
+    pdfcraft_edit::add_header_footer(&mut doc, &[0], &hf, false, &pdfcraft_edit::Context { date: (2026, 10, 1) }).unwrap();
+    assert!(write_full(&doc, &SaveOptions::default()).unwrap().windows(7).any(|w| w == b"SECRET9"), "the settings are written in the clear");
+    mark(&mut doc, 0, &[[0.0, 240.0, 300.0, 300.0]], "");
+    apply(&mut doc, None).unwrap();
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!bytes.windows(7).any(|w| w == b"SECRET9"), "the redacted header's text left in the saved file");
+    assert!(content(&doc, 0).contains("(AB)"), "the rest of the page stays");
+}
+
+#[test]
+fn a_redacted_header_keeps_no_copy_of_its_text_however_its_streams_store_it() {
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (AB) Tj ET", "", vec![]);
+    let mut hf = pdfcraft_edit::HeaderFooter { shrink: true, ..Default::default() };
+    hf.text[1] = "SECRET9".into();
+    pdfcraft_edit::add_header_footer(&mut doc, &[0], &hf, false, &pdfcraft_edit::Context { date: (2026, 10, 1) }).unwrap();
+    // As a rewriting tool may: one stream's settings moved to an object of their own, the
+    // other's left in place, so the two entries are no longer the same value.
+    let page = doc.resolve(&Object::Ref(ObjRef::new(3, 0))).as_dict().unwrap().clone();
+    let contents = doc.resolve(page.get(b"Contents").unwrap()).as_array().unwrap().to_vec();
+    let recorded: Vec<ObjRef> = contents
+        .iter()
+        .filter_map(|o| match o {
+            Object::Ref(r) => Some(*r),
+            _ => None,
+        })
+        .filter(|r| matches!(&*doc.resolve(&Object::Ref(*r)), Object::Stream(s) if s.dict.get(b"PCHeaderFooter").is_some()))
+        .collect();
+    assert_eq!(recorded.len(), 2, "the header's stream and its shrink's");
+    for &moved in &recorded {
+        let mut doc = doc.clone();
+        let settings = match &*doc.resolve(&Object::Ref(moved)) {
+            Object::Stream(s) => s.dict.get(b"PCHeaderFooter").unwrap().clone(),
+            _ => panic!("a content stream"),
+        };
+        let indirect = doc.add(settings);
+        doc.update_dict(moved, |d| d.set(b"PCHeaderFooter".to_vec(), Object::Ref(indirect))).unwrap();
+        mark(&mut doc, 0, &[[0.0, 240.0, 300.0, 300.0]], "");
+        apply(&mut doc, None).unwrap();
+        let page = doc.resolve(&Object::Ref(ObjRef::new(3, 0))).as_dict().unwrap().clone();
+        let contents = doc.resolve(page.get(b"Contents").unwrap()).as_array().unwrap().to_vec();
+        let left = contents.iter().filter(|o| matches!(&*doc.resolve(o), Object::Stream(s) if s.dict.get(b"PCHeaderFooter").is_some())).count();
+        assert_eq!(left, 0, "a stream of the redacted header still records its settings ({moved:?} indirect)");
+        assert!(content(&doc, 0).contains("(AB)"), "the rest of the page stays");
+    }
 }
 
 #[test]
@@ -4848,6 +4939,26 @@ fn hidden_fixture() -> Document {
     doc
 }
 
+/// A field whose `/Kids` is an indirect array loses its children's actions too: the walk edits
+/// the array the file holds, not a copy, so a full save cannot carry the script forward.
+#[test]
+fn actions_are_removed_from_an_indirect_kids_array() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Fields [5 0 R] >>".to_vec(),
+        b"<< /T (parent) /Kids 6 0 R >>".to_vec(),
+        b"[<< /T (inner) /FT /Sig /Rect [0 0 10 10] /A << /S /JavaScript /JS (app.alert(1)) >> >>]".to_vec(),
+    ]);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let kids = (*doc.get(pdfcraft_cos::ObjRef::new(6, 0))).clone();
+    let items = kids.as_array().expect("the indirect array").clone();
+    let inner = doc.resolve(&items[0]).as_dict().expect("the child field").clone();
+    assert!(!inner.contains(b"A"), "the action survived: {inner:?}");
+}
+
 #[test]
 fn hidden_information_is_counted_and_removed() {
     use crate::sanitize::{Hidden, remove_hidden, sanitize, scan};
@@ -4891,6 +5002,145 @@ fn hidden_information_is_counted_and_removed() {
         _ => false,
     });
     assert!(shown, "the field's value stays visible as page content");
+}
+
+/// A page thumbnail (`/Thumb`) is a picture of the page as it was. Remove Hidden Information's
+/// private data takes it, so Sanitize does too, and a full save no longer holds it (#6749).
+#[test]
+fn page_thumbnails_go_with_private_data_and_sanitize() {
+    use crate::sanitize::{Hidden, remove_hidden, sanitize, scan_only};
+    const MARKER: &[u8; 16] = b"F5-THUMB-PREVIEW";
+    let thumbed = || {
+        let thumb = stream("/Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", MARKER);
+        let mut doc = one_page(b"BT /F1 10 Tf 10 10 Td (Visible) Tj ET", "", vec![thumb]);
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Thumb".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+        // A collection item's field may be named Thumb too: that is the producer's data, not a
+        // page thumbnail, and stays.
+        let names =
+            pdfcraft_cos::Lexer::new(b"<< /EmbeddedFiles << /Names [(a.txt) << /Type /Filespec /F (a.txt) /CI << /Thumb (KEEP) >> >>] >> >>", 0)
+                .object()
+                .unwrap();
+        doc.update_dict(doc.root().unwrap(), |d| d.set(b"Names".to_vec(), names)).unwrap();
+        doc
+    };
+    let item_keeps_its_field = |doc: &Document| {
+        let cat = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let files = cat.get(b"Names").and_then(Object::as_dict).and_then(|n| n.get(b"EmbeddedFiles")).and_then(Object::as_dict).cloned().unwrap();
+        let spec = files.get(b"Names").and_then(Object::as_array).and_then(|a| a.get(1)).and_then(Object::as_dict).cloned().unwrap();
+        spec.get(b"CI").and_then(Object::as_dict).is_some_and(|ci| ci.contains(b"Thumb"))
+    };
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(MARKER.len()).any(|w| w == MARKER)
+    };
+    assert!(holds(&thumbed()), "the control: a full save keeps the thumbnail");
+
+    let mut doc = thumbed();
+    assert_eq!(scan_only(&doc, &[Hidden::PrivateData]), [(Hidden::PrivateData, 1)]);
+    assert_eq!(remove_hidden(&mut doc, &[Hidden::PrivateData]).unwrap(), [(Hidden::PrivateData, 1)]);
+    assert!(!pdfcraft_model::pages(&doc)[0].dict.contains(b"Thumb"));
+    assert!(!holds(&doc), "private data leaves no thumbnail in the saved file");
+    assert!(item_keeps_its_field(&doc), "a collection item's Thumb field is not a page thumbnail");
+
+    let mut doc = thumbed();
+    sanitize(&mut doc).unwrap();
+    assert!(!pdfcraft_model::pages(&doc)[0].dict.contains(b"Thumb"));
+    assert!(!holds(&doc), "Sanitize leaves no thumbnail in the saved file");
+}
+
+/// A page the page walk does not reach (outside the tree, named only by the open action's
+/// destination) is still written by a full save, and so is its thumbnail: private data takes that
+/// one too (#6749).
+#[test]
+fn a_page_outside_the_page_tree_loses_its_thumbnail() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    const MARKER: &[u8; 16] = b"F5-ORPHAN-THUMB!";
+    let thumb = stream("/Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", MARKER);
+    let orphan = b"<< /Type /Page /MediaBox [0 0 300 300] /Thumb 7 0 R >>".to_vec();
+    let mut doc = one_page(b"BT /F1 10 Tf 10 10 Td (Visible) Tj ET", "", vec![thumb, orphan]);
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"OpenAction".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0)), Object::name("Fit")])))
+        .unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 1, "the walk does not reach the orphan");
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(MARKER.len()).any(|w| w == MARKER)
+    };
+    assert!(holds(&doc), "the control: a full save keeps the orphan page and its thumbnail");
+    assert_eq!(scan_only(&doc, &[Hidden::PrivateData]), [(Hidden::PrivateData, 1)]);
+    assert_eq!(remove_hidden(&mut doc, &[Hidden::PrivateData]).unwrap(), [(Hidden::PrivateData, 1)]);
+    assert!(!holds(&doc), "private data leaves no thumbnail in the saved file");
+}
+
+/// The page walk stops after a million tree nodes, so a leaf without `/Type` that comes after them
+/// is not one of `pages` and is still named by `/Kids`: a full save keeps it and its thumbnail.
+#[test]
+fn a_typeless_leaf_beyond_the_walk_limit_loses_its_thumbnail() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    const MARKER: &[u8; 16] = b"F5-LATE-THUMB!!!";
+    let kids = (0..1_000_001).map(|n| format!("{} 0 R", 10 + n)).chain(["4 0 R".to_string()]).collect::<Vec<_>>().join(" ");
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count 1 >>").into_bytes(),
+        stream("/Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", MARKER),
+        b"<< /Parent 2 0 R /MediaBox [0 0 300 300] /Thumb 3 0 R >>".to_vec(),
+    ]);
+    assert!(pdfcraft_model::pages(&doc).is_empty(), "the walk gives up before the leaf");
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(MARKER.len()).any(|w| w == MARKER)
+    };
+    assert!(holds(&doc), "the control: a full save keeps the leaf and its thumbnail");
+    assert_eq!(scan_only(&doc, &[Hidden::PrivateData]), [(Hidden::PrivateData, 1)]);
+    assert_eq!(remove_hidden(&mut doc, &[Hidden::PrivateData]).unwrap(), [(Hidden::PrivateData, 1)]);
+    assert!(!holds(&doc), "private data leaves no thumbnail in the saved file");
+}
+
+/// A form field's `/Kids` names its widgets, not pages: a widget's own `/Thumb` entry is not a page
+/// thumbnail and stays.
+#[test]
+fn a_widget_under_a_field_keeps_its_thumb_entry() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    const KEEP: &[u8] = b"KEEP-WIDGET-THUMB";
+    let field = b"<< /FT /Tx /T (f) /Kids [8 0 R] >>".to_vec();
+    let widget = b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [0 0 1 1] /Thumb (KEEP-WIDGET-THUMB) >>".to_vec();
+    let mut doc = one_page(b"BT /F1 10 Tf 10 10 Td (Visible) Tj ET", "", vec![field, widget]);
+    doc.update_dict(doc.root().unwrap(), |d| {
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0))]));
+        d.set(b"AcroForm".to_vec(), Object::Dict(form));
+    })
+    .unwrap();
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(KEEP.len()).any(|w| w == KEEP)
+    };
+    assert!(holds(&doc), "the control: a full save keeps the widget's entry");
+    assert!(scan_only(&doc, &[Hidden::PrivateData]).iter().all(|(_, n)| *n == 0), "it is not counted");
+    assert!(remove_hidden(&mut doc, &[Hidden::PrivateData]).is_err(), "there is nothing to remove");
+    assert!(holds(&doc), "private data leaves the widget's entry alone");
+}
+
+/// A page tree whose `/Kids` names an annotation is malformed, and the annotation's own `/Thumb`
+/// entry is still not a page thumbnail: it stays.
+#[test]
+fn an_annotation_in_a_page_tree_keeps_its_thumb_entry() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    const KEEP: &[u8] = b"KEEP-ANNOT-THUMB";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Parent 2 0 R /Rect [0 0 1 1] /Thumb (KEEP-ANNOT-THUMB) >>".to_vec(),
+    ]);
+    let holds = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        bytes.windows(KEEP.len()).any(|w| w == KEEP)
+    };
+    assert!(holds(&doc), "the control: a full save keeps the entry");
+    assert!(scan_only(&doc, &[Hidden::PrivateData]).iter().all(|(_, n)| *n == 0), "it is not counted");
+    assert!(remove_hidden(&mut doc, &[Hidden::PrivateData]).is_err(), "there is nothing to remove");
+    assert!(holds(&doc), "private data leaves the entry alone");
 }
 
 /// A one-page document whose catalog names an outline root (object 5). `items` are the outline
@@ -7068,6 +7318,154 @@ fn a_redacted_form_xobject_drops_the_source_text_of_added_content() {
     apply(&mut doc, None).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+}
+
+/// A Screen annotation's `/A` and a push button field's own `/A` (its widget has none) are actions
+/// too: the scan counts them and removing actions takes them out, so the script leaves the file.
+#[test]
+fn screen_and_field_primary_actions_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [6 0 R 8 0 R] >>".to_vec(),
+        stream("", b""),
+        b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /A 5 0 R >>".to_vec(),
+        b"<< /FT /Btn /Ff 65536 /T (b) /A 5 0 R /Kids [8 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /Rect [20 20 40 40] /Parent 7 0 R >>".to_vec(),
+    ]);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 2, "the Screen's and the field's actions");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for r in [6, 7] {
+        assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
+    }
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// A field written in place in `/Fields` has no object to update: its `/A` is cleared where it
+/// sits, so the script leaves the file, and it counts like an indirect field.
+#[test]
+fn removing_actions_clears_a_direct_field_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [<< /FT /Tx /T (a) /A 5 0 R >>] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+    ]);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "the direct field's action");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let cat = doc.get(ObjRef::new(1, 0)).as_dict().unwrap().clone();
+    let fields = doc.resolve(cat.get(b"AcroForm").unwrap()).as_dict().unwrap().get(b"Fields").unwrap().clone();
+    let field = doc.resolve(doc.resolve(&fields).as_array().unwrap().first().unwrap()).as_dict().unwrap().clone();
+    assert!(!field.contains(b"A"), "the direct field keeps its action: {field:?}");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// Field graphs a file can draw in few objects: a field written in place under a `/Kids` array that
+/// holds it again, and a shared `/Kids` array. The walks end, and each action is counted once.
+#[test]
+fn field_walks_end_on_cyclic_and_shared_kids_arrays() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let page = |fields: &str| {
+        vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields {fields} >> >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+        ]
+    };
+    let mut objs = page("[<< /T (a) /Kids 5 0 R >>]");
+    objs.push(b"[<< /T (b) /Kids 5 0 R /A 6 0 R >>]".to_vec());
+    objs.push(b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec());
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "the cycle's one action");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+
+    let mut objs = page("[5 0 R 6 0 R]");
+    objs.push(b"<< /T (p) /Kids 7 0 R >>".to_vec());
+    objs.push(b"<< /T (q) /Kids 7 0 R >>".to_vec());
+    objs.push(b"[<< /T (c) /A 8 0 R >>]".to_vec());
+    objs.push(b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec());
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "one field in a shared array, one action");
+    let removed: HashMap<Hidden, usize> = remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap().into_iter().collect();
+    assert_eq!(removed[&Hidden::LinksActionsScripts], 1);
+}
+
+/// A field dictionary with `/Subtype /Link` loses its `/A` in removal, so the scan counts it; a
+/// field that is a stream stays a stream with its data.
+#[test]
+fn field_actions_count_a_link_subtype_and_keep_a_stream_field() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let base = |field: Vec<u8>| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            field,
+            b"<< /S /JavaScript /JS (SCRIPT_PAYLOAD) >>".to_vec(),
+        ])
+    };
+    let mut doc = base(b"<< /Subtype /Link /T (a) /A 6 0 R >>".to_vec());
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert_eq!(counts[&Hidden::LinksActionsScripts], 1, "{counts:?}");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    assert!(!doc.get(ObjRef::new(5, 0)).as_dict().unwrap().contains(b"A"));
+
+    let mut doc = base(stream("/T (a) /A 6 0 R", b"FIELD_STREAM_DATA"));
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let field = doc.get(ObjRef::new(5, 0));
+    assert!(matches!(&*field, Object::Stream(_)), "the field stream became {field:?}");
+    assert!(!field.as_dict().unwrap().contains(b"A"));
+}
+
+/// A direct annotation dictionary in `/Annots` holds its own action: removal clears it there, not
+/// only from annotations that are indirect objects.
+#[test]
+fn removing_actions_clears_a_direct_annotation_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Screen /Rect [10 10 50 50] /A << /S /JavaScript /JS (app.alert\\(1\\)) >> >>] >>"
+            .to_vec(),
+        stream("", b"BT ET"),
+    ];
+    let mut doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert!(counts[&Hidden::LinksActionsScripts] > 0, "{counts:?}");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!bytes.windows(10).any(|w| w == b"JavaScript"), "the direct annotation's action survived the save");
+}
+
+/// A widget field no page lists, with `/Subtype`, still counts for the actions scan when it holds
+/// an action, as removal clears it.
+#[test]
+fn an_unlisted_widget_field_action_is_counted() {
+    use crate::sanitize::{Hidden, scan};
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 10 10] /A << /S /JavaScript /JS (x) >> >>".to_vec(),
+    ];
+    let doc = pdf(objs);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert!(counts[&Hidden::LinksActionsScripts] > 0, "{counts:?}");
 }
 
 #[test]

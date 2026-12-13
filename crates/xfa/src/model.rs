@@ -547,6 +547,22 @@ pub struct Subform {
     pub column_widths: Vec<f64>,
     /// `<overflow leader="…">`: the named child (a header row) is repeated after a page break.
     pub overflow_leader: Option<String>,
+    /// How `breakBefore` moves on, when [`Self::break_before_page`] is set.
+    pub break_before_mode: BreakMode,
+    /// How `breakAfter` moves on, when [`Self::break_after_page`] is set.
+    pub break_after_mode: BreakMode,
+}
+
+/// How a `breakBefore` or `breakAfter` moves on (XFA 3.3, "Break to Empty pageArea or
+/// contentArea", pp. 361-362).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BreakMode {
+    /// `targetType="contentArea"`: to the next (or the named) content area, which on a page with
+    /// several is the next column, rather than to a new page.
+    pub content_area: bool,
+    /// `startNew="1"`: a new page or content area even when the current one is empty or already
+    /// the target.
+    pub start_new: bool,
 }
 
 /// A positioned group without a box of its own.
@@ -655,6 +671,8 @@ pub struct Field {
     pub validate_message: Option<String>,
     /// Numeric fields (numericEdit, or a decimal/integer/float value) give scripts numbers.
     pub numeric: bool,
+    /// Its value is a time of day (`<value><time/>`), held in the data as `HH:MM:SS`.
+    pub time: bool,
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value
     /// shows when not being edited, and what scripts read as `formattedValue`.
     pub display_picture: Option<String>,
@@ -859,6 +877,9 @@ pub struct PageArea {
     pub height: f64,
     /// Where flowed content goes, in order.
     pub content: Vec<Rect>,
+    /// The `name` and `id` of each content area, in step with [`Self::content`], for breaks that
+    /// target one.
+    pub content_names: Vec<(Option<String>, Option<String>)>,
     /// Draws and fields printed on every page that uses this master.
     pub items: Vec<Node>,
     /// How many pages may use this master (`None`: unbounded).

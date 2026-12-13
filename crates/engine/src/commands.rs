@@ -254,6 +254,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.column_select", "Column select", EDIT, None, Document, "text-select"),
     c("edit.snapshot", "Take a snapshot", EDIT, None, Copying, "camera"),
     c("view.full_screen", "Full screen mode", VIEW, Some(Shortcut::cmd("L")), Document, "maximize"),
+    // The window fills the screen and keeps its menu bar and panels (#7954): F11, as in browsers
+    // and most desktop apps. macOS keeps its own ⌃⌘F and green button, so F11 stays unbound there.
+    CommandSpec {
+        shortcut_on_mac: false,
+        ..c(
+            "view.full_screen_with_menu_bar",
+            "Full screen mode with menu bar",
+            VIEW,
+            Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "F11" }),
+            Nothing,
+            "monitor",
+        )
+    },
     c("view.read_mode", "Read mode", VIEW, Some(Shortcut { command: true, shift: false, mac_ctrl: true, key: "H" }), Document, "book-open"),
     // Split view (Acrobat's Window ▸ Split): the current document in two panes, or back to one;
     // a tab's right-click menu also splits right or down with any tab.
@@ -293,6 +306,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         Nothing,
         "panel-left",
     ),
+    c("view.rulers", "Rulers", VIEW, Some(Shortcut::cmd("R")), Document, "ruler"),
     c("ui.dock.reset", "Reset side panels", VIEW, None, Nothing, "settings"),
     c("view.theme", "Switch light / dark theme", None, None, Nothing, "moon"),
     c("view.theme.system", "Use system setting", None, None, Nothing, "settings"),
@@ -350,6 +364,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.links_from_urls", "Create links from URLs", None, None, Modification, "link"),
     c("edit.remove_links", "Remove all links", None, None, Modification, "trash-2"),
     c("edit.bates", "Add Bates numbering…", None, None, Modification, "hash"),
+    c("edit.bates_files", "Add Bates numbering to files…", None, None, Nothing, "files"),
     c("edit.image", "Add image…", None, None, Modification, "image-plus"),
     c("redact.mark", "Redact text and images", None, None, Modification, "rectangle"),
     c("redact.pages", "Redact pages…", None, None, Modification, "file-x"),
@@ -390,6 +405,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("export.image", "Export to image…", FILE, None, Copying, "image"),
     c("optimize.reduce", "Reduce file size…", FILE, None, Document, "file-down"),
     c("optimize.advanced", "Optimize PDF…", FILE, None, Document, "settings-2"),
+    c("optimize.audit", "Audit space usage…", None, None, Document, "gauge"),
     c("export.text", "Export to text…", FILE, None, Copying, "type"),
     c("export.docx", "Export to Word…", FILE, None, Copying, "file-text"),
     c("export.pptx", "Export to PowerPoint…", FILE, None, Copying, "presentation"),
