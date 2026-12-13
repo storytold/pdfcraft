@@ -351,9 +351,24 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
-    let reason = engine_unavailable_text(engine);
+    let language = fields.text("language").unwrap_or_default().to_string();
+    // A language the chosen engine cannot read is offered disabled, with the reason; choosing it
+    // anyway (a remembered choice) holds OK back for the same reason. While the engine cannot run
+    // at all, its own reason says so and the languages stay as they are.
+    let engine_reason = engine_unavailable_text(engine);
+    let engine_runs = engine_reason.is_none();
+    let language_reason = |code: &str| {
+        engine_runs.then(|| pdfcraft_engine::ocr::language_unavailable_reason(engine, code)).flatten().map(|why| crate::i18n::t(&why).to_string())
+    };
+    let reason = engine_reason.or_else(|| language_reason(&language));
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let languages = pdfcraft_engine::ocr::offered_languages().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let mut language_row = Param::new("language", tl!("Document language"), ParamKind::choice(languages, None));
+    for (code, _) in pdfcraft_engine::ocr::offered_languages() {
+        if let Some(why) = language_reason(code) {
+            language_row = language_row.disabled_option(*code, why);
+        }
+    }
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -398,7 +413,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let params = vec![
         PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
         Param::section(tl!("Settings")),
-        Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
+        language_row,
         engine_row,
         Param::new(
             "strategy",
@@ -572,8 +587,15 @@ impl PdfCraftApp {
         let Some(scan) = self.scan_to_read() else { return };
         // the engine this run will use, not always the built-in one
         let mut settings = self.ocr_draft.settings();
-        if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
-            self.await_ocr_models(&scan);
+        if let Some(reason) = pdfcraft_engine::ocr::job_unavailable_reason(&settings) {
+            // Tesseract's first probe has not answered yet: the page is not set aside for want of
+            // an engine that may be there, and the next look comes soon even when the probe ends
+            // before anything else asks for a frame.
+            if pdfcraft_engine::ocr::is_still_checking(&reason) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            } else {
+                self.await_ocr_models(&scan);
+            }
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);

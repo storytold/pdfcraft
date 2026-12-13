@@ -77,6 +77,155 @@ fn recognize_text_dialog_adds_searchable_text() {
     assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
 }
 
+/// The Recognize Text dialog open on `pdf`, its document language picked from the menu as a user
+/// picks it: the menu opened on English and `label` clicked. `None` when `code`'s models are not
+/// installed. If the built-in engine can run, the entry is then disabled and clicking it leaves the
+/// language as it was; if it cannot (no models at all), the engine's reason holds OK back and the
+/// language is still chosen.
+fn dialog_with_language(pdf: Vec<u8>, label: &str, code: &str) -> Option<Harness<'static, PdfCraftApp>> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = app_on(Arc::new(ScriptedFiles::new()));
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "scan.pdf", None, pdf).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    h.get_by_label("Document language").click();
+    h.run_steps(2);
+    h.get_by_label(label).click();
+    // The menu closes on the following frame. A click before that hits the menu.
+    h.run_steps(2);
+    let engine = h.state().ocr_draft.engine;
+    if pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none() && !pdfcraft_engine::ocr::available_for(code) {
+        assert_ne!(dialog_language(&h), code, "{label} cannot be chosen while its models are missing");
+        eprintln!("skipped: the {label} OCR models are not installed");
+        return None;
+    }
+    assert!(h.query_by_label("Polish").is_none(), "the language menu stayed open");
+    assert_eq!(dialog_language(&h), code);
+    if !pdfcraft_engine::ocr::available_for(code) {
+        eprintln!("skipped: the {label} OCR models are not installed");
+        return None;
+    }
+    Some(h)
+}
+
+/// The document language the open Recognize Text dialog holds.
+fn dialog_language(h: &Harness<'_, PdfCraftApp>) -> String {
+    let dialog = h.state().dialogs.get::<craft::ui::patterns::form_dialogs::HostedParamDialog>().expect("Recognize Text is open");
+    dialog.fields().text("language").unwrap_or_default().to_string()
+}
+
+/// Recognize the open dialog's document, then check that it finished as one undoable step.
+fn recognize_and_expect_one_step(h: &mut Harness<'_, PdfCraftApp>) {
+    h.get_by_label("Recognize text").click();
+    h.run_steps(6);
+    assert!(h.state().ocr_run.is_none(), "finished");
+    let toast = notice(h);
+    let app = h.state();
+    let id = app.active_ids().unwrap().1;
+    assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "{toast}");
+}
+
+#[test]
+fn chinese_ocr_language_runs_from_the_dialog() {
+    let Some(mut h) = dialog_with_language(scan(), "Chinese (Simplified) and English", "zh") else { return };
+    recognize_and_expect_one_step(&mut h);
+}
+
+/// #3264: German is a document language in the Recognize Text dialog.
+#[test]
+fn german_is_a_document_language() {
+    dialog_with_language(scan(), "German", "de");
+}
+
+#[test]
+fn latin_ocr_language_runs_from_the_dialog() {
+    let Some(mut h) = dialog_with_language(scan(), "Latin (accented)", "la") else { return };
+    recognize_and_expect_one_step(&mut h);
+}
+
+/// The same dialog reads a line wider than the recogniser. That line used to skip the page.
+#[test]
+fn recognize_text_dialog_reads_a_line_wider_than_the_recogniser() {
+    let Some(mut h) = dialog_with_language(wide_scan(), "Latin (accented)", "la") else { return };
+    set_field(&mut h, "dpi", serde_json::json!("600"));
+    recognize_and_expect_one_step(&mut h);
+    let app = h.state();
+    let id = app.active_ids().unwrap().1;
+    let text = export::Exporter::new(app.session.get(id).unwrap()).text(0).unwrap().to_lowercase();
+    assert!(text.contains("aaron") && text.contains("zurich"), "{text}");
+}
+
+fn wide_scan() -> Vec<u8> {
+    let png = wide_line_png(&newspaper_line());
+    let session = Session::new();
+    let scan = session.create_from_images(&[("paper.png".into(), png)]).unwrap();
+    scan.to_vec()
+}
+
+fn newspaper_line() -> String {
+    let pool = ["north", "south", "east", "west", "river", "field", "stone", "cloud"];
+    let mut words = Vec::with_capacity(66);
+    words.push("Aaron");
+    for _ in 0..8 {
+        words.extend(pool);
+    }
+    words.push("Zurich");
+    words.join(" ")
+}
+
+fn wide_line_png(text: &str) -> Vec<u8> {
+    use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+    let font = FontRef::try_from_slice(include_bytes!("../../../../assets/fonts/Inter-Regular.ttf")).unwrap();
+    let size = 36.0;
+    let scaled = font.as_scaled(PxScale::from(size));
+    let mut advance = 24.0_f32;
+    for ch in text.chars() {
+        let id = scaled.glyph_id(ch);
+        assert_ne!(id.0, 0, "fixture font must cover {ch}");
+        advance += scaled.h_advance(id);
+    }
+    advance += 24.0;
+    let width = advance.ceil() as u32;
+    let height = 52u32;
+    let mut rgba = vec![255u8; width as usize * height as usize * 4];
+    let mut x = 24.0_f32;
+    for ch in text.chars() {
+        let id = scaled.glyph_id(ch);
+        let glyph = id.with_scale_and_position(size, point(x, 40.0));
+        if let Some(outline) = font.outline_glyph(glyph) {
+            let bounds = outline.px_bounds();
+            outline.draw(|gx, gy, coverage| {
+                let px = bounds.min.x as i32 + gx as i32;
+                let py = bounds.min.y as i32 + gy as i32;
+                if px < 0 || py < 0 {
+                    return;
+                }
+                let (px, py) = (px as u32, py as u32);
+                if px >= width || py >= height {
+                    return;
+                }
+                let v = (255.0 * (1.0 - coverage)) as u8;
+                let i = (py as usize * width as usize + px as usize) * 4;
+                if let Some(pixel) = rgba.get_mut(i..i + 4) {
+                    pixel[0] = v;
+                    pixel[1] = v;
+                    pixel[2] = v;
+                    pixel[3] = 255;
+                }
+            });
+        }
+        x += scaled.h_advance(id);
+    }
+    export::encode_png(width, height, &rgba).unwrap()
+}
+
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
     if !pdfcraft_engine::ocr::available() {
