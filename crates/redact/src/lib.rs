@@ -437,13 +437,15 @@ pub(crate) fn marks_checked(doc: &Document) -> (Vec<Mark>, Vec<usize>) {
                 // clear of those areas ([`apply_rects`]): refused like an unreadable one.
                 // A box that isn't the one the mark's strips are drawn around, such as one from
                 // another file's XFDF, would clear content under no visible mark: refused too.
-                Some(k) => match rect_of(doc, Some(k)).filter(|r| r.iter().all(|v| v.abs() < KEEP_LIMIT) && keep::matches_strips(*r, &rects)) {
-                    Some(r) => Some(r),
-                    None => {
-                        unreadable.push(pi);
-                        continue;
+                Some(k) => {
+                    match rect_of(doc, Some(k)).filter(|r| r.iter().all(|v| v.abs() < KEEP_LIMIT) && keep::matches_strips(*r, &rects, p.crop(doc))) {
+                        Some(r) => Some(r),
+                        None => {
+                            unreadable.push(pi);
+                            continue;
+                        }
                     }
-                },
+                }
             };
             out.push(Mark { page: pi, obj: r, rects, fill: color(doc, d, b"IC"), overlay, look: overlay_look(doc, d), keep });
         }
