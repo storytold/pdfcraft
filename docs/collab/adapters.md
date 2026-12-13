@@ -1272,3 +1272,15 @@ of the document each time the store moved; IndexedDB has no incremental append w
 and a synchronous access handle, which is the next optimisation if page rooms carry big files.
 The page room is one writer on one page — a second tab opening the same `?page-room=` overwrites
 the snapshot rather than joining it (the room's authority for many writers stays the daemon).
+
+### The 2026-12-13 drift
+
+Upstream moved eight commits past the truth head: the XFA live-form work (#8835 — a field's
+value, path and message charged against the live form's byte allowance, shared fields walked
+once), the release profile's `codegen-units = 4` (#6034) and its two review follow-ups.
+`merge-tree` answers rc 0; the automatic resolution is the one `Cargo.toml` line (`codegen-units
+= 1` becomes `4` under its new comment), and the rest of the merge is the XFA crates,
+`crates/engine/src/xfa.rs` and `packaging/web/package.sh`. No adapter, daemon or web path is
+touched, so the conformance suite does not move; `.github` keeps origin/main and the
+`83724dbd` pin stays. The upstream-ready branch merges the same truth head and ends on the same
+tree, so `#9753`/`#9770` carry the drift; the gate and the heads are in `STATUS.md`.
