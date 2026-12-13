@@ -25,7 +25,7 @@ pub(crate) fn drop_deleted_plates(doc: &mut Document, kept: &[ObjRef], gone: &[O
         info.set(b"Pages".to_vec(), Object::Array(list));
         // Plates sharing one dictionary are all fixed by this one write; the next finds nothing gone.
         match stored.as_ref() {
-            Some(shared) => doc.set(shared, Object::Dict(info)),
+            Some(shared) => doc.set_existing(shared, Object::Dict(info))?,
             None => {
                 doc.update_dict(*page, |d| d.set(b"SeparationInfo".to_vec(), Object::Dict(info)))?;
             }
@@ -58,7 +58,11 @@ pub(crate) fn copy_info(
             vec![this]
         } else {
             let mut seen = HashSet::new();
-            let list = src.resolve(v).as_array().cloned().unwrap_or_default();
+            // A list that is not an array is left as it is.
+            let Some(list) = src.resolve(v).as_array().cloned() else {
+                out.set(k.clone(), copy(v)?);
+                continue;
+            };
             list.iter().filter_map(|e| e.as_ref()).filter_map(|r| pages.get(&r).copied()).filter(|c| seen.insert(*c)).collect()
         };
         out.set(k.clone(), Object::Array(copies.into_iter().map(Object::Ref).collect()));

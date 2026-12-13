@@ -8,6 +8,11 @@ use super::*;
 /// ordinary page (4). With `shared`, the plates share one indirect separation dictionary;
 /// otherwise each has its own, holding the same list.
 fn plates(shared: bool) -> Document {
+    open(build(&plate_objects(shared), "/Root 1 0 R"))
+}
+
+/// The objects of [`plates`].
+fn plate_objects(shared: bool) -> Vec<String> {
     let info = |colorant: &str| {
         format!("<< /Pages [3 0 R 4 0 R 5 0 R 6 0 R] /DeviceColorant /{colorant} /ColorSpace [/Separation /{colorant} /DeviceCMYK 13 0 R] >>")
     };
@@ -15,7 +20,7 @@ fn plates(shared: bool) -> Document {
         let info = if shared { "14 0 R".to_string() } else { info(colorant) };
         format!("<< /Type /Page /Parent 2 0 R /Contents {content} 0 R /SeparationInfo {info} >>")
     };
-    let b: Vec<String> = vec![
+    vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),                                                         // 1
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 /MediaBox [0 0 200 200] >>".into(), // 2
         plate(8, "Cyan"),                                                                                   // 3
@@ -30,8 +35,7 @@ fn plates(shared: bool) -> Document {
         body("plain"),                                                                                      // 12
         "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>".into(),                      // 13
         info("All"),                                                                                        // 14
-    ];
-    open(build(&b, "/Root 1 0 R"))
+    ]
 }
 
 /// The separation dictionary of page `index`, resolved.
@@ -52,6 +56,38 @@ fn members(doc: &Document, index: usize) -> Option<Vec<Option<usize>>> {
 /// How many page objects the saved document holds, listed in its page tree or not.
 fn page_objects(doc: &Document) -> usize {
     doc.scan_objects().filter(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Page"))).count()
+}
+
+#[test]
+fn a_shared_dictionary_whose_header_generation_differs_is_kept_for_both_references() {
+    // Object 14's header says generation 1 where the xref says 0, and the Cyan plate refers to
+    // it as generation 1: one write must serve both references.
+    let mut objects = plate_objects(true);
+    objects[2] = objects[2].replace("14 0 R", "14 1 R");
+    let bytes = build(&objects, "/Root 1 0 R");
+    let at = bytes
+        .windows(9)
+        .position(|w| {
+            w == b"
+14 0 obj"
+        })
+        .unwrap();
+    let mut bytes = bytes;
+    bytes[at + 4] = b'1';
+    let mut doc = open(bytes);
+    delete_pages(&mut doc, &[1, 4]).unwrap();
+    let out = full_roundtrip(&doc);
+    for page in 0..3 {
+        assert_eq!(members(&out, page), Some(vec![Some(0), Some(1), Some(2)]), "page {page}");
+    }
+}
+
+#[test]
+fn a_list_that_is_not_an_array_is_copied_as_it_is() {
+    let mut objects = plate_objects(false);
+    objects[2] = objects[2].replace("/Pages [3 0 R 4 0 R 5 0 R 6 0 R]", "/Pages 5");
+    let out = full_roundtrip(&extract_pages(&open(build(&objects, "/Root 1 0 R")), &[0]).unwrap());
+    assert_eq!(separation(&out, 0).unwrap().get(b"Pages"), Some(&Object::Int(5)));
 }
 
 #[test]
