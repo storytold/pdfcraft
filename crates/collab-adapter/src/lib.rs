@@ -37,7 +37,8 @@
 //!   accepted; a remote entry comes back as the edit that shows it (increment 1.15). The room's
 //!   per-user Undo and Redo are new operations, never snapshots (increments 1.16 and 1.17).
 //! - [`store`] — the daemon's durable room state: `CURRENT`, the versioned base, `journal.jsonl`
-//!   and `CABINET`, replayed on open (increment 1.20).
+//!   and `CABINET`, replayed on open (increment 1.20). The same state can live in memory and
+//!   travel as one snapshot the page's shell stores in its browser (increment 1.35).
 //! - [`control`] — the daemon's commit lock and publication queue: a base is written and queued
 //!   under the lock, published after it, retried with the same key and rebuilt from `CURRENT` vs
 //!   `CABINET` on a restart (increment 1.20).
@@ -60,6 +61,17 @@
 //! - [`bridge`] — the browser shell's own room (increment 1.28): [`BridgeRoom`](bridge::BridgeRoom)
 //!   opens one document's room over the page bridge and implements the same [`HostedLoop`] the
 //!   desktop room does, so a page's worker drives it with [`InlineRoom`](worker::InlineRoom).
+//! - [`client`] — the page as a *client* of a hosted room (increment 1.31): [`RoomClient`] joins
+//!   with the cabinet's ticket, submits and commits over one frame at a time, and turns the
+//!   daemon's `Joined`/`Accepted`/`Applied`/`Published`/`Refused`/close frames into typed events.
+//!   The socket is the shell's [`ClientTransport`] (a `web-sys` `WebSocket` in the browser, a
+//!   `tungstenite` one in the headless test); the daemon stays the authority on the role.
+//! - [`page_client`] — the page window over that client (increment 1.32):
+//!   [`ClientRoom`](page_client::ClientRoom) holds the window's copy of the room's document, folds
+//!   the join's base and tail and every `Applied` change into it as the window edit that shows it,
+//!   records the publication answers a Save waits for, and reports a closed socket with its
+//!   reason. It is a [`Replica`](replica::Replica), so a viewer is gated before the wire and Undo
+//!   and Redo are new operations.
 //!
 //! Two properties are the whole `Texts` surface here (adapters.md §3): a comment body
 //! (`annotation.set_contents`) and a form-field value (`field.set_value`). Both are edited through
@@ -73,6 +85,7 @@
 pub mod apply;
 pub mod bridge;
 pub mod change;
+pub mod client;
 pub mod commit;
 pub mod control;
 pub mod host;
@@ -81,10 +94,12 @@ pub mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 pub mod hub;
+pub mod page_client;
 pub mod presence;
 pub mod replica;
 pub mod room;
 pub mod schema;
+pub mod sink;
 pub mod store;
 pub mod text;
 pub mod transport;
@@ -93,27 +108,30 @@ pub mod worker;
 pub mod worker_replica;
 
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
-pub use bridge::{BridgeRoom, PageReplica};
+pub use bridge::{BridgeRoom, PageReplica, SnapshotSink};
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
+pub use client::{ClientEvent, ClientTransport, JoinedChange, LinkStatus, PresenceValue, RoomClient};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
 pub use control::{Control, Pending};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::SocketHost;
 pub use host::{
-    AccessWire, BridgeHost, BridgePeer, HostDriver, HostFrame, HostLink, HostTransport, MAX_FRAME_BYTES, PeerId, PeerMessage, Publication,
-    RoomMessage, Served, TailChange,
+    AccessWire, BridgeHost, BridgePeer, HostDriver, HostFrame, HostLink, HostTransport, MAX_FRAME_BYTES, PeerId, PeerMessage, PresenceRecord,
+    Publication, RoomMessage, Served, TailChange,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use hosted::{HostConfig, HostedReplica, HostedRoom};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};
-pub use presence::{PAGE_KIND, PageSelection, Room, RoomPeer};
+pub use page_client::{ClientLink, ClientRoom};
+pub use presence::{CARET_KIND, PAGE_KIND, PageCaret, PageSelection, Room, RoomPeer};
 pub use replica::{PdfReplica, Replica, Submitted};
 pub use room::{
     Accepted, CommitPolicy, DEFAULT_COMMIT_BYTES, DEFAULT_COMMIT_IDLE_MS, DEFAULT_COMMIT_OPS, Inbound, JoinAnswer, Outbound, RoomLink, RoomLoop, Seed,
 };
 pub use schema::{Bound, Kind, PdfSchema, Property, Unit};
+pub use sink::{CommitSink, Resolved, SinkCabinet};
 pub use store::{CABINET, CURRENT, CabinetCopy, JOURNAL, JournalRecord, Replay, Replayed, Store};
 pub use text::{TEXT_KIND, TextBody, TextTarget};
 pub use transport::{ROOM_INTERVAL, RoomFeed, RoomPump, Step};

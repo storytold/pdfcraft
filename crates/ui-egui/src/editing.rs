@@ -1920,7 +1920,7 @@ impl PdfCraftApp {
         applied
     }
 
-    fn apply_remote_edit(&mut self, ctx: &egui::Context, index: usize, edit: Edit) -> bool {
+    pub(crate) fn apply_remote_edit(&mut self, ctx: &egui::Context, index: usize, edit: Edit) -> bool {
         let Some(id) = self.views.get(index).map(|view| view.id) else { return false };
         match self.session.apply_remote(id, edit) {
             Ok(()) => {

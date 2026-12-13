@@ -12172,6 +12172,59 @@ fn a_stale_etag_leaves_the_room_dirty_and_a_save_conflict() {
     assert_eq!(h.state().views[0].cabinet().map(|link| link.version()), Some(7), "a refused commit does not renumber the file");
 }
 
+/// The page's transport for the asynchronous cabinet (increment 1.34): it records the request and
+/// answers only when the test says so, exactly as a browser's `fetch` resolves later.
+#[derive(Clone, Default)]
+struct ScheduledSink {
+    started: std::sync::Arc<std::sync::Mutex<Vec<pdfcraft_collab_adapter::CommitRequest>>>,
+    answers: std::sync::Arc<std::sync::Mutex<Vec<pdfcraft_collab_adapter::sink::Resolved>>>,
+}
+
+impl pdfcraft_collab_adapter::CommitSink for ScheduledSink {
+    fn send(&mut self, request: pdfcraft_collab_adapter::CommitRequest) {
+        self.started.lock().expect("the scripted sink's lock").push(request);
+    }
+
+    fn take(&mut self) -> Vec<pdfcraft_collab_adapter::sink::Resolved> {
+        std::mem::take(&mut *self.answers.lock().expect("the scripted sink's lock"))
+    }
+}
+
+/// A page's Save hands the base to the transport and returns; the answer arrives on a later frame,
+/// finishes the same Save, and marks the document saved at exactly the bytes the cabinet took.
+#[test]
+fn a_page_saves_through_a_transport_that_answers_on_a_later_frame() {
+    let sink = ScheduledSink::default();
+    let attached = sink.clone();
+    let mut h = harness(2, move |app| {
+        app.views[0].attach_cabinet(Box::new(pdfcraft_collab_adapter::SinkCabinet::new(attached)), "file-7");
+    });
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+
+    // The click hands the base to the `fetch` and returns: the document stays dirty until the
+    // cabinet answers, and no file is written meanwhile.
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the transport has not answered");
+    assert!(h.state().session.get(id).expect("the document").dirty, "a pending commit leaves the document dirty");
+    assert!(FILES.with(|files| files.requests().is_empty()), "a pending commit writes no file");
+    assert_eq!(h.state().views[0].cabinet().map(|link| link.version()), Some(0), "the link did not move on the start");
+
+    // The fetch resolves: the room's retry cadence reads the answer and completes the Save.
+    let started = sink.started.lock().expect("the scripted sink's lock").clone();
+    assert_eq!(started.len(), 1, "the shell was handed one commit");
+    let etag = pdfcraft_collab_adapter::sha256(&started[0].bytes);
+    sink.answers.lock().expect("the scripted sink's lock").push(pdfcraft_collab_adapter::sink::Resolved {
+        request: started[0].clone(),
+        answer: Ok(pdfcraft_collab_adapter::Committed { version: 1, etag }),
+    });
+    h.run_steps(12);
+    assert!(!h.state().session.get(id).expect("the document").dirty, "the receipt marks the document saved");
+    assert_eq!(h.state().views[0].cabinet().map(|link| link.version()), Some(1), "the link advanced on the answer");
+    assert!(h.state().views[0].save_conflict().is_none());
+    assert!(FILES.with(|files| files.requests().is_empty()), "a commit writes no file");
+}
+
 // ── increment 1.14: Save publishes the room's replica, not the window's build ──
 
 /// The room's replica as Save commits it. A real session attaches `PdfAdapter` (its `base` is

@@ -110,6 +110,10 @@ pub enum PeerMessage {
     Publish,
     /// An operator's resolution of a conflict.
     Resolve { etag: String, version: u64 },
+    /// One latest-wins presence value the room relays and never journals (increment 1.33). The
+    /// daemon overwrites `actor` and `access` from the ticket, exactly as for a change; `name` is
+    /// a display name, never an identity. An empty `payload` clears that kind.
+    Presence { actor: String, name: String, access: AccessWire, kind: String, payload: String },
 }
 
 impl PeerMessage {
@@ -124,6 +128,9 @@ impl PeerMessage {
             Self::Commit => (Inbound::Commit, None),
             Self::Publish => (Inbound::Publish, None),
             Self::Resolve { etag, version } => (Inbound::Resolve { etag, version }, None),
+            // A presence value is relayed by the link, never handed to the room: it is ephemeral
+            // and the room's document has nothing to apply.
+            Self::Presence { .. } => return Err(AdapterError::Invalid("a presence frame is relayed, not applied".to_owned())),
         })
     }
 }
@@ -138,12 +145,20 @@ pub struct TailChange {
     pub change: Value,
 }
 
-/// What a publication answered, in the three shapes the interface shows.
+/// What a publication answered, in the shapes the interface shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Publication {
-    Committed { version: u64, etag: String },
-    Refused { kind: String, message: String },
+    Committed {
+        version: u64,
+        etag: String,
+    },
+    Refused {
+        kind: String,
+        message: String,
+    },
+    /// The transport took the base and has not answered yet (the page's `fetch`, increment 1.34).
+    Pending,
     Idle,
 }
 
@@ -152,7 +167,16 @@ pub enum Publication {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RoomMessage {
     /// The committed base and the journal tail after it, so the peer applies what the room has.
-    Joined { version: u64, epoch: u64, base: String, tail: Vec<TailChange> },
+    /// `presence` is the room's ephemeral snapshot at the join, so a late joiner draws the carets
+    /// and selections that are already here.
+    Joined {
+        version: u64,
+        epoch: u64,
+        base: String,
+        tail: Vec<TailChange>,
+        #[serde(default)]
+        presence: Vec<PresenceRecord>,
+    },
     /// The change was accepted; `published` is what a forced commit caused.
     Accepted { version: u64, published: Option<Publication> },
     /// Somebody else's accepted change, in the room's order.
@@ -163,6 +187,20 @@ pub enum RoomMessage {
     Resolved,
     /// The room refused the message; the peer stays connected.
     Refused { kind: String, message: String },
+    /// Somebody else's latest presence value. An empty `payload` clears that kind.
+    Presence { peer: String, name: String, access: AccessWire, kind: String, payload: String },
+    /// A participant left: everything they published as presence is gone with them.
+    Left { peer: String },
+}
+
+/// One presence value a join hands over: the same shape relayed one at a time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PresenceRecord {
+    pub peer: String,
+    pub name: String,
+    pub access: AccessWire,
+    pub kind: String,
+    pub payload: String,
 }
 
 /// The refusal's short kind, for a peer that reacts to it without parsing the message.
@@ -174,6 +212,7 @@ fn refusal_kind(error: &AdapterError) -> &'static str {
         AdapterError::Missing(_) | AdapterError::Type(_) | AdapterError::Invalid(_) | AdapterError::OverBound { .. } => "invalid",
         AdapterError::Refused(_) => "refused",
         AdapterError::Open(_) | AdapterError::Encrypted => "unavailable",
+        AdapterError::Pending => "pending",
         AdapterError::Live(_) => "live",
     }
 }
@@ -186,17 +225,24 @@ fn publication(answer: &SaveAnswer) -> Publication {
     match answer {
         SaveAnswer::Committed(committed) => Publication::Committed { version: committed.version, etag: committed.etag.clone() },
         SaveAnswer::Refused(error) => Publication::Refused { kind: refusal_kind(error).to_owned(), message: error.to_string() },
+        SaveAnswer::Pending => Publication::Pending,
         SaveAnswer::Idle => Publication::Idle,
     }
 }
 
-fn joined(answer: &JoinAnswer) -> RoomMessage {
+fn joined(answer: &JoinAnswer, presence: Vec<PresenceRecord>) -> RoomMessage {
     let tail = answer
         .tail
         .iter()
         .map(|record: &Replayed| TailChange { version: record.version, actor: record.actor.clone(), ms: record.ms, change: record.change.to_value() })
         .collect();
-    RoomMessage::Joined { version: answer.version, epoch: answer.epoch, base: base64::engine::general_purpose::STANDARD.encode(&answer.base), tail }
+    RoomMessage::Joined {
+        version: answer.version,
+        epoch: answer.epoch,
+        base: base64::engine::general_purpose::STANDARD.encode(&answer.base),
+        tail,
+        presence,
+    }
 }
 
 /// The [`RoomLink`] a host hands the room loop: frames in, answers and accepted changes out.
@@ -210,11 +256,24 @@ pub struct HostLink<H: HostTransport> {
     /// the room reads them here and shows them (it is not a peer, so no `Applied` frame is sent to
     /// it). A change the host submits itself never lands here — it is applied by the caller.
     accepted: Vec<(u64, PdfChange)>,
+    /// The room's ephemeral presence, latest-wins per peer and kind, keyed by the peer's identity:
+    /// the host relays it and the join's snapshot carries it; nothing here is journaled.
+    presence: BTreeMap<PeerId, PresenceState>,
+    /// The peers the last read saw, so a peer that left is noticed and its presence removed.
+    known: Vec<PeerId>,
+}
+
+/// One peer's latest presence values, as the room relays them.
+struct PresenceState {
+    actor: String,
+    name: String,
+    access: AccessWire,
+    kinds: BTreeMap<String, String>,
 }
 
 impl<H: HostTransport> HostLink<H> {
     pub fn new(host: H) -> Self {
-        Self { host, now_ms: 0, answering: None, accepted: Vec::new() }
+        Self { host, now_ms: 0, answering: None, accepted: Vec::new(), presence: BTreeMap::new(), known: Vec::new() }
     }
 
     /// The changes a peer submitted since the last call, with their accepted versions, oldest
@@ -256,20 +315,95 @@ impl<H: HostTransport> HostLink<H> {
         let body = serde_json::to_vec(message).map_err(|error| AdapterError::Invalid(format!("the answer cannot be written: {error}")))?;
         self.host.send(peer, &body)
     }
+
+    /// Relay one presence value to every other connected peer, and keep it for the next join.
+    /// The sender does not get its own value back: it already draws it locally.
+    fn relay_presence(&mut self, from: PeerId, message: PeerMessage) -> Result<(), AdapterError> {
+        let PeerMessage::Presence { actor, name, access, kind, payload } = message else { return Ok(()) };
+        {
+            let state = self.presence.entry(from).or_insert_with(|| PresenceState {
+                actor: actor.clone(),
+                name: name.clone(),
+                access,
+                kinds: BTreeMap::new(),
+            });
+            state.actor = actor.clone();
+            state.name = name.clone();
+            state.access = access;
+            if payload.is_empty() {
+                state.kinds.remove(&kind);
+            } else {
+                state.kinds.insert(kind.clone(), payload.clone());
+            }
+        }
+        let relayed = RoomMessage::Presence { peer: actor, name, access, kind, payload };
+        for other in self.host.peers() {
+            if other == from {
+                continue;
+            }
+            // A peer that left between the poll and the relay is skipped, as for a broadcast.
+            let _ = self.deliver(other, &relayed);
+        }
+        Ok(())
+    }
+
+    /// Remove a peer that left from the presence snapshot and tell the ones that stayed, so a
+    /// caret does not outlive the reader it belonged to. Also remembers the peers it saw, which
+    /// is how a departure is noticed at all: the transport only says who is still here.
+    fn reap(&mut self) -> Result<(), AdapterError> {
+        let peers = self.host.peers();
+        let gone: Vec<PeerId> = self.known.iter().copied().filter(|peer| !peers.contains(peer)).collect();
+        for peer in gone {
+            let Some(state) = self.presence.remove(&peer) else { continue };
+            let left = RoomMessage::Left { peer: state.actor };
+            for other in &peers {
+                let _ = self.deliver(*other, &left);
+            }
+        }
+        self.known = peers;
+        Ok(())
+    }
+
+    /// The room's presence snapshot, for a joining peer: one record per peer and kind.
+    fn snapshot(&self) -> Vec<PresenceRecord> {
+        let mut records = Vec::new();
+        for state in self.presence.values() {
+            for (kind, payload) in &state.kinds {
+                records.push(PresenceRecord {
+                    peer: state.actor.clone(),
+                    name: state.name.clone(),
+                    access: state.access,
+                    kind: kind.clone(),
+                    payload: payload.clone(),
+                });
+            }
+        }
+        records
+    }
 }
 
 impl<H: HostTransport> RoomLink for HostLink<H> {
     fn next(&mut self) -> Result<Option<Inbound>, AdapterError> {
+        self.reap()?;
         loop {
             let Some(frame) = self.host.poll()? else { return Ok(None) };
             let parsed = serde_json::from_slice::<PeerMessage>(&frame.body)
-                .map_err(|error| AdapterError::Invalid(format!("the peer sent a frame the room cannot read: {error}")))
-                .and_then(|message| message.into_inbound(self.now_ms));
+                .map_err(|error| AdapterError::Invalid(format!("the peer sent a frame the room cannot read: {error}")));
             match parsed {
-                Ok((inbound, _)) => {
-                    self.answering = Some(frame.peer);
-                    return Ok(Some(inbound));
+                Ok(message @ PeerMessage::Presence { .. }) => {
+                    // Presence is the link's business: relay it and keep reading, so one
+                    // participant's caret never delays another's change.
+                    self.relay_presence(frame.peer, message)?;
                 }
+                Ok(message) => match message.into_inbound(self.now_ms) {
+                    Ok((inbound, _)) => {
+                        self.answering = Some(frame.peer);
+                        return Ok(Some(inbound));
+                    }
+                    // A change the room cannot accept is the peer's refusal, not the loop's
+                    // failure: answer it and keep serving the other peers.
+                    Err(error) => self.deliver(frame.peer, &refusal(&error))?,
+                },
                 // A frame the room cannot read or a change it cannot accept is the peer's
                 // refusal, not the loop's failure: answer it and keep serving the other peers.
                 Err(error) => self.deliver(frame.peer, &refusal(&error))?,
@@ -282,7 +416,7 @@ impl<H: HostTransport> RoomLink for HostLink<H> {
             return Err(AdapterError::Invalid("the room answered a message no link delivered".to_owned()));
         };
         match outbound {
-            Outbound::Joined(answer) => self.deliver(peer, &joined(&answer)),
+            Outbound::Joined(answer) => self.deliver(peer, &joined(&answer, self.snapshot())),
             Outbound::Accepted { version, published, change } => {
                 self.accepted.push((version, (*change).clone()));
                 let applied = RoomMessage::Applied { version, change: change.to_value() };
@@ -457,6 +591,14 @@ impl BridgePeer {
     /// Record an operator's resolution of a conflict.
     pub fn resolve(&self, etag: &str, version: u64) -> Result<(), AdapterError> {
         self.send(&PeerMessage::Resolve { etag: etag.to_owned(), version })
+    }
+
+    /// Publish one latest-wins presence value: the display name, the app-chosen kind and its
+    /// payload (an empty payload clears the kind). The room relays it and never journals it.
+    pub fn presence(&self, name: &str, kind: &str, payload: &[u8]) -> Result<(), AdapterError> {
+        use base64::Engine as _;
+        let payload = base64::engine::general_purpose::STANDARD.encode(payload);
+        self.send(&PeerMessage::Presence { actor: String::new(), name: name.to_owned(), access: AccessWire::View, kind: kind.to_owned(), payload })
     }
 
     /// The next answer, waiting at most `timeout`.
@@ -713,6 +855,95 @@ mod socket {
 
         fn peers(&self) -> Vec<PeerId> {
             self.connections.keys().copied().collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    /// A host the test scripts: the peers it lists, the frames it hands over and the answers it
+    /// was sent, so the link's relay can be read without a socket.
+    #[derive(Default)]
+    struct ScriptHost {
+        peers: Vec<PeerId>,
+        frames: VecDeque<HostFrame>,
+        sent: Vec<(PeerId, RoomMessage)>,
+    }
+
+    impl ScriptHost {
+        fn push(&mut self, peer: PeerId, message: &PeerMessage) {
+            let body = serde_json::to_vec(message).expect("the frame writes");
+            self.frames.push_back(HostFrame { peer, body });
+        }
+
+        fn answers(&self, peer: PeerId) -> Vec<&RoomMessage> {
+            self.sent.iter().filter(|(to, _)| *to == peer).map(|(_, message)| message).collect()
+        }
+    }
+
+    impl HostTransport for ScriptHost {
+        fn poll(&mut self) -> Result<Option<HostFrame>, AdapterError> {
+            Ok(self.frames.pop_front())
+        }
+
+        fn send(&mut self, peer: PeerId, body: &[u8]) -> Result<(), AdapterError> {
+            let message = serde_json::from_slice(body).map_err(|error| AdapterError::Invalid(format!("the answer cannot be read: {error}")))?;
+            self.sent.push((peer, message));
+            Ok(())
+        }
+
+        fn peers(&self) -> Vec<PeerId> {
+            self.peers.clone()
+        }
+    }
+
+    fn presence(actor: &str, name: &str, kind: &str, payload: &[u8]) -> PeerMessage {
+        use base64::Engine as _;
+        PeerMessage::Presence {
+            actor: actor.to_owned(),
+            name: name.to_owned(),
+            access: AccessWire::Edit,
+            kind: kind.to_owned(),
+            payload: base64::engine::general_purpose::STANDARD.encode(payload),
+        }
+    }
+
+    #[test]
+    fn presence_is_relayed_without_reaching_the_room_and_leaves_with_its_peer() {
+        let mut host = ScriptHost { peers: vec![1, 2], ..ScriptHost::default() };
+        host.push(1, &presence("ada", "Ada", "pdf.caret", b"{\"page\":0,\"offset\":[10.0,20.0]}"));
+        let mut link = HostLink::new(host);
+        assert!(link.next().expect("the link reads").is_none(), "presence is relayed, not handed to the room");
+        {
+            let answers = link.host().answers(2);
+            assert_eq!(answers.len(), 1, "the other peer hears it");
+            assert!(matches!(answers[0], RoomMessage::Presence { peer, kind, .. } if peer.as_str() == "ada" && kind.as_str() == "pdf.caret"));
+            assert!(link.host().answers(1).is_empty(), "the sender does not get its own value back");
+        }
+
+        // A late joiner's answer carries the room's presence snapshot.
+        link.host_mut().push(2, &PeerMessage::Join);
+        assert!(matches!(link.next().expect("the link reads"), Some(Inbound::Join)));
+        let answer = JoinAnswer { version: 0, epoch: 0, base: Vec::new(), tail: Vec::new() };
+        link.send(Outbound::Joined(answer)).expect("the join is answered");
+        match link.host().answers(2).last() {
+            Some(RoomMessage::Joined { presence, .. }) => {
+                assert_eq!(presence.len(), 1, "the joiner sees the caret that is already here");
+                assert_eq!(presence[0].peer, "ada");
+            }
+            other => panic!("expected a join answer, got {other:?}"),
+        }
+
+        // The peer leaves: the ones that stayed are told, so no caret outlives its reader.
+        link.host_mut().peers = vec![2];
+        assert!(link.next().expect("the link reads").is_none());
+        match link.host().answers(2).last() {
+            Some(RoomMessage::Left { peer }) => assert_eq!(peer, "ada"),
+            other => panic!("expected a leave, got {other:?}"),
         }
     }
 }

@@ -9,6 +9,9 @@
 //! - [`PAGE_KIND`] — the page the peer is working on, a decimal string;
 //! - `craft_live::SELECTION` — a JSON [`PageSelection`]: the page plus the selected rectangles in
 //!   that page's view-space points. The contract keeps the payload opaque; the shape is ours.
+//! - [`CARET_KIND`] — a JSON [`PageCaret`]: the page and the point in that page's view space where
+//!   the peer's caret sits (increment 1.33). A caret is not a selection: it marks where the
+//!   person is about to write, so a reader with nothing selected still shows one.
 //!
 //! A payload the app cannot read is dropped and the peer stays. Presence is best effort, and one
 //! client's version skew must not empty the participants row. Nothing here edits a document: a
@@ -21,6 +24,9 @@ use crate::apply::Access;
 
 /// The app-chosen presence kind that carries a peer's page.
 pub const PAGE_KIND: &str = "pdf.page";
+
+/// The app-chosen presence kind that carries a peer's caret.
+pub const CARET_KIND: &str = "pdf.caret";
 
 /// A selection on one page, in that page's view-space points (`x0, y0, x1, y1`, y down).
 ///
@@ -64,6 +70,40 @@ impl PageSelection {
     }
 }
 
+/// A peer's caret: the page it sits on and the point in that page's view space (`x, y`, y down)
+/// where it starts.
+///
+/// The point is the top of the caret's line, as the page's own text layer gives it; the receiving
+/// window draws the line down from there through its page transform, so a caret and a selection
+/// agree on their coordinates without sending screen points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageCaret {
+    /// 0-based page index, as the adapter addresses pages.
+    pub page: usize,
+    /// The caret's top-left point in that page's view space.
+    pub offset: [f32; 2],
+}
+
+impl PageCaret {
+    /// The bytes this caret travels as under [`CARET_KIND`].
+    pub fn to_payload(&self) -> Vec<u8> {
+        serde_json::to_vec(&json!({ "page": self.page, "offset": self.offset })).unwrap_or_default()
+    }
+
+    /// Read a caret back, if the payload is one this app wrote.
+    pub fn from_payload(payload: &[u8]) -> Option<Self> {
+        let value: Value = serde_json::from_slice(payload).ok()?;
+        let page = usize::try_from(value.get("page")?.as_u64()?).ok()?;
+        let points = value.get("offset")?.as_array()?;
+        if points.len() != 2 {
+            return None;
+        }
+        let x = points[0].as_f64()? as f32;
+        let y = points[1].as_f64()? as f32;
+        Some(PageCaret { page, offset: [x, y] })
+    }
+}
+
 /// One participant as the room shows them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomPeer {
@@ -77,15 +117,22 @@ pub struct RoomPeer {
     pub page: Option<usize>,
     /// What they have selected, when they published it.
     pub selection: Option<PageSelection>,
+    /// Where their caret sits, when they published one.
+    pub caret: Option<PageCaret>,
 }
 
 impl RoomPeer {
+    /// A peer with nothing published yet.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, access: Access) -> Self {
+        RoomPeer { id: id.into(), name: name.into(), access, page: None, selection: None, caret: None }
+    }
+
     fn from_contract(peer: &craft_live::Peer) -> Self {
-        RoomPeer { id: peer.id.as_str().to_owned(), name: peer.display.clone(), access: access(peer.role), page: None, selection: None }
+        RoomPeer::new(peer.id.as_str().to_owned(), peer.display.clone(), access(peer.role))
     }
 
     /// Fold one latest-wins value into this peer; one unreadable payload changes nothing.
-    fn apply(&mut self, kind: &str, payload: &[u8]) {
+    pub(crate) fn apply(&mut self, kind: &str, payload: &[u8]) {
         match kind {
             PAGE_KIND => {
                 if let Some(page) = std::str::from_utf8(payload).ok().and_then(|text| text.parse().ok()) {
@@ -93,6 +140,7 @@ impl RoomPeer {
                 }
             }
             SELECTION => self.selection = PageSelection::from_payload(payload),
+            CARET_KIND => self.caret = PageCaret::from_payload(payload),
             _ => {}
         }
     }

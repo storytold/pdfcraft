@@ -371,7 +371,9 @@ its contract `Body`), `HubAdapter` is the session half (join, submit, replay, pr
   `storytold/craft-libs#8139`. The crate has no dependencies, so it takes one rev of the fork's tree
   and none of the other craft-libs crates move (they stay at the upstream pin). `deny.toml`'s
   `allow-git` gains that one URL, with the same condition; drop the fork pin for the merge commit
-  when the PR lands.
+  when the PR lands. Moved to `83724dbd82aaa8…`, the `#8201` union head stacked on `#8139`, on
+  2026-12-13 (a fast-forward: `bd573ed6` is an ancestor, `crates/live`'s own manifest unchanged);
+  `STATUS.md` has the gate.
 - **Two classes, unchanged.** A merge-class change (comment, reply, field value) travels as a
   lock-free `Body::Crdt { kind: "pdf.change" }` and is resolved when each replica applies it. A
   structural page change travels as `Body::Command` under the `pdf.page-tree` scope, which the
@@ -1020,3 +1022,253 @@ adapter's tests and increments (2026-12-13).
 
 Next: the page's cabinet over `fetch` (craft-cloud's half) and the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.30: the daemon in the truth — TLS/WebSocket over the room loop (2026-12-13)
+
+`apps/pdfcraft-collab-server` (package `pdfcraft-collab-daemon`) is the server shell the adapter
+never owned. It adds no room logic: each file is one `RoomLoop` driven by `HostDriver`, the
+cabinet is `HttpCabinet`, and the durable state is the adapter's `Store` (`CURRENT`,
+`versions/<N>/file.pdf`, `journal.jsonl`, `CABINET`). The crate is native-only and Exempt in
+`xtask/src/layers.rs`, so it is not part of the wasm set and no app links it.
+
+- `auth.rs` verifies the cabinet's HS256 or RS256 ticket (exactly one scheme at start-up); the
+  ticket's `sub`/file/role are the only identity a connection has. `ws.rs` binds a connection to
+  one room by the ticket's file, rewrites every `submit` frame's `actor` and `access` from the
+  ticket, and refuses `commit`/`publish`/`resolve` for a role that may not edit. Frames are the
+  adapter's `PeerMessage`/`RoomMessage` JSON, so the same bytes serve this daemon and the hosts.
+- The listener is WebSocket with an optional `--tls-cert`/`--tls-key` (the PEM reader and rustls
+  server live in `ws.rs`; without them a reverse proxy terminates TLS). Limits: connections,
+  rooms, frame (the adapter's 64 MiB), inbox, outbound queue, handshake and poll timeouts.
+- `service.rs` answers `/health` (JSON; `ok:false` on a poisoned journal or a room error) and
+  `/metrics` (Prometheus: rooms, clients, forced commits, publication retries, errors, per-room
+  version/epoch/peers/conflict/read-only/pending). The cabinet's control plane is
+  `POST /v1/sessions` (create from inline bytes + etag, `409` on a moved copy, `403` for a
+  `url` source in this build), `.../{fileId}/resolve` and `.../{fileId}/revoke`; every request
+  carries the ticket, and only an owner/editor ticket may use it.
+- `daemon.rs` owns the registry and counters: `--documents` seeds rooms for development, reopen
+  replays the base and journal, a seed whose etag differs from the room's copy is a conflict, and
+  a queued publication retries on the daemon's clock (5 s). Without `--callback-url` the dev
+  `LocalCabinet` applies the same `409` contract in memory.
+- Limits, the ticket and the three endpoints are documented in `INTEGRATION.md`; the daemon never
+  logs a token, a comment body or a PDF byte. The `bd573ed6` pin and `.github` are untouched.
+
+Tests: daemon 23/23 (lib + bin + `tests/daemon.rs`): an accepted change survives a restart as the
+base; a seed with another etag is a conflict; an editor's change reaches a second WebSocket client
+while a viewer is refused; a ticket for another file is refused at the handshake; `/health` and
+`/metrics` report the room; the control plane creates, reopens and refuses a URL/viewer request.
+Gate on `agents`: fmt, `metadata --locked`, daemon clippy `-D warnings`, `cargo xtask layers`
+41 crates OK; full `cargo xtask ci` is reported in `STATUS.md` (the known environment reds remain
+`crates/render` clippy under stable 1.99.1 and the LibreOffice `open_worker` case).
+
+Next: wire the daemon's WebSocket client into the page host (`craft-web-host`/`craft-cloud`'s
+half) and take the pin move when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.31: the page's WebSocket client to the daemon (2026-12-13)
+
+The daemon (1.30) had a listener no shipped shell dialled. The page now has the client half; the
+frames are the same `PeerMessage`/`RoomMessage` JSON, so no wire changed.
+
+- `crates/collab-adapter/src/client.rs` — `RoomClient` over a shell's `ClientTransport`: `join`
+  asks for the committed base and the journal tail, `submit`/`commit`/`publish`/`resolve` write
+  one `PeerMessage` each, and `pump` turns `RoomMessage` into `ClientEvent`
+  (`Joined { version, epoch, base, tail }`, `Accepted`, `Applied`, `Published`, `Resolved`,
+  `Refused`, `Closed { reason }`). The transport reports `Connecting`/`Open`/`Closed`, so a page's
+  join written before `onopen` waits in the socket instead of failing.
+- `apps/pdfcraft-web/src/room.rs` — the browser transport: a `web-sys` `WebSocket` with the
+  ticket as the `pdfcraft`/`ticket.<jwt>` sub-protocol pair (a browser cannot set an
+  `Authorization` header, and the token stays out of the URL), binary `ArrayBuffer` frames, a
+  bounded opening queue, and the close frame's reason. `?room=<ws-url>` with
+  `#ticket=<jwt>&role=<role>` starts it; the shell drawing its events is the next step.
+- `apps/pdfcraft-collab-server/src/ws.rs` — a revoked session, a missing room, a full room and a
+  protocol close now carry a close frame with a reason (`session revoked`, `room unavailable`),
+  so the page can show why it disconnected instead of a bare drop. The handshake and role rules
+  are unchanged.
+
+Tests: daemon `tests/page_client.rs` drives the adapter's driver over a real listener. Two editors
+(one with the native `Authorization` header, one with the browser's sub-protocol pair) converge:
+the submitter gets `Accepted { version: 1 }`, the other `Applied` with the same change, and a late
+joiner gets `Joined` with version 1 and the one-change tail. A viewer ticket with a client labelled
+`Edit` is refused `forbidden` on `submit`, `commit` and `publish`, which is the daemon winning over
+the label. A stub cabinet's `409` reaches the client as `Published(Refused { kind: "conflict" })`,
+and a revoked session closes with `reason == "session revoked"`. Unit cases pin the frame JSON.
+
+Gate on `agents`: fmt, `metadata --locked`, adapter and daemon clippy `-D warnings`, adapter,
+daemon and the new page-client tests, `wasm32` check of the adapter and `pdfcraft-web --features
+collab`, `cargo xtask layers` — the exact counts are in `STATUS.md`. `.github` and the `bd573ed6`
+pin are untouched.
+
+Next: draw the room's events in the page window (`DocView` attach and `room_tick`), then the pin
+move when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.32: the room's events in the page window (2026-12-13)
+
+The client (1.31) pumped the daemon's frames and the window drew none of them. This increment is
+the seam: the page's document is now the room's copy, and every accepted change is an edit the
+window applies, so a peer's write shows up without a reload.
+
+- `crates/collab-adapter/src/page_client.rs` — `ClientRoom` holds `RoomClient<Box<dyn
+  ClientTransport>>` and the window's `PdfAdapter`. The join's base opens that copy and its tail is
+  replayed into it; `Applied` becomes `window_edit_of` + `apply`, and the edit waits for the
+  window in `take_edits`. `Published`/`Idle`/a `conflict` become `SaveAnswer`s the Save path reads;
+  `Resolved` and `Refused` are surfaced; `Closed { reason }` sets `ClientLink::Down { reason }`.
+  The type is a `Replica`: a viewer's `submit`/`commit` is refused before the wire (the daemon
+  refuses it again), and Undo/Redo submit the inverse/forward change as new operations. Text
+  properties travel whole-string here, matching the room loop (no `Texts` session on this side).
+- `crates/ui-egui`: `DocView::attach_client`/`client_room`; `has_room`, `with_room_replica` and
+  `can_step` include the client so the window's edit path and Save go through it.
+  `PdfCraftApp::attach_page_client` holds it until `Joined`, then `attach_joined_client` attaches
+  to a document already holding the committed bytes (no reload) or opens the base as the room's
+  document; `page_room_tick` ticks the client each frame, applies `take_edits` through
+  `apply_remote_edit`, writes the conflict, and feeds `PresenceView` with the role and the link
+  (`Connecting`/`Live`/the close reason). File › Save at `InPlace` is the room's commit; a viewer
+  reads `View only` and does not commit. Without `?room=` no client exists and the window is the
+  single-user editor it was.
+- `apps/pdfcraft-web`: `client_from_window()` builds the `ClientRoom` from `?room=`, `#ticket=`
+  and `?role=`; the window ticks it, so the old 100 ms console pump is gone. A room page takes its
+  document from the room's base, not `?file=`; `?name=` names the tab and `?author=` the actor.
+
+Tests: `crates/ui-egui/tests/it/page_client.rs` drives the real daemon listener behind a
+`tungstenite` `ClientTransport`: a second editor's note reaches the first window's open document
+(annotation present, version counted), a revocation closes the socket and the participants row
+shows `Sync error: … session revoked`, a viewer's edit is refused and the document unchanged, and
+a window without a client stays single-user. Four unit cases in `page_client.rs` pin the join/tail
+fold, the applied edit, the viewer gate and the close reason.
+
+Gate on `agents`: fmt, `metadata --locked`, adapter 121/121, ui-egui `it` 1745/1745 (9 ignored,
+`--features collab`), clippy adapter and ui-egui `-D warnings`, `wasm32` check of `pdfcraft-web
+--features collab`, `cargo xtask layers` 41 crates (the daemon joins the test graph as a listed
+dev edge; the product graph is unchanged). `.github` and the `bd573ed6` pin are untouched; drift
+`origin/main` is 0 behind with a clean merge.
+
+Next: the pin move when `craft-libs#8139` lands (still OPEN), then the remote caret
+(`accessibility-panel`).
+
+## Increment 1.33: the remote caret in the page window
+
+`pdf.caret` is the third app-chosen presence kind (`crates/collab-adapter/src/presence.rs`):
+`PageCaret { page, offset: [x, y] }` in the page's view space, JSON `{"page":N,"offset":[x,y]}`,
+and `RoomPeer` carries it beside the page and the selection. It is a point, not a selection: a
+reader with nothing selected still shows where they are about to write.
+
+The daemon's wire stays the host's own JSON. `PeerMessage::Presence { actor, name, access, kind,
+payload }` (payload base64) has its `actor` and `access` rewritten from the ticket exactly as a
+change does, and `HostLink` relays it to the other peers as `RoomMessage::Presence` **without**
+handing it to the room: presence is ephemeral and the room's document has nothing to apply. The
+join answer names the snapshot (`Joined { …, presence }`), so a late joiner draws the carets that
+are already here, and a peer the transport stops listing is announced with `RoomMessage::Left {
+peer }` — no caret outlives its reader. The snapshot is latest-wins per peer and kind, and the
+relay never journals anything.
+
+`RoomClient`/`ClientRoom` fold the frames into `ClientEvent::Presence`/`Left` and expose
+`ClientRoom::room()` (me plus the peers in a `Room`) and `publish_caret` (a viewer is refused
+before the wire, an unchanged caret is not repeated). `PageSession::caret_of_text` is the app's
+source: the head glyph of the text selection, one text line tall, in view space. `page_room_tick`
+publishes it only when the role may write and feeds `PresenceView` from `peers_of(&client.room())`
+every frame; `paint_remote` draws a peer's caret as a one-point line through `PageXform`, with the
+peer's name on the tag above it. A single-user window has none of this: no room, no caret.
+
+Tests: adapter 125/125 — the host's relay, join snapshot and leave (`host::tests`), and the page
+client's presence fold, viewer refusal and change-only publish; daemon 26/26;
+`crates/ui-egui/tests/it/page_client.rs::a_peers_caret_reaches_the_page_window_and_leaves_with_the_peer`
+over the real listener — the second client's caret shows in the first window with its name in the
+participants row and goes away when that socket closes.
+
+Next: the pin move when `craft-libs#8139` lands (still OPEN), then the page's cabinet over `fetch`
+(craft-cloud's half).
+
+## Increment 1.34: the page's cabinet over `fetch`
+
+The cabinet's commit is synchronous: `Cabinet::commit` owns a desktop socket and answers inside
+the call. A browser's `fetch` cannot — it resolves on a later microtask — so increment 1.34 splits
+the contract in two without moving what travels:
+
+- `crates/collab-adapter/src/sink.rs` — `CommitSink` is the shell's half: `send(request)` starts
+  the transport and `take()` hands back the answers that arrived since the last call, each with the
+  request it belongs to. `SinkCabinet<S: CommitSink>` is the room's half, a `Cabinet` that starts
+  one request and answers `CabinetError::InFlight` until the shell has the answer, then returns it
+  matched by the `fileId:version:sha256` idempotency key. One commit is in flight at a time, so a
+  newer base cannot overtake the one whose answer was lost.
+- The contract gains only timing outcomes: `CabinetError::InFlight` (not a failure; the base stays
+  queued), `CabinetError::Forbidden` (the cabinet's `403`: a viewer may not commit — the link's
+  queue is emptied and the refusal is shown) and `AdapterError::Pending`/`SaveAnswer::Pending`
+  (the transport has the base and has not answered). `SessionSave` and `Control` keep the queue
+  front on `Pending`; nothing is renumbered or flagged, so the link's version and etag advance only
+  on the answer. `Publication` carries `Pending` on the host wire for the same reason.
+- `apps/pdfcraft-web/src/cabinet.rs` — the page's transport: `POST` of `CommitRequest::callback`
+  (`{fileId, bytes(base64), sha256, version, expectedVersion}`) with the ticket in
+  `Authorization: Bearer …`, `200`/`201` read as `committed {version, etag}`, `409` as
+  `Stale { expected, actual }` (the copy the cabinet holds, by etag or version), `403` as
+  `Forbidden`, anything else as `Unavailable`. A `fetch` task answers into the shared queue and
+  wakes the window; a lost answer is the same key on the room's next retry. Shell parameters:
+  `?cabinet=<url>`, `#ticket=<jwt>` (a fragment — the token stays out of the request line and the
+  server log), `?file-id=<id>`, and `?version=<n>` with `#etag=<etag>` for a rejoin.
+- The window: `PdfCraftApp::attach_page_cabinet` (from the shell's `?cabinet=`),
+  `page_cabinet_tick` attaches it to the active document once that document is open (a document
+  already in a room keeps the room's commit), File › Save is `SessionSave`'s commit as in 1.13,
+  and a `Pending` answer remembers the save as `SessionSavePending`; `retry_session_save` finishes
+  that same save when the answer arrives, so the document is marked saved only at the bytes the
+  cabinet took. The pending save lives outside the `collab` feature (the cabinet link exists
+  without it), and `PageSession::caret_of_text` is now gated to `collab`, which is the only path
+  that reads it. A page without `?cabinet=` is the single-user editor it was.
+
+Tests: adapter 129/129 (four new: a pending base stays queued and the link does not move until the
+answer; a pending commit holds its `expectedVersion` and a `409` keeps the copy it named; a `403`
+is a forbidden commit, never retried; a room's `Control` settles its marker and drains the queue
+on the answer) plus the ui-egui case
+`editing::a_page_saves_through_a_transport_that_answers_on_a_later_frame` (the click returns, the
+document stays dirty, the receipt on a later frame finishes the save); `apps/pdfcraft-web` native
+tests 10/10 (seven of them the cabinet's) pin the `committed`/`409`/`403` mapping, the callback
+body and the sink round-trip.
+
+Next: the pin move when `craft-libs#8139`/`#8201` land, then the page's own room in the web shell
+(the page bridge needs a browser store before `BridgeRoom` can open there).
+
+## Increment 1.35: the page's room in a browser store (2026-12-13)
+
+`BridgeRoom` had no place to live between page loads: the adapter's `Store` is a directory
+(`CURRENT`, `versions/<N>/file.pdf`, `journal.jsonl`, `CABINET`) and a page has no filesystem it
+can call synchronously. The store gained the same state in memory and one portable form, not a
+second protocol:
+
+- `Store::in_memory()` keeps the base, the journal and the cabinet marker in the store value;
+  every method keeps its existing contract whichever backing runs.
+- `Store::snapshot()` writes that state as one JSON value (`{version, epoch, base(base64),
+  journal, cabinet}`); `Store::from_snapshot()` rebuilds a memory store from it and refuses a
+  snapshot that names a version without a base, as the disk path refuses a broken `CURRENT`.
+- `Store::generation()` moves on every write, so a shell persists only what changed.
+- `RoomLoop::open_with(cabinet, file, store, seed)` opens a room over a store a caller already
+  holds (a directory is what `Room::open` keeps doing).
+- `BridgeRoom::set_snapshot_sink`/`persist` hand the shell a snapshot on a pump when the store
+  moved; `SnapshotSink` is the shell's half (`FnMut(&[u8])` implements it), and `pump_at` runs it
+  after the transport, so a journal write and a commit are both on the next frame's store.
+
+The web shell (`apps/pdfcraft-web`):
+
+- `src/store.rs` — one IndexedDB database per room (`pdfcraft-room-<id>`), one record; `load()`
+  reads the snapshot, `save()` writes the next one without blocking a frame, and a refused write
+  is a console warning (the room keeps working in memory and a reload starts from `?file=`).
+- `src/page_room.rs` — `?page-room=<id>` opens the page's own room: the stored snapshot (or, on a
+  first open, `?file=<url>`) seeds `Store`, `open()` assembles `RoomLoop::open_with` →
+  `BridgeRoom` → `PageReplica` and returns the document the window must open; the cabinet comes
+  from the same `?cabinet=`/`#ticket=` parameters and is used by the room itself (`SinkCabinet`
+  over `fetch`, increment 1.34), never by a second window-level `session_save`. No cabinet is a
+  room that edits and persists but refuses a Save with the reason.
+- `src/main.rs` loads the room before the app starts (an early `Wake` reads an egui context slot
+  filled at the first frame), opens the room's document and hands the replica to
+  `PdfCraftApp::attach_page_room`; the app attaches it to the active document on the next tick
+  (increment 1.35's pending attach), so a page without `?page-room=` keeps the single-user path
+  and `?room=` keeps the client path.
+
+Tests: adapter 132/132 — `a_browser_room_reopens_from_its_snapshot_and_never_applies_a_record_twice`
+(reload from the snapshot, join from the journal, commit base ahead of an untruncated journal),
+`the_page_room_commits_its_replica_through_the_later_answer` (Save → `Pending` → answer → the
+cabinet holds the `.pdf` of the room's replica), `the_page_room_hands_the_shell_a_snapshot_only_when_the_room_changed`;
+ui-egui `it` 1748/1748 (9 ignored, `--features collab`), including
+`hosted::a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window`; `pdfcraft-web`
+native 10/10; wasm32 check and clippy of `pdfcraft-web --features collab`.
+
+Limits: the snapshot is the whole room (a base is a whole PDF), so the page's write is the size
+of the document each time the store moved; IndexedDB has no incremental append without a worker
+and a synchronous access handle, which is the next optimisation if page rooms carry big files.
+The page room is one writer on one page — a second tab opening the same `?page-room=` overwrites
+the snapshot rather than joining it (the room's authority for many writers stays the daemon).

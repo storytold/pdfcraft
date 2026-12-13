@@ -242,6 +242,9 @@ impl<C: Cabinet> Control<C> {
                 self.conflict = Some(error.to_string());
                 SaveAnswer::Refused(error)
             }
+            // A page's `fetch` (increment 1.34) answers on a later frame: the base keeps its place
+            // at the front of the queue and the next publication reads the answer.
+            Err(AdapterError::Pending) => SaveAnswer::Pending,
             Err(error) => SaveAnswer::Refused(error),
         }
     }

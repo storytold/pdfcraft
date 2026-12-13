@@ -534,3 +534,62 @@ fn room_tick_drives_the_page_room_and_its_commit_reaches_the_cabinet() {
     assert!(frames_until(&mut h, |app| app.session.get(id).is_some_and(|document| !document.dirty)), "the room's receipt marks the document saved");
     assert_eq!(cabinet.accepted().len(), 1, "the cabinet took the page room's base");
 }
+
+// ── increment 1.35: the page's room rebuilt from its browser store ─────────
+
+/// A page that reloaded restores its room from the snapshot its browser store kept and hands it
+/// to the window: the document opens at the room's state, the room attaches to it without a
+/// reload, and the version continues where the closed page left it.
+#[test]
+fn a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window() {
+    use pdfcraft_collab_adapter::replica::Replica;
+    use pdfcraft_collab_adapter::{BridgeRoom, Cabinet, PageReplica, RoomLoop, Seed, SnapshotSink, Store};
+
+    let cabinet = PageCabinet::default();
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let seed = Seed { bytes: bytes.clone(), etag: None, cabinet_version: None };
+    let stored = Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
+    let recorded = Arc::clone(&stored);
+    let room =
+        RoomLoop::open_with(Box::new(cabinet.clone()) as Box<dyn Cabinet>, "file-1", Store::in_memory(), Some(seed)).expect("the page's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    let sink: Box<dyn SnapshotSink> = Box::new(move |snapshot: &[u8]| {
+        *recorded.lock().expect("the shell's store") = Some(snapshot.to_vec());
+    });
+    bridge.set_snapshot_sink(sink);
+    let mut page = PageReplica::new(bridge, "file-1", "page").expect("the page window binds");
+    page.tick(1_000).expect("the page's first pump stores the seed");
+    let participant = page.attach();
+    participant.join().expect("the participant joins");
+    page.tick(1_100).expect("the join is served");
+    participant.submit("bo", pdfcraft_collab_adapter::Access::Edit, &note()).expect("the participant's note is written");
+    page.tick(1_200).expect("the page journals the note");
+    drop(page);
+
+    // The page reloaded: the browser store's snapshot is the room, and its document is what the
+    // shell opens before handing the room over.
+    let snapshot = stored.lock().expect("the shell's store").clone().expect("the page stored a snapshot");
+    let store = Store::from_snapshot(&snapshot).expect("the snapshot restores");
+    let room = RoomLoop::open_with(Box::new(cabinet) as Box<dyn Cabinet>, "file-1", store, None).expect("the room reopens from the store");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(|_: &[u8]| {}));
+    let replica = PageReplica::new(bridge, "file-1", "page").expect("the reloaded page binds");
+    let room_bytes = replica.base().expect("the room's document saves");
+    assert_eq!(replica.version(), 1, "the reload continued the room's version");
+
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "page.pdf", None, room_bytes.clone()).expect("the room's document opens");
+        app.attach_page_room(replica);
+        app
+    });
+    h.run_steps(3);
+    assert!(h.state().views[0].page_room().is_some(), "the rebuilt room attaches to the document the shell opened");
+    assert_eq!(h.state().views[0].page_room().map(|room| room.version()), Some(1), "the window serves the restored room");
+    assert_eq!(
+        h.state().session.get(h.state().views[0].id).expect("the window's document").info.annotations.len(),
+        1,
+        "the reloaded document carries the room's note"
+    );
+}

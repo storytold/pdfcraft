@@ -6895,3 +6895,191 @@ MERGEABLE.
 
 Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.30: the daemon in the truth (2026-12-13)
+
+`apps/pdfcraft-collab-server` (package `pdfcraft-collab-daemon`) is now in the truth as a thin
+native shell over the adapter's `RoomLoop`/`HostDriver`: `auth.rs` verifies the cabinet's HS256
+(or RS256) ticket and binds a connection to one file and role, `ws.rs` is the WebSocket listener
+with optional TLS, the role-rewriting transport and the limits, `daemon.rs` is one room per file
+over the adapter's `Store`/`Control` with `--documents` seeding, the dev `LocalCabinet` and the
+5 s publication retry, and `service.rs` serves `/health`, `/metrics` and the control plane
+(`POST /v1/sessions`, `resolve`, `revoke`). A URL source is refused with `403` in this build; the
+page's WebSocket client is the next increment. The crate is native-only and Exempt in
+`xtask/src/layers.rs`, so the wasm set is unchanged.
+
+Tests: daemon 23/23 (lib 14, bin 5, `tests/daemon.rs` 4) — recovery from the journal, a seed with
+another etag as a conflict, an editor's change reaching a second WebSocket client while a viewer is
+refused, a ticket for another file refused at the handshake, `/health`/`/metrics`, and the control
+plane's create/reopen/refuse paths.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`) on the code head
+`3f7e31a4d`: fmt and `metadata --locked` clean, daemon clippy `-D warnings` clean, `cargo xtask
+layers` 41 crates OK, wasm32 33 crates OK (the daemon is not in the set). `cargo xtask ci` is 9 of
+11, red only on the known environment ones — upstream `crates/render/src/text/layout.rs:291`
+clippy under stable 1.99.1 and the LibreOffice `open_worker` case; workspace nextest 9993/9994
+passed (33 skipped), the one failure being `open_worker`. Drift `origin/main` `80acbd070` is `0`
+behind and the merge is clean. `.github` and the `bd573ed6` pin are untouched.
+
+The daemon is a PR separate from `#9753`: fork `feat/collab-daemon` is stacked on the adapter head
+`546ce9b7e`; truth `collab/integration` follows the daemon head, the upstream-ready
+`feat/collab-adapter-projection` stays at the adapter head, and `#9753`/`#9770`/`copoka#2` stay
+MERGEABLE.
+
+Next: the page's WebSocket client (`craft-web-host`/`craft-cloud`) and the pin move when
+`craft-libs#8139` lands (still OPEN).
+
+## Increment 1.31: the page's client of the daemon (2026-12-13)
+
+`crates/collab-adapter/src/client.rs` is the transport-agnostic half: `RoomClient` joins with the
+cabinet's ticket, submits/commits/publishes/resolves one `PeerMessage` at a time, and turns
+`RoomMessage` into `ClientEvent` (`Joined { version, epoch, base, tail }`, `Accepted`, `Applied`,
+`Published`, `Resolved`, `Refused`, `Closed { reason }`). The transport reports
+`Connecting`/`Open`/`Closed`, so the page's join waits in the socket until `onopen`; the daemon
+stays the authority on the role, `may_change` is only the interface's gate.
+
+`apps/pdfcraft-web/src/room.rs` is the browser transport: a `web-sys` `WebSocket` with the ticket
+as the `pdfcraft`/`ticket.<jwt>` sub-protocol pair (no `Authorization` header, no token in the
+URL), binary `ArrayBuffer` frames, a bounded opening queue and the close reason. `?room=<ws-url>`
+with `#ticket=<jwt>&role=<role>` joins and pumps on a 100 ms timer; drawing its events is next.
+`ws.rs` now closes a revoked session, a missing/full room and a protocol close with a frame and a
+reason, so the page shows `session revoked` instead of a bare drop.
+
+Tests: daemon `tests/page_client.rs` 3/3 over the real listener — two editors converge (native
+header and browser sub-protocol; `Accepted { version: 1 }` plus `Applied` with the same change), a
+late joiner gets `Joined` at version 1 with the one-change tail, a viewer's client labelled `Edit`
+is refused `forbidden` on `submit`/`commit`/`publish`, a stub cabinet's `409` arrives as
+`Published(Refused { kind: "conflict" })`, and a revoked session closes with the reason. Adapter
+117/117, daemon 26/26.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD_JOBS=4`,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, adapter and daemon clippy `-D warnings`
+clean, wasm32 checks of the adapter and `pdfcraft-web --features collab`, `cargo xtask layers`
+41 crates OK (the newer clippy's `manual_option_zip` in `local.rs` fixed in passing). Drift
+`origin/main` `80acbd070` is `0` behind; `.github` and the `bd573ed6` pin are untouched.
+Next: draw the room's events in the page window (`DocView` attach and `room_tick`), then the pin
+move when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.32: the room's events in the page window (2026-12-13)
+
+`crates/collab-adapter/src/page_client.rs` adds `ClientRoom`: the join's base opens a `PdfAdapter`,
+its tail is replayed into it, `Applied` becomes `window_edit_of` + `apply` queued for the window,
+`Published`/`Idle`/`conflict` become `SaveAnswer`s the Save path reads, `Refused`/`Resolved`/
+`Closed` (`ClientLink::Down { reason }`) are surfaced; as a `Replica` it refuses a viewer before the
+wire and makes Undo/Redo new operations.
+
+The window: `DocView::attach_client`/`client_room` (also in `has_room`, `with_room_replica`,
+`can_step`), `PdfCraftApp::attach_page_client` and `page_client_tick` — the client is ticked until
+`Joined`, then attached to a document already holding the committed bytes (no reload) or the base
+opens as the room's document; `room_tick` applies `take_edits` and feeds `PresenceView` with the
+role and link (a close frame's reason shows as `Sync error: … session revoked`). File › Save at
+`InPlace` is the room's commit; a viewer reads `View only`. The web shell builds `ClientRoom` from
+`?room=`/`#ticket=`/`?role=` and the window ticks it (the 100 ms console pump is gone); a room page
+takes its document from the room, not `?file=`.
+
+Tests: ui-egui `tests/it/page_client.rs` 3/3 on the real daemon listener — a second editor's note
+reaches the first window without a reload, a revoke shows its reason, a viewer's edit is refused,
+a window without a client is single-user; four unit cases pin the join/tail fold, applied edit,
+viewer gate and close reason. Adapter 121/121, ui-egui `it` 1745/1745 (9 ignored), daemon 26/26.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD_JOBS=4`,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, clippy adapter and ui-egui
+`-D warnings`, `wasm32` check of `pdfcraft-web --features collab`, `xtask layers` 41 crates (a
+listed dev edge lets the window test start the daemon); the fork-CI dispatch still answers `422`
+(Actions disabled, known item). Drift `origin/main` 0 behind, clean `merge-tree`; `.github` and the
+`bd573ed6` pin untouched.
+
+Next: the pin move when `craft-libs#8139` lands (still OPEN), then the remote caret.
+
+## Increment 1.33: the remote caret (2026-12-13)
+
+`pdf.caret` is the third app-chosen presence kind (`crates/collab-adapter/src/presence.rs`):
+`PageCaret { page, offset }` in the page's view space, JSON `{"page":N,"offset":[x,y]}`, carried by
+`RoomPeer` beside the page and the selection.
+
+The wire stays the hosts' own JSON: `PeerMessage::Presence { actor, name, access, kind, payload }`
+(payload base64) has its actor and role rewritten from the ticket like a change, and `HostLink`
+relays it to the other peers as `RoomMessage::Presence` without handing it to the room — presence
+is ephemeral and never journaled. The join answer names the snapshot (`Joined { …, presence }`),
+and a peer the transport stops listing is announced with `RoomMessage::Left { peer }`, so no caret
+outlives its reader. `RoomClient`/`ClientRoom` fold them into `ClientEvent::Presence`/`Left` and
+expose `room()` and `publish_caret` (a viewer is refused, an unchanged caret is not repeated).
+
+The window: `page_room_tick` publishes this reader's caret — the head glyph of the text selection
+through `PageSession::caret_of_text` — only when the role may write, and feeds `PresenceView` from
+`peers_of(&client.room())`; `paint_remote` draws a peer's caret as a one-point line one text line
+tall through `PageXform`, with the peer's name on the tag.
+
+Tests: adapter 125/125 (host relay, join snapshot and leave; the page client's fold, viewer gate
+and change-only publish), daemon 26/26, ui-egui `it` 1746/1746 (9 ignored, `--features collab`), including
+`tests/it/page_client.rs::a_peers_caret_reaches_the_page_window_and_leaves_with_the_peer` over
+the real listener (the second client's caret shows in the first window and leaves with its socket).
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD_JOBS=4`,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, clippy adapter and ui-egui
+`-D warnings`, `wasm32` check of `pdfcraft-web --features collab`, `xtask layers` 41 crates. Drift
+`origin/main` `80acbd070` is 0 behind, clean `merge-tree`; `.github` and the `bd573ed6` pin are
+untouched; `#9753`/`#9770`/`copoka#2`/`copoka#3` stay MERGEABLE. Next: the pin move when
+`craft-libs#8139` lands (still OPEN), then the page's cabinet over `fetch`.
+
+## Pin move: craft-live `bd573ed6` → `83724dbd` (2026-12-13)
+
+The workspace pin (`Cargo.toml`) moves from `bd573ed6ab04…` (`feat/live-session-contracts`, PR
+`storytold/craft-libs#8139`) to `83724dbd82aa…` (`feat/live-relay-crdt`, PR `#8201` stacked on
+`#8139` — the union head). Measured ancestry: `bd573ed6` is an ancestor nine commits back, so the
+move is a fast-forward in the dependency graph; `crates/live`'s own manifest does not change, so no
+other craft-libs crate moves and `deny.toml` keeps its one `copoka/craft-libs` entry. `Cargo.lock`
+also gains the three `pdfcraft-ui-egui` edges (jsonwebtoken, pdfcraft-collab-daemon, tungstenite)
+that the 1.31–1.33 tests added but the committed lock had not recorded; `cargo metadata --locked`
+is clean on the new lock, so the old one was stale, not the workspace.
+
+What the new rev brings: the chunked `TextState` (`from_ops`/`ops`, iterative release so a shared
+deep history does not recurse on drop), the `craft-live-relay` (journal, relay and wire envelope
+behind `Session`) and `craft-crdt` crates — neither depended on yet — a checked `MockHub` lock
+deadline, and about 130 more conformance lines. The adapter's own text mirror is unchanged and its
+125 cases pass on the new rev, the append-order limitation included (it is the engine's, not this
+pin's).
+
+Gate on `agents` (gate-env: `CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`): fmt and
+`metadata --locked` clean, clippy adapter and ui-egui `-D warnings`, adapter 125/125, daemon 26/26,
+ui-egui `it` 1746/1746 (9 ignored, `--features collab`), wasm32 `pdfcraft-web --features collab`,
+`xtask layers` 41 crates. The ui-egui *lib* suite is 496 passed / 1 failed on the known host env
+(`open_worker::file_open_converts_an_office_document_on_the_worker`, LibreOffice installed —
+`pdfcraft-host-gate-env-20261211`), not this change. Drift `origin/main` `80acbd070` is 0 behind,
+`merge-tree` clean; `.github` is untouched. `#9753` head `546ce9b7e` keeps the old pin and stays
+MERGEABLE (the adapter PR branch is upstream-ready, the pin is truth-only until the merge);
+`copoka#2`/`copoka#3` follow.
+
+Next: the pin drops to the merge commit when `#8139`/`#8201` land; the page's cabinet over `fetch`
+(craft-cloud's half) stays the next increment.
+
+## Increment 1.34: the page's cabinet over `fetch` (2026-12-13)
+
+The cabinet's commit is synchronous and a browser's `fetch` is not, so the contract gained a timing
+seam, not a new one: `crates/collab-adapter/src/sink.rs` adds `CommitSink` (the shell's half:
+`send`/`take`) and `SinkCabinet` (the room's `Cabinet`: one request in flight, the answer matched by
+`fileId:version:sha256`). `CabinetError::{InFlight,Forbidden}`, `AdapterError::Pending`,
+`SaveAnswer::Pending` and `Publication::Pending` carry the wait: `SessionSave`/`Control` keep the
+queue front on a pending answer and drop it on a `403`; version/etag move only on `committed`.
+`apps/pdfcraft-web/src/cabinet.rs` is the page's transport — `POST CommitRequest::callback` with
+`Authorization: Bearer`, `200/201` committed, `409` → `Stale {expected, actual}` with the cabinet's
+copy (etag or version), `403` → `Forbidden`, anything else retried — opened by `?cabinet=` with
+`#ticket=`, `?file-id=`, `?version=`/`#etag=`. `attach_page_cabinet`/`page_cabinet_tick` attach it
+to the open document, a pending Save is `SessionSavePending` and `retry_session_save(ctx, ..)`
+finishes it on the answer's frame; the pending path and the cabinet link live outside `collab`,
+and `PageSession::caret_of_text` is gated to it.
+
+Tests: adapter 129/129, ui-egui `it` 1747/1747 (9 ignored, and the workspace run without `collab` is
+green), daemon 26/26, `apps/pdfcraft-web` native 10/10, the new ui-egui case
+`editing::a_page_saves_through_a_transport_that_answers_on_a_later_frame`.
+
+Gate on `agents` (gate-env, `-j 8`): fmt and `metadata --locked` clean, clippy adapter/daemon/ui-egui
+`-D warnings` (both feature sets), wasm32 `pdfcraft-web --features collab`, `xtask layers` 41.
+`cargo xtask ci` is 9/11 on the known env reds (upstream `crates/render` clippy; LibreOffice
+`open_worker`, the only failure of the full workspace run after the fix). Drift `origin/main`
+`fcbf3af54` (133 commits, 2026-12-13 batch) is merged as `dee2b6703`, 0 behind: the one conflict,
+`crates/engine/src/edit/labels.rs`, keeps upstream's `MeasurementGroup` beside this branch's
+`AddAnnotationNamed`; `.github` takes origin/main, the `83724dbd` pin is untouched. `#9753` is
+MERGEABLE again via the same merge on `feat/collab-adapter-projection` (`b2c66ddd7`), and
+`#9770`/`copoka#2`/`copoka#3` follow. Next: the page's own room needs a browser store for
+`BridgeRoom`; the pin drops when `craft-libs#8139`/`#8201` land.

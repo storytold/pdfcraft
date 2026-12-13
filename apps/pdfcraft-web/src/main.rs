@@ -8,24 +8,72 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
 
+#[cfg(all(feature = "collab", any(target_arch = "wasm32", test)))]
+mod cabinet;
+
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod page_room;
+
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod room;
+
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod store;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use std::sync::Arc;
+
+    // The page's room (increments 1.31–1.32): `?room=<ws-url>` with the cabinet ticket in the
+    // fragment joins the daemon and the window draws its events; without it the page is the
+    // single-user editor it always was. `?page-room=<id>` (increment 1.35) is the page's own room
+    // kept in the browser: no host, the room's replica and its store live in this page.
+    #[cfg(feature = "collab")]
+    let room = room::client_from_window();
+    #[cfg(feature = "collab")]
+    let has_room = room.is_some();
+    // The page's own room needs a wake before the app exists: its browser store and its cabinet
+    // may answer before the first frame, and the room's transport is woken from another task.
+    #[cfg(feature = "collab")]
+    let has_page_room = page_room::requested();
+    #[cfg(feature = "collab")]
+    let page_context: Arc<std::sync::Mutex<Option<egui::Context>>> = Arc::new(std::sync::Mutex::new(None));
+    #[cfg(feature = "collab")]
+    let page_wake = {
+        let slot = Arc::clone(&page_context);
+        craft::host::Wake::new(move || {
+            if let Ok(slot) = slot.lock()
+                && let Some(ctx) = slot.as_ref()
+            {
+                ctx.request_repaint();
+            }
+        })
+    };
 
     use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
 
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
+        // The page's own room is loaded before the app starts: its document comes from the
+        // browser store or, on a first open, from `?file=`.
+        #[cfg(feature = "collab")]
+        let shell_room = if has_page_room { page_room::open_from_window(page_wake).await } else { None };
         let Some(canvas) = app_canvas() else { return };
         let started = eframe::WebRunner::new()
             .start(
                 canvas,
                 options,
-                Box::new(|cc| {
+                Box::new(move |cc| {
                     // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
                     let settings = pdfcraft_ui_egui::settings::open();
                     install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
                     let ctx = cc.egui_ctx.clone();
+                    // The page room's wake reads this slot: the room may be woken before the
+                    // first frame draws.
+                    #[cfg(feature = "collab")]
+                    if let Ok(mut slot) = page_context.lock() {
+                        *slot = Some(ctx.clone());
+                    }
                     let wake = craft::host::Wake::new(move || ctx.request_repaint());
                     // Files to open: a `?file=` download, the embedding page's `pdfcraft:open`, a drop.
                     let (intake, opens) = craft::platform::open::FileIntake::new(wake.clone());
@@ -54,14 +102,48 @@ fn main() {
                     app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
                     // The web host always draws with eframe's WebGL (glow) renderer.
                     app.renderer = Some("WebGL (glow)".to_owned());
-                    app.apply_settings(&settings.get());
+                    app.apply_settings(settings.get());
                     app.attach_settings(settings);
+                    // The room the page joined (increment 1.32): `room_tick` ticks it and attaches
+                    // it to the document the join answer names.
+                    #[cfg(feature = "collab")]
+                    if let Some(room) = room {
+                        app.attach_page_client(room);
+                    }
+                    // The page's cabinet (increment 1.34): `?cabinet=` attaches the browser's
+                    // `fetch` transport, so File › Save commits the document as the cabinet's next
+                    // version instead of downloading it. A page without it keeps the ordinary save.
+                    // A page room (increment 1.35) carries its own cabinet inside the room, so it
+                    // must not attach a second one to the window.
+                    #[cfg(feature = "collab")]
+                    if !has_page_room && let Some(cabinet) = cabinet::from_window(wake.clone()) {
+                        app.attach_page_cabinet(cabinet.cabinet, cabinet.file, cabinet.copy);
+                    }
+                    // The page's own room (increment 1.35): the shell rebuilt it from its browser
+                    // store; the document it stands at opens here, and the room joins the view on
+                    // the next tick, so every edit and Save goes through the room's replica.
+                    #[cfg(feature = "collab")]
+                    if let Some(page) = shell_room {
+                        let opened = app.open_bytes(&cc.egui_ctx, &page.name, None, page.bytes);
+                        match opened {
+                            Ok(()) => app.attach_page_room(page.replica),
+                            Err(error) => {
+                                eframe::web_sys::console::error_1(&format!("PdfCraft: the room's document did not open: {error}").into());
+                            }
+                        }
+                    }
                     // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
                     if query_flag("embedded") {
                         app.embedded = true;
                     }
-                    // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled).
-                    if let Some(url) = query_param("file") {
+                    // `?file=<url>` opens a PDF from a URL (same-origin or CORS-enabled). A page
+                    // with `?room=` takes its document from the room's committed base instead, so
+                    // the two cannot open the room's file twice.
+                    #[cfg(feature = "collab")]
+                    let file_url = if has_room || has_page_room { None } else { query_param("file") };
+                    #[cfg(not(feature = "collab"))]
+                    let file_url = query_param("file");
+                    if let Some(url) = file_url {
                         let opens = opens.clone();
                         let ctx = cc.egui_ctx.clone();
                         wasm_bindgen_futures::spawn_local(async move {
@@ -158,7 +240,7 @@ fn query_flag(key: &str) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
     use eframe::wasm_bindgen::JsCast;
     let window = web_sys::window().ok_or("no window")?;
     let resp = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url)).await.map_err(|e| format!("{e:?}"))?;

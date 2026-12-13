@@ -56,7 +56,7 @@ impl Access {
 }
 
 /// Why a change was refused. A refusal is always before the document changes.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum AdapterError {
     #[error("a viewer may not change the document")]
     Forbidden,
@@ -78,6 +78,8 @@ pub enum AdapterError {
     Open(String),
     #[error("the document is encrypted; a collaboration session opens only an unencrypted PDF")]
     Encrypted,
+    #[error("the cabinet has not answered the commit yet")]
+    Pending,
     #[error("the live session refused: {0}")]
     Live(String),
 }

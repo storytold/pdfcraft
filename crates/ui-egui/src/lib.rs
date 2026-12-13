@@ -231,6 +231,16 @@ struct OpeningNotice {
     label: String,
 }
 
+/// The cabinet a page shell opened from `?cabinet=` (increment 1.34): the browser's `fetch`
+/// transport behind the room's `Cabinet`, the cabinet's file id and the copy a rejoin replaces.
+/// The window attaches it to the active document once that document is open.
+#[cfg(feature = "collab")]
+pub(crate) struct PageCabinet {
+    pub(crate) cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>,
+    pub(crate) file: Option<String>,
+    pub(crate) copy: Option<(u64, String)>,
+}
+
 pub struct PdfCraftApp {
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
@@ -860,6 +870,24 @@ pub struct PdfCraftApp {
     /// later frame. Empty without the `collab` feature.
     #[cfg(feature = "collab")]
     pub(crate) page_saves: Vec<editing::save::PageSave>,
+    /// Saves the cabinet's asynchronous transport took and has not answered yet (increment 1.34):
+    /// the click handed the base to the page's `fetch` and returned, and the receipt or refusal
+    /// finishes the save on a later frame.
+    pub(crate) session_saves: Vec<editing::save::SessionSavePending>,
+    /// The page's client of a room somebody else hosts, from the moment the shell hands it over
+    /// until its join answer lets this window attach it to a document (increment 1.32). A page
+    /// without `?room=` has none, so the single-user app is unchanged.
+    #[cfg(feature = "collab")]
+    pub(crate) page_client: Option<pdfcraft_collab_adapter::ClientRoom>,
+    /// The cabinet the page shell opened from `?cabinet=`, until the active document is open and
+    /// `session_save` can take it (increment 1.34). A page without `?cabinet=` has none.
+    #[cfg(feature = "collab")]
+    pub(crate) page_cabinet: Option<PageCabinet>,
+    /// The page's own room the web shell rebuilt from its browser store, from the moment the shell
+    /// hands it over until the document it holds is the one the window shows (increment 1.35). A
+    /// page without `?page-room=` has none, so the single-user app is unchanged.
+    #[cfg(feature = "collab")]
+    pub(crate) page_room_pending: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

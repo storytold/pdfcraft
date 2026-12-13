@@ -569,6 +569,13 @@ impl PdfCraftApp {
             hosted_saves: Vec::new(),
             #[cfg(feature = "collab")]
             page_saves: Vec::new(),
+            session_saves: Vec::new(),
+            #[cfg(feature = "collab")]
+            page_client: None,
+            #[cfg(feature = "collab")]
+            page_cabinet: None,
+            #[cfg(feature = "collab")]
+            page_room_pending: None,
         }
     }
 
@@ -955,7 +962,16 @@ impl PdfCraftApp {
         let hosting = self.hosted_room_tick(ctx);
         // The page's own room (increment 1.29), when the web shell attached one.
         #[cfg(feature = "collab")]
-        let paging = self.page_room_tick(ctx);
+        let room_attaching = self.page_room_attach_tick();
+        #[cfg(feature = "collab")]
+        let paging = self.page_room_tick(ctx) || room_attaching;
+        // The page's client of a room somebody else hosts (increment 1.32): ticked until its join
+        // answer lets it attach to a document, then the per-view loop below serves it.
+        #[cfg(feature = "collab")]
+        let clienting = self.page_client_tick(ctx);
+        // The cabinet a page shell opened from `?cabinet=`, until its document is open.
+        #[cfg(feature = "collab")]
+        let cabinet = self.page_cabinet_tick();
         let elapsed = ctx.input(|input| std::time::Duration::from_secs_f32(input.stable_dt));
         let mut shared = false;
         let mut publishing = false;
@@ -994,11 +1010,16 @@ impl PdfCraftApp {
         // on a cadence slower than the room's.
         let sessions: Vec<usize> = self.views.iter().enumerate().filter(|(_, view)| view.session_save.is_some()).map(|(index, _)| index).collect();
         for index in sessions {
-            self.retry_session_save(index);
+            self.retry_session_save(ctx, index);
         }
         if shared || publishing {
             // The pump polls rather than waits for a push: keep the cadence alive while a shared
             // document or a waiting publication is open. A single-user app still sleeps between frames.
+            ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
+        }
+        #[cfg(feature = "collab")]
+        if cabinet {
+            // A cabinet waiting for its document attaches on the next frame.
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
         }
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
@@ -1008,10 +1029,155 @@ impl PdfCraftApp {
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
         }
         #[cfg(feature = "collab")]
-        if paging {
-            // The page's room is an inline loop: it only serves the bridge when it is ticked, so
-            // the frame cadence keeps a peer's message from waiting for a redraw.
+        if paging || clienting {
+            // The page's room is an inline loop and its client reads a socket: both only serve
+            // when ticked, so the frame cadence keeps a peer's message from waiting for a redraw.
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
+        }
+    }
+
+    /// Attach the page's client of a room somebody else hosts (increment 1.32). The shell hands
+    /// it over once, from `?room=`; `room_tick` ticks it until its join answer names the committed
+    /// base and then attaches it to the document the window shows.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_client(&mut self, room: pdfcraft_collab_adapter::ClientRoom) {
+        self.page_client = Some(room);
+    }
+
+    /// Attach the page shell's cabinet (increment 1.34). The shell hands it over once, from
+    /// `?cabinet=`; the window attaches it to the active document the first frame that document is
+    /// open, and File › Save becomes the cabinet's commit through the browser's `fetch`.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_cabinet(&mut self, cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>, file: Option<String>, copy: Option<(u64, String)>) {
+        self.page_cabinet = Some(crate::PageCabinet { cabinet, file, copy });
+    }
+
+    /// Attach the page's own room a web shell rebuilt from its browser store (increment 1.35). The
+    /// shell has already opened the room's document; the room joins the view holding it on the
+    /// next tick, and a page without one is the single-user editor it always was.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_room(&mut self, room: pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>) {
+        self.page_room_pending = Some(room);
+    }
+
+    /// Move a page room the shell handed over onto the document it opened. Returns whether a room
+    /// is still waiting for a document (a frame keeps coming while the open is in flight).
+    #[cfg(feature = "collab")]
+    fn page_room_attach_tick(&mut self) -> bool {
+        if self.page_room_pending.is_none() {
+            return false;
+        }
+        if self.views.is_empty() {
+            // The shell opens the room's document before it hands the room over; nothing on screen
+            // means there is no view to join, and the room is not worth a frame each repaint.
+            self.page_room_pending = None;
+            return false;
+        }
+        let index = self.active_ids().map(|(index, _)| index).unwrap_or(0);
+        let Some(room) = self.page_room_pending.take() else { return false };
+        if let Some(view) = self.views.get_mut(index) {
+            view.attach_page_room(room);
+        }
+        false
+    }
+
+    /// One pass of the shell's cabinet: attach it to the active document once it is open. A
+    /// document that already has a room (or a cabinet) keeps its own commit path and the shell's
+    /// cabinet is dropped, so a page with `?room=` is the room's client, not a second writer.
+    /// Returns whether a cabinet is still waiting for a document to attach to.
+    #[cfg(feature = "collab")]
+    fn page_cabinet_tick(&mut self) -> bool {
+        if self.page_cabinet.is_none() {
+            return false;
+        }
+        let Some((index, id)) = self.active_ids() else { return true };
+        let occupied = self.views.get(index).is_some_and(|view| view.has_room() || view.session_save.is_some());
+        if occupied {
+            self.page_cabinet = None;
+            return false;
+        }
+        let Some(pending) = self.page_cabinet.take() else { return false };
+        let name = self.session.get(id).map(|document| document.name.clone()).unwrap_or_default();
+        let file = pending.file.unwrap_or(name);
+        if let Some(view) = self.views.get_mut(index) {
+            match pending.copy {
+                Some((version, etag)) => view.attach_cabinet_from_copy(pending.cabinet, file, version, etag),
+                None => view.attach_cabinet(pending.cabinet, file),
+            }
+        }
+        false
+    }
+
+    /// Tick the page's client before it belongs to a document. Its join answer names the room's
+    /// committed base: the window attaches to a document already holding those bytes, or opens
+    /// them as the room's copy. Returns whether a client is in play, so the caller keeps the
+    /// frame cadence alive.
+    #[cfg(feature = "collab")]
+    fn page_client_tick(&mut self, ctx: &egui::Context) -> bool {
+        let (failure, refusals, joined) = {
+            let Some(room) = self.page_client.as_mut() else { return false };
+            let failure = room.tick().err().map(|error| error.to_string());
+            let refusals = room.take_refusals();
+            let joined = room.joined();
+            (failure, refusals, joined)
+        };
+        if let Some(error) = failure {
+            self.notify_error(error);
+        }
+        for reason in refusals {
+            self.notify_error(&reason);
+        }
+        if !joined {
+            return true;
+        }
+        let Some(room) = self.page_client.take() else { return true };
+        self.attach_joined_client(ctx, room);
+        true
+    }
+
+    /// The room answered the join: show its document. A document already holding the committed
+    /// base is the room's copy and keeps its tab (nothing reloads); otherwise the base opens as a
+    /// new document named for the room. The join's tail and every ruled change after it become the
+    /// edits the window applies.
+    #[cfg(feature = "collab")]
+    fn attach_joined_client(&mut self, ctx: &egui::Context, mut room: pdfcraft_collab_adapter::ClientRoom) {
+        let Some(base) = room.take_join_base() else { return };
+        let matching = self.views.iter().position(|view| {
+            self.session.get(view.id).is_some_and(|doc| {
+                let saved = doc.saved_bytes();
+                saved.len() == base.len() && saved.as_slice() == base.as_slice()
+            })
+        });
+        let index = match matching {
+            Some(index) => index,
+            None => {
+                let name = room.name().to_owned();
+                if let Err(error) = self.open_bytes(ctx, &name, None, base) {
+                    self.notify_fmt("Couldn't open the room's document {name}: {e}", &[("name", &name), ("e", &error)]);
+                    self.page_client = Some(room);
+                    return;
+                }
+                match self.active {
+                    Some(index) => index,
+                    None => {
+                        self.page_client = Some(room);
+                        return;
+                    }
+                }
+            }
+        };
+        let edits = room.take_edits();
+        if let Some(view) = self.views.get_mut(index) {
+            view.attach_client(room);
+        }
+        for edit in edits {
+            self.apply_remote_edit(ctx, index, edit);
+        }
+        if let Some(view) = self.views.get_mut(index)
+            && let Some(client) = view.client.as_ref()
+        {
+            view.presence.set_client_link(client.link());
+            view.presence.set_role(crate::presence::role_of(client.role()));
         }
     }
 
@@ -1028,21 +1194,82 @@ impl PdfCraftApp {
         let mut answers = Vec::new();
         let mut published = Vec::new();
         let mut refusals = Vec::new();
+        let mut edits = Vec::new();
+        // This reader's caret per open document (increment 1.33): the head of the text selection in
+        // the page's view space, computed before the loop because it reads the document's info.
+        let carets: Vec<Option<pdfcraft_collab_adapter::PageCaret>> = self
+            .views
+            .iter()
+            .map(|view| {
+                // Only a page client publishes a caret, and only a reader with a selection has one.
+                view.client_room()?;
+                view.session.text.selection.as_ref()?;
+                let sizes: Vec<(f32, f32)> =
+                    self.session.get(view.id).map(|doc| doc.info.pages.iter().map(|page| (page.width, page.height)).collect()).unwrap_or_default();
+                view.session.caret_of_text(view.view.rotation, &sizes)
+            })
+            .collect();
         for (index, view) in self.views.iter_mut().enumerate() {
-            let Some(room) = view.page.as_mut() else { continue };
-            served = true;
-            if let Err(error) = room.tick(now_ms) {
-                view.presence.sync_failed(error.to_string());
+            let mut failure = None;
+            let mut conflict = None;
+            let mut link = None;
+            let mut role = None;
+            if let Some(room) = view.page.as_mut() {
+                served = true;
+                if let Err(error) = room.tick(now_ms) {
+                    failure = Some(error.to_string());
+                }
+                // The cabinet's last refusal is the same conflict surface a hosted Save shows.
+                conflict = Some(room.conflict().map(str::to_owned));
+                for (answer, base) in room.take_commits() {
+                    answers.push((index, answer, base));
+                }
+                if let Some(answer) = room.take_published() {
+                    published.push(answer);
+                }
+                refusals.extend(room.take_refusals());
             }
-            // The cabinet's last refusal is the same conflict surface a hosted Save shows.
-            view.save_conflict = room.conflict().map(str::to_owned);
-            for (answer, base) in room.take_commits() {
-                answers.push((index, answer, base));
+            if let Some(client) = view.client.as_mut() {
+                // A closed link is final: its reason is already in the row, and ticking it would
+                // keep the frame cadence awake for a socket that carries nothing more.
+                if !matches!(client.link(), pdfcraft_collab_adapter::ClientLink::Down { .. }) {
+                    served = true;
+                }
+                if let Err(error) = client.tick() {
+                    failure = Some(error.to_string());
+                }
+                conflict = Some(client.conflict().map(str::to_owned));
+                link = Some(client.link().clone());
+                role = Some(client.role());
+                for (answer, base) in client.take_saves() {
+                    answers.push((index, answer, base));
+                }
+                for edit in client.take_edits() {
+                    edits.push((index, edit));
+                }
+                refusals.extend(client.take_refusals());
+                // The room's other participants: their page, selection and caret. The local
+                // caret goes out only when it changed, and never for a viewer.
+                if client.may_write() {
+                    let _ = client.publish_caret(carets.get(index).and_then(Option::as_ref));
+                }
+                view.presence.set_peers(crate::presence::peers_of(&client.room()));
             }
-            if let Some(answer) = room.take_published() {
-                published.push(answer);
+            if let Some(error) = failure {
+                view.presence.sync_failed(error);
             }
-            refusals.extend(room.take_refusals());
+            if let Some(conflict) = conflict {
+                view.save_conflict = conflict;
+            }
+            if let Some(link) = link {
+                view.presence.set_client_link(&link);
+                if let Some(role) = role {
+                    view.presence.set_role(crate::presence::role_of(role));
+                }
+            }
+        }
+        for (index, edit) in edits {
+            self.apply_remote_edit(ctx, index, edit);
         }
         for (index, answer, base) in answers {
             self.finish_page_save(ctx, index, answer, base);

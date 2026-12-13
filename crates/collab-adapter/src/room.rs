@@ -166,8 +166,15 @@ impl<C: Cabinet> RoomLoop<C> {
     /// A base ahead of `CABINET` — a commit whose publication a restart interrupted — is queued by
     /// the control plane here; [`resume`](Self::resume) publishes it.
     pub fn open(cabinet: C, file: impl Into<String>, dir: impl Into<PathBuf>, seed: Option<Seed>) -> Result<Self, AdapterError> {
+        Self::open_with(cabinet, file, Store::open(dir)?, seed)
+    }
+
+    /// Open a room over a store the caller already holds: a directory (what [`open`](Self::open)
+    /// does), or a page's in-memory state rebuilt from its snapshot (increment 1.35). With a
+    /// committed base the replica is the base plus the journal tail; without one, `seed` is the
+    /// document the room starts from (a room with neither is refused).
+    pub fn open_with(cabinet: C, file: impl Into<String>, mut store: Store, seed: Option<Seed>) -> Result<Self, AdapterError> {
         let file = file.into();
-        let mut store = Store::open(dir)?;
         if store.base()?.is_none() {
             let seed = seed.ok_or_else(|| AdapterError::Invalid("the room has no committed base and no seed".to_owned()))?;
             // Open before writing: a file the engine refuses must not leave a base and a marker
@@ -233,6 +240,11 @@ impl<C: Cabinet> RoomLoop<C> {
     /// The control plane behind the loop.
     pub fn control(&self) -> &Control<C> {
         &self.control
+    }
+
+    /// The store the room journals into: a page's shell snapshots it to persist the room.
+    pub fn store(&self) -> &Store {
+        self.control.store()
     }
 
     /// The last refused publication, as the interface shows it.
