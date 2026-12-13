@@ -1060,3 +1060,40 @@ Gate on `agents`: fmt, `metadata --locked`, daemon clippy `-D warnings`, `cargo 
 
 Next: wire the daemon's WebSocket client into the page host (`craft-web-host`/`craft-cloud`'s
 half) and take the pin move when `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.31: the page's WebSocket client to the daemon (2026-12-13)
+
+The daemon (1.30) had a listener no shipped shell dialled. The page now has the client half; the
+frames are the same `PeerMessage`/`RoomMessage` JSON, so no wire changed.
+
+- `crates/collab-adapter/src/client.rs` — `RoomClient` over a shell's `ClientTransport`: `join`
+  asks for the committed base and the journal tail, `submit`/`commit`/`publish`/`resolve` write
+  one `PeerMessage` each, and `pump` turns `RoomMessage` into `ClientEvent`
+  (`Joined { version, epoch, base, tail }`, `Accepted`, `Applied`, `Published`, `Resolved`,
+  `Refused`, `Closed { reason }`). The transport reports `Connecting`/`Open`/`Closed`, so a page's
+  join written before `onopen` waits in the socket instead of failing.
+- `apps/pdfcraft-web/src/room.rs` — the browser transport: a `web-sys` `WebSocket` with the
+  ticket as the `pdfcraft`/`ticket.<jwt>` sub-protocol pair (a browser cannot set an
+  `Authorization` header, and the token stays out of the URL), binary `ArrayBuffer` frames, a
+  bounded opening queue, and the close frame's reason. `?room=<ws-url>` with
+  `#ticket=<jwt>&role=<role>` starts it; the shell drawing its events is the next step.
+- `apps/pdfcraft-collab-server/src/ws.rs` — a revoked session, a missing room, a full room and a
+  protocol close now carry a close frame with a reason (`session revoked`, `room unavailable`),
+  so the page can show why it disconnected instead of a bare drop. The handshake and role rules
+  are unchanged.
+
+Tests: daemon `tests/page_client.rs` drives the adapter's driver over a real listener. Two editors
+(one with the native `Authorization` header, one with the browser's sub-protocol pair) converge:
+the submitter gets `Accepted { version: 1 }`, the other `Applied` with the same change, and a late
+joiner gets `Joined` with version 1 and the one-change tail. A viewer ticket with a client labelled
+`Edit` is refused `forbidden` on `submit`, `commit` and `publish`, which is the daemon winning over
+the label. A stub cabinet's `409` reaches the client as `Published(Refused { kind: "conflict" })`,
+and a revoked session closes with `reason == "session revoked"`. Unit cases pin the frame JSON.
+
+Gate on `agents`: fmt, `metadata --locked`, adapter and daemon clippy `-D warnings`, adapter,
+daemon and the new page-client tests, `wasm32` check of the adapter and `pdfcraft-web --features
+collab`, `cargo xtask layers` — the exact counts are in `STATUS.md`. `.github` and the `bd573ed6`
+pin are untouched.
+
+Next: draw the room's events in the page window (`DocView` attach and `room_tick`), then the pin
+move when `craft-libs#8139` lands (still OPEN).

@@ -6839,8 +6839,10 @@ dependencies = [
  "eframe",
  "egui",
  "js-sys",
+ "pdfcraft-collab-adapter",
  "pdfcraft-ui-egui",
  "serde_json",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
 ]

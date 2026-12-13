@@ -8,9 +8,17 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
 
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod room;
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use std::sync::Arc;
+
+    // The page's room (increment 1.31): `?room=<ws-url>` with the cabinet ticket in the fragment
+    // joins the daemon; without it the page is the single-user editor it always was.
+    #[cfg(feature = "collab")]
+    room::attach_from_window();
 
     use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
 

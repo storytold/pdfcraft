@@ -9,13 +9,15 @@ publish = false
 [features]
 # The page's own room (RFC-0020, increment 1.29): `PdfCraftApp::room_tick` ticks the room the
 # shell attaches through `attach_page_room`, over the page bridge. Off by default.
-collab = ["pdfcraft-ui-egui/collab"]
+collab = ["pdfcraft-ui-egui/collab", "dep:pdfcraft-collab-adapter"]
 
 [lints]
 workspace = true
 
 [dependencies]
 pdfcraft-ui-egui = { workspace = true }
+# The page's room client (increment 1.31): the adapter's `RoomClient` behind the `collab` feature.
+pdfcraft-collab-adapter = { workspace = true, optional = true }
 # The framework, through its facade (contract head), with the UI runtime the canvas is installed with.
 craft = { workspace = true, features = ["automation", "platform-browser", "ui", "window"] }
 # The host messages (storytold/craft-libs): one contract and one bridge for the web builds.
@@ -27,6 +29,7 @@ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit", "WebSocket", "BinaryType", "CloseEvent"] }
 js-sys = "0.3"

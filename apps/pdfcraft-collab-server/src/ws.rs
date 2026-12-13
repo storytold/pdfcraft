@@ -35,7 +35,8 @@ use serde_json::Value;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
 use tungstenite::http::header::{AUTHORIZATION, HeaderValue, SEC_WEBSOCKET_PROTOCOL};
-use tungstenite::protocol::WebSocketConfig;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
 use crate::auth::{Session, Verifier};
@@ -425,6 +426,15 @@ impl SocketTiming for StreamOwned<ServerConnection, TcpStream> {
     }
 }
 
+/// Close a socket with the reason a client can show: a revoked session or a room that went away
+/// is a policy close, not a dropped connection the page has to guess about.
+fn close_with<S>(socket: &mut WebSocket<S>, code: CloseCode, reason: &str)
+where
+    S: Read + Write,
+{
+    let _ = socket.close(Some(CloseFrame { code, reason: reason.into() }));
+}
+
 fn run_handshake<S, C>(stream: S, callback: C, slot: &Arc<Mutex<Option<Authenticated>>>, accept: &Accept, config: WebSocketConfig)
 where
     S: SocketTiming,
@@ -433,13 +443,17 @@ where
     let Ok(mut socket) = tungstenite::accept_hdr_with_config(stream, callback, Some(config)) else { return };
     let Some(authenticated) = slot.lock().ok().and_then(|mut slot| slot.take()) else { return };
     let session = authenticated.session;
-    if accept.revoked.is_revoked(&session.file, &session.session) || !accept.hub.has_room(&session.file) {
-        let _ = socket.close(None);
+    if accept.revoked.is_revoked(&session.file, &session.session) {
+        close_with(&mut socket, CloseCode::Policy, "session revoked");
+        return;
+    }
+    if !accept.hub.has_room(&session.file) {
+        close_with(&mut socket, CloseCode::Policy, "room unavailable");
         return;
     }
     let (answers, inbox) = std::sync::mpsc::sync_channel(accept.limits.max_outbound);
     let Ok((room, peer)) = accept.hub.attach(&session, answers) else {
-        let _ = socket.close(None);
+        close_with(&mut socket, CloseCode::Away, "the room is full");
         return;
     };
     let _ = socket.get_mut().set_timeout(Some(accept.limits.poll_timeout));
@@ -459,7 +473,7 @@ fn serve_socket<S>(
 {
     loop {
         if accept.revoked.is_revoked(&session.file, &session.session) {
-            let _ = socket.close(None);
+            close_with(socket, CloseCode::Policy, "session revoked");
             return;
         }
         let mut keep = true;
@@ -475,8 +489,12 @@ fn serve_socket<S>(
                 if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
             Err(_) => return,
         }
-        if !keep || !drain(socket, inbox, accept) {
-            let _ = socket.close(None);
+        if !keep {
+            close_with(socket, CloseCode::Policy, "the room refused the connection");
+            return;
+        }
+        if !drain(socket, inbox, accept) {
+            close_with(socket, CloseCode::Away, "the room closed the connection");
             return;
         }
         let _ = socket.flush();

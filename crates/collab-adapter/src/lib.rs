@@ -60,6 +60,11 @@
 //! - [`bridge`] — the browser shell's own room (increment 1.28): [`BridgeRoom`](bridge::BridgeRoom)
 //!   opens one document's room over the page bridge and implements the same [`HostedLoop`] the
 //!   desktop room does, so a page's worker drives it with [`InlineRoom`](worker::InlineRoom).
+//! - [`client`] — the page as a *client* of a hosted room (increment 1.31): [`RoomClient`] joins
+//!   with the cabinet's ticket, submits and commits over one frame at a time, and turns the
+//!   daemon's `Joined`/`Accepted`/`Applied`/`Published`/`Refused`/close frames into typed events.
+//!   The socket is the shell's [`ClientTransport`] (a `web-sys` `WebSocket` in the browser, a
+//!   `tungstenite` one in the headless test); the daemon stays the authority on the role.
 //!
 //! Two properties are the whole `Texts` surface here (adapters.md §3): a comment body
 //! (`annotation.set_contents`) and a form-field value (`field.set_value`). Both are edited through
@@ -73,6 +78,7 @@
 pub mod apply;
 pub mod bridge;
 pub mod change;
+pub mod client;
 pub mod commit;
 pub mod control;
 pub mod host;
@@ -95,6 +101,7 @@ pub mod worker_replica;
 pub use apply::{Access, AdapterError, Applied, PdfAdapter};
 pub use bridge::{BridgeRoom, PageReplica};
 pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
+pub use client::{ClientEvent, ClientTransport, JoinedChange, LinkStatus, RoomClient};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
 pub use control::{Control, Pending};
 #[cfg(not(target_arch = "wasm32"))]

@@ -22,7 +22,7 @@ impl LocalCabinet {
     /// `Control::open` makes the same distinction — so such a seed leaves the cabinet empty, and
     /// the first commit carries no `expectedVersion`.
     pub fn new(stored: Option<(u64, String)>, seed: Option<String>, seed_version: Option<u64>) -> Self {
-        let state = stored.or_else(|| seed.and_then(|etag| seed_version.map(|version| (version, etag))));
+        let state = stored.or_else(|| seed_version.zip(seed));
         Self { state }
     }
 
