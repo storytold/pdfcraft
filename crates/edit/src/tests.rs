@@ -12,6 +12,10 @@ mod paragraph_grouping;
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
 fn fixture() -> Document {
+    fixture_with_content("2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET")
+}
+
+fn fixture_with_content(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 600 800] /Resources 6 0 R >>".into(),
@@ -19,7 +23,7 @@ fn fixture() -> Document {
         "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents [7 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
         "<< /Font << /F1 8 0 R >> >>".into(),
-        "<< /Length 37 >>\nstream\n2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET\nendstream".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -320,6 +324,21 @@ fn removing_bates_numbers_takes_their_shrink_and_leaves_other_headers() {
     assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
     assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
     assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn a_header_and_bates_numbers_with_shrink_on_a_page_with_an_unclosed_text_object_sit_at_the_margin() {
+    // The shrink wraps the page's content once: a second wrapping would put it round the header.
+    let mut doc = fixture_with_content("BT /F1 9 Tf (Hi) Tj");
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let s = streams(&reopen(&doc), 0);
+    let at = |needle: &str| s.iter().position(|x| x.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {s:?}"));
+    let wrapper = |open: bool| s.iter().position(|x| x.trim() == if open { "q %PdfCraft" } else { "Q %PdfCraft" });
+    let (open, close) = (wrapper(true).expect("a wrapper opens"), wrapper(false).expect("a wrapper closes"));
+    let shrink = s.iter().position(|x| x.contains(" cm") && !x.contains("/PCMark")).expect("a shrink");
+    assert!(open < shrink && shrink < close, "the shrink is inside the wrapper: {s:?}");
+    assert!(close < at("(CONFIDENTIAL)") && close < at("X-000001"), "the header and the numbers draw after it: {s:?}");
+    assert_eq!(s.iter().filter(|x| x.trim() == "q %PdfCraft").count(), 1, "the page is wrapped once: {s:?}");
 }
 
 #[test]

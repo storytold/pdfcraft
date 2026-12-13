@@ -293,14 +293,20 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
             Replacing::Only(old) => mark_slot(doc, &content_list(doc, page), old),
             Replacing::Nothing | Replacing::OnThosePages => None,
         };
+        let mut previous: Option<ObjRef> = None;
         for (j, (b, content)) in streams.into_iter().enumerate() {
             let page = &page_list(doc)[i];
             // In `old`'s place, the first stream takes its slot and the second goes right after.
-            let mark = match slot {
-                Some(at) if j == 0 => place_at(doc, page, at, MarkKind::HeaderFooter, content)?,
-                Some(at) => insert_at(doc, page, at.saturating_add(j), MarkKind::HeaderFooter, content)?,
-                None => place(doc, page, MarkKind::HeaderFooter, content, false)?,
+            // Otherwise the first goes on top, and the second right after it: placing it again
+            // would wrap the page, shrink included, a second time.
+            let after_first = previous.and_then(|p| content_list(doc, page).iter().position(|o| o.as_ref() == Some(p)));
+            let mark = match (slot, after_first) {
+                (Some(at), _) if j == 0 => place_at(doc, page, at, MarkKind::HeaderFooter, content)?,
+                (Some(at), _) => insert_at(doc, page, at.saturating_add(j), MarkKind::HeaderFooter, content)?,
+                (None, Some(at)) => insert_at(doc, page, at.saturating_add(1), MarkKind::HeaderFooter, content)?,
+                (None, None) => place(doc, page, MarkKind::HeaderFooter, content, false)?,
             };
+            previous = Some(mark);
             doc.update_dict(mark, |d| mark_header_footer(d, &settings, b))?;
         }
         if let Some(Some(m)) = shrinks.get(k) {
