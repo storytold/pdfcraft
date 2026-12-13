@@ -2763,6 +2763,20 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
 }
 
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
+/// For the `Do` at `index` clipped by a path inside a scope that holds only that image: the
+/// scope's range and the `cm` that moves it by `offset`. None when the clip is shared or absent.
+fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> Result<Option<(usize, usize, Matrix)>, EditError> {
+    // Scopes this can't read are left to the move's other paths, which refuse what they must.
+    let Ok(scopes) = image_scopes(ops, index, "moved", hidden) else { return Ok(None) };
+    let (true, Some((start, end, placement))) = (scopes.clipped, scopes.isolated) else { return Ok(None) };
+    let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
+    let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+    if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+        return Err(EditError::Invalid("the image move is too large".into()));
+    }
+    Ok(Some((start, end, local)))
+}
+
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
     if indexes.is_empty() {
@@ -2852,6 +2866,15 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             Some((i, m)) => clips.insert(i, (m, false)),
             None => clips.insert(at, (c, true)),
         };
+    }
+    // A clip drawn inside a scope that holds only this image (`q re W n cm q gs Do Q Q`) belongs
+    // to it too: the scope moves, not the `Do` alone.
+    for index in plans.keys().copied().collect::<Vec<_>>() {
+        let Some(&(_, _, offset)) = plans.get(&index) else { continue };
+        let Some((start, end, local)) = own_clip_scope(&ops, index, offset, hidden)? else { continue };
+        crop_starts.insert(start, local);
+        crop_ends.insert(end);
+        plans.remove(&index);
     }
     // An image already alone in `q cm Do Q` moves by changing that `cm`, not by nesting another.
     for index in 0..ops.len() {
