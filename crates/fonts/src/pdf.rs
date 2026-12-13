@@ -693,6 +693,8 @@ struct Unicode {
     /// One bit per code below 65 536 that has an explicit entry; empty without any. A miss then skips the
     /// hash lookup. See [`bit_set_below_64k`].
     explicit_low: Vec<u64>,
+    /// Codes of `encoding` whose text is a reading of numbered glyph names, not stated by the font.
+    guessed: HashSet<u32>,
 }
 
 /// A sequential `bfrange`: code `lo + k` (up to `hi`) maps to `units` with its last unit moved on by `k`.
@@ -1323,6 +1325,12 @@ impl Metrics {
         self.unicode.text(code)
     }
 
+    /// Whether the text of `code` is a reading of its numbered glyph name that the font does not
+    /// state: it may be wrong, so it can't prove what was shown.
+    pub fn text_is_guess(&self, code: u32) -> bool {
+        self.unicode.guessed.contains(&code) && !self.unicode.may_be_explicit(code) && self.unicode.covering(code).is_none()
+    }
+
     /// Whether the font has a glyph for `code` (subset fonts lack the glyphs they don't use).
     /// Only asked for codes the font's Unicode mapping gives: a subset's `ToUnicode` lists the
     /// glyphs it kept, while its `/W` leaves out those of the default width (#1443).
@@ -1725,8 +1733,9 @@ fn glyph_name_numbers(name: &str) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// Text for the `/Differences` names [`glyph_text`] cannot read that only number their glyph
-/// (`/G41` … `/GFF`, as the Windows PostScript driver names the fonts it converts). This mirrors
-/// the renderer's text layer, so the editor and extraction agree.
+/// (`/G41` … `/GFF`, as the Windows PostScript driver names the fonts it converts). The renderer's
+/// text layer reads them the same way only once craft-libs#3374 lands; until then this is the editor
+/// and extraction alone.
 ///
 /// Only when every such name in `unread` sits at the code it numbers, at 0x20 or above: a font
 /// whose names count its glyphs (`/C1` at 1, `/C70` at 2) says nothing about characters. A code
@@ -1954,7 +1963,9 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             let latin = named.is_some() || !symbolic_builtin;
             if latin && matches!(font.name(b"Subtype"), Some(b"Type1" | b"MMType1" | b"Type3")) {
                 let unread: Vec<(u32, String)> = unread.into_iter().collect();
-                out.encoding.extend(numbered_name_texts(&unread, named));
+                let guesses = numbered_name_texts(&unread, named);
+                out.guessed.extend(guesses.iter().map(|(code, _)| *code));
+                out.encoding.extend(guesses);
             }
         }
     }
@@ -2187,6 +2198,19 @@ mod encoding_tests {
         let driver = [(0x41, "G41"), (0x92, "G92"), (0x96, "G96"), (0xE9, "GE9")];
         let m = names(Some("WinAnsiEncoding"), &driver);
         assert_eq!(m.decode(b"A\x92\x96\xe9"), "A\u{2019}\u{2013}\u{e9}");
+        // The text is a reading of the names, which redaction must not rely on.
+        assert!(m.text_is_guess(0x41) && m.text_is_guess(0x92));
+        // The Standard base reads too, and so do the other font kinds that take the names.
+        let m = names(Some("StandardEncoding"), &[(0x41, "G41")]);
+        assert_eq!(m.text_of(0x41).as_deref(), Some("A"));
+        for kind in ["MMType1", "Type3"] {
+            let mut enc = Dict::new();
+            enc.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+            enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x92), Object::name("G92")]));
+            let (doc, mut d) = simple("MSTT31c5f0", None, Some(Object::Dict(enc)));
+            d.set(b"Subtype".to_vec(), Object::name(kind));
+            assert_eq!(Metrics::from_dict(&doc, &d).text_of(0x92).as_deref(), Some("\u{2019}"), "{kind}");
+        }
         let m = names(Some("MacRomanEncoding"), &[(0x8A, "G8A")]);
         assert_eq!(m.text_of(0x8A).as_deref(), Some("\u{e4}"));
         // With no base encoding named, Latin-1, whose 0x80-0x9F are controls and read as nothing.
