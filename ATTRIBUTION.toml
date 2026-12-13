@@ -2035,6 +2035,17 @@ usage = "Signature validation tests (crates/sign/tests/it/pdf.rs): a signature P
 sha256 = "8b91c3b4e39c4a31717a0dd0685bd7d0468671df32aee5b9818d44dc72c2bc3c"
 
 [[asset]]
+path = "crates/engine/tests/data/xfa-saved-numbered-by-container.pdf"
+title = "Dynamic XFA test form saved by PdfCraft 0.23.1 (two same-named subforms in unnamed subforms)"
+author = "PdfCraft contributors"
+source = "Contributor-original: the synthetic template in crates/engine/src/xfa.rs (TWO_VERIFIED) in pdfcraft_xfa::fixtures::shell, filled and saved by PdfCraft at 9a9534b27; no third-party content"
+licence = "MIT OR Apache-2.0"
+licence_file = "LICENSE-MIT"
+kind = "document"
+usage = "Compatibility test for files saved before SOM numbering through unnamed subforms (crates/engine/src/xfa.rs)"
+sha256 = "aad5bfebd74fe02282cd2722a71223282a2615414df11ac6f6745cd2cb81dc5a"
+
+[[asset]]
 path = "assets/icons/clipboard-paste.svg"
 title = "Lucide icon \"clipboard-paste\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
