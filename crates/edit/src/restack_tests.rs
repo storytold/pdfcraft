@@ -389,3 +389,57 @@ fn restacking_under_a_huge_scale_keeps_a_tiny_offset() {
         assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5), "{before:?} -> {after:?}");
     }
 }
+
+/// A page like [`image_page_with`] whose resources also name a soft-mask state, `/GSm`.
+fn soft_mask_page_with(content: &str) -> Document {
+    let mut doc = image_page_with(content);
+    let page = pdfcraft_model::pages(&doc).remove(0);
+    let mut form = Dict::new();
+    form.set(b"Type".to_vec(), Object::name("XObject"));
+    form.set(b"Subtype".to_vec(), Object::name("Form"));
+    form.set(b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(612), Object::Int(792)]));
+    let mask_form = doc.add(Object::Stream(Stream::flate(form, b"1 g 0 0 612 792 re f")));
+    let mut mask = Dict::new();
+    mask.set(b"S".to_vec(), Object::name("Luminosity"));
+    mask.set(b"G".to_vec(), Object::Ref(mask_form));
+    let mut state = Dict::new();
+    state.set(b"Type".to_vec(), Object::name("ExtGState"));
+    state.set(b"SMask".to_vec(), Object::Dict(mask));
+    let mut resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap();
+    let mut states = resources.get(b"ExtGState").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap();
+    states.set(b"GSm".to_vec(), Object::Dict(state));
+    resources.set(b"ExtGState".to_vec(), Object::Dict(states));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+    doc
+}
+
+/// The transform in force at each `gs` of `/GSm`, over the page's `q`, `Q` and `cm`.
+fn transforms_at_soft_masks(doc: &Document) -> Vec<[f64; 6]> {
+    let mut stack = Vec::new();
+    let mut ctm = pdfcraft_content::Matrix::IDENTITY;
+    let mut found = Vec::new();
+    for op in pdfcraft_content::parse(&page_content_bytes(doc, 0)).ops {
+        match op.op.as_slice() {
+            b"q" => stack.push(ctm),
+            b"Q" => ctm = stack.pop().unwrap_or(pdfcraft_content::Matrix::IDENTITY),
+            b"cm" => ctm = pdfcraft_content::Matrix(op.nums::<6>().unwrap()).then(&ctm),
+            b"gs" if op.operands.first().and_then(Object::as_name) == Some(b"GSm") => found.push(ctm.0),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// A soft mask is placed by the transform in force at its `gs`, not the one at the picture: a
+/// moved picture's inherited mask must be replayed where it was set.
+#[test]
+fn a_soft_mask_is_replayed_at_the_transform_that_set_it() {
+    let mut doc = soft_mask_page_with("q 1 0 0 1 100 0 cm /GSm gs q 200 0 0 100 0 100 cm /Im0 Do Q q 200 0 0 100 0 300 cm /Im0 Do Q Q");
+    assert_eq!(transforms_at_soft_masks(&doc).len(), 1);
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Front).unwrap());
+    let found = transforms_at_soft_masks(&reopen(&doc));
+    assert!(found.len() >= 2, "the mask is replayed for the moved picture: {found:?}");
+    for ctm in found {
+        assert!(ctm.iter().zip([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{ctm:?}");
+    }
+}

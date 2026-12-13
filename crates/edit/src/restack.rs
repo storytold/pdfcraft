@@ -234,7 +234,10 @@ struct PaintState {
     /// The font, ordered against `gs`: an ExtGState can select a font too.
     font: Option<(u64, Op)>,
     /// The `gs` operators in effect, the last per resource name, in the order they last applied.
-    gs: Vec<(u64, Op)>,
+    ///
+    /// A soft mask is placed by the transform in force at its `gs` (ISO 32000-2 §11.6.5.2), so a
+    /// masked state keeps that transform with it.
+    gs: Vec<(u64, Op, Option<Matrix>)>,
     /// More `gs` resources than a moved object restates.
     too_many: bool,
     /// Advances with every line setter and `gs`, ordering them against each other.
@@ -298,23 +301,26 @@ impl PaintState {
             } else {
                 self.text.insert(name, op.clone());
             }
-        } else if keyword == b"gs" {
-            let key = op.operands.first().and_then(Object::as_name);
-            self.order += 1;
-            // Past the cap the frame can't be replayed (see `frames_at`) and `Q` restores a
-            // bounded one, so stop retaining and scanning instead of doing quadratic work.
-            if self.too_many {
-                return;
-            }
-            self.gs.retain(|(_, g)| g.operands.first().and_then(Object::as_name) != key);
-            self.gs.push((self.order, op.clone()));
-            self.too_many = self.gs.len() > MAX_RESTATED;
         }
+    }
+
+    /// A `gs` operator; `anchor` is the transform in force when it is a soft mask.
+    fn apply_gs(&mut self, op: &Op, anchor: Option<Matrix>) {
+        let key = op.operands.first().and_then(Object::as_name);
+        self.order += 1;
+        // Past the cap the frame can't be replayed (see `frames_at`) and `Q` restores a bounded
+        // one, so stop retaining and scanning instead of doing quadratic work.
+        if self.too_many {
+            return;
+        }
+        self.gs.retain(|(_, g, _)| g.operands.first().and_then(Object::as_name) != key);
+        self.gs.push((self.order, op.clone(), anchor));
+        self.too_many = self.gs.len() > MAX_RESTATED;
     }
 
     /// The operators that restate it, defaults included so nothing leaks in from the level it
     /// moves to.
-    fn ops(&self) -> Vec<Op> {
+    fn ops(&self) -> Vec<(Op, Option<Matrix>)> {
         let device = |stroke| Op::new(if stroke { "CS" } else { "cs" }, vec![Object::name("DeviceGray")]);
         let mut ops = self.fill.ops(device(false), Op::new("g", vec![Object::Int(0)]));
         ops.extend(self.stroke.ops(device(true), Op::new("G", vec![Object::Int(0)])));
@@ -335,15 +341,16 @@ impl PaintState {
         ] {
             ops.push(default);
         }
-        let mut events: Vec<(u64, &Op)> = self
+        let mut ops: Vec<(Op, Option<Matrix>)> = ops.into_iter().map(|op| (op, None)).collect();
+        let mut events: Vec<(u64, &Op, Option<Matrix>)> = self
             .gs
             .iter()
-            .map(|(order, op)| (*order, op))
-            .chain(self.line.values().map(|(order, op)| (*order, op)))
-            .chain(self.font.iter().map(|(order, op)| (*order, op)))
+            .map(|(order, op, anchor)| (*order, op, *anchor))
+            .chain(self.line.values().map(|(order, op)| (*order, op, None)))
+            .chain(self.font.iter().map(|(order, op)| (*order, op, None)))
             .collect();
-        events.sort_by_key(|(order, _)| *order);
-        ops.extend(events.into_iter().map(|(_, op)| op.clone()));
+        events.sort_by_key(|(order, ..)| *order);
+        ops.extend(events.into_iter().map(|(_, op, anchor)| (op.clone(), anchor)));
         for (name, default) in [
             ("Tc", Op::new("Tc", vec![Object::Int(0)])),
             ("Tw", Op::new("Tw", vec![Object::Int(0)])),
@@ -352,7 +359,7 @@ impl PaintState {
             ("Ts", Op::new("Ts", vec![Object::Int(0)])),
             ("Tr", Op::new("Tr", vec![Object::Int(0)])),
         ] {
-            ops.push(self.text.get(name).cloned().unwrap_or(default));
+            ops.push((self.text.get(name).cloned().unwrap_or(default), None));
         }
         ops
     }
@@ -360,8 +367,8 @@ impl PaintState {
 
 /// The frame at each of `positions` (operator indexes, `ops.len()` meaning after the last),
 /// from one pass over the operators: the transform, the paint state and the clips in effect
-/// before that operator.
-fn frames_at(ops: &[Op], positions: &BTreeSet<usize>) -> Result<BTreeMap<usize, Frame>, EditError> {
+/// before that operator. `masked` names the page's ExtGStates that set a soft mask.
+fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>) -> Result<BTreeMap<usize, Frame>, EditError> {
     let unreadable = || EditError::Invalid("the page's content has a transform that can't be read".into());
     let Some(&last) = positions.last() else { return Ok(BTreeMap::new()) };
     let mut out = BTreeMap::new();
@@ -431,6 +438,10 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>) -> Result<BTreeMap<usize, 
                     now.paint.text.insert("Tc", Op::new("Tc", vec![character.clone()]));
                 }
             }
+            b"gs" => {
+                let soft = op.operands.first().and_then(Object::as_name).is_some_and(|name| masked.contains(name));
+                now.paint.apply_gs(op, soft.then_some(now.ctm));
+            }
             _ => now.paint.apply(op),
         }
     }
@@ -497,6 +508,8 @@ struct Sheet {
     page: pdfcraft_model::Page,
     /// The page's XObject resources by name, classified for the dependency check.
     xobjects: BTreeMap<Vec<u8>, XObjectKind>,
+    /// The page's ExtGState resources that set a soft mask (`/SMask` is a dictionary, not `/None`).
+    masked_gs: BTreeSet<Vec<u8>>,
     streams: Vec<crate::text::ContentStream>,
     pieces: Pieces,
     ops: Vec<Op>,
@@ -537,6 +550,17 @@ impl Sheet {
                     _ => XObjectKind::Form,
                 };
                 xobjects.insert(name.clone(), kind);
+            }
+        }
+        let mut masked_gs = BTreeSet::new();
+        if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())
+            && let Some(dict) = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())
+        {
+            for (name, object) in dict.iter() {
+                let soft = doc.resolve(object).as_dict().and_then(|state| state.get(b"SMask")).is_some_and(|m| doc.resolve(m).as_dict().is_some());
+                if soft {
+                    masked_gs.insert(name.clone());
+                }
             }
         }
         let streams = content_streams(doc, &page.dict)?;
@@ -588,7 +612,7 @@ impl Sheet {
             }
         }
         let scopes = Scopes::new(&ops)?;
-        Ok(Self { page, xobjects, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, scopes })
+        Ok(Self { page, xobjects, masked_gs, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, scopes })
     }
 
     fn data(&self) -> &[u8] {
@@ -1161,7 +1185,14 @@ impl Sheet {
             bytes.extend(serialize_ops(&[Op::new(if clip.even_odd { "W*" } else { "W" }, vec![]), Op::new("n", vec![])]));
             current = clip.ctm;
         }
-        bytes.extend(serialize_ops(&frame.paint.ops()));
+        for (op, anchor) in frame.paint.ops() {
+            // A soft mask is placed by the transform in force at its `gs`: replay it there.
+            if let Some(anchor) = anchor {
+                bytes.extend(cm(current, anchor)?);
+                current = anchor;
+            }
+            bytes.extend(serialize_ops(&[op]));
+        }
         bytes.extend(cm(current, frame.ctm)?);
         Ok(bytes)
     }
@@ -1473,12 +1504,12 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     drawn_before_damage(&sheet.streams, at_entry)?;
     let mut positions = sheet.frame_positions(&selected);
     positions.insert(insert_op);
-    let frames = frames_at(&sheet.ops, &positions)?;
+    let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;
     let insert_frame = frames.get(&insert_op).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
     let insert = insert_frame.ctm;
     let same_clip = |a: &Clip, b: &Clip| a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path;
     let names = |frame: &Frame| -> BTreeSet<Vec<u8>> {
-        frame.paint.gs.iter().filter_map(|(_, op)| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
+        frame.paint.gs.iter().filter_map(|(_, op, _)| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
     };
     let destination_gs = names(insert_frame);
     let starts: Vec<usize> = selected
