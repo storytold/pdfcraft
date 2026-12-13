@@ -78,6 +78,10 @@ pub(crate) struct Removed {
     pub(crate) at: (usize, usize),
 }
 
+/// What a font resource name stands for: its metrics, whether it writes vertically, whether it is
+/// a Type 3 font without resources, and its Type 3 glyph shift.
+type FontEntry = (Rc<Metrics>, bool, bool, Option<Matrix>);
+
 #[derive(Clone)]
 struct Gs {
     ctm: Matrix,
@@ -93,6 +97,9 @@ struct Gs {
     scale: f64,
     leading: f64,
     rise: f64,
+    /// A Type 3 font's `/FontMatrix` less its scale: the skew and translation, in text space per
+    /// unit of font size, that the metrics' box leaves out.
+    glyph_shift: Option<Matrix>,
     /// The stroke parameters that widen a painted path beyond its construction points.
     line_width: f64,
     miter_limit: f64,
@@ -185,11 +192,12 @@ pub(crate) struct Scope<'a> {
     /// Content removed from hidden layers (blocks and XObjects).
     pub layer_blocks: usize,
     /// Per font resource name: its metrics, whether it writes vertically, and whether it is a
-    /// Type 3 font without resources (reading a CMap program for that once, not at every `Tf`).
-    fonts: HashMap<Vec<u8>, (Rc<Metrics>, bool, bool)>,
+    /// Type 3 font without resources (reading a CMap program for that once, not at every `Tf`),
+    /// and its Type 3 glyph shift.
+    fonts: HashMap<Vec<u8>, FontEntry>,
     /// Per ExtGState name: the same for its `/Font` entry. A map of its own: a font resource name
     /// can hold any byte (`#00` is a null byte), so no key in `fonts` is free of a clash.
-    gs_fonts: HashMap<Vec<u8>, (Rc<Metrics>, bool, bool)>,
+    gs_fonts: HashMap<Vec<u8>, FontEntry>,
     /// Apply: the text of the glyphs removed under the regions, one entry per run of adjacent
     /// glyphs (#2448), so the document's metadata can be checked for it. Call [`Scope::flush`]
     /// after processing to close the last run.
@@ -360,6 +368,25 @@ fn is_vertical(doc: &Document, font: &Dict) -> bool {
     }
 }
 
+/// What a Type 3 font's `/FontMatrix` does to a glyph beyond what the metrics already hold: its
+/// horizontal translation `e` and its `c` skew, as a matrix on a box in text space per unit of
+/// font size. The metrics' vertical extent already carries `b`, `d` and `f`, so they are left
+/// out here: applying them again would reach past the glyph. The renderer applies the whole matrix, so a box from the scale alone can lie beside the glyph a
+/// mark covers. The glyph's own extent stays the metrics' box, not the font's `/FontBBox`, which
+/// can span far more than a glyph (or lie on the other side of the baseline).
+fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
+    if font.name(b"Subtype") != Some(b"Type3".as_slice()) {
+        return None;
+    }
+    let matrix: Vec<f64> = font
+        .get(b"FontMatrix")
+        .map(|v| doc.resolve(v))
+        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
+        .unwrap_or_default();
+    let &[a, _, c, d, e, _] = matrix.as_slice() else { return None };
+    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
+}
+
 /// Largest embedded CMap program read for its writing mode; a larger one counts as vertical.
 const MAX_CMAP_PROGRAM: usize = 4 << 20;
 
@@ -437,6 +464,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         scale: 1.0,
         leading: 0.0,
         rise: 0.0,
+        glyph_shift: None,
         line_width: 1.0,
         miter_limit: 10.0,
         line_join: 0,
@@ -767,8 +795,10 @@ impl Walk {
             b"j" => self.gs.line_join = last.map_or(self.gs.line_join, |j| j as i64),
             b"J" => self.gs.line_cap = last.map_or(self.gs.line_cap, |j| j as i64),
             _ => {
-                if let Some((font, vertical, size)) = op.last_name().and_then(|n| extgstate_font(doc, scope, &self.ext_gstates, n, &self.fallback)) {
-                    (self.gs.font, self.gs.vertical, self.gs.size) = (font, vertical, size);
+                if let Some((font, vertical, size, glyph_shift)) =
+                    op.last_name().and_then(|n| extgstate_font(doc, scope, &self.ext_gstates, n, &self.fallback))
+                {
+                    (self.gs.font, self.gs.vertical, self.gs.size, self.gs.glyph_shift) = (font, vertical, size, glyph_shift);
                     // As for `Tf`: a Type 3 font without /Resources paints through this scope's.
                     self.gs.type3_inherits = op.last_name().is_some_and(|n| extgstate_type3_inherits(doc, &self.ext_gstates, n));
                 }
@@ -788,13 +818,17 @@ impl Walk {
         // is ignored, not read in their place.
         self.gs.size = op.nums::<1>().map_or(self.gs.size, |[size]| size);
         let Some(name) = op.operands.len().checked_sub(2).and_then(|i| op.name(i)) else { return };
-        (self.gs.font, self.gs.vertical, self.gs.type3_inherits) = match scope.fonts.get(name) {
+        (self.gs.font, self.gs.vertical, self.gs.type3_inherits, self.gs.glyph_shift) = match scope.fonts.get(name) {
             Some(f) => f.clone(),
             None => {
                 let font_dict = self.fonts_res.get(name).and_then(|f| doc.resolve(f).as_dict().cloned());
                 let m = font_dict.as_ref().map_or_else(|| self.fallback.clone(), |d| Rc::new(Metrics::from_dict(doc, d)));
-                let f =
-                    (m, font_dict.as_ref().is_some_and(|d| is_vertical(doc, d)), font_dict.as_ref().is_some_and(|d| type3_without_resources(doc, d)));
+                let f = (
+                    m,
+                    font_dict.as_ref().is_some_and(|d| is_vertical(doc, d)),
+                    font_dict.as_ref().is_some_and(|d| type3_without_resources(doc, d)),
+                    font_dict.as_ref().and_then(|d| type3_glyph_shift(doc, d)),
+                );
                 scope.fonts.insert(name.to_vec(), f.clone());
                 f
             }
@@ -1042,7 +1076,12 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                     let w0 = f.width(code);
                     let spacing = gs.char_spacing + if f.is_space(code, len) { gs.word_spacing } else { 0.0 };
                     let trm = Matrix([size * gs.scale, 0.0, 0.0, size, 0.0, gs.rise]).then(tm).then(&gs.ctm);
-                    let b = trm.bbox([0.0, f.descent, w0, f.ascent]);
+                    let metrics = trm.bbox([0.0, f.descent, w0, f.ascent]);
+                    // A Type 3 glyph paints where its whole font matrix puts it: the metrics' box moved
+                    // by the matrix's skew and translation. The union covers both positions, and the
+                    // moved box is kept on its own so it can be tested separately.
+                    let type3 = gs.glyph_shift.map(|g| g.then(&trm).bbox([0.0, f.descent, w0, f.ascent]));
+                    let b = type3.map_or(metrics, |p| [metrics[0].min(p[0]), metrics[1].min(p[1]), metrics[2].max(p[2]), metrics[3].max(p[3])]);
                     let origin = trm.apply(0.0, 0.0);
                     let advance = w0 * size + spacing;
                     let mut rects = Vec::new();
@@ -1053,7 +1092,14 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                             matches!(gs.render_mode, 3 | 7) || !(overlaps(page, b, 0.0) || degenerate)
                         }
                         None => {
+                            // The union box, the metrics box and the moved Type 3 box each get their own overlap
+                            // threshold, which is set by the box's size: a narrow glyph's own box can be hit where the
+                            // union's larger threshold would let a mark pass.
                             rects = scope.glyph_rects(b, origin);
+                            rects.extend(scope.glyph_rects(metrics, origin));
+                            rects.extend(type3.into_iter().flat_map(|p| scope.glyph_rects(p, origin)));
+                            rects.sort_unstable();
+                            rects.dedup();
                             !rects.is_empty()
                         }
                     };
