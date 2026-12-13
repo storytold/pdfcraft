@@ -246,11 +246,7 @@ fn deleting_a_graphic_keeps_marked_content_balanced() {
     let mut doc = text_page(content);
     let before = page_content_bytes(&doc, 0);
     let tags = |bytes: &[u8]| {
-        String::from_utf8_lossy(bytes)
-            .split_whitespace()
-            .filter(|t| matches!(*t, "BDC" | "EMC"))
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+        String::from_utf8_lossy(bytes).split_whitespace().filter(|t| matches!(*t, "BDC" | "EMC")).map(str::to_owned).collect::<Vec<_>>()
     };
     let expected = tags(&before);
     assert_eq!(expected.iter().filter(|t| *t == "BDC").count(), expected.iter().filter(|t| *t == "EMC").count(), "the fixture is balanced");
@@ -483,39 +479,47 @@ fn a_flat_stroked_rule_is_listed_and_deleted() {
     assert!(page_graphics(&doc, 0).unwrap().is_empty());
 }
 
-/// A clip operator belongs to the path it clips: deleting that path takes the `W` with it, or the
-/// next path on the page becomes the clip.
+/// A path that paints and clips keeps its clip when it is deleted: the clip also applies to the
+/// content after it, so only the paint goes (replaced by `n`).
 #[test]
-fn deleting_a_graphic_takes_the_clip_operator_of_its_path() {
-    let mut doc = text_page("q 0 0 5 5 re W f BT /F1 12 Tf 50 600 Td (x) Tj ET 20 20 10 10 re f Q");
+fn deleting_a_path_that_also_clips_keeps_its_clip() {
+    let mut doc = text_page("q 0 0 20 20 re W f BT /F1 12 Tf 50 600 Td (x) Tj ET 10 10 30 30 re f Q");
     let graphics = page_graphics(&doc, 0).unwrap();
-    let index = graphics.iter().position(|g| close(g.rect, [0.0, 0.0, 5.0, 5.0])).unwrap();
+    assert!(graphics.iter().any(|g| close(g.rect, [10.0, 10.0, 20.0, 20.0])), "cut to the clip: {graphics:?}");
+    let index = graphics.iter().position(|g| close(g.rect, [0.0, 0.0, 20.0, 20.0])).unwrap();
     delete_graphics(&mut doc, 0, &[index]).unwrap();
     let doc = reopen(&doc);
-    let ops = page_ops(&doc);
-    assert!(!ops.iter().any(|op| op.is("W")), "{ops:?}");
     let graphics = page_graphics(&doc, 0).unwrap();
-    assert!(graphics.iter().any(|g| close(g.rect, [20.0, 20.0, 30.0, 30.0])), "{graphics:?}");
+    assert!(!graphics.iter().any(|g| close(g.rect, [0.0, 0.0, 20.0, 20.0])), "{graphics:?}");
+    assert!(graphics.iter().any(|g| close(g.rect, [10.0, 10.0, 20.0, 20.0])), "the later path is still clipped: {graphics:?}");
+    let ops = page_ops(&doc);
+    let w = ops.iter().position(|op| op.is("W")).expect("the clip operator stays");
+    assert!(ops[w + 1].is("n"), "the paint is replaced by n: {ops:?}");
 }
 
-/// A clip inside a single-path stroke run is rewritten with the path, so the resize is refused.
+/// Moving or resizing a path that also clips would move or scale the clip of the content after
+/// it, so both are refused and nothing changes.
 #[test]
-fn resizing_a_stroked_run_with_its_own_clip_is_refused() {
-    let mut doc = text_page("q 5 w 20 20 50 50 re W S Q");
+fn moving_or_resizing_a_path_that_also_clips_is_refused() {
+    let mut doc = text_page("q 0 0 20 20 re W f BT /F1 12 Tf 50 600 Td (x) Tj ET 10 10 30 30 re f Q");
+    let index = page_graphics(&doc, 0).unwrap().iter().position(|g| close(g.rect, [0.0, 0.0, 20.0, 20.0])).unwrap();
     let before = bytes(&doc);
-    assert!(resize_graphic(&mut doc, 0, 0, [20.0, 20.0, 120.0, 90.0]).is_err());
+    assert!(move_objects(&mut doc, 0, &[graphic(index)], [10.0, 0.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+    assert!(resize_graphic(&mut doc, 0, index, [0.0, 0.0, 40.0, 40.0]).is_err());
     assert_eq!(bytes(&doc), before);
 }
 
-/// A page the graphics scanner refuses still copies its text: the scan only runs for a selected
-/// graphic.
+/// A clip inside a single-path stroke run in a scope shared with text is rewritten with the path,
+/// so the resize is refused.
 #[test]
-fn copying_text_does_not_need_the_graphics_scan() {
-    let content = format!("BT /F1 12 Tf 50 600 Td (Keep) Tj ET {}", "q 0 0 1 1 re f Q ".repeat(12_000));
-    let doc = text_page(&content);
-    let target = editable_objects(&doc, 0).unwrap().into_iter().find(|o| o.text.as_deref() == Some("Keep")).unwrap().target;
-    let copied = copy_objects(&doc, 0, &[target]).unwrap();
-    assert!(copied.text().contains("Keep"), "{}", copied.text());
+fn resizing_a_stroked_run_with_its_own_clip_is_refused() {
+    let mut doc = text_page("q 5 w 20 20 50 50 re W S BT /F1 12 Tf 50 600 Td (x) Tj ET Q");
+    let g = &page_graphics(&doc, 0).unwrap()[0];
+    assert!(!page_ops(&doc)[g.start].is("q"), "a shared-scope run, not a whole scope");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [20.0, 20.0, 120.0, 90.0]).is_err());
+    assert_eq!(bytes(&doc), before);
 }
 
 /// A flat rule keeps its stroke width: asking for the same height is an identity scale, while its

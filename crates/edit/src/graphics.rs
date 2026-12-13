@@ -6,7 +6,10 @@
 //! included), or, for paths painted in a scope shared with text, images or other content, one
 //! painted path. Deleting a whole scope removes its saved graphics state with it; deleting a
 //! path run removes only its construction and painting operators, never the colour, clip or
-//! text state between them, which also belongs to the content that follows.
+//! text state between them, which also belongs to the content that follows. A path that also
+//! sets a clip (`re W f`) keeps its path and clip when deleted, only its paint becomes `n`, and
+//! it can't be moved or resized, because that would move or scale the clip of the content after
+//! it.
 
 use std::collections::BTreeMap;
 
@@ -422,16 +425,23 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 // A path can paint and set a clip in the same operator (`re W f`): include it in
                 // the inventory when it paints, while still applying its clip. A stroked line has
                 // no area of its own, so its own box (possibly flat) comes from `path`.
-                if painted
-                    && let Some(rect) = intersection(bounds, clip)
-                {
+                if painted && let Some(rect) = intersection(bounds, clip) {
                     if runs.len() >= MAX_PAGE_GRAPHICS {
                         return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
                     }
                     let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
                     let scope = current(&stack);
                     scopes[scope].painted = true;
-                    runs.push(Run { start: path_start.unwrap_or(index), end: index + 1, rect, painted_rect: bounds, path_rect, scope, matrix: path_matrix, clip });
+                    runs.push(Run {
+                        start: path_start.unwrap_or(index),
+                        end: index + 1,
+                        rect,
+                        painted_rect: bounds,
+                        path_rect,
+                        scope,
+                        matrix: path_matrix,
+                        clip,
+                    });
                 }
                 // A clip is the path, not the area a stroke paints over it.
                 if pending_clip {
@@ -573,9 +583,8 @@ fn fit_stroke_extent(
         }
         max - min
     };
-    let min_at = |s: f64| {
-        boxes.iter().map(|(path, painted)| s * (path[lo_axis] - origin) - (path[lo_axis] - painted[lo_axis])).fold(f64::INFINITY, f64::min)
-    };
+    let min_at =
+        |s: f64| boxes.iter().map(|(path, painted)| s * (path[lo_axis] - origin) - (path[lo_axis] - painted[lo_axis])).fold(f64::INFINITY, f64::min);
     if !span.is_finite() || span <= 0.0 {
         return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
     }
@@ -628,8 +637,9 @@ fn background(rect: [f64; 4], crop: [f64; 4]) -> bool {
 
 /// Delete graphic `index` (from [`page_graphics`]) from `page`. A whole pure scope goes with its
 /// saved graphics state; a path painted in a shared scope loses only its path operators and
-/// paint, so the colour, clip and text state around it stays as it was. Marked-content
-/// operators stay too, keeping the page's tags balanced.
+/// paint, so the colour, clip and text state around it stays as it was. A path that also sets a
+/// clip keeps its path and clip, and only its paint becomes `n`. Marked-content operators stay
+/// too, keeping the page's tags balanced.
 pub fn delete_graphic(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
     delete_graphics(doc, page, &[index])
 }
@@ -659,14 +669,22 @@ pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Re
         return Err(EditError::Invalid("a graphic operation could not be located".into()));
     }
     let data = crate::text::splice(&pieces, &ops, |i| {
-        let Some((_, _, whole)) = spans.iter().find(|(start, end, _)| i >= *start && i < *end) else {
+        let Some((start, end, whole)) = spans.iter().find(|(start, end, _)| i >= *start && i < *end) else {
             return (Vec::new(), true);
         };
         let Some(op) = ops.get(i) else { return (Vec::new(), true) };
-        // A clip operator belongs to the path it clips: leaving it behind would make the next
-        // path on the page the clip for everything after it in the shared scope.
-        let removes = !marked_content_operator(op.op.as_slice())
-            && (*whole || path_operator(op.op.as_slice()) || paint_operator(op.op.as_slice()) || matches!(op.op.as_slice(), b"W" | b"W*"));
+        if marked_content_operator(op.op.as_slice()) {
+            return (Vec::new(), true);
+        }
+        if *whole {
+            return (Vec::new(), false);
+        }
+        // A path that also clips keeps its path and `W`: the clip applies to the content after
+        // it, so only the paint goes, replaced by `n` (end the path without painting it).
+        if ops[*start..*end].iter().any(|o| o.is("W") || o.is("W*")) {
+            return if paint_operator(op.op.as_slice()) { (vec![Op::new("n", Vec::new())], false) } else { (Vec::new(), true) };
+        }
+        let removes = path_operator(op.op.as_slice()) || paint_operator(op.op.as_slice());
         (Vec::new(), !removes)
     });
     let contents = crate::text::rewritten_contents(doc, &all, data)?;
@@ -1014,6 +1032,9 @@ pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usi
         if graphic.whole_scope {
             targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
         } else {
+            if holds_clip(doc, page, graphic)? {
+                return Err(EditError::Invalid("a graphic that also clips the content after it can't be moved".into()));
+            }
             targets.runs.extend_from_slice(&graphic.runs);
         }
     }
@@ -1091,6 +1112,9 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     } else if graphic.whole_scope {
         targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
     } else {
+        if holds_clip(doc, page, graphic)? {
+            return Err(EditError::Invalid("a graphic that also clips the content after it can't be resized".into()));
+        }
         targets.runs = graphic.runs.clone();
     }
     transform_runs(&mut work, page, &targets, change)?;
@@ -1107,7 +1131,7 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     // graphic's halves are far smaller than the requested box and do not match.
     let close = |a: [f64; 4], b: [f64; 4]| {
         (0..4).all(|i| {
-            let span = if i < 2 { b[2] - b[0] } else { b[3] - b[1] };
+            let span = if i % 2 == 0 { b[2] - b[0] } else { b[3] - b[1] };
             (a[i] - b[i]).abs() <= 0.05 * span.abs().max(1.0) + 1.5
         })
     };

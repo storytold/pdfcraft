@@ -479,7 +479,8 @@ impl Automation {
     /// Resize one inline vector graphic (a kind "graphic" index from `object_list`) so its
     /// displayed box becomes `rect` (points, top-left origin, as `object_list` reports it).
     /// Its paths scale about the old box's top-left corner; stroke widths and colours keep
-    /// their size (a stroked graphic with a clip of its own is refused). One undo step.
+    /// their size (a stroked graphic with a clip of its own, and a path that also clips the content
+    /// after it, are refused). One undo step.
     pub(crate) fn graphic_resize(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let index = a

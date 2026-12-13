@@ -78,15 +78,18 @@ incremental saving, and refreshing use the same transaction as other edits.
 `Document::page_graphics(page)` returns the inline vector graphics with their visible rectangles,
 in drawing order. Apply `Edit::DeletePageGraphic { page, index }` to remove one. A whole pure
 `q … Q` scope goes with its saved graphics state; a path painted in a shared scope loses only its
-path and paint operators, so the colour, clip, text state and marked content around it stay. The
-edit is one undo step and is refused without a partial change when the index no longer exists.
+path and paint operators, so the colour, clip, text state and marked content around it stay. A
+path that also sets a clip (`re W f`) keeps its path and clip, and only its paint becomes `n`, so
+the content after it is clipped as before. The edit is one undo step and is refused without a partial change when the index no longer exists.
 
 `Edit::ResizePageGraphic { page, index, rect }` gives one graphic the user-space `rect` it should
 occupy. Its paths scale about the old box's top-left corner, so a point that was there stays
 there; stroke widths, dashes and colours keep their own size rather than scaling with the box. A
 stroked graphic is resized by rewriting its path coordinates (a transform around a stroke would
 scale its line, unevenly when the box changes shape), so a stroked graphic that carries a clip of
-its own is refused; fill-only artwork is resized as one piece, clip and all.
+its own is refused; fill-only artwork is resized as one piece, clip and all. A path that also
+clips the content after it can be neither resized nor moved, since that would move or scale the
+clip of that content; the edit, or a group move that includes it, is refused.
 A whole `q … Q` graphic moves and scales as one piece, so a clip box that wraps its artwork (as
 pasted or exported icons often have) travels with it: enlarging is not cut off at the old box,
 and moving does not leave the clip behind.
