@@ -42,6 +42,8 @@ pub struct FormNode {
     pub name: String,
     pub som: String,
     pub kind: Option<NodeKind>,
+    /// The structural SOM class when it differs from the node kind.
+    pub som_class: Option<&'static str>,
     pub value: String,
     pub numeric: bool,
     pub presence: String,
@@ -266,6 +268,7 @@ impl Walker<'_> {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
             kind: Some(NodeKind::Field),
+            som_class: None,
             value,
             numeric: f.numeric,
             presence: self.presence(Some("field"), &som, f.common.presence),
@@ -331,6 +334,7 @@ impl Walker<'_> {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
                             kind: Some(NodeKind::Subform),
+                            som_class: sf.set.then_some("#subformSet"),
                             value: String::new(),
                             numeric: false,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
@@ -426,6 +430,16 @@ pub fn form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides) -> Liv
 /// (`master[0]`, `master[1]`, …), as the layout names its fields, so a button repeated on every
 /// page runs its click script as itself. A page area not in `uses` gets one node.
 pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
+    build_form_tree(tpl, data, ov, uses, false)
+}
+
+/// Manifest class indexes count every page area, including ones with no fields.
+pub(crate) fn form_tree_for_manifest(tpl: &Template, data: Option<&DataNode>, widget_names: &HashMap<String, String>) -> LiveForm {
+    let uses = widget_page_area_uses(tpl, widget_names.keys().map(String::as_str));
+    build_form_tree(tpl, data, &Overrides::default(), &uses, true)
+}
+
+fn build_form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>, keep_empty_areas: bool) -> LiveForm {
     let mut w = Walker { tpl, data, ov, events: Vec::new(), script_bytes: 0, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
@@ -444,7 +458,7 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
             for page in 0..pages {
                 let som = area.name.clone().map(|n| format!("{n}[{page}]")).unwrap_or_else(|| format!("#pageArea[{i}]"));
                 let children = w.children(&area.items, &som, 1);
-                if children.is_empty() {
+                if children.is_empty() && (!keep_empty_areas || !w.take()) {
                     break;
                 }
                 root_node.children.push(FormNode {
@@ -452,6 +466,7 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
                     som,
                     kind: Some(NodeKind::Area),
                     presence: "visible".into(),
+                    som_class: Some("#pageArea"),
                     access: "open".into(),
                     occur_min: 1,
                     occur_max: Some(1),
@@ -701,11 +716,23 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
             *pages = pages.saturating_add(1).min(crate::layout::MAX_PAGES);
         }
     }
-    for som in fields_by_som(doc).keys() {
+    for (name, count) in widget_page_area_uses(tpl, fields_by_som(doc).keys().map(String::as_str)) {
+        let pages = out.entry(name).or_insert(1);
+        *pages = (*pages).max(count);
+    }
+    out
+}
+
+fn widget_page_area_uses<'a>(tpl: &Template, soms: impl Iterator<Item = &'a str>) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    let Some(ps) = &tpl.root.page_set else { return out };
+    let areas: std::collections::HashSet<_> =
+        ps.areas.iter().filter_map(|a| a.name.as_deref()).filter(|name| Some(*name) != tpl.root.common.name.as_deref()).collect();
+    for som in soms {
         let first = som.split('.').next().unwrap_or_default();
         let Some((name, rest)) = first.split_once('[') else { continue };
         let Some(index) = rest.strip_suffix(']').and_then(|i| i.parse::<usize>().ok()) else { continue };
-        if !is_area(name) {
+        if !areas.contains(name) {
             continue;
         }
         let pages = out.entry(name.to_string()).or_insert(1);
@@ -731,7 +758,8 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
     let top = |doc: &Document| -> Vec<Object> {
         acroform(doc).and_then(|(_, acro)| acro.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned())).unwrap_or_default()
     };
-    let generated: std::collections::HashSet<pdfcraft_cos::ObjRef> = top(doc)
+    let original_top = top(doc);
+    let generated: std::collections::HashSet<pdfcraft_cos::ObjRef> = original_top
         .iter()
         .filter_map(Object::as_ref)
         .filter(|r| doc.get(*r).as_dict().is_some_and(|d| d.contains(crate::pdf::SOM_KEY) || d.contains(crate::pdf::NODE_KEY)))
@@ -740,7 +768,13 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
     if !generated.is_empty()
         && let Some((acro_ref, mut acro)) = acroform(doc)
     {
-        let kept: Vec<Object> = top(doc).into_iter().filter(|f| f.as_ref().is_none_or(|r| !generated.contains(&r))).collect();
+        // write_form appended the new roots. Keep a reused signature even if it is now
+        // at the top level, and remove only the earlier occurrence from the field list.
+        let kept: Vec<Object> = top(doc)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, field)| (index >= original_top.len() || field.as_ref().is_none_or(|r| !generated.contains(&r))).then_some(field))
+            .collect();
         acro.set(b"Fields".to_vec(), Object::Array(kept));
         match acro_ref {
             Some(r) => doc.set(r, Object::Dict(acro)),
@@ -748,8 +782,8 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
         }
         // A generated field edited in this overlay is freed with its appearance and widget kids,
         // so a replaced password widget's value or masked appearance cannot stay in the overlay.
-        // Signature fields, and the fields that name them by their SOM path, stay: the new
-        // layout's signature field took their value and appearance.
+        // Signature fields and their parents stay available to the signed revision. The
+        // layout reuses signed widgets and gives them the new page and parent references.
         let free_ap = |doc: &mut Document, d: &Dict| {
             if let Some(ap) = d.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned())
                 && let Some(n) = ap.get(b"N").and_then(Object::as_ref)
@@ -804,6 +838,11 @@ pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
 /// A change to its value can require a new layout, including new continuation pages.
 pub fn field_grows_with_text(tpl: &Template, som: &str) -> bool {
     crate::data::template_field(tpl, som).is_some_and(Field::grows_with_text)
+}
+
+/// Whether the template field at `som` has a non-empty calculate script.
+pub fn field_is_calculated(tpl: &Template, som: &str) -> bool {
+    crate::data::template_field(tpl, som).is_some_and(|field| field.calculate.as_ref().is_some_and(|script| !script.text.trim().is_empty()))
 }
 
 /// Is the field at `som` embedded in rich text (a floating field, XFA 3.3 p. 1222)? Its value

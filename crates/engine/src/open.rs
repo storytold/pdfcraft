@@ -6,10 +6,11 @@ use pdfcraft_cos::{SaveOptions, write_incremental};
 use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
 
 use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
+use crate::signature_locks::SignatureLocks;
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
-    editor_signatures, guard, info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, xfa,
-    xfa_layout, xfa_values_from_datasets,
+    editor_signatures, guard, info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages,
+    signatures_of, xfa, xfa_layout, xfa_values_from_datasets,
 };
 
 /// Immutable session state needed while a document is prepared away from its owning thread.
@@ -159,6 +160,16 @@ impl Session {
             (Some(_), Ok(Ok(c))) => Some(AsOpened { cos: c.clone(), bytes: bytes.clone() }),
             _ => None,
         };
+        let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
+        let opening_signatures =
+            as_read.as_ref().map_or_else(Vec::new, |original| signatures_of(&original.cos, &original.bytes, &context.trust, &sig_cache));
+        let read_open_locks = |cos: &pdfcraft_cos::Document, bytes: &[u8], tpl| {
+            if opening_signatures.iter().any(|signature| signature.signed && !signature.doc_timestamp) {
+                SignatureLocks::read(cos, bytes, &pdfcraft_forms::fields(cos), &opening_signatures, tpl)
+            } else {
+                SignatureLocks::default()
+            }
+        };
         let (bytes, info, cos, xfa) = match (info.xfa, cos) {
             (Some(pdfcraft_render::Xfa::Dynamic), Ok(Ok(cos))) if pdfcraft_xfa::existing_layout(&cos).is_none() => {
                 let mut work = cos.clone();
@@ -178,9 +189,10 @@ impl Session {
             // filled in by another viewer since; give the fields those values.
             (Some(_), Ok(Ok(cos))) => {
                 let report = pdfcraft_xfa::existing_layout(&cos);
+                let locks = read_open_locks(&cos, &bytes, None);
                 let mut work = cos.clone();
-                let synced =
-                    guard(|| xfa_values_from_datasets(&mut work)).unwrap_or_else(|m| Err(format!("reading its data failed unexpectedly ({m})")));
+                let synced = guard(|| xfa_values_from_datasets(&mut work, Some(&locks)))
+                    .unwrap_or_else(|m| Err(format!("reading its data failed unexpectedly ({m})")));
                 match synced {
                     Ok(names) if names.is_empty() => (bytes, info, Ok(Ok(cos)), report),
                     Ok(names) => match rebase(&work) {
@@ -222,6 +234,7 @@ impl Session {
         let (bytes, info, cos) = match (&xfa, cos) {
             (Some(_), Ok(Ok(cos))) if !context.js_off => match xfa_template.clone() {
                 Some(tpl) => {
+                    let locks = read_open_locks(&cos, &bytes, Some(tpl.as_ref()));
                     let mut work = cos.clone();
                     let pages = info.pages.len();
                     let ran = guard(|| {
@@ -235,9 +248,12 @@ impl Session {
                             answers: Default::default(),
                             relaid: false,
                         };
-                        let changes = xfa::on_open(&mut work, &tpl, &mut run);
+                        let changes = xfa::on_open(&mut work, &tpl, &mut run, &locks);
                         if run.ran_away {
                             ran_away = true;
+                        }
+                        if let Some(name) = locks.changed(&cos, &work) {
+                            return Err(format!("the signature locks {name}; opening scripts would change its value"));
                         }
                         changes
                     })
@@ -295,10 +311,22 @@ impl Session {
         // XFA notes survive the document being re-read after edits.
         let xfa_warnings: Vec<String> = if info.xfa.is_some() { info.warnings.clone() } else { Vec::new() };
         let as_opened = as_read.filter(|o| !Arc::ptr_eq(&o.bytes, &bytes));
-        let mut document =
-            Self::build_document(context, DocumentOpenData { name, path, bytes, info, structure: cos, render_password, password, xfa, as_opened });
+        let mut document = Self::build_document(
+            context,
+            DocumentOpenData { name, path, bytes, info, structure: cos, render_password, password, xfa, as_opened },
+            sig_cache,
+        );
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
+        if let Some(editor) = document.editor.as_ref() {
+            document.signature_locks =
+                Arc::new(SignatureLocks::read(&editor.cos, &document.bytes, &document.form, &document.signatures, document.xfa_template.as_deref()));
+            document.signature_locks.apply(Arc::make_mut(&mut document.form).as_mut_slice());
+            if let Some(warning) = document.signature_locks.warning() {
+                note_warnings(&mut document.xfa_warnings, &[warning.to_string()]);
+                note_warnings(&mut document.info.warnings, &[warning.to_string()]);
+            }
+        }
         document.js_output.append(script_output);
         if ran_away {
             document.xfa_scripts_off = true;
@@ -309,7 +337,7 @@ impl Session {
     }
 
     /// The last step of opening: build the document record and register it.
-    fn build_document(context: &OpenContext, data: DocumentOpenData<'_>) -> Document {
+    fn build_document(context: &OpenContext, data: DocumentOpenData<'_>, sig_cache: Arc<pdfcraft_sign::DigestCache>) -> Document {
         let DocumentOpenData { name, path, bytes, mut info, structure: cos, render_password, password, xfa, as_opened } = data;
         let mut config = RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() };
         let (mut editor, read_only_reason) = match cos {
@@ -336,7 +364,6 @@ impl Session {
             Ok(Err(e)) => (None, Some(e.to_string())),
             Err(_) => (None, Some("the document structure could not be read for editing".into())),
         };
-        let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
         let mut signatures = editor.as_ref().map(|e| editor_signatures(e, &bytes, &context.trust, &sig_cache)).unwrap_or_default();
         // Only a signed file needs keeping as it was read.
         if !signatures.iter().any(|s| s.signed)
@@ -389,6 +416,7 @@ impl Session {
             generation: 0,
             read_only_reason,
             form: Arc::new(form),
+            signature_locks: Arc::default(),
             marker_scan: OnceLock::new(),
             links: OnceLock::new(),
             signatures: Arc::new(signatures),
