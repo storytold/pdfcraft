@@ -295,14 +295,16 @@ pub enum LayerOp {
     Toggle,
 }
 
-/// Recognise the common one-line button scripts.
+/// Recognise common standalone one-line button scripts so they also work with JavaScript off.
+/// Scripts that mix a recognised call with other statements or control flow stay `Script` so
+/// the JavaScript engine runs the whole script.
 pub fn button_script(js: &str) -> ButtonAction {
     let t = js.trim();
     // Print takes an options object whose contents don't change what PdfCraft does.
-    if t.starts_with("this.print(") || t.starts_with("print(") || t.contains(";this.print(") || t.contains("; this.print(") {
+    if script::standalone_print(t) {
         return ButtonAction::Named("Print".into());
     }
-    if let Some(args) = call(t, "this.resetForm").or_else(|| call(t, "resetForm")) {
+    if let Some(args) = script::standalone_call(t, "this.resetForm").or_else(|| script::standalone_call(t, "resetForm")) {
         let fields = match args.first() {
             Some(Arg::List(l)) => l.iter().filter_map(Arg::string).collect(),
             Some(Arg::Str(s)) => vec![s.clone()],
@@ -310,22 +312,25 @@ pub fn button_script(js: &str) -> ButtonAction {
         };
         return ButtonAction::Reset { fields, exclude: false };
     }
-    if let Some(m) = call(t, "app.alert").and_then(|args| args.first().and_then(Arg::string)) {
+    if let Some(m) = script::standalone_call(t, "app.alert").and_then(|args| args.first().and_then(Arg::string)) {
         return ButtonAction::Alert(m);
     }
-    if let Some(u) = call(t, "app.launchURL").and_then(|args| args.first().and_then(Arg::string)) {
+    if let Some(u) = script::standalone_call(t, "app.launchURL").and_then(|args| args.first().and_then(Arg::string)) {
         return ButtonAction::Uri(u);
     }
-    let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.trim_end_matches(';') == "event.target.buttonImportIcon()" {
+    if script::standalone_tokens_match(t, &["event", ".", "target", ".", "buttonImportIcon", "(", ")"]) {
         return ButtonAction::ImportIcon;
     }
-    match compact.trim_end_matches(';') {
-        "this.pageNum++" | "pageNum++" => ButtonAction::Named("NextPage".into()),
-        "this.pageNum--" | "pageNum--" => ButtonAction::Named("PrevPage".into()),
-        "this.pageNum=0" => ButtonAction::Named("FirstPage".into()),
-        _ => ButtonAction::Script(t.to_string()),
+    if script::standalone_tokens_match(t, &["this", ".", "pageNum", "++"]) || script::standalone_tokens_match(t, &["pageNum", "++"]) {
+        return ButtonAction::Named("NextPage".into());
     }
+    if script::standalone_tokens_match(t, &["this", ".", "pageNum", "--"]) || script::standalone_tokens_match(t, &["pageNum", "--"]) {
+        return ButtonAction::Named("PrevPage".into());
+    }
+    if script::standalone_tokens_match(t, &["this", ".", "pageNum", "=", "0"]) {
+        return ButtonAction::Named("FirstPage".into());
+    }
+    ButtonAction::Script(t.to_string())
 }
 
 #[cfg(test)]
@@ -342,6 +347,61 @@ mod button_tests {
         assert_eq!(button_script("this.pageNum++;"), ButtonAction::Named("NextPage".into()));
         assert_eq!(button_script("event.target.buttonImportIcon();"), ButtonAction::ImportIcon);
         assert!(matches!(button_script("var x = 1; doStuff(x);"), ButtonAction::Script(_)));
+    }
+
+    #[test]
+    fn standalone_button_shortcuts_allow_comments_and_trailing_semicolons() {
+        assert_eq!(
+            button_script("/* reset */ this.resetForm([\"Note\"]);; // done"),
+            ButtonAction::Reset { fields: vec!["Note".into()], exclude: false }
+        );
+        assert_eq!(button_script("// print\nthis.print({bUI: true});"), ButtonAction::Named("Print".into()));
+        assert_eq!(
+            button_script("this.print({bUI: true, bSilent: false, nStart: 0, nEnd: this.numPages - 1});"),
+            ButtonAction::Named("Print".into())
+        );
+        assert_eq!(button_script("print(true, 0, -1, true);"), ButtonAction::Named("Print".into()));
+        assert_eq!(button_script("/* msg */ app.alert('Done');"), ButtonAction::Alert("Done".into()));
+        assert_eq!(button_script("/* link */ app.launchURL(\"https://example.org\", true);"), ButtonAction::Uri("https://example.org".into()));
+        assert_eq!(button_script("/* next */ this.pageNum++;"), ButtonAction::Named("NextPage".into()));
+        assert_eq!(button_script("/* icon */ event.target.buttonImportIcon();"), ButtonAction::ImportIcon);
+    }
+
+    #[test]
+    fn mixed_and_conditional_button_scripts_stay_scripts() {
+        for js in [
+            r#"this.getField("Total").value = "42"; this.resetForm(["Note"]);"#,
+            r#"this.resetForm(["Note"]); this.getField("Total").value = "42";"#,
+            r#"if (ok) this.resetForm(["Note"]);"#,
+            r#"{ this.resetForm(["Note"]); }"#,
+            r#"this.getField("Total").value = "0"; app.alert("Cleared");"#,
+            r#"app.alert("Cleared"); this.getField("Total").value = "0";"#,
+            r#"if (ok) app.alert("Missing");"#,
+            r#"this.getField("Total").value = "1"; app.launchURL("https://example.org");"#,
+            r#"this.getField("Total").value = "1"; this.print({bUI: true});"#,
+            r#"this.print({bUI: true}); this.getField("Total").value = "1";"#,
+            r#"if (ok) this.print({bUI: true});"#,
+            r#"{ this.print(); }"#,
+            r#"this.print(compute());"#,
+            r#"this.print(++x);"#,
+            r#"this.print(--x);"#,
+            r#"this.print(x++);"#,
+            r#"this.print(x--);"#,
+            r#"this.print({bUI: true, nStart: ++n});"#,
+            r#"this.print(`${this.getField("Total").value = 42}`);"#,
+            r#"this.print(tag`payload`);"#,
+            r#"this.print(delete this.x);"#,
+            r#"this.print(new SideEffect);"#,
+            r#"this.print(x += 1);"#,
+            r#"this.print(x ??= 1);"#,
+            r#"this.print({bUI: true, ...extra});"#,
+            r#"this.print({bUI: true}); /* unterminated"#,
+            r#"this.resetForm(["Note"]); 'unterminated"#,
+            r#"this.getField("Total").value = "1"; this.pageNum++;"#,
+            r#"event.target.buttonImportIcon(); this.getField("Total").value = "1";"#,
+        ] {
+            assert_eq!(button_script(js), ButtonAction::Script(js.trim().to_string()), "mixed script must not be hijacked: {js}");
+        }
     }
 }
 
