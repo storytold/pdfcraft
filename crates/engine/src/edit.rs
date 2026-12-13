@@ -267,6 +267,13 @@ pub enum Edit {
         rect: Option<[f64; 4]>,
         open: Option<bool>,
     },
+    /// Change the text a highlight, underline, strikethrough or squiggly underline marks: its new
+    /// text area, a `/QuadPoints` quadrilateral per line (user space).
+    SetMarkupRange {
+        page: usize,
+        index: usize,
+        quads: Vec<[f64; 8]>,
+    },
     /// Resize a rectangle, oval or text box.
     ResizeAnnotation {
         page: usize,
@@ -363,6 +370,22 @@ pub enum Edit {
         name: String,
         pages: Vec<usize>,
     },
+    /// Copy and paste a field: a new, independent field made of copies of its widgets
+    /// `widgets` (all when empty), on `page`, moved by `offset` (user space).
+    PasteField {
+        name: String,
+        widgets: Vec<usize>,
+        page: usize,
+        offset: [f64; 2],
+    },
+    /// Copy one widget into a separately named field on a page.
+    CopyField {
+        source: String,
+        widget: usize,
+        page: usize,
+        rect: [f64; 4],
+        name: String,
+    },
     DeleteField {
         name: String,
     },
@@ -444,6 +467,11 @@ pub enum Edit {
     /// Tags panel ▸ Mark as artifact: retire a leaf tag and mark its content as an artifact.
     MarkTagArtifact {
         object: pdfcraft_cos::ObjRef,
+    },
+    /// Mark the untagged content of tagged pages as artifacts (0-based pages; empty is every
+    /// page). See [`a11y::mark_untagged_artifacts`].
+    MarkUntaggedArtifact {
+        pages: Vec<usize>,
     },
     /// A layout table as plain blocks: the table, its row groups and rows become Div tags and its
     /// cells P tags (Div when they hold tags), without their Table attributes.

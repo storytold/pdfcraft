@@ -23,7 +23,7 @@ use craft::text::ui::character::{
 use craft::theme::Rgba;
 use craft::ui::contract::ShowContainer as _;
 use craft::ui::runtime::env::Label;
-use craft::ui::sections::Section;
+use craft::ui::sections::{HeaderStrength, Section};
 use pdfcraft_engine::text_script::Script;
 use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
 
@@ -455,7 +455,7 @@ pub(crate) fn panel(
     fmt: Option<&SelectionFormatting>,
     sources: &[(String, String)],
 ) {
-    let shown = Section::fixed(tl!("Format text").to_string()).show(ui, |ui, _| {
+    let shown = Section::fixed(tl!("Format text").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
         #[cfg(not(target_arch = "wasm32"))]
         let installed = app.installed_document_fonts(false);
         show(
@@ -1039,13 +1039,14 @@ mod tests {
         assert_eq!(item(&app).font_resource, None);
         assert_eq!(item(&app).family, FontFamily::Times);
 
-        // Picking a document font on an open draft with Greek text unblocks and applies it.
+        // Greek text on an open draft is drawn with bundled Inter by default (#9016), so it is not blocked; picking a document font
+        // still applies it.
         let mut draft = open_draft(&mut app);
         draft.text = "γραφή φ".into();
         app.views[0].session.content.draft = Some(draft.clone());
-        assert!(app.views[0].session.content.blocked().is_some(), "standard font blocks Greek phi");
+        assert_eq!(app.views[0].session.content.blocked(), None, "the default font draws Greek phi with bundled Inter");
         apply(&ctx, &mut app, 0, Target::Draft(Box::new(draft)), &pick);
-        assert_eq!(app.views[0].session.content.blocked(), None, "custom font unblocks Greek phi");
+        assert_eq!(app.views[0].session.content.blocked(), None, "custom font keeps Greek phi unblocked");
         assert_eq!(item(&app).text, "γραφή φ");
         assert_eq!(item(&app).font_resource.as_deref(), Some(font.resource.as_str()));
 
