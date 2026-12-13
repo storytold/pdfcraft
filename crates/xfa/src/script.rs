@@ -718,7 +718,8 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
 /// generated fields (a script added a row or hid a subform).
 pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;
-    let data = parse_datasets(&packets.xdp);
+    let mut data = parse_datasets(&packets.xdp);
+    let image_warnings = crate::linked_images::resolve_for(None, data.as_mut(), doc);
     let ov = overrides(doc);
     let laid = apply_overrides(tpl, &ov);
     let form = crate::layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
@@ -781,6 +782,7 @@ pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> 
         }
     }
     let mut warnings = form.warnings;
+    warnings.extend(image_warnings);
     warnings.extend(written.warnings);
     if written.usage_rights {
         warnings.push(crate::pdf::USAGE_RIGHTS_REMOVED.into());

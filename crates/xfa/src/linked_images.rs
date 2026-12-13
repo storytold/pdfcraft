@@ -239,16 +239,28 @@ impl Found<'_> {
 /// Give the pictures `tpl` links to (and doesn't embed) the data `doc` keeps for them. A link
 /// the file holds nothing for stays empty. What couldn't be read is returned as warnings.
 pub fn resolve(tpl: &mut Template, doc: &Document) -> Vec<String> {
-    resolve_found(tpl, doc).map(|f| f.warnings).unwrap_or_default()
+    resolve_for(Some(tpl), None, doc)
 }
 
-fn resolve_found<'a>(tpl: &mut Template, doc: &'a Document) -> Option<Found<'a>> {
+pub(crate) fn resolve_for(tpl: Option<&mut Template>, data: Option<&mut crate::DataNode>, doc: &Document) -> Vec<String> {
+    resolve_found(tpl, data, doc).map(|f| f.warnings).unwrap_or_default()
+}
+
+fn resolve_found<'a>(tpl: Option<&mut Template>, data: Option<&mut crate::DataNode>, doc: &'a Document) -> Option<Found<'a>> {
     let names = names(doc);
     if names.is_empty() {
         return None;
     }
     let mut found = Found { doc, names, read: HashMap::new(), kept: 0, total: 0, warnings: Vec::new() };
-    found.subform(&mut tpl.root, 0);
+    if let Some(tpl) = tpl {
+        found.subform(&mut tpl.root, 0);
+    }
+    if let Some(data) = data {
+        data.resolve_picture_links(&mut |href| {
+            let name = if found.names.contains_key(href) { href } else { href.strip_prefix('#')? };
+            found.names.contains_key(name).then(|| found.get(name)).flatten().map(Into::into)
+        });
+    }
     found.warnings.dedup();
     Some(found)
 }
@@ -256,5 +268,5 @@ fn resolve_found<'a>(tpl: &mut Template, doc: &'a Document) -> Option<Found<'a>>
 /// [`resolve`], and the bytes of pictures it held for reuse at the end.
 #[cfg(test)]
 pub(crate) fn resolve_keeping(tpl: &mut Template, doc: &Document) -> (Vec<String>, usize) {
-    resolve_found(tpl, doc).map_or((Vec::new(), 0), |f| (f.warnings.clone(), f.kept()))
+    resolve_found(Some(tpl), None, doc).map_or((Vec::new(), 0), |f| (f.warnings.clone(), f.kept()))
 }

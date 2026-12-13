@@ -8851,3 +8851,5 @@ fn a_button_that_is_a_narrow_table_cell_is_as_tall_as_its_caption_at_the_columns
 }
 
 mod relayout_widgets;
+
+mod dataset_images;

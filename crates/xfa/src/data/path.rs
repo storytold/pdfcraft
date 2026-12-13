@@ -8,7 +8,8 @@ fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     // container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
-    DataNode { name, text, children, group }
+    let picture = super::pictures::picture(n, &text);
+    DataNode { name, text, children, group, picture }
 }
 
 /// The `xfa:data` element of the datasets packet in `xdp` (or a bare datasets document), as a
@@ -21,7 +22,9 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
-    Some(to_node(data, 0))
+    let mut root = to_node(data, 0);
+    super::pictures::resolve_fragments(&mut root, data);
+    Some(root)
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:

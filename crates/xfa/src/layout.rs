@@ -11,8 +11,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use base64::Engine;
-
 use crate::XfaError;
 use crate::data::{DataNode, DataPath, data_date_letters, data_path, data_to_iso, date_letters, is_on, iso_to_pattern, pattern_to_iso};
 use crate::model::{
@@ -65,8 +63,6 @@ const MAX_DRAW_CHARS: usize = 1 << 20;
 /// ([`MAX_MEASURES`], [`MAX_ITEMS`], [`MAX_PAGES`]) still bound the form as a whole, however
 /// its repeats nest.
 pub(crate) const MAX_INSTANCES: usize = 1_000;
-/// Largest picture taken from the data (decoded bytes), as for template pictures.
-const MAX_DATA_IMAGE: usize = 32 << 20;
 /// Most picture bytes one layout keeps, all copies together. Each laid-out picture holds its
 /// own copy, so a large picture in repeating subforms would otherwise multiply into gigabytes
 /// (a failed allocation aborts the app); a real form's logos and photos stay far below.

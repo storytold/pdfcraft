@@ -21,6 +21,7 @@ mod import;
 mod merge;
 mod passwords;
 mod path;
+mod pictures;
 mod times;
 mod values;
 mod write;
@@ -37,6 +38,7 @@ pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_fi
 pub use passwords::{clear_password_values, has_password_values};
 pub use path::{data_path, parse_datasets, som_to_path};
 pub(crate) use path::{fields_with_ids, template_field, template_object};
+pub use pictures::DataPicture;
 pub(crate) use times::{canonical_to_pattern, is_time_field, pattern_to_canonical, time_letters, time_pattern, time_pattern_is_ambiguous};
 pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with};
 #[cfg(test)]
@@ -61,6 +63,8 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+    /// A non-default encoding or an in-package source for an image field.
+    pub picture: Option<Box<DataPicture>>,
 }
 
 /// A path into the data: `(name, index among same-named siblings)` per level.
