@@ -213,6 +213,8 @@ pub fn read(doc: &Document) -> Record {
                 record.damaged = true;
                 continue;
             };
+            // An `/Id` that is not a number would be replaced by a rewrite.
+            record.damaged |= d.get(b"Id").is_some_and(|v| doc.resolve(v).as_int().is_none());
             let annot = d.get(b"Annot").and_then(Object::as_ref);
             if annot.is_some_and(|a| record.by_annot.contains_key(&a)) {
                 record.damaged = true;
@@ -249,11 +251,16 @@ fn read_group(doc: &Document, o: &Object) -> Option<(Group, Dict)> {
     let d = o.as_dict()?;
     let id = u32::try_from(doc.resolve(d.get(b"Id")?).as_int()?).ok()?;
     let name = d.get(b"Name").and_then(|n| doc.resolve(n).as_string().map(PdfString::to_text)).unwrap_or_default();
-    Some((Group { id, name: clip(&name).to_string() }, d.clone()))
+    Some((Group { id, name }, d.clone()))
 }
 
-fn add_read_group(record: &mut Record, group: Group, dict: Dict) {
+fn add_read_group(record: &mut Record, mut group: Group, dict: Dict) {
     let id = group.id;
+    if group.name.len() > MAX_NAME_BYTES {
+        // Cut for listing only: a rewrite would shorten the stored name, so the record is read-only.
+        record.damaged = true;
+        group.name = clip(&group.name).to_string();
+    }
     if record.group_dicts.contains_key(&id) {
         record.damaged = true;
         return;
@@ -477,6 +484,30 @@ fn member_ref(doc: &Document, record: &Record, (at_pages, direct): (&HashMap<At,
         return Err(invalid(&format!("measurement {index} on page {page} has no shape that can be read, so it can't be moved to a group")));
     }
     Ok(r)
+}
+
+/// Drop the entries whose annotation is no longer on any page, and return how many went. An
+/// entry holds a live reference to its annotation and a copy of its geometry, so one left behind
+/// by a deleted or redacted measurement would keep the annotation's text, author and appearance
+/// in a full save. Nothing is written when no entry is stale, or when the record can't be
+/// rewritten whole (newer, damaged or past what this build reads) or the pages hold more
+/// annotations than are read, as entries can't then be proven off the pages. `meta` is asked
+/// for only when something is written.
+pub fn prune(doc: &mut Document, meta: impl FnOnce() -> Meta) -> Result<usize> {
+    let record = read(doc);
+    if record.entries.is_empty() || record.read_only() {
+        return Ok(0);
+    }
+    let pages = on_pages(doc);
+    if pages.truncated {
+        return Ok(0);
+    }
+    let stale = record.entries.iter().filter(|e| e.annot.is_some_and(|a| !pages.all.contains(&a))).count();
+    if stale > 0 {
+        // `write` keeps only the entries whose annotation is on a page.
+        write(doc, &record, &meta())?;
+    }
+    Ok(stale)
 }
 
 /// Write `record` into the catalog's `/PieceInfo`. Other applications' entries are kept; a

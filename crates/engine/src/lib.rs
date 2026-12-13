@@ -215,4 +215,6 @@ mod document_actions_tests;
 #[cfg(test)]
 mod link_javascript_tests;
 #[cfg(test)]
+mod measurement_group_tests;
+#[cfg(test)]
 mod tests;
