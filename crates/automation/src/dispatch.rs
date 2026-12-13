@@ -416,17 +416,19 @@ impl Automation {
                 let doc = self.doc(&a)?;
                 let info = &doc.info.pages[page];
                 let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
+                let opacities = doc.page_image_opacities(page);
                 let list: Vec<Value> = doc
                     .page_images(page)
                     .iter()
                     .enumerate()
                     .map(|(i, im)| {
+                        let opacity = opacities.get(i).copied();
                         let (u, v) = (info.user_to_view(im.rect[0] as f32, im.rect[1] as f32), info.user_to_view(im.rect[2] as f32, im.rect[3] as f32));
                         let visible = im.visible_rect.map(|rect| {
                             let (u, v) = (info.user_to_view(rect[0] as f32, rect[1] as f32), info.user_to_view(rect[2] as f32, rect[3] as f32));
                             [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))]
                         });
-                        json!({ "visible_rect": visible, "has_editor_crop": im.has_editor_crop(), "image": i + 1, "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))], "pixels": [im.width, im.height], "name": im.name, "kind": if im.is_form { "form" } else { "image" } })
+                        json!({ "visible_rect": visible, "has_editor_crop": im.has_editor_crop(), "image": i + 1, "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))], "pixels": [im.width, im.height], "name": im.name, "kind": if im.is_form { "form" } else { "image" }, "opacity": opacity })
                     })
                     .collect();
                 json!({ "page": page + 1, "count": list.len(), "images": list })
@@ -502,6 +504,12 @@ impl Automation {
                         "send_backward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::SendBackward),
                         "remove_crop" => ImageEdit::RemoveCrop,
                         "ungroup" => ImageEdit::Ungroup,
+                        "opacity" => ImageEdit::Opacity(
+                            a.get("opacity")
+                                .and_then(Value::as_f64)
+                                .filter(|o| (0.0..=1.0).contains(o))
+                                .ok_or_else(|| ToolError::InvalidArgs("opacity needs opacity: a number from 0 (transparent) to 1 (opaque)".into()))?,
+                        ),
                         "replace" => {
                             let path = self.resolve(a.str("path")?, false)?;
                             let bytes = read_input(&path)?;
@@ -771,6 +779,7 @@ impl Automation {
             "content_copy" => self.content_copy(&a)?,
             "doc_print" => self.doc_print(&a)?,
             "doc_fix_hairlines" => self.fix_hairlines(&a)?,
+            "doc_rename_ink" => self.rename_ink(&a)?,
             "attachment_add" => {
                 let path = self.resolve(a.str("path")?, false)?;
                 let bytes = read_input(&path)?;
@@ -791,6 +800,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "doc_convert_colours" => self.convert_colours(&a)?,
+            "doc_convert_spots" => self.convert_spots(&a)?,
             "attachment_edit" => {
                 let key = a.opt_str("key")?;
                 let name = a.opt_str("name")?;
@@ -848,6 +858,10 @@ impl Automation {
             "measure_scale" => self.measurement_scale(&a)?,
             "measure_snap" => self.measurement_snap(&a)?,
             "measure_export" => self.measurement_export(&a)?,
+            "measure_groups" => self.measurement_groups(&a)?,
+            "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
+                self.measurement_group_edit(&a, name)?
+            }
             "comment_list" => self.comment_list(&a)?,
             "comment_add" => self.comment_add(&a)?,
             "stamp_custom" => self.stamp_custom(&a)?,
@@ -876,6 +890,7 @@ impl Automation {
             "action_list" => self.action_list()?,
             "pdfa_verify" => self.pdfa_verify(&a)?,
             "print_readiness" => self.print_readiness(&a)?,
+            "print_inks" => self.print_inks(&a)?,
             "doc_export_office" => self.doc_export_office(&a)?,
             "pdfa_convert" => self.pdfa_convert(&a)?,
             "standards_remove_id" => {
@@ -891,6 +906,7 @@ impl Automation {
             "doc_compare_mark" => self.doc_compare_mark(&a)?,
             "form_set_actions" => self.form_set_actions(&a)?,
             "ocr_status" => self.ocr_status()?,
+            "ocr_engines" => self.ocr_engines()?,
             #[cfg(not(target_arch = "wasm32"))]
             "ocr_models" => self.ocr_models(&a)?,
             "ocr_recognize_files" => self.ocr_recognize_files(&a)?,

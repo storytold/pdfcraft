@@ -195,6 +195,9 @@ impl Session {
         if format == DataFormat::Xdp && !xfa {
             return Err(EditError::Invalid("XDP holds XFA form data; this document is not an XFA form (use .xml, .csv or .txt)".into()));
         }
+        // Comments and form data, the XFA datasets whole, are the document's content copied out
+        // of it (Table 22, bit 5), as the text exports are.
+        doc.check_copying()?;
         guard(|| match format {
             DataFormat::Xfdf => Ok(pdfcraft_xfdf::export_xfdf(&cos, comments, fields, &doc.name).into_bytes()),
             DataFormat::Fdf => pdfcraft_xfdf::export_fdf(&cos, comments, fields, &doc.name).map_err(|e| e.to_string()),
@@ -225,6 +228,16 @@ impl Session {
         guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
     }
 
+    /// What Convert spots to process would change in `id` for `inks`, and what it would refuse,
+    /// without changing the document.
+    pub fn count_spots_to_process(&self, id: DocId, inks: &[String]) -> Result<pdfcraft_edit::SpotsConverted, String> {
+        let doc = self.get(id).ok_or("no such document")?;
+        let editor = doc.editor.as_ref().ok_or("the document is not editable")?;
+        let mut cos = editor.cos.clone();
+        // The preview decodes the document's own images; a panic in a decoder is an error here.
+        guard(|| pdfcraft_edit::convert_spots_to_process(&mut cos, inks))?.map_err(|e| e.to_string())
+    }
+
     /// How many hairlines [`Edit::FixHairlines`] would change on `pages` of `id`, and on how many
     /// pages, without changing the document (the edit itself refuses when there is nothing to fix).
     pub fn count_hairlines(&self, id: DocId, pages: &[usize], settings: &Hairlines) -> HairlinesFixed {
@@ -232,6 +245,15 @@ impl Session {
         let Some(editor) = doc.editor.as_ref() else { return HairlinesFixed::default() };
         let mut cos = editor.cos.clone();
         pdfcraft_edit::fix_hairlines(&mut cos, pages, settings).unwrap_or_default()
+    }
+
+    /// What [`Edit::RenameInk`] would change in `id`, without changing the document; an error
+    /// when the names are refused or the document isn't open for editing.
+    pub fn count_ink_rename(&self, id: DocId, from: &str, to: &str) -> Result<pdfcraft_edit::InkRenamed, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        let mut cos = editor.cos.clone();
+        pdfcraft_edit::rename_ink(&mut cos, from, to).map_err(EditError::Edit)
     }
 
     /// XFDF with these comments (0-based page, position in the page's `/Annots`) and their

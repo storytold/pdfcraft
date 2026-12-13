@@ -78,6 +78,10 @@ const PP_OCR: &[(&str, &str, &str, usize)] = &[
 /// The model files, as named in ATTRIBUTION.toml.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
 pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
+
+/// The (detection, recognition) file pairs a model folder may hold, preferred first: the current
+/// ONNX files, then the legacy RTEN files.
+pub const MODEL_PAIRS: [(&str, &str); 2] = [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")];
 /// Their SHA-256s, as in ATTRIBUTION.toml. [`Ocr::from_bytes`] loads nothing else: rten's ONNX
 /// parser can spin forever on bytes that aren't a model (64 × 0xff does).
 pub const DETECTION_MODEL_SHA256: &str = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
@@ -105,7 +109,7 @@ impl Models {
     /// The models in `dir`, preferring current ONNX files over legacy RTEN files. An incomplete
     /// update never mixes formats or hides an intact legacy pair.
     pub fn in_dir(dir: &Path) -> Option<Models> {
-        [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")].into_iter().find_map(|(detection, recognition)| {
+        MODEL_PAIRS.into_iter().find_map(|(detection, recognition)| {
             let m = Models { detection: dir.join(detection), recognition: dir.join(recognition) };
             (m.detection.is_file() && m.recognition.is_file()).then_some(m)
         })
@@ -223,6 +227,14 @@ impl Ocr {
     fn load_detector(detection: &Path) -> Result<Ocr, OcrError> {
         let model = rten::Model::load_file(detection).map_err(|e| OcrError::Load(detection.display().to_string(), e.to_string()))?;
         Self::with_engine(model, None)
+    }
+
+    /// Load the models from the contents of files the user installed (an OCR add-on's folder):
+    /// no pinned digest, the trust [`Ocr::load`] gives the models folder. The caller reads the
+    /// files and checks any digest their manifest lists; `name` names them in an error.
+    pub fn from_installed_bytes(name: &str, detection: Vec<u8>, recognition: Vec<u8>) -> Result<Ocr, OcrError> {
+        let load = |data: Vec<u8>| rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()));
+        Self::with_models(load(detection)?, load(recognition)?)
     }
 
     fn with_models(detection: rten::Model, recognition: rten::Model) -> Result<Ocr, OcrError> {
@@ -386,11 +398,13 @@ pub struct OcrsRecognizer {
     dirs: Vec<PathBuf>,
     /// PP-OCR models loaded on first use, keyed by model file name so French and German share one.
     extra: Mutex<Vec<(&'static str, Arc<crate::ppocr::PpOcr>)>>,
+    /// The languages an add-on's manifest states; empty means [`LANGUAGES`].
+    languages: Vec<(String, String)>,
 }
 
 impl OcrsRecognizer {
     fn new(engine: Ocr, in_memory: bool, reads_english: bool, dirs: Vec<PathBuf>) -> OcrsRecognizer {
-        OcrsRecognizer { engine, in_memory, reads_english, dirs, extra: Mutex::new(Vec::new()) }
+        OcrsRecognizer { engine, in_memory, reads_english, dirs, extra: Mutex::new(Vec::new()), languages: Vec::new() }
     }
 
     /// Load the models from `models`.
@@ -402,6 +416,19 @@ impl OcrsRecognizer {
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
         Self::new(engine, true, true, Models::search_dirs())
+    }
+
+    /// An add-on's models, read with [`Ocr::from_installed_bytes`], reading the `languages` its
+    /// manifest states (codes, each its own name); none stated means [`LANGUAGES`].
+    pub fn from_addon(engine: Ocr, languages: &[String]) -> OcrsRecognizer {
+        OcrsRecognizer {
+            engine,
+            in_memory: true,
+            reads_english: true,
+            dirs: Models::search_dirs(),
+            extra: Mutex::new(Vec::new()),
+            languages: languages.iter().map(|l| (l.clone(), l.clone())).collect(),
+        }
     }
 
     /// Load the models found by [`Models::find`].
@@ -446,6 +473,9 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn languages(&self) -> Vec<(String, String)> {
+        if !self.languages.is_empty() {
+            return self.languages.clone();
+        }
         LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect()
     }
 
