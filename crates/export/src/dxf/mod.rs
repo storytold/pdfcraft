@@ -3,11 +3,13 @@
 //! The page's painted paths ([`walk`]) are written in display space (the page as shown, origin
 //! at its bottom-left, after `/Rotate` and `/UserUnit`) at the chosen units, scale and origin.
 //! Curves are kept as curves ([`fit`]): a PDF circle, four cubics, is one CIRCLE, a circular cubic an
-//! ARC, another cubic an exact SPLINE. Text and images are not written; [`DxfOutcome`] counts
+//! ARC, another cubic an exact SPLINE. Text, images, patterns, shadings and annotations are not written; [`DxfOutcome`] counts
 //! what was left out, so a caller can say so. Stroke widths, colours, dashes and clipping are
-//! not carried either: every entity is on layer `0`, ByLayer.
+//! not carried either: every entity is on layer `0`, ByLayer. Content in optional-content layers
+//! that the default configuration switches off is left out and counted.
 
 mod fit;
+mod layers;
 mod walk;
 
 use craft_dxf::model::write::Drawing;
@@ -118,6 +120,8 @@ pub struct DxfOutcome {
     pub skipped_images: usize,
     /// Content streams that could not be decoded.
     pub unreadable_streams: usize,
+    /// Paths, forms, images and text objects in layers that are switched off, not written.
+    pub skipped_hidden: usize,
     /// A limit stopped reading the page: the file holds what came before it.
     pub truncated: bool,
 }
@@ -182,6 +186,7 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
         skipped_text: walked.text_objects,
         skipped_images: walked.images,
         unreadable_streams: walked.unreadable,
+        skipped_hidden: walked.hidden,
         truncated: walked.truncated,
         ..DxfOutcome::default()
     };

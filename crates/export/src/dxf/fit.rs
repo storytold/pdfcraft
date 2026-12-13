@@ -297,14 +297,39 @@ pub(crate) fn arc_fit(q: [Pt; 4], tol: f64) -> Option<(Pt, f64, f64, f64)> {
     }
     let angle = |p: Pt| (p.y - centre.y).atan2(p.x - centre.x).to_degrees().rem_euclid(360.0);
     let (a0, a1) = (angle(q[0]), angle(q[3]));
+    // The curve must go one way round, and the arc DXF would draw between the two end angles
+    // must be the swept one, not the rest of the circle.
+    let sweep = signed_sweep(q, centre)?;
+    let drawn = if sweep >= 0.0 { (a1 - a0).rem_euclid(360.0) } else { (a0 - a1).rem_euclid(360.0) };
+    if (drawn - sweep.abs()).abs() > 1.0 {
+        return None;
+    }
     // A clockwise arc is the same arc drawn from its end: in the drawn order DXF would draw the
     // rest of the circle instead.
-    Some(if turns_ccw(q, centre) { (centre, r, a0, a1) } else { (centre, r, a1, a0) })
+    Some(if sweep >= 0.0 { (centre, r, a0, a1) } else { (centre, r, a1, a0) })
 }
 
-/// Whether the cubic turns counter-clockwise about `centre`.
-fn turns_ccw(q: [Pt; 4], centre: Pt) -> bool {
-    cross(sub(q[0], centre), sub(cubic_at(q, 0.5), centre)) > 0.0
+/// The angle the cubic sweeps about `centre`, counter-clockwise positive, summed over its
+/// samples. `None` when it doubles back or a step is half a turn or more.
+fn signed_sweep(q: [Pt; 4], centre: Pt) -> Option<f64> {
+    let at = |t: f64| {
+        let p = cubic_at(q, t);
+        (p.y - centre.y).atan2(p.x - centre.x).to_degrees()
+    };
+    let mut prev = at(0.0);
+    let mut steps = Vec::with_capacity(ARC_SAMPLES as usize);
+    for i in 1..=ARC_SAMPLES {
+        let a = at(f64::from(i) / f64::from(ARC_SAMPLES));
+        let step = (a - prev + 180.0).rem_euclid(360.0) - 180.0;
+        if !step.is_finite() || step.abs() >= 180.0 {
+            return None;
+        }
+        steps.push(step);
+        prev = a;
+    }
+    let total: f64 = steps.iter().sum();
+    let one_way = steps.iter().all(|s| s * total.signum() >= -1e-9);
+    (one_way && total != 0.0).then_some(total)
 }
 
 /// A subpath of circular cubics that share one centre and radius and end on their start (a
@@ -316,7 +341,7 @@ fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
     for seg in &sp.segs {
         let Seg::Cubic(c1, c2, to) = *seg else { return None };
         let q = [at, c1, c2, to];
-        let (c, r, a0, a1) = arc_fit(q, tol)?;
+        let (c, r, _, _) = arc_fit(q, tol)?;
         match circle {
             None => circle = Some((c, r)),
             // A rounded rectangle has four arcs too, about four centres.
@@ -324,8 +349,7 @@ fn circle_fit(sp: &Subpath, tol: f64) -> Option<(Pt, f64)> {
             Some(_) => {}
         }
         // Signed, so arcs that turn back (out and back over a quarter) cancel, not add up.
-        let turn = (a1 - a0).rem_euclid(360.0);
-        sweep += if turns_ccw(q, c) { turn } else { -turn };
+        sweep += signed_sweep(q, c)?;
         at = to;
     }
     // The arcs go once round, either way, ending where they began.

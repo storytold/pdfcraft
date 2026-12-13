@@ -149,6 +149,73 @@ fn a_cubic_that_is_not_an_arc_is_an_exact_spline() {
     assert_eq!(outcome.splines, 1);
 }
 
+/// A curve that doubles back, or one too short to tell its way round, has end angles that
+/// DXF would draw as nearly the whole circle: it is a spline, not an arc.
+#[test]
+fn a_curve_that_doubles_back_or_is_tiny_is_not_an_arc() {
+    for content in ["100 100 m 130 100.01 100 100 90 100.01 c S", "100.28 100.29 m 100.43 100.45 100.29 100.24 100.16 100.1 c S"] {
+        let (file, outcome) = export(content, &R2000);
+        assert_eq!((outcome.arcs, outcome.circles), (0, 0), "{content}");
+        for kind in entities(&file) {
+            if let EntityKind::Arc { start_angle, end_angle, .. } = kind {
+                let sweep = (end_angle - start_angle).rem_euclid(360.0);
+                assert!(sweep < 180.0, "{content}: {sweep}");
+            }
+        }
+    }
+}
+
+/// A page whose catalog holds `ocprops`, drawing `content` with layer 5 as `/L` in its
+/// properties and the form 6 as `/F`; `extra` are objects from 5 on.
+fn layered(content: &str, ocprops: &str, extra: &[&str]) -> Document {
+    let pdf = Pdf::new()
+        .obj(format!("<< /Type /Catalog /Pages 2 0 R /OCProperties {ocprops} >>"))
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /L 5 0 R >> /XObject << /F 6 0 R >> >> >>")
+        .stream("", content)
+        .objs(extra);
+    Document::open(Arc::new(pdf.build())).unwrap()
+}
+
+const OFF_LAYER: &str = "<< /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
+const LAYER: &str = "<< /Type /OCG /Name (L) >>";
+
+/// Switched-off layers are not drawn: a marked section, a form and an inner section are
+/// left out and counted; a layer that is on, or none, is written as before.
+#[test]
+fn content_in_a_layer_that_is_off_is_left_out_and_counted() {
+    let opts = &R2000;
+    let content = "0 0 10 10 re S /OC /L BDC 20 0 10 10 re S /Span BMC 40 0 10 10 re S EMC EMC 60 0 10 10 re S";
+    let doc = layered(content, OFF_LAYER, &[LAYER]);
+    let (file, outcome) = dxf(&doc, 0, opts).unwrap();
+    assert_eq!((entities(&file).len(), outcome.skipped_hidden), (2, 2));
+    let on = layered(content, "<< /OCGs [5 0 R] /D << >> >>", &[LAYER]);
+    let (file, outcome) = dxf(&on, 0, opts).unwrap();
+    assert_eq!((entities(&file).len(), outcome.skipped_hidden), (4, 0));
+    // A base state of OFF with the group listed ON shows it; without, hides it.
+    let base_off = "<< /OCGs [5 0 R] /D << /BaseState /OFF /ON [5 0 R] >> >>";
+    assert_eq!(dxf(&layered(content, base_off, &[LAYER]), 0, opts).unwrap().1.skipped_hidden, 0);
+    let all_off = "<< /OCGs [5 0 R] /D << /BaseState /OFF >> >>";
+    assert_eq!(dxf(&layered(content, all_off, &[LAYER]), 0, opts).unwrap().1.skipped_hidden, 2);
+}
+
+#[test]
+fn a_form_or_membership_dictionary_in_an_off_layer_is_left_out() {
+    let form_off = form("0 0 5 5 re S", "/OC 5 0 R");
+    let doc = layered("/F Do 20 0 10 10 re S", OFF_LAYER, &[LAYER, &form_off]);
+    let (file, outcome) = dxf(&doc, 0, &R2000).unwrap();
+    assert_eq!((entities(&file).len(), outcome.skipped_hidden), (1, 1));
+    // An OCMD of all-off policy over the off group hides; AnyOn over it hides; AllOff shows.
+    let ocmd = |p: &str| format!("<< /Type /OCMD /OCGs [5 0 R] /P /{p} >>");
+    for (policy, hidden) in [("AnyOn", 1), ("AllOn", 1), ("AllOff", 0), ("AnyOff", 0)] {
+        let ocmd = ocmd(policy);
+        let marked = form("0 0 5 5 re S", "/OC 7 0 R");
+        let doc = layered("/F Do", OFF_LAYER, &[LAYER, &marked, &ocmd]);
+        let (_, outcome) = dxf(&doc, 0, &R2000).unwrap();
+        assert_eq!(outcome.skipped_hidden, hidden, "{policy}");
+    }
+}
+
 #[test]
 fn a_closed_rectangle_is_one_polyline_with_the_close_flag() {
     for content in ["10 10 100 50 re S", "10 10 m 110 10 l 110 60 l 10 60 l h S", "10 10 m 110 10 l 110 60 l 10 60 l f"] {

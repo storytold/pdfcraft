@@ -8,6 +8,7 @@ use pdfcraft_content::{Matrix, Op, ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use super::fit::{Pt, Seg, Subpath};
+use super::layers::Layers;
 
 /// Deepest form-within-form a walk enters.
 const MAX_DEPTH: usize = 32;
@@ -29,19 +30,22 @@ pub(crate) struct Walked {
     pub(crate) truncated: bool,
     /// Content streams that could not be decoded and were skipped.
     pub(crate) unreadable: usize,
+    /// Paths, forms, images and text objects in switched-off layers, left out.
+    pub(crate) hidden: usize,
 }
 
 /// The painted paths of the content `contents` (a page's `/Contents`), starting from `initial`
 /// (user space to display space), keeping at most `max_segments` segments and decoding within
 /// `budget` ([`DecodeBudget::page`] for a page).
 pub(crate) fn walk(doc: &Document, contents: &Object, resources: &Dict, initial: Matrix, max_segments: usize, budget: DecodeBudget) -> Walked {
-    let mut w = Walker { doc, budget, seen: HashSet::new(), out: Walked::default(), max_segments, held: 0 };
+    let mut w = Walker { doc, layers: Layers::read(doc), budget, seen: HashSet::new(), out: Walked::default(), max_segments, held: 0 };
     w.contents(contents, resources, initial, 0);
     w.out
 }
 
 struct Walker<'a> {
     doc: &'a Document,
+    layers: Layers,
     budget: DecodeBudget,
     /// Forms being drawn, so a form that draws itself is not entered again.
     seen: HashSet<ObjRef>,
@@ -63,6 +67,10 @@ struct State {
     point: Option<Pt>,
     /// Segments in `path` and `cur`.
     pending: usize,
+    /// Open marked-content sections, each whether a switched-off layer opened it.
+    marked: Vec<bool>,
+    /// How many of `marked` are off.
+    hidden: usize,
 }
 
 impl Walker<'_> {
@@ -105,7 +113,7 @@ impl Walker<'_> {
     }
 
     fn ops(&mut self, data: &[u8], resources: &Dict, initial: Matrix, depth: usize) {
-        let mut st = State { m: initial, stack: Vec::new(), path: Vec::new(), cur: None, point: None, pending: 0 };
+        let mut st = State { m: initial, stack: Vec::new(), path: Vec::new(), cur: None, point: None, pending: 0, marked: Vec::new(), hidden: 0 };
         for op in ops(data) {
             if self.out.truncated {
                 break;
@@ -125,6 +133,10 @@ impl Walker<'_> {
                 }
                 b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => self.paint(&mut st, &op.op),
                 b"n" => st.discard(),
+                b"BMC" | b"BDC" | b"EMC" => self.marked_content(&mut st, &op, resources),
+                b"BT" if st.hidden > 0 => self.out.hidden = self.out.hidden.saturating_add(1),
+                b"BI" if st.hidden > 0 => self.out.hidden = self.out.hidden.saturating_add(1),
+                b"Do" if st.hidden > 0 => self.out.hidden = self.out.hidden.saturating_add(1),
                 b"BT" => self.out.text_objects = self.out.text_objects.saturating_add(1),
                 b"BI" => self.out.images = self.out.images.saturating_add(1),
                 b"Do" => {
@@ -139,6 +151,32 @@ impl Walker<'_> {
         }
     }
 
+    /// `BMC`, `BDC` and `EMC`: a section opened with an `/OC` property that is off hides what
+    /// it holds, nested sections included.
+    fn marked_content(&mut self, st: &mut State, op: &Op, resources: &Dict) {
+        if op.op.as_slice() == b"EMC" {
+            if st.marked.pop() == Some(true) {
+                st.hidden = st.hidden.saturating_sub(1);
+            }
+            return;
+        }
+        let off = op.op.as_slice() == b"BDC" && op.name(0) == Some(b"OC".as_slice()) && self.property_off(op, resources);
+        if st.marked.len() >= MAX_STACK {
+            self.out.truncated = true;
+            return;
+        }
+        st.marked.push(off);
+        st.hidden += usize::from(off);
+    }
+
+    /// Whether the property list of a `BDC` (a name in `/Properties`) is a layer that is off.
+    fn property_off(&self, op: &Op, resources: &Dict) -> bool {
+        let Some(name) = op.name(1) else { return false };
+        let props = resources.get(b"Properties").map(|o| self.doc.resolve(o));
+        let Some(oc) = props.as_ref().and_then(|p| p.as_dict()).and_then(|d| d.get(name)) else { return false };
+        self.layers.hides(self.doc, oc)
+    }
+
     /// Paint the current path: its subpaths join the output, each closed when the operator
     /// closes it or fills (a fill closes every subpath).
     fn paint(&mut self, st: &mut State, op: &[u8]) {
@@ -146,6 +184,11 @@ impl Walker<'_> {
             st.close();
         }
         st.finish();
+        if st.hidden > 0 {
+            st.discard();
+            self.out.hidden = self.out.hidden.saturating_add(1);
+            return;
+        }
         let fills = matches!(op, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
         for mut sp in st.path.drain(..) {
             sp.closed |= fills;
@@ -163,6 +206,10 @@ impl Walker<'_> {
         let r = o.as_ref();
         let form = self.doc.resolve(&o);
         let Object::Stream(s) = &*form else { return };
+        if s.dict.get(b"OC").is_some_and(|oc| self.layers.hides(self.doc, oc)) {
+            self.out.hidden = self.out.hidden.saturating_add(1);
+            return;
+        }
         match s.dict.name(b"Subtype") {
             Some(b"Image") => self.out.images = self.out.images.saturating_add(1),
             Some(b"Form") => {
