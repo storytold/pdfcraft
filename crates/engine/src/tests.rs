@@ -12344,6 +12344,49 @@ fn a_rebuilt_file_reaching_two_generations_of_a_number_is_saved_before_it_is_sig
     assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
 }
 
+/// A timestamp authority that must not be asked: the refusal comes before any request.
+struct UnaskedTsa;
+
+impl pdfcraft_sign::TimestampAuthority for UnaskedTsa {
+    fn timestamp(&self, _request: &[u8]) -> Result<Vec<u8>, pdfcraft_sign::SignError> {
+        Err(pdfcraft_sign::SignError::Unsupported("the authority was asked".into()))
+    }
+}
+
+/// #9322 review: an edit doesn't lift the refusal. The signing step can make the first edit (a
+/// field typed while the save picker is open, a form script run before signing) with no redraw,
+/// so the page the signer saw is still the damaged file's. Signing with a timestamp and a document
+/// timestamp, which write the same rebuilt graph, refuse too; once the file is saved, all three go
+/// ahead.
+#[test]
+fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_or_stamped() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let refused = |r: Result<Arc<Vec<u8>>, EditError>| matches!(&r, Err(EditError::Sign(m)) if m.contains("save it first"));
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    s.apply(id, rect_comment(0, [150.0, 20.0, 190.0, 60.0])).unwrap();
+    assert!(s.get(id).unwrap().editor.as_ref().unwrap().cos.is_modified(), "the comment is an unsaved edit");
+    assert!(refused(s.sign(id, &digital_id, opts())), "an edit is not a save");
+    assert!(refused(s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa)), "signing with a timestamp");
+    assert!(refused(s.timestamp_document(id, &UnaskedTsa, String::new())), "a document timestamp");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+    // Saved, the timestamp paths go as far as asking the authority.
+    for stamped in [s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa), s.timestamp_document(id, &UnaskedTsa, String::new())] {
+        match stamped {
+            Err(e) => assert!(e.to_string().contains("the authority was asked"), "refused before asking: {e}"),
+            Ok(_) => panic!("the authority that refuses every request answered"),
+        }
+    }
+}
+
 /// A one-page document whose only signature field is signed and named with `len` bytes. The
 /// signature field walk reads names of up to 4096 bytes and passes longer ones over.
 fn signed_field_named(len: usize) -> Vec<u8> {
