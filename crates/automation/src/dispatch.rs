@@ -67,8 +67,9 @@ impl Automation {
             "doc_list" => json!({ "documents": self.session.docs().iter().map(summary).collect::<Vec<_>>() }),
             "doc_info" => {
                 let id = self.doc(&a)?.id;
+                let box_pages = if a.get("box_pages").is_some() { self.pages(&a, "box_pages")? } else { Vec::new() };
                 self.session.refresh_fonts(id);
-                info(self.doc(&a)?)
+                info(self.doc(&a)?, &box_pages.into_iter().collect())
             }
             "doc_close" => self.doc_close(&a)?,
             "doc_save" => self.doc_save(&a)?,
@@ -908,6 +909,7 @@ impl Automation {
             "accessibility_tag_content" => self.accessibility_tag_content(&a)?,
             "accessibility_set_tag_property" => self.accessibility_set_tag_property(&a)?,
             "accessibility_mark_tag_artifact" => self.accessibility_mark_tag_artifact(&a)?,
+            "accessibility_mark_untagged_artifact" => self.accessibility_mark_untagged_artifact(&a)?,
             "accessibility_layout_table_to_blocks" => self.accessibility_layout_table_to_blocks(&a)?,
             "accessibility_move_tag" => self.accessibility_move_tag(&a)?,
             "sign_id_create" => self.sign_id_create(&a)?,

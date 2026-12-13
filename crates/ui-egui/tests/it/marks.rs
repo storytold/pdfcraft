@@ -164,7 +164,8 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
     h.steps(3);
     assert!(is_open(&h));
     // The right footer box takes the page-number token.
-    h.get_by_label(BOX_LABELS[5]).click();
+    h.get_by_role_and_label(egui::accesskit::Role::Label, BOX_LABELS[5]);
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, BOX_LABELS[5]).click();
     h.steps(2);
     h.get_by_label("Insert Page Number").click();
     h.steps(2);
