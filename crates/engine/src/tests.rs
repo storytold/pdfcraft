@@ -15508,6 +15508,9 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
+    // Not only the flags: installing a script or naming a field changes the form as well.
+    assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
     assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
     s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
