@@ -429,7 +429,14 @@ impl Page<'_> {
                     x += 1;
                 }
                 let len = x - start;
-                if len < limits.min_side || len > limits.max_side || found.iter().any(|s| s.contains_about(start, y)) {
+                // A run already inside a found square (the stroke's lower rows, the bottom
+                // stroke) is skipped. The squares are found top to bottom and each is at most
+                // `max_side` tall, so only the last few can reach this row: the scan back
+                // stops at the first whose bottom lies above it (CodeRabbit on #9805: a page
+                // of thousands of boxes made the scan quadratic).
+                let reaches = |s: &Square| s.y0 + limits.max_side + RAGGED > y;
+                if len < limits.min_side || len > limits.max_side || found.iter().rev().take_while(|s| reaches(s)).any(|s| s.contains_about(start, y))
+                {
                     continue;
                 }
                 if let Some(square) = self.square_under(start, x, y, limits)
@@ -759,6 +766,22 @@ mod tests {
         let out = erased(&img, WORD).unwrap();
         assert!((25..65).flat_map(|y| (25..65).map(move |x| (x, y))).all(|(x, y)| out.0[y * 100 + x] == 210 || out.0[y * 100 + x] == 200));
         assert_eq!(out.0[45 * 100 + 30], 210);
+    }
+
+    #[test]
+    fn a_grid_of_checkboxes_is_found_once_each() {
+        // 36 boxes on a 50 px pitch: each is found from its top run alone, not again from
+        // the stroke's lower rows or the bottom stroke, and the scan back over the found
+        // squares stops at the rows above (the bound that keeps the search linear).
+        let mut img = page(400, 400, 255);
+        for row in 0..6 {
+            for col in 0..6 {
+                hollow(&mut img, 30 + col * 50, 30 + row * 50, 30, 3);
+            }
+        }
+        let out = erase_squares(&img.0, img.1, img.2, 1, WORD).expect("the grid is erased");
+        assert_eq!(out.squares.len(), 36, "each box once");
+        assert_eq!(ink_in(&(out.pixels, img.1, img.2), 0, 0, 400, 400), 0, "the grid is gone");
     }
 
     #[test]
