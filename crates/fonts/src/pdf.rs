@@ -1087,6 +1087,7 @@ impl Metrics {
         for (&code, text) in m.unicode.explicit.iter().map(|(c, (_, t))| (c, t)).chain(m.unicode.encoding.iter()) {
             if let Some(ch) = only_char(text)
                 && m.shows(code, ch)
+                && !m.text_is_guess(code)
             {
                 keep(&mut reverse, ch, code);
             }
@@ -1740,8 +1741,8 @@ fn glyph_name_numbers(name: &str) -> impl Iterator<Item = u32> + '_ {
 /// Only when every such name in `unread` sits at the code it numbers, at 0x20 or above: a font
 /// whose names count its glyphs (`/C1` at 1, `/C70` at 2) says nothing about characters. A code
 /// then reads as its character in `named`, the base encoding the font names. With none named it
-/// reads as its Latin-1 character, not Standard's, as the text layer does; a control reads as
-/// nothing.
+/// reads as its Latin-1 character, not Standard's, as the text layer does; a control, or a code
+/// the named table leaves undefined, reads as nothing.
 fn numbered_name_texts(unread: &[(u32, String)], named: Option<&[u32; 256]>) -> Vec<(u32, String)> {
     let numbered = || unread.iter().filter(|(code, name)| *code <= 0xFF && glyph_name_numbers(name).next().is_some());
     if !numbered().all(|(code, name)| *code >= 0x20 && glyph_name_numbers(name).any(|n| n == *code)) {
@@ -1749,8 +1750,11 @@ fn numbered_name_texts(unread: &[(u32, String)], named: Option<&[u32; 256]>) -> 
     }
     numbered()
         .filter_map(|(code, _)| {
-            let base = named.and_then(|t| t.get(usize::try_from(*code).ok()?)).copied().filter(|u| *u != 0);
-            let c = char::from_u32(base.unwrap_or(*code)).filter(|c| !c.is_control())?;
+            let base = match named {
+                Some(table) => table.get(usize::try_from(*code).ok()?).copied().filter(|u| *u != 0)?,
+                None => *code,
+            };
+            let c = char::from_u32(base).filter(|c| !c.is_control())?;
             Some((*code, c.to_string()))
         })
         .collect()
@@ -2245,6 +2249,13 @@ mod encoding_tests {
         let (doc, mut d) = simple("Arial", None, Some(Object::Dict(enc)));
         d.set(b"Subtype".to_vec(), Object::name("TrueType"));
         assert_eq!(Metrics::from_dict(&doc, &d).text_of(0x92), None);
+        // A named table is the only source: a code it leaves undefined (Standard has no 0xA0) reads as nothing.
+        let m = names(Some("StandardEncoding"), &[(0xA0, "GA0")]);
+        assert_eq!(m.text_of(0xA0), None);
+        // A reading of the names reads text but never writes it: the glyph may draw another character.
+        let m = names(Some("WinAnsiEncoding"), &driver);
+        assert_eq!(m.text_of(0x41).as_deref(), Some("A"));
+        assert_eq!(m.encode("A"), None);
         // Symbol's codes aren't Latin, so its numbered names stay unread with no base named.
         let mut enc = Dict::new();
         enc.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(0x61), Object::name("G61")]));
