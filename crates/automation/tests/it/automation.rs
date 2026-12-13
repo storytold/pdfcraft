@@ -16846,3 +16846,39 @@ fn objects_restack_through_tools_with_generation_undo_and_a_refusal() {
     assert_eq!(ok(&mut a, "object_list", json!({"doc":reopened,"page":1}))["count"], 3);
     assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
 }
+
+/// Two paragraphs drawn on top of one another with the same text are told apart only by their
+/// order, which a restack changes: an old number is refused, not resolved to the other copy.
+#[test]
+fn a_paragraph_number_shared_by_coincident_copies_is_refused_after_a_restack() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("coincident-restack");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 1 0 0 rg BT /F1 12 Tf 20 300 Td (Twin) Tj ET Q \
+                   q 0 0 1 rg BT /F1 12 Tf 20 300 Td (Twin) Tj ET Q \
+                   BT /F1 12 Tf 20 100 Td (Other) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("twin.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"twin.pdf"}))["doc"].as_u64().unwrap();
+    let listing = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let twins: Vec<u64> =
+        listing["paragraphs"].as_array().unwrap().iter().filter(|p| p["text"] == "Twin").map(|p| p["paragraph"].as_u64().unwrap()).collect();
+    assert_eq!(twins.len(), 2, "the fixture lists two coincident copies: {listing}");
+
+    let objects = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let twin = objects["objects"].as_array().unwrap().iter().find(|o| o["text"] == "Twin").unwrap().clone();
+    ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"kind":"text","index":twin["index"],"direction":"front"}));
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":twins[0],"text":"Changed"}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert!(!page_text(&mut a, doc)[0].contains("Changed"));
+
+    let again = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let number = again["paragraphs"].as_array().unwrap().iter().find(|p| p["text"] == "Twin").unwrap()["paragraph"].as_u64().unwrap();
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":number,"text":"Changed"}));
+    assert!(page_text(&mut a, doc)[0].contains("Changed"));
+}

@@ -153,7 +153,8 @@ impl Automation {
             self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
             self.listed.clear();
         }
-        self.listed.insert((doc, page), blocks.iter().map(BlockKey::of).collect());
+        let generation = self.session.get(doc).map_or(0, |d| d.edit_generation());
+        self.listed.insert((doc, page), (generation, blocks.iter().map(BlockKey::of).collect()));
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -164,7 +165,8 @@ impl Automation {
     /// and lose its text (#2516). So is any number on a page of a document whose listings were
     /// dropped at the cap, until the page is listed again.
     pub(crate) fn paragraph_index(&self, doc: DocId, page: usize, k: i64, blocks: &[TextBlock]) -> Result<usize> {
-        let keys = self.listed.get(&(doc, page));
+        let listing = self.listed.get(&(doc, page));
+        let keys = listing.map(|(_, keys)| keys);
         if keys.is_none() && self.evicted.contains(&doc) {
             return Err(ToolError::InvalidArgs(format!(
                 "page {} has no paragraph listing any more: too many pages were listed and the oldest listings were dropped. List the page again with text_paragraphs",
@@ -178,7 +180,11 @@ impl Automation {
             .filter(|i| *i < n)
             .ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range: page {} has {n} paragraphs", page + 1)))?;
         let Some(keys) = keys else { return Ok(i) };
-        keys.get(i).and_then(|key| key.find(blocks, i)).ok_or_else(|| {
+        // After an edit, a key that more than one paragraph matches is told apart only by order,
+        // which the edit may have changed: refuse it rather than resolve to the other copy.
+        let edited = listing.is_some_and(|(generation, _)| self.session.get(doc).is_some_and(|d| d.edit_generation() != *generation));
+        let found = keys.get(i).filter(|key| !edited || blocks.iter().filter(|b| key.matches(b)).count() <= 1);
+        found.and_then(|key| key.find(blocks, i)).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
                 "paragraph {k} of page {} is no longer a paragraph of its own: an edit changed it or how the page is grouped. List the page again with text_paragraphs",
                 page + 1
@@ -189,7 +195,7 @@ impl Automation {
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
-        let Some(keys) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let Some((_, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
         if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
             *key = BlockKey::of(edited);
         }
