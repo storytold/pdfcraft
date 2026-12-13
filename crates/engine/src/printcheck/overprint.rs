@@ -315,7 +315,7 @@ impl<'a> Walk<'a> {
             }
             b"q" => saved.push(state.clone()),
             b"Q" => *state = saved.pop().unwrap_or_else(|| state.clone()),
-            b"Tf" => state.font = op.name(0).and_then(|n| entry(self.doc, at.resources, b"Font", n)),
+            b"Tf" => state.font = op.name_back(1).and_then(|n| entry(self.doc, at.resources, b"Font", n)),
             b"Tr" => state.render = render_mode(op),
             // A glyph procedure begun with `d1` paints in the text's colour, whatever colour it
             // sets (§9.6.5, Table 113). A `d1` must come first; one later may or may not be
@@ -340,12 +340,12 @@ impl<'a> Walk<'a> {
             b"B" | b"B*" | b"b" | b"b*" => self.paint(state, true, true, at),
             b"Tj" | b"TJ" | b"'" | b"\"" => self.text(op, state, at),
             b"Do" => {
-                if let Some(n) = op.name(0) {
+                if let Some(n) = op.last_name() {
                     self.xobject(n, state, at);
                 }
             }
             b"gs" => {
-                if let Some(set) = op.name(0).and_then(|n| self.ext_gstate(n, state, at)) {
+                if let Some(set) = op.last_name().and_then(|n| self.ext_gstate(n, state, at)) {
                     state.font = Some(set);
                 }
             }
@@ -611,7 +611,7 @@ impl<'a> Painting<'a> {
 
 /// The mode a `Tr` sets: an integer from 0 to 7 (§9.3.6), or `None`.
 fn render_mode(op: &Op) -> Option<u8> {
-    match op.operands.first() {
+    match op.back(0) {
         Some(Object::Int(n)) => u8::try_from(*n).ok().filter(|m| *m <= 7),
         _ => None,
     }

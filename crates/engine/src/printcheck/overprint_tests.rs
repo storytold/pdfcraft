@@ -352,6 +352,31 @@ fn only_the_glyphs_text_shows_are_read() {
 }
 
 #[test]
+fn a_glyph_s_own_resources_are_read_first() {
+    let mut doc = Document::new_empty();
+    // The glyph names `Over` only in its own resources; neither the font nor the page has it.
+    let own = dict(&[("ExtGState", over())]);
+    let glyph = stream(&mut doc, dict(&[("Resources", Object::Dict(own))]), "0 0 d0 /Over gs 0 0 1 1 re f");
+    let t3 = type3(&mut doc, &[("a", glyph)], None);
+    add_page(&mut doc, dict(&[("Font", xobjects(&[("T3", t3)]))]), "BT /T3 1 Tf (a) Tj ET");
+    assert!(walk(&doc).asks());
+}
+
+#[test]
+fn a_stray_operand_is_read_as_the_renderer_reads_it() {
+    // The renderer takes the last operand of `gs` and `Do`, and the name before the size in `Tf`.
+    let shown = |content: &str| {
+        let mut doc = Document::new_empty();
+        let f = form(&mut doc, dict(&[("ExtGState", over())]), "/Over gs 0 0 5 5 re f");
+        let resources = dict(&[("ExtGState", over()), ("XObject", xobjects(&[("F", f)]))]);
+        add_page(&mut doc, resources, content);
+        walk(&doc)
+    };
+    assert!(shown("0 /Over gs 0 0 5 5 re f").asks(), "gs");
+    assert!(shown("0 /F Do").asks(), "Do");
+}
+
+#[test]
 fn glyphs_whose_names_cant_be_told_leave_the_walk_unproven() {
     let unproven = |encoding: Object| {
         let mut doc = Document::new_empty();

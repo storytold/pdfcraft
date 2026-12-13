@@ -63,7 +63,9 @@ impl<'a> Walk<'a> {
                         self.page_uses = self.page_uses.saturating_add(1);
                     }
                     for (res, from) in &readings {
-                        self.drawing(*g, res, *from, entered.clone());
+                        // A glyph's own resources come first (ISO 32000-2 §7.8.3).
+                        let (res, from) = self.reading(*g, res, *from);
+                        self.drawing(*g, &res, from, entered.clone());
                     }
                 }
                 None | Some(Object::Null) => {}
