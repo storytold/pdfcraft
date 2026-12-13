@@ -6895,3 +6895,37 @@ MERGEABLE.
 
 Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.30: the daemon in the truth (2026-12-13)
+
+`apps/pdfcraft-collab-server` (package `pdfcraft-collab-daemon`) is now in the truth as a thin
+native shell over the adapter's `RoomLoop`/`HostDriver`: `auth.rs` verifies the cabinet's HS256
+(or RS256) ticket and binds a connection to one file and role, `ws.rs` is the WebSocket listener
+with optional TLS, the role-rewriting transport and the limits, `daemon.rs` is one room per file
+over the adapter's `Store`/`Control` with `--documents` seeding, the dev `LocalCabinet` and the
+5 s publication retry, and `service.rs` serves `/health`, `/metrics` and the control plane
+(`POST /v1/sessions`, `resolve`, `revoke`). A URL source is refused with `403` in this build; the
+page's WebSocket client is the next increment. No app links the crate; `xtask/src/layers.rs`
+registers `collab-daemon` as Exempt, so the wasm set is unchanged.
+
+Tests: daemon 23/23 (lib 14, bin 5, `tests/daemon.rs` 4) — an accepted change survives a restart
+as the base, a seed with another etag is a conflict, an editor's change reaches a second
+WebSocket client while a viewer is refused, a ticket for another file is refused at the handshake,
+`/health`/`/metrics` report the room, and the control plane creates, reopens and refuses a
+URL/viewer request.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`) on the code head
+`3f7e31a4d`: fmt and `metadata --locked` clean, daemon clippy `-D warnings` clean, `cargo xtask
+layers` 41 crates OK, wasm32 33 crates OK (the daemon is not in the set). `cargo xtask ci` is 9 of
+11, red only on the known environment ones — upstream `crates/render/src/text/layout.rs:291`
+clippy under stable 1.99.1 and the LibreOffice `open_worker` case; workspace nextest 9993/9994
+passed (33 skipped), the one failure being `open_worker`. Drift `origin/main` `80acbd070` is `0`
+behind and the merge is clean. `.github` and the `bd573ed6` pin are untouched.
+
+The daemon is a PR separate from `#9753`: fork branch `feat/collab-daemon` is stacked on the
+adapter head `546ce9b7e`; truth `collab/integration` follows the daemon head while the
+upstream-ready `feat/collab-adapter-projection` stays at the adapter head. `#9753`, `#9770` and
+`copoka/pdfcraft#2` keep the adapter head and stay MERGEABLE.
+
+Next: the page's WebSocket client (`craft-web-host`/`craft-cloud`) and the pin move when
+`craft-libs#8139` lands (still OPEN).
