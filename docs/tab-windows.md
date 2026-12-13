@@ -8,7 +8,10 @@ retain their existing behavior.
 The tab context menu and File menu also offer **Move Tab to New Window**. The tab menu is
 reachable with Shift+F10 on the focused tab. These paths and the UI control channel's
 `ui.command {"id":"file.detach_tab"}` run the same registered command. The command is not
-registered outside Windows. On Windows, it is disabled without the native window host.
+registered outside Windows. It is also disabled when the host cannot open native windows,
+such as while the original window is in full screen. If detached windows already exist,
+the original window returns to standard mode rather than drawing them as embedded layers.
+On mixed-DPI desktops the final placement uses the new window's reported scale.
 
 The live document moves without saving, temporary files or reparsing. Page, zoom, unsaved
 edits, Undo/Redo, uncommitted view state, pinned state and recovery safeguards stay with it.

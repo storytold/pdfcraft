@@ -91,6 +91,7 @@ impl PdfCraftApp {
             return false;
         }
         self.managed_windows
+            && self.document_windows_available
             && self.document_window_count < MAX_DOCUMENT_WINDOWS
             && !self.window_close_requested
             && !self.window_close_ready
@@ -139,6 +140,8 @@ mod native {
         next: u64,
         root_hidden: bool,
         hidden_close_paint_pending: bool,
+        require_native: bool,
+        restoring_fullscreen: bool,
         command_window: Option<u64>,
         /// The last observed OS focus transition, independent of queued frame commands.
         focus_window: Option<u64>,
@@ -152,8 +155,24 @@ mod native {
         key: u64,
         app: PdfCraftApp,
         initial_rect: Option<Rect>,
+        initial_origin_px: Option<egui::Pos2>,
         focus_requested: bool,
         viewport: Option<ViewportId>,
+    }
+
+    /// Convert a physical desktop origin to the receiving viewport's points,
+    /// not to the source viewport's points.
+    fn window_origin_points(origin_px: egui::Pos2, native_scale: f32, zoom: f32) -> Option<egui::Pos2> {
+        let scale = native_scale * zoom;
+        (scale.is_finite() && scale > 0.0).then(|| origin_px / scale)
+    }
+
+    /// Keep a detached window inside the destination monitor's usable desktop area.
+    fn clamp_window_origin(origin: egui::Pos2, size: Vec2, monitor: &craft::behavior::Monitor, zoom: f32) -> egui::Pos2 {
+        let (position, bounds) = monitor.work_px.unwrap_or((monitor.pos_px, monitor.size_px));
+        let min = egui::pos2(position[0] as f32, position[1] as f32);
+        let max = (min + egui::vec2(bounds[0] as f32, bounds[1] as f32) - size * (monitor.scale * zoom)).max(min);
+        egui::pos2(origin.x.clamp(min.x, max.x), origin.y.clamp(min.y, max.y))
     }
 
     /// Only the active pass holds the engine and its monitoring services. Restore them even
@@ -192,6 +211,8 @@ mod native {
                 next: 0,
                 root_hidden: false,
                 hidden_close_paint_pending: false,
+                require_native: false,
+                restoring_fullscreen: false,
                 command_window: None,
                 focus_window: None,
                 focus_event_seen: false,
@@ -208,6 +229,59 @@ mod native {
             &mut self.root
         }
 
+        /// The desktop must not turn a detached document into a layer in the root.
+        pub fn require_native_windows(mut self) -> Self {
+            self.require_native = true;
+            self
+        }
+
+        fn set_window_availability(&mut self, available: bool) {
+            self.root.document_windows_available = available;
+            for window in &mut self.windows {
+                window.app.document_windows_available = available;
+            }
+        }
+
+        fn native_windows_ready(&mut self, ctx: &egui::Context) -> bool {
+            if !self.require_native {
+                return true;
+            }
+            let host = WindowHost::of(ctx);
+            let fullscreen = self.root.screen_mode.is_full_screen()
+                || ctx.input(|input| input.raw.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.fullscreen == Some(true)))
+                || host.shell().window.state == craft::host::target::WindowState::Fullscreen;
+            let available = !fullscreen && host.opens_windows();
+            self.set_window_availability(available);
+            if available {
+                self.restoring_fullscreen = false;
+            } else if fullscreen && !self.windows.is_empty() && !self.restoring_fullscreen {
+                self.restoring_fullscreen = true;
+                self.root.set_screen_mode(craft::ui::shell::ScreenMode::Standard);
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Fullscreen(false));
+                self.root.notify_tr("Leaving full screen to keep document windows available");
+            }
+            available
+        }
+
+        fn keep_unmounted_window_positions(&mut self, ctx: &egui::Context) {
+            let zoom = ctx.zoom_factor();
+            for window in &mut self.windows {
+                let Some(viewport) = window.viewport.take() else { continue };
+                ctx.input(|input| {
+                    let Some(info) = input.raw.viewports.get(&viewport) else { return };
+                    // A minimized HWND can report its off-screen parking rectangle.
+                    if info.minimized == Some(true) {
+                        return;
+                    }
+                    let (Some(outer), Some(inner), Some(scale)) = (info.outer_rect, info.inner_rect, info.native_pixels_per_point) else { return };
+                    if window.initial_origin_px.is_none() {
+                        window.initial_rect = Some(Rect::from_min_size(outer.min, inner.size()));
+                        window.initial_origin_px = Some(outer.min * (scale * zoom));
+                    }
+                });
+            }
+        }
+
         fn collect(&mut self, ctx: &egui::Context) {
             let mut arrivals = Vec::new();
             // Reserve the original window's slot while hidden: a later file-open can reveal
@@ -221,6 +295,10 @@ mod native {
                     (&mut window.app, window.viewport)
                 };
                 let Some((key, position)) = source.detach_request.take() else { continue };
+                if !source.document_windows_available {
+                    source.notify_tr("This window cannot open another native document window");
+                    continue;
+                }
                 if room == 0 {
                     source.notify_tr("Close a window before opening another document window");
                     continue;
@@ -239,7 +317,7 @@ mod native {
             for (app, position, viewport) in arrivals {
                 self.next = self.next.saturating_add(1);
                 let size = Vec2::new(1100.0, 760.0);
-                let initial_rect = WindowHost::of(ctx)
+                let placement = WindowHost::of(ctx)
                     .positions_reported()
                     .then(|| {
                         let (inner, native_scale) = ctx.input(|input| {
@@ -249,18 +327,27 @@ mod native {
                         });
                         let position = position.or_else(|| inner.map(|rect| rect.min + Vec2::splat(32.0)))?;
                         let monitors = WindowHost::of(ctx).monitors();
-                        let scale = native_scale.map_or_else(|| ctx.pixels_per_point(), |native| native * ctx.zoom_factor());
-                        let pointer_px = Rect::from_min_size(position * scale, Vec2::splat(1.0));
-                        let size = craft::behavior::placement::monitor_of(&monitors, pointer_px).map_or(size, |monitor| {
-                            craft::behavior::placement::capped(size, monitor, Vec2::ZERO, Vec2::from(crate::MIN_WINDOW_SIZE))
-                        });
-                        let rect = Rect::from_min_size(position, size);
-                        // The framework keeps a cascade on the monitor's work area, including
-                        // a drop near the taskbar or on a screen to the left of the primary one.
-                        Some(DocumentWindow::cascade_in(rect, size, &monitors, scale, 0.0))
+                        let zoom = ctx.zoom_factor();
+                        let source_scale = native_scale.map_or_else(|| ctx.pixels_per_point(), |native| native * zoom);
+                        let pointer_px = Rect::from_min_size(position * source_scale, Vec2::splat(1.0));
+                        let (size, origin_px) =
+                            craft::behavior::placement::monitor_of(&monitors, pointer_px).map_or((size, pointer_px.min), |monitor| {
+                                let min = Vec2::from(crate::MIN_WINDOW_SIZE);
+                                let size = craft::behavior::placement::capped(size * zoom, monitor, Vec2::ZERO, min * zoom) / zoom;
+                                (size, clamp_window_origin(pointer_px.min, size, monitor, zoom))
+                            });
+                        let origin = window_origin_points(origin_px, source_scale, 1.0)?;
+                        Some((Rect::from_min_size(origin, size), origin_px))
                     })
                     .flatten();
-                self.windows.push(Window { key: self.next, app, initial_rect, focus_requested: false, viewport: None });
+                self.windows.push(Window {
+                    key: self.next,
+                    app,
+                    initial_rect: placement.map(|(rect, _)| rect),
+                    initial_origin_px: placement.filter(|_| self.require_native).map(|(_, origin)| origin),
+                    focus_requested: false,
+                    viewport: None,
+                });
                 ctx.request_repaint();
             }
             self.update_window_count();
@@ -721,6 +808,10 @@ mod native {
                 }
             }
             if input.viewport_id == ViewportId::ROOT {
+                if self.require_native {
+                    let fullscreen = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.fullscreen == Some(true));
+                    self.set_window_availability(!fullscreen && !self.root.screen_mode.is_full_screen() && WindowHost::of(ctx).opens_windows());
+                }
                 // Output belongs to the preceding frame, even if OS focus moved meanwhile.
                 self.drain_frame_output(ctx);
                 // Viewport snapshots can lag a focus event by several passes. Use them
@@ -769,6 +860,7 @@ mod native {
         }
 
         fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            let _ = self.native_windows_ready(ctx);
             self.update_quit_response(ctx);
             self.advance_application_quit(ctx);
             self.root.logic(ctx, frame);
@@ -843,13 +935,23 @@ mod native {
                 let earlier = if input_owner.is_none() { input_output.take() } else { None };
                 self.root.finish_window_output(&ctx, earlier);
             }
+            let require_native = self.require_native;
+            let show_native_windows = self.native_windows_ready(&ctx);
+            if !show_native_windows {
+                self.keep_unmounted_window_positions(&ctx);
+            }
             let mut root_settings = shared_settings(&self.root);
             for window in &mut self.windows {
+                if !show_native_windows {
+                    continue;
+                }
                 let mut settings = root_settings.clone();
                 let title = window.app.window_title.clone();
                 let focus = std::mem::take(&mut window.focus_requested);
                 let mut viewport = window.viewport;
                 let mut gained_focus = false;
+                let initial_rect = window.initial_rect.take();
+                let mut child_scale = None;
                 with_shared(&mut self.root, &mut window.app, |app| {
                     if shared_settings(app) != settings {
                         apply_shared_settings(app, &settings);
@@ -857,12 +959,18 @@ mod native {
                     let mut document = DocumentWindow::new(title).id(egui::Id::unique(("pdfcraft-document-window", window.key))).overlay(|overlay| {
                         overlay.size_limits(craft::ui::contract::overlay::SizeLimits::at_least(Vec2::from(crate::MIN_WINDOW_SIZE)))
                     });
-                    if let Some(rect) = window.initial_rect.take() {
+                    if let Some(rect) = initial_rect {
                         document = document.first_placed(rect);
                     }
                     let shown = document.show(ui, |ui, _| {
                         let ctx = ui.ctx().clone();
+                        if require_native && ctx.viewport_id() == ViewportId::ROOT {
+                            return;
+                        }
                         viewport = Some(ctx.viewport_id());
+                        if ctx.viewport_id() != ViewportId::ROOT {
+                            child_scale = ctx.input(|input| input.viewport().native_pixels_per_point);
+                        }
                         PdfCraftApp::mark_document_viewport(&ctx);
                         #[cfg(target_os = "windows")]
                         if let Some(guard) = app.detached_window_frame {
@@ -899,6 +1007,16 @@ mod native {
                     settings = shared_settings(app);
                 });
                 window.viewport = viewport;
+                if initial_rect.is_some() && window.initial_origin_px.is_some() {
+                    // The provisional placement creates the window. Wait one pass for
+                    // the created viewport's own scale to correct its desktop origin.
+                    ctx.request_repaint();
+                } else if let (Some(viewport), Some(origin_px), Some(scale)) = (viewport, window.initial_origin_px, child_scale)
+                    && let Some(origin) = window_origin_points(origin_px, scale, ctx.zoom_factor())
+                {
+                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::OuterPosition(origin));
+                    window.initial_origin_px = None;
+                }
                 if gained_focus {
                     self.focus_window = Some(window.key);
                     self.focus_event_seen = true;
@@ -2546,6 +2664,50 @@ mod native {
                 assert_eq!(host.root.active.map(|index| host.root.views[index].view_key()), selected_key);
                 assert_eq!(host.windows[0].app.views[0].view_key(), key);
             }
+        }
+
+        #[test]
+        fn fullscreen_refuses_a_queued_detach_instead_of_moving_the_tab_to_a_layer() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.root.toggle_full_screen_with_menu_bar();
+            assert!(!host.native_windows_ready(&ctx));
+            host.collect(&ctx);
+
+            assert!(host.windows.is_empty());
+            assert!(host.root.tab_with_key(key).is_some());
+            assert!(!host.root.request_detach_tab(key, None));
+        }
+
+        #[test]
+        fn existing_detached_tabs_stay_in_the_host_during_fullscreen_restore() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let mut host = host.require_native_windows();
+            host.root.toggle_full_screen_with_menu_bar();
+
+            assert!(!host.native_windows_ready(&ctx));
+            assert!(!host.root.screen_mode.is_full_screen());
+            assert_eq!(host.windows.len(), 1);
+            assert!(host.windows[0].app.tab_with_key(key).is_some());
+        }
+
+        #[test]
+        fn detached_origin_uses_the_new_window_scale_and_the_monitor_work_area() {
+            let monitor = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("left", [1920, 1080]), [-1920, 0], [1920, 1080], 1.5)
+                .with_work_px([-1920, 0], [1920, 1000]);
+            let origin = super::clamp_window_origin(egui::pos2(-20.0, 900.0), Vec2::new(800.0, 600.0), &monitor, 1.0);
+            assert_eq!(origin, egui::pos2(-1200.0, 100.0));
+            let zoom = 1.25;
+            let source = super::window_origin_points(origin, 1.5, zoom).unwrap();
+            let child = super::window_origin_points(origin, 1.0, zoom).unwrap();
+            assert_ne!(source, child);
+            assert_eq!(child * zoom, origin);
         }
 
         #[test]

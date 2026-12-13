@@ -355,6 +355,7 @@ impl PdfCraftApp {
             managed_windows: false,
             detached_document_window: false,
             document_window_count: 1,
+            document_windows_available: true,
             open_document_window_count: 1,
             window_close_requested: false,
             window_close_ready: false,

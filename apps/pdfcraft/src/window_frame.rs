@@ -49,6 +49,7 @@ pub(super) fn guard_document(ctx: &egui::Context, title: &str) {
     }
     let Some(facts) = host.facts(ctx.viewport_id()) else { return };
     let Some(scale) = facts.scale else { return };
+    let scale = scale * ctx.zoom_factor();
     let origin = [(facts.inner.min.x * scale).round() as i32, (facts.inner.min.y * scale).round() as i32];
     if title.is_empty() {
         return;

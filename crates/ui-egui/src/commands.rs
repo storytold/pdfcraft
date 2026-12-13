@@ -422,6 +422,8 @@ impl PdfCraftApp {
     fn detach_disabled_reason(&self, has_tab: bool) -> String {
         if !self.managed_windows {
             tl!("Moving tabs to new windows requires the Windows desktop app").to_string()
+        } else if !self.document_windows_available {
+            tl!("This window cannot open another native document window").to_string()
         } else if !has_tab {
             tl!("Open a document first").to_string()
         } else if self.document_window_count >= crate::tab_windows::MAX_DOCUMENT_WINDOWS {

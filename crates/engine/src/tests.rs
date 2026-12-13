@@ -1046,6 +1046,82 @@ fn a_new_undo_branch_does_not_inherit_the_discarded_attachment_identity() {
 }
 
 #[test]
+fn replacing_a_visible_template_keeps_direct_attachment_identities_separate() {
+    use pdfcraft_cos::{Dict, Lexer, Object, Stream};
+
+    for indirect_array in [false, true] {
+        let mut cos = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
+        let visible_page = pdfcraft_annot::page_refs(&cos).unwrap()[1];
+        let annots = |cos: &mut pdfcraft_cos::Document, file: &str, pages| {
+            let stream = cos.add(Object::Stream(Stream::from_raw(Dict::new(), fixture(pages))));
+            let entry = format!(
+                "<< /Type /Annot /Subtype /FileAttachment /Rect [20 160 40 180] /FS << /Type /Filespec /F ({file}) /EF << /F {} {} R >> >> >>",
+                stream.num, stream.generation,
+            );
+            let entry = Lexer::new(entry.as_bytes(), 0).object().unwrap();
+            let array = Object::Array(vec![entry]);
+            if indirect_array { Object::Ref(cos.add(array)) } else { array }
+        };
+        let visible_annots = annots(&mut cos, "visible.pdf", 1);
+        cos.update_dict(visible_page, |dict| dict.set(b"Annots".to_vec(), visible_annots)).unwrap();
+
+        let mut template = Dict::new();
+        template.set(b"Type".to_vec(), Object::name("Template"));
+        template.set(b"MediaBox".to_vec(), Object::Array([0, 0, 200, 300].map(Object::Int).to_vec()));
+        template.set(b"Annots".to_vec(), annots(&mut cos, "hidden.pdf", 2));
+        let hidden_page = cos.add(Object::Dict(template));
+        let names = format!(
+            "<< /Pages << /Names [(Visible) {} {} R] >> /Templates << /Names [(Hidden) {} {} R] >> >>",
+            visible_page.num, visible_page.generation, hidden_page.num, hidden_page.generation,
+        );
+        let names = Lexer::new(names.as_bytes(), 0).object().unwrap();
+        let catalog = cos.root().unwrap();
+        cos.update_dict(catalog, |dict| dict.set(b"Names".to_vec(), names)).unwrap();
+
+        let mut session = Session::new();
+        let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+        let id = session.open("templates.pdf", None, bytes, None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.info.attachments.len(), 1);
+        let visible = &doc.info.attachments[0];
+        assert_eq!(visible.name, "visible.pdf");
+        assert!(visible.object.is_none());
+        let slot = visible.source.clone();
+        let visible_key = doc.attachment_identity(visible);
+
+        session.apply(id, Edit::SetTemplateHidden { name: "Visible".into(), hidden: true }).unwrap();
+        assert!(session.get(id).unwrap().info.attachments.is_empty());
+        session.apply(id, Edit::SetTemplateHidden { name: "Hidden".into(), hidden: false }).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.info.attachments.len(), 1);
+        let hidden = &doc.info.attachments[0];
+        assert_eq!(hidden.name, "hidden.pdf");
+        assert_eq!(hidden.source, slot, "the newly visible attachment occupies the same displayed slot");
+        assert!(hidden.object.is_none(), "promotion did not see the hidden template");
+        let hidden_key = doc.attachment_identity(hidden);
+        assert_ne!(visible_key, hidden_key);
+        assert_eq!(doc.attachment_index(&visible_key), None);
+
+        session.undo(id).unwrap();
+        session.undo(id).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.attachment_index(&visible_key), Some(0));
+        assert_eq!(doc.attachment_index(&hidden_key), None);
+        session.redo(id).unwrap();
+        session.redo(id).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.attachment_index(&visible_key), None);
+        assert_eq!(doc.attachment_index(&hidden_key), Some(0));
+
+        let saved = session.save_full_bytes(id).unwrap();
+        session.mark_saved(id, saved, None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.attachment_index(&visible_key), None);
+        assert_eq!(doc.attachment_index(&hidden_key), Some(0));
+    }
+}
+
+#[test]
 fn editing_an_attachment_annotation_alias_updates_its_fallback_name() {
     use pdfcraft_cos::{Dict, Object, PdfString};
 

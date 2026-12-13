@@ -732,6 +732,8 @@ pub struct PdfCraftApp {
     pub(crate) managed_windows: bool,
     pub(crate) detached_document_window: bool,
     pub(crate) document_window_count: usize,
+    /// Whether the original native viewport can open document windows.
+    pub(crate) document_windows_available: bool,
     /// Currently open windows; the hidden event-loop window still reserves detach capacity.
     pub(crate) open_document_window_count: usize,
     pub(crate) window_close_requested: bool,
