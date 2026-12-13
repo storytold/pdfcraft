@@ -11,6 +11,7 @@ impl Session {
     /// Use a fixed clock (tests) instead of the system time.
     pub fn with_clock(mut self, clock: fn() -> i64) -> Self {
         self.clock = Some(clock);
+        self.sync_document_clocks();
         self
     }
 
@@ -34,6 +35,7 @@ impl Session {
     pub fn with_wall_clock(mut self, clock: fn() -> i64, utc_offset: fn() -> i64) -> Self {
         self.clock = Some(clock);
         self.utc_offset = Some(utc_offset);
+        self.sync_document_clocks();
         self
     }
 
@@ -50,6 +52,33 @@ impl Session {
     /// Seconds since the Unix epoch from the session clock (0 when unknown).
     pub fn now_secs(&self) -> i64 {
         self.now().unwrap_or(0)
+    }
+
+    /// The clock injected with [`Session::with_clock`] or [`Session::with_wall_clock`], if any.
+    pub(crate) fn clock(&self) -> Option<fn() -> i64> {
+        self.clock
+    }
+
+    /// Whether two clocks are the same one. Function addresses are not a reliable identity: two
+    /// copies of one function can differ, which only costs a needless revalidation, and two
+    /// identical functions can share one, which gives the same times anyway.
+    pub(crate) fn same_clock(a: Option<fn() -> i64>, b: Option<fn() -> i64>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Give every open document the session's clock, and judge its signatures again at its time.
+    fn sync_document_clocks(&mut self) {
+        let (clock, trust) = (self.clock, self.trust.clone());
+        for doc in &mut self.docs {
+            if !Self::same_clock(doc.clock, clock) {
+                doc.clock = clock;
+                Self::revalidate(doc, trust.clone());
+            }
+        }
     }
 
     pub(crate) fn now(&self) -> Option<i64> {

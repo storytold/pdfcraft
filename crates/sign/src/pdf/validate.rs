@@ -15,6 +15,22 @@ pub(super) struct SignatureValidation<'a> {
     pub(super) stamp_ref: Option<ObjRef>,
     pub(super) info: &'a mut SignatureInfo,
     pub(super) cache: &'a DigestCache,
+    pub(super) when: &'a Judging,
+}
+
+/// The times a signature without a trusted timestamp of its own is judged at.
+pub(super) struct Judging {
+    /// The current time, from the caller's clock.
+    pub(super) now: Time,
+    /// The file's trusted document timestamps.
+    pub(super) stamps: Vec<Stamp>,
+}
+
+/// A trusted document timestamp: every byte before `covers` existed at `at`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Stamp {
+    pub(super) covers: usize,
+    pub(super) at: Time,
 }
 
 /// Cryptographically verified signature material before chain, trust, and change checks.
@@ -122,7 +138,14 @@ fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option
 
 /// The revision in which this signature or timestamp first appeared (when an earlier revision
 /// already holds it), or the current document.
-fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
+pub(super) fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
+    let (_, doc, v) = earliest_signed(context, v);
+    (doc, v)
+}
+
+/// [`earliest_signed_dict`], with where that revision ends (`None`: the current document), so a
+/// caller can keep the place and let the document go ([`signed_at`]).
+pub(super) fn earliest_signed(context: &SignatureValidation<'_>, v: &Dict) -> (Option<usize>, Document, Dict) {
     let ends = context.doc.revision_ends();
     if ends.len() > 1 {
         for &end in &ends[..ends.len() - 1] {
@@ -131,27 +154,53 @@ fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Documen
                 && let Some(old) = context.cache.revision(context.doc, context.bytes, end)
                 && let Some(old_v) = find_sig_in_revision(&old, context.field, context.stamp_ref)
             {
-                return (old, old_v);
+                return (Some(end), old, old_v);
             }
         }
     }
-    (context.doc.clone(), v.clone())
+    (None, context.doc.clone(), v.clone())
 }
 
-/// Validate a signature field's dictionary `v` and record the verdict in `context.info`.
-pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
-    let (mut sig_doc, mut sig_v) = earliest_signed_dict(&context, v);
+/// The signature or timestamp `v` as first signed, in the revision ending at `end` that
+/// [`earliest_signed`] found, opened again through the cache; or as it is now. When that
+/// revision no longer reads, it is looked for again.
+pub(super) fn signed_at(context: &SignatureValidation<'_>, v: &Dict, end: Option<usize>) -> (Document, Dict) {
+    let Some(end) = end else { return (context.doc.clone(), v.clone()) };
+    context
+        .cache
+        .revision(context.doc, context.bytes, end)
+        .and_then(|old| find_sig_in_revision(&old, context.field, context.stamp_ref).map(|old_v| (old, old_v)))
+        .unwrap_or_else(|| earliest_signed_dict(context, v))
+}
+
+/// Whether field value `v`, first signed as `signed_v` ([`earliest_signed_dict`]), is a document
+/// timestamp: as it was signed, or as it is now.
+pub(super) fn holds_doc_timestamp(v: &Dict, signed_v: &Dict) -> bool {
+    is_doc_timestamp(signed_v) || is_doc_timestamp(v)
+}
+
+/// Validate a signature field's dictionary `v`, first signed as `signed` ([`earliest_signed_dict`]),
+/// and record the verdict in `context.info`. A document timestamp from a trusted authority gives
+/// back the time it proves.
+pub(super) fn validate_as_signed(context: SignatureValidation<'_>, v: &Dict, signed: (Document, Dict)) -> Option<Stamp> {
+    let (sig_doc, sig_v) = signed;
     // A document timestamp can also be the value of a signature field (Documenso writes
     // `Timestamp_1` that way). Its `/Contents` is a bare RFC 3161 token, not a signature over the
     // document, so it must not be read as one.
-    if is_doc_timestamp(&sig_v) || is_doc_timestamp(v) {
+    if holds_doc_timestamp(v, &sig_v) {
         context.info.sub_filter = Some("ETSI.RFC3161".to_string());
         context.info.doc_timestamp = true;
         context.info.timestamp = true;
-        validate_doc_timestamp(context, v);
-        return;
+        return validate_doc_timestamp(context, v);
     }
-    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache } = context;
+    validate_signature(context, sig_doc, sig_v);
+    None
+}
+
+/// Validate a signature (not a document timestamp) whose dictionary, as first signed, is `sig_v`
+/// in `sig_doc`.
+fn validate_signature(context: SignatureValidation<'_>, mut sig_doc: Document, mut sig_v: Dict) {
+    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, when } = context;
     let fill_metadata = |d_doc: &Document, d_v: &Dict, info: &mut SignatureInfo| {
         info.date = text(d_doc, d_v, b"M");
         info.reason = text(d_doc, d_v, b"Reason");
@@ -210,7 +259,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     };
     if info.sub_filter.as_deref() == Some("adbe.x509.rsa_sha1") {
         return validate_x509_rsa_sha1(
-            SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+            SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, when },
             &sig_doc,
             &sig_v,
             (l0, o1, covered),
@@ -237,8 +286,8 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
                     info.details.push(Detail::plain("The signature's timestamp token does not cover the signature value."));
                 } else {
                     // Only a token from a trusted authority (valid when it stamped) is trusted
-                    // time; otherwise its time is reported but validation uses the signer's
-                    // own claimed time, as without a timestamp.
+                    // time; otherwise its time is reported but validation uses the current
+                    // time, as without a timestamp.
                     let mut pool = crate::timestamp::token_certs(raw);
                     pool.extend(trust.certs.iter().cloned());
                     let tsa = t.signer_certificate();
@@ -326,7 +375,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
     }
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, when },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
 }
@@ -334,12 +383,20 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
 /// The verdict once the signature value has been checked: chain and trust, the signing time
 /// against the certificate's validity, and what later revisions changed.
 fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
-    let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
+    let SignatureValidation { doc, bytes, trust, info, cache, when, .. } = context;
     let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(Time::from_pdf));
-    // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
-    let at = info.timestamp_time.or(info.signing_time);
-    let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
+    // The certificates the chain may be built from: the file's own, and those trusted directly
+    // or through a trust list.
+    let pool: Vec<Certificate> = embedded.iter().chain(trust.anchors()).cloned().collect();
+    // The time the chain and the revocation evidence are judged at: the signature's own trusted
+    // timestamp, else the earliest trusted document timestamp that covers the signature (it
+    // proves the signature existed then), else now. The signer's claimed time (signingTime, else
+    // `/M`) is the signer's own word, so it is shown but never moves the judging time, and without
+    // it the checks still run (#7929).
+    let stamped = when.stamps.iter().filter(|s| covered <= s.covers).map(|s| s.at).min().filter(|_| info.timestamp_time.is_none());
+    let at = info.timestamp_time.or(stamped).unwrap_or(when.now);
+    let (chain, refused) = build_chain_noted(&cert, &pool, Some(at));
     let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
     // The first trusted certificate going up the chain, and what makes it trusted.
     let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
@@ -354,7 +411,11 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     // Revocation evidence embedded in the document security store, if any. A verified
     // revocation is final: later blocks must not soften the verdict.
     let signer = info.chain.first().cloned();
-    let revocation = check_dss_revocation(doc, signer.as_ref(), &at, info);
+    // Without a trusted timestamp of its own the signature is judged later than the signer's
+    // claimed time used to be, often after the evidence's window closed: a revocation the
+    // evidence states still counts then.
+    let stale_counts = info.timestamp_time.is_none();
+    let revocation = check_dss_revocation(doc, signer.as_ref(), &pool, at, stale_counts, info);
     let revoked = revocation == DssRevocation::Revoked;
     // Changes after signing.
     let mut locks = Locked::Kept;
@@ -448,10 +509,17 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         }
         problems = true;
     }
-    if let Some(t) = info.timestamp_time.or(info.signing_time)
-        && !cert.valid_at(t)
-    {
-        info.details.push(Detail::plain("The signer's certificate was not valid at the time of signing."));
+    if !cert.valid_at(at) {
+        info.details.push(match (info.timestamp_time, stamped) {
+            (Some(_), _) => Detail::plain("The signer's certificate was not valid at the time of signing."),
+            (None, Some(t)) => Detail::of(
+                "The signer's certificate was not valid at {}, the time of the earliest trusted document timestamp that covers the signature.",
+                Fill::Value(t.to_string()),
+            ),
+            (None, None) => Detail::plain(
+                "The signer's certificate is not valid now, and no timestamp from a trusted authority shows that it was valid when the document was signed.",
+            ),
+        });
         // A verified revocation already made the signature invalid; keep it that way.
         if !problems && !revoked {
             info.status = Status::Unknown;
@@ -491,8 +559,20 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         info.details
             .push(Detail::of("The embedded timestamp token is valid and its authority is trusted; trusted time is {}.", Fill::Value(t.to_string())));
     } else if let Some(t) = unverified_time {
+        info.details.push(match stamped {
+            Some(_) => Detail::of(
+                "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so it is not relied on.",
+                Fill::Value(t.to_string()),
+            ),
+            None => Detail::of(
+                "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the certificates are checked at the current time instead.",
+                Fill::Value(t.to_string()),
+            ),
+        });
+    }
+    if let Some(t) = stamped {
         info.details.push(Detail::of(
-            "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the signing time claimed by the signer is used instead.",
+            "The certificates are checked at {}, the time of the earliest trusted document timestamp that covers the signature.",
             Fill::Value(t.to_string()),
         ));
     }
@@ -582,22 +662,68 @@ enum DssRevocation {
     NotRevoked,
 }
 
+/// Now, by the system clock, for a caller that does not give its own clock: when a signature
+/// without a trusted timestamp is judged.
+pub(super) fn current_time() -> Time {
+    let secs = match web_time::SystemTime::now().duration_since(web_time::SystemTime::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_secs()).map_or(i64::MIN, |s| -s),
+    };
+    Time::from_unix(secs)
+}
+
 /// Check the revocation evidence in the catalog's `/DSS` against the signer's chain at `at`.
 /// Only evidence whose signature verifies against the issuer counts; returns whether the
 /// certificate is revoked (which invalidates the signature), or whether a cap kept the check from
 /// reading all of the evidence.
-fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Option<Time>, info: &mut SignatureInfo) -> DssRevocation {
+///
+/// The issuer is the chain's, else the certificate in `pool` named as the signer's issuer whose
+/// key signed it. The chain leaves out an issuer that is not valid at `at` (one that has expired
+/// since, say), but that issuer's evidence still speaks for the signer: it can only revoke it or
+/// report it good, never make it trusted.
+fn check_dss_revocation(
+    doc: &Document,
+    signer: Option<&Certificate>,
+    pool: &[Certificate],
+    at: Time,
+    stale_counts: bool,
+    info: &mut SignatureInfo,
+) -> DssRevocation {
     use crate::revocation::{CertificateList, OcspResponse, RevocationStatus};
-    let (Some(signer), Some(at)) = (signer, *at) else { return DssRevocation::NotRevoked };
+    let Some(signer) = signer else { return DssRevocation::NotRevoked };
     let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
     let Some(dss) = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()).map(|d| doc.resolve(&d)).and_then(|d| d.as_dict().cloned()) else {
         return DssRevocation::NotRevoked;
     };
-    let issuer = info.chain.get(1).unwrap_or(signer);
+    let issuer =
+        info.chain.get(1).or_else(|| pool.iter().find(|c| c.subject.raw == signer.issuer.raw && signer.signed_by(&c.public_key))).unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
-    // contradicts a revocation.
+    // contradicts a revocation. A revocation only evidence outside its window states counts
+    // unless evidence covering `at` and issued after it reports the certificate good: a hold can
+    // be lifted, and newer evidence then no longer lists it. Good evidence issued before the
+    // revoking evidence says nothing of what that evidence later states (review of #8046).
+    //
+    // This stale fallback is a stop-gap for #7928: remove it once #8296 lands. #8296 reads a
+    // revocation dated before `at` from `check` itself and leaves out certificate holds; this
+    // fallback reads evidence at its own issue time, where a hold still revokes, so keeping both
+    // would re-admit the holds #8296 excludes.
     let mut revoked = None;
-    let mut covered = false;
+    // The revocation the latest-issued stale evidence states, with that evidence's issue time.
+    let mut stale: Option<(Time, Time)> = None;
+    // The latest issue time of evidence covering `at` that reports the certificate good.
+    let mut covered: Option<Time> = None;
+    let mut note_stale = |stated: Option<Time>, issued: Time| {
+        if let Some(when) = stated
+            && stale.is_none_or(|(_, latest)| issued > latest)
+        {
+            stale = Some((when, issued));
+        }
+    };
+    let note_good = |issued: Time, covered: &mut Option<Time>| {
+        if covered.is_none_or(|latest| issued > latest) {
+            *covered = Some(issued);
+        }
+    };
     let mut sources = Vec::new();
     let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
     for r in crls.by_ref() {
@@ -608,8 +734,13 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
                 revoked = Some(at);
                 break;
             }
-            RevocationStatus::Good => covered = true,
-            RevocationStatus::Unknown => {}
+            RevocationStatus::Good => note_good(list.this_update, &mut covered),
+            // Outside its window, the list is read as of when it was issued.
+            RevocationStatus::Unknown => {
+                if stale_counts {
+                    note_stale(stated_revocation(list.check(signer, issuer, list.this_update), at), list.this_update);
+                }
+            }
         }
     }
     let mut cut = crls.cut;
@@ -623,12 +754,28 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
                     revoked = Some(at);
                     break;
                 }
-                RevocationStatus::Good => covered = true,
-                RevocationStatus::Unknown => {}
+                // Issued as of the signer's own entry: `Good` comes only from it.
+                RevocationStatus::Good => {
+                    if let Some(entry) = resp.response_for(signer, issuer) {
+                        note_good(entry.this_update, &mut covered);
+                    }
+                }
+                // Outside its window, the response is read as of when it was produced for the
+                // signer's certificate.
+                RevocationStatus::Unknown => {
+                    if stale_counts && let Some(issued) = resp.response_for(signer, issuer).map(|r| r.this_update) {
+                        note_stale(stated_revocation(resp.check(signer, issuer, issued), at), issued);
+                    }
+                }
             }
         }
         cut |= ocsps.cut;
     }
+    // Evidence past a cap may report the certificate good, so a stale revocation then proves
+    // nothing either way.
+    let outweighed = |issued: Time| covered.is_some_and(|good| good > issued);
+    let revoked = revoked.or(stale.filter(|&(_, issued)| !outweighed(issued) && !cut).map(|(when, _)| when));
+    let covered = covered.is_some();
     match revoked {
         Some(at) => {
             info.status = Status::Invalid;
@@ -654,11 +801,32 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
     }
 }
 
+/// The date of a revocation that verified evidence `status`, read as of its own issue, states,
+/// when that date is not after `at`.
+///
+/// Evidence states the revocations made before it was issued whatever its window: the window says
+/// how long its "not revoked" holds. So a revocation dated by `at` still counts once the window
+/// has closed, as when a signature without a trusted timestamp is judged now.
+fn stated_revocation(status: crate::revocation::RevocationStatus, at: Time) -> Option<Time> {
+    match status {
+        crate::revocation::RevocationStatus::Revoked { at: when } if when <= at => Some(when),
+        _ => None,
+    }
+}
+
 /// Validate a standalone or field document timestamp dictionary (`/ETSI.RFC3161`): the token must
-/// be cryptographically valid and its message imprint must cover the file's signed bytes.
-pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict) {
+/// be cryptographically valid and its message imprint must cover the file's signed bytes. One whose
+/// authority is trusted, valid when it stamped and issued for time stamping gives back the time it
+/// proves, whatever was changed after it.
+pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict) -> Option<Stamp> {
+    let mut proof = None;
+    check_doc_timestamp(context, v, &mut proof);
+    proof
+}
+
+fn check_doc_timestamp(context: SignatureValidation<'_>, v: &Dict, proof: &mut Option<Stamp>) {
     let (mut sig_doc, mut sig_v) = earliest_signed_dict(&context, v);
-    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache } = context;
+    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, .. } = context;
     info.date = text(&sig_doc, &sig_v, b"M");
     let invalid = |info: &mut SignatureInfo, why: Detail| {
         info.status = Status::Invalid;
@@ -710,6 +878,16 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
     if doc_digest != token.imprint {
         return invalid(info, Detail::plain("The document has been altered or corrupted since the timestamp was applied."));
     }
+    // An untrusted TSA is not proof of anything. A trusted authority whose certificate was not
+    // valid at the time it stamped proves nothing either, nor does one whose certificate is not
+    // issued for time stamping.
+    let mut pool = crate::timestamp::token_certs(&contents);
+    pool.extend(trust.certs.iter().cloned());
+    let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
+    let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
+    if trusted_tsa && may_stamp {
+        *proof = Some(Stamp { covers: l0, at: token.gen_time });
+    }
     if let Some(cert) = token.signer_certificate() {
         info.signer = Some(cert.display_name());
         info.certificate = Some(cert.clone());
@@ -742,15 +920,8 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         }
     }
     if info.status != Status::Invalid {
-        // An untrusted TSA is not proof of anything: the verdict stays Unknown, like an
-        // ordinary signature from an unknown signer.
-        let mut pool = crate::timestamp::token_certs(&contents);
-        pool.extend(trust.certs.iter().cloned());
-        // A trusted authority whose certificate was not valid at the time it stamped proves
-        // nothing either (its detail is already recorded above): never upgrade that to Valid.
-        // Nor does one whose certificate is not issued for time stamping.
-        let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
-        let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
+        // Untrusted, the verdict stays Unknown, like an ordinary signature from an unknown signer;
+        // an authority that may not stamp (its detail is already recorded above) is never Valid.
         if trusted_tsa && may_stamp {
             info.status = Status::Valid;
             info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));
@@ -804,7 +975,7 @@ pub(crate) fn signature_contents(doc: &Document) -> Vec<Vec<u8>> {
 /// signature as a DER OCTET STRING over the SHA-1 digest of the byte ranges, and `/Cert` holds the
 /// signer's certificate (then any others) as DER byte strings.
 fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, sig_doc: &Document, v: &Dict, (l0, o1, covered): (usize, usize, usize), contents: &[u8]) {
-    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache } = context;
+    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, when } = context;
     let fail = |info: &mut SignatureInfo, why: Detail| {
         info.status = Status::Invalid;
         info.details.push(why);
@@ -852,7 +1023,7 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, sig_doc: &Document, 
     info.details.push(Detail::plain("The signature uses the legacy adbe.x509.rsa_sha1 format."));
     info.details.extend(DigestAlg::Sha1.weakness().map(Detail::plain));
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, when },
         VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None },
     );
 }

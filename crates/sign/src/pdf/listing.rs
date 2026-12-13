@@ -1,8 +1,11 @@
 use std::rc::Rc;
 
 use super::types::{Detail, Modification, Status, TrustStore};
-use super::validate::{SignatureValidation, is_doc_timestamp, validate_doc_timestamp, validate_into};
-use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo};
+use super::validate::{
+    Judging, SignatureValidation, current_time, earliest_signed, holds_doc_timestamp, is_doc_timestamp, signed_at, validate_as_signed,
+    validate_doc_timestamp,
+};
+use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo, Time};
 
 /// Digests of signed byte ranges (and parsed signed revisions), kept across revalidations of
 /// one document: incremental edits only append to the file, so the signed bytes and their
@@ -19,6 +22,13 @@ pub struct DigestCache {
     pub(crate) discovery: std::sync::Mutex<Option<TimestampCandidates>>,
     #[cfg(test)]
     pub(crate) discovery_scans: std::sync::atomic::AtomicUsize,
+    /// The bytes of every revision [`DigestCache::revision`] opened, to count those still held.
+    #[cfg(test)]
+    pub(crate) opened: std::sync::Mutex<Vec<std::sync::Weak<Vec<u8>>>>,
+    /// The most revisions opened here still held (by the cache or anything else) when
+    /// [`list_cached_at`] began its last pass.
+    #[cfg(test)]
+    pub(crate) revisions_held: std::sync::atomic::AtomicUsize,
 }
 
 /// Keep only the most recently visited source/overlay. In particular, this must not retain
@@ -141,7 +151,12 @@ impl DigestCache {
         if let Some(d) = self.revisions.lock().ok().and_then(|m| m.get(&key).cloned()) {
             return Some(d);
         }
-        let d = doc.open_with_same_credentials(Arc::new(bytes[..end].to_vec())).ok()?;
+        let prefix = Arc::new(bytes[..end].to_vec());
+        #[cfg(test)]
+        if let Ok(mut opened) = self.opened.lock() {
+            opened.push(Arc::downgrade(&prefix));
+        }
+        let d = doc.open_with_same_credentials(prefix).ok()?;
         if let Ok(mut m) = self.revisions.lock() {
             if m.len() > 8 {
                 m.clear();
@@ -149,6 +164,13 @@ impl DigestCache {
             m.insert(key, d.clone());
         }
         Some(d)
+    }
+
+    /// Count the revisions opened here that are still held ([`DigestCache::revisions_held`]).
+    #[cfg(test)]
+    fn note_revisions_held(&self) {
+        let held = self.opened.lock().map(|o| o.iter().filter(|w| w.strong_count() > 0).count()).unwrap_or(0);
+        self.revisions_held.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(super) fn digest(&self, alg: DigestAlg, bytes: &[u8], l0: usize, o1: usize, end: usize) -> Vec<u8> {
@@ -501,71 +523,49 @@ pub fn list(doc: &Document, bytes: &[u8], trust: &TrustStore) -> Vec<SignatureIn
 /// [`list`], reusing digests and standalone-timestamp discovery from `cache`. Field/widget
 /// structure and validation against `bytes` and `trust` are read again on every call.
 pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &DigestCache) -> Vec<SignatureInfo> {
+    list_cached_at(doc, bytes, trust, cache, current_time())
+}
+
+/// [`list_cached`] with `now` from the caller's clock: the time a signature that no trusted
+/// timestamp covers is judged at.
+pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &DigestCache, now: Time) -> Vec<SignatureInfo> {
     let pages = annot_pages(doc);
-    let mut out: Vec<SignatureInfo> = Vec::new();
-    let mut field_values: HashSet<ObjRef> = HashSet::new();
-    // Fields that name one signature value are judged once: validation does not depend on the
-    // field, and repeating it per field would repeat the digest, chain and evidence work.
-    // The row of `out` that holds each value's verdict: a later field copies it, not a map of copies.
-    let mut judged: HashMap<ObjRef, usize> = HashMap::new();
     let (fields, whole) = walk_sig_fields(doc);
-    for f in fields {
+    let mut field_values: HashSet<ObjRef> = HashSet::new();
+    // Document timestamps are judged first: a trusted one proves that the signatures it covers
+    // existed at its time, so they are judged then (#7929). A value several fields share is
+    // judged once, here as below.
+    let early = Judging { now, stamps: Vec::new() };
+    let mut stamps = Vec::new();
+    let mut stamped: HashMap<usize, SignatureInfo> = HashMap::new();
+    let mut stamped_values: HashSet<ObjRef> = HashSet::new();
+    // Each value's dictionary as first signed, found once: whether it is a document timestamp is
+    // read there too, so one a later revision rewrote still gives its time. An ordinary signature
+    // keeps only where that revision ends, not the revision itself: the last pass opens it again
+    // through `cache`, so the revisions held at once stay within the cache's bound however many
+    // signatures there are.
+    let mut pending: HashMap<usize, Option<usize>> = HashMap::new();
+    for (i, f) in fields.iter().enumerate() {
         if let Some(v_ref) = f.dict.get(b"V").and_then(Object::as_ref) {
             field_values.insert(v_ref);
         }
-        let widget = f.widgets.first();
-        let page = widget.and_then(|(r, w)| r.and_then(|r| pages.get(&r).copied()).or_else(|| w.reference(b"P").and_then(|p| page_index(doc, p))));
-        let rect = widget
-            .and_then(|(_, w)| nums(doc, w, b"Rect"))
-            .filter(|r| r.len() == 4)
-            .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
-        let visible = widget.is_some_and(|(_, w)| widget_shown(doc, w));
-        // A repeat of a judged value reads nothing of it: the signature dictionary is not copied.
-        let shared = f.dict.get(b"V").and_then(Object::as_ref).filter(|_| f.dict.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some()));
-        if let Some(first) = shared.and_then(|r| judged.get(&r)).and_then(|&i| out.get(i)) {
-            let own = SignatureInfo { field: f.name.clone(), signed: true, read_only: f.read_only(), page, rect, visible, ..first.clone() };
-            out.push(own);
+        // A repeat of a value is skipped before its dictionary is copied.
+        if shared_value(doc, f).is_some_and(|r| !stamped_values.insert(r)) {
             continue;
         }
-        let v = f.signature(doc);
-        let mut info = SignatureInfo {
-            field: f.name.clone(),
-            signed: v.is_some(),
-            read_only: f.read_only(),
-            page,
-            rect,
-            visible,
-            signer: None,
-            certificate: None,
-            chain: Vec::new(),
-            date: None,
-            signing_time: None,
-            reason: None,
-            location: None,
-            contact: None,
-            sub_filter: None,
-            doc_timestamp: false,
-            certify: None,
-            revision: 0,
-            signed_len: 0,
-            digest: None,
-            algorithm: None,
-            timestamp: false,
-            timestamp_time: None,
-            status: Status::Unknown,
-            modification: Modification::None,
-            verdict_shown: false,
-            details: Vec::new(),
-        };
-        if let Some(v) = v {
-            validate_into(SignatureValidation { doc, bytes, trust, field: Some(&f), stamp_ref: None, info: &mut info, cache }, &v);
+        let Some(v) = f.signature(doc) else { continue };
+        let mut info = field_row(doc, &pages, f, true);
+        let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &early };
+        let (end, sig_doc, sig_v) = earliest_signed(&context, &v);
+        if holds_doc_timestamp(&v, &sig_v) {
+            stamps.extend(validate_as_signed(context, &v, (sig_doc, sig_v)));
+            stamped.insert(i, info);
+        } else {
+            pending.insert(i, end);
         }
-        if let Some(r) = shared {
-            judged.insert(r, out.len());
-        }
-        out.push(info);
     }
     // Standalone document timestamps (ISO 32000-2 §12.8.2.2) live outside AcroForm fields.
+    let mut standalone = Vec::new();
     let candidates = cache.timestamp_candidates(doc).into_iter().map(|r| r.num).collect();
     for (r, o) in doc.scan_objects_subset(candidates) {
         if field_values.contains(&r) {
@@ -576,47 +576,144 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
         if !is_document_timestamp(&o) {
             continue;
         }
-        let mut info = SignatureInfo {
-            field: "DocumentTimestamp".to_string(),
-            signed: true,
-            read_only: false,
-            page: None,
-            rect: None,
-            visible: false,
-            signer: None,
-            certificate: None,
-            chain: Vec::new(),
-            date: None,
-            signing_time: None,
-            reason: None,
-            location: None,
-            contact: None,
-            sub_filter: Some("ETSI.RFC3161".to_string()),
-            doc_timestamp: true,
-            certify: None,
-            revision: 0,
-            signed_len: 0,
-            digest: None,
-            algorithm: None,
-            timestamp: true,
-            timestamp_time: None,
-            status: Status::Unknown,
-            modification: Modification::None,
-            verdict_shown: false,
-            details: Vec::new(),
+        let mut info = standalone_row();
+        stamps.extend(validate_doc_timestamp(
+            SignatureValidation { doc, bytes, trust, field: None, stamp_ref: Some(r), info: &mut info, cache, when: &early },
+            d,
+        ));
+        standalone.push(info);
+    }
+    #[cfg(test)]
+    cache.note_revisions_held();
+    let when = Judging { now, stamps };
+    let mut out: Vec<SignatureInfo> = Vec::new();
+    // Fields that name one signature value are judged once: validation does not depend on the
+    // field, and repeating it per field would repeat the digest, chain and evidence work.
+    // The row of `out` that holds each value's verdict: a later field copies it, not a map of copies.
+    let mut judged: HashMap<ObjRef, usize> = HashMap::new();
+    for (i, f) in fields.iter().enumerate() {
+        // A repeat of a judged value reads nothing of it: the signature dictionary is not copied.
+        let shared = shared_value(doc, f);
+        if let Some(first) = shared.and_then(|r| judged.get(&r)).and_then(|&i| out.get(i)) {
+            let row = field_row(doc, &pages, f, true);
+            let own = SignatureInfo {
+                field: row.field,
+                signed: true,
+                read_only: row.read_only,
+                page: row.page,
+                rect: row.rect,
+                visible: row.visible,
+                ..first.clone()
+            };
+            out.push(own);
+            continue;
+        }
+        let info = match (stamped.remove(&i), pending.remove(&i)) {
+            (Some(info), _) => info,
+            (None, Some(end)) => {
+                let mut info = field_row(doc, &pages, f, true);
+                // The value, read again: the first pass kept none of it.
+                if let Some(v) = f.signature(doc) {
+                    let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &when };
+                    let signed = signed_at(&context, &v, end);
+                    validate_as_signed(context, &v, signed);
+                }
+                info
+            }
+            // No signature: a repeat of a value was copied above.
+            (None, None) => field_row(doc, &pages, f, false),
         };
-        validate_doc_timestamp(SignatureValidation { doc, bytes, trust, field: None, stamp_ref: Some(r), info: &mut info, cache }, d);
+        if let Some(r) = shared {
+            judged.insert(r, out.len());
+        }
         out.push(info);
     }
+    out.extend(standalone);
     if !whole {
         out.push(unread_fields());
     }
     out
 }
 
-/// The row [`list_cached`] adds for the fields a walk cut short did not read ([`walk_sig_fields`]).
-/// Any of them may be signed, so the row is signed, of unknown validity: the document still counts
-/// as signed, and nothing rewrites it in full.
+/// The signature value `f` names by reference, when it is a dictionary: the value fields that
+/// share it share its verdict.
+fn shared_value(doc: &Document, f: &Field) -> Option<ObjRef> {
+    f.dict.get(b"V").and_then(Object::as_ref).filter(|_| f.dict.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some()))
+}
+
+/// The row of signature field `f` before its signature is validated: where its first widget is.
+fn field_row(doc: &Document, pages: &HashMap<ObjRef, usize>, f: &Field, signed: bool) -> SignatureInfo {
+    let widget = f.widgets.first();
+    let page = widget.and_then(|(r, w)| r.and_then(|r| pages.get(&r).copied()).or_else(|| w.reference(b"P").and_then(|p| page_index(doc, p))));
+    let rect = widget
+        .and_then(|(_, w)| nums(doc, w, b"Rect"))
+        .filter(|r| r.len() == 4)
+        .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
+    let visible = widget.is_some_and(|(_, w)| widget_shown(doc, w));
+    SignatureInfo {
+        field: f.name.clone(),
+        signed,
+        read_only: f.read_only(),
+        page,
+        rect,
+        visible,
+        signer: None,
+        certificate: None,
+        chain: Vec::new(),
+        date: None,
+        signing_time: None,
+        reason: None,
+        location: None,
+        contact: None,
+        sub_filter: None,
+        doc_timestamp: false,
+        certify: None,
+        revision: 0,
+        signed_len: 0,
+        digest: None,
+        algorithm: None,
+        timestamp: false,
+        timestamp_time: None,
+        status: Status::Unknown,
+        modification: Modification::None,
+        verdict_shown: false,
+        details: Vec::new(),
+    }
+}
+
+/// The row of a document timestamp outside the form, before it is validated.
+fn standalone_row() -> SignatureInfo {
+    SignatureInfo {
+        field: "DocumentTimestamp".to_string(),
+        signed: true,
+        read_only: false,
+        page: None,
+        rect: None,
+        visible: false,
+        signer: None,
+        certificate: None,
+        chain: Vec::new(),
+        date: None,
+        signing_time: None,
+        reason: None,
+        location: None,
+        contact: None,
+        sub_filter: Some("ETSI.RFC3161".to_string()),
+        doc_timestamp: true,
+        certify: None,
+        revision: 0,
+        signed_len: 0,
+        digest: None,
+        algorithm: None,
+        timestamp: true,
+        timestamp_time: None,
+        status: Status::Unknown,
+        modification: Modification::None,
+        verdict_shown: false,
+        details: Vec::new(),
+    }
+}
+
 fn unread_fields() -> SignatureInfo {
     SignatureInfo {
         field: "UnreadFields".to_string(),

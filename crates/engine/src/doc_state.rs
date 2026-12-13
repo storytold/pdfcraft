@@ -113,14 +113,19 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
-/// Validate the signature fields of `cos` (written as `bytes`).
+/// Validate the signature fields of `cos` (written as `bytes`). A signature no trusted timestamp
+/// covers is judged at the time `clock` gives, else now by the system clock.
 pub(crate) fn signatures_of(
     cos: &pdfcraft_cos::Document,
     bytes: &[u8],
     trust: &TrustStore,
     cache: &pdfcraft_sign::DigestCache,
+    clock: Option<fn() -> i64>,
 ) -> Vec<SignatureInfo> {
-    pdfcraft_sign::pdf::list_cached(cos, bytes, trust, cache)
+    match clock {
+        Some(now) => pdfcraft_sign::pdf::list_cached_at(cos, bytes, trust, cache, pdfcraft_sign::Time::from_unix(now())),
+        None => pdfcraft_sign::pdf::list_cached(cos, bytes, trust, cache),
+    }
 }
 
 /// Validate the signature fields of `editor`'s working state (written as `bytes`). While that
@@ -131,10 +136,13 @@ pub(crate) fn editor_signatures(
     bytes: &[u8],
     trust: &TrustStore,
     cache: &pdfcraft_sign::DigestCache,
+    clock: Option<fn() -> i64>,
 ) -> Vec<SignatureInfo> {
     match &editor.as_opened {
-        Some(o) if !editor.cos.is_modified() && Arc::ptr_eq(editor.cos.bytes(), &editor.saved) => signatures_of(&o.cos, &o.bytes, trust, cache),
-        _ => signatures_of(&editor.cos, bytes, trust, cache),
+        Some(o) if !editor.cos.is_modified() && Arc::ptr_eq(editor.cos.bytes(), &editor.saved) => {
+            signatures_of(&o.cos, &o.bytes, trust, cache, clock)
+        }
+        _ => signatures_of(&editor.cos, bytes, trust, cache, clock),
     }
 }
 

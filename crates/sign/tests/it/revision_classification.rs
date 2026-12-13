@@ -4,8 +4,9 @@
 
 use std::sync::Arc;
 
+use crate::signatures;
 use pdfcraft_cos::{Document, Object};
-use pdfcraft_sign::{Modification, SignOptions, Status, TrustStore, pkcs12, signatures};
+use pdfcraft_sign::{Modification, SignOptions, Status, TrustStore, pkcs12};
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
