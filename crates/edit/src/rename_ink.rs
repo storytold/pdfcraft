@@ -323,8 +323,9 @@ impl<'d> Renamer<'d> {
             // A DeviceN may define colorants its component array doesn't use: the keys follow
             // the names inside them.
             let Some(attrs) = items.get_mut(4) else { return false };
-            let keys = self.through(attrs, Self::attributes);
-            return self.rename(attrs, depth) | keys;
+            // The spaces are counted before a colliding key drops its definition.
+            let renamed = self.rename(attrs, depth);
+            return self.through(attrs, Self::attributes) | renamed;
         }
         if !separation && names_to {
             self.report.refused = self.report.refused.saturating_add(1);
@@ -570,6 +571,22 @@ mod tests {
         assert!(done.complete && done.spaces == 1 && !done.merged, "{done:?}");
         assert_eq!(mentions(&d, b"Gold"), 0);
         assert_eq!(mentions(&d, b"Silver"), 3, "the colorants key, the space and the printing order");
+    }
+
+    #[test]
+    fn a_colorant_defined_only_in_the_attributes_is_counted_when_its_target_is_also_defined() {
+        let mut d = with_page(&[
+            concat!(
+                "[/DeviceN [/Cyan] /DeviceCMYK 6 0 R << /Colorants << /Gold [/Separation /Gold /DeviceCMYK 6 0 R] ",
+                "/Silver [/Separation /Silver /DeviceCMYK 6 0 R] >> >>]"
+            ),
+            "[/DeviceN [/Cyan] /DeviceCMYK 6 0 R]",
+            TINT,
+        ]);
+        let done = rename_ink(&mut d, "Gold", "Silver").unwrap();
+        assert!(done.spaces == 1, "{done:?}");
+        assert_eq!(mentions(&d, b"Gold"), 0);
+        assert_eq!(mentions(&d, b"Silver"), 2, "the destination's own definition stays, and nothing else");
     }
 
     #[test]
