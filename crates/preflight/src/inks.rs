@@ -26,6 +26,10 @@ pub const MAX_ALTERNATES: usize = 16;
 /// Annex C). Past it the rest aren't read and [`InkList::complete`] is false, so a names array
 /// shared by many spaces costs each of them at most this much.
 pub const MAX_COLORANTS: usize = 32;
+/// Longest colorant or alternate-space name read, in bytes: the most a reader has to accept (ISO
+/// 32000-1 Annex C). A longer one is not read and [`InkList::complete`] is false, so one name
+/// shared by many spaces costs each of them nothing.
+pub const MAX_NAME_LEN: usize = 127;
 /// Distinct dropped names remembered, to count them; past it each further sighting counts.
 const MAX_DROPPED_NAMES: usize = 1 << 16;
 /// The process colorants, in plate order.
@@ -57,7 +61,7 @@ pub struct InkList {
     /// further sighting counts, so the count is approximate.
     pub dropped: usize,
     /// False when a walk stopped at a limit (its allowance, its depth, [`MAX_ALTERNATES`] for one
-    /// ink, or [`MAX_COLORANTS`] for one space), so an ink, a page or an alternate may be missing. It covers the pages
+    /// ink, [`MAX_COLORANTS`] for one space, or [`MAX_NAME_LEN`] for a name), so an ink, a page or an alternate may be missing. It covers the pages
     /// [`pdfcraft_model::pages`] yields; a reference to a missing object counts as null.
     pub complete: bool,
 }
@@ -191,13 +195,24 @@ impl Scan<'_> {
         let (Some(names), Some(alternate)) = (a.get(1).map(|n| self.doc.resolve(n)), a.get(2)) else { return };
         let alternate = self.family(alternate);
         let alternate = alternate.as_deref();
-        let names: Vec<Vec<u8>> = if separation {
-            names.as_name().map(<[u8]>::to_vec).into_iter().collect()
+        let mut raw: Vec<Vec<u8>> = Vec::new();
+        let mut keep = |capped: &mut bool, n: &[u8]| {
+            if n.len() > MAX_NAME_LEN {
+                *capped = true;
+            } else {
+                raw.push(n.to_vec());
+            }
+        };
+        if separation {
+            names.as_name().into_iter().for_each(|n| keep(&mut self.capped, n));
         } else {
             let names = names.as_array().map(Vec::as_slice).unwrap_or_default();
             self.capped |= names.len() > MAX_COLORANTS;
-            names.iter().take(MAX_COLORANTS).filter_map(|n| self.doc.resolve(n).as_name().map(<[u8]>::to_vec)).collect()
-        };
+            for n in names.iter().take(MAX_COLORANTS) {
+                self.doc.resolve(n).as_name().into_iter().for_each(|n| keep(&mut self.capped, n));
+            }
+        }
+        let names = raw;
         for name in names.iter().filter(|n| n.as_slice() != b"All" && n.as_slice() != b"None") {
             self.record(name_text(name), alternate);
         }
@@ -227,13 +242,21 @@ impl Scan<'_> {
     }
 
     /// The family name of a colour space: its name, or its array's first entry.
-    fn family(&self, cs: &Object) -> Option<String> {
+    fn family(&mut self, cs: &Object) -> Option<String> {
         let cs = self.doc.resolve(cs);
-        let name = match &*cs {
-            Object::Array(a) => a.first().and_then(|v| self.doc.resolve(v).as_name().map(<[u8]>::to_vec)),
-            o => o.as_name().map(<[u8]>::to_vec),
+        let first = match &*cs {
+            Object::Array(a) => a.first().map(|v| self.doc.resolve(v)),
+            _ => None,
         };
-        name.map(|n| name_text(&n))
+        let name = match &first {
+            Some(f) => f.as_name(),
+            None => cs.as_name(),
+        }?;
+        if name.len() > MAX_NAME_LEN {
+            self.capped = true;
+            return None;
+        }
+        Some(name_text(name))
     }
 }
 
@@ -268,7 +291,7 @@ mod tests {
 
     use pdfcraft_cos::Document;
 
-    use super::{InkList, MAX_ALTERNATES, MAX_COLORANTS, MAX_INKS, inks};
+    use super::{InkList, MAX_ALTERNATES, MAX_COLORANTS, MAX_INKS, MAX_NAME_LEN, inks};
 
     /// A document of the objects `objs`, numbered from 1, with object 1 its catalog.
     fn build(objs: &[String]) -> Document {
@@ -431,5 +454,27 @@ endstream",
         assert!(!found.complete, "the page walk stopped before the end of the chain");
         let beside = found.inks.iter().find(|i| i.name == "Beside").map(|i| i.pages.clone());
         assert_eq!(beside, Some(vec![0]), "the rest of the page is still read past the limit");
+    }
+
+    #[test]
+    fn a_name_past_the_length_limit_is_not_read_and_leaves_the_list_incomplete() {
+        let long = "L".repeat(MAX_NAME_LEN + 1);
+        let found = list(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /A 5 0 R /B 6 0 R /C 7 0 R >> >> >>",
+            "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>",
+            // A long colorant, a long alternate family, and a name at the limit.
+            &format!("[/Separation /{long} /DeviceCMYK 4 0 R]"),
+            &format!("[/Separation /Ok [/{long} 4 0 R] 4 0 R]"),
+            &format!("[/Separation /{} /DeviceCMYK 4 0 R]", "M".repeat(MAX_NAME_LEN)),
+        ]);
+        let names: Vec<&str> = found.inks.iter().map(|i| i.name.as_str()).collect();
+        assert!(names.iter().all(|n| n.len() <= MAX_NAME_LEN), "{names:?}");
+        assert!(names.contains(&"Ok"), "a short ink beside a long alternate is still listed");
+        assert!(found.inks.iter().any(|i| i.name.len() == MAX_NAME_LEN), "a name at the limit is read");
+        let ok = found.inks.iter().find(|i| i.name == "Ok").map(|i| i.alternates.clone());
+        assert_eq!(ok, Some(Vec::new()), "the long family is left out");
+        assert!(!found.complete, "names were left out");
     }
 }
