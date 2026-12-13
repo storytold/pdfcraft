@@ -2559,7 +2559,7 @@ fn older_good_evidence_does_not_outweigh_a_later_stated_revocation() {
     };
     let evidence = |ocsp: Vec<u8>, crl: Vec<u8>| Evidence { certs: Vec::new(), ocsps: vec![ocsp], crls: vec![crl] };
 
-    // Judged now, with no trusted timestamp.
+    // Judged at the fixed test time (JUDGED_AT), with no trusted timestamp.
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
     let ltv = dss::embed(&open(&signed), &evidence(good(t(2026, 5, 1), None), self_crl(&id, t(2026, 8, 1), t(2026, 9, 1), t(2026, 6, 1)))).unwrap();
     let s = judged(&ltv);
