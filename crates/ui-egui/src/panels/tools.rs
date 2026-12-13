@@ -6,10 +6,13 @@ use craft::theme::{
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing, clicked,
+    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing, clicked,
 };
 use craft::ui::display::Badge;
+use craft::ui::layout_components::Stack;
 use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
+use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use egui::Color32;
@@ -82,7 +85,7 @@ pub fn left_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// One tool-group row: its icon, label, badge and the pin part.
 fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
-    let mut row = ListRow::new(tl!(g.label).to_owned()).icon(IconSpec::svg(IconId::new(g.icon)));
+    let mut row = ListRow::new(tl!(g.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(g.icon)));
     row = row.hue(data_hue(g), HueTarget::Icon);
     if let Some(b) = g.badge {
         row = row.trailing_named(tl!(b).to_owned(), tl!(b).to_owned());
@@ -98,17 +101,41 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
     row.tooltip(tip)
 }
 
+fn visible_tools(expanded: bool) -> &'static [ToolGroup] {
+    if expanded { TOOL_GROUPS } else { &TOOL_GROUPS[..COLLAPSED_TOOLS.min(TOOL_GROUPS.len())] }
+}
+
+/// The natural sidebar width of all localized rows, including icons, badges, pins and the dock body's two insets.
+pub(super) fn all_tools_width(ui: &egui::Ui, expanded: bool) -> f32 {
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let cache = egui::Id::unique(("all-tools-width", crate::i18n::current().code(), expanded));
+    if let Some((tokens, width)) = ui.data(|data| data.get_temp::<(std::sync::Arc<_>, f32)>(cache))
+        && std::sync::Arc::ptr_eq(&tokens, &env.tokens)
+    {
+        return width;
+    }
+    let rows = visible_tools(expanded).iter().map(|group| tool_row(group, true).measure_in(ui, craft::behavior::Proposal::Ideal).x);
+    let width = (rows.fold(0.0, f32::max) + 2.0 * env.tokens.space.pad.regular).ceil();
+    ui.data_mut(|data| data.insert_temp(cache, (std::sync::Arc::clone(&env.tokens), width)));
+    width
+}
+
 /// The All tools sidebar body: the tool list, the first few tools until View more shows them all. Its Expand and
 /// Close belong to the dock's group header.
 fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let shown = if app.all_tools_expanded { TOOL_GROUPS.len() } else { COLLAPSED_TOOLS.min(TOOL_GROUPS.len()) };
-    let pins: Vec<bool> = TOOL_GROUPS[..shown].iter().map(|g| app.is_tool_pinned(g.id)).collect();
+    // The natural-height list reveals its focused row through the scroll owner around it.
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| all_tools_body(app, ui));
+}
+
+fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let shown = visible_tools(app.all_tools_expanded);
+    let pins: Vec<bool> = shown.iter().map(|g| app.is_tool_pinned(g.id)).collect();
     let out = List::<usize>::new(tl!("All tools").to_owned())
         .natural_height(true)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .selection(Bind::given(Selection::default()))
-        .show_items(ui, &Rows(shown), &mut |at, _| match (TOOL_GROUPS.get(*at), pins.get(*at)) {
+        .show_items(ui, &Rows(shown.len()), &mut |at, _| match (shown.get(*at), pins.get(*at)) {
             (Some(g), Some(pinned)) => tool_row(g, *pinned),
             _ => ListRow::spacer(),
         });
@@ -149,7 +176,7 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
         Availability::Provider => "AI",
     };
     let badge = Badge::new(tl!(chip).to_owned()).variant(Variant::look(Emphasis::Soft, if ready { Tone::Good } else { Tone::Neutral }));
-    let row = ListRow::new(tl!(item.label).to_owned()).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
+    let row = ListRow::new(tl!(item.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
     if ready {
         row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
     } else {
@@ -165,10 +192,10 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         return;
     }
     if let Availability::Planned(m) = g.availability {
-        caption_row(ui, &format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today.")), false);
+        Notice::new(Tone::Info, format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today."))).show(ui);
     }
     if g.id == "measure" {
-        crate::measure_ui::panel(app, ui);
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));
         return;
     }
     // Add a stamp: the palette.

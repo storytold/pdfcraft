@@ -326,9 +326,8 @@ fn deleted_pages_are_not_kept_by_what_points_at_them() {
     delete_pages(&mut doc, &[1, 2]).unwrap();
     let out = full_roundtrip(&doc);
     assert_eq!(labels(&out), ["A1"]);
-    // The bookmark and A1's link now go nowhere instead of to a missing page.
-    let mark = out.get(bookmarks(&out)[0].obj).as_dict().cloned().unwrap();
-    assert!(!mark.contains(b"Dest") && !mark.contains(b"A"), "{mark:?}");
+    // The bookmark is gone with its page, and A1's link goes nowhere instead of to a missing page.
+    assert!(bookmarks(&out).is_empty());
     let link = &annots(&out, 0)[0];
     assert!(!link.contains(b"A") && !link.contains(b"Dest"), "{link:?}");
     let mut page_objects = 0;
@@ -854,6 +853,211 @@ fn full_save_drops_unreachable_objects() {
     assert!(full.object_numbers().len() < doc.object_numbers().len());
     assert_eq!(info(&full, "Title").as_deref(), Some("Original"));
     assert_eq!(hayro_syntax::Pdf::new(bytes).unwrap().pages().len(), 1);
+}
+
+#[test]
+fn deleting_a_page_removes_its_bookmarks() {
+    // #2902: one bookmark per page; deleting A2 must take its bookmark out of the outline.
+    let mut doc = doc_a();
+    for (i, title) in ["One", "Two", "Three"].into_iter().enumerate() {
+        add_bookmark(&mut doc, &[], i, title, i).unwrap();
+    }
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["One", "Three"]);
+        let root = d.get(d.root().unwrap()).as_dict().unwrap().reference(b"Outlines").unwrap();
+        assert_eq!(count_of(d, root), Some(2));
+        let b = bookmarks(d);
+        let (one, three) = (d.get(b[0].obj).as_dict().cloned().unwrap(), d.get(b[1].obj).as_dict().cloned().unwrap());
+        assert_eq!((one.reference(b"Next"), three.reference(b"Prev")), (Some(b[1].obj), Some(b[0].obj)));
+    }
+}
+
+#[test]
+fn deleting_a_page_keeps_a_parent_bookmark_as_a_heading() {
+    // A bookmark to A2 with a child going to A3: deleting A2 keeps it, destinationless, for its child.
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Part", 1).unwrap();
+    add_bookmark(&mut doc, &[0], 0, "Section", 2).unwrap();
+    delete_pages(&mut doc, &[1]).unwrap();
+    let out = full_roundtrip(&doc);
+    assert_eq!(titles(&bookmarks(&out)), ["Part[Section]"]);
+    let part = out.get(bookmarks(&out)[0].obj).as_dict().cloned().unwrap();
+    assert!(!part.contains(b"Dest") && !part.contains(b"A"), "{part:?}");
+}
+
+#[test]
+fn deleting_a_page_removes_a_parent_whose_children_all_went_with_it() {
+    // A bookmark to A2 whose only child also goes to A2: neither is left as an empty heading.
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Chapter", 1).unwrap();
+    add_bookmark(&mut doc, &[0], 0, "Section", 1).unwrap();
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert!(bookmarks(d).is_empty());
+    }
+}
+
+#[test]
+fn deleting_a_page_removes_a_chain_of_bookmarks_to_it() {
+    // Three levels all going to A2, beside a bookmark to A1: only the latter is left.
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Part", 1).unwrap();
+    add_bookmark(&mut doc, &[1], 0, "Chapter", 1).unwrap();
+    add_bookmark(&mut doc, &[1, 0], 0, "Section", 1).unwrap();
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep"]);
+        let root = d.get(d.root().unwrap()).as_dict().unwrap().reference(b"Outlines").unwrap();
+        assert_eq!(count_of(d, root), Some(1));
+    }
+}
+
+#[test]
+fn deleting_a_page_removes_a_deep_chain_of_bookmarks_to_it() {
+    // Two thousand nested bookmarks to A2, built bottom-up from one added bookmark: the removal
+    // cascades through every level and leaves only the bookmark to A1.
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Top", 1).unwrap();
+    let mut parent = *crate::outline::items(&doc).last().unwrap();
+    let dest = doc.get(parent).as_dict().and_then(|d| d.get(b"Dest").cloned()).unwrap();
+    for level in 0..2_000 {
+        let mut item = Dict::new();
+        item.set(b"Title".to_vec(), Object::String(PdfString::text(&format!("Level {level}"))));
+        item.set(b"Parent".to_vec(), Object::Ref(parent));
+        item.set(b"Dest".to_vec(), dest.clone());
+        let child = doc.add(Object::Dict(item));
+        doc.update_dict(parent, |d| {
+            d.set(b"First".to_vec(), Object::Ref(child));
+            d.set(b"Last".to_vec(), Object::Ref(child));
+        })
+        .unwrap();
+        parent = child;
+    }
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep"]);
+    }
+}
+
+#[test]
+fn deleting_a_page_under_headings_sharing_one_chain_stays_linear() {
+    // Four thousand headings whose /First and /Last all lead into the same chain of four
+    // thousand bookmarks to A2. Walking each heading's children on its own would visit the chain
+    // once per heading (sixteen million steps); one shared walk visits it once. Every bookmark to A2
+    // must leave the outline, whichever heading led to it.
+    const HEADINGS: usize = 4_000;
+    const CHAIN: usize = 4_000;
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Seed", 1).unwrap();
+    let root = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Outlines").unwrap();
+    let top = crate::outline::children(&doc, root);
+    let (keep, seed) = (top[0], top[1]);
+    let dest = doc.get(seed).as_dict().and_then(|d| d.get(b"Dest").cloned()).unwrap();
+    let headings: Vec<ObjRef> = (0..HEADINGS)
+        .map(|i| {
+            let mut item = Dict::new();
+            item.set(b"Title".to_vec(), Object::String(PdfString::text(&format!("Heading {i}"))));
+            item.set(b"Parent".to_vec(), Object::Ref(root));
+            doc.add(Object::Dict(item))
+        })
+        .collect();
+    let chain: Vec<ObjRef> = (0..CHAIN)
+        .map(|i| {
+            let mut item = Dict::new();
+            item.set(b"Title".to_vec(), Object::String(PdfString::text(&format!("Item {i}"))));
+            item.set(b"Parent".to_vec(), Object::Ref(headings[0]));
+            item.set(b"Dest".to_vec(), dest.clone());
+            doc.add(Object::Dict(item))
+        })
+        .collect();
+    for pair in chain.windows(2) {
+        doc.update_dict(pair[0], |d| d.set(b"Next".to_vec(), Object::Ref(pair[1]))).unwrap();
+    }
+    for &h in &headings {
+        doc.update_dict(h, |d| {
+            d.set(b"First".to_vec(), Object::Ref(chain[0]));
+            d.set(b"Last".to_vec(), Object::Ref(chain[CHAIN - 1]));
+        })
+        .unwrap();
+    }
+    let mut top = vec![keep, seed];
+    top.extend(&headings);
+    crate::outline::relink_and_recount(&mut doc, root, &top).unwrap();
+
+    let started = std::time::Instant::now();
+    delete_pages(&mut doc, &[1]).unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "deleting the page took {took:?}");
+    for d in [&doc, &full_roundtrip(&doc)] {
+        let listed = titles(&bookmarks(d));
+        assert_eq!(listed.first().map(String::as_str), Some("Keep"));
+        assert!(!listed.iter().any(|t| t.contains("Item") || t.contains("Seed")), "a bookmark to the deleted page is still listed");
+    }
+}
+
+#[test]
+fn deleting_the_last_child_page_later_removes_the_kept_heading() {
+    // Deleting A2 keeps "Part" as a heading for its child to A3; deleting A3 next leaves it empty.
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Part", 1).unwrap();
+    add_bookmark(&mut doc, &[1], 0, "Section", 2).unwrap();
+    delete_pages(&mut doc, &[1]).unwrap();
+    assert_eq!(titles(&bookmarks(&doc)), ["Keep", "Part[Section]"]);
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep"]);
+    }
+}
+
+/// Takes the destination off the bookmark titled `title`, as a placeholder bookmark has none.
+fn strip_destination(doc: &mut Document, title: &str) {
+    let item = crate::outline::items(doc)
+        .into_iter()
+        .find(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Title")).and_then(Object::as_string).is_some_and(|t| t.bytes == title.as_bytes()))
+        .unwrap();
+    doc.update_dict(item, |d| {
+        d.remove(b"Dest");
+    })
+    .unwrap();
+}
+
+/// A placeholder bookmark (no destination), and a heading with no destination whose only
+/// child is a placeholder, next to a bookmark to page 2.
+fn doc_with_placeholders() -> Document {
+    let mut doc = doc_a();
+    add_bookmark(&mut doc, &[], 0, "Keep", 0).unwrap();
+    add_bookmark(&mut doc, &[], 1, "Placeholder", 0).unwrap();
+    add_bookmark(&mut doc, &[], 2, "Group", 0).unwrap();
+    add_bookmark(&mut doc, &[2], 0, "Inner", 0).unwrap();
+    add_bookmark(&mut doc, &[], 3, "Second", 1).unwrap();
+    for t in ["Placeholder", "Group", "Inner"] {
+        strip_destination(&mut doc, t);
+    }
+    doc
+}
+
+#[test]
+fn deleting_a_page_keeps_bookmarks_that_never_had_a_destination() {
+    let mut doc = doc_with_placeholders();
+    delete_pages(&mut doc, &[1]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep", "Placeholder", "Group[Inner]"]);
+    }
+}
+
+#[test]
+fn replacing_a_page_keeps_bookmarks_that_never_had_a_destination() {
+    let mut doc = doc_with_placeholders();
+    let src = doc_a();
+    replace_pages(&mut doc, &[1], &src, &[0]).unwrap();
+    for d in [&doc, &full_roundtrip(&doc)] {
+        assert_eq!(titles(&bookmarks(d)), ["Keep", "Placeholder", "Group[Inner]", "Second"]);
+    }
 }
 
 #[test]
@@ -2529,6 +2733,103 @@ fn page_label_limits_refuse_reference_only_cycles_without_rewriting() {
     assert!(crate::page_labels(&d).is_err());
     assert!(crate::number_pages(&mut d, 0, 1, crate::LabelStyle::Decimal, "", 1).is_err());
     assert_eq!(d.modified_objects(), before);
+}
+
+/// Relabeling a subset preserves indirect scalar values, shared objects and both save modes.
+#[test]
+fn number_pages_preserves_indirect_label_style_and_start() {
+    for (indirect_style, indirect_start) in [(true, false), (false, true), (true, true)] {
+        let mut d = doc_a();
+        let style = d.add(Object::name("r"));
+        let style_alias = d.add(Object::Ref(style));
+        let first = d.add(Object::Int(4));
+        let first_alias = d.add(Object::Ref(first));
+        let mut spec = Dict::new();
+        spec.set(b"S".to_vec(), if indirect_style { Object::Ref(style_alias) } else { Object::name("r") });
+        spec.set(b"St".to_vec(), if indirect_start { Object::Ref(first_alias) } else { Object::Int(4) });
+        spec.set(b"P".to_vec(), Object::String(PdfString::text("Sec ")));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(spec)]));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+        let before = crate::page_labels(&d).unwrap();
+        crate::number_pages(&mut d, 0, 0, crate::LabelStyle::Decimal, "", 1).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), ["1", "Sec v", "Sec vi"]);
+        assert_eq!(before, ["Sec iv", "Sec v", "Sec vi"]);
+        assert_eq!(*d.get(style), Object::name("r"), "shared style remains unchanged");
+        assert_eq!(*d.get(first), Object::Int(4), "shared starting number remains unchanged");
+        for saved in [write_incremental(&d, &SaveOptions::default()).unwrap(), write_full(&d, &SaveOptions::default()).unwrap()] {
+            assert_eq!(crate::page_labels(&open(saved)).unwrap(), ["1", "Sec v", "Sec vi"]);
+        }
+    }
+}
+
+/// Scalar reference cycles fail before changing any page-label object.
+#[test]
+fn cyclic_label_style_or_start_is_refused_without_rewriting() {
+    for key in [b"S".as_slice(), b"St".as_slice()] {
+        let mut d = doc_a();
+        let cycle = d.add(Object::Null);
+        d.set(cycle, Object::Ref(cycle));
+        let mut spec = Dict::new();
+        spec.set(b"S".to_vec(), Object::name("r"));
+        spec.set(b"St".to_vec(), Object::Int(4));
+        spec.set(key.to_vec(), Object::Ref(cycle));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(spec)]));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+        let before = d.modified_objects();
+        assert!(crate::page_labels(&d).unwrap_err().to_string().contains("cyclic"));
+        assert!(crate::number_pages(&mut d, 0, 0, crate::LabelStyle::Decimal, "", 1).is_err());
+        assert_eq!(d.modified_objects(), before);
+    }
+}
+
+/// Repeated scalar aliases share one work limit, so a small graph cannot amplify reads.
+#[test]
+fn page_label_scalar_reference_work_is_bounded_before_rewriting() {
+    use pdfcraft_cos::page_labels::{MAX_LABEL_TREE_DEPTH, MAX_LABEL_TREE_WORK};
+    for key in [b"S".as_slice(), b"St".as_slice()] {
+        let mut d = doc_a();
+        let mut scalar = d.add(if key == b"S" { Object::name("r") } else { Object::Int(4) });
+        for _ in 1..MAX_LABEL_TREE_DEPTH {
+            scalar = d.add(Object::Ref(scalar));
+        }
+        let mut spec = Dict::new();
+        spec.set(b"S".to_vec(), Object::name("r"));
+        spec.set(b"St".to_vec(), Object::Int(4));
+        spec.set(key.to_vec(), Object::Ref(scalar));
+        // Each individual chain is valid. Only the total repeated work exceeds the cap.
+        for (count, allowed) in [(2, true), (MAX_LABEL_TREE_WORK / MAX_LABEL_TREE_DEPTH + 1, false)] {
+            let nums = (0..count).flat_map(|_| [Object::Int(0), Object::Dict(spec.clone())]).collect();
+            let mut tree = Dict::new();
+            tree.set(b"Nums".to_vec(), Object::Array(nums));
+            d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Dict(tree))).unwrap();
+            let before = d.modified_objects();
+            if allowed {
+                assert_eq!(crate::page_labels(&d).unwrap(), ["iv", "v", "vi"]);
+            } else {
+                assert!(crate::page_labels(&d).unwrap_err().to_string().contains("too many"));
+                assert!(crate::number_pages(&mut d, 0, 0, crate::LabelStyle::Decimal, "", 1).is_err());
+            }
+            assert_eq!(d.modified_objects(), before, "reading or refusing an edit preserves the object graph");
+        }
+    }
+}
+
+/// The writer stores one indirect label dictionary per range, which the reader charges on top of
+/// the entry itself: every tree the writer accepts must read back, and the next one is refused.
+#[test]
+fn written_label_trees_read_back_at_the_work_boundary() {
+    use crate::{LabelRange, LabelStyle};
+    use pdfcraft_cos::page_labels::MAX_LABEL_TREE_WORK;
+    let widest = (MAX_LABEL_TREE_WORK - 2) / 2;
+    let ranges: Vec<_> = (0..=widest).map(|start| LabelRange { start, style: LabelStyle::None, prefix: String::new(), first: 1 }).collect();
+    let mut d = flat_doc(1);
+    crate::set_page_label_ranges(&mut d, &ranges[..widest]).unwrap();
+    assert!(crate::page_labels(&d).is_ok(), "the widest accepted tree reads back");
+    let before = d.modified_objects();
+    assert!(crate::set_page_label_ranges(&mut d, &ranges).unwrap_err().to_string().contains("too many"));
+    assert_eq!(d.modified_objects(), before, "a refused write changes nothing");
 }
 
 #[test]
