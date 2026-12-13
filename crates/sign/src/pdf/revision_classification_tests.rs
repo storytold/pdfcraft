@@ -439,3 +439,39 @@ fn a_value_many_widgets_inherit_is_compared_once() {
     assert_eq!(verdict, Modification::Allowed(vec![super::kind::FORM_FILL]));
     assert!(compared < WIDGETS as usize, "{compared} comparisons for {WIDGETS} widgets sharing one value");
 }
+
+/// From review: a signature value that many new widgets name, each listed on the page and in the
+/// form, is read once, not once per widget or entry: its `/Contents` can be large. Counted, not
+/// timed.
+#[test]
+fn a_signature_value_many_widgets_name_is_read_once() {
+    const WIDGETS: u32 = 100;
+    let kids: String = (0..WIDGETS).map(|i| format!("{} 0 R ", 10 + i)).collect();
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots []"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+    ]);
+    // The value signs the revision that adds it: its range ends where that revision ends, so
+    // every widget naming it gains a signature and none of the checks stops early. The numbers
+    // are written ten digits wide, so the file is as long whatever they are.
+    let sign = |second_start: usize| {
+        let mut rows = vec![
+            (1, format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{kids}] /SigFlags 3 >> >>")),
+            (3, page(&format!("/Annots [{kids}]"))),
+            (9, format!("<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 0000000001 {second_start:010} 0000000010] /Contents <00> >>")),
+        ];
+        rows.extend(
+            (0..WIDGETS).map(|i| (10 + i, format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T (S{i}) /V 9 0 R /Rect [0 0 0 0] /P 3 0 R >>"))),
+        );
+        signed.clone().revision(&rows.iter().map(|(n, o)| (*n, Row::Obj(0, 0, o))).collect::<Vec<_>>())
+    };
+    let end = sign(0).bytes.len() - 1;
+    let signing = sign(end - 10);
+    super::changes::SIGNED_REVISIONS_READ.with(|n| n.set(0));
+    let verdict = classify_changes(&signing.open(), Some(signed.open()), Some(2));
+    let read = super::changes::SIGNED_REVISIONS_READ.with(std::cell::Cell::get);
+    assert_eq!(verdict, Modification::Allowed(vec![super::kind::SIGNATURE]));
+    assert!(read < WIDGETS as usize, "{read} reads for {WIDGETS} widgets naming one signature value");
+}

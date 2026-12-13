@@ -757,7 +757,8 @@ fn a_widget_whose_value_has_empty_contents_or_an_empty_second_range_is_not_signi
 /// From review on #6771: filling the form changes a field's value. A signed text field whose
 /// `/DA` its widget inherits is rewritten with its value unchanged: a change to how the widget
 /// looks, as the same change on the widget is, so a P=2 certification refuses it and P=3 permits
-/// it as a comment change. Changing the value, with or without `/DA`, stays form fill.
+/// it as a comment change. Changing the value alone stays form fill; changing `/DA` with it is
+/// still a change to how the widget looks, as on a field merged with its widget.
 #[test]
 fn a_parent_fields_default_appearance_changed_without_its_value_is_not_form_fill() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
@@ -790,9 +791,14 @@ fn a_parent_fields_default_appearance_changed_without_its_value_is_not_form_fill
         } else {
             assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::COMMENTS])));
         }
-        for (what, entries) in [("filled", vec![("V", "Bob")]), ("filled and restyled", vec![("V", "Bob"), ("DA", "/Helv 30 Tf 1 0 0 rg")])] {
-            let s = check(&edit_after(&certified, set(entries)));
-            assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "P={p}, {what}");
+        let s = check(&edit_after(&certified, set(vec![("V", "Bob")])));
+        assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::FORM_FILL])), "P={p}, filled");
+        let s = check(&edit_after(&certified, set(vec![("V", "Bob"), ("DA", "/Helv 30 Tf 1 0 0 rg")])));
+        if p == 2 {
+            assert_ne!(s.status, Status::Valid, "filled and restyled: {:?}", s.modification);
+            assert_eq!(s.modification, Modification::Disallowed(vec![kind::COMMENTS]), "filled and restyled");
+        } else {
+            assert_eq!((s.status, s.modification), (Status::Valid, Modification::Allowed(vec![kind::COMMENTS])), "filled and restyled");
         }
     }
 }
