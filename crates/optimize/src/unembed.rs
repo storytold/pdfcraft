@@ -5,9 +5,9 @@
 //! encoding is unembedded. Every other font is listed with the reason it stays:
 //! - Type 3 fonts draw with content streams, and composite fonts reach glyphs by CID, which no
 //!   installed font is guaranteed to share;
-//! - a symbolic font without a standard encoding, and a Type 1 font without one, use the
+//! - a symbolic font without a standard encoding, and any font without one, use the
 //!   program's own built-in encoding, which leaves with the program;
-//! - a symbolic TrueType font reaches glyphs through the program's `cmap` whatever its
+//! - a TrueType font not marked non-symbolic reaches glyphs through the program's `cmap` whatever its
 //!   `/Encoding` says (§9.6.6.4);
 //! - a font whose `/Differences` names a glyph outside the standard Latin character set
 //!   (Annex D) has codes only its program can resolve;
@@ -23,8 +23,8 @@
 //!
 //! The program itself goes on the next full save, once nothing refers to it; one shared with a
 //! font that stays, or referred to by any other entry, is kept, and not counted as freed. Each
-//! program is decoded once per plan, all of them within [`MAX_DECODED`] together. PDF/A and
-//! PDF/X require embedded fonts.
+//! program is decoded once per plan, all of them within [`MAX_DECODED`] together. PDF/A,
+//! PDF/UA and PDF/X require embedded fonts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -96,7 +96,7 @@ impl Refusal {
             Self::Type3 => "a Type 3 font draws its glyphs with content in the file",
             Self::Composite => "a composite font reaches its glyphs by CID, which a substitute need not share",
             Self::SymbolicEncoding => "a symbolic font without a standard encoding uses the program's own encoding",
-            Self::SymbolicTrueType => "a symbolic TrueType font draws through its program's own character map, whatever its /Encoding",
+            Self::SymbolicTrueType => "a TrueType font not marked non-symbolic draws through its program's own character map, whatever its /Encoding",
             Self::ImplicitBaseEncoding => {
                 "it names no standard encoding, as /Encoding or its /BaseEncoding, so its codes start from the program's own"
             }
