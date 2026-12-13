@@ -76,13 +76,10 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     // page the graphics scanner refuses must still copy its text and images, so scan only when a
     // graphic is actually selected.
     let graphic_indexes = indexes(ObjectKind::Graphic);
-    let graphics = if graphic_indexes.is_empty() {
-        Vec::new()
-    } else {
-        crate::graphics::page_graphics(doc, page)?
-    };
+    let graphics = if graphic_indexes.is_empty() { Vec::new() } else { crate::graphics::page_graphics(doc, page)? };
     for index in graphic_indexes {
-        let graphic = graphics.get(index).ok_or_else(|| EditError::Invalid("a selected graphic no longer exists; select the objects again".into()))?;
+        let graphic =
+            graphics.get(index).ok_or_else(|| EditError::Invalid("a selected graphic no longer exists; select the objects again".into()))?;
         keep.extend(graphic.start..graphic.end);
     }
     // Added content owns its stream: everything that stream paints is the item.
