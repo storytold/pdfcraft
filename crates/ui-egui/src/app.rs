@@ -252,6 +252,8 @@ impl PdfCraftApp {
             named_destinations: queue(&host, &wake, "pdfcraft-destinations"),
             #[cfg(not(target_arch = "wasm32"))]
             pending_destinations: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            destination_lookups: 0,
             pinned_jobs: queue(&host, &wake, "pdfcraft-pinned-folders"),
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),

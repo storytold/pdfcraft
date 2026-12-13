@@ -189,10 +189,13 @@ impl PdfCraftApp {
             && let Some((wi, widget)) = f.widgets.iter().enumerate().find(|(_, w)| !w.hidden && w.page.is_some())
         {
             let page = widget.page.unwrap_or(0);
+            let focus = crate::forms_ui::open_focus(f, wi);
             if self.views[i].page_screen_rect(page).is_none() {
+                // Like the moves above, this wins over a named destination still being looked up.
+                self.drop_pending_destination(id);
                 self.views[i].go_to_page(page);
             }
-            self.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(f, wi));
+            self.views[i].session.forms.focus = Some(focus);
         }
     }
 

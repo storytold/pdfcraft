@@ -151,10 +151,14 @@ impl PdfCraftApp {
 
     /// Forget a named destination still being looked up in document `id`, so a later request to
     /// move its view (a link, a script's page, scroll or view history) isn't undone when the
-    /// lookup finishes.
+    /// lookup finishes. Its job is dropped or cancelled too; an answer already in is ignored, as no
+    /// pending lookup matches it.
     pub(crate) fn drop_pending_destination(&mut self, id: DocId) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.pending_destinations.retain(|pending| pending.doc != id);
+        {
+            self.pending_destinations.retain(|pending| pending.doc != id);
+            self.named_destinations.reprioritize(|(doc, _), priority| (*doc != id).then_some(priority));
+        }
         #[cfg(target_arch = "wasm32")]
         let _ = id;
     }
@@ -168,11 +172,13 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let looked_up = name.clone();
-            // One job per document: the latest request replaces one still waiting.
-            self.named_destinations.submit(id, craft::host::queue::Priority::VISIBLE, move |_| {
+            // One lookup per document: the caller dropped the one before (`drop_pending_destination`).
+            self.destination_lookups += 1;
+            let lookup = self.destination_lookups;
+            self.named_destinations.submit((id, lookup), craft::host::queue::Priority::VISIBLE, move |_| {
                 pdfcraft_render::named_destination(bytes, password.as_deref(), &looked_up)
             });
-            self.pending_destinations.push(PendingDestination { doc: id, name, script });
+            self.pending_destinations.push(PendingDestination { doc: id, lookup, name, script });
             None
         }
         #[cfg(target_arch = "wasm32")]
@@ -187,7 +193,7 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_pending_destinations(&mut self) {
         while let Some(done) = self.named_destinations.try_recv() {
-            let Some(at) = self.pending_destinations.iter().position(|pending| pending.doc == done.key) else { continue };
+            let Some(at) = self.pending_destinations.iter().position(|pending| (pending.doc, pending.lookup) == done.key) else { continue };
             let pending = self.pending_destinations.remove(at);
             if let Some(index) = self.views.iter().position(|view| view.id == pending.doc) {
                 self.show_destination_at(index, found_destination(done.result, pending.name), pending.script);
