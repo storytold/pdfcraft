@@ -9,6 +9,7 @@ mod hairlines_form_inherits_width;
 mod hairlines_paths;
 mod hairlines_shared_form;
 mod hairlines_streams;
+mod image_opacity;
 mod printer_marks_accented_label;
 mod printer_marks_bleed_reach;
 mod printer_marks_boxes;
