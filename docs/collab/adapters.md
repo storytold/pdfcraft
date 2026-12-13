@@ -1222,3 +1222,53 @@ body and the sink round-trip.
 
 Next: the pin move when `craft-libs#8139`/`#8201` land, then the page's own room in the web shell
 (the page bridge needs a browser store before `BridgeRoom` can open there).
+
+## Increment 1.35: the page's room in a browser store (2026-12-13)
+
+`BridgeRoom` had no place to live between page loads: the adapter's `Store` is a directory
+(`CURRENT`, `versions/<N>/file.pdf`, `journal.jsonl`, `CABINET`) and a page has no filesystem it
+can call synchronously. The store gained the same state in memory and one portable form, not a
+second protocol:
+
+- `Store::in_memory()` keeps the base, the journal and the cabinet marker in the store value;
+  every method keeps its existing contract whichever backing runs.
+- `Store::snapshot()` writes that state as one JSON value (`{version, epoch, base(base64),
+  journal, cabinet}`); `Store::from_snapshot()` rebuilds a memory store from it and refuses a
+  snapshot that names a version without a base, as the disk path refuses a broken `CURRENT`.
+- `Store::generation()` moves on every write, so a shell persists only what changed.
+- `RoomLoop::open_with(cabinet, file, store, seed)` opens a room over a store a caller already
+  holds (a directory is what `Room::open` keeps doing).
+- `BridgeRoom::set_snapshot_sink`/`persist` hand the shell a snapshot on a pump when the store
+  moved; `SnapshotSink` is the shell's half (`FnMut(&[u8])` implements it), and `pump_at` runs it
+  after the transport, so a journal write and a commit are both on the next frame's store.
+
+The web shell (`apps/pdfcraft-web`):
+
+- `src/store.rs` — one IndexedDB database per room (`pdfcraft-room-<id>`), one record; `load()`
+  reads the snapshot, `save()` writes the next one without blocking a frame, and a refused write
+  is a console warning (the room keeps working in memory and a reload starts from `?file=`).
+- `src/page_room.rs` — `?page-room=<id>` opens the page's own room: the stored snapshot (or, on a
+  first open, `?file=<url>`) seeds `Store`, `open()` assembles `RoomLoop::open_with` →
+  `BridgeRoom` → `PageReplica` and returns the document the window must open; the cabinet comes
+  from the same `?cabinet=`/`#ticket=` parameters and is used by the room itself (`SinkCabinet`
+  over `fetch`, increment 1.34), never by a second window-level `session_save`. No cabinet is a
+  room that edits and persists but refuses a Save with the reason.
+- `src/main.rs` loads the room before the app starts (an early `Wake` reads an egui context slot
+  filled at the first frame), opens the room's document and hands the replica to
+  `PdfCraftApp::attach_page_room`; the app attaches it to the active document on the next tick
+  (increment 1.35's pending attach), so a page without `?page-room=` keeps the single-user path
+  and `?room=` keeps the client path.
+
+Tests: adapter 132/132 — `a_browser_room_reopens_from_its_snapshot_and_never_applies_a_record_twice`
+(reload from the snapshot, join from the journal, commit base ahead of an untruncated journal),
+`the_page_room_commits_its_replica_through_the_later_answer` (Save → `Pending` → answer → the
+cabinet holds the `.pdf` of the room's replica), `the_page_room_hands_the_shell_a_snapshot_only_when_the_room_changed`;
+ui-egui `it` 1748/1748 (9 ignored, `--features collab`), including
+`hosted::a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window`; `pdfcraft-web`
+native 10/10; wasm32 check and clippy of `pdfcraft-web --features collab`.
+
+Limits: the snapshot is the whole room (a base is a whole PDF), so the page's write is the size
+of the document each time the store moved; IndexedDB has no incremental append without a worker
+and a synchronous access handle, which is the next optimisation if page rooms carry big files.
+The page room is one writer on one page — a second tab opening the same `?page-room=` overwrites
+the snapshot rather than joining it (the room's authority for many writers stays the daemon).
