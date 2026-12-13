@@ -357,9 +357,10 @@ fn is_vertical(doc: &Document, font: &Dict) -> bool {
     }
 }
 
-/// What a Type 3 font's `/FontMatrix` does to a glyph beyond the scale the metrics already hold:
-/// its skew and translation, as a matrix on a box in text space per unit of font size. The
-/// renderer applies the whole matrix, so a box from the scale alone can lie beside the glyph a
+/// What a Type 3 font's `/FontMatrix` does to a glyph beyond what the metrics already hold: its
+/// horizontal translation `e` and its `c` skew, as a matrix on a box in text space per unit of
+/// font size. The metrics' vertical extent already carries `b`, `d` and `f`, so they are left
+/// out here: applying them again would reach past the glyph. The renderer applies the whole matrix, so a box from the scale alone can lie beside the glyph a
 /// mark covers. The glyph's own extent stays the metrics' box, not the font's `/FontBBox`, which
 /// can span far more than a glyph (or lie on the other side of the baseline).
 fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
@@ -371,8 +372,8 @@ fn type3_glyph_shift(doc: &Document, font: &Dict) -> Option<Matrix> {
         .map(|v| doc.resolve(v))
         .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()))
         .unwrap_or_default();
-    let &[a, b, c, d, e, f] = matrix.as_slice() else { return None };
-    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, b / a, c / d, 1.0, e, f]))
+    let &[a, _, c, d, e, _] = matrix.as_slice() else { return None };
+    (a != 0.0 && d != 0.0).then(|| Matrix([1.0, 0.0, c / d, 1.0, e, 0.0]))
 }
 
 fn fresh_name(scope: &mut Scope<'_>, xobjects: &Dict) -> Vec<u8> {
