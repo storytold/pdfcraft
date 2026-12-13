@@ -79,8 +79,13 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   top stroke, which a cross's arms stretch at the corners and a faint corner leaves short; a
   bottom stroke a pixel short at a ragged corner is still a stroke. Letters, filled squares, frames and
   cells are kept, a letter against a square leaves both as they are (a stroke no wider than the ragged margin and no taller than the side, standing against it, is taken for the frame's own ragged edge), and a page without squares
-  is read as it is. The page itself is untouched; the square's state (empty or ticked) is not
-  yet reported.
+  is read as it is. A shadowed checkbox (a thick top and right edge with a thin left and
+  bottom, one of the checkbox glyphs a word processor offers) is matched only where its top
+  stroke starts clean: a tapered corner puts the first full-length row inside the stroke,
+  where the test for paper above the top fails, and a right edge thicker than the rim the
+  top's measured stroke sets reads as a glyph the frame runs through; such boxes are read as
+  before, and the glyph is to be matched as a shape of its own in a later change. The page
+  itself is untouched; the square's state (empty or ticked) is not yet reported.
 - **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
   normalization to 300 (only when one of the steps below is on, since they are calibrated for
   it; with all of them off the raster is read exactly as rendered, and a scan at or above 300

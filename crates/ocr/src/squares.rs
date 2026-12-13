@@ -36,6 +36,16 @@
 //! square, with no paper between, leaves both as they are, unless its stroke is no wider than
 //! the ragged margin and no taller than the side, which a scanned frame's own faint outer
 //! column also looks like: that stroke is taken for the frame's edge and goes with it.
+//! A shadowed checkbox, a thick top and right edge with a thin left and bottom (one of the
+//! checkbox glyphs a word processor offers), is matched only where its top stroke starts
+//! clean. Where the top-left corner tapers, the ink runs on the stroke's first rows are
+//! short, the first row long enough to be a top lies two or three rows into the stroke, and
+//! the test for paper above it sees the stroke's own upper rows; where the right edge is
+//! thicker than the rim the top's measured stroke sets (the rows under the run taken for the
+//! top, plus the ragged margin), it is deep ink against the side's middle and reads as a
+//! glyph. Such a box is left as it is and read as before (two of the nine on a reviewer's
+//! scanned form were erased, the rest left whole); the glyph is to be matched as a shape of
+//! its own in a later change.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! squares as they are.
 
