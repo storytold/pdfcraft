@@ -17,6 +17,8 @@ pub(super) struct Arguments {
     pub combine: bool,
     pub new_window: bool,
     pub two_paged: bool,
+    /// `--tool <catalogue id>`: the tool to enter after the files open.
+    pub tool: Option<String>,
     pub version: bool,
     pub help: bool,
 }
@@ -64,6 +66,7 @@ impl Arguments {
                 "--combine" => parsed.combine = true,
                 "--new-window" => parsed.new_window = true,
                 "--two-paged" => parsed.two_paged = true,
+                "--tool" => parsed.tool = args.next(),
                 flag if flag.starts_with("--two-paged=") => {
                     // It has no value: do not consume the following filename on malformed use.
                     log::warn!("{flag}: use --two-paged without a value");
@@ -76,6 +79,30 @@ impl Arguments {
             }
         }
         parsed
+    }
+}
+
+/// Normalize a startup tool that the file-opening branches already handle, so its files are
+/// staged (images) or combined (merge) instead of opened as documents, and a merge launch
+/// forwards to a running PdfCraft through the combine request. `--tool open` with files is
+/// likewise cleared: opening the files is the launch itself. Other tools are kept for
+/// `enter_tool`. Called once in `main`, before the hand-off decision and the `Launch` is
+/// built; `app_creator` must not repeat it.
+pub(super) fn normalize_tool(args: &mut Arguments) {
+    if args.files.is_empty() {
+        return;
+    }
+    match args.tool.as_deref() {
+        Some("images" | "create.images") => {
+            args.create_images = true;
+            args.tool = None;
+        }
+        Some("merge") => {
+            args.combine = true;
+            args.tool = None;
+        }
+        Some("open") => args.tool = None,
+        _ => {}
     }
 }
 
@@ -198,6 +225,50 @@ mod tests {
         assert!(!parsed.may_hand_off());
         let version = parse(&["--two-paged", "--version", "ignored.pdf"]);
         assert!(version.version && version.files.is_empty());
+    }
+
+    #[test]
+    fn normalize_tool_maps_images_merge_and_open_only_with_files() {
+        let mut images = parse(&["--tool", "images", "a.png", "b.png"]);
+        normalize_tool(&mut images);
+        assert!(images.create_images && images.tool.is_none());
+        assert_eq!(images.files, ["a.png", "b.png"]);
+        let mut merge = parse(&["--tool", "merge", "a.pdf"]);
+        normalize_tool(&mut merge);
+        assert!(merge.combine && merge.tool.is_none());
+        let mut open = parse(&["--tool", "open", "a.pdf"]);
+        normalize_tool(&mut open);
+        assert!(open.tool.is_none() && !open.create_images && !open.combine);
+        let mut watermark = parse(&["--tool", "watermark", "a.pdf"]);
+        normalize_tool(&mut watermark);
+        assert_eq!(watermark.tool.as_deref(), Some("watermark"));
+        let mut no_files = parse(&["--tool", "images"]);
+        normalize_tool(&mut no_files);
+        assert_eq!(no_files.tool.as_deref(), Some("images"));
+        assert!(!no_files.create_images);
+    }
+
+    #[test]
+    fn tool_images_stages_images_for_the_dpi_chooser_instead_of_opening_documents() {
+        let mut args = parse(&["--tool", "images", "a.png", "b.png"]);
+        normalize_tool(&mut args);
+        assert!(args.create_images && args.tool.is_none(), "the single normalization in main routes --tool images to staging");
+        let dir = std::env::temp_dir().join(format!("pdfcraft-tool-images-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.pdfcraft.png");
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        std::fs::write(&a, png).unwrap();
+        std::fs::write(&b, png).unwrap();
+        let mut h = shown(test_app());
+        let ctx = h.ctx.clone();
+        h.state_mut().begin_image_import_paths(&ctx, &[a.to_str().unwrap().to_string(), b.to_str().unwrap().to_string()]).unwrap();
+        assert!(h.state().image_import.is_some(), "the images are staged for the DPI chooser");
+        assert!(h.state().views.is_empty(), "no ordinary document opens");
+        h.run_steps(2);
+        assert!(h.state().image_import.is_some());
+        assert!(h.state().views.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

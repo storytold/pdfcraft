@@ -843,3 +843,72 @@ pub struct PdfCraftApp {
 /// Host hook invoked immediately after eframe writes its native window settings.
 #[cfg(target_os = "windows")]
 pub type WindowPlacementSaver = dyn Fn(&mut dyn eframe::Storage);
+
+/// Resolve a catalogue tool name to the group and command (or action) that runs it: a full
+/// command id, an action id such as `edit.watermark.remove`, or the last segment of a command
+/// id such as `watermark`. Group ids and the `open`/`merge`/`sign`/`images` aliases are not
+/// commands and resolve to `None`; [`PdfCraftApp::enter_tool`] handles those itself. The
+/// desktop app uses this to queue a canonical command for a running instance, whose intake
+/// runs commands directly rather than resolving tool names.
+pub fn resolve_tool(tool: &str) -> Option<(&'static str, &'static str)> {
+    if pdfcraft_engine::catalog::group(tool).is_some() {
+        return None;
+    }
+    match tool {
+        "open" | "merge" | "sign" | "images" | "create.images" => return None,
+        _ => {}
+    }
+    pdfcraft_engine::catalog::TOOL_GROUPS.iter().find_map(|g| {
+        g.sections.iter().flat_map(|s| s.items.iter()).find_map(|i| {
+            if i.command == tool {
+                Some((g.id, i.command))
+            } else if let Some(action) = i.actions.iter().find(|a| **a == tool) {
+                Some((g.id, *action))
+            } else if i.command.rsplit('.').next() == Some(tool) {
+                Some((g.id, i.command))
+            } else {
+                None
+            }
+        })
+    })
+}
+
+impl PdfCraftApp {
+    /// Enter the tool `--tool` names: a catalogue group id (`edit`, `organize`, …) selects that
+    /// tool's panel; an item's command (`edit.watermark`, or its last segment, `watermark`)
+    /// selects its group and runs the command, as choosing it in the panel does.
+    pub fn enter_tool(&mut self, ctx: &egui::Context, tool: &str) -> Result<(), String> {
+        if let Some(g) = pdfcraft_engine::catalog::group(tool) {
+            self.select_tool(ctx, g.id);
+            return Ok(());
+        }
+        match tool {
+            "open" => {
+                self.run_command(ctx, "file.open");
+                return Ok(());
+            }
+            "merge" => {
+                self.select_tool(ctx, "combine");
+                return Ok(());
+            }
+            "sign" => {
+                self.select_tool(ctx, "fill_sign");
+                return Ok(());
+            }
+            _ => {}
+        }
+        let Some((group_id, command)) = resolve_tool(tool) else { return Err(format!("unknown tool {tool}")) };
+        self.select_tool(ctx, group_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.pending_opens.iter().any(|p| p.then.is_none()) {
+                if let Some(pending) = self.pending_opens.iter_mut().rev().find(|p| p.then.is_none()) {
+                    pending.then = Some(command);
+                }
+                return Ok(());
+            }
+        }
+        self.run_command(ctx, command);
+        Ok(())
+    }
+}

@@ -487,6 +487,83 @@ fn f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode() {
 /// Check that choosing Edit ▸ Pages ▸ Delete pages in the menu bar asks, and the confirmation
 /// deletes the page once.
 #[test]
+fn enter_tool_defers_watermark_to_a_pending_open() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-defer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("picked.pdf");
+    std::fs::write(&path, fixture(2)).unwrap();
+    let opened = path.to_string_lossy().into_owned();
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path(&opened);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    assert!(!support::dialog_open(&h), "no picker or dialog while the open is pending");
+    assert!(support::shown_notice(&h).is_none(), "no notice while pending: {:?}", support::shown_notice(&h));
+    assert!(support::step_until(&mut h, |h| support::dialog_open(h)), "watermark dialog after the open completes");
+    assert!(h.state().active.is_some(), "the queued file opened");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_tool_defers_watermark_remove_to_a_pending_open() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-defer-remove-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("picked.pdf");
+    std::fs::write(&path, fixture(2)).unwrap();
+    let opened = path.to_string_lossy().into_owned();
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path(&opened);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "edit.watermark.remove").is_ok());
+    assert!(!support::dialog_open(&h), "no picker or dialog while the open is pending");
+    assert!(support::shown_notice(&h).is_none(), "no notice while pending: {:?}", support::shown_notice(&h));
+    assert!(support::step_until(&mut h, |h| support::shown_notice(h).is_some()), "the deferred remove runs after the open and says why it cannot");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"));
+    assert!(!support::dialog_open(&h), "remove does not open the Add watermark dialog");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn enter_tool_does_not_run_when_the_pending_open_fails() {
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path("/nonexistent/pdfcraft-missing-tool-open.pdf");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    h.run_steps(6);
+    assert!(!support::dialog_open(&h), "nothing runs when the queued open fails");
+    assert!(h.state().active.is_none());
+    assert!(h.state().views.is_empty());
+}
+
+#[test]
+fn enter_tool_does_not_run_when_the_picker_is_cancelled() {
+    let mut h = harness_picking(None, |_| {});
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    h.run_steps(4);
+    assert!(!support::dialog_open(&h), "nothing runs when the picker is cancelled");
+    assert!(h.state().active.is_none());
+}
+
+#[test]
+fn left_closed_wins_over_a_deferred_tool_command() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-left-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("picked.pdf");
+    std::fs::write(&path, fixture(2)).unwrap();
+    let opened = path.to_string_lossy().into_owned();
+    let mut h = harness_picking(None, |_| {});
+    h.state_mut().open_path(&opened);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "watermark").is_ok());
+    h.state_mut().set_option(&ctx, "left", "closed").unwrap();
+    assert!(support::step_until(&mut h, |h| support::dialog_open(h)), "the deferred watermark runs after the open");
+    assert_ne!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"), "--left closed leaves the Tools panel closed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_pages_menu_comes_from_the_registry() {
     let mut h = harness();
     support::open_menu(&mut h, "Edit");
@@ -744,4 +821,38 @@ fn command_w_closes_empty_macos_window_but_not_an_empty_windows_window() {
         h.step();
         assert_eq!(close_requested(&h), should_close, "{os:?}: only an empty macOS window should close");
     }
+}
+
+/// `enter_tool` resolves the advertised startup names `open`, `merge` and `sign` (not catalogue
+/// ids), and a matched action runs itself rather than the item's default command: removing a
+/// watermark from a document with none is disabled and says why, where adding one opens the dialog.
+#[test]
+fn enter_tool_maps_advertised_names_and_runs_the_matched_action() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "merge").is_ok(), "merge should resolve to Combine files");
+    h.run_steps(2);
+    assert!(h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("combine") || h.state().combine_showing(), "merge should enter Combine files");
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "sign").is_ok(), "sign should resolve to Fill & Sign");
+    h.run_steps(2);
+    assert!(
+        h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("fill_sign") || h.state().left == pdfcraft_ui_egui::LeftPanel::Tool("certificate"),
+        "sign should enter Fill & Sign"
+    );
+
+    let mut h = harness_picking(None, |_| {});
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "open").is_ok(), "open should resolve instead of unknown tool");
+    h.run_steps(2);
+
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().enter_tool(&ctx, "edit.watermark.remove").is_ok(), "edit.watermark.remove should resolve");
+    h.run_steps(3);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("edit"), "the matched action's group is selected");
+    assert!(!support::dialog_open(&h), "remove should not open the Add watermark dialog");
+    assert!(support::shown_notice(&h).is_some(), "a disabled remove should say why");
 }
