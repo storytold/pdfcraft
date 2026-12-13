@@ -71,7 +71,10 @@ table reconstruction and rotated-line recognition remain unsupported. Reading or
 the existing detector's line analysis; complex layouts can need review. Chinese and Latin
 text comes back word by word: each piece of a line is split at the spaces the recogniser
 reads, and each word is placed by the output columns its letters were read in, so its box is
-approximate along the line. A line wider than about forty times its height is read in pieces
+approximate along the line. The recogniser reads a whole line in one piece and can run two
+words together; a word that runs across a space the detector found is split there again, so
+the labels of a form, each in its own box, come back as the words they are.
+A line wider than about forty times its height is read in pieces
 split at the gaps between words. A line that long used to be
 refused, and the whole page with it; it is now read in pieces split at the gaps between words.
 A single word that is still wider than the recogniser's input is squeezed into that input

@@ -289,10 +289,15 @@ impl Ocr {
                 let words: Vec<[f32; 4]> = line.iter().map(|r| frame.bounds(r.corners().map(|c| [c.x, c.y]))).collect();
                 let word_height = median_height(&words);
                 let mut read = Vec::new();
-                for piece in line_pieces(&words) {
-                    let crop = pad_piece(piece, word_height);
-                    for (text, rect) in ppocr.words(&rgb, width, height, frame, crop, preferred)? {
-                        read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, piece)), "ppocr"));
+                for (box_, held) in line_pieces(&words) {
+                    let crop = pad_piece(box_, word_height);
+                    // The spaces the detector found between its boxes: the model reads the piece
+                    // in one go and can run two words together, so the reading is cut where the
+                    // detector found them apart.
+                    let spaces = gaps(&held, word_height);
+                    let piece = crate::ppocr::Piece { rect: crop, gaps: spaces };
+                    for (text, rect) in ppocr.words(&rgb, width, height, frame, &piece, preferred)? {
+                        read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, box_)), "ppocr"));
                     }
                 }
                 if !read.is_empty() {
@@ -577,25 +582,44 @@ fn pad_piece(piece: [f32; 4], height: f32) -> [f32; 4] {
     [l - along, t - across, r + along, b + across]
 }
 
-/// Gather word boxes into pieces no wider than [`PIECE_ASPECT`] heights. A single word that is
-/// already wider stays one piece, so one long line cannot fail the page.
-fn line_pieces(words: &[[f32; 4]]) -> Vec<[f32; 4]> {
+/// Gather word boxes into pieces no wider than [`PIECE_ASPECT`] heights, each with the words it
+/// holds. A single word that is already wider stays one piece, so one long line cannot fail the
+/// page.
+fn line_pieces(words: &[[f32; 4]]) -> Vec<([f32; 4], Vec<[f32; 4]>)> {
     let union = |a: [f32; 4], b: [f32; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
     let aspect = |r: [f32; 4]| (r[2] - r[0]) / (r[3] - r[1]).max(1.0);
-    let mut pieces = Vec::new();
-    let mut current: Option<[f32; 4]> = None;
+    let mut pieces: Vec<([f32; 4], Vec<[f32; 4]>)> = Vec::new();
     for w in words.iter().copied().filter(|w| w.iter().all(|v| v.is_finite())) {
-        current = Some(match current {
-            Some(c) if aspect(union(c, w)) > PIECE_ASPECT => {
-                pieces.push(c);
-                w
+        match pieces.last_mut() {
+            Some((held, words)) if aspect(union(*held, w)) <= PIECE_ASPECT => {
+                *held = union(*held, w);
+                words.push(w);
             }
-            Some(c) => union(c, w),
-            None => w,
-        });
+            _ => pieces.push((w, vec![w])),
+        }
     }
-    pieces.extend(current);
     pieces
+}
+
+/// How wide a gap between two of the detector's boxes has to be, as a fraction of the line's
+/// word height, before it is a space between two words. A space in text is about a third of a
+/// word's height; narrower than that is a detector that split one word in two, and cutting a
+/// reading there would put a space inside a word.
+const GAP_FRACTION: f32 = 0.2;
+
+/// The spaces between the words the detector found on a line, as `[start, end]` along it. The
+/// boxes are sorted by position first, so the gaps are the ones between neighbours.
+fn gaps(words: &[[f32; 4]], height: f32) -> Vec<[f32; 2]> {
+    let mut sorted: Vec<[f32; 4]> = words.to_vec();
+    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out = Vec::new();
+    for pair in sorted.windows(2) {
+        let (start, end) = (pair[0][2], pair[1][0]);
+        if end > start && end - start >= GAP_FRACTION * height {
+            out.push([start, end]);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -679,6 +703,25 @@ mod tests {
         // A word wholly in the padding keeps its own box rather than none.
         assert_eq!(clip([262.0, 94.0, 270.0, 146.0], line), [262.0, 94.0, 270.0, 146.0]);
         assert_eq!(clip([1.0, 2.0, 3.0, 4.0], None), [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    /// The spaces between the detector's boxes: a gap wide enough to be a space between two
+    /// words, and not the hairline a detector leaves when it splits one word in two.
+    #[test]
+    fn only_a_wide_gap_between_two_boxes_is_a_space() {
+        let box_ = |l: f32, r: f32| [l, 0.0, r, 40.0];
+        // A word height of 40: a space is at least a fifth of it.
+        let height = 40.0;
+        // A wide gap (20 pixels) between two words is a space.
+        assert_eq!(gaps(&[box_(0.0, 100.0), box_(120.0, 200.0)], height), [[100.0, 120.0]]);
+        // A hairline (2 pixels) is a detector that split one word: no space.
+        assert!(gaps(&[box_(0.0, 100.0), box_(102.0, 200.0)], height).is_empty());
+        // Boxes that overlap are not a gap at all.
+        assert!(gaps(&[box_(0.0, 100.0), box_(90.0, 200.0)], height).is_empty());
+        // The boxes arrive in any order; the gaps follow the reading order.
+        assert_eq!(gaps(&[box_(120.0, 200.0), box_(0.0, 100.0)], height), [[100.0, 120.0]]);
+        // Three words, two spaces.
+        assert_eq!(gaps(&[box_(0.0, 100.0), box_(120.0, 200.0), box_(240.0, 300.0)], height), [[100.0, 120.0], [200.0, 240.0]]);
     }
 
     /// Raw dimensions are untrusted (they come from callers, ultimately from documents): zero

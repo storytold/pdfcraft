@@ -7471,6 +7471,30 @@ fn latin_ocr_keeps_french_cedilla_and_grave() {
     assert!(page_texts(&s, id)[0].contains('ç') && page_texts(&s, id)[0].contains('ù'), "{:?}", page_texts(&s, id));
 }
 
+/// A form's labels, each with its own box and its own space on the page, come back as separate
+/// words. The Latin recogniser reads a line in one piece, and the model can run two labels
+/// together; the words the detector found apart are split again where it read them joined.
+#[test]
+fn latin_ocr_keeps_widely_separated_labels_apart() {
+    if !ocr::available_for("fr") {
+        eprintln!("skipped: Latin OCR models not installed");
+        return;
+    }
+    let png = inter_scan(&["Création        Modification        Démolition"], None);
+    let mut s = Session::new();
+    let scan = s.create_from_images(&[("labels.png".into(), png)]).unwrap();
+    let id = s.open("scan.pdf", None, scan, None).unwrap();
+    let found = s.recognize_text(id, &[], ocr::OcrSettings { language: "fr".into(), ..Default::default() }).unwrap();
+    let words: Vec<&str> = found[0].words.iter().map(|w| w.text.as_str()).collect();
+    for label in ["Création", "Modification", "Démolition"] {
+        assert!(words.contains(&label), "missing {label:?} in {words:?}");
+    }
+    // Each label is a word of its own: none of them runs into the next.
+    for word in &words {
+        assert!(!word.contains(' '), "one label per word: {words:?}");
+    }
+}
+
 /// A JPEG scan, the way a photographed page arrives, still keeps the French accents.
 #[test]
 fn latin_ocr_keeps_french_on_a_jpeg_scan() {

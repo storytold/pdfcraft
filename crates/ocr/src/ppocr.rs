@@ -17,6 +17,14 @@ pub(crate) struct PpOcr {
     alphabet: Vec<char>,
 }
 
+/// A piece of a line to read: the crop, and the spaces between the boxes the detector found on
+/// it. The crop is in the line's frame ([start, top, end, bottom] along and across it); a space
+/// is `[start, end]` along it.
+pub(crate) struct Piece {
+    pub rect: [f32; 4],
+    pub gaps: Vec<[f32; 2]>,
+}
+
 impl PpOcr {
     /// Load `model` with its `dictionary`. `classes` is the model's output class count
     /// (CTC blank + one per dictionary line + the appended space); a mismatch means the
@@ -53,26 +61,28 @@ impl PpOcr {
     /// The text in `rect` (page pixels, [left, top, right, bottom]), its words joined by spaces.
     #[cfg(test)]
     pub fn recognize(&self, rgb: &[u8], width: u32, height: u32, rect: [f32; 4], preferred: &str) -> Result<String, OcrError> {
-        Ok(self.words(rgb, width, height, Frame::PAGE, rect, preferred)?.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join(" "))
+        let piece = Piece { rect, gaps: Vec::new() };
+        Ok(self.words(rgb, width, height, Frame::PAGE, &piece, preferred)?.into_iter().map(|(text, _)| text).collect::<Vec<_>>().join(" "))
     }
 
-    /// The words in `rect`, given in `frame`'s coordinates ([start, top, end, bottom] along and
-    /// across its line), each with its box in the same coordinates: from the output column of its
-    /// first letter to the one after its last, across the height of `rect`. Words split where the
-    /// model reads a space, so a piece of a line comes back as the words a second engine finds too.
+    /// The words in `piece`, each with its box in the line's frame: from the output column of its
+    /// first letter to the one after its last, across the height of the piece. Words split where
+    /// the model reads a space, so a piece of a line comes back as the words a second engine finds
+    /// too, and where the detector found a space the model ran together, so they come back apart.
     pub fn words(
         &self,
         rgb: &[u8],
         width: u32,
         height: u32,
         frame: Frame,
-        rect: [f32; 4],
+        piece: &Piece,
         preferred: &str,
     ) -> Result<Vec<(String, [f32; 4])>, OcrError> {
-        let Some(read) = self.scores(rgb, width, height, frame, rect)? else { return Ok(Vec::new()) };
+        let Some(read) = self.scores(rgb, width, height, frame, piece.rect)? else { return Ok(Vec::new()) };
         let letters = decode_steps(&read.values, &self.alphabet, preferred)?;
         let columns = read.values.len() / self.alphabet.len();
-        Ok(word_boxes(split_words(&letters), &read, columns, rect))
+        let words = split_at_gaps(split_words(&letters), &read, columns, &piece.gaps);
+        Ok(word_boxes(words, &read, columns, piece.rect))
     }
 
     /// The model's scores for the crop `rect` (in `frame`'s coordinates), with where the crop lies
@@ -225,45 +235,119 @@ struct Scores {
     tensor_width: usize,
 }
 
+/// A word the model read: its text, the column of its first letter, the column after its last,
+/// and the letters with their columns, so a word that runs across a gap can be cut in two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReadWord {
+    text: String,
+    first: usize,
+    end: usize,
+    letters: Vec<(char, usize)>,
+}
+
 /// Letters into words at the spaces: each word's text, the column of its first letter and the
 /// column after its last.
-fn split_words(letters: &[(char, usize)]) -> Vec<(String, usize, usize)> {
+fn split_words(letters: &[(char, usize)]) -> Vec<ReadWord> {
     let mut words = Vec::new();
-    let mut current: Option<(String, usize, usize)> = None;
+    let mut current: Option<ReadWord> = None;
     for &(c, column) in letters {
         if c.is_whitespace() {
             words.extend(current.take());
             continue;
         }
         match &mut current {
-            Some((text, _, end)) => {
-                text.push(c);
-                *end = column + 1;
+            Some(word) => {
+                word.text.push(c);
+                word.end = column + 1;
+                word.letters.push((c, column));
             }
-            None => current = Some((c.to_string(), column, column + 1)),
+            None => {
+                current = Some(ReadWord { text: c.to_string(), first: column, end: column + 1, letters: vec![(c, column)] });
+            }
         }
     }
     words.extend(current);
     words
 }
 
+/// How many crop pixels one output column covers: the tensor is `tensor_width` wide, its first
+/// `resized` columns the crop scaled to the model's height.
+fn column_width(read: &Scores, columns: usize) -> f32 {
+    read.tensor_width as f32 / columns.max(1) as f32 * read.crop_length / read.resized.max(1) as f32
+}
+
+/// The words that run across a gap between two of the detector's boxes, cut in two at the gap.
+/// The model reads a line in one piece and can run two words together; the detector found them
+/// apart, so the reading is cut where they are apart.
+///
+/// The cut falls at the first letter at or after the gap's start: the gap begins where the
+/// previous word's ink ends, so the letters before it are that word's and the letters after it
+/// are the next one's. A gap that falls outside a word leaves it alone, and a gap the model
+/// already read as a space is between two words, not inside one.
+fn split_at_gaps(words: Vec<ReadWord>, read: &Scores, columns: usize, gaps: &[[f32; 2]]) -> Vec<ReadWord> {
+    if gaps.is_empty() {
+        return words;
+    }
+    let column = column_width(read, columns);
+    let at = |c: usize| read.crop_start + c as f32 * column;
+    let mut out = Vec::with_capacity(words.len());
+    for word in words {
+        let mut cuts: Vec<usize> = Vec::new();
+        for gap in gaps {
+            // The first letter at or after the gap: the word is cut in front of it.
+            let Some(k) = word.letters.iter().position(|(_, c)| at(*c) >= gap[0]) else { continue };
+            if k > 0 {
+                cuts.push(k);
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        out.extend(cut_word(word, &cuts));
+    }
+    out
+}
+
+/// The parts of `word` at the given letter boundaries, in order.
+fn cut_word(word: ReadWord, cuts: &[usize]) -> Vec<ReadWord> {
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    let mut start = 0;
+    for &k in cuts {
+        if k <= start || k >= word.letters.len() {
+            continue;
+        }
+        if let Some(part) = read_word(&word.letters[start..k]) {
+            out.push(part);
+        }
+        start = k;
+    }
+    if let Some(part) = read_word(&word.letters[start..]) {
+        out.push(part);
+    }
+    out
+}
+
+/// A word from its letters: its text, the column of its first letter and the column after its
+/// last.
+fn read_word(letters: &[(char, usize)]) -> Option<ReadWord> {
+    let (first, last) = (letters.first()?, letters.last()?);
+    Some(ReadWord { text: letters.iter().map(|(c, _)| *c).collect(), first: first.1, end: last.1 + 1, letters: letters.to_vec() })
+}
+
 /// Each word's box: its columns mapped back through the crop, within `rect` (along the line). The
 /// model fires a letter a column early or late, so the first word starts at `rect`'s start and
 /// the last ends at its end, where the detector measured the ink.
-fn word_boxes(words: Vec<(String, usize, usize)>, read: &Scores, columns: usize, rect: [f32; 4]) -> Vec<(String, [f32; 4])> {
+fn word_boxes(words: Vec<ReadWord>, read: &Scores, columns: usize, rect: [f32; 4]) -> Vec<(String, [f32; 4])> {
     let [left, top, right, bottom] = rect;
-    // One output column covers this many crop pixels: the tensor is `tensor_width` wide, its first
-    // `resized` columns the crop scaled to the model's height.
-    let column = read.tensor_width as f32 / columns.max(1) as f32 * read.crop_length / read.resized.max(1) as f32;
+    let column = column_width(read, columns);
     let at = |c: usize| (read.crop_start + c as f32 * column).clamp(left, right);
     let last = words.len().saturating_sub(1);
     words
         .into_iter()
         .enumerate()
-        .map(|(i, (text, first, end))| {
-            let x0 = if i == 0 { left } else { at(first) };
-            let x1 = if i == last { right } else { at(end).max(x0) };
-            (text, [x0, top, x1, bottom])
+        .map(|(i, word)| {
+            let x0 = if i == 0 { left } else { at(word.first) };
+            let x1 = if i == last { right } else { at(word.end).max(x0) };
+            (word.text, [x0, top, x1, bottom])
         })
         .collect()
 }
@@ -408,7 +492,7 @@ mod tests {
         }
         let letters = decode_steps(&scores, &alphabet, "").unwrap();
         let words = split_words(&letters);
-        assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["ab", "ba", "a"]);
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["ab", "ba", "a"]);
         let read = Scores { values: scores, crop_start: 100.0, crop_length: 260.0, resized: 260, tensor_width: 260 };
         let rect = [100.0, 10.0, 360.0, 30.0];
         let boxes = word_boxes(words, &read, classes.len(), rect);
@@ -422,6 +506,43 @@ mod tests {
             assert!(b[0] < b[2] && b[0] >= rect[0] && b[2] <= rect[2], "{text}: {b:?}");
             assert_eq!((b[1], b[3]), (rect[1], rect[3]), "{text} spans the piece's height");
         }
+    }
+
+    /// A word that runs across a gap between two of the detector's boxes is cut in two there: the
+    /// model reads a line in one piece and can run two words together, and the words the detector
+    /// found apart come back apart. The cut falls at the first letter at or after the gap's start,
+    /// where the previous word's ink ended. A gap outside the word leaves it alone, and a gap the
+    /// model already read as a space is between two words, not inside one.
+    #[test]
+    fn a_word_that_runs_across_a_gap_is_cut_in_two() {
+        // One column per letter, ten letters, the crop from 100 to 210: a column is 11 pixels.
+        let alphabet = ['\0', 'a', 'b', 'c'];
+        let classes = [1, 2, 3, 1, 2, 3, 1, 2, 3, 1];
+        let mut scores = Vec::new();
+        for class in classes {
+            let mut row = [0.0; 4];
+            row[class] = 1.0;
+            scores.extend(row);
+        }
+        let letters = decode_steps(&scores, &alphabet, "").unwrap();
+        let words = split_words(&letters);
+        assert_eq!(words.len(), 1, "the model read one word: {words:?}");
+        let read = Scores { values: scores, crop_start: 100.0, crop_length: 110.0, resized: 110, tensor_width: 110 };
+        // A gap that starts at the fourth letter's column (144): the cut is in front of it.
+        let gap = [[144.0, 175.0]];
+        let cut = split_at_gaps(words, &read, classes.len(), &gap);
+        assert_eq!(cut.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["abca", "bcabca"], "{cut:?}");
+        // The parts keep their columns, so their boxes follow the letters.
+        assert_eq!(cut[0].first, 0);
+        assert_eq!(cut[1].first, 4);
+        // A gap before the word or after it leaves it whole.
+        for outside in [[0.0, 20.0], [300.0, 320.0]] {
+            let whole = split_at_gaps(split_words(&letters), &read, classes.len(), &[outside]);
+            assert_eq!(whole.len(), 1, "{outside:?} leaves the word alone: {whole:?}");
+        }
+        // Two gaps cut the word in three.
+        let two = split_at_gaps(split_words(&letters), &read, classes.len(), &[[122.0, 130.0], [166.0, 174.0]]);
+        assert_eq!(two.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["ab", "cabc", "abca"], "{two:?}");
     }
 
     /// The model accepts a crop that used to be refused, including one exactly at the old limit.
