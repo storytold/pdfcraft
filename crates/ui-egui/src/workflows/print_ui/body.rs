@@ -457,10 +457,12 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
 
 /// Color Handling: leave colour to the printer, or convert the pictures into an installed printer
 /// profile with a rendering intent and black point compensation. The browser sets colour itself,
-/// and the web build lists no profiles, so neither shows the rows.
+/// and the web build lists no profiles, so neither shows the rows. Save as PDF has no printer, so
+/// no profile to convert into either.
 fn colour_rows(d: &PrintDraft) -> Vec<Param> {
     let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
-    let Some(profiles) = d.colour_profiles.as_ref().filter(|_| !browser && !cfg!(target_arch = "wasm32")) else { return Vec::new() };
+    let offered = !browser && d.printer.is_some() && !cfg!(target_arch = "wasm32");
+    let Some(profiles) = d.colour_profiles.as_ref().filter(|_| offered) else { return Vec::new() };
     let mut choices = vec![(PRINTER_COLOUR.to_owned(), lbl(tl!("Printer manages colors")))];
     choices.extend(profiles.iter().map(|p| (p.path.to_string_lossy().into_owned(), lbl(&p.name))));
     // A profile chosen before that is no longer installed still names itself.

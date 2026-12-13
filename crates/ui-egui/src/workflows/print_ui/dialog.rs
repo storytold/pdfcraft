@@ -242,6 +242,9 @@ impl PdfCraftApp {
         if printer_changed {
             d.show_driver_options = false;
             d.driver_error = None;
+            // A profile describes one printer's colour: the next printer, or a saved PDF, keeps
+            // none of it.
+            d.choose_colour_profile(None);
             // What this printer was last printed with (#2001).
             d.apply_setup();
             d.reset_unoverridden_custom_paper();

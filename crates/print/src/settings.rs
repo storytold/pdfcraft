@@ -206,9 +206,11 @@ impl Default for Raster {
 /// Whether a print asked to be `grayscale` needs the printer's driver to print in grayscale.
 /// Not when the pages go as grey pictures (`raster` with [`Raster::grayscale`]): they are grey
 /// already, so a driver that keeps no grayscale setting (Microsoft Print to PDF, many inkjets)
-/// still prints them instead of the job being refused (#5806).
+/// still prints them instead of the job being refused (#5806). Pictures converted into a printer
+/// profile ([`Raster::colour`]) don't count: the conversion can make a grey's channels unequal, so
+/// the driver is asked for grayscale too.
 pub fn driver_needs_grayscale(grayscale: bool, raster: Option<&Raster>) -> bool {
-    grayscale && !raster.is_some_and(|r| r.grayscale)
+    grayscale && !raster.is_some_and(|r| r.grayscale && r.colour.is_none())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

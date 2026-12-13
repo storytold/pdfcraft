@@ -889,6 +889,23 @@ mod tests {
         assert!(own.settings(1, &[]).unwrap().raster.is_some_and(|r| r.colour.is_none()), "still prints as image, without the profile");
     }
 
+    /// #6852: grayscale printed through a profile is converted after it is made grey, so the driver
+    /// is asked for grey as well; grey pictures without a profile stay neutral on their own.
+    #[test]
+    fn grayscale_through_a_profile_still_asks_the_driver_for_grey() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wide = tmp.path().join("wide.icc");
+        std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+        let mut draft = PrintDraft { grayscale: true, ..PrintDraft::default() };
+        draft.choose_colour_profile(Some(&wide));
+        let raster = draft.settings(1, &[]).unwrap().raster.expect("a profile prints as image");
+        assert!(raster.grayscale && print::driver_needs_grayscale(true, Some(&raster)));
+        draft.choose_colour_profile(None);
+        draft.as_image = true;
+        let raster = draft.settings(1, &[]).unwrap().raster.expect("as image");
+        assert!(!print::driver_needs_grayscale(true, Some(&raster)), "grey pictures need no driver setting");
+    }
+
     /// #6852: the dialog's Color handling, Rendering intent and Black point compensation rows
     /// reach the draft, and a profile shows Print as image ticked without changing the user's own box.
     #[test]
@@ -898,10 +915,12 @@ mod tests {
         let wide = dir.join("wide.icc");
         std::fs::write(&wide, craft_cms::Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
         let listed = print::colour::installed_profiles_in(std::slice::from_ref(&dir));
-        let mut draft = PrintDraft { colour_profiles: Some(listed), ..PrintDraft::default() };
+        let mut draft = PrintDraft { colour_profiles: Some(listed), printer: Some("Office".into()), ..PrintDraft::default() };
         let rows = |d: &PrintDraft| body::build(d, &[(612.0, 792.0)], crate::units::Unit::Inches, false, false);
         let keys = |d: &PrintDraft| rows(d).into_iter().flat_map(|s| s.params).filter(|p| p.shown).map(|p| p.key).collect::<Vec<_>>();
         assert!(keys(&draft).iter().any(|k| k == "colour"), "Color handling is offered");
+        let to_pdf = PrintDraft { printer: None, ..draft.clone() };
+        assert!(!keys(&to_pdf).iter().any(|k| k == "colour"), "Save as PDF has no printer profile to offer");
 
         let mut fields = body::fields_from_draft(&draft);
         assert_eq!(fields.text("colour"), Some("printer"));
