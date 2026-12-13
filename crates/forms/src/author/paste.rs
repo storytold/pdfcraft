@@ -22,6 +22,35 @@ const MAX_ACTION_DEPTH: usize = 32;
 /// How many actions one paste looks at, in all.
 const MAX_ACTIONS: usize = 256;
 
+/// The push-button bit of a button field's `/Ff` (ISO 32000-2 Table 229).
+const PUSH_BUTTON: i64 = 1 << 16;
+
+/// How many bytes of actions one paste copies, in all: an action with a large string that a
+/// chain lists many times would otherwise be copied once per listing.
+const MAX_ACTION_BYTES: usize = 4 << 20;
+
+/// About how many bytes `o` takes as copied; nesting past the depth limit counts as the whole
+/// budget.
+fn weigh(o: &Object, depth: usize) -> usize {
+    if depth > MAX_ACTION_DEPTH {
+        return MAX_ACTION_BYTES;
+    }
+    let own = match o {
+        Object::String(s) => s.bytes.len(),
+        Object::Array(a) => a.iter().fold(0usize, |n, e| n.saturating_add(weigh(e, depth + 1))),
+        Object::Dict(d) => return weigh_dict(d, depth),
+        other => other.as_name().map_or(0, <[u8]>::len),
+    };
+    own.saturating_add(16)
+}
+
+fn weigh_dict(d: &Dict, depth: usize) -> usize {
+    // An action's `/Next` is weighed when it is visited.
+    d.iter()
+        .filter(|(k, _)| depth > 0 || k.as_slice() != b"Next")
+        .fold(16usize, |n, (k, v)| n.saturating_add(k.len()).saturating_add(weigh(v, depth + 1)))
+}
+
 /// Actions that act on an object of their own document by reference (a thread, a 3D view, an
 /// annotation, a layer, a document part). In another document they would act on nothing, or on
 /// something else.
@@ -178,15 +207,22 @@ impl Bundle {
 /// A variable-text field takes the form's default appearance and alignment along when it has
 /// none of its own (ISO 32000-2 §12.7.4.3): the target form's may differ.
 fn form_defaults(src: &Document, field: &mut Dict) {
-    if !matches!(field.name(b"FT"), Some(b"Tx" | b"Ch")) {
+    let text = matches!(field.name(b"FT"), Some(b"Tx" | b"Ch"));
+    let button = field.name(b"FT") == Some(&b"Btn"[..]) && field.get(b"Ff").and_then(Object::as_int).is_some_and(|f| f & PUSH_BUTTON != 0);
+    if !text && !button {
         return;
     }
-    let Some(af) = crate::acroform(src) else { return };
-    for key in [&b"DA"[..], b"Q"] {
-        if !field.contains(key)
-            && let Some(v) = af.get(key)
-        {
-            field.set(key.to_vec(), (*src.resolve(v)).clone());
+    let af = crate::acroform(src);
+    let keys: &[&[u8]] = if text { &[b"DA", b"Q"] } else { &[b"DA"] };
+    for key in keys {
+        if field.contains(key) {
+            continue;
+        }
+        match af.as_ref().and_then(|af| af.get(key)) {
+            Some(v) => field.set(key.to_vec(), (*src.resolve(v)).clone()),
+            // Left out, the target form's own would apply: alignment is written as left then.
+            None if *key == b"Q" => field.set(key.to_vec(), Object::Int(0)),
+            None => {}
         }
     }
 }
@@ -213,13 +249,15 @@ struct Detach<'a> {
     renamed: (&'a str, &'a str),
     /// Actions still to look at; a chain whose `/Next` lists one action many times stops here.
     budget: usize,
+    /// Bytes of actions still to copy.
+    bytes: usize,
     /// Chains cut: an action left out, with those after it.
     dropped: usize,
 }
 
 impl<'a> Detach<'a> {
     fn new(src: &'a Document, all: &[Field], renamed: (&'a str, &'a str)) -> Self {
-        Detach { src, names: field_names(all), renamed, budget: MAX_ACTIONS, dropped: 0 }
+        Detach { src, names: field_names(all), renamed, budget: MAX_ACTIONS, bytes: MAX_ACTION_BYTES, dropped: 0 }
     }
 
     /// `d`'s `/A` and `/AA` as they can go into another document ([`Self::detached`]).
@@ -260,7 +298,14 @@ impl<'a> Detach<'a> {
             return (!out.is_empty()).then_some(Object::Array(out));
         }
         let action = held.as_dict()?;
-        let s = action.name(b"S");
+        let cost = weigh_dict(action, 0);
+        if cost > self.bytes {
+            self.dropped += 1;
+            return None;
+        }
+        self.bytes -= cost;
+        let kind = action.get(b"S").and_then(|o| src.resolve(o).as_name().map(<[u8]>::to_vec));
+        let s = kind.as_deref();
         if s.is_some_and(|s| BOUND_ACTIONS.contains(&s)) || (s == Some(b"GoTo") && goes_to_page(src, action)) {
             self.dropped += 1;
             return None;

@@ -25,7 +25,14 @@ fn setup() -> (Document, ObjRef, ObjRef) {
 }
 
 fn detach<'a>(doc: &'a Document, field: ObjRef) -> Detach<'a> {
-    Detach { src: doc, names: HashMap::from([(field, "total".to_string())]), renamed: ("total", "total"), budget: MAX_ACTIONS, dropped: 0 }
+    Detach {
+        src: doc,
+        names: HashMap::from([(field, "total".to_string())]),
+        renamed: ("total", "total"),
+        budget: MAX_ACTIONS,
+        bytes: MAX_ACTION_BYTES,
+        dropped: 0,
+    }
 }
 
 #[test]
@@ -254,4 +261,55 @@ fn a_bad_token_before_the_font_does_not_hide_it() {
         d.set(b"DA".to_vec(), PdfString::literal(da.to_vec()));
         assert_eq!(da_font(&d), Some(b"F1".to_vec()), "{}", da.escape_ascii());
     }
+}
+
+#[test]
+fn a_large_action_listed_many_times_is_copied_within_the_byte_budget() {
+    let (mut doc, field, _) = setup();
+    let big = doc.add(Dict::new());
+    let script = Object::String(PdfString { bytes: vec![b'x'; 1 << 20], hex: false });
+    doc.set(big, action(&[("S", s("JavaScript")), ("JS", script), ("Next", Object::Array(vec![Object::Ref(big); 200]))]));
+    let mut cx = detach(&doc, field);
+    let out = cx.detached(&Object::Ref(big), 0).unwrap();
+    let total = weigh(&out, 0);
+    assert!(total <= MAX_ACTION_BYTES, "copied {total} bytes against a budget of {MAX_ACTION_BYTES}");
+    assert!(cx.dropped > 0, "the listings past the budget are cut");
+}
+
+#[test]
+fn a_field_with_no_alignment_of_its_own_or_its_form_is_pasted_left_aligned() {
+    let doc = Document::new_empty();
+    let mut field = Dict::new();
+    field.set(b"FT".to_vec(), s("Tx"));
+    form_defaults(&doc, &mut field);
+    assert_eq!(field.get(b"Q").and_then(Object::as_int), Some(0));
+    let mut centred = Dict::new();
+    centred.set(b"FT".to_vec(), s("Tx"));
+    centred.set(b"Q".to_vec(), Object::Int(1));
+    form_defaults(&doc, &mut centred);
+    assert_eq!(centred.get(b"Q").and_then(Object::as_int), Some(1), "its own alignment stays");
+}
+
+#[test]
+fn a_push_button_takes_no_alignment_and_a_text_field_takes_one() {
+    let doc = Document::new_empty();
+    let mut button = Dict::new();
+    button.set(b"FT".to_vec(), s("Btn"));
+    button.set(b"Ff".to_vec(), Object::Int(PUSH_BUTTON));
+    form_defaults(&doc, &mut button);
+    assert!(!button.contains(b"Q"), "alignment is for variable text");
+    let mut check = Dict::new();
+    check.set(b"FT".to_vec(), s("Btn"));
+    form_defaults(&doc, &mut check);
+    assert!(!check.contains(b"Q") && !check.contains(b"DA"), "a check box has neither");
+}
+
+#[test]
+fn an_indirect_action_type_is_read_as_the_direct_one_is() {
+    let (mut doc, field, page) = setup();
+    let kind = doc.add(Object::name("GoTo"));
+    let goto = action(&[("S", Object::Ref(kind)), ("D", Object::Array(vec![Object::Ref(page), s("Fit")]))]);
+    let mut cx = detach(&doc, field);
+    assert!(cx.detached(&goto, 0).is_none(), "a go-to a page of the source is left out");
+    assert_eq!(cx.dropped, 1);
 }
