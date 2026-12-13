@@ -102,12 +102,15 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   a word height and its arms as thick as two strokes, is a cross still, told by two runs of
   ink spanning the inside, one down each diagonal, each a diagonal stroke still a quarter of
   the way out from the crossing, at least two steps and more than the ragged margin in pixels
-  (a K's arms meet at its upright stem; the curves of a 9 pt digit in a tight frame of 14 to
-  21 px have no quarter that far): the probes
+  (the curves of a 9 pt digit in a tight frame of 14 to 21 px have no quarter that far), and
+  the inside drawn in diagonal strokes, no more than 75 % of its ink on upright runs (a bold K's
+  arms pass the probes from its stem; its inside is 82 % upright, a typed X's at most 56 % on
+  the SD2 boxes): the probes
   of the top's thickness that run down the arms are left out, a side the X joins on the middle
   row is measured by its median over the rows between the strokes, and the ink past the frame within
-  that fifth, a side longer than the other by it, a label's letter beside the serifs' rows and
-  an inside up to two thirds ink are allowed, the erasure reaching as far; a glyph flush
+  that fifth, a side longer than the other by it, ink no wider than that fifth beside the
+  serifs' rows and an inside up to 65 % ink are allowed, the erasure reaching that far and the
+  ragged margin past it; a glyph flush
   against a crossed square over its middle rows still leaves both (a mark no wider than that
   fifth, flush on the serifs' rows, goes with the frame). The page
   itself is untouched; the square's state (empty or ticked) is not yet reported.

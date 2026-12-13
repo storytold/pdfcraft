@@ -73,13 +73,15 @@
 //! still a diagonal stroke a quarter of the way out from the crossing, at least two steps and
 //! more than the ragged margin in pixels ([`Page::crossed`]),
 //! which no glyph but an X has, whatever the upright share of its serifs (a K's arms meet at
-//! its stem, which is upright that far out). Over a crossed square the ink past the frame
+//! its stem, which is upright that far out; a bold K's arms pass the probes, and its inside,
+//! mostly upright, is no cross's). Over a crossed square the ink past the frame
 //! within [`CROSS_REACH`] of it (the serifs above, below or beside), a side running longer
 //! than the other by that reach, the paper beside counted over the rows between the serifs,
 //! and an inside up to [`INSIDE_INK_CROSSED`] ink are allowed, and the erasure reaches that
-//! far. A glyph flush against a crossed square's side over the middle rows is a neighbour at no
-//! spacing still, and leaves both as they are; ink no wider than the reach flush against the
-//! side on the serifs' rows (a serif, or a mark the size of one) goes with the frame.
+//! far and the ragged margin past it, as far as the overhang may run. A glyph flush against
+//! a crossed square's side over the middle rows is a neighbour at no spacing still, and
+//! leaves both as they are; ink no wider than the reach flush against the side on the
+//! serifs' rows (a serif, or a mark the size of one) goes with the frame.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! squares as they are.
 
@@ -106,6 +108,12 @@ const INSIDE_INK_MAX: usize = 50;
 /// 6 px stroke (NIST Special Database 2 at 300 dpi, three boxes), where a plain cross is a
 /// quarter.
 const INSIDE_INK_CROSSED: usize = 65;
+/// The most of a crossed square's inside ink that may lie on upright runs, in percent, by
+/// [`Page::strokes`]: a typed X is drawn in diagonal strokes (43 to 56 % upright on the 45
+/// crossed NIST SD2 boxes, the 1:1 slants reading a bold arm's rows as often as its slope), a
+/// bold K is a stem and two thin arms (82 % on the review's K, whose arm root passes the arm
+/// probes; 69 % on the 5 px K, which its stem's run keeps). Measured Dec 13, 2026.
+const UPRIGHT_CROSS_MAX: usize = 75;
 /// How far a cross drawn over a checkbox reaches past its frame, in word heights: a typed
 /// serif X's serifs stand 1 to 6 px past a 34 to 45 px frame beside 32 to 37 px words (NIST
 /// Special Database 2 at 300 dpi, nine boxes), a fifth of a word height at most.
@@ -288,7 +296,7 @@ pub(crate) struct Square {
     pub thick: usize,
     /// The margin around the square within which ink joined to the frame is the square's: a
     /// ragged edge or a tick's tail within `thick` + [`RAGGED`], a cross's serifs within its
-    /// reach.
+    /// reach plus [`RAGGED`], as far as an overhang may run ([`Page::overhang`]).
     pub margin: usize,
     /// Whether a cross drawn over the frame ([`Page::crossed`]) is what made the square a
     /// checkbox: it failed a test for what stands outside it, or for the ink inside, by no
@@ -451,6 +459,8 @@ impl Page<'_> {
     /// 28 to 33 % on diagonals (NIST Special Database 2 at 300 dpi, two boxes), which the
     /// shares alone read as a glyph.
     fn frames_a_glyph(&self, square: &Square, joined: &Joined) -> bool {
+        // A square the eraser found crossed is no glyph's frame: a shortcut past the shares,
+        // which `self.crossed` below would end the same way.
         if joined.escaped || square.crossed {
             return false;
         }
@@ -596,14 +606,22 @@ impl Page<'_> {
 
     /// Whether a cross is drawn over the square: two strokes crossing inside it, each running
     /// from one side to the other on a slope between two columns a row and two rows a column
-    /// ([`ARM_SLOPES`]). At the crossing, a pixel in the middle half of the inside's rows, a run
+    /// ([`ARM_SLOPES`]). At the crossing, a pixel in the middle three fifths of the inside's rows
+    /// (an X typed low in its box, 20 rows of a 30 row inside on SD2, crosses two thirds of the
+    /// way down), a run
     /// of ink down one slope and a run down the other each span the inside past the strokes
     /// (a run through an arm goes on through the strokes the arm is drawn to, and the serifs
     /// past them), and each arm is still a diagonal stroke inside the rim (longer along its
     /// slope than along the row or the column) a quarter of that span out from the pixel both
     /// ways, at least two steps and more than [`RAGGED`] pixels out, so that a probe landing on
     /// the frame's own stroke, on a stem flush with it, in a filled area or in the crossing's
-    /// own blob counts for no arm, and a slope whose quarter span is shorter is no cross. A glyph with
+    /// own blob counts for no arm, and a slope whose quarter span is shorter is no cross. Then
+    /// the inside's ink must be drawn in diagonal strokes, no more than [`UPRIGHT_CROSS_MAX`] of
+    /// it on upright runs: the arm probes pass on the review's bold K, whose 10 px stem one probe
+    /// lands in (the slope through the stem runs on into an arm), and no local run near a
+    /// crossing tells that stem from the blob a bold typed X makes in a small box (on SD2 a
+    /// column through the crossing runs 15 to 20 px of 18 to 28 rows), where the whole inside
+    /// does (43 to 56 % upright against 82 %). A glyph with
     /// one diagonal (an N, a Z, a 4, a 7) has such a run down one slope only; a V's, an A's or
     /// an M's strokes meet at the top or the bottom, not in the middle; a Y's legs meet above
     /// its stem, so the run on through either is the stem's width; a K's legs meet at its stem,
@@ -620,6 +638,7 @@ impl Page<'_> {
         let (w, h) = (square.x1 - square.x0, square.y1 - square.y0);
         let (inner_w, inner_h) = (w.saturating_sub(2 * square.thick), h.saturating_sub(2 * square.thick));
         let cap = w.max(h);
+        let rows = square.y0 + rim..square.y1.saturating_sub(rim);
         // How many steps down a slope span the inside.
         let span = |dx: usize, dy: usize| (inner_w / dx).min(inner_h / dy);
         let at = |x: usize, y: usize, k: isize, dx: isize, dy: isize| x.checked_add_signed(k * dx).zip(y.checked_add_signed(k * dy));
@@ -660,11 +679,24 @@ impl Page<'_> {
                     && on(-(out as isize))
             })
         };
-        let rows = square.y0 + rim..square.y1.saturating_sub(rim);
-        let middle = rows.start + rows.len() / 4..rows.end - rows.len() / 4;
-        middle
+        // The middle three fifths: the crossing of an X typed low in its box (20 rows of a 30
+        // row inside on SD2) lies two thirds of the way down.
+        let middle = rows.start + rows.len() / 5..rows.end - rows.len() / 5;
+        let crossing = middle
             .flat_map(|y| (square.x0 + rim..square.x1.saturating_sub(rim)).map(move |x| (x, y)))
-            .any(|(x, y)| self.ink(x, y) && arm(x, y, 1) && arm(x, y, -1))
+            .any(|(x, y)| self.ink(x, y) && arm(x, y, 1) && arm(x, y, -1));
+        if !crossing {
+            return false;
+        }
+        // A cross is drawn in diagonal strokes; a glyph whose arms pass the probes is not (the
+        // review's bold K: its arms meet at a 10 px stem, the slope through the stem runs on
+        // into an arm, so the probe in the stem reads as a diagonal stroke, as every local run
+        // near the crossing of a bold typed X also does). The inside's ink decides, by the
+        // stroke classifier of the glyph test ([`UPRIGHT_CROSS_MAX`]).
+        let inside: Vec<(usize, usize)> =
+            rows.flat_map(|y| (square.x0 + rim..square.x1.saturating_sub(rim)).map(move |x| (x, y))).filter(|&(x, y)| self.ink(x, y)).collect();
+        let (_, upright) = self.strokes(&inside, cap);
+        upright * 100 <= inside.len() * UPRIGHT_CROSS_MAX
     }
 
     /// Whether what stands past row `edge` of a square (above it when `up`, below it
@@ -790,7 +822,10 @@ impl Page<'_> {
         // the stroke; it is left out, and a top with no probe short of the cap is thicker than
         // any checkbox's.
         let probes = (x0 + len / 5..x1 - len / 5).map(|x| self.ink_down(x, top, cap)).filter(|&d| d < cap);
-        let thick = median(probes)?;
+        // A walked-to top row is ink over [`STROKE_ROW`] of the run, not all of it, and the
+        // probes under two wide serifs are left out, so the probes left may stand on its gaps
+        // and read nothing; a thickness of nothing is no stroke.
+        let thick = median(probes).filter(|&t| t >= 1)?;
         if thick > limits.max_thick {
             return None;
         }
@@ -933,7 +968,10 @@ impl Page<'_> {
         if !crossed_only {
             return Some(square);
         }
-        self.crossed(&square).then_some(Square { margin: square.margin.max(limits.reach), crossed: true, ..square })
+        // The margin reaches as far as an overhang may run, the reach plus the ragged margin
+        // ([`Page::overhang`]): a serif hanging past the margin would lead the ink joined to
+        // the frame out of it, and the erasure would stop at the frame (from the review).
+        self.crossed(&square).then_some(Square { margin: square.margin.max(limits.reach + RAGGED), crossed: true, ..square })
     }
 
     /// The pixels a checkbox's erasure paints, with the grey each takes: the square's outline
@@ -1673,19 +1711,37 @@ mod tests {
     /// 300 dpi: 34 to 45 px boxes with 4 to 6 px strokes, the X's serifs 10 to 14 px wide over
     /// 3 to 6 rows flush under the top stroke and over the bottom one, its arms 6 to 11 px
     /// thick, filling 49 to 63 % of the inside). Drawn at the fixtures' scale: a 36 px box with
-    /// a 4 px stroke, a 26 × 30 X with 8 × 3 serifs and 7 px arms, 54 % of the inside. The
+    /// a 4 px stroke, a 26 × 30 X with 8 × 3 serifs and 8 px arms, 54 % of the inside. The
     /// probes under the serifs run down the arms to the cap and are left out, so the top reads
     /// 4 px (at d37af3b8b they were counted and the top read 11 px, over the limit); the inside
-    /// is over [`INSIDE_INK_MAX`] but under [`INSIDE_INK_CROSSED`], and the X is a cross
-    /// (`Page::crossed`), so the square goes, X and all, and the label at letter spacing stays.
+    /// is over [`INSIDE_INK_MAX`] but under [`INSIDE_INK_CROSSED`] (at 50 the box would be no
+    /// checkbox), and the X is a cross (`Page::crossed`), so the square goes, X and all, and the
+    /// label at letter spacing stays.
     #[test]
     fn a_typed_serif_x_flush_with_the_frame_goes_with_it() {
         let mut img = page(120, 100, 255);
         hollow(&mut img, 20, 30, 36, 4);
-        typed_x(&mut img, 25, 34, 26, 30, 7, (8, 3));
+        typed_x(&mut img, 25, 34, 26, 30, 8, (8, 3));
         // The label's first stem, `clear` (8 px) of paper from the right side.
         fill(&mut img, 64, 32, 4, 26, 0);
         let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box is a checkbox");
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 56, y1: 66, thick: 4, margin: 8, crossed: true }], "{:?}", e.squares);
+        let out = (e.pixels, 120, 100);
+        assert_eq!(ink_in(&out, 10, 20, 62, 76), 0, "the box and the X");
+        assert_eq!(ink_in(&out, 62, 20, 70, 76), 104, "the label's stem");
+    }
+
+    /// The same X with 7 px arms fills 49 % of the inside, under [`INSIDE_INK_MAX`], so the
+    /// square passes every test of `square_under` as a plain checkbox and the X reaches
+    /// [`Page::frames_a_glyph`], whose shares read a serif X as a glyph (36 to 40 % upright on
+    /// SD2); there the cross test leaves it to the eraser.
+    #[test]
+    fn a_thin_typed_x_flush_with_the_frame_goes_with_it() {
+        let mut img = page(120, 100, 255);
+        hollow(&mut img, 20, 30, 36, 4);
+        typed_x(&mut img, 25, 34, 26, 30, 7, (8, 3));
+        fill(&mut img, 64, 32, 4, 26, 0);
+        let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the box is a checkbox");
         assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 56, y1: 66, thick: 4, margin: 6, crossed: false }], "{:?}", e.squares);
         let out = (e.pixels, 120, 100);
         assert_eq!(ink_in(&out, 10, 20, 62, 76), 0, "the box and the X");
@@ -1714,8 +1770,30 @@ mod tests {
         let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box is a checkbox");
         assert_eq!(e.squares.len(), 1, "{:?}", e.squares);
         let s = e.squares[0];
-        assert_eq!((s.y0, s.y1, s.thick, s.margin), (30, 66, 3, 6), "{s:?}");
+        // The left edge reads two columns into the serif on its rows, the ragged margin's
+        // reach from the side's own ink; the margin is the reach plus the ragged margin.
+        assert_eq!((s.x0, s.x1, s.y0, s.y1, s.thick, s.margin), (18, 56, 30, 66, 3, 8), "{s:?}");
         assert_eq!(ink_in(&(e.pixels, 120, 100), 5, 15, 70, 85), 0, "the box, the X and every serif past the frame");
+    }
+
+    /// A serif hanging as far as the overhang admits, the reach plus the ragged margin (8 rows
+    /// at this scale): the margin reaches as far, so the ink joined to the frame stays within
+    /// it and the erasure takes the whole serif. At 46c5fb67a the margin was the reach alone,
+    /// the flood out of it set the ink aside as a mark of its own, and the serif's 8 × 8 px
+    /// stayed on the page for the recogniser (from the review). One row more is a rule or a
+    /// neighbour the box is glued to.
+    #[test]
+    fn a_serif_hanging_the_whole_overhang_is_erased() {
+        let mut img = page(120, 100, 255);
+        hollow(&mut img, 20, 30, 36, 3);
+        typed_x(&mut img, 22, 27, 26, 30, 7, (8, 3));
+        fill(&mut img, 14, 33, 8, 4, 0);
+        fill(&mut img, 44, 66, 8, 8, 0);
+        let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box is a checkbox");
+        assert_eq!(e.squares.len(), 1, "{:?}", e.squares);
+        assert_eq!(ink_in(&(e.pixels, 120, 100), 5, 15, 70, 85), 0, "the box, the X and the serif hanging 8 rows");
+        fill(&mut img, 44, 74, 8, 1, 0);
+        assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "a serif past the overhang");
     }
 
     /// A typed X joins a side on the middle rows: on SD2 an X typed low in its box stood its
@@ -1733,7 +1811,7 @@ mod tests {
         typed_x(&mut img, 32, 44, 26, 20, 7, (10, 6));
         fill(&mut img, 66, 32, 4, 30, 0);
         let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box is a checkbox");
-        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 58, y1: 68, thick: 5, margin: 7, crossed: true }], "{:?}", e.squares);
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 58, y1: 68, thick: 5, margin: 8, crossed: true }], "{:?}", e.squares);
         let out = (e.pixels, 120, 100);
         assert_eq!(ink_in(&out, 10, 20, 64, 78), 0, "the box and the X");
         assert_eq!(ink_in(&out, 64, 20, 72, 78), 120, "the label's stem");
@@ -1846,7 +1924,8 @@ mod tests {
     /// has a run down one slope only, and a quarter of a span out from the K's meeting the ink
     /// is its stem, upright. The same K with its stem flush with the left side (from the
     /// review: the probe lands on the side, which runs as far along its slope as the frame is
-    /// tall), and a bold sans I filling 64 % of a tight frame (through a filled area no slope
+    /// tall), a bold K whose 10 px stem is what the probe lands in (its inside mostly upright
+    /// ink), and a bold sans I filling 64 % of a tight frame (through a filled area no slope
     /// runs farther than the longer side), are no crosses either. All are kept as glyphs, as
     /// at d37af3b8b.
     #[test]
@@ -1882,6 +1961,20 @@ mod tests {
             fill(&mut img, 28 + 3 * j, 51 + 2 * j, 4, 2, 0);
         }
         assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "the framed K flush with the side is a glyph");
+        // A bold K (from the review): a 10 px stem stopping two rows short of each stroke, its
+        // arms 4 px wide from the stem's right edge on the middle row to the right side, three
+        // columns every two rows. A quarter of a span out from the meeting the probe lands in
+        // the stem, and the slope through the stem runs on into the arm, so the probe read as
+        // a diagonal stroke and the K went as a cross; its inside is 82 % upright ink, where a
+        // typed X's is at most 56 %, and the K is kept.
+        let mut img = page(120, 100, 255);
+        hollow(&mut img, 20, 30, 44, 3);
+        fill(&mut img, 25, 35, 10, 34, 0);
+        for j in 0..=8u32 {
+            fill(&mut img, 35 + 3 * j, 51 - 2 * j, 4, 2, 0);
+            fill(&mut img, 35 + 3 * j, 51 + 2 * j, 4, 2, 0);
+        }
+        assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "the framed bold K is a glyph");
         // A bold sans I: an 18 px bar between the top and bottom strokes of a 36 px frame.
         let mut img = page(120, 100, 255);
         hollow(&mut img, 20, 30, 36, 3);
