@@ -47,6 +47,32 @@ fn scan() -> Vec<u8> {
     s.create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn recognize_text_dialog_offers_hungarian() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()));
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    h.get_by_value("English").click();
+    h.run_steps(2);
+    // The list is virtualized; End brings its last option into view via the keyboard.
+    h.key_press(egui::Key::End);
+    h.run_steps(4);
+    h.get_by_label("Hungarian").click();
+    h.run_steps(2);
+    // Selecting the language does not require a model or an executable to be installed.
+    let id = craft::ui::dialog::dialog_id("ocr.recognize");
+    let dialog = h.state().dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).unwrap();
+    assert_eq!(dialog.fields().text("language"), Some("hu"));
+}
+
 #[test]
 fn recognize_text_dialog_adds_searchable_text() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
