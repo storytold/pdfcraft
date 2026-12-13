@@ -1038,7 +1038,7 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                             // A glyph whose text isn't known could stand for anything in the
                             // metadata, so the metadata check can't rely on the text it has
                             // (review on #2539): it fails closed, as for text it couldn't keep.
-                            if text.is_none() {
+                            if text.is_none() || f.text_is_guess(code) {
                                 scope.removed_cut = true;
                             }
                             scope.removed(text.as_deref().unwrap_or(""), origin, end, height);
