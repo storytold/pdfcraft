@@ -7079,6 +7079,10 @@ Gate on `agents` (gate-env: `CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `-j 8`): fmt an
 `pdfcraft-web --features collab`, `xtask layers` 41 crates. `cargo xtask ci` is 9/11 on the known
 environment reds — upstream `crates/render` clippy under stable 1.99.1, and the LibreOffice
 `open_worker` test (the full workspace run after the fix fails only that case). Drift `origin/main`
-`80acbd070` is 0 behind, `merge-tree` clean; `.github` and the `83724dbd` pin untouched;
+moved to `fcbf3af54` (133 commits, the 2026-12-13 batch: measurement groups, spot inks, image
+opacity) and is merged as `dee2b6703`, 0 behind; the one textual conflict,
+`crates/engine/src/edit/labels.rs`, keeps both the upstream `MeasurementGroup` arm and this
+branch's `AddAnnotationNamed` arm, and `.github` takes origin/main whole. `.github` and the
+`83724dbd` pin are untouched by the increment;
 `#9753`/`#9770`/`copoka#2`/`copoka#3` MERGEABLE. Next: the page's own room in the web shell needs a
 browser store for `BridgeRoom`; the pin drops when `craft-libs#8139`/`#8201` land.
