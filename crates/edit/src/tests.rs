@@ -10444,7 +10444,7 @@ fn a_range_weight_with_a_paragraph_font_resource_is_refused() {
         assert!(message.contains("F4") && message.contains("font_resource on the range"), "{message}");
         assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
     }
-    // A weight the source already has asks for no new face, so the resource still applies.
+    // A weight the resource already has draws as asked, so the resource still applies.
     let noop = BlockStyle { resource: Some("F4".into()), ranges: vec![range(Some(false), None)], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &noop).unwrap();
     let lines = text::text_lines(&reopen(&doc), 0).unwrap();
@@ -10615,6 +10615,73 @@ fn a_range_flag_is_checked_against_the_bundled_thai_choice() {
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("ก"), &slanted).is_err(), "the bundled Thai face is upright");
     let result = text::rewrite_block(&mut doc, 0, 0, Some("ก"), &upright);
     assert_eq!(result.is_ok(), pdfcraft_fonts::document_thai_font().is_some(), "{result:?}");
+}
+
+/// #7275 review: an upright source whose descriptor sets the Italic flag (`/Flags 96`,
+/// `/ItalicAngle 0`) is still upright: `italic: true` switches the range to `Helvetica-Oblique`,
+/// `bold: true` switches it to `Helvetica-Bold` (not bold-oblique), and `italic: false` is a no-op.
+#[test]
+fn a_range_italic_on_an_upright_source_ignores_the_descriptor_italic_flag() {
+    let flagged_helvetica = || {
+        let mut flagged = type1_font("Helvetica");
+        let mut descriptor = Dict::new();
+        descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+        descriptor.set(b"Flags".to_vec(), Object::Int(96));
+        descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
+        flagged.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        let mut doc = styled_text_page("Helvetica");
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(flagged));
+        doc
+    };
+
+    let mut doc = flagged_helvetica();
+    let italic = BlockStyle { ranges: vec![weight_range(None, Some(true), None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &italic).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.font != "F1" && line.base_font == "Helvetica-Oblique"), "{lines:?}");
+    assert!(lines.iter().any(|line| line.text == "inal" && line.font == "F1" && line.base_font == "Helvetica"), "{lines:?}");
+
+    let mut doc = flagged_helvetica();
+    let bold = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &bold).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.font != "F1" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+
+    let mut doc = flagged_helvetica();
+    let upright = BlockStyle { ranges: vec![weight_range(None, Some(false), None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &upright).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Original" && line.font == "F1" && line.base_font == "Helvetica"), "{lines:?}");
+}
+
+/// #7275 review: a range carrying only `font_resource` (no weight or slant) reaches resource
+/// resolution instead of failing the face check with a misleading "cannot change the range's font
+/// resource" message when the name is unknown or when the build has no bundled Thai face.
+#[test]
+fn a_range_with_only_font_resource_reaches_resource_resolution() {
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    let unknown = BlockStyle { ranges: vec![weight_range(None, None, Some("Nope"))], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &unknown) else {
+        panic!("unknown font_resource must be refused");
+    };
+    assert!(message.contains("Nope") && message.contains("cannot show"), "{message}");
+    assert!(!message.contains("cannot change"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (A) Tj ET");
+    let thai = BlockStyle { ranges: vec![RangeStyle { range: 0..3, ..weight_range(None, None, Some("builtin:thai")) }], ..Default::default() };
+    let result = text::rewrite_block(&mut doc, 0, 0, Some("ก"), &thai);
+    match pdfcraft_fonts::document_thai_font() {
+        Some(_) => assert!(result.is_ok(), "{result:?}"),
+        None => {
+            let Err(EditError::Invalid(message)) = result else {
+                panic!("missing bundled Thai font must be refused: {result:?}");
+            };
+            assert!(message.contains("the bundled Thai font"), "{message}");
+            assert!(!message.contains("cannot change"), "{message}");
+        }
+    }
 }
 
 #[test]
