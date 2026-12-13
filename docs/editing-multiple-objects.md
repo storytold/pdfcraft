@@ -93,7 +93,9 @@ clip of that content; the edit, or a group move that includes it, is refused.
 A whole `q … Q` graphic moves and scales as one piece, so a clip box that wraps its artwork (as
 pasted or exported icons often have) travels with it: enlarging is not cut off at the old box,
 and moving does not leave the clip behind.
-A degenerate or unchanged box and a stale index are refused without changing the document, and
+A degenerate or unchanged box and a stale index are refused without changing the document, as is
+a resize that would take the graphic off the page, leave it cut short by a clip or the page edge,
+or split it or drop it from the list; and
 the resize is one undo step. The UI keeps a graphic's aspect ratio while dragging a corner
 handle and changes one axis freely from a side handle; the engine API accepts any box with
 positive width and height.
@@ -162,6 +164,8 @@ using the same generation guard:
 
 `object_list` adds `"graphicsOmitted": true` when the page's vector graphics could not be listed (they
 could not be read, or there are more than the inventory takes); its text and images are still listed.
+`all: true` in `object_move` and `object_copy` is refused for such a page, since the omitted graphics
+would be left out: pass the `objects` from `object_list` instead.
 
 `graphic_resize` takes the displayed box it should occupy, `[left, top, right, bottom]` in points
 (positive width and height). `graphic_delete`, with the same `index` and `generation`, removes the
