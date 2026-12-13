@@ -254,7 +254,9 @@ pub struct OcrVerify {
 }
 
 fn dictionary_path(dir: &std::path::Path, language: &str) -> Result<PathBuf, String> {
-    if language.is_empty() || language.len() > 32 || !language.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
+    // Letters and hyphens, or two such codes joined by `+` for a language pair: no separators or dots.
+    let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-');
+    if language.len() > 32 || language.split('+').count() > 2 || !language.split('+').all(part) {
         return Err("invalid OCR dictionary language".into());
     }
     Ok(dir.join(format!("ocr-dictionary-{language}.txt")))
@@ -635,6 +637,11 @@ impl OcrVerify {
     fn reread_settings(&self, draft: &super::ocr_ui::OcrDraft) -> OcrSettings {
         let mut settings = draft.settings();
         settings.language = self.dictionary_language.clone();
+        // A captured language only Tesseract reads takes its engine; English keeps the draft's.
+        if pdfcraft_engine::ocr::needs_tesseract(&settings.language) {
+            settings.engine = pdfcraft_engine::ocr::EngineChoice::Tesseract;
+            settings.strategy = pdfcraft_engine::ocr::MergeStrategy::PrimaryOnly;
+        }
         settings
     }
 
@@ -2211,6 +2218,20 @@ mod tests {
         assert_eq!(settings.language, "ja");
         assert_eq!(settings.dpi, draft.settings().dpi);
         assert!(dictionary_path(std::path::Path::new("prefs"), "../outside").is_err());
+        assert!(dictionary_path(std::path::Path::new("prefs"), "zh-Hant+en").is_ok(), "a language pair has its own dictionary");
+        for bad in ["", "+en", "en+", "de+fr+en", "en+../x", "en/x"] {
+            assert!(dictionary_path(std::path::Path::new("prefs"), bad).is_err(), "{bad}");
+        }
+
+        v.dictionary_language = "de".into();
+        let english = super::super::ocr_ui::OcrDraft::default();
+        let settings = v.reread_settings(&english);
+        assert_eq!(
+            (settings.engine, settings.strategy),
+            (pdfcraft_engine::ocr::EngineChoice::Tesseract, pdfcraft_engine::ocr::MergeStrategy::PrimaryOnly)
+        );
+        v.dictionary_language = "en".into();
+        assert_eq!(v.reread_settings(&english).engine, english.settings().engine, "English keeps the draft's engine");
     }
 
     #[test]
