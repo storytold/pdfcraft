@@ -15530,6 +15530,19 @@ fn a_file_an_fdf_comment_brings_in_is_an_import_notice_not_a_repair() {
     );
 }
 
+/// An FDF comment with an appearance of its own and PdfCraft's mark for text drawn with `?`
+/// (`/PCUndrawn`) doesn't bring the mark in: the import says nothing PdfCraft didn't draw, so no
+/// such notice comes before the one for the file the comment brings in.
+#[test]
+fn an_fdf_comment_cannot_claim_text_drawn_with_a_question_mark() {
+    let fdf = "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /PCUndrawn (x) /AP << /N 3 0 R >> /FS << /Type /Filespec /UF (report.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\n3 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 7 >>\nstream\n0 0 m S\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.as_bytes().to_vec()) }).unwrap();
+    let notices = &s.get(id).unwrap().edit_notices;
+    assert!(!notices.iter().any(|n| matches!(n, EditNotice::Undrawn(_))), "the file's mark was carried in: {notices:?}");
+    assert!(notices.iter().any(|n| matches!(n, EditNotice::ImportedFiles { .. })), "{notices:?}");
+}
+
 /// A comment whose action was dropped is said in its own repair-log line, not as one imported
 /// without its appearance.
 #[test]

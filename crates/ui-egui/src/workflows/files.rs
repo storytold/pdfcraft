@@ -925,8 +925,9 @@ impl PdfCraftApp {
 }
 
 /// The import notice for the embedded files an import's comments brought into the document
-/// ([`pdfcraft_engine::EditNotice::ImportedFiles`]): how many, and the first few by name and size.
-/// The files are kept; the document was not damaged, so this is not the repaired-file notice.
+/// ([`pdfcraft_engine::EditNotice::ImportedFiles`]): how many, and the first few by name and size,
+/// each with the comment that brought it. The files are kept; the document was not damaged, so this
+/// is not the repaired-file notice.
 pub(crate) fn imported_files_message(files: &[pdfcraft_engine::ImportedFile], total: usize) -> String {
     let shown: Vec<String> = files
         .iter()
@@ -942,12 +943,16 @@ pub(crate) fn imported_files_message(files: &[pdfcraft_engine::ImportedFile], to
                     &[("size", &size), ("declared", &crate::panels::byte_count(declared))],
                 );
             }
-            // A name from the file is shown with its control characters escaped.
-            format!("“{}” ({size})", f.file.escape_debug())
+            // Names from the file are shown with their control characters escaped.
+            crate::i18n::fmt(
+                tl!("“{file}” ({size}) from the comment “{comment}”"),
+                &[("file", &f.file.escape_debug().to_string()), ("size", &size), ("comment", &f.comment.escape_debug().to_string())],
+            )
         })
         .collect();
-    let mut list = shown.join(", ");
     let more = total.saturating_sub(shown.len());
+    let mut list =
+        shown.into_iter().reduce(|list, file| crate::i18n::fmt(tl!("{files}, {file}"), &[("files", &list), ("file", &file)])).unwrap_or_default();
     if more > 0 {
         list = crate::i18n::fmt(tl!("{files} and {n} more"), &[("files", &list), ("n", &more.to_string())]);
     }
@@ -1297,5 +1302,29 @@ mod font_scan_tests {
     #[test]
     fn a_panicking_font_scan_finishes_with_an_empty_list() {
         assert!(super::discover_fonts_safely(|| panic!("synthetic font scan failure")).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod imported_files_tests {
+    use super::imported_files_message;
+    use pdfcraft_engine::ImportedFile;
+
+    fn file(comment: &str, name: &str) -> ImportedFile {
+        ImportedFile { comment: comment.into(), file: name.into(), size: 11, stored: false, declared: None }
+    }
+
+    /// The toast names each file it shows with the comment that brought it, escapes control
+    /// characters in names from the file, and counts the files it leaves out.
+    #[test]
+    fn the_imported_files_toast_names_each_file_with_its_comment() {
+        let files = [file("att1", "report.txt"), file("note\nforged", "b.txt"), file("att3", "c.txt"), file("att4", "hidden.txt")];
+        let said = imported_files_message(&files, 7);
+        for (comment, name) in [("att1", "report.txt"), ("note\\nforged", "b.txt"), ("att3", "c.txt")] {
+            let (at_name, at_comment) = (said.find(name), said.find(comment));
+            assert!(at_name.is_some() && at_name < at_comment, "{name} is not said with its comment {comment}: {said}");
+        }
+        assert!(!said.contains('\n'), "a name from the file broke the line: {said}");
+        assert!(!said.contains("hidden.txt") && said.contains('7') && said.contains('4'), "{said}");
     }
 }

@@ -358,7 +358,7 @@ pub(crate) struct ImportBudget {
 }
 
 /// At most this much embedded-file data is decoded, over a whole import, to say how big a file is.
-const MAX_MEASURED_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_MEASURED_BYTES: usize = 16 * 1024 * 1024;
 
 /// Whether measuring may decode `stream`: every filter it names is a general-purpose one (ISO
 /// 32000-2 §7.4.1, Table 6). An image codec, a name it doesn't know, or a `/Filter` that is not a
@@ -391,27 +391,24 @@ fn measurable(stream: &pdfcraft_cos::Stream) -> bool {
 impl ImportBudget {
     /// The decoded length of `stream`, measured within what is left of the allowance (the data is
     /// dropped at once), or `None` when it can't be: a filter measuring doesn't decode
-    /// ([`measurable`]; nothing is spent), damaged data, or too much for the allowance. The
-    /// allowance pays for the stream's stored length first, so the input is bounded as well as the
-    /// output (a stream too long for what is left is not decoded). A decoding that fails spends
-    /// what is left: the decoder doesn't say how far it got, so a stream that expands past the
-    /// allowance costs no more than one that decodes.
+    /// ([`measurable`], or a chain longer than the decoder takes; nothing is spent), damaged data,
+    /// or too much for the allowance. The allowance pays for the stream's stored length first, so
+    /// the input is bounded as well as the output (a stream too long for what is left is not
+    /// decoded). Then it pays for every byte each filter stage decodes, all the stages together
+    /// held to what is left ([`pdfcraft_filters::decode_counted`]), so a chain whose middle stages
+    /// make megabytes that the last one shrinks costs those megabytes. A decoding that fails
+    /// spends what its stages decoded before it stopped.
     fn measure(&mut self, stream: &pdfcraft_cos::Stream) -> Option<usize> {
         if !measurable(stream) {
             return None;
         }
         let left = self.measure.checked_sub(stream.raw.len()).filter(|left| *left > 0)?;
-        self.measure = left;
-        match stream.decoded_strict_within(left) {
-            Ok(data) => {
-                self.measure = left.saturating_sub(data.len());
-                Some(data.len())
-            }
-            Err(_) => {
-                self.measure = 0;
-                None
-            }
-        }
+        let (size, spent) = match pdfcraft_filters::decode_counted(&stream.filters(), &stream.raw, left) {
+            Ok((data, spent)) => (Some(data.len()), spent),
+            Err((_, spent)) => (None, spent),
+        };
+        self.measure = left.saturating_sub(spent);
+        size
     }
 
     pub(crate) fn new() -> Self {
@@ -769,6 +766,10 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if had_action {
             report.actions_dropped.push(text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string()));
         }
+        // PdfCraft's own mark for an appearance it drew with `?` says something about this
+        // document's drawing, not the file's: carried in, it would make the edit report text drawn
+        // with `?` that PdfCraft never drew, a notice the interface shows before the others.
+        pdfcraft_fonts::set_undrawn_mark(&mut src, None);
         // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");

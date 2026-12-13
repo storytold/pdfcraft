@@ -499,3 +499,20 @@ fn recolouring_print_ink_text_in_its_box_drops_the_ink_without_an_empty_step() {
     let finished = finish(&mut app);
     assert!(finished.is_none(), "an empty Undo step: {finished:?}");
 }
+
+/// An import that also left text drawn with `?` says both, and the files the imported comments
+/// brought in come first: the other notice doesn't hide them, whichever the edit listed first.
+#[test]
+fn the_toast_says_the_imported_files_beside_another_notice() {
+    use pdfcraft_engine::{EditNotice, ImportedFile, TextNotice};
+    let undrawn = EditNotice::Undrawn(TextNotice { field: Some("name".into()), page: 0, ch: '漢', redrawn_elsewhere: false });
+    let file = ImportedFile { comment: "att1".into(), file: "report.txt".into(), size: 11, stored: false, declared: None };
+    let files = EditNotice::ImportedFiles { files: vec![file], total: 1 };
+    let undrawn_said = super::edit_notices_message(std::slice::from_ref(&undrawn)).unwrap();
+    for notices in [vec![undrawn.clone(), files.clone()], vec![files.clone(), undrawn.clone()]] {
+        let said = super::edit_notices_message(&notices).unwrap();
+        let (at_file, at_undrawn) = (said.find("report.txt"), said.find(&undrawn_said));
+        assert!(at_file.is_some() && at_undrawn.is_some() && at_file < at_undrawn, "{said}");
+    }
+    assert!(super::edit_notices_message(&[]).is_none());
+}

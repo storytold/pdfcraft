@@ -2209,6 +2209,76 @@ fn fdf_import_reports_related_files() {
     assert_eq!(files, ["main.txt", "part2.txt"], "a related file was left out of the report");
 }
 
+/// An FDF with a file-attachment comment for each of `files`: file `n` is named `f{n}.bin` and
+/// stored in object `n + 2`, a stream whose dictionary also holds `dict`.
+fn fdf_with_files(files: &[Vec<u8>], dict: &str) -> Vec<u8> {
+    let mut f = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [".to_vec();
+    for n in 0..files.len() {
+        f.extend(
+            format!("<< /Subtype /FileAttachment /NM (att{n}) /Page 0 /Rect [10 10 30 30] /FS << /UF (f{n}.bin) /EF << /F {} 0 R >> >> >> ", n + 2)
+                .into_bytes(),
+        );
+    }
+    f.extend_from_slice(b"] >> >>\nendobj\n");
+    for (n, data) in files.iter().enumerate() {
+        f.extend(format!("{} 0 obj\n<< {dict} /Length {} >>\nstream\n", n + 2, data.len()).into_bytes());
+        f.extend_from_slice(data);
+        f.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    f.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    f
+}
+
+/// Files whose filters chain stages (`[/Fl /AHx]` four times): each Flate stage makes megabytes of
+/// blank space that the ASCIIHex stage after it reads down to a few bytes. Measuring pays for what
+/// every stage decodes, not only for what the last one gives, so the files it measured decoded no
+/// more than the import's allowance in all, and the rest are said as stored.
+#[test]
+fn fdf_import_measuring_pays_for_every_filter_stage() {
+    let pad = 2 << 20;
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02X}")).collect::<String>().into_bytes();
+    // Each file and the bytes its stages decode, counted as it is built.
+    let files: Vec<(Vec<u8>, usize)> = (0..4)
+        .map(|n| {
+            let mut data = format!("file {n}").into_bytes();
+            let mut work = 0;
+            for _ in 0..4 {
+                let mut text = hex(&data);
+                text.resize(text.len() + pad, b' ');
+                text.push(b'>');
+                // What the Flate stage makes, then what the ASCIIHex stage makes of it.
+                work += text.len() + data.len();
+                data = pdfcraft_filters::encode_flate(&text);
+            }
+            (data, work)
+        })
+        .collect();
+    assert!(files.iter().map(|(_, w)| w).sum::<usize>() > fdf::MAX_MEASURED_BYTES, "the files must decode more than the allowance");
+    let stored: Vec<Vec<u8>> = files.iter().map(|(d, _)| d.clone()).collect();
+    let mut doc = blank();
+    let report = import(&mut doc, &fdf_with_files(&stored, "/Filter [/Fl /AHx /Fl /AHx /Fl /AHx /Fl /AHx]")).unwrap();
+    assert_eq!(report.attachments.len(), files.len(), "{:?}", report.attachments);
+    let measured: Vec<usize> = (0..files.len()).filter(|n| !report.attachments.iter().any(|a| a.file == format!("f{n}.bin") && a.stored)).collect();
+    assert!(!measured.is_empty() && measured.len() < files.len(), "{:?}", report.attachments);
+    let work: usize = measured.iter().map(|n| files[*n].1).sum();
+    assert!(work <= fdf::MAX_MEASURED_BYTES, "measured files decoded {work} bytes: {:?}", report.attachments);
+}
+
+/// A damaged compressed file spends what decoding it took, not the whole allowance: a compressed
+/// file after it is still measured.
+#[test]
+fn fdf_import_a_damaged_file_leaves_the_measuring_allowance_to_the_next() {
+    let data = vec![0u8; 1 << 20];
+    let packed = pdfcraft_filters::encode_flate(&data);
+    let damaged = packed[..packed.len() / 2].to_vec();
+    let mut doc = blank();
+    let report = import(&mut doc, &fdf_with_files(&[damaged, packed], "/Filter /FlateDecode")).unwrap();
+    let by = |name: &str| report.attachments.iter().find(|a| a.file == name).unwrap_or_else(|| panic!("{name}: {:?}", report.attachments));
+    assert!(by("f0.bin").stored, "{:?}", report.attachments);
+    let next = by("f1.bin");
+    assert!(next.size == data.len() && !next.stored, "the damaged file spent the allowance: {next:?}");
+}
+
 #[test]
 fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     let xfdf = br#"<xfdf><annots><redact page="0" name="r1" rect="60,600,560,620" opacity="0"/></annots></xfdf>"#;
