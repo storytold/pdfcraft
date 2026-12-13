@@ -230,6 +230,11 @@ impl Store {
         let mut line = serde_json::to_vec(&record).map_err(|error| AdapterError::Invalid(format!("could not encode a change: {error}")))?;
         line.push(b'\n');
         let path = self.dir.join(JOURNAL);
+        // A restart after a torn write leaves a final line with no newline. Appending after it
+        // would glue the new record onto the torn one: the replay drops the tail while it is last
+        // and rejects the whole journal once another record follows. Cut the torn bytes off first;
+        // corruption inside the journal still stops the next open, as before.
+        repair_torn_tail(&path)?;
         // The first append creates the directory entry, and `sync_data` covers the file's data
         // only: without the directory sync a power loss could lose a change the room has
         // acknowledged.
@@ -305,6 +310,25 @@ impl Store {
         let path = self.dir.join(JOURNAL);
         write_atomic(&path, &text).map_err(|error| io_error(&path, "write", error))
     }
+}
+
+/// Cut an incomplete final record off the journal, so the next append starts on a line boundary.
+/// A file that ends in a newline (or does not exist) is untouched; a complete but invalid line is
+/// still handled by [`Store::journal`], which refuses it.
+fn repair_torn_tail(path: &Path) -> Result<(), AdapterError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(path, "read", error)),
+    };
+    if bytes.is_empty() || bytes.ends_with(b"\n") {
+        return Ok(());
+    }
+    let keep = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |index| index + 1);
+    let file = OpenOptions::new().write(true).open(path).map_err(|error| io_error(path, "open", error))?;
+    file.set_len(keep as u64).map_err(|error| io_error(path, "truncate", error))?;
+    file.sync_data().map_err(|error| io_error(path, "sync", error))?;
+    Ok(())
 }
 
 fn base_path(dir: &Path, version: u64) -> PathBuf {

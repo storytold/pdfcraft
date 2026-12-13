@@ -31,7 +31,7 @@
 
 use std::path::PathBuf;
 
-use crate::apply::{Access, AdapterError, PdfAdapter};
+use crate::apply::{Access, AdapterError, Applied, PdfAdapter};
 use crate::change::PdfChange;
 use crate::commit::{Cabinet, SaveAnswer, sha256};
 use crate::control::Control;
@@ -104,7 +104,7 @@ pub struct JoinAnswer {
 #[derive(Debug)]
 pub enum Outbound {
     Joined(JoinAnswer),
-    Accepted { version: u64, published: Option<SaveAnswer> },
+    Accepted { version: u64, published: Option<SaveAnswer>, change: Box<PdfChange> },
     Published(SaveAnswer),
     Resolved,
     Refused(AdapterError),
@@ -123,6 +123,9 @@ pub trait RoomLink {
 pub struct Accepted {
     pub version: u64,
     pub published: Option<SaveAnswer>,
+    /// The change as the room journaled it: a restore that named a session-local copy token is
+    /// this room's body-bearing form, which is what every other replica must receive.
+    pub change: PdfChange,
 }
 
 /// A room as its daemon owns it: the authoritative replica, the control plane and the next
@@ -140,6 +143,23 @@ pub struct RoomLoop<C> {
     poisoned: Option<String>,
 }
 
+/// The form of a change the room keeps: a restore a client named by a session-local copy token
+/// becomes the body or page bytes the apply resolved, so replay and every other replica are
+/// self-contained.
+fn durable_change(change: PdfChange, applied: &Applied) -> PdfChange {
+    if let PdfChange::RestoreAnnotation { body: None, .. } = &change
+        && applied.body.is_some()
+    {
+        return PdfChange::RestoreAnnotation { copy: None, body: applied.body.clone() };
+    }
+    if let PdfChange::RestorePage { at, page_copy: None, .. } = &change
+        && applied.page_copy.is_some()
+    {
+        return PdfChange::RestorePage { at: *at, copy: None, page_copy: applied.page_copy.clone() };
+    }
+    change
+}
+
 impl<C: Cabinet> RoomLoop<C> {
     /// Open a room directory. With a committed base the replica is the base plus the journal tail;
     /// without one, `seed` is the document the room starts from (a room with neither is refused).
@@ -153,29 +173,38 @@ impl<C: Cabinet> RoomLoop<C> {
             // Open before writing: a file the engine refuses must not leave a base and a marker
             // behind, or the corrected file would meet the old tag as a conflict nobody can clear.
             PdfAdapter::open(&file, seed.bytes.clone())?;
-            store.write_base(0, 0, &seed.bytes)?;
+            // The marker goes first, the base last: a failure between the two leaves no base, so
+            // the retry takes the seed branch again and writes the marker with the supplied etag.
+            // The other order would leave a version-zero base whose etag a retry silently lost.
             if let Some(etag) = seed.etag {
                 let copy = CabinetCopy { version: 0, etag, expected: seed.cabinet_version, sha256: Some(sha256(&seed.bytes)) };
                 store.set_cabinet(Some(copy))?;
             }
+            store.write_base(0, 0, &seed.bytes)?;
         }
         let control = Control::open(cabinet, file.clone(), store)?;
         let replay = control.replay()?;
         let base = replay.base.clone().ok_or_else(|| AdapterError::Invalid("the room's committed base cannot be read".to_owned()))?;
         let mut room = PdfAdapter::open(&file, base)?;
         let mut version = replay.version;
+        let mut since_bytes = 0;
         for record in &replay.records {
             room.apply(record.change.clone())?;
             version = version.max(record.version);
+            since_bytes += serde_json::to_vec(&record.change.to_value()).map_or(0, |body| body.len());
         }
+        // The tail is work the cabinet has not seen: restoring the counters keeps it eligible for
+        // the size and idle thresholds and for an explicit `Commit` after a restart. The idle
+        // clock starts at the restart because the transport's own clock restarts there too.
+        let since_ops = replay.records.len();
         Ok(Self {
             room,
             control,
             version,
             epoch: replay.epoch,
             policy: CommitPolicy::default(),
-            since_ops: 0,
-            since_bytes: 0,
+            since_ops,
+            since_bytes,
             newest_ms: 0,
             poisoned: None,
         })
@@ -233,9 +262,13 @@ impl<C: Cabinet> RoomLoop<C> {
             return Err(AdapterError::Forbidden);
         }
         change.check()?;
-        self.room.apply(change.clone())?;
+        let applied = self.room.apply(change.clone())?;
+        // A restore the client named by a copy token only that client holds is journaled and
+        // broadcast with the body or page bytes the apply resolved, so a restart or a late joiner
+        // does not need a cache it never had.
+        let durable = durable_change(change, &applied);
         let version = self.version + 1;
-        if let Err(error) = self.control.record(version, actor, &change, ms) {
+        if let Err(error) = self.control.record(version, actor, &durable, ms) {
             // The change is in the replica but not on disk: a restart would lose an acknowledged
             // edit, so nothing more is acknowledged until an operator reopens the room.
             self.poisoned = Some(error.to_string());
@@ -243,10 +276,10 @@ impl<C: Cabinet> RoomLoop<C> {
         }
         self.version = version;
         self.since_ops += 1;
-        self.since_bytes += serde_json::to_vec(&change.to_value()).map_or(0, |body| body.len());
+        self.since_bytes += serde_json::to_vec(&durable.to_value()).map_or(0, |body| body.len());
         self.newest_ms = ms;
         let published = if self.due(ms) { Some(self.commit_now()) } else { None };
-        Ok(Accepted { version, published })
+        Ok(Accepted { version, published, change: durable })
     }
 
     /// The committed base and the journal tail after it: what a joining participant applies before
@@ -261,6 +294,12 @@ impl<C: Cabinet> RoomLoop<C> {
     /// journal entries the base contains, queue it, then publish after the lock. A room with
     /// nothing past its base only retries the queue, so the commit version always advances.
     pub fn commit_now(&mut self) -> SaveAnswer {
+        if let Some(reason) = &self.poisoned {
+            // The replica holds an edit the journal refused; a base built from it would publish
+            // that edit under a version the room never acknowledged. The operator reopens the
+            // room, which replays the last accepted state from the journal.
+            return SaveAnswer::Refused(AdapterError::Invalid(format!("the room stopped accepting changes: {reason}")));
+        }
         if self.since_ops == 0 {
             return self.control.retry();
         }
@@ -321,7 +360,7 @@ impl<C: Cabinet> RoomLoop<C> {
                 Err(refused) => Outbound::Refused(refused),
             },
             Inbound::Submit { actor, access, change, ms } => match self.submit(&actor, access, *change, ms) {
-                Ok(accepted) => Outbound::Accepted { version: accepted.version, published: accepted.published },
+                Ok(accepted) => Outbound::Accepted { version: accepted.version, published: accepted.published, change: Box::new(accepted.change) },
                 Err(refused) => Outbound::Refused(refused),
             },
             Inbound::Commit => Outbound::Published(self.commit_now()),

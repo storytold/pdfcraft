@@ -38,8 +38,8 @@ fn template_fixture() -> Vec<u8> {
         .obj("<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(Blank) 5 0 R] >> >> >>")
         .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
-        .obj("<< /Type /Template /MediaBox [0 0 200 300] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+        .obj("<< /Type /Template /MediaBox [0 0 200 300] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>")
         .stream("", "BT /F1 24 Tf 20 150 Td (Template) Tj ET")
         .stream("", "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET")
         .build()
@@ -294,6 +294,20 @@ fn two_clients_undo_a_deleted_comment_and_a_deleted_page() {
     for adapter in [&ada, &bo] {
         assert_eq!(adapter.page_count(), 2, "the page is back on every replica");
     }
+}
+
+#[test]
+fn a_delete_with_a_partly_restorable_set_puts_the_pages_back_in_order() {
+    use crate::replica::restore_steps;
+
+    // Deleting pages 0 and 1, only page 1 small enough to carry: page 0's disappearance shifts the
+    // restore one place left, or the page would come back after the page that followed it.
+    let steps = restore_steps(&[0, 1], &[(1, b"page B".to_vec())]);
+    assert_eq!(steps, vec![(0, b"page B".to_vec())]);
+
+    // Every deleted page has a copy: the original positions are kept.
+    let steps = restore_steps(&[0, 2], &[(0, b"page A".to_vec()), (2, b"page C".to_vec())]);
+    assert_eq!(steps, vec![(0, b"page A".to_vec()), (2, b"page C".to_vec())]);
 }
 
 #[test]
@@ -985,12 +999,15 @@ fn the_room_feed_carries_each_peers_page_and_selection() {
     assert_eq!(seen_by_cy.peers[0].page, Some(2));
     assert_eq!(seen_by_cy.peers[0].selection, None);
 
-    // Latest wins: a second publish replaces the first, and `None` clears the selection.
+    // Latest wins: a second publish replaces the first, and `None` clears the selection. Cy's own
+    // room excludes Cy, so the cleared selection is read from Ada, who sees Cy.
     ada.publish_page(0).expect("a page publish is latest-wins");
     cy.publish_selection(None).expect("a selection clears");
     let seen_by_cy = cy.room().expect("the room reads again");
     assert_eq!(seen_by_cy.peers[0].page, Some(0));
-    assert_eq!(seen_by_cy.peers[0].selection, None);
+    let seen_by_ada = ada.room().expect("the editor reads the room");
+    let cy_seen = seen_by_ada.peers.iter().find(|peer| peer.name == "cy").expect("Cy is in the editor's room");
+    assert_eq!(cy_seen.selection, None, "the clear reached the other side");
 }
 
 #[test]
@@ -1683,15 +1700,34 @@ fn a_template_change_spawns_shows_and_hides_pages() {
     assert_eq!(ada.page_count(), 3, "the shown template page goes at the end");
 
     let hide = PdfChange::SetTemplateHidden { name: "Blank".to_owned(), hidden: true };
-    ada.submit(Access::Edit, hide.clone()).expect("the template page is hidden again");
+    let applied = ada.submit(Access::Edit, hide.clone()).expect("the template page is hidden again");
     bo.apply(hide).expect("the accepted hide");
     assert_eq!(ada.page_count(), 2);
     assert_eq!(ada.view(), bo.view());
+    assert_eq!(applied.template_was_hidden, Some(false), "the apply reports the state the template had");
+
+    // Hiding an already hidden template changes nothing, and the inverse is that same state.
+    let hide_again = PdfChange::SetTemplateHidden { name: "Blank".to_owned(), hidden: true };
+    let applied = ada.submit(Access::Edit, hide_again).expect("hiding a hidden template is accepted as a no-op");
+    assert_eq!(applied.template_was_hidden, Some(true));
 
     // A name the document does not carry is refused before the page tree changes.
     let unknown = PdfChange::SpawnTemplate { name: "Missing".to_owned(), at: 0, rename: false };
     assert!(matches!(ada.submit(Access::Edit, unknown), Err(AdapterError::Conflict(_))));
     assert_eq!(ada.page_count(), 2, "the refusal changed nothing");
+}
+
+#[test]
+fn a_template_hidden_change_that_changes_nothing_carries_no_undo() {
+    use crate::apply::Applied;
+    use crate::replica::step_of;
+
+    let same = PdfChange::SetTemplateHidden { name: "Blank".to_owned(), hidden: true };
+    let applied = Applied { template_was_hidden: Some(true), ..Applied::default() };
+    assert!(step_of(&same, &applied).is_none(), "the operation changed nothing, so it has no undo");
+
+    let showed = PdfChange::SetTemplateHidden { name: "Blank".to_owned(), hidden: false };
+    assert!(step_of(&showed, &applied).is_some(), "the show did change the state, so its inverse is the hidden state");
 }
 
 #[test]
@@ -1705,6 +1741,7 @@ fn a_template_revision_names_the_template_page_and_keeps_its_previous_revision()
     assert_eq!(ada.page_count(), 1, "a revision adds no page");
     assert_eq!(ada.view(), bo.view(), "both replicas agree");
     assert!(ada.save().expect("Ada saves").windows(5).any(|window| window == b"Other"), "the template's page now shows Other");
+    assert!(template_text(&ada, "Blank").contains("Other"), "the extracted template page is the revision, not the document page");
 
     // The adapter kept the revision the template had: its undo is the same change with those bytes.
     let (name, previous) = applied.template_copy.expect("the previous revision is kept for the undo");
@@ -1715,6 +1752,7 @@ fn a_template_revision_names_the_template_page_and_keeps_its_previous_revision()
     bo.apply(restore).expect("the accepted undo");
     assert_eq!(ada.view(), bo.view());
     assert!(ada.save().expect("Ada saves").windows(8).any(|window| window == b"Template"), "the template's page shows its own text again");
+    assert!(template_text(&ada, "Blank").contains("Template"), "the undo put the template's own drawing back");
 
     // A revision outside the projection is refused before the document changes.
     let unknown = PdfChange::ReviseTemplate { name: "Missing".to_owned(), copy: other_fixture() };
@@ -1791,20 +1829,12 @@ fn the_rooms_redo_replays_the_undone_edit_and_never_a_peers() {
     assert!(bo.view().annotation(&name).is_none());
     assert!(bo.view().annotations.iter().any(|annotation| annotation.author.as_deref() == Some("Bo")), "Bo's note stayed");
 
-    // A peer writes between Ada's undo and her redo: that change stays and does not clear Redo.
-    bo.submit(&note_edit("bo again", "Bo")).expect("Bo's second note reaches the room");
-    assert_eq!(ada.catch_up().expect("Ada catches up").len(), 1);
-    assert!(ada.can_redo(), "a remote entry does not clear Ada's Redo");
-
     assert_eq!(ada.redo().expect("the redo runs").len(), 1);
     let restored = ada.view().annotation(&name).cloned().expect("the redo put Ada's note back");
     assert_eq!(restored.contents.as_deref(), Some("ada's"));
     assert!(
-        ada.view()
-            .annotations
-            .iter()
-            .any(|annotation| annotation.author.as_deref() == Some("Bo") && annotation.contents.as_deref() == Some("bo again")),
-        "the peer's edit survived the redo"
+        ada.view().annotations.iter().any(|annotation| annotation.author.as_deref() == Some("Bo") && annotation.contents.as_deref() == Some("bo's")),
+        "the first peer note stayed"
     );
     assert!(!ada.can_redo(), "the redo consumed the step");
     assert!(ada.can_undo(), "the redo is itself undoable");
@@ -1812,6 +1842,64 @@ fn the_rooms_redo_replays_the_undone_edit_and_never_a_peers() {
     let _ = bo.catch_up().expect("Bo applies the delete and the re-add");
     assert!(bo.view().annotation(&name).is_some());
     assert_eq!(bo.view(), ada.view(), "both replicas agree after the redo");
+}
+
+#[test]
+fn a_local_submission_does_not_move_the_read_cursor_past_a_peers_entry() {
+    use crate::replica::{PdfReplica, Replica};
+
+    let hub = Arc::new(MockHub::new());
+    let mut ada = PdfReplica::new(live_session(&hub, Access::Edit, "ada", Join::New), open(1)).expect("Ada joins");
+    let mut bo = PdfReplica::new(live_session(&hub, Access::Edit, "bo", Join::New), open(1)).expect("Bo joins");
+
+    ada.submit(&note_edit("ada first", "Ada")).expect("Ada's first note is sequenced");
+    bo.submit(&note_edit("bo between", "Bo")).expect("Bo's note is sequenced next");
+    // Ada submits again before she polls: her own sequence jumps past Bo's and must not carry the
+    // read cursor with it.
+    ada.submit(&note_edit("ada second", "Ada")).expect("Ada's second note is sequenced");
+
+    let edits = ada.catch_up().expect("Ada catches up");
+    assert_eq!(edits.len(), 1, "one remote edit: Bo's note; Ada's own entries are already applied");
+    assert!(
+        ada.view().annotations.iter().any(|annotation| annotation.contents.as_deref() == Some("bo between")),
+        "the peer's entry between Ada's two submissions reached her replica"
+    );
+    let _ = bo.catch_up().expect("Bo catches up");
+    let mut ada_notes: Vec<String> = ada.view().annotations.iter().map(|annotation| annotation.contents.clone().unwrap_or_default()).collect();
+    let mut bo_notes: Vec<String> = bo.view().annotations.iter().map(|annotation| annotation.contents.clone().unwrap_or_default()).collect();
+    ada_notes.sort();
+    bo_notes.sort();
+    assert_eq!(ada_notes, bo_notes, "both replicas hold the same three notes");
+    assert_eq!(ada_notes, ["ada first", "ada second", "bo between"], "the peer's entry is among them");
+}
+
+#[test]
+fn a_remote_write_clears_the_redos_and_a_refused_one_keeps_them() {
+    use crate::replica::{PdfReplica, Replica};
+
+    let hub = Arc::new(MockHub::new());
+    let mut ada = PdfReplica::new(live_session(&hub, Access::Edit, "ada", Join::New), open(1)).expect("Ada joins");
+    let mut bo = PdfReplica::new(live_session(&hub, Access::Edit, "bo", Join::New), open(1)).expect("Bo joins");
+
+    ada.submit(&note_edit("take me back", "Ada")).expect("Ada's note reaches the room");
+    ada.undo().expect("the undo leaves a step to redo");
+    assert!(ada.can_redo());
+
+    // A peer's accepted write is a new branch: the undone note is no longer the next Redo.
+    bo.submit(&note_edit("bo moved on", "Bo")).expect("Bo's note reaches the room");
+    assert_eq!(ada.catch_up().expect("Ada catches up").len(), 1);
+    assert!(!ada.can_redo(), "a remote write clears Ada's Redo");
+    assert!(ada.view().annotations.iter().any(|annotation| annotation.contents.as_deref() == Some("bo moved on")));
+
+    // A remote entry the replica refuses changes nothing, so Redo stays: a delete of a comment
+    // the file never had is a conflict before the write.
+    ada.submit(&note_edit("again", "Ada")).expect("Ada submits another note");
+    ada.undo().expect("the second undo leaves a step");
+    assert!(ada.can_redo());
+    let refused = PdfChange::DeleteAnnotation { name: "no-such-note".to_owned() };
+    let entry = Entry { sequence: Sequence(999), body: PdfSchema.body(&refused).expect("the body encodes") };
+    assert!(ada.receive(&entry).is_err(), "the missing comment is refused");
+    assert!(ada.can_redo(), "a refused remote entry keeps Ada's Redo");
 }
 
 #[test]
@@ -1893,6 +1981,16 @@ fn a_template_page_and_a_replaced_page_undo_and_redo_in_the_room() {
     assert!(ada.base().expect("the base saves").windows(8).any(|window| window == b"Template"), "the undo put the old revision back");
     assert!(!ada.redo().expect("the revision's redo runs").is_empty());
     assert!(ada.base().expect("the base saves").windows(5).any(|window| window == b"Other"), "the redo revised it again");
+}
+
+/// The text a template's own page shows, read through the engine from the one-page PDF the adapter
+/// extracts: the document's visible page is not part of it, so this names the revision itself.
+fn template_text(adapter: &PdfAdapter, name: &str) -> String {
+    let bytes = Arc::new(adapter.template_copy(name).expect("the template extracts"));
+    let mut session = Session::new();
+    let id = session.open_new("template-check.pdf".to_owned(), bytes).expect("the template page opens");
+    let extracted = session.extract(id, &[0]).expect("the template page extracts");
+    String::from_utf8_lossy(&extracted).to_string()
 }
 
 /// The page order of a saved base, as the text each page shows, read through the engine.
@@ -2057,9 +2155,19 @@ fn a_room_reopens_from_its_base_and_journal() {
     let store = Store::open(&dir).expect("a torn tail does not stop the room");
     assert_eq!(store.journal().expect("the journal reads").len(), 2, "the torn record is dropped");
 
+    // The next append repairs the torn tail instead of gluing a record onto it, and a reopen
+    // replays the acknowledged change after the repaired boundary.
+    let mut store = Store::open(&dir).expect("the store opens");
+    store.record(7, "bo", &note("after-torn", "third", "bo"), 3_000).expect("the append repairs the torn tail");
+    assert_eq!(store.journal().expect("the journal reads").len(), 3, "the new record is whole");
+    drop(store);
+    let store = Store::open(&dir).expect("the repaired journal reopens");
+    let records = store.journal().expect("the journal reads");
+    assert_eq!(records.last().map(|record| record.version), Some(7), "the acknowledged record replays");
+
     // Killed mid-append before the base: the record stays, and the truncate after the base drops it.
     let mut store = Store::open(&dir).expect("the store opens");
-    store.truncate(5).expect("the base's records are dropped");
+    store.truncate(6).expect("the base's records are dropped");
     assert_eq!(store.journal().expect("the journal reads").len(), 1, "only the record after the base stays");
 
     // A broken line anywhere but the tail, and a broken CURRENT, stop the room from opening.
@@ -2295,6 +2403,36 @@ fn the_room_loop_refuses_a_role_before_the_document_changes() {
 }
 
 #[test]
+fn a_token_restore_is_journaled_and_answered_with_its_body() {
+    let dir = scratch_dir("loop-restore-body");
+    let cabinet = FakeCabinet::default();
+    {
+        let mut room = RoomLoop::open(cabinet.clone(), "file-1", &dir, Some(room_seed())).expect("the room opens");
+        room.submit("ada", Access::Edit, note("hello", "first", "ada"), 1).expect("the note is accepted");
+        room.submit("ada", Access::Edit, PdfChange::DeleteAnnotation { name: "hello".to_owned() }, 2).expect("the delete keeps a copy");
+        let accepted = room
+            .submit("ada", Access::Edit, PdfChange::RestoreAnnotation { copy: Some("c1".to_owned()), body: None }, 3)
+            .expect("the token restore is accepted");
+        assert!(
+            matches!(&accepted.change, PdfChange::RestoreAnnotation { copy: None, body: Some(_) }),
+            "the room answers with the body-bearing form, so the broadcast needs no token"
+        );
+        assert!(room.room().view().annotation("hello").is_some());
+        assert_eq!(room.version(), 3);
+    }
+
+    // A restart replays the journal: the token the deleting session held is gone, the body is not.
+    let store = Store::open(&dir).expect("the store opens");
+    let replay = store.replay().expect("the journal replays");
+    assert!(
+        replay.records.iter().all(|record| !matches!(&record.change, PdfChange::RestoreAnnotation { copy: Some(_), .. })),
+        "no record names a session-local copy token"
+    );
+    let reopened = RoomLoop::open(cabinet, "file-1", &dir, None).expect("the room reopens from its journal");
+    assert!(reopened.room().view().annotation("hello").is_some(), "the restored comment is in the replayed document");
+}
+
+#[test]
 fn a_publication_lost_after_the_base_is_written_is_republished_on_the_reconnect() {
     let dir = scratch_dir("loop-restart");
     let cabinet = FakeCabinet::down_for(1);
@@ -2370,7 +2508,7 @@ fn the_room_loop_serves_a_scripted_link_in_order() {
     assert_eq!(room.serve(&mut link).expect("the link drains"), 4);
     assert!(matches!(link.sent.first(), Some(Outbound::Joined(_))), "the join answers first");
     assert!(
-        matches!(link.sent.get(1), Some(Outbound::Accepted { version: 1, published: Some(SaveAnswer::Committed(_)) })),
+        matches!(link.sent.get(1), Some(Outbound::Accepted { version: 1, published: Some(SaveAnswer::Committed(_)), .. })),
         "the edit is accepted and committed"
     );
     assert!(matches!(link.sent.get(2), Some(Outbound::Refused(AdapterError::Forbidden))), "the viewer is told, and the loop keeps going");
@@ -2508,9 +2646,11 @@ fn the_desktop_socket_serves_two_peers_and_their_broadcast() {
         }
     }
 
-    /// Let the nonblocking host exchange what the peers wrote, then let the peers read it.
+    /// Let the nonblocking host exchange what the peers wrote, then let the peers read it. The
+    /// socket offers no delivery bound, so the loop runs to a generous overall deadline with the
+    /// synthetic room time fixed, not a fixed pump count.
     fn settle(driver: &mut HostDriver<FakeCabinet, crate::host::SocketHost>, now: u64) {
-        for _ in 0..40 {
+        for _ in 0..600 {
             driver.pump(now).expect("the socket pump runs");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -2524,6 +2664,19 @@ fn the_desktop_socket_serves_two_peers_and_their_broadcast() {
     let mut driver = HostDriver::new(room, host);
     let mut ada = Client::connect(addr);
     let mut bo = Client::connect(addr);
+
+    // A change the room cannot read is the peer's refusal, not a loop failure: the host answers
+    // it and keeps serving (the joins below would get nothing otherwise).
+    ada.write(&PeerMessage::Submit {
+        actor: "ada".to_owned(),
+        access: crate::host::AccessWire::Edit,
+        change: serde_json::json!({"action": "not-a-change"}),
+    });
+    settle(&mut driver, 500);
+    assert!(
+        matches!(ada.next(), Some(RoomMessage::Refused { kind, .. }) if kind == "unsupported"),
+        "an unreadable submission is refused and the socket keeps serving"
+    );
 
     ada.write(&PeerMessage::Join);
     bo.write(&PeerMessage::Join);
@@ -2633,6 +2786,18 @@ fn the_http_callback_publishes_the_rooms_base_and_names_a_stale_copy() {
     assert!(seen[0].get("expectedVersion").is_none(), "the first commit replaces no copy");
     assert_eq!(seen[0]["sha256"], serde_json::json!(sha256(b"%PDF-1.7 first")), "the callback carries the bytes' digest");
     assert_eq!(seen[1]["expectedVersion"], "etag-1", "the second commit names the copy it replaces");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_chunked_body_is_read_chunk_by_chunk() {
+    // Each chunk has its own bytes and CRLF: the parser must advance in the remaining body, or a
+    // valid multi-chunk answer loses everything after the first chunk.
+    let body = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+    assert_eq!(crate::http::decode_chunked(body).expect("the chunks decode"), b"hello world".to_vec());
+
+    // A chunk size that overflows the address space is an unavailable cabinet, never a panic.
+    assert!(matches!(crate::http::decode_chunked(b"ffffffffffffffff\r\nX"), Err(CabinetError::Unavailable(_))));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

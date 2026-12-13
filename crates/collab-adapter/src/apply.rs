@@ -110,6 +110,10 @@ pub struct Applied {
     /// The template page a `ReviseTemplate` replaced, by name: the one-page PDF its undo puts
     /// back.
     pub template_copy: Option<(String, Vec<u8>)>,
+    /// Whether the template a `SetTemplateHidden` named was hidden before it: showing a visible
+    /// page or hiding a hidden one changes nothing, so the inverse is the state it had, not the
+    /// negation of the request.
+    pub template_was_hidden: Option<bool>,
 }
 
 /// Copies kept for undo; oldest are dropped past it.
@@ -464,8 +468,12 @@ impl PdfAdapter {
 
     fn set_template_hidden(&mut self, name: String, hidden: bool) -> Result<Applied, AdapterError> {
         self.check_template(&name)?;
+        let was_hidden = self
+            .session
+            .get(self.id)
+            .and_then(|document| document.templates().into_iter().find(|template| template.name == name).map(|template| template.hidden));
         self.write(Edit::SetTemplateHidden { name, hidden })?;
-        Ok(Applied::default())
+        Ok(Applied { template_was_hidden: was_hidden, ..Applied::default() })
     }
 
     /// The template's own page as a one-page PDF: the revision a `ReviseTemplate` replaces and

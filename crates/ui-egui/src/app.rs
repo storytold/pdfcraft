@@ -1002,6 +1002,16 @@ impl PdfCraftApp {
         }
     }
 
+    /// Record a hosted-room startup failure and show it: a room that cannot open leaves the
+    /// window a single-user editor, and the person must be told why peers cannot connect.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    fn hosted_failed(&mut self, error: impl std::fmt::Display) {
+        let error = error.to_string();
+        self.notify_tr("Collaboration did not start");
+        self.notify_error(&error);
+        self.hosted_error = Some(error);
+    }
+
     /// The desktop room the environment named (increment 1.24): read once, opened for the active
     /// document once, then served once a frame. The room starts from the document's own bytes; a
     /// room directory that already has a committed base reopens that state instead. A failure is
@@ -1015,7 +1025,7 @@ impl PdfCraftApp {
             self.hosted_config_read = true;
             match pdfcraft_collab_adapter::HostConfig::from_env() {
                 Ok(config) => self.hosted_config = config,
-                Err(error) => self.hosted_error = Some(error.to_string()),
+                Err(error) => self.hosted_failed(error),
             }
         }
         let active = self.active.and_then(|index| self.views.get(index).map(|view| (index, view.id)));
@@ -1026,11 +1036,11 @@ impl PdfCraftApp {
                     Ok(bytes) => match pdfcraft_collab_adapter::HostedRoom::open(&config, bytes.as_ref().clone()) {
                         Ok(room) => match pdfcraft_collab_adapter::HostedReplica::new(room) {
                             Ok(replica) => self.views[index].attach_hosted_room(replica),
-                            Err(error) => self.hosted_error = Some(error.to_string()),
+                            Err(error) => self.hosted_failed(error),
                         },
-                        Err(error) => self.hosted_error = Some(error.to_string()),
+                        Err(error) => self.hosted_failed(error),
                     },
-                    Err(error) => self.hosted_error = Some(error.to_string()),
+                    Err(error) => self.hosted_failed(error),
                 }
             }
         }

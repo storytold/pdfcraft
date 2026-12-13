@@ -362,6 +362,9 @@ impl<H: LiveSession + Presence + Texts> Replica for PdfReplica<H> {
     fn receive(&mut self, entry: &Entry) -> Result<Option<Edit>, AdapterError> {
         if let Some(text) = TextBody::from_body(&entry.body)? {
             self.session.apply_entry(&mut self.replica, entry)?;
+            // A remote write is a new branch like any other: what Undo took back is no longer the
+            // next Redo. A refused entry returns before this and keeps the stack.
+            self.redo.clear();
             let view = self.replica.view();
             let edit = match &text.target {
                 TextTarget::Annotation(name) => {
@@ -384,6 +387,9 @@ impl<H: LiveSession + Presence + Texts> Replica for PdfReplica<H> {
         let before = self.replica.view();
         let window = window_edit_of(&change, &before)?;
         self.replica.apply(change)?;
+        // A remote write clears what Undo took back, on this branch as for text: a peer's entry
+        // the replica refused returns above and keeps Redo.
+        self.redo.clear();
         Ok(Some(window))
     }
 
@@ -483,15 +489,16 @@ pub(crate) fn step_of(change: &PdfChange, applied: &Applied) -> Option<Step> {
         PdfChange::RotatePages { pages, degrees } => {
             change_step(change, PdfChange::RotatePages { pages: pages.clone(), degrees: degrees.checked_neg()? })
         }
-        PdfChange::DeletePages { .. } => {
+        PdfChange::DeletePages { pages: deleted } => {
             if applied.page_copies.is_empty() {
                 return None;
             }
-            let mut pages: Vec<(usize, Vec<u8>)> = applied.page_copies.clone();
-            pages.sort_by_key(|(at, _)| *at);
             Step::Batch {
                 redo: vec![change.clone()],
-                undo: pages.into_iter().map(|(at, bytes)| PdfChange::RestorePage { at, copy: None, page_copy: Some(bytes) }).collect(),
+                undo: restore_steps(deleted, &applied.page_copies)
+                    .into_iter()
+                    .map(|(at, bytes)| PdfChange::RestorePage { at, copy: None, page_copy: Some(bytes) })
+                    .collect(),
             }
         }
         PdfChange::InsertPage { at, .. } => change_step(change, PdfChange::DeletePages { pages: vec![*at] }),
@@ -505,7 +512,19 @@ pub(crate) fn step_of(change: &PdfChange, applied: &Applied) -> Option<Step> {
         }
         PdfChange::RestorePage { at, .. } => change_step(change, PdfChange::DeletePages { pages: vec![*at] }),
         PdfChange::SpawnTemplate { .. } => change_step(change, PdfChange::DeletePages { pages: vec![applied.page_at?] }),
-        PdfChange::SetTemplateHidden { name, hidden } => change_step(change, PdfChange::SetTemplateHidden { name: name.clone(), hidden: !hidden }),
+        PdfChange::SetTemplateHidden { name, .. } => {
+            // The engine changes nothing when the request already matches the template's state,
+            // so the inverse is the state it had, not the negation of the request.
+            let was_hidden = applied.template_was_hidden?;
+            let requested = match change {
+                PdfChange::SetTemplateHidden { hidden, .. } => *hidden,
+                _ => return None,
+            };
+            if was_hidden == requested {
+                return None;
+            }
+            change_step(change, PdfChange::SetTemplateHidden { name: name.clone(), hidden: was_hidden })
+        }
         PdfChange::ReviseTemplate { .. } => {
             let (name, copy) = applied.template_copy.clone()?;
             change_step(change, PdfChange::ReviseTemplate { name, copy })
@@ -567,6 +586,17 @@ pub(crate) fn step_of(change: &PdfChange, applied: &Applied) -> Option<Step> {
         }
         PdfChange::SetAnnotationContents { .. } | PdfChange::SetFieldValue { .. } => return None,
     })
+}
+
+/// Where each restorable page goes when a delete carried only some of its pages: an unrestorable
+/// page is gone for good, so a restored page's original index shifts left by the deleted positions
+/// before it that no copy can bring back.
+pub(crate) fn restore_steps(deleted: &[usize], copies: &[(usize, Vec<u8>)]) -> Vec<(usize, Vec<u8>)> {
+    let lost: Vec<usize> = deleted.iter().copied().filter(|page| !copies.iter().any(|(at, _)| at == page)).collect();
+    let mut steps: Vec<(usize, Vec<u8>)> =
+        copies.iter().map(|(at, bytes)| (at.saturating_sub(lost.iter().filter(|page| **page < *at).count()), bytes.clone())).collect();
+    steps.sort_by_key(|(at, _)| *at);
+    steps
 }
 
 /// A one-change step: the change that redoes it and the change that undoes it.

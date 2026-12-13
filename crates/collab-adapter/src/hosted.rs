@@ -18,7 +18,7 @@
 //! applied to the window's copy and handed back as the edits that show them.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use craft_live::Entry;
@@ -26,7 +26,7 @@ use pdfcraft_engine::Edit;
 
 use crate::apply::{Access, AdapterError, PdfAdapter};
 use crate::change::PdfChange;
-use crate::commit::{CabinetError, SaveAnswer};
+use crate::commit::{CabinetError, SaveAnswer, sha256};
 use crate::host::{HostDriver, HostTransport, PeerId, Served, SocketHost};
 use crate::http::HttpCabinet;
 use crate::hub::DocSchema;
@@ -96,16 +96,88 @@ fn required(var: &mut impl FnMut(&str) -> Option<String>, name: &str) -> Result<
     }
 }
 
+/// A directory name that is readable, bounded, and distinct for every `fileId`: the sanitized
+/// prefix alone would map `a/b` and `a_b` to one room, so a short digest of the full identifier
+/// makes the key collision-free in practice.
 fn room_slug(file: &str) -> String {
-    let mut slug = String::with_capacity(file.len());
+    const READABLE: usize = 40;
+    let mut slug = String::with_capacity(READABLE);
     for character in file.chars() {
+        if slug.len() >= READABLE {
+            break;
+        }
         if character.is_ascii_alphanumeric() || matches!(character, '-' | '.' | '_') {
             slug.push(character);
         } else {
             slug.push('_');
         }
     }
-    if slug.is_empty() || slug == "." || slug == ".." { "document".to_owned() } else { slug }
+    if slug.is_empty() || slug == "." || slug == ".." {
+        slug = "document".to_owned();
+    }
+    let digest = sha256(file.as_bytes());
+    format!("{slug}-{}", &digest[..16])
+}
+
+/// How often a hosted window retries a base its cabinet has not taken yet (the daemon's
+/// publication-retry cadence, increment 1.26's follow-up).
+pub const PUBLICATION_RETRY_MS: u64 = 5_000;
+
+/// A marker naming the process that owns a room directory.
+const OWNER: &str = "OWNER";
+
+/// One live room's ownership of its directory: a second process opening the same room is refused
+/// rather than journaling a second history on top of the first. The marker is removed when the
+/// room drops; a marker left by a dead process is stale on Linux and is replaced.
+struct RoomOwner {
+    path: PathBuf,
+}
+
+impl Drop for RoomOwner {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn claim_room(dir: &Path) -> Result<RoomOwner, AdapterError> {
+    use std::io::Write as _;
+
+    std::fs::create_dir_all(dir).map_err(|error| AdapterError::Invalid(format!("could not create {}: {error}", dir.display())))?;
+    let path = dir.join(OWNER);
+    let occupied = || AdapterError::Invalid(format!("the room directory {} is open in another process", dir.display()));
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                let _ = write!(file, "{}", std::process::id());
+                let _ = file.sync_all();
+                return Ok(RoomOwner { path });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let pid = std::fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u32>().ok());
+                if pid.is_some_and(|pid| !process_alive(pid)) {
+                    // A crash left the marker: the previous owner is gone, so the claim may take
+                    // the directory after removing it.
+                    let _ = std::fs::remove_file(&path);
+                    continue;
+                }
+                return Err(occupied());
+            }
+            Err(error) => return Err(AdapterError::Invalid(format!("could not claim {}: {error}", dir.display()))),
+        }
+    }
+    Err(occupied())
+}
+
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// Away from Linux there is no portable liveness check without a dependency; an existing marker is
+/// treated as live, which refuses a stale room rather than risking two owners.
+#[cfg(not(target_os = "linux"))]
+fn process_alive(_pid: u32) -> bool {
+    true
 }
 
 /// The cabinet's endpoint as `HttpCabinet` hands it to the room, with the bearer token when the
@@ -114,7 +186,10 @@ fn endpoint(config: &HostConfig) -> Result<HttpCabinet, AdapterError> {
     let cabinet = match HttpCabinet::new(&config.cabinet_url) {
         Ok(cabinet) => cabinet,
         Err(CabinetError::Unavailable(reason)) => {
-            return Err(AdapterError::Live(format!("the cabinet endpoint `{}` is not usable: {reason}", config.cabinet_url)));
+            // The reason can quote the URL, and a URL can carry credentials the parser refused;
+            // name the variable and never echo the configured value.
+            let reason = reason.replace(&config.cabinet_url, "<the configured endpoint>");
+            return Err(AdapterError::Live(format!("{CABINET_VAR} is not usable: {reason}")));
         }
         Err(CabinetError::Stale { .. }) => {
             return Err(AdapterError::Live("the cabinet endpoint answered a stale copy before any commit".to_owned()));
@@ -137,6 +212,10 @@ pub struct HostedRoom {
     started: Instant,
     file: String,
     address: SocketAddr,
+    /// The next pump that may retry a queued publication after a retryable refusal.
+    next_publish_ms: u64,
+    /// This process's claim on the room directory, released when the room drops.
+    _owner: RoomOwner,
 }
 
 impl HostedRoom {
@@ -146,12 +225,25 @@ impl HostedRoom {
     /// directory is created by the store; a directory that already has a committed base reopens
     /// that state and does not re-seed.
     pub fn open(config: &HostConfig, document: Vec<u8>) -> Result<Self, AdapterError> {
+        // The documented contract is a loopback listener: the socket host has no admission step,
+        // so a bind on another interface would serve the document and its journal to the network.
+        if !config.listen.ip().is_loopback() {
+            return Err(AdapterError::Invalid(format!("{LISTEN_VAR} `{}` is not a loopback address", config.listen)));
+        }
         let host = SocketHost::listen(config.listen)?;
         let address = host.local_addr()?;
+        let owner = claim_room(&config.room_dir())?;
         let cabinet = endpoint(config)?;
         let seed = Seed { bytes: document, etag: None, cabinet_version: None };
         let room = RoomLoop::open(cabinet, config.file.clone(), config.room_dir(), Some(seed))?;
-        Ok(Self { driver: HostDriver::new(room, host), started: Instant::now(), file: config.file.clone(), address })
+        Ok(Self {
+            driver: HostDriver::new(room, host),
+            started: Instant::now(),
+            file: config.file.clone(),
+            address,
+            next_publish_ms: 0,
+            _owner: owner,
+        })
     }
 
     /// The address peers dial.
@@ -213,9 +305,16 @@ impl HostedRoom {
         self.pump_at(self.elapsed_ms())
     }
 
-    /// [`pump`](Self::pump) at a supplied millisecond count, so a test drives the clock.
+    /// [`pump`](Self::pump) at a supplied millisecond count, so a test drives the clock. A base
+    /// the cabinet refused for a retryable reason is published again on the retry cadence: the
+    /// forced-commit policy alone would never look at it once the journal is empty.
     pub fn pump_at(&mut self, now_ms: u64) -> Result<Served, AdapterError> {
-        self.driver.pump(now_ms)
+        let served = self.driver.pump(now_ms)?;
+        if self.driver.room().pending() && now_ms >= self.next_publish_ms {
+            self.driver.room_mut().publish();
+            self.next_publish_ms = now_ms.saturating_add(PUBLICATION_RETRY_MS);
+        }
+        Ok(served)
     }
 
     /// The document as the room stands now — its committed base plus every journaled change — so
@@ -536,7 +635,11 @@ mod tests {
         assert_eq!(full.cabinet_url, "http://127.0.0.1:8080/cabinet/commit");
         assert_eq!(full.cabinet_token.as_deref(), Some("secret"));
         assert!(full.data_dir.ends_with("pdfcraft-collab"), "without a data variable the default folder is used");
-        assert_eq!(full.room_dir(), full.data_dir.join("file-7"));
+        assert_eq!(full.room_dir().parent(), Some(full.data_dir.as_path()), "the room stays under the data folder");
+        assert!(
+            full.room_dir().file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("file-7-")),
+            "the room directory is the readable id plus a digest"
+        );
 
         let missing_file = HostConfig::from_vars(|name| (name == LISTEN_VAR).then(|| "127.0.0.1:8790".to_owned()));
         assert!(matches!(missing_file, Err(AdapterError::Invalid(ref message)) if message.contains(FILE_VAR)), "an incomplete setup names the gap");
@@ -552,27 +655,38 @@ mod tests {
 
     #[test]
     fn a_cabinet_file_id_cannot_name_a_path_outside_the_data_folder() {
-        assert_eq!(room_slug("../../etc/passwd"), ".._.._etc_passwd");
-        assert_eq!(room_slug(".."), "document");
-        assert_eq!(room_slug(""), "document");
-        assert_eq!(room_slug("file-7"), "file-7");
+        assert!(room_slug("../../etc/passwd").starts_with(".._.._etc_passwd-"), "the readable prefix is sanitized");
+        assert!(!room_slug("../../etc/passwd").contains('/'), "no identifier can name a path");
+        assert!(room_slug("..").starts_with("document-"));
+        assert!(room_slug("").starts_with("document-"));
+        assert!(room_slug("file-7").starts_with("file-7-"));
+        assert_ne!(room_slug("a/b"), room_slug("a_b"), "two identifiers that sanitize alike still get two rooms");
     }
 
     /// A cabinet endpoint answering one prepared response, and the callback body it read.
     fn cabinet_stub(status: u16, body: &'static str) -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
+        cabinet_stub_answers(vec![(status, body)])
+    }
+
+    /// A cabinet stub with one prepared answer per connection: a retry reaches the next answer.
+    fn cabinet_stub_answers(answers: Vec<(u16, &'static str)>) -> (SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the cabinet stub listens");
         let address = listener.local_addr().expect("the stub has an address");
         let seen: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> = std::sync::Arc::default();
         let recorded = std::sync::Arc::clone(&seen);
         std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("the stub accepts");
-            let request = read_request(&mut stream);
-            if let Ok(value) = serde_json::from_slice(&request) {
-                recorded.lock().expect("the stub's record opens").push(value);
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().expect("the stub accepts");
+                let request = read_request(&mut stream);
+                if let Ok(value) = serde_json::from_slice(&request) {
+                    recorded.lock().expect("the stub's record opens").push(value);
+                }
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).expect("the stub answers");
             }
-            let response =
-                format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            stream.write_all(response.as_bytes()).expect("the stub answers");
         });
         (address, seen)
     }
@@ -643,8 +757,10 @@ mod tests {
         }
     }
 
+    /// Pump to a generous overall deadline, keeping the synthetic room time fixed: a nonblocking
+    /// socket offers no delivery bound, so a fixed pump count could return before the answer.
     fn settle(room: &mut HostedRoom, now: u64) {
-        for _ in 0..40 {
+        for _ in 0..600 {
             room.pump_at(now).expect("the socket pump runs");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -688,7 +804,7 @@ mod tests {
         assert_eq!(seen[0]["fileId"], "file-1");
         assert_eq!(seen[0]["version"], 1);
         assert!(seen[0].get("expectedVersion").is_none(), "the room starts without a copy the cabinet named");
-        assert!(dir.join("file-1").join(crate::store::CURRENT).exists(), "the room keeps its state under the data folder");
+        assert!(config.room_dir().join(crate::store::CURRENT).exists(), "the room keeps its state under the data folder");
     }
 
     #[test]
@@ -708,10 +824,22 @@ mod tests {
 
         // The same directory opens its own base and journal; the seed the window would hand it is
         // not applied and the cabinet is not asked again.
-        let reopened = HostedRoom::open(&config, fixture(1)).expect("the room reopens");
+        let mut reopened = HostedRoom::open(&config, fixture(1)).expect("the room reopens");
         assert_eq!(reopened.version(), 1, "the committed base is the room's, not the window's new bytes");
         assert!(!reopened.pending(), "nothing waits for the cabinet after a clean commit");
         assert_eq!(seen.lock().expect("the stub's record opens").len(), 1, "the reopen published nothing");
+
+        // The version alone would not prove which base is served: join and read the bytes.
+        let mut bo = Client::connect(reopened.address());
+        bo.write(&PeerMessage::Join);
+        settle(&mut reopened, 3_000);
+        let Some(RoomMessage::Joined { version, base, tail, .. }) = bo.next() else {
+            panic!("the reopened room answers the join");
+        };
+        use base64::Engine as _;
+        let base = base64::engine::general_purpose::STANDARD.decode(base).expect("the base decodes");
+        assert_eq!((version, tail.len()), (1, 0), "the committed base and no tail");
+        assert!(base.windows(5).any(|window| window == b"hello"), "the peer receives the committed note, not the new seed");
     }
 
     fn edit_note(contents: &str, author: &str) -> Edit {
@@ -726,7 +854,7 @@ mod tests {
     }
 
     fn settle_replica(replica: &mut HostedReplica, now: u64) {
-        for _ in 0..40 {
+        for _ in 0..600 {
             replica.pump_at(now).expect("the socket pump runs");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -841,7 +969,7 @@ mod tests {
         assert!(seen[0].get("expectedVersion").is_none(), "the room's first commit names no predecessor");
         // The base the cabinet was handed is the room's state: the journal went into it, so a
         // replay has nothing left after the base.
-        let store = crate::store::Store::open(dir.join("file-1")).expect("the room's store opens");
+        let store = crate::store::Store::open(config.room_dir()).expect("the room's store opens");
         let base = store.base().expect("the base reads").expect("the Save wrote a base");
         assert_eq!(seen[0]["sha256"], crate::commit::sha256(&base), "the cabinet's digest is the committed base");
         let replay = store.replay().expect("the base replays");
@@ -873,7 +1001,11 @@ mod tests {
         assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "a retry is refused while the cabinet is away");
         assert!(replica.pending(), "the base is still queued, never silently dropped");
         let entries: Vec<_> = std::fs::read_dir(&dir).expect("the data folder reads").map(|entry| entry.expect("an entry").file_name()).collect();
-        assert_eq!(entries, vec![std::ffi::OsString::from("file-1")], "a refused Save writes no document beside the room");
+        assert_eq!(
+            entries,
+            vec![config.room_dir().file_name().expect("the room directory has a name").to_os_string()],
+            "a refused Save writes no document beside the room"
+        );
     }
 
     /// A room with no accepted change has no base the cabinet can take: its first version is 1, so
@@ -890,5 +1022,74 @@ mod tests {
         assert!(matches!(replica.commit_now(), SaveAnswer::Idle), "an empty journal has nothing to commit");
         assert!(!replica.pending(), "and nothing waits for the cabinet");
         assert!(!replica.published(), "the cabinet still has no copy");
+    }
+
+    #[test]
+    fn two_file_ids_that_sanitize_alike_get_different_room_directories() {
+        let dir = scratch_dir("hosted-slug");
+        let mut first = config(&dir, "http://127.0.0.1:1/x");
+        let mut second = first.clone();
+        first.file = "a/b".to_owned();
+        second.file = "a_b".to_owned();
+        assert_ne!(first.room_dir(), second.room_dir(), "a slash and an underscore name two rooms");
+        assert!(first.room_dir().file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("a_b-")));
+    }
+
+    #[test]
+    fn a_second_live_owner_of_one_room_directory_is_refused() {
+        let (cabinet, _seen) = cabinet_stub(200, r#"{"version":1,"etag":"etag-1"}"#);
+        let dir = scratch_dir("hosted-owner");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let first = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let reason = match HostedRoom::open(&config, fixture(1)) {
+            Err(AdapterError::Invalid(reason)) => reason,
+            Err(other) => panic!("the refusal is not a configuration error: {other}"),
+            Ok(_) => panic!("a second owner opened the same room directory"),
+        };
+        assert!(reason.contains(&config.room_dir().display().to_string()), "the refusal names the open directory: {reason}");
+        drop(first);
+        // The owner's marker went with the room, so the directory can be opened again.
+        HostedRoom::open(&config, fixture(1)).expect("the room reopens once its owner dropped");
+    }
+
+    #[test]
+    fn a_non_loopback_listen_address_is_refused() {
+        let dir = scratch_dir("hosted-loopback");
+        let mut config = config(&dir, "http://127.0.0.1:1/x");
+        config.listen = "0.0.0.0:0".parse().expect("the wildcard address parses");
+        assert!(
+            matches!(HostedRoom::open(&config, fixture(1)), Err(AdapterError::Invalid(_))),
+            "the socket has no admission step, so it stays on loopback"
+        );
+    }
+
+    #[test]
+    fn an_endpoint_error_names_the_variable_and_not_the_configured_url() {
+        let dir = scratch_dir("hosted-redact");
+        let config = config(&dir, "https://user:secret@example.test/cabinet/commit");
+        let error = match HostedRoom::open(&config, fixture(1)) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("a TLS endpoint is refused"),
+        };
+        assert!(error.contains(CABINET_VAR), "the variable is named: {error}");
+        assert!(!error.contains("secret"), "the configured URL's credentials are not echoed: {error}");
+    }
+
+    /// A queued publication is retried on the room's own cadence: the forced-commit policy stops
+    /// looking once the journal is empty, so a frame tick is what recovers a cabinet that was down.
+    #[test]
+    fn a_queued_publication_is_retried_on_the_frame_cadence() {
+        let (cabinet, seen) = cabinet_stub_answers(vec![(503, r#"{"error":"down"}"#), (200, r#"{"version":1,"etag":"etag-1"}"#)]);
+        let dir = scratch_dir("hosted-retry");
+        let config = config(&dir, &format!("http://{cabinet}/cabinet/commit"));
+        let room = HostedRoom::open(&config, fixture(1)).expect("the room opens");
+        let mut replica = HostedReplica::new(room).expect("the window's replica binds to the room");
+        replica.submit(&edit_note("retry me", "owner")).expect("the room takes the edit");
+        assert!(matches!(replica.commit_now(), SaveAnswer::Refused(_)), "the first publication is refused and stays queued");
+        assert!(replica.pending());
+
+        replica.pump_at(0).expect("the pump retries the queued base");
+        assert!(!replica.pending(), "the retry drained the queue");
+        assert_eq!(seen.lock().expect("the stub's record opens").len(), 2, "one attempt per answer");
     }
 }

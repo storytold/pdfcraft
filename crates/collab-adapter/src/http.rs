@@ -16,7 +16,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -136,16 +136,30 @@ impl HttpCabinet {
         request.extend_from_slice(b"\r\n");
         request.extend_from_slice(body);
 
-        let mut stream = self.connect()?;
+        // One deadline for the whole attempt: per-operation socket timeouts would let a cabinet
+        // that sends one byte at a time hold the caller for as long as it liked.
+        let deadline = Instant::now() + self.timeout;
+        let mut stream = self.connect(deadline)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(CabinetError::Unavailable("the cabinet did not answer before the commit deadline".to_owned()));
+        }
         stream
-            .set_read_timeout(Some(self.timeout))
-            .and_then(|()| stream.set_write_timeout(Some(self.timeout)))
+            .set_read_timeout(Some(remaining))
+            .and_then(|()| stream.set_write_timeout(Some(remaining)))
             .map_err(|error| CabinetError::Unavailable(format!("the cabinet's socket has no timeout: {error}")))?;
         stream.write_all(&request).map_err(|error| CabinetError::Unavailable(format!("the cabinet's endpoint took no request: {error}")))?;
 
         let mut response = Vec::new();
         let mut chunk = [0u8; 8192];
         loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(CabinetError::Unavailable("the cabinet did not finish its answer before the commit deadline".to_owned()));
+            }
+            if let Err(error) = stream.set_read_timeout(Some(remaining)) {
+                return Err(CabinetError::Unavailable(format!("the cabinet's socket has no timeout: {error}")));
+            }
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(read) => {
@@ -154,20 +168,26 @@ impl HttpCabinet {
                         return Err(CabinetError::Unavailable(format!("the cabinet's answer is over the {MAX_RESPONSE_BYTES}-byte bound")));
                     }
                 }
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return Err(CabinetError::Unavailable("the cabinet did not answer before the commit deadline".to_owned()));
+                }
                 Err(error) => return Err(CabinetError::Unavailable(format!("the cabinet's answer was cut off: {error}"))),
             }
         }
         parse_response(&response)
     }
 
-    fn connect(&self) -> Result<TcpStream, CabinetError> {
+    fn connect(&self, deadline: Instant) -> Result<TcpStream, CabinetError> {
         let addresses = (self.endpoint.host.as_str(), self.endpoint.port)
             .to_socket_addrs()
             .map_err(|error| CabinetError::Unavailable(format!("the cabinet's address does not resolve: {error}")))?;
         let mut last: Option<String> = None;
         for address in addresses {
-            match TcpStream::connect_timeout(&address, self.timeout) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match TcpStream::connect_timeout(&address, remaining) {
                 Ok(stream) => return Ok(stream),
                 Err(error) => last = Some(format!("{address}: {error}")),
             }
@@ -264,7 +284,7 @@ fn parse_response(response: &[u8]) -> Result<Answer, CabinetError> {
 }
 
 /// Decode a chunked body. A malformed chunk is an unavailable cabinet, not a partial success.
-fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, CabinetError> {
+pub(crate) fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, CabinetError> {
     let mut decoded = Vec::new();
     loop {
         let split = find(body, b"\r\n").ok_or_else(|| CabinetError::Unavailable("the cabinet's chunk line is not terminated".to_owned()))?;
@@ -276,9 +296,14 @@ fn decode_chunked(mut body: &[u8]) -> Result<Vec<u8>, CabinetError> {
         if size == 0 {
             return Ok(decoded);
         }
-        let data = remaining.get(..size + 2).ok_or_else(|| CabinetError::Unavailable("the cabinet's chunk is shorter than its size".to_owned()))?;
+        // The chunk's own bytes plus its trailing CRLF; the addition is checked, so a body that
+        // names `usize::MAX` is an unavailable cabinet rather than a panic or a wrapped slice.
+        let span = size.checked_add(2).ok_or_else(|| CabinetError::Unavailable("the cabinet's chunk size overflows the address space".to_owned()))?;
+        let data = remaining.get(..span).ok_or_else(|| CabinetError::Unavailable("the cabinet's chunk is shorter than its size".to_owned()))?;
         decoded.extend_from_slice(&data[..size]);
-        body = &data[size + 2..];
+        // Advance past this chunk in the remaining body, not past the chunk we just took: the next
+        // chunk and the terminating zero-size chunk live there.
+        body = &remaining[span..];
     }
 }
 

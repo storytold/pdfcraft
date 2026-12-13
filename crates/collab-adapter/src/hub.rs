@@ -148,6 +148,12 @@ pub struct PdfSession<H> {
     access: Access,
     joined: Joined,
     sequence: Sequence,
+    /// The sequence `catch_up` asks after: what this session has read from the relay, which a
+    /// local submission must not advance (a peer's entry before it would be skipped for good).
+    cursor: Sequence,
+    /// The sequences this session submitted itself. Their changes are already applied to its own
+    /// replica, so `catch_up` steps over them instead of applying them twice.
+    own: std::collections::BTreeSet<Sequence>,
     /// The replica the relay granted; every text element this session authors is named by it.
     replica: ReplicaId,
     /// The next element counter, so two edits of one text never reuse an identifier.
@@ -163,7 +169,18 @@ impl<H: LiveSession + Presence + Texts> PdfSession<H> {
         let request = JoinRequest { display: display.to_owned(), role: role(access), resume };
         let joined = hub.join(&document, &request).map_err(session_error)?;
         let (sequence, replica) = (joined.sequence, joined.replica);
-        Ok(Self { hub, document, access, joined, sequence, replica, next_text: 0, mirror: HashMap::new() })
+        Ok(Self {
+            hub,
+            document,
+            access,
+            joined,
+            sequence,
+            cursor: sequence,
+            own: std::collections::BTreeSet::new(),
+            replica,
+            next_text: 0,
+            mirror: HashMap::new(),
+        })
     }
 
     /// The entries the relay handed over at join, oldest first.
@@ -186,14 +203,17 @@ impl<H: LiveSession + Presence + Texts> PdfSession<H> {
     /// push channel, so a probe joins after the sequence and leaves at once; a transport with a
     /// push hands its entries to [`HubAdapter::apply_entry`] instead.
     pub fn catch_up(&mut self) -> Result<Vec<Entry>, AdapterError> {
-        let request = JoinRequest { display: self.joined.peer.display.clone(), role: role(self.access), resume: Join::After(self.sequence) };
+        let request = JoinRequest { display: self.joined.peer.display.clone(), role: role(self.access), resume: Join::After(self.cursor) };
         let joined = self.hub.join(&self.document, &request).map_err(session_error)?;
         let tail = joined.tail.clone();
         let _ = LiveSession::leave(&*self.hub, &self.document, &joined.session);
         if let Some(last) = tail.last() {
-            self.sequence = last.sequence;
+            self.cursor = last.sequence;
         }
-        Ok(tail)
+        // The cursor is what this session read, so the tail may hold this session's own entries
+        // first (its replica applied them when they were submitted): drop exactly those, never the
+        // entries before them.
+        Ok(tail.into_iter().filter(|entry| !self.own.remove(&entry.sequence)).collect())
     }
 
     /// The operations this session knows for a text, as they were published or applied.
@@ -226,6 +246,9 @@ impl<H: LiveSession + Presence + Texts> PdfSession<H> {
             self.hub.apply(&self.document, &id, op).map_err(text_error)?;
             self.mirror.entry(id.clone()).or_default().push(*op);
             entries.push(Entry { sequence, body });
+        }
+        for entry in &entries {
+            self.own.insert(entry.sequence);
         }
         if let Some(last) = entries.last() {
             self.sequence = last.sequence;
@@ -304,6 +327,10 @@ impl<H: LiveSession + Presence + Texts> HubAdapter for PdfSession<H> {
             other => self.hub.submit(&self.document, &self.joined.session, other).map_err(session_error)?,
         };
         self.sequence = sequence;
+        // `self.cursor` stays where the last read stopped: a peer whose entry was sequenced before
+        // this submission is still delivered by the next `catch_up`, and this submission is
+        // already applied here, so `own` names it for the tail to step over.
+        self.own.insert(sequence);
         Ok(sequence)
     }
 

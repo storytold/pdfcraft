@@ -204,8 +204,8 @@ pub struct HostLink<H: HostTransport> {
     host: H,
     /// The acceptance time the host's clock gives a submission; see [`HostLink::set_now`].
     now_ms: u64,
-    /// The peer whose message is being answered, and the change a submission carries.
-    answering: Option<(PeerId, Option<PdfChange>)>,
+    /// The peer whose message is being answered.
+    answering: Option<PeerId>,
     /// Changes a peer submitted and the room accepted, in the room's order: the window that hosts
     /// the room reads them here and shows them (it is not a peer, so no `Applied` frame is sent to
     /// it). A change the host submits itself never lands here — it is applied by the caller.
@@ -260,32 +260,39 @@ impl<H: HostTransport> HostLink<H> {
 
 impl<H: HostTransport> RoomLink for HostLink<H> {
     fn next(&mut self) -> Result<Option<Inbound>, AdapterError> {
-        let Some(frame) = self.host.poll()? else { return Ok(None) };
-        let message: PeerMessage = serde_json::from_slice(&frame.body)
-            .map_err(|error| AdapterError::Invalid(format!("the peer sent a frame the room cannot read: {error}")))?;
-        let (inbound, change) = message.into_inbound(self.now_ms)?;
-        self.answering = Some((frame.peer, change));
-        Ok(Some(inbound))
+        loop {
+            let Some(frame) = self.host.poll()? else { return Ok(None) };
+            let parsed = serde_json::from_slice::<PeerMessage>(&frame.body)
+                .map_err(|error| AdapterError::Invalid(format!("the peer sent a frame the room cannot read: {error}")))
+                .and_then(|message| message.into_inbound(self.now_ms));
+            match parsed {
+                Ok((inbound, _)) => {
+                    self.answering = Some(frame.peer);
+                    return Ok(Some(inbound));
+                }
+                // A frame the room cannot read or a change it cannot accept is the peer's
+                // refusal, not the loop's failure: answer it and keep serving the other peers.
+                Err(error) => self.deliver(frame.peer, &refusal(&error))?,
+            }
+        }
     }
 
     fn send(&mut self, outbound: Outbound) -> Result<(), AdapterError> {
-        let Some((peer, change)) = self.answering.take() else {
+        let Some(peer) = self.answering.take() else {
             return Err(AdapterError::Invalid("the room answered a message no link delivered".to_owned()));
         };
         match outbound {
             Outbound::Joined(answer) => self.deliver(peer, &joined(&answer)),
-            Outbound::Accepted { version, published } => {
-                if let Some(change) = change {
-                    self.accepted.push((version, change.clone()));
-                    let applied = RoomMessage::Applied { version, change: change.to_value() };
-                    for other in self.host.peers() {
-                        if other == peer {
-                            continue;
-                        }
-                        // A peer that left between the poll and the broadcast is skipped; the
-                        // room keeps serving the ones that stayed.
-                        let _ = self.deliver(other, &applied);
+            Outbound::Accepted { version, published, change } => {
+                self.accepted.push((version, (*change).clone()));
+                let applied = RoomMessage::Applied { version, change: change.to_value() };
+                for other in self.host.peers() {
+                    if other == peer {
+                        continue;
                     }
+                    // A peer that left between the poll and the broadcast is skipped; the
+                    // room keeps serving the ones that stayed.
+                    let _ = self.deliver(other, &applied);
                 }
                 self.deliver(peer, &RoomMessage::Accepted { version, published: published.map(|answer| publication(&answer)) })
             }
@@ -486,18 +493,29 @@ mod socket {
     use std::io::{ErrorKind, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
-    use super::{HostFrame, HostTransport, MAX_FRAME_BYTES, PeerId};
+    use super::{HostFrame, HostTransport, MAX_FRAME_BYTES, PeerId, RoomMessage};
     use crate::apply::AdapterError;
 
     /// How much one read takes before the next poll; large enough for a small frame, the loop
     /// repeats while the socket has more.
     const READ_CHUNK: usize = 64 * 1024;
 
+    /// How much one peer may have waiting for a socket that stopped reading: one full frame plus
+    /// the slack an answer needs. A peer past it is dropped, so repeated joins cannot grow the
+    /// host's memory without limit.
+    const MAX_PENDING_BYTES: usize = MAX_FRAME_BYTES + 4 * 1024 * 1024;
+
     struct Connection {
         stream: TcpStream,
         read: Vec<u8>,
         write: Vec<u8>,
-        open: bool,
+        /// The peer may still send and receive; the two halves close independently, so a peer that
+        /// shuts its write half still gets the answers to the frames it completed.
+        read_open: bool,
+        write_open: bool,
+        /// Frames from this peer are queued for an answer: a peer that shut its write half stays
+        /// until the room has answered all of them.
+        keep: bool,
     }
 
     /// The desktop side of the room: peers dial a loopback socket and speak the same JSON frames
@@ -532,7 +550,8 @@ mod socket {
                         stream.set_nonblocking(true).map_err(|error| AdapterError::Live(format!("the peer's socket is not nonblocking: {error}")))?;
                         let id = self.next;
                         self.next = self.next.saturating_add(1);
-                        self.connections.insert(id, Connection { stream, read: Vec::new(), write: Vec::new(), open: true });
+                        self.connections
+                            .insert(id, Connection { stream, read: Vec::new(), write: Vec::new(), read_open: true, write_open: true, keep: false });
                     }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
                     Err(error) => return Err(AdapterError::Live(format!("the room's socket could not accept: {error}"))),
@@ -545,65 +564,102 @@ mod socket {
                 flush(connection);
                 fill(connection);
             }
-            self.connections.retain(|_, connection| connection.open);
             let mut frames = Vec::new();
             for (id, connection) in self.connections.iter_mut() {
-                while let Some(body) = take_frame(connection) {
+                // One read offset per connection: frames are taken without shifting the buffer,
+                // and the consumed bytes leave it once, after the batch.
+                let mut start = 0;
+                let mut taken = 0;
+                while let Some(body) = take_frame(connection, &mut start) {
                     frames.push(HostFrame { peer: *id, body });
+                    taken += 1;
+                }
+                if start > 0 {
+                    connection.read.drain(..start);
+                }
+                if taken > 0 {
+                    connection.keep = true;
                 }
             }
             self.ready.extend(frames);
+            // A peer that shut its write half is kept until its answers are flushed, so the frames
+            // it completed before the shutdown are still answered.
+            self.connections
+                .retain(|_, connection| connection.write_open && (connection.read_open || !connection.write.is_empty() || connection.keep));
         }
     }
 
     fn flush(connection: &mut Connection) {
-        while !connection.write.is_empty() && connection.open {
+        while !connection.write.is_empty() && connection.write_open {
             match connection.stream.write(&connection.write) {
-                Ok(0) => connection.open = false,
+                Ok(0) => connection.write_open = false,
                 Ok(written) => {
                     connection.write.drain(..written);
                 }
                 // A nonblocking socket that cannot take the rest yet keeps the buffer; the next
                 // poll flushes it.
                 Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => break,
-                Err(_) => connection.open = false,
+                Err(_) => connection.write_open = false,
             }
         }
     }
 
     fn fill(connection: &mut Connection) {
         let mut chunk = [0u8; READ_CHUNK];
-        while connection.open && connection.read.len() <= MAX_FRAME_BYTES + 4 {
+        while connection.read_open {
+            // Stop at one complete frame: the exchange extracts it before the next read, so a batch
+            // of small frames cannot accumulate past the per-frame bound.
+            if frame_ready(&connection.read) {
+                break;
+            }
             match connection.stream.read(&mut chunk) {
-                Ok(0) => connection.open = false,
+                Ok(0) => {
+                    // The peer shut its write half. Its complete frames are still answered;
+                    // `exchange` keeps the write half until the buffer is flushed.
+                    connection.read_open = false;
+                }
                 Ok(read) => connection.read.extend_from_slice(&chunk[..read]),
                 // A nonblocking socket says "not now" rather than failing.
                 Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => break,
-                Err(_) => connection.open = false,
+                Err(_) => {
+                    connection.read_open = false;
+                    connection.write_open = false;
+                }
             }
-        }
-        if connection.read.len() > MAX_FRAME_BYTES + 4 {
-            // A frame bigger than the bound is not a message the room reads; the peer is dropped
-            // rather than buffered without limit.
-            connection.open = false;
         }
     }
 
-    fn take_frame(connection: &mut Connection) -> Option<Vec<u8>> {
-        if connection.read.len() < 4 {
+    /// Whether the buffer holds all of one frame, or enough of its header to know it is over the
+    /// bound (which `take_frame` then refuses).
+    fn frame_ready(read: &[u8]) -> bool {
+        if read.len() < 4 {
+            return false;
+        }
+        let len = u32::from_be_bytes([read[0], read[1], read[2], read[3]]) as usize;
+        len > MAX_FRAME_BYTES || read.len() >= 4 + len
+    }
+
+    fn take_frame(connection: &mut Connection, start: &mut usize) -> Option<Vec<u8>> {
+        let pending = connection.read.len().saturating_sub(*start);
+        if pending < 4 {
             return None;
         }
-        let len = u32::from_be_bytes([connection.read[0], connection.read[1], connection.read[2], connection.read[3]]) as usize;
+        let len = u32::from_be_bytes([connection.read[*start], connection.read[*start + 1], connection.read[*start + 2], connection.read[*start + 3]])
+            as usize;
         if len > MAX_FRAME_BYTES {
-            connection.open = false;
+            // A frame bigger than the bound is not a message the room reads; the peer is dropped
+            // rather than buffered without limit.
+            connection.read_open = false;
+            connection.write_open = false;
             connection.read.clear();
+            *start = 0;
             return None;
         }
-        if connection.read.len() < 4 + len {
+        if pending < 4 + len {
             return None;
         }
-        connection.read.drain(..4);
-        let body: Vec<u8> = connection.read.drain(..len).collect();
+        let body = connection.read[*start + 4..*start + 4 + len].to_vec();
+        *start += 4 + len;
         Some(body)
     }
 
@@ -618,12 +674,39 @@ mod socket {
         }
 
         fn send(&mut self, peer: PeerId, body: &[u8]) -> Result<(), AdapterError> {
+            // Whether this peer still has queued frames of its own after this answer: a peer that
+            // half-closed is only releasable once none are left.
+            let more = self.ready.iter().any(|frame| frame.peer == peer);
             let Some(connection) = self.connections.get_mut(&peer) else { return Ok(()) };
-            if !connection.open || body.len() > MAX_FRAME_BYTES {
+            if !connection.write_open {
                 return Ok(());
             }
-            connection.write.extend_from_slice(&u32::try_from(body.len()).unwrap_or(u32::MAX).to_be_bytes());
-            connection.write.extend_from_slice(body);
+            let answer = if body.len() > MAX_FRAME_BYTES {
+                // A frame the socket cannot carry is refused in words, not dropped: a join answer
+                // for a document too large for one frame would otherwise report success and never
+                // arrive, and a retry would repeat it.
+                serde_json::to_vec(&RoomMessage::Refused {
+                    kind: "unavailable".to_owned(),
+                    message: format!(
+                        "the answer is {} bytes, over the {MAX_FRAME_BYTES} one frame carries; this document needs a transfer that the socket does not have yet",
+                        body.len()
+                    ),
+                })
+                .map_err(|error| AdapterError::Invalid(format!("the refusal cannot be written: {error}")))?
+            } else {
+                body.to_vec()
+            };
+            let span = 4 + answer.len();
+            if connection.write.len().saturating_add(span) > MAX_PENDING_BYTES {
+                // The peer stopped reading and its pending output is over the bound: drop it
+                // rather than grow the host's memory, and keep serving the others.
+                connection.write_open = false;
+                connection.write.clear();
+                return Ok(());
+            }
+            connection.write.extend_from_slice(&u32::try_from(answer.len()).unwrap_or(u32::MAX).to_be_bytes());
+            connection.write.extend_from_slice(&answer);
+            connection.keep = more;
             flush(connection);
             Ok(())
         }
