@@ -107,7 +107,10 @@ pub(crate) fn run(
     }
     for (r, (outcome, _)) in done {
         if let Outcome::Compacted(s, c) = outcome {
-            doc.set(r, Object::Stream(s));
+            // Both generations a damaged file's references may use reach the new stream.
+            if doc.set_existing(r, Object::Stream(s)).is_err() {
+                continue;
+            }
             report.content_streams = report.content_streams.saturating_add(1);
             report.content_ops_removed = report.content_ops_removed.saturating_add(c.ops_removed);
             report.content_bytes_before = report.content_bytes_before.saturating_add(c.bytes_before);
@@ -212,6 +215,7 @@ fn compact_decoded(s: &Stream, chain: &[(Filter, Params)], data: &[u8], settings
     }
     let mut dict = s.dict.clone();
     dict.remove(b"Length");
+    dict.remove(b"DL");
     // An unfiltered result stays unfiltered: the later pass compresses it to the bytes compared.
     let new = if chain.is_empty() { Stream::from_raw(dict, out.clone()) } else { Stream::flate(dict, &out) };
     let mut stored = |version: &Stream| match as_stored(version, settings, budget) {

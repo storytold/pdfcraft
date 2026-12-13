@@ -5891,6 +5891,42 @@ fn content_streams_are_compacted_losslessly() {
     assert!(render(&doc) == before, "the page looks the same");
 }
 
+/// A form whose header and references say generation 1 while the xref says 0 (a damaged file a
+/// reader accepts) keeps its drawing when compacted: the new stream is written to the object
+/// both references reach, not to one generation of it.
+#[test]
+fn a_compacted_form_in_a_file_with_contradictory_generations_is_still_there() {
+    let body = "q   Q   10.0 10.0 50.0 50.0 re   f\n".repeat(20);
+    let form = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /DL 999 /Length {} >>\nstream\n{body}endstream", body.len());
+    let objs =
+        [(1u32, 0u16, "<< /Type /Catalog /Pages 2 0 R >>".to_string()), (2, 0, "<< /Type /Pages /Kids [] /Count 0 >>".to_string()), (4, 1, form)];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (num, generation, value) in &objs {
+        offsets.push((*num, bytes.len()));
+        bytes.extend_from_slice(format!("{num} {generation} obj\n{value}\nendobj\n").as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for num in 1..5u32 {
+        // The xref says generation 0 for the form whose header says 1.
+        let line = match offsets.iter().find(|(n, _)| *n == num) {
+            Some((_, at)) => format!("{at:010} 00000 n \n"),
+            None => "0000000000 00000 f \n".to_string(),
+        };
+        bytes.extend_from_slice(line.as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    let mut doc = Document::open(Arc::new(bytes)).unwrap();
+    let before = stream(&doc, ObjRef::new(4, 1));
+    let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
+    assert_eq!(r.content_streams, 1, "{r:?}");
+    let after = stream(&doc, ObjRef::new(4, 1));
+    assert!(after.raw.len() < before.raw.len(), "the reference in the file reaches the compacted form");
+    assert_eq!(stream(&doc, ObjRef::new(4, 0)).raw, after.raw, "and so does the one in the xref");
+    assert!(after.dict.get(b"DL").is_none(), "the decoded length it kept no longer fits");
+}
+
 /// Streams the compaction can't be sure of keep every byte: an unknown operator, an inline
 /// image, unreadable bytes, a sign read as a number, a reference operand, an image filter, a
 /// crypt filter, external data. The same stream without the problem is compacted, so each is
