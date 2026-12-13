@@ -6724,8 +6724,9 @@ window counterpart; today the next Save retries it), then the pin move when `#81
 ## Review pass: the CodeRabbit threads on #9753 (2026-12-13)
 
 All 34 unresolved CodeRabbit threads were checked against the PR head; the defects that still
-reproduced were fixed with a test, the rest answered and resolved. Head: fast-forward `efabe35fa`
-on `feat/collab-adapter-projection` (truth `collab/integration`); `.github` and `bd573ed6` untouched.
+reproduced were fixed with a test, the rest answered and resolved. Head `191240190` (the fix
+`efabe35fa` plus the `origin/main` merge) on `feat/collab-adapter-projection`; `.github` and
+`bd573ed6` untouched.
 
 Fixed: the chunked HTTP body advanced in the wrong slice (the chunk addition is checked now) under
 one deadline over resolve/connect/read; the socket extracts frames with a read offset, stops at one
