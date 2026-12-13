@@ -183,11 +183,8 @@ impl Layouter<'_> {
     /// The page area [`Self::new_page`] makes the next page from.
     pub(super) fn next_page_area(&self) -> usize {
         self.preferred_area
-            .filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            .or_else(|| {
-                (0..self.areas.len())
-                    .find(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            })
+            .filter(|&i| self.area_left(i))
+            .or_else(|| (0..self.areas.len()).find(|&i| self.area_left(i)))
             .unwrap_or(self.areas.len().saturating_sub(1))
     }
 

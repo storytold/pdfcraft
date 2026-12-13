@@ -380,11 +380,15 @@ impl Layouter<'_> {
             _ => self.frames.last().map_or((rect.x, rect.w), Frame::inner_width),
         };
         let w = clamp_opt(sf.common.w.unwrap_or(w), sf.common.min_w, sf.common.max_w).min(w.max(1.0));
-        let whole = sf.common.keep.intact == Some(Hold::ContentArea) && !self.breaks_intact(sf)?;
-        if !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some() || whole {
-            // Not splittable: one block.
+        let fixed = !matches!(sf.layout, Layout::Tb | Layout::Table) || sf.common.h.is_some();
+        let intact = !fixed && sf.common.keep.intact == Some(Hold::ContentArea) && !self.breaks_intact(sf)?;
+        if fixed || intact {
             let (_, h) = self.size_at(node, w, ctx_parent, depth, sib);
-            return self.flow_block(node, x, (w, h), ctx_parent, depth, sib);
+            // Not splittable: one block. One kept intact that is taller than a content area has
+            // to be split anyway, and is laid as it comes (with its repeated header).
+            if fixed || h <= rect.h + 0.01 {
+                return self.flow_block(node, x, (w, h), ctx_parent, depth, sib);
+            }
         }
         let m = sf.common.margin;
         // Its border and fill go round what it takes from here, a part on each content area.

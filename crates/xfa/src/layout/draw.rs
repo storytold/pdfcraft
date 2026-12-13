@@ -213,9 +213,13 @@ impl Layouter<'_> {
                                     y += h;
                                 }
                             } else {
-                                let (w, h) = self.size_at(k, inner.w, &ctx, depth + 1, csib);
-                                self.draw_node(k, Rect::new(inner.x, y, w, h), &ctx, depth + 1, csib)?;
-                                y += h;
+                                // Each instance of a repeating subform (or set) one under another.
+                                for instance in 0..self.laid_out_instances(k, &ctx.som) {
+                                    let sib = csib.saturating_add(instance);
+                                    let (w, h) = self.size_at(k, inner.w, &ctx, depth + 1, sib);
+                                    self.draw_node(k, Rect::new(inner.x, y, w, h), &ctx, depth + 1, sib)?;
+                                    y += h;
+                                }
                             }
                         }
                     }

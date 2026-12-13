@@ -195,6 +195,32 @@ fn a_subform_kept_intact_but_taller_than_an_area_starts_in_an_empty_one() {
 }
 
 #[test]
+fn a_table_kept_intact_lays_every_instance_of_a_repeating_subform_in_it() {
+    let block = format!(r#"<subform name="blk" layout="tb"><occur min="3" max="3"/>{}</subform>"#, field("f", 100, ""));
+    let table = format!(r#"<subform name="t" layout="table" columnWidths="200pt"><keep intact="contentArea"/>{block}</subform>"#);
+    let form = kept_form(&table, false);
+    let ys: Vec<f64> = (0..3).map(|i| at(&form, &format!("t[0].blk[{i}].f[0]")).1.y).collect();
+    // One under another, none missing.
+    assert!(ys[0] < ys[1] && ys[1] < ys[2], "{ys:?}");
+}
+
+#[test]
+fn a_table_kept_intact_but_taller_than_an_area_repeats_its_header() {
+    let row = |name: &str, h: u32| format!(r#"<subform name="{name}" layout="row">{}</subform>"#, field("c", h, ""));
+    let table = format!(
+        r#"<subform name="t" layout="table" columnWidths="200pt"><keep intact="contentArea"/><overflow leader="hd"/>{}{}{}{}</subform>"#,
+        row("hd", 50),
+        row("r1", 400),
+        row("r2", 400),
+        row("r3", 400)
+    );
+    let form = kept_form(&table, false);
+    assert!(form.pages.len() >= 2);
+    let header_pages: Vec<usize> = widget_pieces(&form, "form[0].t[0].hd[0].c[0]").iter().map(|p| p.0).collect();
+    assert!(header_pages.len() >= 2 && header_pages[0] != header_pages[1], "{header_pages:?}");
+}
+
+#[test]
 fn a_fixed_height_subform_kept_intact_with_a_page_break_inside_starts_in_an_empty_area() {
     // A fixed height lays `s` as one block, so the break inside it is never made: it is kept
     // intact, and, taller than the area, starts in an empty one. Its own `breakAfter` flows it
