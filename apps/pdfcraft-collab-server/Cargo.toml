@@ -1,0 +1,27 @@
+[package]
+name = "pdfcraft-collab-daemon"
+description = "The PdfCraft collaboration daemon: a thin WebSocket/TLS shell over the adapter's RoomLoop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-collab-adapter = { workspace = true }
+base64 = "0.23"
+jsonwebtoken = { version = "11.1", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tungstenite = "0.29"
+
+[dev-dependencies]
+pdfcraft-cos = { workspace = true }
+pdfcraft-testkit = { workspace = true }
+
+[[bin]]
+name = "pdfcraft-collab-server"
+path = "src/main.rs"

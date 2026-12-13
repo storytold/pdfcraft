@@ -94,6 +94,9 @@ pub const TABLE: &[(&str, Class)] = &[
     ("cli", Class::Exempt),
     ("web", Class::Exempt),
     ("ocr-worker", Class::Exempt),
+    // The collaboration daemon: a binary shell over the adapter's room loop, never linked into an
+    // app or built for wasm.
+    ("collab-daemon", Class::Exempt),
     ("xtask", Class::Exempt),
 ];
 

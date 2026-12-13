@@ -39,8 +39,11 @@ numbers are sections of `STATUS.md`.
 
 ## Outside this acceptance
 
-- The standalone daemon (`apps/pdfcraft-collab-server`: JWT, TLS/WebSocket, healthcheck, metrics)
-  lives on the Phase-0 branch `feature/realtime-collaboration`; the adapter's control plane
-  (`store.rs`/`control.rs`, inc 1.20) and room loop (`room.rs`, inc 1.21) port its store, commit
-  lock and publication queue into the PR. Shipping the daemon itself is a separate queue item.
+- The standalone daemon (`apps/pdfcraft-collab-server`, package
+  `pdfcraft-collab-daemon`) landed in the truth as increment 1.30: a thin
+  TLS/WebSocket shell over the adapter's `RoomLoop`/`HostDriver`, with the
+  cabinet ticket, healthcheck, metrics, limits and the control plane
+  (create/resolve/revoke). Its 23 cases cover recovery and a version conflict;
+  the PR is separate from `#9753`. The page's WebSocket client
+  (`craft-web-host`/`craft-cloud`'s half) is the next increment.
 - The page's cabinet over `fetch` (craft-cloud's half) is the next increment.

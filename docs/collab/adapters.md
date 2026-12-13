@@ -1020,3 +1020,43 @@ adapter's tests and increments (2026-12-13).
 
 Next: the page's cabinet over `fetch` (craft-cloud's half) and the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Increment 1.30: the daemon in the truth — TLS/WebSocket over the room loop (2026-12-13)
+
+`apps/pdfcraft-collab-server` (package `pdfcraft-collab-daemon`) is the server shell the adapter
+never owned. It adds no room logic: each file is one `RoomLoop` driven by `HostDriver`, the
+cabinet is `HttpCabinet`, and the durable state is the adapter's `Store` (`CURRENT`,
+`versions/<N>/file.pdf`, `journal.jsonl`, `CABINET`). The crate is native-only and Exempt in
+`xtask/src/layers.rs`, so it is not part of the wasm set and no app links it.
+
+- `auth.rs` verifies the cabinet's HS256 or RS256 ticket (exactly one scheme at start-up); the
+  ticket's `sub`/file/role are the only identity a connection has. `ws.rs` binds a connection to
+  one room by the ticket's file, rewrites every `submit` frame's `actor` and `access` from the
+  ticket, and refuses `commit`/`publish`/`resolve` for a role that may not edit. Frames are the
+  adapter's `PeerMessage`/`RoomMessage` JSON, so the same bytes serve this daemon and the hosts.
+- The listener is WebSocket with an optional `--tls-cert`/`--tls-key` (the PEM reader and rustls
+  server live in `ws.rs`; without them a reverse proxy terminates TLS). Limits: connections,
+  rooms, frame (the adapter's 64 MiB), inbox, outbound queue, handshake and poll timeouts.
+- `service.rs` answers `/health` (JSON; `ok:false` on a poisoned journal or a room error) and
+  `/metrics` (Prometheus: rooms, clients, forced commits, publication retries, errors, per-room
+  version/epoch/peers/conflict/read-only/pending). The cabinet's control plane is
+  `POST /v1/sessions` (create from inline bytes + etag, `409` on a moved copy, `403` for a
+  `url` source in this build), `.../{fileId}/resolve` and `.../{fileId}/revoke`; every request
+  carries the ticket, and only an owner/editor ticket may use it.
+- `daemon.rs` owns the registry and counters: `--documents` seeds rooms for development, reopen
+  replays the base and journal, a seed whose etag differs from the room's copy is a conflict, and
+  a queued publication retries on the daemon's clock (5 s). Without `--callback-url` the dev
+  `LocalCabinet` applies the same `409` contract in memory.
+- Limits, the ticket and the three endpoints are documented in `INTEGRATION.md`; the daemon never
+  logs a token, a comment body or a PDF byte. The `bd573ed6` pin and `.github` are untouched.
+
+Tests: daemon 23/23 (lib + bin + `tests/daemon.rs`): an accepted change survives a restart as the
+base; a seed with another etag is a conflict; an editor's change reaches a second WebSocket client
+while a viewer is refused; a ticket for another file is refused at the handshake; `/health` and
+`/metrics` report the room; the control plane creates, reopens and refuses a URL/viewer request.
+Gate on `agents`: fmt, `metadata --locked`, daemon clippy `-D warnings`, `cargo xtask layers`
+41 crates OK; full `cargo xtask ci` is reported in `STATUS.md` (the known environment reds remain
+`crates/render` clippy under stable 1.99.1 and the LibreOffice `open_worker` case).
+
+Next: wire the daemon's WebSocket client into the page host (`craft-web-host`/`craft-cloud`'s
+half) and take the pin move when `craft-libs#8139` lands (still OPEN).
