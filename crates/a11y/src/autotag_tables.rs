@@ -15,8 +15,8 @@
 //! a table therefore keeps the whole block paragraphs. Prose lines short enough to stay within the
 //! limit, left-aligned on those baselines, are not told apart from a column of cells: where they
 //! are, they are tagged as one.
-//! A column holding only bullets or item numbers is a list, and lines of text in columns set less
-//! than [`NARROW_GUTTER_EM`] font sizes apart are columns of prose; both stay paragraphs.
+//! Two columns, one holding only bullets or item numbers, are a list, and lines of text in columns set less
+//! than [`NARROW_GUTTER_EM`] font sizes apart, in two or more columns, are columns of prose; both stay paragraphs.
 //! The first row is a header row when it is bold and the others are not, or when it is set apart
 //! by a gap at least [`APART_RATIO`] times every other row gap. Ruling lines are not read, and
 //! cells that span rows or columns are not recognised.
@@ -40,8 +40,8 @@ pub(crate) const MAX_MEAN_CELL_CHARS: usize = 30;
 /// are columns of prose.
 const NARROW_GUTTER_EM: f64 = 1.75;
 /// A cell with more printed characters than this, spaces included, is a line of text when the
-/// columns are [`NARROW_GUTTER_EM`] apart.
-const NARROW_CELL_CHARS: usize = 12;
+/// columns are [`NARROW_GUTTER_EM`] apart, in at least two columns.
+const NARROW_CELL_CHARS: usize = 24;
 const MAX_COLUMNS: usize = 32;
 const MAX_ROWS: usize = 500;
 /// A first row whose gap to the second is this many times every other gap is set apart.
@@ -134,18 +134,19 @@ pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<C
     out
 }
 
-/// Whether `text` is only a bullet or an item number such as `1.`, `a)` or `(iv)`.
+/// Whether `text` is only a bullet or an item number such as `1.`, `a)` or `(iv)`. A `#` or `No.`
+/// heading is not.
 fn is_marker(text: &str) -> bool {
+    const BULLETS: &str = "\u{2022}\u{25E6}\u{25AA}\u{25AB}\u{2023}\u{2043}\u{25CF}\u{25CB}\u{25A0}\u{25A1}\u{25BA}\u{25B6}\u{2013}\u{2014}\u{B7}-*";
     let t = text.trim();
-    let n = t.chars().count();
-    if n == 0 || n > 5 {
-        return false;
+    let mut chars = t.chars();
+    if let (Some(c), None) = (chars.next(), chars.next()) {
+        return BULLETS.contains(c);
     }
-    if n == 1 && t.chars().all(|c| !c.is_alphanumeric()) {
-        return true;
-    }
-    let body = t.trim_start_matches('(').trim_end_matches(['.', ')', ':']);
-    t != body && !body.is_empty() && body.chars().all(|c| c.is_alphanumeric()) && body.chars().count() <= 3
+    let body = t.trim_start_matches('(').trim_end_matches(['.', ')']);
+    let letter = body.chars().count() == 1 && body.chars().all(char::is_alphabetic);
+    let roman = !body.is_empty() && body.chars().all(|c| "ivxIVX".contains(c));
+    t != body && body.chars().count() <= 4 && (body.chars().all(|c| c.is_ascii_digit()) || letter || roman)
 }
 
 /// Whether a chunk of `row` overlaps a chunk of `block`, or comes within a gutter of one: a row
@@ -279,8 +280,8 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
     if chars.iter().zip(&edges).any(|(&n, e)| n > MAX_MEAN_CELL_CHARS.saturating_mul(e.len())) {
         return Err("its cells hold running text");
     }
-    if markers.iter().any(|&m| m) {
-        return Err("a column of bullets or item numbers makes it a list");
+    if columns.len() == 2 && markers.iter().any(|&m| m) {
+        return Err("a column of bullets or item numbers beside one of text is a list");
     }
     if narrow_prose(rows, &printed, &edges, median) {
         return Err("its columns are lines of text set close together");
@@ -289,12 +290,12 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
 }
 
 /// Whether every gap between neighbouring cells of a row is under [`NARROW_GUTTER_EM`] font sizes
-/// and some column's cells average more than [`NARROW_CELL_CHARS`] printed characters: lines of
-/// prose in columns, not cells.
+/// and at least two columns' cells average more than [`NARROW_CELL_CHARS`] printed characters: lines
+/// of prose in columns, not cells.
 fn narrow_prose(rows: &[&Row], printed: &[usize], edges: &[Vec<(f64, f64)>], median: f64) -> bool {
     let limit = NARROW_GUTTER_EM * median;
     let gaps_narrow = rows.iter().all(|r| r.chunks.windows(2).all(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| b.x0 - a.x1 < limit)));
-    gaps_narrow && printed.iter().zip(edges).any(|(&n, e)| n > NARROW_CELL_CHARS.saturating_mul(e.len()))
+    gaps_narrow && printed.iter().zip(edges).filter(|&(&n, e)| n > NARROW_CELL_CHARS.saturating_mul(e.len())).count() >= 2
 }
 
 /// Whether at least two of a column's cells, and at least half of them, share a left edge, a
@@ -636,7 +637,7 @@ mod tests {
             let content: String =
                 [700.0, 686.0, 672.0].iter().zip(marks.iter().zip(items)).map(|(&y, (m, t))| row("F1", y, &[72.0, 92.0], &[m, t])).collect();
             let found = table_candidates(&page(&content, "")).unwrap();
-            assert_eq!(found.first().and_then(|f| f.not_a_table), Some("a column of bullets or item numbers makes it a list"));
+            assert_eq!(found.first().and_then(|f| f.not_a_table), Some("a column of bullets or item numbers beside one of text is a list"));
             let mut doc = page(&content, "");
             autotag_text(&mut doc).unwrap();
             assert!(!kinds(&doc).iter().any(|k| k == "Table"));
@@ -651,6 +652,26 @@ mod tests {
         let content: String = [700.0, 688.0, 676.0].iter().map(|&y| row("F1", y, &xs, &[a, b, c])).collect();
         let found = table_candidates(&page(&content, "")).unwrap();
         assert_eq!(found.first().and_then(|f| f.not_a_table), Some("its columns are lines of text set close together"));
+    }
+
+    #[test]
+    fn numbered_rows_and_tight_gutters_of_real_tables_stay_tables() {
+        // A `#` heading over `1.`, `2.`, `3.` with a name column and a number column.
+        let xs = [72.0, 100.0, 300.0];
+        let content = [
+            row("F2", 700.0, &xs, &["#", "Name", "Count"]),
+            row("F1", 686.0, &xs, &["1.", "Alexander Hamilton", "12"]),
+            row("F1", 672.0, &xs, &["2.", "Margaret Thatcher", "7"]),
+            row("F1", 658.0, &xs, &["3.", "Winston Churchill", "30"]),
+        ]
+        .concat();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().map(|f| (f.columns, f.not_a_table)), Some((3, None)));
+        // Names of 17 to 18 characters in columns about 11 pt apart: one such column is not prose.
+        let xs = [72.0, 176.0, 300.0];
+        let content: String = [700.0, 686.0, 672.0].iter().map(|&y| row("F1", y, &xs, &["Alexander Hamilton", "Margaret Thatcher", "30"])).collect();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().and_then(|f| f.not_a_table), None);
     }
 
     #[test]
