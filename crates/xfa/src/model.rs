@@ -613,6 +613,8 @@ pub struct ChoiceList {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Script {
+    /// A container validation message, shared by all instances of its script.
+    pub message: Option<std::sync::Arc<str>>,
     pub activity: String,
     pub text: String,
     /// FormCalc (the default language), not JavaScript.

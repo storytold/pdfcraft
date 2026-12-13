@@ -61,13 +61,15 @@ pub struct FormNode {
 /// A script the template runs for an event of one node instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptEvent {
+    /// A subform runs a calculation for its side effects. A field or group also takes the result.
+    pub kind: NodeKind,
     pub som: String,
     /// `initialize`, `calculate`, `validate`, `click`, `change`, `exit`, …
     pub activity: String,
     pub script: String,
     pub formcalc: bool,
     /// Validate scripts: the message shown when they fail.
-    pub message: Option<String>,
+    pub message: Option<Arc<str>>,
 }
 
 /// The live form as [`form_tree`] builds it.
@@ -204,7 +206,15 @@ impl Walker<'_> {
     /// calculate and validate scripts (the validate one with `message`). Once [`MAX_EVENTS`] events
     /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
     /// marked truncated.
-    fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+    fn push_events(
+        &mut self,
+        som: &str,
+        kind: NodeKind,
+        scripts: &[Script],
+        calculate: Option<&Script>,
+        validate: Option<&Script>,
+        message: Option<&str>,
+    ) {
         if self.events.len() >= MAX_EVENTS {
             self.truncated = true;
             return;
@@ -226,11 +236,12 @@ impl Walker<'_> {
                 }
             }
             self.events.push(ScriptEvent {
+                kind,
                 som: som.to_string(),
                 activity: activity.to_string(),
                 script: s.text.clone(),
                 formcalc: s.formcalc,
-                message: message.map(str::to_string),
+                message: s.message.clone().or_else(|| message.map(Arc::from)),
             });
         }
     }
@@ -261,7 +272,7 @@ impl Walker<'_> {
             (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         };
-        self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
+        self.push_events(&som, NodeKind::Field, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
@@ -325,7 +336,7 @@ impl Walker<'_> {
                         }
                         let index = sib + k;
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
-                        self.push_events(&som, &sf.scripts, None, None, None);
+                        self.push_events(&som, NodeKind::Subform, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
                         out.push(FormNode {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
@@ -383,7 +394,7 @@ impl Walker<'_> {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
                     let selected =
                         self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-                    self.push_events(&som, &g.scripts, None, None, None);
+                    self.push_events(&som, NodeKind::ExclGroup, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
                     let mut children = Vec::new();
