@@ -6990,3 +6990,34 @@ listed dev edge lets the window test start the daemon); the fork-CI dispatch sti
 `bd573ed6` pin untouched.
 
 Next: the pin move when `craft-libs#8139` lands (still OPEN), then the remote caret.
+
+## Increment 1.33: the remote caret (2026-12-13)
+
+`pdf.caret` is the third app-chosen presence kind (`crates/collab-adapter/src/presence.rs`):
+`PageCaret { page, offset }` in the page's view space, JSON `{"page":N,"offset":[x,y]}`, carried by
+`RoomPeer` beside the page and the selection.
+
+The wire stays the hosts' own JSON: `PeerMessage::Presence { actor, name, access, kind, payload }`
+(payload base64) has its actor and role rewritten from the ticket like a change, and `HostLink`
+relays it to the other peers as `RoomMessage::Presence` without handing it to the room — presence
+is ephemeral and never journaled. The join answer names the snapshot (`Joined { …, presence }`),
+and a peer the transport stops listing is announced with `RoomMessage::Left { peer }`, so no caret
+outlives its reader. `RoomClient`/`ClientRoom` fold them into `ClientEvent::Presence`/`Left` and
+expose `room()` and `publish_caret` (a viewer is refused, an unchanged caret is not repeated).
+
+The window: `page_room_tick` publishes this reader's caret — the head glyph of the text selection
+through `PageSession::caret_of_text` — only when the role may write, and feeds `PresenceView` from
+`peers_of(&client.room())`; `paint_remote` draws a peer's caret as a one-point line one text line
+tall through `PageXform`, with the peer's name on the tag.
+
+Tests: adapter 125/125 (host relay, join snapshot and leave; the page client's fold, viewer gate
+and change-only publish), daemon 26/26, ui-egui `it` 1746/1746 (9 ignored, `--features collab`), including
+`tests/it/page_client.rs::a_peers_caret_reaches_the_page_window_and_leaves_with_the_peer` over
+the real listener (the second client's caret shows in the first window and leaves with its socket).
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `CARGO_BUILD_JOBS=4`,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, clippy adapter and ui-egui
+`-D warnings`, `wasm32` check of `pdfcraft-web --features collab`, `xtask layers` 41 crates. Drift
+`origin/main` `80acbd070` is 0 behind, clean `merge-tree`; `.github` and the `bd573ed6` pin are
+untouched; `#9753`/`#9770`/`copoka#2`/`copoka#3` stay MERGEABLE. Next: the pin move when
+`craft-libs#8139` lands (still OPEN), then the page's cabinet over `fetch`.

@@ -1140,3 +1140,36 @@ dev edge; the product graph is unchanged). `.github` and the `bd573ed6` pin are 
 
 Next: the pin move when `craft-libs#8139` lands (still OPEN), then the remote caret
 (`accessibility-panel`).
+
+## Increment 1.33: the remote caret in the page window
+
+`pdf.caret` is the third app-chosen presence kind (`crates/collab-adapter/src/presence.rs`):
+`PageCaret { page, offset: [x, y] }` in the page's view space, JSON `{"page":N,"offset":[x,y]}`,
+and `RoomPeer` carries it beside the page and the selection. It is a point, not a selection: a
+reader with nothing selected still shows where they are about to write.
+
+The daemon's wire stays the host's own JSON. `PeerMessage::Presence { actor, name, access, kind,
+payload }` (payload base64) has its `actor` and `access` rewritten from the ticket exactly as a
+change does, and `HostLink` relays it to the other peers as `RoomMessage::Presence` **without**
+handing it to the room: presence is ephemeral and the room's document has nothing to apply. The
+join answer names the snapshot (`Joined { …, presence }`), so a late joiner draws the carets that
+are already here, and a peer the transport stops listing is announced with `RoomMessage::Left {
+peer }` — no caret outlives its reader. The snapshot is latest-wins per peer and kind, and the
+relay never journals anything.
+
+`RoomClient`/`ClientRoom` fold the frames into `ClientEvent::Presence`/`Left` and expose
+`ClientRoom::room()` (me plus the peers in a `Room`) and `publish_caret` (a viewer is refused
+before the wire, an unchanged caret is not repeated). `PageSession::caret_of_text` is the app's
+source: the head glyph of the text selection, one text line tall, in view space. `page_room_tick`
+publishes it only when the role may write and feeds `PresenceView` from `peers_of(&client.room())`
+every frame; `paint_remote` draws a peer's caret as a one-point line through `PageXform`, with the
+peer's name on the tag above it. A single-user window has none of this: no room, no caret.
+
+Tests: adapter 125/125 — the host's relay, join snapshot and leave (`host::tests`), and the page
+client's presence fold, viewer refusal and change-only publish; daemon 26/26;
+`crates/ui-egui/tests/it/page_client.rs::a_peers_caret_reaches_the_page_window_and_leaves_with_the_peer`
+over the real listener — the second client's caret shows in the first window with its name in the
+participants row and goes away when that socket closes.
+
+Next: the pin move when `craft-libs#8139` lands (still OPEN), then the page's cabinet over `fetch`
+(craft-cloud's half).
