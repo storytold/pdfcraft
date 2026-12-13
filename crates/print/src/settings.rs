@@ -185,6 +185,10 @@ pub struct Settings {
     /// page in `pages`, in that page's display space (points, origin at the bottom-left of the
     /// page as shown, y up), sized like a page of its own by a [`Layout::Size`] choice.
     pub area: Option<[f64; 4]>,
+    /// The page numbers (0-based) that poster labels name, indexed like the document's own pages,
+    /// for a document made of some other document's pages (the pictures of Print as image). Empty
+    /// means the document's own numbering; a page past the end keeps its own number.
+    pub label_pages: Vec<usize>,
 }
 
 /// How pages are rendered when printing as image.
@@ -230,6 +234,7 @@ impl Default for Settings {
             raster: None,
             crops: Vec::new(),
             area: None,
+            label_pages: Vec::new(),
         }
     }
 }

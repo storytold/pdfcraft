@@ -456,7 +456,8 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                         if labels {
                             // In the top margin, clear of the corners' cut marks, which run up
                             // the margin only at the tile's left and right edges.
-                            let text = poster_tile_label(p, ty, tx, ny, nx);
+                            let shown = settings.label_pages.get(p).copied().unwrap_or(p);
+                            let text = poster_tile_label(shown, ty, tx, ny, nx);
                             if let Some(font_size) = label_size(&text, size.0) {
                                 let at = (MARGIN + LABEL_GAP, size.1 - MARGIN + LABEL_GAP);
                                 sheet.texts.push(SheetText { at, size: font_size, text });
