@@ -82,7 +82,10 @@ position stay. A clip made by text, an unclosed `q`, or an optional-content (`/O
 other content is refused; marked content (`BDC … EMC`) that holds only the object travels with it,
 and an object never lands inside a marked-content sequence or a text object. A paragraph that shares
 its `BT … ET` with another paragraph can't be moved itself, but the page's other objects still can,
-as long as the move doesn't have to pass it. `Forward` and `Backward` cross exactly one level: when the next object is drawn together with another one (in a shared marked-content sequence, say), the move is refused and the page is left unchanged. A stream that can't be decoded or is damaged is kept as it
+as long as the move doesn't have to pass it. `Forward` and `Backward` cross one object, where
+paragraphs that share one text object count as one. When the next object is drawn together with
+another one (in a shared marked-content sequence, say), the move is refused and the page is left
+unchanged. A stream that can't be decoded or is damaged is kept as it
 is, and nothing is drawn after it from the outside. An added item moves as a whole
 `/Contents` entry with its `/PCAdded` parameters, so it remains editable. `Front` inserts after all
 content, above marks already there; `Back` inserts after a leading background or watermark but

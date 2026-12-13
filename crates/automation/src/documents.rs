@@ -186,7 +186,7 @@ impl Automation {
         let found = keys.get(i).filter(|key| !edited || blocks.iter().filter(|b| key.matches(b)).count() <= 1);
         found.and_then(|key| key.find(blocks, i)).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
-                "paragraph {k} of page {} is no longer a paragraph of its own: an edit changed it or how the page is grouped. List the page again with text_paragraphs",
+                "paragraph {k} of page {} is no longer a paragraph of its own: the document changed since it was listed, or how the page is grouped. List the page again with text_paragraphs",
                 page + 1
             ))
         })
