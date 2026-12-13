@@ -136,6 +136,8 @@ pub(super) fn editor_job(
         let phrase = block.phrase_size();
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
+            let span = text.get(range).unwrap_or_default();
+            let complex = pdfcraft_fonts::source_shaping::required(span) || pdfcraft_fonts::source_shaping::required(&line.text);
             let base = phrase.unwrap_or(line.size);
             let mut look = source_look(&line.base_font, base, line.color, line.bold, line.italic);
             look.size = base;
@@ -164,9 +166,13 @@ pub(super) fn editor_job(
             }
             let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
             let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
-            let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
+            let spacing = if original_face && !complex {
+                (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32
+            } else {
+                0.0
+            };
             job.append(
-                text.get(range).unwrap_or_default(),
+                span,
                 0.0,
                 egui::TextFormat {
                     font_id: font,
@@ -232,9 +238,14 @@ pub(super) fn editor_galley(
         sources.windows(2).map(|r| (r[0].0 - r[1].0).abs()).rfind(|v| *v > 0.0).unwrap_or(fallback)
     };
     let g = Arc::make_mut(&mut galley);
+    // An odd UAX #9 level is a right-to-left glyph.
+    let bidirectional = g.rows.iter().any(|row| row.rtl_paragraph || row.glyphs.iter().any(|glyph| glyph.bidi_level % 2 == 1));
+    let changed_draft = ed.has_changes();
     // Which line of the text (between `\n`s) each row is on: rows aligned on their own go where
     // the rewrite will put them, in the paragraph's width.
     let mut line = 0usize;
+    let mut previous_ink_bottom = f32::NEG_INFINITY;
+    let mut previous_baseline = f32::NEG_INFINITY;
     for (index, placed) in g.rows.iter_mut().enumerate() {
         let own = ed.look.aligns.get(line).copied().flatten();
         if placed.ends_with_newline {
@@ -249,7 +260,7 @@ pub(super) fn editor_galley(
         let ratio = if changed_size { ed.look.size / ed.look0.size.max(0.01) } else { 1.0 };
         let ascent = (source_rect[3] - sources.get(index).map_or(last_baseline, |s| s.0)) as f32 * scale * ratio as f32;
         let descent = (sources.get(index).map_or(last_baseline, |s| s.0) - source_rect[1]) as f32 * scale * ratio as f32;
-        let base_y = (block.rect[3] - baseline) as f32 * scale;
+        let mut base_y = (block.rect[3] - baseline) as f32 * scale;
         let row = Arc::make_mut(&mut placed.row);
         placed.pos.y = base_y - ascent;
         let free = (width - row.size.x).max(0.0);
@@ -258,6 +269,7 @@ pub(super) fn editor_galley(
             Some(pdfcraft_engine::TextAlign::Right) => free,
             Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
+            None if row.rtl_paragraph => (source_rect[2] - block.rect[0]) as f32 * scale - row.size.x,
             None => (source_rect[0] - block.rect[0]) as f32 * scale,
         };
         for glyph in &mut row.glyphs {
@@ -273,6 +285,22 @@ pub(super) fn editor_galley(
             }
         }
         row.size.y = (ascent + descent).max(1.0);
+        row.visuals.mesh_bounds = row.visuals.mesh.vertices.iter().fold(Rect::NOTHING, |r, v| r.union(Rect::from_min_max(v.pos, v.pos)));
+        // The first source baseline stays fixed. A changed Arabic draft needs room
+        // for its actual marks, rather than the Latin source face's shorter leading.
+        // An unchanged source paragraph retains every original baseline.
+        if bidirectional && index > 0 && (changed_draft || index >= sources.len()) {
+            base_y = base_y.max(previous_baseline + leading as f32 * scale * ratio as f32);
+            if row.visuals.mesh_bounds.is_finite() {
+                let ink_ascent = ascent - row.visuals.mesh_bounds.top();
+                base_y = base_y.max(previous_ink_bottom + ink_ascent + ed.size * 0.15);
+            }
+            placed.pos.y = base_y - ascent;
+        }
+        previous_baseline = base_y;
+        if row.visuals.mesh_bounds.is_finite() {
+            previous_ink_bottom = row.visuals.mesh_bounds.bottom() + placed.pos.y;
+        }
     }
     if text == ed.original && ed.look == ed.look0 && ed.extras == ed.extras0 && block.rotation.abs() < 0.5 {
         place_on_source_words(g, block, lines, text, scale);
@@ -286,6 +314,11 @@ pub(super) fn editor_galley(
         meshes = meshes.union(row.visuals.mesh_bounds.translate(placed.pos.to_vec2()));
     }
     g.rect = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(bounds.right().max(0.0), bounds.bottom().max(0.0)));
+    if bidirectional {
+        // A right-anchored draft can grow left of its source, and Arabic marks can
+        // rise above a Latin source ascent. Both extents belong to the editable area.
+        g.rect = g.rect.union(bounds).union(meshes);
+    }
     g.mesh_bounds = meshes;
     galley
 }

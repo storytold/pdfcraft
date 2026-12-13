@@ -93,7 +93,9 @@ impl<'a> ParagraphCover<'a> {
         };
         let measured = editor_galley(ctx, ed, &faces, &ed.text, scale, width);
         let overflow = ed.has_changes() && (measured.rect.width() > ed.rect.width() + 1.5 || measured.rect.height() > ed.rect.height() + 1.5);
-        let visible = Rect::from_min_size(ed.rect.min, measured.rect.size().max(vec2(1.0, 1.0)));
+        // A right-to-left draft lays out left of (and Arabic marks above) its source box: the galley's
+        // rect starts there, so the frame does too.
+        let visible = Rect::from_min_size(ed.rect.min + measured.rect.min.to_vec2(), measured.rect.size().max(vec2(1.0, 1.0)));
         // Unsupported source programs use an interface fallback whose glyph advances can differ from the PDF's. Keep
         // every visible row inside the growing frame.
         let live = self.draft_rect.map_or(visible, |bounds| bounds.union(visible));

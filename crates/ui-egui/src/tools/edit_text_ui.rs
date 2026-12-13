@@ -1274,8 +1274,14 @@ fn editor_session(
     let scale = (ed.rect.width() / (ed.source_rect[2] - ed.source_rect[0]).abs().max(0.01)).max(0.01);
     ed.size = (ed.look.size as f32 * scale).clamp(1.0, 300.0);
     let text_color = color32(ed.look.color);
-    // A one-row draft grows toward the page's right edge.
-    let room = (xf.rect.right() - ed.rect.left() - 36.0 * scale).max(ed.rect.width());
+    // A one-row draft grows toward the page's right edge, or toward its left edge when the line
+    // reads right to left: an Arabic line keeps its source right edge as it grows.
+    let room = if pdfcraft_fonts::appearance_text::paragraph_rtl(&ed.text) {
+        ed.rect.right() - xf.rect.left() - 36.0 * scale
+    } else {
+        xf.rect.right() - ed.rect.left() - 36.0 * scale
+    }
+    .max(ed.rect.width());
     // The layout in the paragraph's source faces, and the cover under the editor until the textless
     // page is ready.
     let cover = ed.has_changes() && !background_ready;
@@ -1591,6 +1597,94 @@ mod tests {
         ed.choose_family(family);
         ed.applied();
         assert_eq!(ed.style().family, None, "an applied choice is the paragraph's font now");
+    }
+
+    #[test]
+    fn arabic_drafts_keep_the_right_anchor_without_artificial_letter_spacing() {
+        if pdfcraft_fonts::document_arabic_font().is_none() {
+            return;
+        }
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let block = doc.text_blocks(0).remove(0);
+        let expected_right = (block.rect[2] - block.rect[0]) as f32;
+        ed.source = Some((block, doc.text_lines(0)));
+        ed.text = "مرحبا بالعربية 123".into();
+        let ctx = egui::Context::default();
+        crate::PdfCraftApp::install_runtime(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let job = editor_job(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, 400.0);
+            assert!(job.sections.iter().all(|section| section.format.extra_letter_spacing == 0.0));
+            let galley = editor_galley(ui.ctx(), &ed, &BTreeMap::new(), &ed.text, 1.0, 400.0);
+            let row = &galley.rows[0];
+            assert!(row.rtl_paragraph);
+            assert!((row.pos.x + row.size.x - expected_right).abs() < 0.1);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn vocalized_arabic_editor_keeps_leftward_growth_and_high_marks_inside_its_clip() {
+        if pdfcraft_fonts::document_arabic_font().is_none() {
+            return;
+        }
+        let draft = "سَلَامٌ عَلَيْكُمْ وَرَحْمَةُ اللَّهِ وَبَرَكَاتُهُ ".repeat(2);
+        let expected = draft.clone();
+        let (mut app, mut editor) = preview_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        editor.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        editor.text = draft;
+        // Large, but every row still ends on the page: the editor is cut off where the page is.
+        editor.look.size = 30.0;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 1500.0)).build_eframe(move |cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            app
+        });
+        h.run_steps(4);
+        // The editor is drawn by the Edit text tool, so the tool is chosen before it opens.
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "edit.edit_text"));
+        h.run_steps(2);
+        h.state_mut().views[0].session.line_editor = Some(editor);
+        h.run_steps(8);
+        if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+            h.render().unwrap().save(format!("{dir}/vocalized-arabic-source-editor.png")).unwrap();
+        }
+        let text = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == expected => Some((shape.clip_rect, text)),
+                _ => None,
+            })
+            .expect("the real TextEdit paints the complete logical draft");
+        let (clip, text) = text;
+        let ink = text.visual_bounding_rect();
+        assert!(clip.expand(0.5).contains_rect(ink), "the TextEdit clip {clip:?} must contain all Arabic ink {ink:?}");
+        assert!(text.galley.rect.expand(0.5).contains_rect(text.galley.mesh_bounds), "the galley includes marks and negative bearings");
+        let mut previous_ink: Option<Rect> = None;
+        for row in &text.galley.rows {
+            assert!(row.pos.is_finite(), "whitespace rows retain usable caret coordinates");
+            if !row.visuals.mesh_bounds.is_finite() {
+                continue;
+            }
+            let ink = row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+            if let Some(above) = previous_ink {
+                assert!(above.bottom() <= ink.top(), "Arabic ink {above:?} and {ink:?} leave room for marks");
+            }
+            previous_ink = Some(ink);
+        }
+        let editor = h.state().views[0].session.line_editor.as_ref().unwrap();
+        let first = &text.galley.rows[0];
+        assert!((text.pos.x + first.rect().right() - editor.rect.right()).abs() < 0.5, "the first row keeps the source right edge");
+        let (block, lines) = editor.source.as_ref().unwrap();
+        let source_baseline = lines[block.rows[0][0]].baseline()[1];
+        let scale = editor.rect.width() / (editor.source_rect[2] - editor.source_rect[0]);
+        let expected_baseline = editor.rect.top() + (block.rect[3] - source_baseline) as f32 * scale;
+        let baseline = text.pos.y + first.pos.y + first.glyphs[0].pos.y;
+        assert!((baseline - expected_baseline).abs() < 0.5, "growing the editor keeps its first PDF baseline");
     }
 
     #[test]
