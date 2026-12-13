@@ -3109,6 +3109,26 @@ fn a_media_box_cut_to_the_trim_box_lists_no_box_equal_to_it() {
     assert_eq!(boxes_outside_media(&doc, &[0]).unwrap(), []);
 }
 
+/// `BoxSpec::Rect` goes through single precision, which is off by about 1.5e-5 at page sizes; a
+/// box written with decimals and the media box set to its own area are still equal.
+#[test]
+fn a_media_box_set_by_rect_to_a_boxs_own_area_lists_no_box_equal_to_it() {
+    let mut doc = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.276 841.89] /CropBox [131.5 439.89 383.0 600.89] /TrimBox [131.5 439.89 383.0 600.89] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    // As the tool's `rect` hands it over: each corner already rounded to single precision.
+    let rect = [131.5_f64, 439.89, 383.0, 600.89].map(|v| f64::from(v as f32));
+    assert!((rect[1] - 439.89).abs() > 1e-6, "the rounding is what the tolerance has to absorb: {rect:?}");
+    set_page_box(&mut doc, &[0], PageBox::Media, BoxSpec::Rect(rect)).unwrap();
+    let doc = open(write_incremental(&doc, &SaveOptions::default()).unwrap());
+    assert_eq!(boxes_outside_media(&doc, &[0]).unwrap(), []);
+}
+
 /// The tolerance is for arithmetic error only: a box a thousandth of a unit past an edge is listed.
 #[test]
 fn a_box_a_thousandth_past_the_media_box_is_still_listed() {

@@ -66,8 +66,9 @@ fn four_numbers(o: &Object, doc: &Document) -> bool {
 }
 
 /// How far, in default user-space units, an edge may pass the media box and still count as inside.
-/// Far below anything a page can show, and far above the error of `f64` arithmetic on page sizes.
-const EDGE_TOLERANCE: f64 = 1e-6;
+/// Far below anything a page can show, and above both the error of `f64` arithmetic on page sizes
+/// and the single-precision rounding of a rectangle picked in a view (about 1.5e-5 at A4).
+const EDGE_TOLERANCE: f64 = 1e-4;
 
 /// Whether normalized rectangle `outer` contains `inner`, edges included, within [`EDGE_TOLERANCE`].
 fn contains(outer: [f64; 4], inner: [f64; 4]) -> bool {
