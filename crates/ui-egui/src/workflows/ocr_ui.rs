@@ -12,7 +12,7 @@ use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
+use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode, requires_tesseract};
 
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
@@ -93,7 +93,7 @@ impl OcrDraft {
         OcrSettings {
             dpi: self.dpi as f32,
             language: self.language.clone(),
-            engine: self.engine,
+            engine: if requires_tesseract(&self.language) && self.engine == EngineChoice::Ocrs { EngineChoice::Tesseract } else { self.engine },
             strategy: self.strategy,
             auto_rotate: self.auto_rotate,
             deskew: self.deskew,
@@ -209,6 +209,8 @@ pub struct OcrRun {
     /// The dialog promised an editable document: the result goes to the OCR Verify screen
     /// (whose Accept produces the editable document), not to an invisible layer.
     pub editable: bool,
+    /// The document language captured when recognition started.
+    pub language: String,
     /// The web build reads the pages in Web Workers, pumped by [`PdfCraftApp::poll_ocr`].
     #[cfg(target_arch = "wasm32")]
     pub web: Option<crate::ocr_web::Pages>,
@@ -234,6 +236,30 @@ pub(crate) fn keep_asking_while_probing(ctx: &egui::Context) {
     if pdfcraft_engine::ocr::engine_probe_running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
+}
+
+/// The engine Edit's automatic reading will use, not always the built-in one: a language only
+/// Tesseract reads needs Tesseract, whatever Automatic would otherwise pick.
+fn auto_ocr_engine(settings: &OcrSettings) -> EngineChoice {
+    if requires_tesseract(&settings.language) { EngineChoice::Tesseract } else { settings.engine }
+}
+
+/// Why Edit's automatic reading cannot run now: its engine is missing, or Tesseract lacks the
+/// language data the document language needs. Never waits on a process.
+fn auto_ocr_unavailable_reason(settings: &OcrSettings) -> Option<String> {
+    pdfcraft_engine::ocr::engine_unavailable_reason(auto_ocr_engine(settings))
+        .or_else(|| pdfcraft_engine::ocr::language_unavailable_reason(&settings.language))
+}
+
+/// How often scans set aside for want of an engine are looked at again while no probe runs: the
+/// engine checks retry on their own schedule, and this gives them a frame to be seen in.
+const SET_ASIDE_RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// While scans wait for an engine, ask for a later frame so they are taken up without input:
+/// soon while the Tesseract probe runs, else after [`SET_ASIDE_RECHECK`].
+fn keep_checking_set_aside_scans(ctx: &egui::Context) {
+    let after = if pdfcraft_engine::ocr::engine_probe_running() { std::time::Duration::from_millis(200) } else { SET_ASIDE_RECHECK };
+    ctx.request_repaint_after(after);
 }
 
 /// Every engine the dialog offers, in its order.
@@ -350,8 +376,13 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 /// `current` (1-based): the pages, the settings, the skip options and the output folder, with the
 /// engine notice under them and OK off while the chosen engine cannot run.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
-    let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
-    let reason = engine_unavailable_text(engine);
+    let needs_tesseract = requires_tesseract(fields.text("language").unwrap_or_default());
+    let mut engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
+    if needs_tesseract && engine == EngineChoice::Ocrs {
+        engine = EngineChoice::Tesseract;
+        fields.set("engine", engine.name().to_string());
+    }
+    let reason = engine_unavailable_text(if needs_tesseract { EngineChoice::Tesseract } else { engine });
 
     let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
     let engine_names = |choice: EngineChoice| match choice {
@@ -364,9 +395,14 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         tl!("Engine"),
         ParamKind::choice(ENGINES.iter().map(|&c| (c.name().to_string(), engine_names(c).into())).collect(), None),
     )
-    .option_description(EngineChoice::Auto.name(), tl!("Both engines, combined as the Strategy says"));
+    .option_description(
+        EngineChoice::Auto.name(),
+        if needs_tesseract { tl!("Uses Tesseract for the selected language") } else { tl!("Both engines, combined as the Strategy says") },
+    );
     for choice in ENGINES {
-        if let Some(why) = engine_unavailable_text(choice) {
+        if needs_tesseract && choice == EngineChoice::Ocrs {
+            engine_row = engine_row.disabled_option(choice.name(), tl!("The selected document language requires Tesseract"));
+        } else if let Some(why) = engine_unavailable_text(if needs_tesseract { EngineChoice::Tesseract } else { choice }) {
             engine_row = engine_row.disabled_option(choice.name(), why);
         }
     }
@@ -569,11 +605,22 @@ impl PdfCraftApp {
     /// is one undoable step, "Recognize text", and is not run again for that page after Undo.
     /// Without an engine the page waits for one (see [`Self::await_ocr_models`]).
     pub(crate) fn auto_ocr_scanned_page(&mut self, ctx: &egui::Context) {
+        // Pages set aside for want of an engine are read once it can run: Tesseract's probe
+        // finishing, the program or a language pack installed meanwhile, or the web models
+        // arriving. The checks are cached and never wait on a process, so they may run every frame.
+        if self.views.iter().any(|v| !v.auto_ocr_awaiting_models.is_empty()) {
+            if auto_ocr_unavailable_reason(&self.ocr_draft.settings()).is_none() {
+                self.ocr_models_loaded();
+            } else {
+                keep_checking_set_aside_scans(ctx);
+            }
+        }
         let Some(scan) = self.scan_to_read() else { return };
-        // the engine this run will use, not always the built-in one
         let mut settings = self.ocr_draft.settings();
-        if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
+        if auto_ocr_unavailable_reason(&settings).is_some() {
             self.await_ocr_models(&scan);
+            // Nothing wakes the app when an engine turns up: look again without waiting for input.
+            keep_checking_set_aside_scans(ctx);
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
@@ -598,9 +645,8 @@ impl PdfCraftApp {
         }
     }
 
-    /// The OCR models have just loaded: the scans Edit set aside for want of them may be read.
-    /// Only the web build loads them while running.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    /// An engine can now run (the web models loaded, or Tesseract was found): the scans Edit set
+    /// aside for want of one may be read.
     pub(crate) fn ocr_models_loaded(&mut self) {
         for view in &mut self.views {
             view.auto_ocr_awaiting_models.clear();
@@ -669,7 +715,7 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         {
             let web = Some(crate::ocr_web::Pages::new(job.steps()));
-            self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable, web, web_result: None });
+            self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable, language: settings.language, web, web_result: None });
             self.poll_ocr(ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -692,6 +738,7 @@ impl PdfCraftApp {
         editable: bool,
     ) {
         let reading = count.clone();
+        let language = settings.language.clone();
         let wake = self.wake.clone();
         // A failure is written on the worker thread: in the UI's language.
         let lang = crate::i18n::current();
@@ -707,7 +754,7 @@ impl PdfCraftApp {
                 })
             })
         });
-        self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable });
+        self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable, language });
         self.poll_ocr(ctx);
     }
 
@@ -839,14 +886,6 @@ impl PdfCraftApp {
     /// Recognize text in the files on the host's job queue.
     #[cfg(not(target_arch = "wasm32"))]
     fn run_ocr_files(&mut self, ctx: &egui::Context, files: Vec<(String, Vec<u8>)>, settings: OcrSettings, dir: std::path::PathBuf) {
-        // The engines are built (and named if they cannot be) before anything starts.
-        let recognizers = match pdfcraft_engine::ocr::recognizers(&settings) {
-            Ok(r) => r,
-            Err(why) => {
-                self.notify_error(why);
-                return;
-            }
-        };
         let count = Arc::new(JobCount::default());
         count.set(0, files.len());
         let counting = count.clone();
@@ -861,9 +900,15 @@ impl PdfCraftApp {
             let write = |name: &str, r: &pdfcraft_engine::ocr::FileResult| {
                 host.files().write(&dir.join(name), &r.bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
             };
-            // A panic in the recognizer still ends the batch with a summary (#3919).
-            let msg = pdfcraft_engine::guard(|| run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write))
-                .unwrap_or_else(|panic| failed(&panic));
+            // The engines are built here, not on the UI thread: finding Tesseract and its language
+            // packs may wait for a process. An engine that cannot start ends the batch with its
+            // cause as the summary, before any file is read. A panic in the recognizer still ends
+            // the batch with a summary (#3919).
+            let msg = pdfcraft_engine::guard(|| match pdfcraft_engine::ocr::recognizers(&settings) {
+                Ok(recognizers) => run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write),
+                Err(why) => failed(&why),
+            })
+            .unwrap_or_else(|panic| failed(&panic));
             let (_, total) = counting.read();
             counting.set(total, total);
             msg
@@ -979,8 +1024,8 @@ impl PdfCraftApp {
     /// has delivered it.
     fn poll_ocr_run(&mut self, ctx: &egui::Context) {
         let Some(run) = self.ocr_run.as_ref() else { return };
-        let (doc, count, auto, guard, editable) = (run.doc, run.count.clone(), run.automatic, run.guard.clone(), run.editable);
-        let automatic = auto.is_some();
+        let count = run.count.clone();
+        let automatic = run.automatic.is_some();
         // The result of a run Edit started waits while Read mode or a dialog is up: nothing may change
         // the document beneath them, and the run may have been started before they appeared. It stays
         // in the queue until then; a run the user asked for completes as before.
@@ -1004,22 +1049,16 @@ impl PdfCraftApp {
         if !automatic {
             notices::end_progress(self, ProgressKey::Ocr);
         }
-        self.ocr_run = None;
-        self.land_ocr(ctx, doc, guard, auto, editable, result);
+        if let Some(run) = self.ocr_run.take() {
+            self.land_ocr(ctx, run, result);
+        }
     }
 
     /// Applies a finished run's `result` to document `doc`: dropped for an automatic run whose
     /// document changed, handed to the OCR Verify screen for an editable output, else written as
     /// one undoable step (the guard refuses it when the user edited meanwhile).
-    fn land_ocr(
-        &mut self,
-        ctx: &egui::Context,
-        doc: DocId,
-        guard: OcrGuard,
-        auto: Option<AutoOcr>,
-        editable: bool,
-        result: Result<Vec<OcrPage>, String>,
-    ) {
+    fn land_ocr(&mut self, ctx: &egui::Context, run: OcrRun, result: Result<Vec<OcrPage>, String>) {
+        let OcrRun { doc, guard, automatic: auto, editable, language, .. } = run;
         let automatic = auto.is_some();
         // The result is for the bytes the run started from. If the document has changed since (a
         // page deleted or moved, say) its page index may now name another page: drop it, and let
@@ -1043,13 +1082,16 @@ impl PdfCraftApp {
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.
         if editable && !automatic {
+            self.ocr_verify.dictionary_language = language;
             self.ocr_verify.load(doc, guard, found);
             self.ocr_verify.open = true;
             self.notify_tr("Review the recognition, then Accept to write the editable document");
             return;
         }
         let read = found.iter().filter(|p| p.skipped.is_none()).count();
-        let skipped = found.len() - read;
+        let already_text = found.iter().filter(|p| p.skipped.as_deref() == Some(OcrPage::EXISTING_TEXT)).count();
+        let first_unread =
+            found.iter().find_map(|p| p.skipped.as_deref().filter(|reason| *reason != OcrPage::EXISTING_TEXT).map(|reason| (p.page + 1, reason)));
         // The guard refuses a result that no longer fits its document (the user edited, or
         // redacted, while the worker was out); its reason says so.
         match self.session.apply_ocr_checked(doc, &found, &guard) {
@@ -1070,12 +1112,18 @@ impl PdfCraftApp {
                 };
                 let pages_part = if read == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &read.to_string())]) };
                 let mut msg = crate::i18n::fmt(tl!("{words} on {pages}"), &[("words", &words_part), ("pages", &pages_part)]);
-                if skipped > 0 {
-                    msg.push_str(&if skipped == 1 {
+                if already_text > 0 {
+                    msg.push_str(&if already_text == 1 {
                         crate::i18n::fmt(tl!("; 1 page already had text"), &[])
                     } else {
-                        crate::i18n::fmt(tl!("; {n} pages already had text"), &[("n", &skipped.to_string())])
+                        crate::i18n::fmt(tl!("; {n} pages already had text"), &[("n", &already_text.to_string())])
                     });
+                }
+                if let Some((page, reason)) = first_unread {
+                    msg.push_str(&crate::i18n::fmt(
+                        tl!("; page {page} could not be read: {reason}"),
+                        &[("page", &page.to_string()), ("reason", reason)],
+                    ));
                 }
                 // The pages' own notes (the editable output's unrenderable-character warning,
                 // for one) are part of the result: said here, not dropped.
@@ -1124,20 +1172,35 @@ pub(crate) fn run_batch_files(
         let r = pdfcraft_engine::ocr::recognize_file(&name, Arc::new(bytes), None, settings.clone(), recognizers, javascript, |_, _| true);
         match r {
             Ok(res) if res.skipped() => skipped += 1,
-            Ok(res) => match write(&name, &res) {
-                Ok(()) => {
-                    ok += 1;
-                    words += res.words();
-                    if let Some(note) = low_confidence_note(&name, &res, settings.low_confidence_threshold) {
-                        notes.push(note);
+            Ok(res) => {
+                notes.extend(unread_page_notes(&name, &res.pages));
+                match write(&name, &res) {
+                    Ok(()) => {
+                        ok += 1;
+                        words += res.words();
+                        if let Some(note) = low_confidence_note(&name, &res, settings.low_confidence_threshold) {
+                            notes.push(note);
+                        }
                     }
+                    Err(e) => failed.push(format!("{name}: {e}")),
                 }
-                Err(e) => failed.push(format!("{name}: {e}")),
-            },
+            }
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
     batch_summary(ok, words, skipped, &failed, &notes, not_run)
+}
+
+/// Report unread pages individually without counting pages that already contain text.
+#[cfg(not(target_arch = "wasm32"))]
+fn unread_page_notes<'a>(name: &'a str, pages: &'a [OcrPage]) -> impl Iterator<Item = String> + 'a {
+    pages.iter().filter_map(move |page| {
+        let reason = page.skipped.as_deref().filter(|reason| *reason != OcrPage::EXISTING_TEXT)?;
+        Some(crate::i18n::fmt(
+            tl!("{name}: page {page} could not be read: {reason}"),
+            &[("name", name), ("page", &(page.page + 1).to_string()), ("reason", reason)],
+        ))
+    })
 }
 
 /// The batch's low-confidence note for one file: its words at or under `threshold` (60 by
@@ -1149,7 +1212,7 @@ pub(crate) fn low_confidence_note(name: &str, res: &pdfcraft_engine::ocr::FileRe
 }
 
 /// The batch summary: what was read, the skipped files as their own bucket, the failures, the
-/// low-confidence notes and (on a cancel) how many files were not run.
+/// unread-page and low-confidence notes and (on a cancel) how many files were not run.
 fn batch_summary(ok: usize, words: usize, skipped: usize, failed: &[String], notes: &[String], not_run: Option<usize>) -> String {
     let mut msg = if ok == 1 {
         crate::i18n::fmt(tl!("Recognized {w} words in 1 file"), &[("w", &words.to_string())])
@@ -1259,6 +1322,7 @@ mod tests {
             guard: app.session.ocr_guard(doc).unwrap(),
             automatic: automatic.then_some(AutoOcr { page: 0, generation }),
             editable,
+            language: app.ocr_draft.language.clone(),
         }
     }
 
@@ -1334,6 +1398,56 @@ mod tests {
         app.ocr_models_loaded();
         assert_eq!(found(&mut app), Some(0), "read once they are in");
         assert!(app.views[0].auto_ocr_skipped.is_empty(), "never taken for no scan");
+    }
+
+    /// A scan set aside for want of an engine leaves the waiting list once that engine can run
+    /// (Tesseract's probe finishing, say), on the desktop as on the web, though the document has
+    /// not changed; while the engine cannot run it stays aside. Which engines this machine has
+    /// decides the branch, so the rule holds either way.
+    #[test]
+    fn a_scan_set_aside_for_want_of_an_engine_is_taken_up_once_one_can_run() {
+        for language in ["en", "it"] {
+            let mut app = app_with(scan());
+            app.ocr_draft.language = language.into();
+            let scan = app.scan_to_read().unwrap();
+            app.await_ocr_models(&scan);
+            // Read mode keeps the page from being read here: only the waiting list is judged.
+            app.mode = Mode::Read;
+            // The answer may change once the background Tesseract probe lands: start it (the first
+            // ask does) and wait for it.
+            let settings = app.ocr_draft.settings();
+            let _ = auto_ocr_unavailable_reason(&settings);
+            let settle = std::time::Instant::now();
+            while pdfcraft_engine::ocr::engine_probe_running() && settle.elapsed() < std::time::Duration::from_secs(60) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let can_run = auto_ocr_unavailable_reason(&settings).is_none();
+            app.auto_ocr_scanned_page(&egui::Context::default());
+            assert_eq!(app.views[0].auto_ocr_awaiting_models.is_empty(), can_run, "{language}: set aside exactly while no engine can run");
+        }
+    }
+
+    /// A scan set aside for want of an engine is looked at again without input: nothing wakes the
+    /// app when the engine or a language pack turns up, so setting it aside asks for a later
+    /// frame. (Where this machine can read the scan, it is not set aside and the run waits in
+    /// the manual queue.)
+    #[test]
+    fn a_scan_set_aside_for_want_of_an_engine_asks_for_a_later_look() {
+        for language in ["en", "it"] {
+            let (mut app, _jobs) = app_on_manual_jobs();
+            app.ocr_draft.language = language.into();
+            // A new context asks for its first frames: let them pass, so only what reading asks
+            // for is left.
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                ctx.run_pass(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            }
+            assert!(!ctx.has_requested_repaint(), "an idle context asks for nothing");
+            app.auto_ocr_scanned_page(&ctx);
+            if !app.views[0].auto_ocr_awaiting_models.is_empty() {
+                assert!(ctx.has_requested_repaint(), "{language}: a later frame is asked for");
+            }
+        }
     }
     /// A finished run Edit started is applied only once Read mode and dialogs are gone, and waits
     /// in the queue until then; one the user asked for is applied at once. The result is made up,
@@ -1479,6 +1593,19 @@ mod tests {
         assert!(msg.contains("; failed: scan.pdf: disk full"), "{msg}");
     }
 
+    #[test]
+    fn batch_summary_reports_unread_pages_of_a_partially_read_file() {
+        let mut pages = vec![one_word_page(None, Vec::new())];
+        for (page, reason) in [(1, "missing model"), (2, OcrPage::EXISTING_TEXT), (3, "invalid image")] {
+            pages.push(OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(reason.into()), notes: Vec::new() });
+        }
+        let notes: Vec<_> = unread_page_notes("scan.pdf", &pages).collect();
+        let summary = batch_summary(1, 1, 0, &[], &notes, None);
+        assert!(summary.contains("scan.pdf: page 2 could not be read: missing model"), "{summary}");
+        assert!(summary.contains("scan.pdf: page 4 could not be read: invalid image"), "{summary}");
+        assert!(!summary.contains("page 3"), "{summary}");
+    }
+
     /// The batch note follows the settings' low-confidence threshold (60 by default), not a
     /// number of its own: a 40% word is flagged under 60 and under 40, and not under 30.
     #[test]
@@ -1572,6 +1699,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The batch's engines are chosen on the worker, not on the thread that starts it: finding
+    /// Tesseract's language packs may wait for a process. An engine that cannot start ends the
+    /// batch with its cause as the summary, and nothing is written.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_batch_chooses_its_engine_on_the_worker_and_reports_a_refusal_in_its_summary() {
+        let jobs = Arc::new(ManualJobs::new());
+        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-engine-on-worker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fixture");
+        // Italian needs Tesseract, so the built-in engine is refused without any probe, on every
+        // machine. (The dialog never asks for this pair; the engine's own refusal stands in for
+        // any engine that cannot start.)
+        let settings = OcrSettings { language: "it".into(), engine: EngineChoice::Ocrs, ..Default::default() };
+        let pdf = pdfcraft_engine::Session::new().create_from_text("t", "scanned words here").expect("fixture");
+        // One context throughout, as the app has: the progress card is ended by its id in it.
+        let ctx = egui::Context::default();
+        let shown = |app: &mut PdfCraftApp| crate::notices::texts(app, &ctx).join("; ");
+        app.run_ocr_files(&ctx, vec![("scan.pdf".into(), pdf.to_vec())], settings, dir.clone());
+        assert!(app.ocr_batch.is_some(), "the batch started before its engines were chosen");
+        assert!(!shown(&mut app).contains("requires Tesseract"), "nothing was refused on the calling thread");
+        jobs.run_all();
+        app.poll_ocr(&ctx);
+        assert!(app.ocr_batch.is_none(), "the batch is over");
+        let toast = shown(&mut app);
+        assert!(toast.contains("requires Tesseract"), "the summary names the cause: {toast}");
+        assert_eq!(std::fs::read_dir(&dir).expect("fixture").count(), 0, "nothing was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A result that arrives after the document changed (here: a page turned while the worker was
     /// reading; the same applies to a redaction applied meanwhile) is refused with the reason and
     /// writes nothing, so words read before a redaction cannot come back as invisible text.
@@ -1581,11 +1739,11 @@ mod tests {
         let pdf = pdfcraft_engine::Session::new().create_from_text("t", "Typed text").expect("fixture");
         app.open_bytes(&egui::Context::default(), "a.pdf", None, pdf.to_vec()).expect("opens");
         let id = app.active_ids().expect("a document").1;
-        let guard = app.session.ocr_guard(id).expect("a guard");
+        let run = run_of(&app, false, false);
         app.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("an edit while the worker runs");
         let after_edit = app.session.get(id).and_then(|d| d.can_undo().map(str::to_owned));
         let page = one_word_page(Some(95.0), Vec::new());
-        app.land_ocr(&egui::Context::default(), id, guard, None, false, Ok(vec![page]));
+        app.land_ocr(&egui::Context::default(), run, Ok(vec![page]));
         let toast = posted(&mut app);
         assert!(toast.contains("changed since recognition started"), "{toast}");
         assert_eq!(
@@ -1601,13 +1759,33 @@ mod tests {
     #[test]
     fn the_result_summary_names_the_substituted_characters() {
         let mut app = app_with(scan());
-        let id = app.active_ids().unwrap().1;
         let note = "3 characters had no font that could show them and appear as ? in the output";
         let page = one_word_page(Some(95.0), vec![note.into()]);
-        let guard = app.session.ocr_guard(id).unwrap();
-        app.land_ocr(&egui::Context::default(), id, guard, None, false, Ok(vec![page]));
+        let run = run_of(&app, false, false);
+        app.land_ocr(&egui::Context::default(), run, Ok(vec![page]));
         let toast = posted(&mut app);
         assert!(toast.contains(note), "{toast}");
+    }
+
+    #[test]
+    fn italian_language_survives_preference_reload() {
+        let draft = OcrDraft { language: "it+en".into(), engine: EngineChoice::Tesseract, ..Default::default() };
+        let mut restored = OcrDraft::default();
+        restored.apply_pref(&draft.to_pref());
+        assert_eq!(restored.settings().language, draft.language);
+        assert_eq!(restored.settings().engine, EngineChoice::Tesseract);
+    }
+
+    #[test]
+    fn a_failed_model_load_is_reported_separately_from_existing_text() {
+        let mut app = app_with(scan());
+        let run = run_of(&app, false, false);
+        let skipped = |page, reason: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(reason.into()), notes: Vec::new() };
+        let reason = "Failed loading language 'eng'";
+        let result = vec![skipped(0, reason), skipped(1, OcrPage::EXISTING_TEXT)];
+        app.land_ocr(&egui::Context::default(), run, Ok(result));
+        let toast = posted(&mut app);
+        assert!(toast.contains(reason) && toast.contains("1 page already had text"), "{toast}");
     }
 
     /// The dialog's "Editable text" output is honored: a run that promised an editable document
@@ -1619,9 +1797,14 @@ mod tests {
         let mut app = app_with(scan());
         let id = app.active_ids().unwrap().1;
         let page = one_word_page(Some(95.0), Vec::new());
-        let guard = app.session.ocr_guard(id).unwrap();
-        app.ocr_draft.output_mode = pdfcraft_engine::ocr::OutputMode::EditableText;
-        app.land_ocr(&egui::Context::default(), id, guard, None, true, Ok(vec![page]));
+        app.ocr_draft.language = "it+en".into();
+        let run = run_of(&app, false, true);
+        app.ocr_draft.language = "en".into();
+        let stale_verify = Arc::new(JobCount::default());
+        app.ocr_verify.run = Some((1, stale_verify.clone()));
+        app.land_ocr(&egui::Context::default(), run, Ok(vec![page]));
+        assert_eq!(app.ocr_verify.dictionary_language, "it+en");
+        assert!(stale_verify.cancelled() && app.ocr_verify.run.is_none());
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);

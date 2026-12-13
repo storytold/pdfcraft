@@ -154,16 +154,24 @@ fn language_name(code: &str, name: &str) -> String {
 
 /// The Engine dropdown's entries. An engine that cannot run is disabled and says why; the others
 /// say what they do. Automatic's description names the Strategy that combines the two.
-fn engine_entries() -> Vec<Entry<EngineChoice>> {
+fn engine_entries(needs_tesseract: bool) -> Vec<Entry<EngineChoice>> {
     [
-        (EngineChoice::Auto, engine_label(EngineChoice::Auto), tl!("Both engines, combined as the Strategy says")),
+        (
+            EngineChoice::Auto,
+            engine_label(EngineChoice::Auto),
+            if needs_tesseract { tl!("Uses Tesseract for the selected language") } else { tl!("Both engines, combined as the Strategy says") },
+        ),
         (EngineChoice::Ocrs, engine_label(EngineChoice::Ocrs), tl!("The built-in engine (pure Rust)")),
         (EngineChoice::Tesseract, engine_label(EngineChoice::Tesseract), tl!("The tesseract program, run as an external process")),
     ]
     .into_iter()
     .map(|(choice, label, what)| {
         let entry = Entry::new(choice, label);
-        match pdfcraft_engine::ocr::engine_unavailable_reason(choice) {
+        if needs_tesseract && choice == EngineChoice::Ocrs {
+            return entry.disabled_reason(tl!("The selected document language requires Tesseract").to_string());
+        }
+        let effective = if needs_tesseract { EngineChoice::Tesseract } else { choice };
+        match pdfcraft_engine::ocr::engine_unavailable_reason(effective) {
             Some(reason) => entry.disabled_reason(crate::i18n::t(&reason).to_string()),
             None => entry.description(what),
         }
@@ -201,8 +209,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
     let languages: Vec<Entry<String>> =
-        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
-    let engines = engine_entries();
+        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, tl!(*name)))).collect();
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Use the chosen engine's reading alone")),
         (MergeStrategy::ConfidenceWeighted, tl!("Add a second engine's reading when the first is unsure")),
@@ -223,6 +230,11 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let wide = ui.available_width() >= 1000.0;
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
+        let needs_tesseract = pdfcraft_engine::ocr::requires_tesseract(&d.language);
+        if needs_tesseract && d.engine == EngineChoice::Ocrs {
+            d.engine = EngineChoice::Tesseract;
+        }
+        let engines = engine_entries(needs_tesseract);
         Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
     };
     let mut reading = |ui: &mut Ui| {

@@ -35,6 +35,7 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("fr", "fra"),
     ("es", "spa"),
     ("it", "ita"),
+    ("it+en", "ita+eng"),
     ("pt", "por"),
     ("ru", "rus"),
     ("zh", "chi_sim"),
@@ -51,6 +52,7 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("fr", "French"),
     ("es", "Spanish"),
     ("it", "Italian"),
+    ("it+en", "Italian + English"),
     ("pt", "Portuguese"),
     ("ru", "Russian"),
     ("zh", "Chinese (Simplified)"),
@@ -328,11 +330,12 @@ impl TesseractCli {
 
     /// Run the program with fixed argv, its stdout in a private temp file, under `timeout`
     /// seconds and an output cap of `max_output` bytes. Returns the (capped) stdout.
+    #[cfg(test)]
     fn run(&self, args: &[&str], timeout: Duration, max_output: u64) -> Result<String, OcrError> {
         self.run_capture(args, timeout, max_output).map(|(out, _)| out)
     }
 
-    /// [`Self::run`], also returning what the program wrote to stderr (up to
+    /// Run the program and also return what it wrote to stderr (up to
     /// [`MAX_STDERR`] bytes, its end kept): some Tesseract versions print the `--list-langs`
     /// list there instead of on stdout.
     fn run_capture(&self, args: &[&str], timeout: Duration, max_output: u64) -> Result<(String, String), OcrError> {
@@ -485,7 +488,11 @@ impl Recognizer for TesseractCli {
             f.write_all(&png).map_err(|e| OcrError::Process(format!("writing the image failed: {e}")))?;
         }
         // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
-        let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
+        let (tsv, stderr) = self.run_capture(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
+        // Tesseract can exit successfully after loading only one of the requested models.
+        if let Some(reason) = stderr.lines().find(|line| line.starts_with("Failed loading language ")) {
+            return Err(OcrError::Recognize(reason.to_owned()));
+        }
         let (lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
@@ -788,6 +795,27 @@ mod tests {
         let langs = t.languages();
         assert!(!langs.is_empty());
         assert!(langs.iter().all(|(c, n)| !c.is_empty() && !n.is_empty()), "{langs:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bilingual_recognition_refuses_a_partial_model_load() {
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("synthetic-recognizer");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+[ "$3" = "-l" ] && [ "$4" = "ita+eng" ] || exit 1
+printf "Failed loading language 'eng'\n" >&2
+printf '5\t1\t1\t1\t1\t1\t0\t0\t1\t1\t95\tword\n'
+"#,
+        )
+        .unwrap();
+        make_executable(&script);
+        let recognizer = TesseractCli::new(script);
+        let options = RecognizeOptions { language: "it+en".into(), ..Default::default() };
+        let result = recognizer.recognize(&blot(8, 8, 0, 0, 4, 4), &options);
+        assert!(matches!(result, Err(OcrError::Recognize(reason)) if reason.contains("'eng'")));
     }
 
     #[cfg(unix)]

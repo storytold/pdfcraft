@@ -254,7 +254,7 @@ pub struct OcrVerify {
 }
 
 fn dictionary_path(dir: &std::path::Path, language: &str) -> Result<PathBuf, String> {
-    if language.is_empty() || language.len() > 32 || !language.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
+    if language.is_empty() || language.len() > 32 || !language.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'+')) {
         return Err("invalid OCR dictionary language".into());
     }
     Ok(dir.join(format!("ocr-dictionary-{language}.txt")))
@@ -302,6 +302,14 @@ impl OcrVerify {
     /// Begin a review of `found` for `doc`: ReviewReady even when nothing was found (the
     /// status then says so), with the guard remembered for Accept.
     pub fn load(&mut self, doc: DocId, guard: OcrGuard, found: Vec<OcrPage>) {
+        // This reading supersedes any work started by the previous review.
+        // With those tickets cleared, neither a late result nor a model download can replace it.
+        if let Some((_, count)) = self.run.take() {
+            count.cancel();
+        }
+        self.reread = None;
+        self.awaiting_models = None;
+        self.message.clear();
         self.doc = Some(doc);
         self.guard = Some(guard);
         self.pages = found;
@@ -635,6 +643,9 @@ impl OcrVerify {
     fn reread_settings(&self, draft: &super::ocr_ui::OcrDraft) -> OcrSettings {
         let mut settings = draft.settings();
         settings.language = self.dictionary_language.clone();
+        if pdfcraft_engine::ocr::requires_tesseract(&settings.language) && settings.engine == pdfcraft_engine::ocr::EngineChoice::Ocrs {
+            settings.engine = pdfcraft_engine::ocr::EngineChoice::Tesseract;
+        }
         settings
     }
 

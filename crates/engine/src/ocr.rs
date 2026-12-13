@@ -18,7 +18,7 @@ pub use pdfcraft_ocr::addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 
@@ -26,6 +26,24 @@ use crate::{DocId, Edit, EditError, Session};
 
 pub mod dictionary;
 pub(crate) mod layer;
+
+/// Document languages offered by PdfCraft. The browser uses the built-in model only.
+#[cfg(target_arch = "wasm32")]
+pub use pdfcraft_ocr::LANGUAGES;
+#[cfg(not(target_arch = "wasm32"))]
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("it", "Italian"), ("it+en", "Italian + English")];
+
+/// Whether a document language needs Tesseract, even when the engine is Automatic.
+pub fn requires_tesseract(language: &str) -> bool {
+    matches!(language, "it" | "it+en")
+}
+
+/// The first missing trained-data code for the Tesseract-only choices.
+fn missing_tesseract_data(engine: &dyn Recognizer, language: &str) -> Option<&'static str> {
+    let installed = engine.languages();
+    let required: &[_] = if language == "it" { &["ita"] } else { &["ita", "eng"] };
+    required.iter().copied().find(|code| !installed.iter().any(|(installed_code, _)| installed_code == code))
+}
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
 pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -> Result<usize, String> {
@@ -111,7 +129,7 @@ impl OutputMode {
 pub struct OcrSettings {
     /// Resolution pages are rendered at for recognition (Acrobat's "Downsample to" choices).
     pub dpi: f32,
-    /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
+    /// Document language from [`LANGUAGES`]. Italian choices require Tesseract.
     pub language: String,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
@@ -231,6 +249,9 @@ pub struct OcrPage {
 }
 
 impl OcrPage {
+    /// The reason used when text already on the page makes recognition unnecessary.
+    pub const EXISTING_TEXT: &str = "the page already contains text";
+
     pub fn text(&self) -> String {
         self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
     }
@@ -323,6 +344,11 @@ fn tesseract_engine(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     if let Cached::Fresh(found) = cached_tesseract(configured) {
         return found;
     }
+    probe_tesseract(configured)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_tesseract(configured: Option<&str>) -> Option<Arc<dyn Recognizer>> {
     let key = configured.map(str::to_string);
     // The probe (a `--list-langs` process, up to the timeout) runs outside every static mutex.
     let found = match configured {
@@ -365,17 +391,65 @@ fn tesseract_engine_now(configured: Option<&str>) -> Probe {
         Cached::Stale(found) => Some(found),
         Cached::Missing => None,
     };
+    probe_in_background(configured);
+    known.map_or(Probe::Pending, Probe::Known)
+}
+
+/// Starts one background thread that probes `configured` and fills the cache, unless one is
+/// running already. Never waits.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_in_background(configured: Option<&str>) {
     if !PROBING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let configured = configured.map(str::to_string);
         let started = std::thread::Builder::new().name("pdfcraft-tesseract-probe".into()).spawn(move || {
-            let _ = tesseract_engine(configured.as_deref());
+            let _ = probe_tesseract(configured.as_deref());
             PROBING.store(false, std::sync::atomic::Ordering::Release);
         });
         if started.is_err() {
             PROBING.store(false, std::sync::atomic::Ordering::Release);
         }
     }
-    known.map_or(Probe::Pending, Probe::Known)
+}
+
+/// How long ago the cached probe of `configured` ran; `None` when there is none.
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_probe_age(configured: Option<&str>) -> Option<Duration> {
+    let slot = TESSERACT_PROBE.lock().unwrap_or_else(|e| e.into_inner());
+    slot.as_ref().filter(|c| c.key.as_deref() == configured).map(|c| c.at.elapsed())
+}
+
+/// Why `language` cannot be read yet for want of Tesseract or of its language data, for the UI
+/// thread: it never waits on a process. `None` for a language the built-in models read, and when
+/// Tesseract has every pack the language needs. A Tesseract found without a needed pack is probed
+/// again in the background once [`NEGATIVE_TTL`] has passed since its last probe, so a pack
+/// installed while PdfCraft runs is found without a restart.
+pub fn language_unavailable_reason(language: &str) -> Option<String> {
+    if !requires_tesseract(language) {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(tesseract_unavailable())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+        let engine = match tesseract_engine_now(configured.as_deref()) {
+            Probe::Known(Some(engine)) => engine,
+            Probe::Known(None) => return Some(tesseract_unavailable()),
+            Probe::Pending => return Some(tesseract_checking()),
+        };
+        let code = missing_tesseract_data(engine.as_ref(), language)?;
+        if cached_probe_age(configured.as_deref()).is_none_or(|age| age >= NEGATIVE_TTL) {
+            probe_in_background(configured.as_deref());
+        }
+        Some(missing_language_data(code))
+    }
+}
+
+/// Why recognition in a language cannot run: Tesseract lacks the trained data `code` names.
+fn missing_language_data(code: &str) -> String {
+    format!("Tesseract language data is missing: {code}.traineddata")
 }
 
 /// Whether the Tesseract probe is running in the background right now. The interface asks it
@@ -544,6 +618,23 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
+    if requires_tesseract(&settings.language) {
+        if settings.engine == EngineChoice::Ocrs {
+            return Err("The selected document language requires Tesseract".into());
+        }
+        let primary = tesseract_engine(configured.as_deref()).ok_or_else(tesseract_unavailable)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let primary = if missing_tesseract_data(primary.as_ref(), &settings.language).is_some() {
+            // Packs can be installed while PdfCraft is open. Re-probe on the worker before refusing.
+            probe_tesseract(configured.as_deref()).ok_or_else(tesseract_unavailable)?
+        } else {
+            primary
+        };
+        if let Some(code) = missing_tesseract_data(primary.as_ref(), &settings.language) {
+            return Err(missing_language_data(code));
+        }
+        return Ok(Recognizers { primary, secondary: None });
+    }
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
@@ -797,7 +888,7 @@ impl OcrSteps {
             .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
             .unwrap_or_default();
         if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && has_own_text(r, page) {
-            return Err(skip("the page already contains text"));
+            return Err(skip(OcrPage::EXISTING_TEXT));
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.
@@ -1443,6 +1534,30 @@ mod tests {
             Ok(r) => panic!("a bogus configured path must not resolve: {:?}", r.primary.id()),
             Err(e) => assert!(e.contains("tesseract"), "{e}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn italian_packs_installed_after_discovery_are_accepted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-new-packs-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let program = dir.join("fake-tesseract");
+        std::fs::write(&program, "#!/bin/sh\ncat \"$0.packs\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let packs = dir.join("fake-tesseract.packs");
+        std::fs::write(&packs, "eng\n").unwrap();
+        let mut settings = OcrSettings {
+            language: "it".into(),
+            engine: EngineChoice::Tesseract,
+            tesseract_path: Some(program.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert!(matches!(recognizers(&settings), Err(e) if e.contains("ita.traineddata")));
+        std::fs::write(&packs, "eng\nita\n").unwrap();
+        settings.language = "it+en".into();
+        assert_eq!(recognizers(&settings).unwrap().primary.id(), "tesseract");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A failed engine probe is remembered only for the negative TTL — a program installed
