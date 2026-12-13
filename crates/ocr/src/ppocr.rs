@@ -562,6 +562,62 @@ mod tests {
         assert_eq!(two.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["ab", "cabc", "abca"], "{two:?}");
     }
 
+    /// The whole path from the detector's boxes to the cut reading, without a model: a synthetic
+    /// page, synthetic detector boxes and the letters the model would have read.
+    ///
+    /// The detector's boxes do not always end where the words are: a box can end in the middle of
+    /// a word, and the rest of that word then falls in the gap to the next box. Such a gap holds
+    /// ink, so it is not a space between two words, and the reading stays whole. A gap of blank
+    /// paper is a space, and the reading is cut there — the case the labels of a form are.
+    #[test]
+    fn a_reading_is_cut_only_where_the_detector_found_blank_paper() {
+        // A page 100 × 20 pixels: the ink of two words, and the gap between the detector's boxes
+        // at [45, 55]. With `inked`, that gap holds ink too: the rest of a word the detector's
+        // first box cut off.
+        let page = |inked: bool| {
+            let (w, h) = (100u32, 20u32);
+            let mut rgb = vec![255u8; (w * h * 3) as usize];
+            let mut bar = |from: u32, to: u32| {
+                for x in from..to {
+                    for y in 0..h {
+                        let i = ((y * w + x) * 3) as usize;
+                        rgb[i] = 0;
+                        rgb[i + 1] = 0;
+                        rgb[i + 2] = 0;
+                    }
+                }
+            };
+            bar(10, 40);
+            bar(60, 90);
+            if inked {
+                bar(45, 55);
+            }
+            (rgb, w, h)
+        };
+        // The detector's two boxes, with the gap between them.
+        let boxes = [[0.0, 0.0, 45.0, 20.0], [55.0, 0.0, 100.0, 20.0]];
+        let crop = [0.0, 0.0, 100.0, 20.0];
+        let frame = Frame::PAGE;
+        // The letters the model read, one per column, ten columns over the crop: the word spans
+        // the gap.
+        let word: Vec<(char, usize)> = "Förderband".chars().enumerate().map(|(i, c)| (c, i)).collect();
+        let read = Scores { values: Vec::new(), crop_start: 0.0, crop_length: 100.0, resized: 100, tensor_width: 100 };
+        let cut = |inked: bool| {
+            let (rgb, w, h) = page(inked);
+            let spaces = crate::ocrs::spaces(&rgb, w, h, &frame, crop, &boxes, 20.0);
+            let words = split_at_gaps(split_words(&word), &read, word.len(), &spaces);
+            (spaces, words.iter().map(|w| w.text.clone()).collect::<Vec<_>>())
+        };
+        // Blank paper between the boxes: a space, and the reading is cut there.
+        let (spaces, words) = cut(false);
+        assert_eq!(spaces, [[45.0, 55.0]], "the gap of blank paper is a space: {spaces:?}");
+        assert_eq!(words, ["Förde", "rband"], "{words:?}");
+        // Ink in the gap: not a space, so the reading is not cut and the word stays whole.
+        let (spaces, words) = cut(true);
+        assert!(spaces.is_empty(), "a gap that holds ink is not a space: {spaces:?}");
+        assert_eq!(words, ["Förderband"], "{words:?}");
+    }
+
     /// The model accepts a crop that used to be refused, including one exactly at the old limit.
     /// Skipped when the Latin model has not been fetched.
     #[test]

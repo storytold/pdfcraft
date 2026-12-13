@@ -293,12 +293,8 @@ impl Ocr {
                     let crop = pad_piece(box_, word_height);
                     // The spaces the detector found between its boxes: the model reads the piece
                     // in one go and can run two words together, so the reading is cut where the
-                    // detector found them apart. A gap that holds ink is not a space (a box can
-                    // end in the middle of a word), so it is checked against the paper.
-                    let band = [crop[1], crop[3]];
-                    let threshold = ink_threshold(&rgb, width, height, &frame, band, crop[0], crop[2]);
-                    let spaces: Vec<[f32; 2]> =
-                        gaps(&held, word_height).into_iter().filter(|gap| blank_space(&rgb, width, height, &frame, band, *gap, threshold)).collect();
+                    // detector found them apart.
+                    let spaces = spaces(&rgb, width, height, &frame, crop, &held, word_height);
                     let piece = crate::ppocr::Piece { rect: crop, gaps: spaces };
                     for (text, rect) in ppocr.words(&rgb, width, height, frame, &piece, preferred)? {
                         read.push(Word::new(text, frame.page_bounds(fit_to_found(rect, &words, box_)), "ppocr"));
@@ -624,6 +620,25 @@ fn gaps(words: &[[f32; 4]], height: f32) -> Vec<[f32; 2]> {
         }
     }
     out
+}
+
+/// The spaces of a piece of a line: the gaps between the detector's boxes that are wide enough to
+/// be a space between two words and hold no ink. The model reads the piece in one go and can run
+/// two words together, so the reading is cut where the detector found them apart; a gap that
+/// holds ink is not a space (a box can end in the middle of a word, and the rest of that word
+/// then falls in the gap to the next box), so it is checked against the paper.
+pub(crate) fn spaces(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    frame: &crate::ppocr::Frame,
+    crop: [f32; 4],
+    boxes: &[[f32; 4]],
+    word_height: f32,
+) -> Vec<[f32; 2]> {
+    let band = [crop[1], crop[3]];
+    let threshold = ink_threshold(rgb, width, height, frame, band, crop[0], crop[2]);
+    gaps(boxes, word_height).into_iter().filter(|gap| blank_space(rgb, width, height, frame, band, *gap, threshold)).collect()
 }
 
 /// The ink threshold of a piece of a line: the midpoint between its darkest and its lightest
