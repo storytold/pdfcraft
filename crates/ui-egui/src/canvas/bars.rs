@@ -21,14 +21,11 @@ pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfc
         return;
     }
     let text = units.size(f64::from(page.width), f64::from(page.height));
-    // PLAN: a card notice is the framework's floating label with no interaction; its own surface padding is the inset.
-    // Shrink-wrapped to its text, a little in from the corner, as production's pill sits.
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let wide = ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x + 40.0;
-    let corner = egui::Rect::from_min_max(
-        egui::pos2(body.rect.min.x + 10.0, body.rect.min.y),
-        egui::pos2(body.rect.min.x + 10.0 + wide, body.rect.max.y - 10.0),
-    );
+    // The card measures its own text and surface padding in the active theme. Give it the
+    // available document width instead of guessing that width with egui's unrelated Body font.
+    let left = (body.rect.min.x + 10.0).min(body.rect.max.x);
+    let right = (body.rect.max.x - 10.0).max(left);
+    let corner = egui::Rect::from_min_max(egui::pos2(left, body.rect.min.y), egui::pos2(right, (body.rect.max.y - 10.0).max(body.rect.min.y)));
     let builder = egui::UiBuilder::new().max_rect(corner).layout(egui::Layout::bottom_up(egui::Align::Min)).sense(egui::Sense::hover());
     ui.scope_builder(builder, |ui| {
         Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
@@ -86,7 +83,7 @@ pub(super) fn notices(
     view: &mut DocView,
     doc: &pdfcraft_engine::Document,
     flags: NoticeFlags,
-    signed: Option<(&'static str, Tone, &str, String)>,
+    signed: Option<(&'static str, Tone, &str, String, String)>,
     ui: &mut egui::Ui,
 ) -> Option<Notice> {
     let NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer } = flags;
@@ -159,11 +156,27 @@ pub(super) fn notices(
             return Some(Notice::LockSignatures);
         }
     }
-    if let Some((icon, tone, template, arg)) = signed {
-        let out = bar(tone, IconId::new(icon), crate::i18n::fmt(tl!(template), &[("by", &arg)]))
-            .action(NoticeAction::new(tl!("Signature panel").to_string()))
-            .show(ui);
-        return (out.action == Some(0)).then_some(Notice::Signatures);
+    if let Some((icon, tone, template, arg, key)) = signed {
+        // State-aware dismissal (#8637): a dismissed bar stays hidden while the signature state
+        // is unchanged, reloads included, and only it is skipped: the form, security and other
+        // notices below take its place. A changed state shows the bar again.
+        if view.signature_dismissed.as_deref() != Some(key.as_str()) {
+            view.signature_dismissed = None;
+            let out = bar(tone, IconId::new(icon), crate::i18n::fmt(tl!(template), &[("by", &arg)]))
+                .action(NoticeAction::new(tl!("Signature panel").to_string()))
+                .dismiss()
+                .show(ui);
+            if out.dismissed {
+                view.signature_dismissed = Some(key);
+                // The notice it hid shows from the next frame.
+                ui.ctx().request_repaint();
+                return None;
+            }
+            return (out.action == Some(0)).then_some(Notice::Signatures);
+        }
+    } else {
+        // No signature bar: clear any stale dismissal so a later signature isn't wrongly hidden (#8637).
+        view.signature_dismissed = None;
     }
     // A form whose scripts were turned off no longer calculates or answers its buttons: that
     // comes before what else there is to say about the document.

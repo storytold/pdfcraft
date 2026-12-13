@@ -112,6 +112,7 @@ impl Automation {
         Ok(json!({
             "field": s.field,
             "signed": s.signed,
+            "read_only": s.read_only,
             "status": if !s.signed { "unsigned" } else { match s.status { SignatureStatus::Valid => "valid", SignatureStatus::Unknown => "unknown", SignatureStatus::Invalid => "invalid" } },
             "summary": s.summary(),
             "signer": s.signer,
@@ -315,6 +316,11 @@ impl Automation {
             }
             return Err(e);
         }
+        // A signed copy of a document from the internet keeps its Mark-of-the-Web, as a saved copy
+        // does (#7887): the zone the document's file had when it opened. Not its own file, which
+        // the atomic writer replaces in place.
+        let copy = self.doc(a)?.path.as_deref().is_none_or(|p| std::path::Path::new(p) != out);
+        let zone_lost = if copy { self.opened_zones.get(&doc_id).and_then(|zone| crate::documents::zone_warning(&out, zone)) } else { None };
         let path = out.to_string_lossy().into_owned();
         self.session.mark_signed(doc_id, signed.clone(), Some(path.clone())).map_err(failed)?;
         // Then its postSign scripts; what they change is a change after signing, not saved yet.
@@ -331,6 +337,9 @@ impl Automation {
         let doc = self.doc(a)?;
         let newest = doc.signatures.iter().filter(|s| s.signed).max_by_key(|s| s.revision).cloned();
         let mut result = json!({ "path": path, "bytes": signed.len(), "signature": newest.map(|s| self.sig_json(a, &s)).transpose()? });
+        if let Some(warning) = zone_lost {
+            result["warnings"] = json!([warning]);
+        }
         if before || after {
             result["form_scripts"] = json!({
                 "before_signing": before,

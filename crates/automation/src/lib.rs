@@ -30,6 +30,8 @@ pub mod mcp;
 mod measure;
 mod model3d;
 mod model_render;
+#[cfg(not(target_arch = "wasm32"))]
+mod ocr_models;
 mod print_colour;
 mod printing;
 mod reading;
@@ -98,6 +100,11 @@ pub struct Automation {
     evicted: HashSet<DocId>,
     /// Review sessions held for `ocr_words` (a guard and the pages read), by document.
     ocr_reviews: HashMap<DocId, OcrReview>,
+    /// The Mark-of-the-Web of documents opened from a file, read by `doc_open` (#7887): the zone
+    /// the file had, or why a zone it has couldn't be read. A copy the document is saved or signed
+    /// to carries it, even once the file was moved, deleted or saved in place. No entry for a
+    /// local file or off Windows.
+    opened_zones: HashMap<DocId, std::result::Result<Vec<u8>, String>>,
     next_ocr_review: u64,
     /// What object_copy copied, for object_paste into any open document.
     objects_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
@@ -124,6 +131,7 @@ impl Automation {
             listed: HashMap::new(),
             evicted: HashSet::new(),
             ocr_reviews: HashMap::new(),
+            opened_zones: HashMap::new(),
             next_ocr_review: 0,
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),

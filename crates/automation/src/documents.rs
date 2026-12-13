@@ -216,6 +216,13 @@ impl Automation {
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
+        // The file's Mark-of-the-Web, read while the file is where it opened from: the copies
+        // the document is saved or signed to carry it (#7887).
+        match pdfcraft_platform::zone::zone_of(&path) {
+            Ok(Some(zone)) => self.opened_zones.insert(id, Ok(zone)),
+            Ok(None) => self.opened_zones.remove(&id),
+            Err(e) => self.opened_zones.insert(id, Err(e.to_string())),
+        };
         let errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
         let mut value = summary(doc);
@@ -245,6 +252,7 @@ impl Automation {
         self.listed.retain(|(d, _), _| *d != id);
         self.evicted.remove(&id);
         self.ocr_reviews.remove(&id);
+        self.opened_zones.remove(&id);
         Ok(json!({ "closed": id.0 }))
     }
 
@@ -267,17 +275,15 @@ impl Automation {
             }
         };
         let same_file = explicit.is_none() || doc.path.as_deref().is_some_and(|p| Path::new(p) == target);
-        // A copy of a document from the internet keeps its Mark-of-the-Web (#7887): the zone is
-        // read from the document's own file, held to the read root like any other read.
-        let copied_from = doc.path.clone().filter(|_| !same_file).and_then(|p| self.resolve(&p, false).ok());
-        // Best effort, as for a saved attachment: some volumes (FAT32, exFAT, some shares) keep no
-        // zone. The save still stands, and the result says the copy lost the zone.
+        // A copy of a document from the internet keeps its Mark-of-the-Web (#7887): the zone its
+        // file had when it opened (`doc_open`), so a file moved, deleted or saved in place since
+        // doesn't take it away. Best effort, as for a saved attachment: some volumes (FAT32, exFAT,
+        // some shares) keep no zone. The save still stands, and the result says so.
+        let zone = if same_file { None } else { self.opened_zones.get(&id).cloned() };
         let mut zone_lost = None;
         let write = |path: &Path, bytes: &[u8]| -> Result<()> {
             write(path, bytes)?;
-            if let Some(source) = &copied_from {
-                zone_lost = pdfcraft_platform::zone::copy_zone(path, source).err();
-            }
+            zone_lost = zone.as_ref().and_then(|zone| zone_warning(path, zone));
             Ok(())
         };
         // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
@@ -300,10 +306,8 @@ impl Automation {
             other => other,
         };
         let mut out = self.publish_save(id, &target, bytes, incremental, write)?;
-        if let Some(e) = zone_lost {
-            out["warnings"] = json!([format!(
-                "the copy was saved without the document's internet zone (its Zone.Identifier stream could not be copied: {e}), so Windows treats the copy as a local file"
-            )]);
+        if let Some(warning) = zone_lost {
+            out["warnings"] = json!([warning]);
         }
         if !scripts.is_empty()
             && let Some(o) = out.as_object_mut()
@@ -567,6 +571,12 @@ impl Automation {
                 })
                 .collect::<Result<_>>()?,
         };
+        // Discarding is Remove Hidden Information on the copy: the same permission as the edit.
+        // Only the permission is tested here; signed and read-only documents are left to the
+        // optimizer, which names their own causes.
+        if !discard.is_empty() && self.doc(a)?.permissions().is_some_and(|p| !p.modify()) {
+            return Err(failed(pdfcraft_engine::EditError::NotPermitted("changes to the document")));
+        }
         let target = match a.opt_int("target_bytes")? {
             None => None,
             Some(t) if t >= 1 => Some(usize::try_from(t).map_err(|_| ToolError::InvalidArgs(format!("target_bytes {t} is too large")))?),
@@ -1031,5 +1041,19 @@ impl Automation {
         let mut out = self.apply(a, Edit::Protect(p))?;
         out["security"] = security(self.doc(a)?);
         Ok(out)
+    }
+}
+
+/// Give `copy`, a file just written from a document, the zone the document's file had when it
+/// opened (#7887): `zone` as `doc_open` recorded it, the zone or why it couldn't be read. Best
+/// effort: the warning for the result when the copy may not carry the zone.
+pub(crate) fn zone_warning(copy: &Path, zone: &std::result::Result<Vec<u8>, String>) -> Option<String> {
+    match zone {
+        Ok(zone) => pdfcraft_platform::zone::mark_with(copy, zone).err().map(|e| {
+            format!(
+                "the copy was saved without the document's internet zone (its Zone.Identifier stream could not be written: {e}), so Windows treats the copy as a local file"
+            )
+        }),
+        Err(why) => Some(format!("the copy may have lost the document's internet zone: {why}")),
     }
 }

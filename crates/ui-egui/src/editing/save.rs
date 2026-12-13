@@ -229,6 +229,13 @@ impl PdfCraftApp {
             }
             return false;
         }
+        if let Some(saved) = self.save_to_host(ctx, id, &name, target) {
+            let then = if saved { pending.after.take() } else { pending.failed.take() };
+            if let Some(then) = then {
+                then(self, ctx);
+            }
+            return saved;
+        }
         if target == SaveTarget::InPlace
             && let Some(path) = path
         {
@@ -252,6 +259,22 @@ impl PdfCraftApp {
         pending.browser = Some(BrowserSave { ticket, bytes });
         self.pending_save = Some(pending);
         false
+    }
+
+    /// Deliver through a connected embedding page; `None` leaves an unhosted save to the picker.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
+        self.host_save.as_ref()?;
+        let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
+        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+        match result {
+            Ok(()) if target == SaveTarget::Copy => Some(true),
+            Ok(()) => Some(self.finish_save(ctx, id, bytes, None)),
+            Err(e) => {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", name), ("e", &e)]);
+                Some(false)
+            }
+        }
     }
 
     /// The browser's save picker answered: where the bytes went, a failure or a cancel.
@@ -468,7 +491,7 @@ impl PdfCraftApp {
         let dest_text = dest.to_string_lossy().into_owned();
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
         // A copy in another file: Save As, or Save of an email attachment's temporary copy.
-        let copied_from = self.session.get(id).and_then(|d| d.path.clone()).filter(|p| !crate::same_file(p, &dest_text));
+        let copied = self.session.get(id).and_then(|d| d.path.as_deref()).is_none_or(|p| !crate::same_file(p, &dest_text));
         let intent = if target == SaveTarget::InPlace { WriteIntent::Save } else { WriteIntent::SaveAs };
         let to_page = match self.host.files().write(dest, &bytes, intent) {
             Ok(to_page) => to_page,
@@ -477,14 +500,21 @@ impl PdfCraftApp {
                 return false;
             }
         };
-        // A copy of a document from the internet keeps its Mark-of-the-Web (#7887). Best effort,
-        // as for a saved attachment: some volumes keep no zone, and then the save still stands
-        // and its notice says the copy lost the zone. A save in place replaces the file through
-        // the atomic writer, which is where the file's own zone has to be kept.
-        let zone_lost = copied_from.filter(|_| !to_page).and_then(|source| pdfcraft_platform::zone::copy_zone(dest, Path::new(&source)).err());
-        if let Some(e) = &zone_lost {
-            log::warn!("{}: the copy kept no internet zone: {:?}: {e}", short_name(dest), e.kind());
-        }
+        // A copy carries the document's Mark-of-the-Web: an attachment's tab its parent's (#7888),
+        // a document from the internet the zone its file had when it opened (#7887). Best effort:
+        // some volumes keep no zone, and then the save still stands and its notice says so. A save
+        // in place replaces the file through the atomic writer, which is where the file's own zone
+        // has to be kept (storytold/craft-libs#4854).
+        #[cfg(not(target_arch = "wasm32"))]
+        let zone_lost = (!to_page).then(|| self.mark_copy(id, dest, copied)).flatten().map(|lost| {
+            log::warn!("{}: the copy may not carry the document's internet zone: {lost:?}", short_name(dest));
+            lost.saved_message(&short_name(dest))
+        });
+        #[cfg(target_arch = "wasm32")]
+        let zone_lost: Option<String> = {
+            let _ = copied;
+            None
+        };
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
@@ -497,11 +527,8 @@ impl PdfCraftApp {
             let short = short_name(dest);
             if cfg!(target_arch = "wasm32") {
                 self.notify_fmt("Downloaded {name}", &[("name", &short)]);
-            } else if let Some(e) = zone_lost {
-                self.notify_fmt(
-                    "Saved {name}, but without its mark as a file from the internet, so Windows treats it as a local file: {e}",
-                    &[("name", &short), ("e", &e.to_string())],
-                );
+            } else if let Some(notice) = zone_lost {
+                self.notify(notice);
             } else {
                 self.notify_fmt("Saved {name}", &[("name", &short)]);
             }

@@ -50,11 +50,19 @@ impl std::ops::DerefMut for Rig {
 
 /// An app on a scripted host, prepared by `setup`.
 pub(crate) fn rig_on(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Rig {
+    rig_on_desktop(files, Arc::new(craft::window::system::NoWindows), setup)
+}
+
+fn rig_on_desktop(
+    files: ScriptedFiles,
+    windows: Arc<dyn craft::window::system::WindowSystem>,
+    setup: impl FnOnce(&mut PdfCraftApp) + 'static,
+) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
     let files = Arc::new(files);
     let (host_jobs, host_files) = (jobs.clone(), files.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
+        crate::support::install_runtime_with(&cc.egui_ctx, windows);
         {
             let mut app = crate::support::test_app(crate::support::host_with(host_jobs, host_files));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
@@ -333,6 +341,51 @@ fn current_print_page_saves_the_viewed_page_when_labels_restart() {
         let center = ((shot.height / 2 * shot.width + shot.width / 2) * 4) as usize;
         assert_eq!(&shot.rgba[center..center + 3], &expected, "saved the wrong physical page for {current}");
     }
+}
+
+#[test]
+fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
+    use craft::behavior::{Monitor, MonitorKey};
+    use craft::window::system::FakeSystem;
+
+    let windows = Arc::new(FakeSystem::new());
+    windows.set_monitors(vec![
+        Monitor::new(MonitorKey::new("laptop", [1920, 1080]), [0, 0], [1920, 1080], 1.0),
+        Monitor::new(MonitorKey::new("portrait", [1080, 1920]), [1920, -240], [1080, 1920], 1.0).with_work_px([1920, -240], [1080, 1872]),
+    ]);
+    let mut h = rig_on_desktop(saves(1), windows, |app| {
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    });
+    let size = egui::vec2(1040., 1100.);
+    h.set_size(size);
+    let viewport = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.inner_rect = Some(egui::Rect::from_min_size(egui::pos2(1920., -240.), size));
+    viewport.monitor_size = Some(egui::vec2(1080., 1920.));
+    h.run_steps(4);
+
+    h.get_by_role_and_label(Role::Button, "Hand").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Hand);
+    h.get_by_role_and_label(Role::Button, "Select").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
+
+    let file = crate::support::menu_row(&h, "File").rect();
+    crate::support::open_menu(&mut h, "File");
+    let print = crate::support::menu_row(&h, "Print…");
+    assert!(print.rect().left() <= file.right(), "File menu shifted away from its title: {:?} vs {file:?}", print.rect());
+    print.click();
+    h.run_steps(3);
+    assert!(h.is_open());
+    h.settle();
+    h.pick(None);
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Save as PDF").click();
+    h.run_steps(2);
+    h.settle();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
 }
 
 #[test]
@@ -1172,7 +1225,7 @@ fn a_printers_remembered_paper_wins_over_its_drivers_default() {
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
     h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
-    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
+    let setup = PrinterSetup { paper: "A3".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
     h.state_mut().print_draft.setups = vec![("Office".into(), setup)];
     h.open();
     h.settle();
@@ -1745,4 +1798,84 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// Reverse pages belongs to the printer, as a stack that comes out face up does: the printer
+/// printed to with it on has it on when Print opens again, in the same session, on choosing the
+/// printer in the dialog and after a restart, while a printer printed to without it, a printer
+/// never printed to and Save as PDF stay in order.
+#[test]
+fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
+    use pdfcraft_engine::print::spool::Job;
+    let listed = ["Office", "Stacker", "Spare"];
+    let sent: Arc<Mutex<Vec<Job>>> = Arc::default();
+    let attach = |h: &mut Rig| {
+        h.state_mut().printer_source = Some(Arc::new(move || listed.iter().map(|name| printer(name, *name == "Office")).collect()));
+        h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+        h.state_mut().default_paper_source = Some(Arc::new(|_| None));
+        let log = sent.clone();
+        h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &Job| {
+            log.lock().unwrap().push(job.clone());
+            Ok(String::new())
+        }));
+    };
+    let print = |h: &mut Rig| {
+        let before = sent.lock().unwrap().len();
+        h.settle();
+        h.ok();
+        h.run_print();
+        assert!(sent.lock().unwrap().len() > before, "the job reached the spooler");
+    };
+    let reversed = |h: &Rig| (h.destination(), h.state().print_draft.reverse);
+    let to = |name: &str| Destination::Printer(name.into());
+
+    let mut h = harness();
+    attach(&mut h);
+    h.open();
+    h.settle();
+    h.pick(Some("Stacker"));
+    h.set("reverse", json!(true));
+    print(&mut h);
+    h.reopen();
+    h.pick(Some("Office"));
+    h.set("reverse", json!(false));
+    print(&mut h);
+
+    // The dialog opens on the printer it had, in order; the printer that stacks face up brings
+    // its choice back when it is chosen, and the office printer's goes with it.
+    h.reopen();
+    assert_eq!(reversed(&h), (to("Office"), false));
+    h.pick(Some("Stacker"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Stacker"), true), "the printer's own choice, not the last one's");
+    // A printer never printed to prints in order, whatever the last one stacked; so does Save as
+    // PDF. Going back to the printer that stacks face up brings its choice back.
+    h.pick(Some("Spare"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Spare"), false), "Reverse pages doesn't follow the last printer");
+    h.pick(Some("Stacker"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Stacker"), true));
+    h.pick(None);
+    h.settle();
+    assert!(!h.state().print_draft.reverse, "Save as PDF prints in order");
+    h.pick(Some("Stacker"));
+    h.settle();
+    // Cancelled, then opened on the same printer again: still the printer's.
+    h.reopen();
+    assert_eq!(reversed(&h), (to("Stacker"), true), "the same printer, opened again");
+    h.pick(Some("Office"));
+    h.settle();
+    assert_eq!(reversed(&h), (to("Office"), false));
+
+    // After a restart: the printer printed to last, then the other.
+    let saved = h.state().settings_snapshot();
+    let mut r = harness_restarted(saved);
+    attach(&mut r);
+    r.open();
+    r.settle();
+    assert_eq!(reversed(&r), (to("Office"), false));
+    r.pick(Some("Stacker"));
+    r.settle();
+    assert_eq!(reversed(&r), (to("Stacker"), true));
 }

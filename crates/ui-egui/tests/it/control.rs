@@ -1087,14 +1087,29 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     h.run_steps(2);
     h.get_by(menu_row(preferences)).click();
     h.run_steps(2);
-    for (current, next, code) in [("日本語", "English", "en"), ("English", "Українська", "uk"), ("Українська", "日本語", "ja")]
-    {
+    let chinese: Vec<_> = pdfcraft_fonts::ui_chinese_fonts().iter().map(|face| face.name()).collect();
+    let mut switches = vec![("日本語", "English", "en"), ("English", "Українська", "uk")];
+    if !chinese.is_empty() && pdfcraft_ui_egui::i18n::Lang::from_code("zh-hans").is_some() {
+        switches.extend([("Українська", "简体中文", "zh-hans"), ("简体中文", "日本語", "ja")]);
+    } else {
+        switches.push(("Українська", "日本語", "ja"));
+    }
+    for (current, next, code) in switches {
         let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": current }));
         let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
         click_center(&mut h, &c, combo);
         scroll_list_to(&mut h, next);
         ok(&mut h, &c, "ui.click", json!({ "label": next }));
         assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
+        if code == "zh-hans" {
+            h.run_steps(2);
+            h.ctx.fonts(|fonts| {
+                let stack = &fonts.definitions().families[&egui::FontFamily::Proportional];
+                let hans = stack.iter().position(|name| chinese.contains(name)).expect("Chinese fallback");
+                let jpan = stack.iter().position(|name| name.starts_with("BIZ UDPGothic")).expect("Japanese fallback");
+                assert!(hans < jpan, "the new interface language leads the font fallback order: {stack:?}");
+            });
+        }
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));
@@ -1306,6 +1321,31 @@ fn ctrl_dragging_a_thumbnail_through_the_control_channel_copies_the_page() {
     assert_eq!(st["documents"][0]["pages"], 4, "the drag copied the page instead of moving it: {st}");
     assert_eq!(st["active"]["selected_pages"], json!([4]), "{st}");
     assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3", "Page 1"], "the copy landed at the drop gap, after page 3");
+}
+
+#[test]
+fn a_docked_toolbar_opens_the_editor_from_its_gear() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.panel", json!({"panel":"tools","open":false}));
+    ok(&mut h, &c, "ui.panel", json!({"panel":"toolbar","edge":"left"}));
+    h.run_steps(3);
+    let widgets = ok(&mut h, &c, "ui.inspect", json!({}));
+    let gear = widgets["widgets"].as_array().unwrap().iter().find(|w| w["label"] == "Edit toolbar").unwrap();
+    click_center(&mut h, &c, gear);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search Tools").is_some(), "the editor opens beside the docked rail");
+}
+
+#[test]
+fn the_navigation_rail_and_modes_align_with_neighboring_controls() {
+    use egui::accesskit::Role;
+    let (h, _) = harness();
+    let midpoint = |role, name| h.get_by_role_and_label(role, name).rect().center();
+    let menu = midpoint(Role::MenuItem, "File");
+    let mode = midpoint(Role::Tab, "All tools");
+    assert!((menu.y - mode.y).abs() <= 2.0, "the modes and menus share a line: {menu:?}, {mode:?}");
+    let pages = midpoint(Role::Button, "Page thumbnails");
+    let zoom = midpoint(Role::Button, "Zoom in");
+    assert!((pages.x - zoom.x).abs() <= 1.0, "the view controls align with the panel icons: {pages:?}, {zoom:?}");
 }
 
 #[test]
@@ -1549,6 +1589,32 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
 fn dock(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> Value {
     ok(h, c, "ui.panel", json!({"panel": "side"}))["side_panels"].clone()
+}
+
+/// Dropping the toolbar on the page's top or bottom edge reserves its controls and grip.
+#[test]
+fn a_horizontal_toolbar_fits_its_controls_above_or_below_the_page() {
+    use egui::accesskit::Role;
+    for edge in ["Top", "Bottom"] {
+        let (mut h, c) = harness();
+        ok(&mut h, &c, "ui.set", json!({"key":"mode","value":"edit"}));
+        h.run_steps(3);
+        let dock_bottom = h.get_by_role_and_label(Role::Canvas, "Pages").rect().bottom();
+        ok(&mut h, &c, "ui.dock.apply", json!({"action":{"Move":{"panel":"toolbar","anchor":"document","placement":{"Edge":edge}}}}));
+        for width in [1400.0, 820.0, 1400.0] {
+            h.set_size(egui::vec2(width, 900.0));
+            h.run_steps(6);
+            let rail = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+            let pages = h.get_by_role_and_label(Role::Canvas, "Pages").rect();
+            let grip = h.get_by_role_and_label(Role::Button, "Toolbar").rect();
+            let gap = if edge == "Top" { pages.top() - rail.bottom() } else { grip.top() - pages.bottom() + dock_bottom - rail.bottom() };
+            let sizes = craft::ui::docking::DockSizes::of(&h.ctx);
+            // The dock also enforces its theme's minimum panel body and strip height.
+            let floor = (sizes.least_pane + sizes.strip - grip.height() - rail.height()).max(0.0);
+            assert!((-1.0..=floor + sizes.gap + 1.0).contains(&gap), "{edge}, width {width}: {gap} blank points between the toolbar and the pages");
+            assert!(rail.contains(h.get_by_role_and_label(Role::Button, "Edit toolbar").rect().center()));
+        }
+    }
 }
 
 #[test]

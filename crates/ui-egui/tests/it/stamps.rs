@@ -151,6 +151,45 @@ fn creating_placing_and_keeping_custom_stamps() {
     assert_eq!(again.custom_stamps[0].data, s.custom_stamps[0].data);
 }
 
+#[test]
+fn first_custom_stamp_uses_the_current_language_then_keeps_the_saved_category() {
+    use pdfcraft_ui_egui::i18n::{Lang, tr};
+    let romanian = Lang::from_code("ro").expect("Romanian is available");
+    let expected = tr(romanian, "My stamps").to_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "ro").unwrap();
+        app
+    });
+    h.run_steps(4);
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([20, 120, 220])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let create = |h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, category: Option<&str>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().start_custom_stamp(&ctx, "sample.png".into(), png.clone());
+        h.run_steps(2);
+        let id = h.state().dialogs.open_dialogs().last().expect("stamp dialog").id;
+        if let Some(category) = category {
+            h.state_mut().dialogs.set_json_field(&ctx, id, "category", serde_json::json!(category)).unwrap();
+        }
+        h.state_mut().dialogs.confirm_by_id(&ctx, id);
+        h.run_steps(3);
+    };
+    create(&mut h, None);
+    assert_eq!(h.state().custom_stamps[0].category, expected);
+    h.set_option("language", "en").unwrap();
+    h.run_steps(4);
+    create(&mut h, None);
+    assert_eq!(h.state().custom_stamps[1].category, expected, "the stored category is not translated again");
+    create(&mut h, Some("Company"));
+    h.set_option("language", "ro").unwrap();
+    h.run_steps(4);
+    create(&mut h, None);
+    assert_eq!(h.state().custom_stamps[2].category, "Company");
+    assert_eq!(h.state().custom_stamps[3].category, "Company", "the most recent explicit category wins");
+}
+
 /// A custom stamp with a line filled in when it is placed (#1741): chosen in the Create dialog,
 /// kept in the library, and placed with the band under the picture.
 #[test]
