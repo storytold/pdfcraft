@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::signatures;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, write_incremental};
 use pdfcraft_sign::{
     Certificate, Detail, DigitalId, Modification, Name, SignError, SignOptions, Status, Time, TimestampAuthority, TrustStore, WORDINGS, der,
-    in_english, kind, pkcs12, signatures,
+    in_english, kind, pkcs12,
 };
 
 fn data(name: &str) -> Vec<u8> {
@@ -978,7 +979,7 @@ fn cached_discovery_still_validates_current_timestamp_bytes_ranges_and_trust() {
     let cache = pdfcraft_sign::DigestCache::default();
     let trusted = TrustStore { certs: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
     let check = |doc: &Document, bytes: &[u8], trust: &TrustStore| {
-        let listed = pdfcraft_sign::pdf::list_cached(doc, bytes, trust, &cache);
+        let listed = pdfcraft_sign::pdf::list_cached_at(doc, bytes, trust, &cache, crate::JUDGED_AT);
         assert_eq!(listed.len(), 1);
         assert!(listed[0].doc_timestamp);
         listed.into_iter().next().unwrap()
@@ -2522,6 +2523,57 @@ fn current_evidence_outweighs_a_revocation_only_stale_evidence_states() {
     // Alone, the old list's entry still counts.
     let s = judged(vec![old]);
     assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+}
+
+/// Good evidence outweighs a revocation only stale evidence states when it was issued after that
+/// evidence: then a hold may have been lifted since. Good evidence issued before says nothing of
+/// what was found later. An OCSP response from signing time with no `nextUpdate` (open-ended, so
+/// it covers any time) does not outweigh a CRL issued in August that revokes the signer on 1
+/// June; nor, under a trusted document timestamp of 15 October, does a response current then
+/// outweigh a CRL issued on 20 October that revokes the signer on 12 October (review of #8046).
+#[test]
+fn older_good_evidence_does_not_outweigh_a_later_stated_revocation() {
+    use crate::crypto::signed_ocsp;
+    use pdfcraft_sign::DigestAlg;
+    use pdfcraft_sign::der::tag;
+    use pdfcraft_sign::dss::{self, Evidence};
+    let t = |year, month, day| Time { year, month, day, hour: 0, minute: 0, second: 0 };
+    let id = signer_id(t(2020, 1, 1), t(9999, 1, 1));
+    let tsa = TestTsa { id: tsa_id(), time: t(2026, 10, 15) };
+    let trust = TrustStore { certs: vec![id.certificate.clone(), tsa.id.certificate.clone()], ..TrustStore::default() };
+    let judged = |bytes: &[u8]| signatures(&open(bytes), bytes, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+    // The signer's own OCSP response reporting it good from `this`, until `next` if given.
+    let good = |this: Time, next: Option<Time>| {
+        let cert_id = der::seq(&[
+            &DigestAlg::Sha1.algorithm(),
+            &der::octets(&DigestAlg::Sha1.digest(&[&id.certificate.issuer.raw])),
+            &der::octets(&DigestAlg::Sha1.digest(&[&id.certificate.public_key.key_bits()])),
+            &der::uint(&id.certificate.serial),
+        ]);
+        let status = der::tlv(tag::ctx_prim(0), &[]);
+        let single = match next {
+            Some(next) => der::seq(&[&cert_id, &status, &this.encode(), &der::tlv(tag::ctx(0), &next.encode())]),
+            None => der::seq(&[&cert_id, &status, &this.encode()]),
+        };
+        signed_ocsp(&id.key, &der::tlv(tag::ctx(1), &id.certificate.subject.raw), None, &single, this)
+    };
+    let evidence = |ocsp: Vec<u8>, crl: Vec<u8>| Evidence { certs: Vec::new(), ocsps: vec![ocsp], crls: vec![crl] };
+
+    // Judged now, with no trusted timestamp.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
+    let ltv = dss::embed(&open(&signed), &evidence(good(t(2026, 5, 1), None), self_crl(&id, t(2026, 8, 1), t(2026, 9, 1), t(2026, 6, 1)))).unwrap();
+    let s = judged(&ltv);
+    assert_eq!(s.status, Status::Invalid, "open-ended good from May: {:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("has been revoked")), "{:?}", s.details);
+
+    // Judged at a trusted document timestamp.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20261010120000Z".into(), ..opts() }).unwrap();
+    let stamped = pdfcraft_sign::timestamp_document(&open(&signed), &tsa, "D:20261015000000Z").unwrap();
+    let crl = self_crl(&id, t(2026, 10, 20), t(2026, 11, 20), t(2026, 10, 12));
+    let ltv = dss::embed(&open(&stamped), &evidence(good(t(2026, 10, 10), Some(t(2026, 10, 17))), crl)).unwrap();
+    let s = judged(&ltv);
+    assert!(s.details.iter().any(|d| d.message.contains("earliest trusted document timestamp")), "{:?}", s.details);
+    assert_eq!(s.status, Status::Invalid, "good from 10 October under a stamp of 15 October: {:?}", s.details);
 }
 
 /// A field's document timestamp that a later revision rewrote still gives the time it proves:

@@ -5976,6 +5976,14 @@ fn signatures_are_judged_at_the_sessions_clock() {
     late.set_trusted_certificates(vec![digital_id.certificate.clone()]);
     let committed = late.commit_open(prepared);
     assert_ne!(late.get(committed).unwrap().signatures[0].status, SignatureStatus::Valid);
+    // And one prepared in this session, whose clock then changed before the commit: the trust is
+    // the same, so only the clock says to judge it again (review of #8046).
+    let mut one = Session::new().with_clock(|| 1_800_000_000);
+    one.set_trusted_certificates(vec![digital_id.certificate.clone()]);
+    let prepared = one.prepare_open("signed.pdf", None, signed.clone(), None).unwrap();
+    let mut one = one.with_clock(|| 2_208_988_800);
+    let committed = one.commit_open(prepared);
+    assert_ne!(one.get(committed).unwrap().signatures[0].status, SignatureStatus::Valid);
 }
 
 #[test]

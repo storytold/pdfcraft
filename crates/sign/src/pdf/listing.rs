@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use super::types::{Detail, Modification, Status, TrustStore};
 use super::validate::{
-    Judging, SignatureValidation, current_time, earliest_signed_dict, holds_doc_timestamp, is_doc_timestamp, validate_as_signed,
+    Judging, SignatureValidation, current_time, earliest_signed, holds_doc_timestamp, is_doc_timestamp, signed_at, validate_as_signed,
     validate_doc_timestamp,
 };
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo, Time};
@@ -22,6 +22,13 @@ pub struct DigestCache {
     pub(crate) discovery: std::sync::Mutex<Option<TimestampCandidates>>,
     #[cfg(test)]
     pub(crate) discovery_scans: std::sync::atomic::AtomicUsize,
+    /// The bytes of every revision [`DigestCache::revision`] opened, to count those still held.
+    #[cfg(test)]
+    pub(crate) opened: std::sync::Mutex<Vec<std::sync::Weak<Vec<u8>>>>,
+    /// The most revisions opened here still held (by the cache or anything else) when
+    /// [`list_cached_at`] began its last pass.
+    #[cfg(test)]
+    pub(crate) revisions_held: std::sync::atomic::AtomicUsize,
 }
 
 /// Keep only the most recently visited source/overlay. In particular, this must not retain
@@ -144,7 +151,12 @@ impl DigestCache {
         if let Some(d) = self.revisions.lock().ok().and_then(|m| m.get(&key).cloned()) {
             return Some(d);
         }
-        let d = doc.open_with_same_credentials(Arc::new(bytes[..end].to_vec())).ok()?;
+        let prefix = Arc::new(bytes[..end].to_vec());
+        #[cfg(test)]
+        if let Ok(mut opened) = self.opened.lock() {
+            opened.push(Arc::downgrade(&prefix));
+        }
+        let d = doc.open_with_same_credentials(prefix).ok()?;
         if let Ok(mut m) = self.revisions.lock() {
             if m.len() > 8 {
                 m.clear();
@@ -152,6 +164,13 @@ impl DigestCache {
             m.insert(key, d.clone());
         }
         Some(d)
+    }
+
+    /// Count the revisions opened here that are still held ([`DigestCache::revisions_held`]).
+    #[cfg(test)]
+    fn note_revisions_held(&self) {
+        let held = self.opened.lock().map(|o| o.iter().filter(|w| w.strong_count() > 0).count()).unwrap_or(0);
+        self.revisions_held.fetch_max(held, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub(super) fn digest(&self, alg: DigestAlg, bytes: &[u8], l0: usize, o1: usize, end: usize) -> Vec<u8> {
@@ -521,8 +540,11 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
     let mut stamped: HashMap<usize, SignatureInfo> = HashMap::new();
     let mut stamped_values: HashSet<ObjRef> = HashSet::new();
     // Each value's dictionary as first signed, found once: whether it is a document timestamp is
-    // read there too, so one a later revision rewrote still gives its time.
-    let mut pending: HashMap<usize, (Dict, (Document, Dict))> = HashMap::new();
+    // read there too, so one a later revision rewrote still gives its time. An ordinary signature
+    // keeps only where that revision ends, not the revision itself: the last pass opens it again
+    // through `cache`, so the revisions held at once stay within the cache's bound however many
+    // signatures there are.
+    let mut pending: HashMap<usize, Option<usize>> = HashMap::new();
     for (i, f) in fields.iter().enumerate() {
         if let Some(v_ref) = f.dict.get(b"V").and_then(Object::as_ref) {
             field_values.insert(v_ref);
@@ -534,12 +556,12 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
         let Some(v) = f.signature(doc) else { continue };
         let mut info = field_row(doc, &pages, f, true);
         let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &early };
-        let signed = earliest_signed_dict(&context, &v);
-        if holds_doc_timestamp(&v, &signed.1) {
-            stamps.extend(validate_as_signed(context, &v, signed));
+        let (end, sig_doc, sig_v) = earliest_signed(&context, &v);
+        if holds_doc_timestamp(&v, &sig_v) {
+            stamps.extend(validate_as_signed(context, &v, (sig_doc, sig_v)));
             stamped.insert(i, info);
         } else {
-            pending.insert(i, (v, signed));
+            pending.insert(i, end);
         }
     }
     // Standalone document timestamps (ISO 32000-2 §12.8.2.2) live outside AcroForm fields.
@@ -561,6 +583,8 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
         ));
         standalone.push(info);
     }
+    #[cfg(test)]
+    cache.note_revisions_held();
     let when = Judging { now, stamps };
     let mut out: Vec<SignatureInfo> = Vec::new();
     // Fields that name one signature value are judged once: validation does not depend on the
@@ -586,13 +610,14 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
         }
         let info = match (stamped.remove(&i), pending.remove(&i)) {
             (Some(info), _) => info,
-            (None, Some((v, signed))) => {
+            (None, Some(end)) => {
                 let mut info = field_row(doc, &pages, f, true);
-                validate_as_signed(
-                    SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &when },
-                    &v,
-                    signed,
-                );
+                // The value, read again: the first pass kept none of it.
+                if let Some(v) = f.signature(doc) {
+                    let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &when };
+                    let signed = signed_at(&context, &v, end);
+                    validate_as_signed(context, &v, signed);
+                }
                 info
             }
             // No signature: a repeat of a value was copied above.

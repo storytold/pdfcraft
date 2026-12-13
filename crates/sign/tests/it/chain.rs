@@ -4,11 +4,12 @@
 
 use std::sync::Arc;
 
+use crate::signatures;
 use pdfcraft_cos::Document;
 use pdfcraft_sign::der::{self, Time, tag};
 use pdfcraft_sign::pkcs12::DigitalId;
 use pdfcraft_sign::x509::{Certificate, Name, build_chain, build_chain_noted};
-use pdfcraft_sign::{PrivateKey, SignOptions, Status, TrustStore, signatures};
+use pdfcraft_sign::{PrivateKey, SignOptions, Status, TrustStore};
 
 fn time(year: u32) -> Time {
     Time { year, month: 6, day: 1, hour: 12, minute: 0, second: 0 }

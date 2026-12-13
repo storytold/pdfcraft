@@ -139,6 +139,13 @@ fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option
 /// The revision in which this signature or timestamp first appeared (when an earlier revision
 /// already holds it), or the current document.
 pub(super) fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
+    let (_, doc, v) = earliest_signed(context, v);
+    (doc, v)
+}
+
+/// [`earliest_signed_dict`], with where that revision ends (`None`: the current document), so a
+/// caller can keep the place and let the document go ([`signed_at`]).
+pub(super) fn earliest_signed(context: &SignatureValidation<'_>, v: &Dict) -> (Option<usize>, Document, Dict) {
     let ends = context.doc.revision_ends();
     if ends.len() > 1 {
         for &end in &ends[..ends.len() - 1] {
@@ -147,11 +154,23 @@ pub(super) fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) 
                 && let Some(old) = context.cache.revision(context.doc, context.bytes, end)
                 && let Some(old_v) = find_sig_in_revision(&old, context.field, context.stamp_ref)
             {
-                return (old, old_v);
+                return (Some(end), old, old_v);
             }
         }
     }
-    (context.doc.clone(), v.clone())
+    (None, context.doc.clone(), v.clone())
+}
+
+/// The signature or timestamp `v` as first signed, in the revision ending at `end` that
+/// [`earliest_signed`] found, opened again through the cache; or as it is now. When that
+/// revision no longer reads, it is looked for again.
+pub(super) fn signed_at(context: &SignatureValidation<'_>, v: &Dict, end: Option<usize>) -> (Document, Dict) {
+    let Some(end) = end else { return (context.doc.clone(), v.clone()) };
+    context
+        .cache
+        .revision(context.doc, context.bytes, end)
+        .and_then(|old| find_sig_in_revision(&old, context.field, context.stamp_ref).map(|old_v| (old, old_v)))
+        .unwrap_or_else(|| earliest_signed_dict(context, v))
 }
 
 /// Whether field value `v`, first signed as `signed_v` ([`earliest_signed_dict`]), is a document
@@ -679,12 +698,32 @@ fn check_dss_revocation(
     let issuer =
         info.chain.get(1).or_else(|| pool.iter().find(|c| c.subject.raw == signer.issuer.raw && signer.signed_by(&c.public_key))).unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
-    // contradicts a revocation. A revocation only evidence outside its window states counts when
-    // no evidence covering `at` reports the certificate good: a hold can be lifted, and the newer
-    // evidence then no longer lists it, so it must not be outweighed by the older.
+    // contradicts a revocation. A revocation only evidence outside its window states counts
+    // unless evidence covering `at` and issued after it reports the certificate good: a hold can
+    // be lifted, and newer evidence then no longer lists it. Good evidence issued before the
+    // revoking evidence says nothing of what that evidence later states (review of #8046).
+    //
+    // This stale fallback is a stop-gap for #7928: remove it once #8296 lands. #8296 reads a
+    // revocation dated before `at` from `check` itself and leaves out certificate holds; this
+    // fallback reads evidence at its own issue time, where a hold still revokes, so keeping both
+    // would re-admit the holds #8296 excludes.
     let mut revoked = None;
-    let mut stale = None;
-    let mut covered = false;
+    // The revocation the latest-issued stale evidence states, with that evidence's issue time.
+    let mut stale: Option<(Time, Time)> = None;
+    // The latest issue time of evidence covering `at` that reports the certificate good.
+    let mut covered: Option<Time> = None;
+    let mut note_stale = |stated: Option<Time>, issued: Time| {
+        if let Some(when) = stated
+            && stale.is_none_or(|(_, latest)| issued > latest)
+        {
+            stale = Some((when, issued));
+        }
+    };
+    let note_good = |issued: Time, covered: &mut Option<Time>| {
+        if covered.is_none_or(|latest| issued > latest) {
+            *covered = Some(issued);
+        }
+    };
     let mut sources = Vec::new();
     let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
     for r in crls.by_ref() {
@@ -695,11 +734,11 @@ fn check_dss_revocation(
                 revoked = Some(at);
                 break;
             }
-            RevocationStatus::Good => covered = true,
+            RevocationStatus::Good => note_good(list.this_update, &mut covered),
             // Outside its window, the list is read as of when it was issued.
             RevocationStatus::Unknown => {
-                if stale.is_none() && stale_counts {
-                    stale = stated_revocation(list.check(signer, issuer, list.this_update), at);
+                if stale_counts {
+                    note_stale(stated_revocation(list.check(signer, issuer, list.this_update), at), list.this_update);
                 }
             }
         }
@@ -715,13 +754,17 @@ fn check_dss_revocation(
                     revoked = Some(at);
                     break;
                 }
-                RevocationStatus::Good => covered = true,
+                // Issued as of the signer's own entry: `Good` comes only from it.
+                RevocationStatus::Good => {
+                    if let Some(entry) = resp.response_for(signer, issuer) {
+                        note_good(entry.this_update, &mut covered);
+                    }
+                }
                 // Outside its window, the response is read as of when it was produced for the
                 // signer's certificate.
                 RevocationStatus::Unknown => {
-                    if stale.is_none() && stale_counts {
-                        let issued = resp.response_for(signer, issuer).map(|r| r.this_update);
-                        stale = issued.and_then(|t| stated_revocation(resp.check(signer, issuer, t), at));
+                    if stale_counts && let Some(issued) = resp.response_for(signer, issuer).map(|r| r.this_update) {
+                        note_stale(stated_revocation(resp.check(signer, issuer, issued), at), issued);
                     }
                 }
             }
@@ -730,7 +773,9 @@ fn check_dss_revocation(
     }
     // Evidence past a cap may report the certificate good, so a stale revocation then proves
     // nothing either way.
-    let revoked = revoked.or(stale.filter(|_| !covered && !cut));
+    let outweighed = |issued: Time| covered.is_some_and(|good| good > issued);
+    let revoked = revoked.or(stale.filter(|&(_, issued)| !outweighed(issued) && !cut).map(|(when, _)| when));
+    let covered = covered.is_some();
     match revoked {
         Some(at) => {
             info.status = Status::Invalid;

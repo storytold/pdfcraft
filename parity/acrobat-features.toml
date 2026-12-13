@@ -6467,7 +6467,7 @@ status = "partial"
 commands = []
 tools = []
 evidence = ["crates/sign/tests/it/pdf.rs::sign_then_ltv_then_timestamp_makes_a_b_lta_file"]
-notes = "The B-LT/B-LTA chain works with caller-supplied evidence: sign, embed DSS (B-LT), then append a document timestamp over the result (B-LTA); earlier signatures stay valid with the store classified as a permitted change, and the document timestamp sets the time a signature it covers is judged at, so one whose certificate expired afterwards stays valid. Missing: OCSP/CRL verification of the evidence, re-timestamping automation."
+notes = "The B-LT/B-LTA chain works with caller-supplied evidence: sign, embed DSS (B-LT), then append a document timestamp over the result (B-LTA); earlier signatures stay valid with the store classified as a permitted change, and the document timestamp, when its authority is in the user's trusted certificates, sets the time a signature it covers is judged at, so one whose certificate expired afterwards stays valid. Missing: OCSP/CRL verification of the evidence, re-timestamping automation."
 
 [[feature]]
 id = "sign.ocsp-crl"

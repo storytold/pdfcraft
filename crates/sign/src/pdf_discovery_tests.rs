@@ -411,3 +411,31 @@ fn dss_evidence_decodes_each_stream_once_within_its_caps() {
     assert!(ocsps.cut);
     assert!(DssEvidence::new(&doc, &dss, b"OCSPs").count() <= MAX_DSS_ENTRIES);
 }
+
+/// From review: a signature waiting for the last pass of a listing keeps where its signed
+/// revision ends, not the revision itself, so the revisions held at once stay within what the
+/// cache keeps however many signatures the file has. Counted, not measured: each signature here
+/// is in a revision of its own, and fewer revisions are held than there are signatures signed in
+/// an earlier one.
+#[test]
+fn signatures_waiting_for_the_last_pass_hold_no_revisions() {
+    const SIGNATURES: usize = 20;
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ec-p256.p12")).unwrap();
+    let id = crate::pkcs12::open(&p12, "test").unwrap();
+    let mut bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+        .build();
+    for _ in 0..SIGNATURES {
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        bytes = crate::sign(&doc, &id, &crate::SignOptions { date: "D:20261002120000Z".into(), ..crate::SignOptions::default() }).unwrap();
+    }
+    let doc = Document::open(Arc::new(bytes.clone())).unwrap();
+    let cache = DigestCache::default();
+    let at = Time { year: 2027, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let listed = list_cached_at(&doc, &bytes, &TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() }, &cache, at);
+    assert_eq!(listed.iter().filter(|s| s.status == Status::Valid).count(), SIGNATURES);
+    let held = cache.revisions_held.load(Ordering::Relaxed);
+    assert!(held < SIGNATURES - 1, "{held} revisions held for {} signatures signed in earlier ones", SIGNATURES - 1);
+}
