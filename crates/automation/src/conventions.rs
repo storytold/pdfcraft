@@ -88,12 +88,23 @@ impl Automation {
         for step in steps {
             match self.command_run(&Args(step)) {
                 Ok(content) => {
-                    completed += 1;
                     let result = content.into_iter().find_map(|c| match c {
                         Content::Json(v) => Some(v),
                         _ => None,
                     });
-                    results.push(json!({"ok":true,"result":result}));
+                    // A step over many files answers with a report even when some of them failed.
+                    // Other reports count findings under the same name (the accessibility check).
+                    let many = Args(step).str("id").ok().and_then(tools::tool_for_command).is_some_and(|t| matches!(t, "doc_batch" | "sign_batch"));
+                    let ok = !(many && result.as_ref().and_then(|v| v.get("failed")).and_then(Value::as_u64).is_some_and(|n| n > 0));
+                    if ok {
+                        completed += 1;
+                    } else {
+                        failed += 1;
+                    }
+                    results.push(json!({"ok":ok,"result":result}));
+                    if !ok && stop {
+                        break;
+                    }
                 }
                 Err(e) => {
                     failed += 1;
