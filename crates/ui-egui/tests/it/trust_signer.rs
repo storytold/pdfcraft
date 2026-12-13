@@ -112,12 +112,15 @@ fn cert(name: &str) -> pdfcraft_engine::sign::Certificate {
     pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate
 }
 
-fn raws(c: &[pdfcraft_engine::sign::Certificate]) -> Vec<Vec<u8>> {
+fn raws(c: &[pdfcraft_engine::sign::Certificate]) -> Raws {
     c.iter().map(|c| c.raw.clone()).collect()
 }
 
+/// One trust list, as the DER bytes of each certificate.
+type Raws = Vec<Vec<u8>>;
+
 /// The user's three lists: roots, signers, timestamp authorities.
-fn scopes(app: &PdfCraftApp) -> (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+fn scopes(app: &PdfCraftApp) -> (Raws, Raws, Raws) {
     (raws(app.session.trusted_certificates()), raws(app.session.trusted_signers()), raws(app.session.trusted_tsas()))
 }
 
