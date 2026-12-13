@@ -1,5 +1,5 @@
 use super::super::interp::TextState;
-use super::grouping::{across, is_centred, row_rect};
+use super::grouping::{across, break_gap, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
@@ -1375,7 +1375,7 @@ impl<'a> RowSpacing<'a> {
             None => (style.size.unwrap_or(first.size) / 2.0, false),
         };
         let row_step = source_row_step(block, lines, first.size * 1.5);
-        let sources = row_sources(block, draft, row_ranges, &explicit);
+        let sources = row_sources(block, lines, draft, row_ranges, &explicit);
         Ok(Self {
             block,
             lines,
@@ -1776,7 +1776,15 @@ pub(crate) fn existing_gap(block: &TextBlock, lines: &[TextLine], row_step: f64,
 /// after that break when the break is one of the source's, left alone by the edit. A wrapped
 /// row, or one after a break the edit inserted, starts none. When the source rows can't be told
 /// apart by their line breaks, each row is paired with the source row at its own position.
-pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>], explicit: &[bool]) -> Vec<Option<usize>> {
+/// A width-only reflow (the draft is the block's `reflow_text`) rejoined only soft wraps, so its
+/// line breaks are the source's typed ones, in order, wherever the wraps around them moved.
+pub(crate) fn row_sources(
+    block: &TextBlock,
+    lines: &[TextLine],
+    draft: &str,
+    rows: &[std::ops::Range<usize>],
+    explicit: &[bool],
+) -> Vec<Option<usize>> {
     let old: Vec<char> = block.editor_text.chars().collect();
     let breaks: Vec<usize> = old.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i).collect();
     if breaks.len().saturating_add(1) != block.rows.len() {
@@ -1784,6 +1792,7 @@ pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Rang
     }
     let new: Vec<char> = draft.chars().collect();
     let origins = Origins::new(&old, &new);
+    let typed = if draft == block.reflow_text { typed_breaks(block, lines, &new) } else { None };
     rows.iter()
         .enumerate()
         .map(|(r, range)| {
@@ -1794,10 +1803,23 @@ pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Rang
                 return None;
             }
             // The draft's line break is the character just before the row.
-            let source = origins.of(range.start.checked_sub(1)?)?;
+            let at = range.start.checked_sub(1)?;
+            if let Some(typed) = &typed {
+                return typed.binary_search_by_key(&at, |(i, _)| *i).ok().and_then(|k| typed.get(k)).map(|t| t.1);
+            }
+            let source = origins.of(at)?;
             breaks.binary_search(&source).ok().map(|k| k + 1)
         })
         .collect()
+}
+
+/// The line breaks of a `reflow_text` draft (`new`), each as (draft char index, the source row it
+/// starts): the k-th break is the k-th row [`break_gap`] kept a typed break before. `None` when
+/// the counts differ, so the caller aligns by characters instead.
+fn typed_breaks(block: &TextBlock, lines: &[TextLine], new: &[char]) -> Option<Vec<(usize, usize)>> {
+    let at: Vec<usize> = new.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(i, _)| i).collect();
+    let typed: Vec<usize> = (1..block.rows.len()).filter(|r| break_gap(block, lines, *r).is_none()).collect();
+    (at.len() == typed.len()).then(|| at.into_iter().zip(typed).collect())
 }
 
 /// Open (`op` is `"BMC"`) or close (`"EMC"`) the `/P` marker that wraps the whole rewrite when

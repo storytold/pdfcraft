@@ -4926,6 +4926,26 @@ fn a_wrapped_line_rejoins_when_widened_and_a_typed_break_stays() {
     assert_eq!(text::text_blocks(&typed, 0).unwrap()[0].editor_text, "One\nTwo\nThree\nfour");
 }
 
+/// A width-only reflow keeps a typed break's row where its source row put it: the break is the
+/// source's, not a new paragraph, so no default paragraph gap is added (CodeRabbit, #9819).
+#[test]
+fn a_width_only_reflow_keeps_a_typed_break_without_a_paragraph_gap() {
+    let page = "BT /F1 12 Tf 0 g 72 100 Td (aa) Tj /PCSoft << /N 1 >> BDC EMC 1 0 0 rg 0 -18 Td (bb) Tj \
+                /PCHard BMC EMC 0 g 0 -18 Td (cc) Tj /PCSoft << /N 1 >> BDC EMC 1 0 0 rg 0 -18 Td (dd) Tj ET";
+    let block = text::text_blocks(&text_page(page), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, "aa\nbb\ncc\ndd");
+    assert_eq!(block.reflow_text, "aa bb\ncc dd");
+    assert!(block.spans.len() > 1, "the rows must be mixed-style: {:?}", block.spans);
+    for text in [None, Some(block.reflow_text.as_str())] {
+        let mut doc = text_page(page);
+        text::rewrite_block(&mut doc, 0, 0, text, &text::BlockStyle { width: Some(200.0), ..Default::default() }).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let at = |t: &str| lines.iter().find(|l| l.text.contains(t)).map(|l| l.origin_baseline()).unwrap();
+        assert!((at("aa") - 100.0).abs() < 0.01, "{text:?}: first row moved to {}", at("aa"));
+        assert!((at("cc") - 82.0).abs() < 0.01, "{text:?}: the typed break's row is at {}, not 82", at("cc"));
+    }
+}
+
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
 /// as the single space an ordinary word gap leaves. Narrowing drops the whole gap, as any wrap
 /// does (#4199's own test: `wrapped("aa  bb  cc", 6.0) == ["aa  bb", "cc"]`); widening it back

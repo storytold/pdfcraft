@@ -440,7 +440,7 @@ fn paragraph_gaps(
         })
         .collect();
     let explicit: Vec<bool> = (0..ranges.len()).map(|i| i > 0).collect();
-    let sources = row_sources(b, text, &ranges, &explicit);
+    let sources = row_sources(b, lines, text, &ranges, &explicit);
     let row_step = source_row_step(b, lines, size * k * 1.5);
     Ok(starts
         .iter()
