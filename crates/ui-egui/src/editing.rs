@@ -181,13 +181,15 @@ fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine
         _ => return Vec::new(),
     };
     let Ok(objects) = doc.editable_objects(page) else { return Vec::new() };
-    let found = |target: ObjectTarget| objects.iter().find(|o| o.target == target).map(|object| RestackSelection {
-        page,
-        kind: object.target.kind,
-        content_type: object.content_type,
-        text: object.text.clone(),
-        rect: object.rect,
-    });
+    let found = |target: ObjectTarget| {
+        objects.iter().find(|o| o.target == target).map(|object| RestackSelection {
+            page,
+            kind: object.target.kind,
+            content_type: object.content_type,
+            text: object.text.clone(),
+            rect: object.rect,
+        })
+    };
     let mut out = Vec::new();
     // Each tool's selection is followed separately: Manage levels can hold an added picture while
     // the picture tool also holds one, and both must stay on what moved.
@@ -212,7 +214,13 @@ fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine
 /// After an applied edit: a restack only reorders the page's content, so the objects selected together stay
 /// selected (remapped by their unchanged geometry at the next refresh), and the single tool's selection follows its
 /// object to its new index.
-fn after_restack(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit, before: Vec<RestackSelection>, unchanged: bool) {
+fn after_restack(
+    session: &mut crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    edit: &Edit,
+    before: Vec<RestackSelection>,
+    unchanged: bool,
+) {
     if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
         session.objects.keep_after_restack();
     }
@@ -304,7 +312,8 @@ impl PdfCraftApp {
         // A restack changes indexes by reordering the page's content: note the single tool's
         // selection first, and follow it to its new index below.
         let generation_before = self.session.get(id).map(|d| d.edit_generation());
-        let restacked = self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
+        let restacked =
+            self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
