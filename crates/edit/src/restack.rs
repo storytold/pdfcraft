@@ -1537,6 +1537,14 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     for level in &selected {
         keep.extend(sheet.active(level.first));
     }
+    // Paragraphs that share one text object are a single drawing, crossed together.
+    let same_text = |a: &Level, b: &Level| matches!((sheet.scopes.text_scope(&sheet.ops, a.first), sheet.scopes.text_scope(&sheet.ops, b.first)), (Some(x), Some(y)) if x == y);
+    let too_far = || {
+        EditError::Invalid(
+            "the object can't move just one level here: the next object is drawn together with another one; bring it to the front or send it to the back instead"
+                .into(),
+        )
+    };
     let (pos, insert_op) = match direction {
         Restack::Front => (sheet.ops.len(), sheet.ops.len()),
         Restack::Back => {
@@ -1549,14 +1557,28 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
             // other: `place_after` leaves its `BT … ET` and marked content. A group whose top
             // member is already last goes to the front.
             let op = match levels.get(last + 1) {
-                Some(anchor) => sheet.place_after(anchor.end, &keep)?,
+                Some(anchor) => {
+                    let op = sheet.place_after(anchor.end, &keep)?;
+                    // One level means the neighbour only: a cut moved past a shared sequence or
+                    // clipped scope would also cross the next independent level.
+                    if levels.iter().skip(last + 2).any(|l| l.first < op && !same_text(anchor, l)) {
+                        return Err(too_far());
+                    }
+                    op
+                }
                 None => sheet.ops.len(),
             };
             (op, op)
         }
         Restack::Backward => {
             let op = match first.checked_sub(1).and_then(|i| levels.get(i)) {
-                Some(anchor) => sheet.place_before(anchor.first, &keep)?,
+                Some(anchor) => {
+                    let op = sheet.place_before(anchor.first, &keep)?;
+                    if levels.iter().take(first.saturating_sub(1)).any(|l| l.end > op && !same_text(anchor, l)) {
+                        return Err(too_far());
+                    }
+                    op
+                }
                 None => sheet.place_before(back_floor, &keep)?,
             };
             (op, op)

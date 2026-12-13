@@ -507,3 +507,23 @@ fn moving_clipping_text_in_its_own_scope_is_allowed() {
     let target = target_of_text(&doc, "Clip");
     assert!(restack_object(&mut doc, 0, target, Restack::Front).unwrap());
 }
+
+/// The next level up is drawn inside a marked sequence shared with another picture: one level
+/// would cross both, so the move is refused and the page is left alone.
+#[test]
+fn forward_refuses_to_cross_a_shared_marked_sequence() {
+    let mut doc =
+        image_page_with("q 200 0 0 100 100 100 cm /Im0 Do Q /Span BMC q 200 0 0 100 300 100 cm /Im0 Do Q q 200 0 0 100 100 300 cm /Im0 Do Q EMC");
+    let before = page_content_bytes(&doc, 0);
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Forward).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+#[test]
+fn backward_refuses_to_cross_a_shared_marked_sequence() {
+    let mut doc =
+        image_page_with("/Span BMC q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q EMC q 200 0 0 100 100 300 cm /Im0 Do Q");
+    let before = page_content_bytes(&doc, 0);
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 2 }, Restack::Backward).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
