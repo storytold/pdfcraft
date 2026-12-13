@@ -8,10 +8,10 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
 use crate::data::{DataNode, data_path, parse_datasets};
-use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template};
+use crate::model::{Access, Field, Node, Occur, Presence, Props, Script, SomIndices, Template};
 use crate::{Report, XfaError};
 
-/// Private key on the AcroForm: presence scripts set, by SOM path.
+/// Private key on the AcroForm: presence, access and occurrence limits scripts set, by SOM path.
 pub const OVERRIDES_KEY: &[u8] = b"PCXfaOverrides";
 
 const MAX_DEPTH: usize = 64;
@@ -49,6 +49,8 @@ pub struct FormNode {
     pub repeatable: bool,
     pub occur_min: usize,
     pub occur_max: Option<usize>,
+    /// Subforms: how many instances a blank form starts with.
+    pub occur_initial: usize,
     pub index: usize,
     pub children: Vec<FormNode>,
     /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`.
@@ -87,11 +89,50 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    /// The `occur` attributes scripts set on repeating subforms, by the SOM path of the
+    /// subform's first instance (under the first instance of each repeating subform around it):
+    /// the instance manager's `occur` is the template's (XFA 3.3 p. 354), so a change counts
+    /// as the template's from the next layout, for every instance.
+    pub occur: BTreeMap<String, OccurChange>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.occur.is_empty()
+    }
+}
+
+/// The `occur` attributes a script set on a subform, as the script wrote them (`-1`: no
+/// maximum); the others stay the template's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OccurChange {
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub initial: Option<i64>,
+}
+
+impl OccurChange {
+    /// Set attribute `attr` (`min`, `max` or `initial`); false for any other name.
+    pub fn set(&mut self, attr: &str, value: i64) -> bool {
+        let slot = match attr {
+            "min" => &mut self.min,
+            "max" => &mut self.max,
+            "initial" => &mut self.initial,
+            _ => return false,
+        };
+        *slot = Some(value);
+        true
+    }
+
+    /// `occur` with this change made, read as the template's attributes are ([`Occur::of`]).
+    /// A change that would make the subform start or stop repeating is not made: its instances,
+    /// and the objects numbered after it, would take other SOM paths than the form's data and
+    /// widgets have.
+    pub fn applied(&self, occur: &Occur) -> Occur {
+        let to_i64 = |n: usize| i64::try_from(n).unwrap_or(Occur::MOST);
+        let max = self.max.or_else(|| Some(occur.max.map_or(-1, to_i64)));
+        let changed = Occur::of(self.min.or(Some(to_i64(occur.min))), max, self.initial.or(Some(to_i64(occur.initial))));
+        if changed.repeats() == occur.repeats() { changed } else { *occur }
     }
 }
 
@@ -138,8 +179,28 @@ pub fn overrides(doc: &Document) -> Overrides {
             }
         }
     }
+    if let Some(m) = d.get(b"Occur").map(|m| doc.resolve(m))
+        && let Some(m) = m.as_dict()
+    {
+        for (k, v) in m.iter().take(MAX_OVERRIDES) {
+            let v = doc.resolve(v);
+            let Some(v) = v.as_dict() else { continue };
+            let mut change = OccurChange::default();
+            for (key, attr) in OCCUR_KEYS {
+                if let Some(n) = v.get(key).and_then(|n| doc.resolve(n).as_int()) {
+                    change.set(attr, n);
+                }
+            }
+            if change != OccurChange::default() {
+                out.occur.insert(String::from_utf8_lossy(k).into_owned(), change);
+            }
+        }
+    }
     out
 }
+
+/// The keys of an entry of the overrides' `Occur` dictionary, with the attribute each holds.
+const OCCUR_KEYS: [(&[u8], &str); 3] = [(b"Min", "min"), (b"Max", "max"), (b"Initial", "initial")];
 
 /// Store `ov` in the document (none: the key is removed).
 pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError> {
@@ -158,6 +219,19 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
                 m.set(k.as_bytes().to_vec(), Object::String(PdfString::text(v)));
             }
             d.set(which.as_bytes().to_vec(), Object::Dict(m));
+        }
+        if !ov.occur.is_empty() {
+            let mut m = Dict::new();
+            for (k, c) in ov.occur.iter().take(MAX_OVERRIDES) {
+                let mut e = Dict::new();
+                for ((key, _), v) in OCCUR_KEYS.iter().zip([c.min, c.max, c.initial]) {
+                    if let Some(v) = v {
+                        e.set(key.to_vec(), Object::Int(v));
+                    }
+                }
+                m.set(k.as_bytes().to_vec(), Object::Dict(e));
+            }
+            d.set(b"Occur".to_vec(), Object::Dict(m));
         }
         acro.set(OVERRIDES_KEY.to_vec(), Object::Dict(d));
     }
@@ -273,6 +347,7 @@ impl Walker<'_> {
             repeatable: false,
             occur_min: 1,
             occur_max: Some(1),
+            occur_initial: 1,
             index,
             children: Vec::new(),
             display_picture: f.display_picture.clone(),
@@ -338,6 +413,7 @@ impl Walker<'_> {
                             repeatable: sf.occur.max != Some(1),
                             occur_min: sf.occur.min,
                             occur_max: sf.occur.max,
+                            occur_initial: sf.occur.initial,
                             index,
                             children,
                             display_picture: None,
@@ -356,6 +432,7 @@ impl Walker<'_> {
                         access: "open".into(),
                         occur_min: 1,
                         occur_max: Some(1),
+                        occur_initial: 1,
                         index: sib,
                         children,
                         props: Arc::clone(&a.common.props),
@@ -375,6 +452,7 @@ impl Walker<'_> {
                         access: "open".into(),
                         occur_min: 1,
                         occur_max: Some(1),
+                        occur_initial: 1,
                         index: sib,
                         ..Default::default()
                     });
@@ -402,6 +480,7 @@ impl Walker<'_> {
                         access: "open".into(),
                         occur_min: 1,
                         occur_max: Some(1),
+                        occur_initial: 1,
                         index: sib,
                         children,
                         props: Arc::clone(&g.common.props),
@@ -426,6 +505,14 @@ pub fn form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides) -> Liv
 /// (`master[0]`, `master[1]`, …), as the layout names its fields, so a button repeated on every
 /// page runs its click script as itself. A page area not in `uses` gets one node.
 pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
+    // The occurrence limits scripts set count as the template's, as they do for the layout.
+    let limited;
+    let tpl = if ov.occur.is_empty() {
+        tpl
+    } else {
+        limited = apply_overrides(tpl, &Overrides { occur: ov.occur.clone(), ..Overrides::default() });
+        &limited
+    };
     let mut w = Walker { tpl, data, ov, events: Vec::new(), script_bytes: 0, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
@@ -455,6 +542,7 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
                     access: "open".into(),
                     occur_min: 1,
                     occur_max: Some(1),
+                    occur_initial: 1,
                     index: page,
                     children,
                     ..Default::default()
@@ -532,10 +620,14 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
         // the overrides under it.
         let presence = name.and_then(|_| ov.presence.get(&som)).map(|p| Presence::parse(Some(p)));
         let access = name.and_then(|_| ov.access.get(&som)).cloned();
+        let occur = name.and_then(|_| ov.occur.get(&som)).copied();
         match n {
             Node::Subform(s) => {
                 if let Some(p) = presence {
                     s.common.presence = p;
+                }
+                if let Some(c) = occur {
+                    s.occur = c.applied(&s.occur);
                 }
                 apply_overrides_to(&mut s.children, &som, ov, depth + 1);
             }

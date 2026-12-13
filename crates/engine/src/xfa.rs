@@ -105,11 +105,13 @@ pub(crate) struct Changes {
     pub values: usize,
     pub rows: usize,
     pub visibility: usize,
+    /// Occurrence limits (`occur.min`, `max`, `initial`) of repeating subforms.
+    pub limits: usize,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.values == 0 && self.rows == 0 && self.visibility == 0
+        self.values == 0 && self.rows == 0 && self.visibility == 0 && self.limits == 0
     }
 
     /// "3 values, 1 row" — what changed, for a note.
@@ -124,6 +126,9 @@ impl Changes {
         }
         if self.visibility > 0 {
             parts.push(n(self.visibility, "shown, hidden or locked object", "shown, hidden or locked objects"));
+        }
+        if self.limits > 0 {
+            parts.push(n(self.limits, "changed row limit", "changed row limits"));
         }
         parts.join(", ")
     }
@@ -275,6 +280,7 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         repeatable: n.repeatable,
         occur_min: n.occur_min,
         occur_max: n.occur_max,
+        occur_initial: n.occur_initial,
         index: n.index,
         children: if depth > 256 { Vec::new() } else { n.children.iter().map(|c| to_js_with(c, copies, depth + 1)).collect() },
         props: copies.get(&(Arc::as_ptr(&n.props) as usize)).cloned().unwrap_or_else(|| Arc::new(convert_props(&n.props))),
@@ -1004,6 +1010,18 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                     self.changes.rows += 1;
                     relayout = true;
+                }
+                XfaEffect::SetOccur { som, min, max, initial } => {
+                    // Kept with the form's other script changes, and laid out from now on as
+                    // the template's own limits would be.
+                    let change = pdfcraft_xfa::OccurChange { min: Some(*min), max: Some(*max), initial: Some(*initial) };
+                    if self.ov.occur.get(som) != Some(&change) {
+                        self.ov.occur.insert(som.clone(), change);
+                        self.ov_dirty = true;
+                        self.changes.limits += 1;
+                        self.invalidate();
+                        relayout = true;
+                    }
                 }
                 XfaEffect::MessageBox(m) => self.alert(m.clone()),
                 XfaEffect::ResetData(names) => {

@@ -406,6 +406,18 @@ pub(crate) struct PropWrite {
 /// The attribute `name` of the property at `path`, if anything gives it: this run's write, the
 /// template, the spec's default.
 fn attr(h: &XHost, node: usize, path: &str, name: &str) -> Option<String> {
+    // A subform's `occur` is its instance manager's: the limits the form has now, a script's
+    // change and the ones the form keeps included.
+    if path == OCCUR
+        && let Some(n) = h.nodes.get(node).filter(|n| n.kind == XfaKind::Subform)
+    {
+        match name {
+            "min" => return Some(n.occur_min.to_string()),
+            "max" => return Some(n.occur_max.map_or_else(|| "-1".to_string(), |m| m.to_string())),
+            "initial" => return Some(n.occur_initial.to_string()),
+            _ => {}
+        }
+    }
     if let Some(w) = written(h, node, path)
         && let Some((_, v)) = w.attrs.iter().find(|(k, _)| k == name)
     {
@@ -1002,6 +1014,14 @@ impl XHost {
     /// text when `name` is `None`) for later reads in this run, within the run's text budget;
     /// an edge or corner the border doesn't list is made first ([`XHost::instantiate`]).
     fn write_prop(&mut self, node: usize, path: &str, name: Option<&str>, value: String) {
+        // How often a subform occurs is the instance manager's, not this instance's own.
+        if let Some(attr) = name.filter(|a| super::instances::OCCUR_ATTRS.contains(a))
+            && path == OCCUR
+            && self.nodes.get(node).is_some_and(|n| n.kind == XfaKind::Subform)
+        {
+            self.write_occur(node, attr, &value);
+            return;
+        }
         self.instantiate(node, path);
         self.store_prop(node, path, name, value);
     }
@@ -1027,7 +1047,7 @@ impl XHost {
     }
 
     /// Keep `value` at `path`, its bytes already charged.
-    fn put_prop(&mut self, node: usize, path: &str, name: Option<&str>, value: String) {
+    pub(super) fn put_prop(&mut self, node: usize, path: &str, name: Option<&str>, value: String) {
         let w: &mut PropWrite = self.prop_writes.entry(node).or_default().entry(path.to_string()).or_default();
         match name {
             Some(name) => match w.attrs.iter_mut().find(|(k, _)| k == name) {
@@ -1038,6 +1058,9 @@ impl XHost {
         }
     }
 }
+
+/// The path of a subform's `occur` property.
+pub(crate) const OCCUR: &str = "occur#0";
 
 /// The overlay: what a script wrote, by node, then by property path.
 pub(crate) type PropWrites = HashMap<usize, HashMap<String, PropWrite>>;

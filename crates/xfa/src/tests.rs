@@ -15,7 +15,7 @@ use crate::layout::Item;
 use crate::layout::WidgetKind;
 use crate::model::*;
 use crate::parse::measure_css;
-use crate::script::{NodeKind, Overrides, apply_overrides, fields_by_som, form_tree, overrides, rerender, set_overrides};
+use crate::script::{NodeKind, OccurChange, Overrides, apply_overrides, fields_by_som, form_tree, overrides, rerender, set_overrides};
 
 /// The widgets laid out on `page`, in order.
 fn widgets(page: &Page) -> Vec<&Widget> {
@@ -2217,6 +2217,78 @@ fn overrides_live_in_the_acroform_and_hide_objects_in_the_layout() {
     let mut doc = doc;
     set_overrides(&mut doc, &Overrides::default()).unwrap();
     assert!(overrides(&doc).is_empty());
+}
+
+/// Occurrence limits scripts set (XFA 3.3 p. 354: the instance manager's `occur` is the
+/// template's) are kept on the AcroForm and count as the template's from the next layout, in
+/// the pages and in the live form scripts see: a minimum raised to three lays out three rows
+/// without data, and lowered again lays out one. Saving and reopening keeps them.
+#[test]
+fn occurrence_limits_scripts_set_are_kept_and_laid_out() {
+    let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let (tpl, _) = parse(&scripted_template()).unwrap();
+    let rows = |doc: &Document| fields_by_som(doc).keys().filter(|s| s.contains(".table[0].row[") && s.ends_with(".amount[0]")).count();
+    assert_eq!(rows(&doc), 1);
+    let mut ov = Overrides::default();
+    let mut change = OccurChange::default();
+    assert!(change.set("min", 3) && !change.set("step", 2));
+    ov.occur.insert("form[0].page1[0].table[0].row[0]".into(), change);
+    set_overrides(&mut doc, &ov).unwrap();
+    assert_eq!(overrides(&doc), ov);
+    rerender(&mut doc, &tpl).unwrap();
+    assert_eq!(rows(&doc), 3);
+    let live = form_tree(&tpl, None, &ov).root;
+    let table = &live.children[0].children.iter().find(|c| c.name == "table").unwrap().children;
+    assert_eq!(table.len(), 3);
+    assert!(table.iter().all(|r| r.occur_min == 3 && r.occur_max.is_none() && r.repeatable));
+    let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert_eq!(overrides(&doc), ov);
+    assert_eq!(rows(&doc), 3);
+    let mut doc = doc;
+    ov.occur.insert("form[0].page1[0].table[0].row[0]".into(), OccurChange { min: Some(1), ..OccurChange::default() });
+    set_overrides(&mut doc, &ov).unwrap();
+    rerender(&mut doc, &tpl).unwrap();
+    assert_eq!(rows(&doc), 1);
+}
+
+/// A change never makes a subform start or stop repeating (its instances and the objects after
+/// it would take other SOM paths), and what a file holds is read as a template's attributes
+/// are: counts within a thousand, the maximum not below the minimum, entries that are not
+/// numbers left out.
+#[test]
+fn occurrence_limits_never_change_whether_a_subform_repeats() {
+    let rows = Occur { min: 1, max: None, initial: 1 };
+    let once = Occur::default();
+    let change = |min: Option<i64>, max: Option<i64>, initial: Option<i64>| OccurChange { min, max, initial };
+    assert_eq!(change(None, Some(1), None).applied(&rows), rows);
+    assert_eq!(change(None, Some(4), None).applied(&once), once);
+    assert_eq!(change(Some(3), None, None).applied(&once), once, "a minimum past one would raise the maximum");
+    assert_eq!(change(Some(0), None, None).applied(&once), Occur { min: 0, max: Some(1), initial: 1 });
+    assert_eq!(change(Some(9_999_999), Some(-1), Some(i64::MIN)).applied(&rows), Occur { min: 1000, max: None, initial: 1000 });
+    assert_eq!(change(Some(5), Some(2), None).applied(&rows), Occur { min: 5, max: Some(5), initial: 5 });
+    // From a file: entries that are not dictionaries or numbers are left out.
+    let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut ov = Overrides::default();
+    ov.occur.insert("a".into(), change(Some(2), None, None));
+    set_overrides(&mut doc, &ov).unwrap();
+    let root = doc.root().unwrap();
+    let acro = doc.get(root).as_dict().unwrap().get(b"AcroForm").unwrap().clone();
+    let mut acro_dict = doc.resolve(&acro).as_dict().unwrap().clone();
+    let mut held = acro_dict.get(crate::OVERRIDES_KEY).unwrap().as_dict().unwrap().clone();
+    let mut occur = held.get(b"Occur").unwrap().as_dict().unwrap().clone();
+    occur.set(b"b".to_vec(), Object::Int(4));
+    let mut text = Dict::new();
+    text.set(b"Min".to_vec(), Object::String(pdfcraft_cos::PdfString::text("3")));
+    occur.set(b"c".to_vec(), Object::Dict(text));
+    held.set(b"Occur".to_vec(), Object::Dict(occur));
+    acro_dict.set(crate::OVERRIDES_KEY.to_vec(), Object::Dict(held));
+    match acro.as_ref() {
+        Some(r) => doc.set(r, Object::Dict(acro_dict)),
+        None => doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro_dict))).unwrap(),
+    }
+    assert_eq!(overrides(&doc), ov);
 }
 
 /// Showing a hidden subform through an override leaves its unnamed hidden draw and subform hidden,
