@@ -13,11 +13,20 @@ use super::{
 /// fonts' cleanup, an allowance of its own when no Type 3 font is listed), the walk passes
 /// 2,000,000 operators, or the parser can't read all of such a form or of `content`.
 /// Corrupt data in such a form is read, tolerantly, up to the damage, which may be nothing.
-pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, replaced: &[Vec<u8>], content: &[Vec<u8>]) -> Result<(), RedactError> {
+/// `states` are the ExtGStates beside `xo`: the group of a soft mask that `content` selects with
+/// `gs` draws through `xo` too when it has no /Resources of its own (#7884).
+pub(crate) fn prune(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    xo: &mut Dict,
+    states: &Dict,
+    replaced: &[Vec<u8>],
+    content: &[Vec<u8>],
+) -> Result<(), RedactError> {
     if replaced.is_empty() {
         return Ok(());
     }
-    let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo.clone()))]);
+    let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo.clone())), (b"ExtGState".to_vec(), Object::Dict(states.clone()))]);
     let ops = resource_ops(doc, budget, &res, content)?;
     let drawn: HashSet<&[u8]> = ops.iter().filter(|op| op.is("Do")).filter_map(Op::last_name).collect();
     for n in replaced {
@@ -29,13 +38,14 @@ pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, re
 }
 
 /// The XObject names of the resource dictionary `xo` that `content` draws: directly, or through
-/// a form that has no /Resources of its own (such a form draws through its caller's). Each such
-/// form is read once, however many names are asked about, with its `/DecodeParms` given by
-/// reference. The flag says whether some of what `content` draws could not be read (a form that
-/// will not decode, or nesting past the limit), so a name missing from the set may still be drawn.
-/// Operators are read one at a time, since only the `Do`s matter: no stream's are held whole, and
-/// each form is decoded only in its turn.
-fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashSet<Vec<u8>>, bool) {
+/// a form that has no /Resources of its own (such a form draws through its caller's), drawn with
+/// `Do` or as the group of a soft mask that a `gs` selects from `states`, the ExtGStates beside
+/// `xo` (#7884). Each such form is read once, however many names are asked about, with its
+/// `/DecodeParms` given by reference. The flag says whether some of what `content` draws could
+/// not be read (a form that will not decode, or nesting past the limit), so a name missing from
+/// the set may still be drawn. Operators are read one at a time, since only the `Do`s and `gs`s
+/// matter: no stream's are held whole, and each form is decoded only in its turn.
+fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict, states: &Dict) -> (HashSet<Vec<u8>>, bool) {
     let mut drawn = HashSet::new();
     let mut seen = HashSet::new();
     let joined = Pieces::join(content);
@@ -59,12 +69,16 @@ fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashS
                 }
             }
         };
-        for op in pdfcraft_content::ops(&data).filter(|op| op.is("Do")) {
+        for op in pdfcraft_content::ops(&data).filter(|op| op.is("Do") || op.is("gs")) {
             let Some(n) = op.last_name() else { continue };
-            if !drawn.insert(n.to_vec()) {
+            let r = if op.is("gs") {
+                states.get(n).and_then(|state| soft_mask_group(doc, state))
+            } else if drawn.insert(n.to_vec()) {
+                xo.get(n).and_then(Object::as_ref)
+            } else {
                 continue;
-            }
-            let Some(r) = xo.get(n).and_then(Object::as_ref) else { continue };
+            };
+            let Some(r) = r else { continue };
             let obj = doc.get(r);
             let Object::Stream(s) = &*obj else { continue };
             // A /Resources that isn't a dictionary (null, or a missing object) is no resources of
@@ -309,7 +323,10 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
         let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
         let properties = res_dict(doc, &res, b"Properties");
         let property_names: Vec<Vec<u8>> = properties.iter().filter(|(_, v)| retired_properties.contains(v)).map(|(n, _)| n.to_vec()).collect();
-        if names.is_empty() && property_names.is_empty() {
+        // A state whose soft mask's group was rewritten still reaches the original (#7884).
+        let states = res_dict(doc, &res, b"ExtGState");
+        let masks = states.iter().any(|(_, v)| masks_with(doc, v, &doomed));
+        if names.is_empty() && property_names.is_empty() && !masks {
             continue;
         }
         let mut contents = Vec::with_capacity(users.len());
@@ -325,7 +342,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
         let mut pruned = false;
         // What each page draws through this dictionary, worked out once for all the names.
         let drawn: Vec<_> =
-            if names.is_empty() { Vec::new() } else { contents.iter().map(|content| names_content_draws(doc, content, &xo)).collect() };
+            if names.is_empty() { Vec::new() } else { contents.iter().map(|content| names_content_draws(doc, content, &xo, &states)).collect() };
         for n in names {
             match any_draws(&drawn, &n) {
                 Some(true) => {}
@@ -348,6 +365,14 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
         pruned |= prune_retired_properties(doc, &mut res, &property_names, &contents, &numbers)?;
+        if masks {
+            let mut selected = HashSet::new();
+            for content in &contents {
+                // Each page's content with the allowance of a page, as for the properties above.
+                selected.extend(selected_states(doc, &mut DecodeBudget::page(), &res, content)?);
+            }
+            pruned |= drop_doomed_states(doc, &mut res, &doomed, &selected);
+        }
         if pruned {
             doc.update_dict(node, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
@@ -405,8 +430,8 @@ fn prune_retired_properties(
     Ok(pruned)
 }
 
-/// Unlink retired properties and `doomed` XObjects from the resources of the forms reachable from
-/// the page-tree `holders`, each unless the form's own content (or a form inheriting its
+/// Unlink retired properties, `doomed` XObjects and states masking with a doomed group from the
+/// resources of the forms (soft-mask groups included) reachable from the page-tree `holders`, each unless the form's own content (or a form inheriting its
 /// resources) still uses the name. Fails closed when that cannot be determined.
 fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<ObjRef>, retired: &[Object]) -> Result<(), RedactError> {
     if retired.is_empty() && doomed.is_empty() {
@@ -418,8 +443,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
         .collect();
     let mut seen = HashSet::new();
     while let Some(resources) = pending.pop() {
-        for (_, value) in res_dict(doc, &resources, b"XObject").iter() {
-            let Some(reference) = value.as_ref() else { continue };
+        for reference in forms_in(doc, &resources) {
             if !seen.insert(reference) {
                 continue;
             }
@@ -428,7 +452,8 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
-            if form.dict.name(b"Subtype") != Some(b"Form") {
+            // A tiling pattern's own /Resources can name a doomed group as a form's can.
+            if form.dict.name(b"Subtype") != Some(b"Form") && form.dict.int(b"PatternType") != Some(1) {
                 continue;
             }
             let Some(mut res) = form.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
@@ -437,16 +462,31 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             let mut xo = res_dict(doc, &res, b"XObject");
             let doomed_names: Vec<Vec<u8>> =
                 xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
-            if names.is_empty() && doomed_names.is_empty() {
+            // A state in the form's own resources whose soft mask's group was rewritten still
+            // reaches the original, as on a page (#7884).
+            let masks = res_dict(doc, &res, b"ExtGState").iter().any(|(_, v)| masks_with(doc, v, doomed));
+            if names.is_empty() && doomed_names.is_empty() && !masks {
                 pending.push(res);
                 continue;
             }
             let data = doc.with_direct_parms(form).decoded()?;
-            let mut pruned = prune_doomed_xobjects(doc, std::slice::from_ref(&data), &mut xo, &doomed_names)?;
+            // A form whose content cannot be read, all of it, may still select the state: fail
+            // closed.
+            let selected = if masks {
+                let mut budget = DecodeBudget::page();
+                let strict = budget.decode_strict(doc, form)?;
+                selected_states(doc, &mut budget, &res, &[strict])?
+            } else {
+                HashSet::new()
+            };
+            let mut pruned = prune_doomed_xobjects(doc, std::slice::from_ref(&data), &mut xo, &res_dict(doc, &res, b"ExtGState"), &doomed_names)?;
             if pruned {
                 res.set(b"XObject".to_vec(), Object::Dict(xo));
             }
             pruned |= prune_retired_properties(doc, &mut res, &names, &[vec![data]], &[])?;
+            if masks {
+                pruned |= drop_doomed_states(doc, &mut res, doomed, &selected);
+            }
             if pruned {
                 doc.update_dict(reference, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
             }
@@ -456,12 +496,23 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
     Ok(())
 }
 
-fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doomed_names: &[Vec<u8>]) -> Result<bool, RedactError> {
+/// The forms a resource dictionary reaches: its XObjects, its patterns (the caller keeps the
+/// tiling ones), and the groups of the soft masks its graphics states keep (#7884). A doomed group
+/// is among them too: a state still selected elsewhere keeps it, and its own resources may name
+/// another doomed group.
+fn forms_in(doc: &Document, res: &Dict) -> Vec<ObjRef> {
+    let mut forms: Vec<ObjRef> = res_dict(doc, res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()).collect();
+    forms.extend(res_dict(doc, res, b"Pattern").iter().filter_map(|(_, v)| v.as_ref()));
+    forms.extend(res_dict(doc, res, b"ExtGState").iter().filter_map(|(_, state)| soft_mask_group(doc, state)));
+    forms
+}
+
+fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, states: &Dict, doomed_names: &[Vec<u8>]) -> Result<bool, RedactError> {
     let mut pruned = false;
     if doomed_names.is_empty() {
         return Ok(false);
     }
-    let drawn = [names_content_draws(doc, content, xo)];
+    let drawn = [names_content_draws(doc, content, xo, states)];
     for name in doomed_names {
         match any_draws(&drawn, name) {
             Some(true) => {}
@@ -506,6 +557,12 @@ pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix, around: [f64; 4]) -> Op
 /// passes 2,000,000 operators, or such a form doesn't decode or runs past `budget`. Operators are
 /// read one at a time, so the walk stops at one past the limit rather than holding them all.
 pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict, content: &[Vec<u8>]) -> Result<Vec<Op>, RedactError> {
+    read_resource_ops(doc, budget, res, content, false)
+}
+
+/// [`resource_ops`]; `strict` makes a form damaged partway an error too, rather than read up to
+/// the damage.
+fn read_resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict, content: &[Vec<u8>], strict: bool) -> Result<Vec<Op>, RedactError> {
     const MAX_OPS: usize = 2_000_000;
     let joined = Pieces::join(content);
     let mut read = pdfcraft_content::ops(joined.data());
@@ -517,12 +574,23 @@ pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict
         ));
     }
     let xobjects = res_dict(doc, res, b"XObject");
+    let states = res_dict(doc, res, b"ExtGState");
     let mut seen = HashSet::new();
     let mut cursor = 0;
     while cursor < ops.len() {
         let op = &ops[cursor];
-        if op.is("Do")
-            && let Some(r) = op.last_name().and_then(|n| xobjects.get(n)).and_then(Object::as_ref)
+        // A form drawn with `Do`, or a soft mask's group selected with `gs` (#7884): either one
+        // without /Resources of its own uses these.
+        // As the fonts' cleanup words it: a soft mask's group is read here too.
+        let what = if op.is("gs") { "a soft mask or form" } else { "a form" };
+        let drawn = if op.is("Do") {
+            op.last_name().and_then(|n| xobjects.get(n)).and_then(Object::as_ref)
+        } else if op.is("gs") {
+            op.last_name().and_then(|n| states.get(n)).and_then(|s| soft_mask_group(doc, s))
+        } else {
+            None
+        };
+        if let Some(r) = drawn
             && seen.insert(r)
             && let Object::Stream(s) = &*doc.get(r)
             && s.dict.name(b"Subtype") == Some(b"Form")
@@ -531,16 +599,15 @@ pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict
             // Past what the page may read where the budget refused it; a form that doesn't decode
             // says why.
             let refused = budget.refused();
-            let data = budget
-                .decode(&doc.with_direct_parms(s))
+            let data = if strict { budget.decode_strict(doc, s) } else { budget.decode(&doc.with_direct_parms(s)) }
                 .map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })?;
             let mut read = pdfcraft_content::ops(&data);
             ops.extend(read.by_ref().take((MAX_OPS + 1).saturating_sub(ops.len())));
             // `seen` gains at most one form for each `Do` in `ops`, so this bounds it too.
             if ops.len() > MAX_OPS || read.skipped() > 0 {
-                return Err(RedactError::Refused(
-                    "a form without resources of its own has bytes that can't be read, or takes what draws with those resources past 2,000,000 operators".into(),
-                ));
+                return Err(RedactError::Refused(format!(
+                    "{what} without resources of its own has bytes that can't be read, or takes what draws with those resources past 2,000,000 operators"
+                )));
             }
         }
         cursor += 1;
@@ -582,6 +649,101 @@ pub(super) fn prune_form_resources(doc: &Document, budget: &mut DecodeBudget, re
     }
     res.set(b"XObject".to_vec(), Object::Dict(xo));
     Ok(())
+}
+
+/// Drop from `res` the ExtGStates whose soft mask's group is one of `doomed`, an original a rewrite
+/// replaced, that the content drawing through `res` doesn't select. A full save keeps whatever is
+/// still listed, so the group's removed text would survive through such a state (#7884): one in a
+/// page-tree
+/// dictionary the rewritten page no longer inherits, or in the copy of its caller's resources a
+/// rewritten form without its own is given. A state still selected stays, as the same group shown
+/// outside a mark does. `selected` is what [`selected_states`] found. Returns whether any went.
+pub(crate) fn drop_doomed_states(doc: &Document, res: &mut Dict, doomed: &HashSet<ObjRef>, selected: &HashSet<Vec<u8>>) -> bool {
+    let mut states = res_dict(doc, res, b"ExtGState");
+    let names: Vec<Vec<u8>> = states.iter().filter(|(n, v)| !selected.contains(*n) && masks_with(doc, v, doomed)).map(|(n, _)| n.to_vec()).collect();
+    if names.is_empty() {
+        return false;
+    }
+    for name in &names {
+        states.remove(name);
+    }
+    res.set(b"ExtGState".to_vec(), Object::Dict(states));
+    true
+}
+
+/// The ExtGState names `content` (with the forms without resources of their own it draws, read
+/// within `budget`) selects with `gs`; an error when that can't all be read ([`resource_ops`]),
+/// such a form damaged partway included: a state selected past the damage would be dropped while
+/// a reader that reads on still selects it.
+pub(crate) fn selected_states(doc: &Document, budget: &mut DecodeBudget, res: &Dict, content: &[Vec<u8>]) -> Result<HashSet<Vec<u8>>, RedactError> {
+    let ops = read_resource_ops(doc, budget, res, content, true)?;
+    Ok(ops.iter().filter(|op| op.is("gs")).filter_map(Op::last_name).map(<[u8]>::to_vec).collect())
+}
+
+/// Whether the ExtGState `state` has a soft mask whose group is one of `groups`.
+pub(crate) fn masks_with(doc: &Document, state: &Object, groups: &HashSet<ObjRef>) -> bool {
+    soft_mask_group(doc, state).is_some_and(|g| groups.contains(&g))
+}
+
+/// The soft-mask groups the pages can still draw (#7884): each that a graphics state names as its
+/// soft mask's group, in a page's resources (inherited ones included), or in the /Resources of a
+/// form, tiling pattern or group those list, however deep. [`unlink_doomed`] has taken from those
+/// what nothing selects any more. A Type 3 font's /Resources are not followed: the cleanup doesn't
+/// reach a font listed only under a group or pattern, so a state listed there may be one nothing
+/// took out, and the group it names counts as held from elsewhere (the redaction refuses). A group
+/// held only from elsewhere -- a kept annotation's appearance, a private key -- is not among
+/// them, as object numbers.
+pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
+    let mut groups = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut pending: Vec<Dict> =
+        pdfcraft_model::pages(doc).iter().filter_map(|p| p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned())).collect();
+    while let Some(res) = pending.pop() {
+        let mut holders: Vec<ObjRef> = Vec::new();
+        for (_, state) in res_dict(doc, &res, b"ExtGState").iter() {
+            if let Some(g) = soft_mask_group(doc, state) {
+                groups.insert(g.num);
+                holders.push(g);
+            }
+        }
+        holders.extend(res_dict(doc, &res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()));
+        holders.extend(res_dict(doc, &res, b"Pattern").iter().filter_map(|(_, v)| v.as_ref()));
+        for r in holders {
+            if !seen.insert(r.num) {
+                continue;
+            }
+            let held = doc.resolve(&Object::Ref(r));
+            let dict = match &*held {
+                Object::Stream(s) => &s.dict,
+                Object::Dict(d) => d,
+                _ => continue,
+            };
+            pending.extend(dict.get(b"Resources").and_then(|o| doc.resolve(o).as_dict().cloned()));
+        }
+    }
+    groups
+}
+
+/// The group of the soft mask a graphics state sets, when it names one by reference, through any
+/// objects that are nothing but a reference to the next ([`referent`]).
+fn soft_mask_group(doc: &Document, state: &Object) -> Option<ObjRef> {
+    let state = doc.resolve(state);
+    let mask = doc.resolve(state.as_dict()?.get(b"SMask")?);
+    referent(doc, mask.as_dict()?.get(b"G")?.as_ref()?)
+}
+
+/// The object `r` stands for: `r` itself, or where a chain of objects that are nothing but a
+/// reference to the next leads, as [`Document::resolve`] follows it (32 references past `r`).
+/// `None` when the chain goes on past that, or loops.
+pub(crate) fn referent(doc: &Document, r: ObjRef) -> Option<ObjRef> {
+    let mut r = r;
+    for _ in 0..=32 {
+        match &*doc.get(r) {
+            Object::Ref(next) => r = *next,
+            _ => return Some(r),
+        }
+    }
+    None
 }
 
 /// The font, writing direction and size an ExtGState's `/Font [font size]` entry sets, as `Tf`
