@@ -254,7 +254,7 @@ impl Settings {
 
     /// The version content is checked against: `Retain`, checking nothing, unless
     /// `list_newer_content` is set.
-    fn listed_compatibility(&self) -> Compatibility {
+    pub fn listed_compatibility(&self) -> Compatibility {
         if self.list_newer_content { self.compatibility } else { Compatibility::Retain }
     }
 }

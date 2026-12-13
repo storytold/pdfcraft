@@ -6263,3 +6263,99 @@ fn a_stream_many_pages_join_is_decoded_once() {
     let tag = found.iter().find(|r| r.construct == "marked-content tag /OC").map(|r| r.objects);
     assert_eq!(tag, Some(300), "every page's own stream is read; last page {last:?}");
 }
+
+fn constructs(doc: &Document) -> Vec<String> {
+    pdfcraft_optimize::newer_content(doc, Compatibility::Pdf1_4).0.into_iter().map(|r| r.construct).collect()
+}
+
+fn dict_of(entries: &[(&str, Object)]) -> Dict {
+    let mut d = Dict::new();
+    for (k, v) in entries {
+        d.set(k.as_bytes().to_vec(), v.clone());
+    }
+    d
+}
+
+/// A one-page document with annotation `annot` on the page.
+fn page_with_annot(annot: Dict) -> Document {
+    let (mut doc, p) = page_with(&[], "q Q");
+    let a = doc.add(Object::Dict(annot));
+    doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(a)]))).unwrap();
+    doc
+}
+
+#[test]
+fn sixteen_bit_samples_are_newer_in_an_image_but_not_in_a_mesh_shading() {
+    let sixteen = [("BitsPerComponent", Object::Int(16))];
+    let mut shading = sixteen.to_vec();
+    shading.push(("ShadingType", Object::Int(4)));
+    let (mut doc, p) = page_with(&[], "q Q");
+    let sh = doc.add(Object::Stream(Stream::from_raw(dict_of(&shading), vec![0; 8])));
+    let res = dict_of(&[("Shading", Object::Dict(dict_of(&[("Sh1", Object::Ref(sh))])))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+    assert!(!constructs(&doc).contains(&"16-bit image samples".to_owned()), "{:?}", constructs(&doc));
+    let mut image = sixteen.to_vec();
+    image.extend([("Type", Object::name("XObject")), ("Subtype", Object::name("Image"))]);
+    doc.add(Object::Stream(Stream::from_raw(dict_of(&image), vec![0; 8])));
+    assert!(constructs(&doc).contains(&"16-bit image samples".to_owned()));
+}
+
+#[test]
+fn rich_text_is_newer_in_a_markup_annotation_but_not_in_a_widget_characteristics_dictionary() {
+    let rc = ("RC", Object::String(pdfcraft_cos::PdfString::literal(b"<body/>".to_vec())));
+    let widget = dict_of(&[
+        ("Type", Object::name("Annot")),
+        ("Subtype", Object::name("Widget")),
+        ("Rect", Object::Array(vec![0.into(), 0.into(), 9.into(), 9.into()])),
+        ("MK", Object::Dict(dict_of(std::slice::from_ref(&rc)))),
+    ]);
+    assert!(!constructs(&page_with_annot(widget)).contains(&"/RC".to_owned()));
+    let note = dict_of(&[("Type", Object::name("Annot")), ("Subtype", Object::name("Text")), ("Rect", Object::Array(vec![0.into(); 4])), rc]);
+    assert!(constructs(&page_with_annot(note)).contains(&"/RC".to_owned()));
+}
+
+#[test]
+fn did_save_actions_are_1_4_but_a_free_text_style_is_1_5() {
+    let (mut doc, _) = page_with(&[], "q Q");
+    let root = doc.root().unwrap();
+    let aa = dict_of(&[("DS", Object::Dict(Dict::new()))]);
+    doc.update_dict(root, |c| c.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+    assert!(!constructs(&doc).contains(&"/DS".to_owned()));
+    let free = dict_of(&[
+        ("Type", Object::name("Annot")),
+        ("Subtype", Object::name("FreeText")),
+        ("Rect", Object::Array(vec![0.into(); 4])),
+        ("DS", Object::String(pdfcraft_cos::PdfString::literal(b"font: 10pt".to_vec()))),
+    ]);
+    assert!(constructs(&page_with_annot(free)).contains(&"/DS".to_owned()));
+}
+
+#[test]
+fn a_sound_objects_encoding_is_not_a_structure_attribute() {
+    let (mut doc, p) = page_with(&[], "q Q");
+    let sound = doc.add(Object::Stream(Stream::from_raw(dict_of(&[("E", Object::name("Raw")), ("R", Object::Int(44100))]), vec![0; 4])));
+    let annot = dict_of(&[
+        ("Type", Object::name("Annot")),
+        ("Subtype", Object::name("Sound")),
+        ("Rect", Object::Array(vec![0.into(); 4])),
+        ("Sound", Object::Ref(sound)),
+    ]);
+    let a = doc.add(Object::Dict(annot));
+    doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(a)]))).unwrap();
+    assert!(!constructs(&doc).contains(&"/E".to_owned()), "{:?}", constructs(&doc));
+}
+
+#[test]
+fn device_n_colorants_are_not_newer_than_1_4() {
+    let (mut doc, p) = page_with(&[], "q Q");
+    let cs = Object::Array(vec![
+        Object::name("DeviceN"),
+        Object::Array(vec![Object::name("A")]),
+        Object::name("DeviceCMYK"),
+        Object::Null,
+        Object::Dict(dict_of(&[("Colorants", Object::Dict(Dict::new()))])),
+    ]);
+    let res = dict_of(&[("ColorSpace", Object::Dict(dict_of(&[("CS0", cs)])))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+    assert!(!constructs(&doc).contains(&"/Colorants".to_owned()));
+}

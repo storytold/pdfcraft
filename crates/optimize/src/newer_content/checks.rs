@@ -3,7 +3,7 @@
 
 use pdfcraft_cos::{Dict, Object};
 
-use super::ctx::{ANNOT, EXTENSIONS, FIELD, FT_BTN, FT_CH, FT_SIG, FT_TX, SEED_VALUE, SUBMIT};
+use super::ctx::{ANNOT, EXTENSIONS, FIELD, FT_BTN, FT_CH, FT_SIG, FT_TX, IMAGE, SEED_VALUE, SUBMIT, UNKNOWN};
 use super::scan::Notes;
 
 /// Value-dependent requirements of dictionary `d` (context `bits`), noted into `notes`.
@@ -12,7 +12,8 @@ pub(super) fn custom(d: &Dict, bits: u64, notes: &mut Notes) {
     let mut note = |v: u8, what: &str| {
         notes.insert((v, what.to_owned()));
     };
-    if int(b"BitsPerComponent") == Some(16) {
+    // A mesh shading stream's 16 bits are 1.3; only an image's samples are 1.5.
+    if int(b"BitsPerComponent") == Some(16) && bits & (IMAGE | UNKNOWN) != 0 {
         note(15, "16-bit image samples");
     }
     if bits & ANNOT != 0 {

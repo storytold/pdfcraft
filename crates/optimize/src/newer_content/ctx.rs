@@ -63,6 +63,12 @@ pub(super) const NODE_3D: u64 = 1 << 55;
 /// A stream named in a page's `/Contents` array: read joined with the rest of the array, so not
 /// on its own unless something else reaches it as content.
 pub(super) const PIECE: u64 = 1 << 56;
+/// A widget's appearance characteristics dictionary (`/MK`).
+pub(super) const MK: u64 = 1 << 57;
+/// A sound object, reached through a sound annotation's or action's `/Sound`.
+pub(super) const SOUND: u64 = 1 << 58;
+/// A shading dictionary or stream.
+pub(super) const SHADING: u64 = 1 << 59;
 pub(super) const UNKNOWN: u64 = 1 << 63;
 
 /// Every bit: a rule that applies whatever the dictionary is.
@@ -167,6 +173,9 @@ pub(super) fn own(d: &Dict, is_stream: bool) -> u64 {
     if d.contains(b"ByteRange") && d.contains(b"Contents") {
         bits |= SIGNATURE;
     }
+    if d.contains(b"ShadingType") {
+        bits |= SHADING;
+    }
     if subtype == Some(b"Type3") {
         bits |= TYPE3_FONT;
     }
@@ -230,6 +239,8 @@ pub(super) fn edge(parent: u64, key: &[u8]) -> u64 {
         b"Measure" => MEASURE,
         b"FontDescriptor" => FONT_DESC,
         b"AA" => AA,
+        b"MK" => on(ANNOT, MK),
+        b"Sound" => on(ANNOT | ACTION, SOUND),
         b"A" | b"OpenAction" => on(ANNOT | OUTLINE | CATALOG, ACTION),
         b"Next" => on(ACTION, ACTION) | on(OUTLINE, OUTLINE) | on(FOLDER, FOLDER),
         _ => 0,

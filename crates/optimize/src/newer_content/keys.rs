@@ -8,7 +8,7 @@
 
 use super::ctx::{
     AA, ANNOT, ANY, ATTR_OBJ, BORDER_EFFECT, CATALOG, COLLECTION, DEV_EXT, ENCRYPT, EXTGSTATE, FIELD, FILESPEC, FOLDER, FONT_DESC, FORM, FREE_TEXT,
-    IMAGE, LINE, LINK, MARKUP, MC_PROPS, MEASURE, NODE_3D, NON_MARKUP, OUTLINE, OUTPUT_INTENT, PAGE, REQUIREMENT, SEED_VALUE, SIG_LOCK, STAMP,
+    IMAGE, LINE, LINK, MARKUP, MC_PROPS, MEASURE, MK, NODE_3D, NON_MARKUP, OUTLINE, OUTPUT_INTENT, PAGE, REQUIREMENT, SEED_VALUE, SIG_LOCK, STAMP,
     STREAM, STRUCT_ELEM, SUBMIT, THREAD, THREE_D, TRANSITION, UNKNOWN,
 };
 
@@ -92,7 +92,7 @@ fn graphics(key: &[u8]) -> Option<Rule> {
     Some(match key {
         b"SMask" | b"AIS" | b"TK" | b"Matte" => A14,
         b"SMaskInData" | b"OC" | b"FontFamily" | b"FontStretch" | b"FontWeight" => A15,
-        b"Process" | b"Colorants" | b"VE" | b"Locked" => A16,
+        b"Process" | b"VE" | b"Locked" => A16,
         b"UseBlackPtComp" | b"HTO" | b"PtData" | b"DestOutputProfileRef" | b"SpectralData" => A20,
         b"BM" => &[(EXTGSTATE | UNKNOWN, 14), (ANNOT, 20)],
         b"CA" => &[(EXTGSTATE | MARKUP | UNKNOWN, 14), (NON_MARKUP, 20)],
@@ -108,7 +108,11 @@ fn graphics(key: &[u8]) -> Option<Rule> {
 fn annotation(key: &[u8]) -> Option<Rule> {
     Some(match key {
         b"NM" | b"MarkStyle" | b"AnnotStates" => A14,
-        b"RC" | b"IRT" | b"Subj" | b"State" | b"StateModel" | b"DS" => A15,
+        b"IRT" | b"Subj" | b"State" | b"StateModel" => A15,
+        // The widget characteristics' rich-text caption is 1.2; the annotation key is 1.5.
+        b"RC" => &[(MK, 12), (ANY, 15)],
+        // The catalog's additional-actions entry for "did save" is 1.4; a free-text style is 1.5.
+        b"DS" => &[(AA, 14), (ANY, 15)],
         b"RT" => A16,
         b"ExData" | b"LLO" | b"CP" => A17,
         b"CL" | b"LL" | b"LLE" | b"Cap" => A16,

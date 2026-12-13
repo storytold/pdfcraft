@@ -61,6 +61,8 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
+    /// The password the document was opened with, to read the written copy back.
+    password: Option<String>,
 }
 
 impl Session {
@@ -76,6 +78,7 @@ impl Session {
             cos: editor.cos.clone(),
             settings: settings.clone(),
             discard: discard.to_vec(),
+            password: doc.password.clone(),
             opts: SaveOptions {
                 mod_date: self.now().map(pdfcraft_cos::pdf_date),
                 object_streams: settings.effective_object_streams(),
@@ -94,7 +97,10 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts } = self;
+        let OptimizeJob { mut cos, mut settings, discard, opts, password } = self;
+        // Newer content is listed from the written copy, which holds only what the file keeps.
+        let listed = settings.listed_compatibility();
+        settings.list_newer_content = false;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
@@ -118,7 +124,7 @@ impl OptimizeJob {
                 r => r?,
             }
         };
-        let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
+        let mut report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {
                 optimize::Stage::Reading { done, total } => OptimizeStage::Reading { done, total },
                 optimize::Stage::Fragments => OptimizeStage::Fragments,
@@ -136,6 +142,10 @@ impl OptimizeJob {
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
         let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded }))
+        let bytes = Arc::new(bytes);
+        if let Ok(kept) = pdfcraft_cos::Document::open_with_password(bytes.clone(), password.as_deref()) {
+            (report.newer_content, report.newer_content_unread) = optimize::newer_content(&kept, listed);
+        }
+        Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
     }
 }
