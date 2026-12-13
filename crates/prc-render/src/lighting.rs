@@ -11,8 +11,10 @@
 //!   it shines from the eye, along the ray to the eye at the shaded point.
 //! - **Normalised directions.** Table directions are scaled to unit length; only their direction counts.
 //! - **Both sides lit.** A light reaches a face by `|n · d|`, so either side of a surface is lit alike.
-//! - **Shading model.** The shade is `ambient + Σ colour · |n · d|` per channel, which then scales the
-//!   surface colour; the ambient term scales the surface colour too. A channel past full saturates.
+//! - **Shading model.** The shade is `Σ colour · |n · d|` per channel, which scales the surface colour;
+//!   the ambient term is then added to that, as the standard says it is added to the material's
+//!   diffuse colour (so a black surface under an ambient term shows the term). A channel past full
+//!   saturates.
 //! - **Artwork** means the artwork's own lights; this renderer has none from the model, so it selects
 //!   [`Lighting::Headlight`]. **None** selects [`Lighting::Unlit`]: each surface in its own colour.
 
@@ -200,11 +202,16 @@ impl SchemeShader {
         SchemeShader { ambient: rig.ambient, beams, back: scale(forward, -1.0) }
     }
 
+    /// The ambient term, per channel, added to the lit surface colour.
+    pub(crate) fn ambient(&self) -> Vec3 {
+        self.ambient
+    }
+
     /// The per-channel light reaching a surface with unit normal `n`; `towards` is the unit
     /// direction from the surface to the eye, when there is one.
     pub(crate) fn shade(&self, n: Vec3, towards: Option<Vec3>) -> Vec3 {
         let eye = towards.unwrap_or(self.back);
-        self.beams.iter().fold(self.ambient, |sum, (rgb, beam)| {
+        self.beams.iter().fold([0.0; 3], |sum, (rgb, beam)| {
             let d = match beam {
                 Beam::Fixed(d) => *d,
                 Beam::Eye => eye,

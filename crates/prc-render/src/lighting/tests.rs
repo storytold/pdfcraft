@@ -47,8 +47,23 @@ fn scheme_names_choose_the_lighting_and_unknown_names_are_ignored() {
 #[test]
 fn the_headlamp_lights_a_facing_surface_with_its_colour_plus_the_ambient_term() {
     let lit = centre(&square_z(), &camera([0.0, 0.0, 10.0], [0.0, 1.0, 0.0]), Lighting::Scheme(LightingScheme::Headlamp));
-    // [190, 192, 200] × (0.1 + [0.8, 0.8, 0.9]).
-    assert_eq!(lit, [171, 173, 200, 255]);
+    // [190, 192, 200] × [0.8, 0.8, 0.9], plus 0.1 of full scale.
+    for (got, want) in lit.iter().zip([177.5, 179.1, 205.5, 255.0]) {
+        assert!((f64::from(*got) - want).abs() <= 1.0, "{lit:?}");
+    }
+}
+
+#[test]
+fn an_ambient_term_is_added_to_the_surface_colour_not_multiplied_into_it() {
+    // ISO 32000-1 13.6.4.5: the term is added to the diffuse colour. Hard's 0.5 shows on a black
+    // surface, which no multiplication could lift; its lights add nothing to black.
+    let black = WorldMesh { colour: Some([0, 0, 0, 255]), ..square_z() };
+    let lit = centre(&black, &camera([0.0, 0.0, 10.0], [0.0, 1.0, 0.0]), Lighting::Scheme(LightingScheme::Hard));
+    for got in &lit[..3] {
+        assert!((f64::from(*got) - 127.5).abs() <= 1.0, "{lit:?}");
+    }
+    let dark = centre(&black, &camera([0.0, 0.0, 10.0], [0.0, 1.0, 0.0]), Lighting::Scheme(LightingScheme::Day));
+    assert_eq!(&dark[..3], &[0, 0, 0], "a scheme with no ambient term leaves black black");
 }
 
 #[test]

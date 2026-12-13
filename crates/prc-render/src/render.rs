@@ -299,7 +299,15 @@ pub fn render(meshes: &[WorldMesh], camera: &Camera, options: &RenderOptions) ->
     let scene = Scene { eye: camera.eye, basis, view, lighting: options.lighting, scheme };
     let mut rgba = options.background.repeat(pixels);
     let mut depth = vec![f64::NEG_INFINITY; pixels];
-    let mut target = Target { perspective, width, height, rgba: &mut rgba, depth: &mut depth, work: MAX_RENDER_WORK };
+    let mut target = Target {
+        perspective,
+        width,
+        height,
+        rgba: &mut rgba,
+        depth: &mut depth,
+        work: MAX_RENDER_WORK,
+        ambient: scene.scheme.as_ref().map_or([0.0; 3], SchemeShader::ambient),
+    };
     let [r, g, b] = options.colour;
     for opaque in [true, false] {
         for m in meshes {
