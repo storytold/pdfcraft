@@ -226,14 +226,21 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     let s = &sd.signer;
     // A quirk is a whole sentence the reader words for itself, so it goes on the list in `WORDINGS`.
     info.details.extend(sd.quirks.iter().copied().map(Detail::plain));
-    // The /SubFilter names how the signature binds the document (ISO 32000-2 §12.8.3.3), and the
-    // CMS must have that shape. A detached signature digests the byte ranges itself; only
-    // adbe.pkcs7.sha1 signs their SHA-1 digest, carried as encapsulated content. Going by the
-    // content instead would let a signature marked detached be bound by SHA-1 alone (#9108). With
-    // no /SubFilter, or one not known here, the CMS's shape decides, and the binding is reported.
+    // The /SubFilter names how the signature binds the document (ISO 32000-2 §12.8.3.3). One that
+    // names a detached signature rules out encapsulated content: a detached signature digests the
+    // byte ranges itself. Only adbe.pkcs7.sha1 signs their SHA-1 digest, carried as encapsulated
+    // content; going by the content alone would let a signature marked detached be bound by SHA-1
+    // alone (#9108). The rule runs one way: an adbe.pkcs7.sha1 signature without encapsulated
+    // content is read by its CMS's shape, as detached, and so is one with no /SubFilter or one not
+    // known here; the binding is reported either way.
+    //
+    // A signature refused for this is invalid whatever else holds, but the rest is still checked
+    // and said (signer, algorithm, timestamp, later changes), so the user sees more than the
+    // refusal. Every way out below that is not already invalid makes it so.
     let detached = matches!(info.sub_filter.as_deref(), Some("adbe.pkcs7.detached" | "ETSI.CAdES.detached"));
-    if detached && sd.content.is_some() {
-        return invalid(
+    let refused = detached && sd.content.is_some();
+    if refused {
+        invalid(
             info,
             Detail::plain(
                 "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.",
@@ -351,7 +358,11 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            return unsupported(info, &e);
+            unsupported(info, &e);
+            if refused {
+                info.status = Status::Invalid;
+            }
+            return;
         }
         Err(e) => {
             info.certificate = Some(cert);
@@ -359,9 +370,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
     }
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
+    if refused {
+        info.status = Status::Invalid;
+    }
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time

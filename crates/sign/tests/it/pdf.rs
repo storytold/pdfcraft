@@ -1736,6 +1736,7 @@ fn the_sub_filter_decides_how_the_document_is_bound() {
     let check = |pdf: &[u8]| signatures(&open(pdf), pdf, &trust).into_iter().find(|s| s.signed).unwrap();
     let said = |s: &pdfcraft_sign::SignatureInfo, sentence: &str| s.details.iter().any(|d| d.message == sentence);
     let sha1_weak = DigestAlg::Sha1.weakness().unwrap();
+    let refusal = "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.";
 
     // PdfCraft's own signature validates.
     let s = check(&signed);
@@ -1747,21 +1748,35 @@ fn the_sub_filter_decides_how_the_document_is_bound() {
         assert_eq!(s.status, Status::Valid, "{detached}: {:?}", s.details);
         assert_eq!(s.digest, Some(DigestAlg::Sha256), "{detached}");
         // The same signer, the same document, but bound by its SHA-1 digest.
-        let s = check(&resigned_as(&signed, &id, Some(detached), true));
+        let mismatched = resigned_as(&signed, &id, Some(detached), true);
+        let s = check(&mismatched);
         assert_eq!(s.status, Status::Invalid, "{detached}: {:?}", s.details);
+        assert!(said(&s, refusal), "{detached}: {:?}", s.details);
+        // Refused, it is still checked and said: who signed, with what, and a later change it does
+        // not permit.
+        assert!(s.signer.is_some() && s.algorithm.is_some(), "{detached}: {:?} {:?}", s.signer, s.algorithm);
+        let s = check(&edit_after(&mismatched, change_text));
+        assert_eq!(s.status, Status::Invalid, "{detached}: {:?}", s.details);
+        assert!(said(&s, refusal), "{detached}: {:?}", s.details);
         assert!(
-            said(
-                &s,
-                "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not."
-            ),
+            s.details.iter().any(|d| d.pattern == "The document has been altered since this signature was applied in ways it does not permit ({})."),
             "{detached}: {:?}",
             s.details
         );
     }
 
-    // What adbe.pkcs7.sha1 names, and a signature with no /SubFilter that has its shape: they
-    // validate, and say the document is bound by SHA-1.
-    for sub_filter in [Some("adbe.pkcs7.sha1"), None] {
+    // The rule runs one way. An adbe.pkcs7.sha1 signature without encapsulated content, and one
+    // whose /SubFilter is not known here, are read by their CMS's shape: detached, bound by the
+    // signature's own hash, and valid.
+    for sub_filter in ["adbe.pkcs7.sha1", "x.unknown"] {
+        let s = check(&resigned_as(&signed, &id, Some(sub_filter), false));
+        assert_eq!(s.status, Status::Valid, "{sub_filter}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha256), "{sub_filter}");
+    }
+
+    // What adbe.pkcs7.sha1 names, a signature with no /SubFilter that has its shape, and one whose
+    // /SubFilter is not known here: they validate, and say the document is bound by SHA-1.
+    for sub_filter in [Some("adbe.pkcs7.sha1"), None, Some("x.unknown")] {
         let pdf = resigned_as(&signed, &id, sub_filter, true);
         let s = check(&pdf);
         assert_eq!(s.status, Status::Valid, "{sub_filter:?}: {:?}", s.details);
