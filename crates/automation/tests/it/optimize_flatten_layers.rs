@@ -134,3 +134,71 @@ fn optimizing_refuses_flatten_layers_as_printed_without_flatten_layers() {
     assert!(message.contains("needs flatten_layers"), "{message:?}");
     assert!(!dir.path().join("out.pdf").exists(), "nothing is written");
 }
+
+/// Hidden content reached only through an annotation's `/OC` or a marked block in its appearance
+/// is removed when `discard` names hidden-layers as well, as it is by flattening alone.
+#[test]
+fn flattening_with_hidden_layers_discarded_still_removes_annotation_content() {
+    let ap = |text: &str, marked: bool| {
+        let body = if marked { format!("/OC /L2 BDC BT /F1 12 Tf 0 0 Td ({text}) Tj ET EMC") } else { format!("BT /F1 12 Tf 0 0 Td ({text}) Tj ET") };
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 90 30] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /Properties << /L2 6 0 R >> >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+    };
+    let extra = [
+        "<< /Type /Annot /Subtype /Stamp /Rect [10 10 100 40] /OC 6 0 R /AP << /N 8 0 R >> >>".to_string(),
+        ap("HIDDENANNOT", false),
+        "<< /Type /Annot /Subtype /Stamp /Rect [10 60 100 90] /AP << /N 10 0 R >> >>".to_string(),
+        ap("HIDDENAP", true),
+    ];
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+    let pdf = fixture_with(&[("/Contents 4 0 R", "/Contents 4 0 R /Annots [7 0 R 9 0 R]")], "", &extra);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("annots.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({ "path": "annots.pdf" }))["doc"].clone();
+    let plain = json!({ "flatten_layers": true, "object_streams": false, "flate_unencoded": false });
+    let mut gone = Vec::new();
+    for (name, discard) in [("alone.pdf", json!([])), ("both.pdf", json!(["hidden-layers"]))] {
+        let mut args = plain.clone();
+        args["doc"] = doc.clone();
+        args["path"] = json!(name);
+        args["discard"] = discard;
+        let done = call(&mut a, "doc_optimize", args);
+        let bytes = std::fs::read(dir.path().join(name)).unwrap();
+        let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        gone.push((done["hidden_layers_removed"].clone(), has(b"HIDDENANNOT"), has(b"HIDDENAP")));
+    }
+    assert_eq!(gone.first(), gone.get(1), "the same layers are removed with or without discarding them first");
+    assert_eq!(gone.first().map(|g| (g.1, g.2)), Some((false, false)), "{gone:?}");
+}
+
+/// Printing reads the View and Export categories as well as Print, takes a single `/Category`
+/// name for an array of one, and needs every recommendation ON, as the print view of the layers does.
+#[test]
+fn flattening_as_printed_reads_every_category_and_a_single_name() {
+    let swaps = [
+        (
+            "/D << /OFF [6 0 R] >>",
+            "/D << /AS [<< /Event /Print /OCGs [5 0 R] /Category [/Print] >> << /Event /Print /OCGs [5 0 R] /Category [/View] >> \
+             << /Event /Print /OCGs [6 0 R] /Category /Print >>] >>",
+        ),
+        ("(Notes) >>", "(Notes) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >>"),
+        ("(Draft) >>", "(Draft) /Usage << /Print << /PrintState /OFF >> >> >>"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cats.pdf"), fixture_with(&swaps, "", &[])).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({ "path": "cats.pdf" }))["doc"].clone();
+
+    let viewed = call(&mut a, "doc_optimize", json!({ "doc": doc, "path": "viewed.pdf", "flatten_layers": true }));
+    assert_eq!(viewed["kept_not_printing"], json!(["Draft", "Notes"]), "{viewed}");
+    let args = json!({ "doc": doc, "path": "printed.pdf", "flatten_layers": true, "flatten_layers_as_printed": true });
+    let printed = call(&mut a, "doc_optimize", args);
+    assert_eq!(printed["kept_not_printing"], json!([]), "{printed}");
+    let reopened = call(&mut a, "doc_open", json!({ "path": "printed.pdf" }))["doc"].clone();
+    let text = words(&mut a, &reopened);
+    assert!(text.contains(&"PLAIN".to_string()), "{text:?}");
+    assert!(!text.contains(&"VISIBLEONE".to_string()) && !text.contains(&"HIDDENONE".to_string()), "{text:?}");
+}

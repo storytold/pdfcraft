@@ -692,61 +692,88 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
     hidden
 }
 
-/// The event a usage rule (`/AS`) applies at, which is also the category it reads and the usage
-/// dictionary that holds the state (ISO 32000-2 §8.11.4.4).
+/// The event a usage rule (`/AS`) applies at (ISO 32000-2 §8.11.4.4).
 #[derive(Clone, Copy)]
 pub(crate) enum Usage {
     View,
     Print,
 }
 
+/// A usage category's name and the key of its usage dictionary that holds the state.
+type Category = (&'static [u8], &'static [u8]);
+
 impl Usage {
-    /// The event, category and usage dictionary's name, and the key holding the state.
-    fn keys(self) -> (&'static [u8], &'static [u8]) {
+    /// The event's name, and the categories a rule for it reads, each with the key of the usage
+    /// dictionary that holds the state: a View rule reads the View category, a Print rule the
+    /// Print, View and Export categories (Table 101).
+    fn keys(self) -> (&'static [u8], &'static [Category]) {
         match self {
-            Usage::View => (b"View", b"ViewState"),
-            Usage::Print => (b"Print", b"PrintState"),
+            Usage::View => (b"View", &[(b"View", b"ViewState")]),
+            Usage::Print => (b"Print", &[(b"Print", b"PrintState"), (b"View", b"ViewState"), (b"Export", b"ExportState")]),
         }
     }
 }
 
-/// The `/Usage /View /ViewState` (or `/Print /PrintState`, as `usage` says; ON = `true`) of each
-/// group in `all` that `wanted` accepts and a usage rule of `d` (`/AS`) for that event in that
-/// category names, each group once. Groups without a state of ON or OFF are left out.
+/// The state (ON = `true`) of each group in `all` that `wanted` accepts and a usage rule of `d`
+/// (`/AS`) for `usage`'s event names in a category it reads: the state in the group's usage
+/// dictionary for that category (`/Usage /View /ViewState`, ...). A group several rules or
+/// categories recommend is on only if every one of them says ON. Each group once, in the order
+/// first met; groups without a state of ON or OFF are left out. A `/Category` that is a single
+/// name counts as an array of one.
 pub(crate) fn usage_states(doc: &Document, d: &Dict, all: &[ObjRef], usage: Usage, wanted: impl Fn(ObjRef) -> bool) -> Vec<(ObjRef, bool)> {
-    let (event, state) = usage.keys();
-    // Each rule, layer list and layer is read once, however often the rules name them: many rules
-    // can share one long list.
+    let (event, readable) = usage.keys();
+    // Each rule, layer list and layer is read once for each category, however often the rules
+    // name them: many rules can share one long list.
     let known: std::collections::HashSet<ObjRef> = all.iter().copied().collect();
     let mut looked = std::collections::HashSet::new();
     let mut read = std::collections::HashSet::new();
-    let mut out = Vec::new();
+    let mut at: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    let mut out: Vec<(ObjRef, bool)> = Vec::new();
     let rules = d.get(b"AS").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default();
     for rule in &rules {
         if let Some(r) = rule.as_ref()
-            && !read.insert(r)
+            && !read.insert((r, 0usize))
         {
             continue;
         }
         let Some(rule) = doc.resolve(rule).as_dict().cloned() else { continue };
-        let categories = rule.get(b"Category").and_then(|c| doc.resolve(c).as_array().cloned()).unwrap_or_default();
-        if rule.name(b"Event") != Some(event) || !categories.iter().any(|c| c.as_name() == Some(event)) {
+        if rule.name(b"Event") != Some(event) {
             continue;
         }
-        if let Some(r) = rule.get(b"OCGs").and_then(Object::as_ref)
-            && !read.insert(r)
-        {
+        let named: Vec<Vec<u8>> = match rule.get(b"Category").map(|c| doc.resolve(c)).as_deref() {
+            Some(Object::Array(items)) => items.iter().filter_map(|c| doc.resolve(c).as_name().map(<[u8]>::to_vec)).collect(),
+            Some(Object::Name(n)) => vec![n.clone()],
+            _ => Vec::new(),
+        };
+        let wants = |i: usize| readable.get(i).is_some_and(|(n, _)| named.iter().any(|c| c.as_slice() == *n));
+        let categories: Vec<usize> = (0..readable.len()).filter(|&i| wants(i)).collect();
+        let list = rule.get(b"OCGs").and_then(Object::as_ref);
+        let categories: Vec<usize> = categories.into_iter().filter(|&i| list.is_none_or(|l| read.insert((l, i.saturating_add(1))))).collect();
+        if categories.is_empty() {
             continue;
         }
         for g in layer_refs(doc, rule.get(b"OCGs")) {
-            if !known.contains(&g) || !wanted(g) || !looked.insert(g) {
+            if !known.contains(&g) || !wanted(g) {
                 continue;
             }
             let usage = doc.get(g).as_dict().and_then(|layer| sub(doc, layer, b"Usage"));
-            match usage.and_then(|u| sub(doc, &u, event)).as_ref().and_then(|v| v.name(state)) {
-                Some(b"ON") => out.push((g, true)),
-                Some(b"OFF") => out.push((g, false)),
-                _ => {}
+            for &i in &categories {
+                let Some((category, state)) = readable.get(i) else { continue };
+                if !looked.insert((g, i)) {
+                    continue;
+                }
+                let on = match usage.as_ref().and_then(|u| sub(doc, u, category)).as_ref().and_then(|v| v.name(state)) {
+                    Some(b"ON") => true,
+                    Some(b"OFF") => false,
+                    _ => continue,
+                };
+                match at.get(&g).and_then(|&n| out.get_mut(n)) {
+                    Some(seen) => seen.1 &= on,
+                    None => {
+                        at.insert(g, out.len());
+                        out.push((g, on));
+                    }
+                }
             }
         }
     }

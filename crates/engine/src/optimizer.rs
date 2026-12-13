@@ -107,6 +107,15 @@ impl OptimizeJob {
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         let mut step = |stage| if progress(stage) { Ok(()) } else { Err(EditError::Cancelled) };
+        // Before discarding, which would otherwise take the hidden layers from the layer list and
+        // leave what only an annotation's /OC or a marked block of its appearance names looking
+        // visible; and before optimizing, so the merged content is what gets optimized.
+        let flattened = if settings.flatten_layers {
+            step(OptimizeStage::Discarding)?;
+            flatten_layers_as(&mut cos, if settings.flatten_layers_as_printed { FlattenAs::Printed } else { FlattenAs::Viewed })?
+        } else {
+            Default::default()
+        };
         let discarded = if discard.is_empty() {
             Vec::new()
         } else {
@@ -125,14 +134,6 @@ impl OptimizeJob {
                 }
                 r => r?,
             }
-        };
-        // After discarding (which may already have removed the hidden layers), before optimizing,
-        // so the merged content is what gets optimized.
-        let flattened = if settings.flatten_layers {
-            step(OptimizeStage::Discarding)?;
-            flatten_layers_as(&mut cos, if settings.flatten_layers_as_printed { FlattenAs::Printed } else { FlattenAs::Viewed })?
-        } else {
-            Default::default()
         };
         let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {
