@@ -44,11 +44,12 @@ impl Automation {
         let dry_run = a.opt_bool("dry_run")?.unwrap_or(false);
         let doc = self.doc(a)?;
         let plan = doc.unembed_fonts_plan(&Request { fonts: names.clone(), keep_subset_tag });
-        // PDF/A requires every font embedded, and so does PDF/X, which always has an output intent.
+        // PDF/A requires every font embedded, and so do PDF/UA (7.21.4.1) and PDF/X, which always has an output intent.
         // A plan that unembeds nothing keeps them.
         let declared = doc.standards();
         let pdfa = declared.pdfa.map(|(part, level)| format!("PDF/A-{part}{}", level.to_lowercase()));
-        let declared = pdfa.into_iter().chain(declared.output_intents.iter().map(|i| format!("output intent {i}")));
+        let pdfua = declared.pdfua.map(|part| format!("PDF/UA-{part}"));
+        let declared = pdfa.into_iter().chain(pdfua).chain(declared.output_intents.iter().map(|i| format!("output intent {i}")));
         let loses: Vec<String> = if plan.unembedded() == 0 { Vec::new() } else { declared.collect() };
         let mut out = json!({
             "dry_run": dry_run,

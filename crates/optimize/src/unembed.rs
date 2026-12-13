@@ -36,10 +36,13 @@ use crate::OptimizeError;
 const PROGRAM_KEYS: [&[u8]; 3] = [b"FontFile", b"FontFile2", b"FontFile3"];
 
 /// Encodings a substitute font maps codes through without the program (Annex D).
-const STANDARD_ENCODINGS: [&[u8]; 4] = [b"WinAnsiEncoding", b"MacRomanEncoding", b"MacExpertEncoding", b"StandardEncoding"];
+const STANDARD_ENCODINGS: [&[u8]; 3] = [b"WinAnsiEncoding", b"MacRomanEncoding", b"StandardEncoding"];
 
 /// The descriptor flag for a font whose glyphs are outside the standard Latin set (§9.8.2).
 const SYMBOLIC: i64 = 1 << 2;
+
+/// The descriptor flag for a font whose glyphs are all in the standard Latin set (§9.8.2).
+const NONSYMBOLIC: i64 = 1 << 5;
 
 /// Which fonts to unembed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -161,6 +164,12 @@ pub fn strip_subset_tag(name: &str) -> &str {
     if tagged { name.get(7..).unwrap_or(name) } else { name }
 }
 
+/// [`strip_subset_tag`] on the raw bytes of a name, which need not be UTF-8.
+fn strip_subset_tag_bytes(name: &[u8]) -> &[u8] {
+    let tagged = name.len() > 7 && name.get(6) == Some(&b'+') && name.get(..6).is_some_and(|t| t.iter().all(u8::is_ascii_uppercase));
+    if tagged { name.get(7..).unwrap_or(name) } else { name }
+}
+
 /// What [`unembed`] would do, without changing the document.
 pub fn plan(doc: &Document, request: &Request) -> Plan {
     build(doc, request).0
@@ -172,18 +181,18 @@ pub fn unembed(doc: &mut Document, request: &Request) -> Result<Plan, OptimizeEr
     let (plan, edits) = build(doc, request);
     for e in &edits {
         if let Some(name) = &e.rename {
-            doc.update_dict(e.font, |d| d.set(b"BaseFont".to_vec(), Object::Name(name.as_bytes().to_vec())))?;
+            doc.update_dict(e.font, |d| d.set(b"BaseFont".to_vec(), Object::Name(name.clone())))?;
         }
         let keep = request.keep_subset_tag;
         doc.update_dict(e.descriptor, |d| {
             for key in PROGRAM_KEYS.iter().chain([&b"CIDSet"[..], b"CharSet"].iter()) {
                 d.remove(key);
             }
-            let name = d.name(b"FontName").map(|n| String::from_utf8_lossy(n).into_owned());
+            let name = d.name(b"FontName").map(<[u8]>::to_vec);
             if let (false, Some(name)) = (keep, name) {
-                let bare = strip_subset_tag(&name);
-                if bare != name {
-                    d.set(b"FontName".to_vec(), Object::Name(bare.as_bytes().to_vec()));
+                let bare = strip_subset_tag_bytes(&name);
+                if bare.len() != name.len() {
+                    d.set(b"FontName".to_vec(), Object::Name(bare.to_vec()));
                 }
             }
         })?;
@@ -239,7 +248,7 @@ impl Reader {
 struct Change {
     font: ObjRef,
     descriptor: ObjRef,
-    rename: Option<String>,
+    rename: Option<Vec<u8>>,
 }
 
 /// The objects that refer to one object, and how many times each does.
@@ -353,20 +362,20 @@ fn classify(doc: &Document, reader: &mut Reader, font: &Dict) -> Result<Candidat
         return refused(Refusal::NonstandardGlyphNames);
     }
     let symbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & SYMBOLIC != 0);
+    let nonsymbolic = fd.get(b"Flags").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).is_some_and(|f| f & NONSYMBOLIC != 0);
     // Without a standard base, an /Encoding dictionary's codes start from the program's own
     // encoding while it is embedded and from the standard one once it is gone (§9.6.6.1).
-    // A Type 1 font without one uses its program's built-in encoding (§9.6.6.2).
+    // A font without one uses its program's built-in encoding (§9.6.6.2).
     let encoding = font.get(b"Encoding");
     let truetype = font.name(b"Subtype") == Some(&b"TrueType"[..]);
     if !standard_encoding(doc, encoding) {
         if symbolic {
             return refused(Refusal::SymbolicEncoding);
         }
-        if encoding.is_some() || !truetype {
-            return refused(Refusal::ImplicitBaseEncoding);
-        }
+        return refused(Refusal::ImplicitBaseEncoding);
     }
-    if symbolic && truetype {
+    // A TrueType font draws through its program's cmap unless it declares itself non-symbolic.
+    if truetype && (symbolic || !nonsymbolic) {
         return refused(Refusal::SymbolicTrueType);
     }
     Ok(Candidate { descriptor, program, bytes })
@@ -496,11 +505,11 @@ fn build_within(doc: &Document, request: &Request, budget: usize) -> (Plan, Vec<
         if f.freed && counted.insert(t.program.num) {
             bytes_freed = bytes_freed.saturating_add(t.bytes);
         }
-        let bare = strip_subset_tag(&f.name);
-        if !request.keep_subset_tag && bare != f.name {
-            f.renamed_to = Some(bare.to_string());
-        }
-        changes.push(Change { font: r, descriptor: t.descriptor, rename: f.renamed_to.clone() });
+        let raw = doc.get(r).as_dict().and_then(|d| d.name(b"BaseFont").map(<[u8]>::to_vec)).unwrap_or_default();
+        let bare = strip_subset_tag_bytes(&raw);
+        let rename = (!request.keep_subset_tag && bare.len() != raw.len()).then(|| bare.to_vec());
+        f.renamed_to = rename.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+        changes.push(Change { font: r, descriptor: t.descriptor, rename });
     }
     fonts.extend(c.direct.iter().map(|d| {
         let (outcome, program_bytes) = match classify(doc, &mut reader, d) {

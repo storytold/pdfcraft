@@ -112,3 +112,22 @@ fn unembedding_shrinks_the_saved_file_and_keeps_the_text() {
     let undone = call(&mut a, "doc_unembed_fonts", json!({ "doc": doc, "dry_run": true }));
     assert_eq!(undone["unembedded"], 1, "undo did not bring the program back: {undone}");
 }
+
+#[test]
+fn a_file_declaring_pdf_ua_is_told_unembedding_loses_it() {
+    let xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" pdfuaid:part="1"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
+    let mut doc = Document::open(std::sync::Arc::new(fixture())).unwrap();
+    let meta = doc.add(Object::Stream(Stream::from_raw(
+        Dict::from_iter([(b"Type".to_vec(), Object::name("Metadata")), (b"Subtype".to_vec(), Object::name("XML"))]),
+        xmp.as_bytes().to_vec(),
+    )));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| d.set(b"Metadata".to_vec(), Object::Ref(meta))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("ua.pdf"), write_full(&doc, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let id = call(&mut a, "doc_open", json!({ "path": "ua.pdf" }))["doc"].as_u64().unwrap();
+    let preview = call(&mut a, "doc_unembed_fonts", json!({ "doc": id, "dry_run": true }));
+    let lost = preview["loses_conformance"].as_array().cloned().unwrap_or_default();
+    assert!(lost.iter().any(|l| l.as_str().is_some_and(|s| s.starts_with("PDF/UA"))), "PDF/UA is not reported as lost: {preview}");
+}

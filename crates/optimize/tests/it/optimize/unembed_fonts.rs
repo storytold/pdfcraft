@@ -125,7 +125,12 @@ fn fonts_a_substitute_cannot_stand_in_for_keep_their_programs() {
         // A Type 1 font without an /Encoding uses its program's built-in encoding.
         ("Type1", 32, None, true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
         ("Type1", 4, Some("WinAnsiEncoding"), true, Outcome::Unembed),
-        ("TrueType", 32, None, true, Outcome::Unembed),
+        // Without an /Encoding a TrueType font reads its program's cmap too, and accented text maps differently.
+        ("TrueType", 32, None, true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
+        // A TrueType descriptor that doesn't say non-symbolic is read as symbolic.
+        ("TrueType", 0, Some("WinAnsiEncoding"), true, Outcome::Refused(Refusal::SymbolicTrueType)),
+        // A substitute lacks most MacExpert glyphs.
+        ("Type1", 32, Some("MacExpertEncoding"), true, Outcome::Refused(Refusal::ImplicitBaseEncoding)),
     ];
     let mut fonts = Vec::new();
     for (i, (subtype, flags, encoding, widths, want)) in cases.into_iter().enumerate() {
@@ -346,4 +351,20 @@ fn a_composite_font_reports_its_descendant_program_size() {
     assert_eq!(size(t0), Some((Outcome::Refused(Refusal::Composite), unembedded)));
     // A Type0 font's program is only reached through its descendant.
     assert_eq!(size(stray), Some((Outcome::Refused(Refusal::Composite), 0)));
+}
+
+#[test]
+fn a_subset_tag_comes_off_a_name_that_is_not_utf8_without_damaging_the_rest() {
+    let mut doc = Document::new_empty();
+    let (f, fd) = simple(&mut doc, "Plain", 2000);
+    let raw = [b"ABCDEF+".as_slice(), &[0xCB, 0xCE, 0xCC, 0xE5]].concat();
+    for r in [f, fd] {
+        let key: &[u8] = if r == f { b"BaseFont" } else { b"FontName" };
+        doc.update_dict(r, |d| d.set(key.to_vec(), Object::Name(raw.clone()))).unwrap();
+    }
+    text_page(&mut doc, &[("F1", f)]);
+    assert_eq!(unembed(&mut doc, &Request::default()).unwrap().unembedded(), 1);
+    for (r, key) in [(f, &b"BaseFont"[..]), (fd, b"FontName")] {
+        assert_eq!(dict(&doc, r).name(key), Some(&raw[7..]), "the name's own bytes changed");
+    }
 }
