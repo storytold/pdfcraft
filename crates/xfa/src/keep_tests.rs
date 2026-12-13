@@ -198,10 +198,11 @@ fn a_subform_kept_intact_but_taller_than_an_area_starts_in_an_empty_one() {
 fn a_table_kept_intact_lays_every_instance_of_a_repeating_subform_in_it() {
     let block = format!(r#"<subform name="blk" layout="tb"><occur min="3" max="3"/>{}</subform>"#, field("f", 100, ""));
     let table = format!(r#"<subform name="t" layout="table" columnWidths="200pt"><keep intact="contentArea"/>{block}</subform>"#);
-    let form = kept_form(&table, false);
+    let form = kept_form(&[table, field("after", 50, "")].concat(), false);
     let ys: Vec<f64> = (0..3).map(|i| at(&form, &format!("t[0].blk[{i}].f[0]")).1.y).collect();
-    // One under another, none missing.
+    // One under another, none missing, and what follows the table starts below the last.
     assert!(ys[0] < ys[1] && ys[1] < ys[2], "{ys:?}");
+    assert!(at(&form, "after[0]").1.y >= ys[2] + 100.0 - 0.01, "{ys:?}");
 }
 
 #[test]
