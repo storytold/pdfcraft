@@ -462,7 +462,9 @@ impl Page<'_> {
     /// its bar flush with the bottom, goes with the frame, where before it was kept; it is
     /// accepted, since nothing in the pixels tells the two apart, and it needs the stem flush
     /// and full height (datum letters skip I under ASME Y14.5). The band's depth is the
-    /// median over its rows. Measured on
+    /// median over its rows; the rows at either end may be thinner than the band, a ragged
+    /// corner, but not bare, since a shadow reaches both strokes where a stem that stops
+    /// short of a corner is a glyph (CodeRabbit on #9805). Measured on
     /// Wilboc85's CERFA scan at 300 dpi (#9600): a 5 px right edge over a top measured at 2 px
     /// (a rim of 4) ran 16 deep pixels, one deep, down all 16 rows of the side's inner length,
     /// every one upright, and the glyph rule took them for a digit's stem.
@@ -511,7 +513,7 @@ impl Page<'_> {
             }
             let uniform = rows.iter().enumerate().all(|(a, &d)| {
                 let from_end = rows.len() - 1 - a;
-                a < RAGGED || from_end < RAGGED || (d > 0 && d.abs_diff(depth) <= RAGGED) || (d >= depth && from_end < other + RAGGED)
+                (d > 0 && (a < RAGGED || from_end < RAGGED)) || (d > 0 && d.abs_diff(depth) <= RAGGED) || (d >= depth && from_end < other + RAGGED)
             });
             if !uniform {
                 continue;
@@ -544,8 +546,10 @@ impl Page<'_> {
                 // stroke) is skipped. The squares are found top to bottom and each is at most
                 // `max_side` tall, so only the last few can reach this row: the scan back
                 // stops at the first whose bottom lies above it (CodeRabbit on #9805: a page
-                // of thousands of boxes made the scan quadratic).
-                let reaches = |s: &Square| s.y0 + limits.max_side + RAGGED > y;
+                // of thousands of boxes made the scan quadratic). The walk up a thick top
+                // puts a square's top at most a stroke and the ragged margin above the run it
+                // was found on, so the stop allows that much more.
+                let reaches = |s: &Square| s.y0 + limits.max_side + limits.max_thick + 2 * RAGGED + 1 > y;
                 if len < limits.min_side || len > limits.max_side || found.iter().rev().take_while(|s| reaches(s)).any(|s| s.contains_about(start, y))
                 {
                     continue;
@@ -1241,6 +1245,18 @@ mod tests {
         fill(&mut img, 45, 30, 5, 30, 0);
         let out = erased(&img, WORD).expect("the stem flush right is the frame's shadow");
         assert_eq!(ink_in(&out, 10, 20, 60, 70), 0);
+    }
+
+    /// A bold stem flush with the right side that stops two rows short of each corner, 22 of
+    /// the 26 inner rows: the band's end rows are bare, so it is not the frame's shadow but a
+    /// glyph, and the box is kept (CodeRabbit on #9805), where the full-height stem above
+    /// goes with the frame.
+    #[test]
+    fn a_stem_that_stops_short_of_the_corners_is_a_glyph() {
+        let mut img = page(100, 100, 255);
+        hollow(&mut img, 20, 30, 30, 2);
+        fill(&mut img, 45, 34, 5, 22, 0);
+        assert!(erase_squares(&img.0, 100, 100, 1, WORD).is_none(), "the short stem is a glyph");
     }
 
     /// A plain 2 px square whose top row lacks its left five columns at a faint corner: the
