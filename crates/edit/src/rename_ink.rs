@@ -122,6 +122,7 @@ pub fn rename_ink(doc: &mut Document, from: &str, to: &str) -> Result<InkRenamed
             r.complete = false;
             continue;
         }
+        let at = r.slot(at);
         let mut obj = r.current(at);
         if r.rename(&mut obj, 0) {
             r.work.insert(at, obj);
@@ -174,6 +175,16 @@ impl<'d> Renamer<'d> {
         }
     }
 
+    /// The one key for a live slot: a reference with any generation the slot accepts names the
+    /// same object, so its rewrites accumulate in one entry instead of two snapshots.
+    fn slot(&self, at: ObjRef) -> ObjRef {
+        let accepted = self.doc.accepted_generations(at.num);
+        match accepted.first() {
+            Some(first) if accepted.contains(&at.generation) => ObjRef::new(at.num, *first),
+            _ => at,
+        }
+    }
+
     /// An object with this rename's earlier rewrites applied.
     fn current(&self, at: ObjRef) -> Object {
         self.work.get(&at).cloned().unwrap_or_else(|| (*self.doc.get(at)).clone())
@@ -198,7 +209,7 @@ impl<'d> Renamer<'d> {
         let Object::Ref(at) = obj else {
             return f(self, obj);
         };
-        let at = *at;
+        let at = self.slot(*at);
         let mut target = self.current(at);
         if f(self, &mut target) {
             self.work.insert(at, target);
@@ -250,6 +261,9 @@ impl<'d> Renamer<'d> {
                 self.report.spaces = self.report.spaces.saturating_add(1);
                 changed = true;
             } else {
+                if colorant && self.name_bytes(value).as_deref() == Some(self.to) {
+                    self.report.merged = true;
+                }
                 changed |= self.rename(value, depth);
             }
         }
@@ -306,10 +320,16 @@ impl<'d> Renamer<'d> {
                 self.report.merged = true;
                 self.to_alternates.extend(alternate);
             }
-            return items.get_mut(4).is_some_and(|attrs| self.rename(attrs, depth));
+            // A DeviceN may define colorants its component array doesn't use: the keys follow
+            // the names inside them.
+            let Some(attrs) = items.get_mut(4) else { return false };
+            let keys = self.through(attrs, Self::attributes);
+            return self.rename(attrs, depth) | keys;
         }
         if !separation && names_to {
             self.report.refused = self.report.refused.saturating_add(1);
+            self.report.merged = true;
+            self.to_alternates.extend(alternate);
             for slot in [items.get(1), items.get(4)].into_iter().flatten() {
                 self.protect(slot, depth);
             }
@@ -359,7 +379,7 @@ impl<'d> Renamer<'d> {
         let deeper = depth.saturating_add(1);
         match o {
             Object::Ref(at) => {
-                if self.protected.insert(*at) {
+                if self.protected.insert(self.slot(*at)) {
                     let target = self.doc.get(*at);
                     self.protect(&target, deeper);
                 }
@@ -472,6 +492,85 @@ mod tests {
     }
 
     const TINT: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>";
+
+    /// A document of `objs`, numbered from 1, whose object number `aliased` is headed generation 1
+    /// while its xref row says 0: a slot accepting both, as a damaged file's can.
+    fn aliased(objs: &[&str], aliased: usize) -> Document {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            let generation = u8::from(i + 1 == aliased);
+            out.extend_from_slice(format!("{} {generation} obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        Document::open(Arc::new(out)).unwrap()
+    }
+
+    const PAGE: &str = "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /A 4 0 R /B 5 0 R >> >> >>";
+
+    fn with_page(spaces: &[&str]) -> Document {
+        let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", PAGE];
+        objs.extend_from_slice(spaces);
+        doc(&objs)
+    }
+
+    #[test]
+    fn a_slot_reached_by_two_generations_accumulates_one_rewrite() {
+        let mut d = aliased(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Resources << /ColorSpace << /A 4 0 R >> >> >>",
+                "[/DeviceN [/Gold /Cyan] /DeviceCMYK 6 0 R 5 1 R]",
+                "<< /Colorants << /Gold [/Separation /Gold /DeviceCMYK 6 0 R] >> >>",
+                TINT,
+            ],
+            5,
+        );
+        assert_eq!(d.accepted_generations(5), [0, 1]);
+        let done = rename_ink(&mut d, "Gold", "Silver").unwrap();
+        assert!(done.complete && done.spaces >= 2, "{done:?}");
+        assert_eq!(mentions(&d, b"Gold"), 0, "the key and the nested space both follow");
+        assert_eq!(mentions(&d, b"Silver"), 3);
+    }
+
+    #[test]
+    fn a_destination_ink_is_found_wherever_it_is_carried() {
+        // Only a DeviceN that also names the source carries it: that space is refused, but the
+        // destination is in the file.
+        let mut d = with_page(&["[/Separation /Gold /DeviceCMYK 6 0 R]", "[/DeviceN [/Gold /Silver] /DeviceCMYK 6 0 R]", TINT]);
+        let done = rename_ink(&mut d, "Gold", "Silver").unwrap();
+        assert!(done.merged && done.refused == 1 && done.spaces == 1, "{done:?}");
+        // A DeviceColorant entry carries it too.
+        let mut d = with_page(&["[/Separation /Gold /DeviceCMYK 6 0 R]", "<< /DeviceColorant /Silver >>", TINT]);
+        let done = rename_ink(&mut d, "Gold", "Silver").unwrap();
+        assert!(done.merged && done.spaces == 1, "{done:?}");
+        // No destination anywhere: not a merge.
+        let mut d = with_page(&["[/Separation /Gold /DeviceCMYK 6 0 R]", "[/DeviceN [/Cyan] /DeviceCMYK 6 0 R]", TINT]);
+        assert!(!rename_ink(&mut d, "Gold", "Silver").unwrap().merged);
+    }
+
+    #[test]
+    fn colorants_defined_only_in_the_attributes_are_rekeyed_with_their_names() {
+        let mut d = with_page(&[
+            concat!(
+                "[/DeviceN [/Cyan] /DeviceCMYK 6 0 R << /Colorants << /Gold [/Separation /Gold /DeviceCMYK 6 0 R] >> ",
+                "/MixingHints << /PrintingOrder [/Gold] >> >>]"
+            ),
+            "[/DeviceN [/Cyan] /DeviceCMYK 6 0 R]",
+            TINT,
+        ]);
+        let done = rename_ink(&mut d, "Gold", "Silver").unwrap();
+        assert!(done.complete && done.spaces == 1 && !done.merged, "{done:?}");
+        assert_eq!(mentions(&d, b"Gold"), 0);
+        assert_eq!(mentions(&d, b"Silver"), 3, "the colorants key, the space and the printing order");
+    }
 
     #[test]
     fn renaming_an_ink_renames_every_space_and_attribute_that_names_it() {
