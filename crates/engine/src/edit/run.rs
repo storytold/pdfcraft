@@ -283,6 +283,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_unchanged: bool,
     /// A restack found every object already where it was sent: no edit to keep.
     pub(crate) restack_unchanged: bool,
+    /// Where that restack put what it moved ([`pdfcraft_edit::restack_objects_mapped`]).
+    pub(crate) restack_mapping: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
     pub(crate) xfa_time_scale: u32,
     /// The answers the edit's XFA event takes ([`Session::xfa_answers`](crate::Session)).
@@ -360,6 +362,7 @@ impl EditCtx {
             xfa_ran_away: false,
             xfa_unchanged: false,
             restack_unchanged: false,
+            restack_mapping: Vec::new(),
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
@@ -976,8 +979,14 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
-        Edit::RestackObject { page, object, direction } => cx.restack_unchanged = !pdfcraft_edit::restack_object(doc, *page, *object, *direction)?,
-        Edit::RestackObjects { page, objects, direction } => cx.restack_unchanged = !pdfcraft_edit::restack_objects(doc, *page, objects, *direction)?,
+        Edit::RestackObject { page, object, direction } => {
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped(doc, *page, &[*object], *direction)?;
+            (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
+        }
+        Edit::RestackObjects { page, objects, direction } => {
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped(doc, *page, objects, *direction)?;
+            (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
+        }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
         Edit::EditTextBlock { page, block, text, style } => {

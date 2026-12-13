@@ -1466,17 +1466,17 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     restack_inner(doc, page, targets, direction, false).map(|(moved, _)| moved)
 }
 
-/// Where each of `targets` is listed after [`restack_objects`] moves it, as `(before, after)`
+/// [`restack_objects`], and where each of `targets` is listed afterwards, as `(before, after)`
 /// pairs, for a caller that keeps a selection on the objects it moved. Objects that look alike
-/// (two pictures in one box) are told apart by this, not by their geometry. `doc` is not
-/// changed; nothing moved gives no pairs.
-pub fn restack_mapping(
-    doc: &Document,
+/// (two pictures in one box) are told apart by this, not by their geometry. The mapping comes from
+/// the restack itself, so it can't differ from what was done; nothing moved gives no pairs.
+pub fn restack_objects_mapped(
+    doc: &mut Document,
     page: usize,
     targets: &[ObjectTarget],
     direction: Restack,
-) -> Result<Vec<(ObjectTarget, ObjectTarget)>, EditError> {
-    restack_inner(&mut doc.clone(), page, targets, direction, true).map(|(_, mapping)| mapping)
+) -> Result<(bool, Vec<(ObjectTarget, ObjectTarget)>), EditError> {
+    restack_inner(doc, page, targets, direction, true)
 }
 
 fn restack_inner(

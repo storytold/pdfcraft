@@ -329,12 +329,6 @@ impl PdfCraftApp {
         let generation_before = self.session.get(id).map(|d| d.edit_generation());
         let restacked =
             self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
-        // And where the engine will put each object it moves, which tells apart pictures that look alike.
-        let restack_moved = match (&edit, self.session.get(id)) {
-            (Edit::RestackObject { page, object, direction }, Some(doc)) => doc.restack_mapping(*page, &[*object], *direction),
-            (Edit::RestackObjects { page, objects, direction }, Some(doc)) => doc.restack_mapping(*page, objects, *direction),
-            _ => Vec::new(),
-        };
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -342,7 +336,8 @@ impl PdfCraftApp {
                 let view = &mut self.views[i];
                 view.session.applied_editor = None;
                 let unchanged = generation_before.is_some_and(|g| g == doc.edit_generation());
-                after_restack(&mut view.session, doc, &edit, restacked, unchanged, &restack_moved);
+                // Where the engine put each object it moved tells apart pictures that look alike.
+                after_restack(&mut view.session, doc, &edit, restacked, unchanged, &doc.restacked);
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;

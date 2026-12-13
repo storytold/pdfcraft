@@ -80,6 +80,10 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// Where the last successful restack of one object or a group ([`Edit::RestackObject`],
+    /// [`Edit::RestackObjects`]) put each object it moved, as `(before, after)`: a caller that keeps
+    /// a selection on them tells pictures that look alike apart by this. Empty after any other edit.
+    pub restacked: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
@@ -337,20 +341,6 @@ impl Document {
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
         pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())
-    }
-
-    /// Where each of `targets` is listed after a restack of them in `direction`, as `(before,
-    /// after)` pairs (empty when nothing would move or the restack is refused). The document is not
-    /// changed: a caller uses it to keep a selection on the objects that moved, including ones that
-    /// look alike.
-    pub fn restack_mapping(
-        &self,
-        page: usize,
-        targets: &[pdfcraft_edit::ObjectTarget],
-        direction: crate::Restack,
-    ) -> Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)> {
-        let Some(editor) = self.editor.as_ref() else { return Vec::new() };
-        pdfcraft_edit::restack_mapping(&editor.cos, page, targets, direction).unwrap_or_default()
     }
 
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,

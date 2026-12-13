@@ -465,6 +465,62 @@ fn pressing_a_level_button_keeps_the_selection_for_the_next_press() {
     h.get_by_label("3 objects selected");
 }
 
+/// Two pictures drawn in one box, so nothing in the inventory tells them apart but their place in
+/// the paint order.
+fn twin_pictures() -> Vec<u8> {
+    let stream = |body: &str, dict: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /XObject << /Figure 5 0 R >> >> >>".into(),
+        stream("q 1 0 0 1 40 340 cm /Figure Do Q q 1 0 0 1 40 340 cm /Figure Do Q", ""),
+        stream("1 0.2 0.1 rg 0 0 60 30 re f", "/Type /XObject /Subtype /Form /BBox [0 0 60 30]"),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+/// One of two pictures that look alike, picked with Shift-click, stays the selected object when a
+/// level button moves it: the engine says which picture it became, where the picture's look can't.
+#[test]
+fn a_level_button_keeps_one_of_two_look_alike_pictures_selected() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = clipboard_app(&cc.egui_ctx, &Copies::default());
+        app.session = pdfcraft_engine::Session::new().with_clock(|| 1_700_000_000);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "twins.pdf", None, twin_pictures()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    let before = objects(&h);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].rect, before[1].rect, "the pictures look alike");
+    let p = at(&h, 70.0, 145.0);
+    click(&mut h, p, Modifiers::SHIFT);
+    h.get_by_label("1 object selected");
+    level_button(&h, "Send backward").click();
+    h.run_steps(4);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"), "the picture moved");
+    h.get_by_label("1 object selected");
+    level_button(&h, "Bring forward").click();
+    h.run_steps(4);
+    h.get_by_label("1 object selected");
+}
+
 /// A press with Shift while a paragraph with changes is open is held until the button is up: it
 /// says why, the paragraph keeps its text, and nothing under the press is moved or selected, not
 /// even once the press turns into a drag.

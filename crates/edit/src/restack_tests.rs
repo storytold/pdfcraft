@@ -530,7 +530,8 @@ fn forward_refuses_to_cross_a_shared_marked_sequence() {
     let mut doc =
         image_page_with("q 200 0 0 100 100 100 cm /Im0 Do Q /Span BMC q 200 0 0 100 300 100 cm /Im0 Do Q q 200 0 0 100 100 300 cm /Im0 Do Q EMC");
     let before = page_content_bytes(&doc, 0);
-    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Forward).is_err());
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Forward).unwrap_err();
+    assert!(error.to_string().contains("can't move just one level"), "{error}");
     assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
@@ -539,23 +540,32 @@ fn backward_refuses_to_cross_a_shared_marked_sequence() {
     let mut doc =
         image_page_with("/Span BMC q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q EMC q 200 0 0 100 100 300 cm /Im0 Do Q");
     let before = page_content_bytes(&doc, 0);
-    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 2 }, Restack::Backward).is_err());
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 2 }, Restack::Backward).unwrap_err();
+    assert!(error.to_string().contains("can't move just one level"), "{error}");
     assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
 /// Two pictures in one box can't be told apart by what they look like: the mapping a restack
-/// reports says which one the moved picture became.
+/// reports says which one the moved picture became, and it is what the restack did.
 #[test]
 fn a_restack_reports_where_a_picture_that_looks_like_another_went() {
     let image = |index| ObjectTarget { kind: ObjectKind::Image, index };
     let doc = image_page_with("q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 100 400 cm /Im0 Do Q");
     let before = editable_objects(&doc, 0).unwrap();
     assert_eq!(before.iter().filter(|o| o.rect == before[0].rect).count(), 2, "the first two pictures look alike");
-    assert_eq!(restack_mapping(&doc, 0, &[image(0)], Restack::Forward).unwrap(), [(image(0), image(1))]);
-    assert_eq!(restack_mapping(&doc, 0, &[image(1)], Restack::Backward).unwrap(), [(image(1), image(0))]);
-    assert_eq!(restack_mapping(&doc, 0, &[image(0)], Restack::Front).unwrap(), [(image(0), image(2))]);
-    assert_eq!(restack_mapping(&doc, 0, &[image(1), image(2)], Restack::Back).unwrap(), [(image(1), image(0)), (image(2), image(1))]);
-    assert!(restack_mapping(&doc, 0, &[image(2)], Restack::Front).unwrap().is_empty(), "nothing moved");
-    // Asking does not change the document.
-    assert_eq!(editable_objects(&doc, 0).unwrap().len(), before.len());
+    let mapping = |targets: &[ObjectTarget], direction| restack_objects_mapped(&mut doc.clone(), 0, targets, direction).unwrap().1;
+    assert_eq!(mapping(&[image(0)], Restack::Forward), [(image(0), image(1))]);
+    assert_eq!(mapping(&[image(1)], Restack::Backward), [(image(1), image(0))]);
+    assert_eq!(mapping(&[image(0)], Restack::Front), [(image(0), image(2))]);
+    assert_eq!(mapping(&[image(1), image(2)], Restack::Back), [(image(1), image(0)), (image(2), image(1))]);
+    assert!(mapping(&[image(2)], Restack::Front).is_empty(), "nothing moved");
+    // The document that was restacked is the one the mapping describes: the moved picture is
+    // the one at the target the mapping names.
+    let mut moved = doc.clone();
+    let (changed, pairs) = restack_objects_mapped(&mut moved, 0, &[image(2)], Restack::Back).unwrap();
+    assert!(changed);
+    let after = editable_objects(&moved, 0).unwrap();
+    let to = pairs[0].1;
+    let at = |objects: &[EditableObject], t| objects.iter().find(|o| o.target == t).unwrap().rect;
+    assert_eq!(at(&after, to), at(&before, image(2)));
 }

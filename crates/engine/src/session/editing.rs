@@ -180,6 +180,7 @@ impl Session {
             js::replace_runtime(&mut doc.js_runtime);
         }
         doc.edit_notices.clear();
+        doc.restacked.clear();
         let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
@@ -436,6 +437,12 @@ impl Session {
         }
         doc.generation += 1;
         doc.edit_notices = notices;
+        // A batch holds no single restack to follow a selection through.
+        doc.restacked = if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
+            std::mem::take(&mut cx.restack_mapping)
+        } else {
+            Vec::new()
+        };
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
         doc.xfa_exited.clear();
