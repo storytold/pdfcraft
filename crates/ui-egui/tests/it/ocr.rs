@@ -25,10 +25,12 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog.
+/// Presses OK of the open Recognize Text dialog. Its OK is held: pressing it files the answer
+/// for the app, which takes it on its next pass, writes the draft, starts the run and answers
+/// the held OK. The programmatic `confirm` only files it (it answers none for a held dialog), so
+/// the button is what a user presses.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    h.get_by_label("Recognize text").click();
     h.run_steps(3);
 }
 
