@@ -6720,3 +6720,32 @@ empty, i.e. environment, not this change. Drift `origin/main` `54001609b` (3) me
 
 Next: a cadence for a queued hosted publication (the daemon's `spawn_publication_retries` has no
 window counterpart; today the next Save retries it), then the pin move when `#8139` lands.
+
+## Review pass: the CodeRabbit threads on #9753 (2026-12-13)
+
+All 34 unresolved CodeRabbit threads were checked against the PR head; the defects that still
+reproduced were fixed with a test, the rest answered and resolved. Head: fast-forward `efabe35fa`
+on `feat/collab-adapter-projection` (truth `collab/integration`); `.github` and `bd573ed6` untouched.
+
+Fixed: the chunked HTTP body advanced in the wrong slice (the chunk addition is checked now) under
+one deadline over resolve/connect/read; the socket extracts frames with a read offset, stops at one
+complete frame, still answers a peer that shut its read half, refuses an unreadable submission
+instead of failing the loop, refuses an oversized answer in words and bounds a stalled peer's
+pending bytes; the journal repairs a torn tail before appending; the room restores its commit
+counters from the replayed tail, refuses a commit while poisoned, journals token restores with the
+resolved body/page bytes and broadcasts that canonical change, and writes the seed marker before
+the base; the relay read cursor no longer moves on a local submission; a partly restorable delete
+shifts its restore positions; a template visibility change records the state it had; a successful
+remote write clears Redo, a refused one keeps it. The hosted room keys its directory by id plus
+digest, binds loopback only, claims one live owner per directory, redacts endpoint credentials,
+retries a queued publication every 5 s and shows a failed startup as a notice (`app.rs`).
+
+Answered: role binding and peer authentication stay the transport's job (the socket is loopback
+only now; shell admission is the next transport increment); the serial publication and the UI-thread
+pump need a worker (next increment); the `app.rs` join and `canvas.rs` Save findings are already
+implemented by 1.25 and 1.26.
+
+Gate on `agents`: fmt and `metadata --locked` clean, adapter 111/111, adapter and ui-egui
+(`--features collab`) clippy `-D warnings`, wasm32 adapter check, `cargo xtask layers` 40 OK,
+ui-egui `it` 1738/1738 (9 ignored); `cargo xtask ci` 9 of 11, red only on the known
+`crates/render` clippy and LibreOffice `open_worker` environment. Next: the worker increment.
