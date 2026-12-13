@@ -1,7 +1,8 @@
 # Acceptance against `TASK.md` (2026-12-13)
 
 Scope: the eleven acceptance criteria and the §9 test matrix of `TASK.md`, checked against the
-truth head `384237399` (adapter 117/117, ui-egui `it` 1740/1740 with `--features collab`). Test
+code head `384237399` (docs head `b23495132`; adapter 117/117, ui-egui `it` 1740/1740 with
+`--features collab`). Test
 names below are in `crates/collab-adapter/src/tests.rs` unless another file is named; increment
 numbers are sections of `STATUS.md`.
 
