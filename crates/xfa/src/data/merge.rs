@@ -95,9 +95,10 @@ pub(super) const WRAP_OPEN: &str = "<pdfcraft-wrap xmlns:xfa=\"http://www.xfa.or
 pub(super) const WRAP_CLOSE: &str = "</pdfcraft-wrap>";
 
 /// Write `wants` into the data of the datasets packet in `text`, changing only what has to
-/// change: values go into the data nodes they bind to, missing nodes are added, and everything
-/// else (data no field binds to, other namespaces, attributes, comments, layout) stays as
-/// written.
+/// change: values go into the data nodes (or attributes, beside no element of the field's name)
+/// they bind to, missing nodes are added, and everything else (data no field binds to, other
+/// namespaces, other attributes, comments, layout) stays as written. A data value given element
+/// children moves its attributes to elements ([`GroupedAttributes`]).
 /// The prefix bound to the XFA data namespace where `n` is (`None`: unbound or the default
 /// namespace, which attributes can't use).
 fn xfa_prefix(n: crate::xml::Node) -> Option<String> {

@@ -478,3 +478,38 @@ fn in_match_template_mode_every_edit_path_shows_its_value_again_after_reopening(
     shows_four_again("script write", |d| write_data_ops(d, &set, None).unwrap().written);
     shows_four_again("script write with the template", |d| write_data_ops_with(d, &tpl, &set, None).unwrap().written);
 }
+
+/// The registration form with a password field `pin` whose value the data holds as an attribute
+/// of the `street` data value.
+fn with_pin(merge_mode: &str) -> Document {
+    let xdp = registration(merge_mode)
+        .replace(r#"<field name="city""#, r#"<field name="pin" w="200pt" h="18pt"><ui><passwordEdit/></ui></field><field name="city""#)
+        .replace(r#"apt="2""#, r#"apt="2" pin="A-17""#);
+    Document::open(Arc::new(shell(&xdp))).unwrap()
+}
+
+#[test]
+fn clearing_passwords_in_a_match_template_form_leaves_a_same_named_attribute_alone() {
+    // matchTemplate fields bind elements only (p. 185): `pin` has no data, so nothing is cleared.
+    let mut doc = with_pin(r#"mergeMode="matchTemplate""#);
+    let before = saved(&doc);
+    assert!(!crate::has_password_values(&doc));
+    assert_eq!(crate::clear_password_values(&mut doc).unwrap(), 0);
+    assert_eq!(saved(&doc), before);
+    // The default mode binds that attribute, so it is a typed password and is cleared.
+    let mut doc = with_pin("");
+    assert_eq!(crate::clear_password_values(&mut doc).unwrap(), 1);
+    assert!(!saved(&doc).contains("A-17"), "{}", saved(&doc));
+}
+
+#[test]
+fn a_picture_chosen_under_a_data_value_in_a_match_template_form_promotes_none_of_its_attributes() {
+    let path = som_to_path("registration[0].street[0].photo[0]");
+    let mut doc = Document::open(Arc::new(shell(&registration(r#"mergeMode="matchTemplate""#)))).unwrap();
+    crate::write_data_image(&mut doc, &path, "image/png", b"x", None).unwrap();
+    assert!(saved(&doc).contains(r#"apt="2""#), "{}", saved(&doc));
+    // The default mode moves the attributes of the data value that becomes a group.
+    let mut doc = Document::open(Arc::new(shell(&registration("")))).unwrap();
+    crate::write_data_image(&mut doc, &path, "image/png", b"x", None).unwrap();
+    assert!(!saved(&doc).contains(r#"apt="2""#), "{}", saved(&doc));
+}
