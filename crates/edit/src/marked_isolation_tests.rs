@@ -145,6 +145,21 @@ fn a_mark_is_refused_on_top_of_content_too_large_to_read() {
     assert_eq!((*doc.get(page)).clone(), before);
 }
 
+/// An applied redaction's box goes on a page too large to read in full, wrapped whole as before:
+/// the content under the marks is already gone, so refusing would lose the whole redaction.
+#[test]
+fn a_redaction_box_is_placed_on_content_too_large_to_read() {
+    let mut big = b"/OC /Hidden BDC\n".to_vec();
+    big.extend(b"0 g\n".repeat(1_000_001));
+    let mut doc = fixture(&[&big]);
+    stamp_redaction(&mut doc, 0, "Redaction", b"q Q\n".to_vec()).unwrap();
+    let page = page_list(&doc).remove(0);
+    let list = contents(&mut doc, &page).unwrap();
+    assert_eq!(list.len(), 4, "open, content, close, box");
+    assert_eq!(stream_tag(&doc, &list[0]).as_deref(), Some("Wrap"));
+    assert_eq!(stream_tag(&doc, &list[3]).as_deref(), Some("Redaction"));
+}
+
 /// A PDF producer can split a page into many small streams. The final placement must honor the
 /// stream-count budget even when it is called without the public command's preflight.
 #[test]

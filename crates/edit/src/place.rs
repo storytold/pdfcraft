@@ -369,6 +369,19 @@ fn fail_after_mark_placement(kind: MarkKind) -> Result<(), EditError> {
 /// sequences are closed at the end too, so hidden optional content cannot hide the new mark; when
 /// their number is unknown, nothing is placed on top. Returns the new content stream.
 pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
+    place_tagged_sized(doc, page, tag, content, behind, false)
+}
+
+/// [`place_tagged`]; with `wrap_large`, content too large to read in full is wrapped whole, as
+/// content that cannot be read precisely is, instead of refusing the mark.
+fn place_tagged_sized(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    tag: &str,
+    content: Vec<u8>,
+    behind: bool,
+    wrap_large: bool,
+) -> Result<ObjRef, EditError> {
     let mut list = contents(doc, page)?;
     // The behind-marks at the start: backgrounds in the order added, then watermarks.
     let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
@@ -384,6 +397,7 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
             Isolation::Unknown { unclosed, marked } => (behind_marks < list.len()).then_some((behind_marks, unclosed, marked)),
             // Content left inside an optional-content sequence it cannot close could be hidden.
             Isolation::TooDeep => return Err(too_deep_on_top()),
+            Isolation::TooLarge if wrap_large => (behind_marks < list.len()).then_some((behind_marks, 0, 0)),
             Isolation::TooLarge => return Err(too_large_on_top()),
         }
     };
@@ -554,15 +568,40 @@ pub fn stamp_with_fonts(
     plan: &mut pdfcraft_fonts::TextPlan,
     make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
 ) -> Result<ObjRef, EditError> {
+    stamp_sized(doc, page, tag, plan, make, false)
+}
+
+/// [`stamp`] for the boxes of an applied redaction. The content under the marks is already gone,
+/// so a page too large to check for open marked content (see [`stamp`]) still takes the box, with
+/// the original content wrapped whole, rather than failing the whole redaction.
+pub fn stamp_redaction(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    stamp_sized(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content, true)
+}
+
+fn stamp_sized(
+    doc: &mut Document,
+    page: usize,
+    tag: &str,
+    plan: &mut pdfcraft_fonts::TextPlan,
+    make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
+    wrap_large: bool,
+) -> Result<ObjRef, EditError> {
     let all = page_list(doc);
     check(&[page], all.len())?;
-    check_on_top(doc, &all[page])?;
+    if wrap_large {
+        // Only a page too deeply nested is refused; a page too large is wrapped whole.
+        if matches!(isolation(doc, &content_list(doc, &all[page])), Isolation::TooDeep) {
+            return Err(too_deep_on_top());
+        }
+    } else {
+        check_on_top(doc, &all[page])?;
+    }
     add_type3_fonts(doc, page, plan)?;
     let content = make(plan);
     let all = page_list(doc);
     add_resources(doc, &all[page], None, Some(&content))?;
     let p = page_list(doc).swap_remove(page);
-    place_tagged(doc, &p, tag, content, false)
+    place_tagged_sized(doc, &p, tag, content, false, wrap_large)
 }
 
 /// Add the plan's Type3 fonts to a page's (0-based) resources, building each font once and
