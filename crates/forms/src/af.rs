@@ -305,12 +305,21 @@ pub fn button_script(js: &str) -> ButtonAction {
         return ButtonAction::Named("Print".into());
     }
     if let Some(args) = script::standalone_call(t, "this.resetForm").or_else(|| script::standalone_call(t, "resetForm")) {
-        let fields = match args.first() {
-            Some(Arg::List(l)) => l.iter().filter_map(Arg::string).collect(),
-            Some(Arg::Str(s)) => vec![s.clone()],
-            _ => Vec::new(),
+        let fields = match args.as_slice() {
+            [] => Some(Vec::new()),
+            [Arg::Str(s)] => Some(vec![s.clone()]),
+            [Arg::List(l)] => l
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
         };
-        return ButtonAction::Reset { fields, exclude: false };
+        if let Some(fields) = fields {
+            return ButtonAction::Reset { fields, exclude: false };
+        }
     }
     if let Some(m) = script::standalone_call(t, "app.alert").and_then(|args| args.first().and_then(Arg::string)) {
         return ButtonAction::Alert(m);
@@ -401,6 +410,54 @@ mod button_tests {
             r#"event.target.buttonImportIcon(); this.getField("Total").value = "1";"#,
         ] {
             assert_eq!(button_script(js), ButtonAction::Script(js.trim().to_string()), "mixed script must not be hijacked: {js}");
+        }
+    }
+
+    #[test]
+    fn reset_form_supported_literal_forms_keep_native_shortcut() {
+        for (js, fields) in [
+            ("this.resetForm();", vec![]),
+            ("resetForm();", vec![]),
+            ("this.resetForm([]);", vec![]),
+            ("this.resetForm(new Array());", vec![]),
+            ("this.resetForm(\"A\");", vec!["A"]),
+            ("this.resetForm([\"A\", \"B\"]);", vec!["A", "B"]),
+            ("this.resetForm(new Array(\"A\", \"B\"));", vec!["A", "B"]),
+            ("/* c */ this . resetForm(new Array(\"A\", \"B\"));", vec!["A", "B"]),
+        ] {
+            assert_eq!(button_script(js), ButtonAction::Reset { fields: fields.into_iter().map(str::to_owned).collect(), exclude: false }, "{js}");
+        }
+    }
+
+    #[test]
+    fn reset_form_with_unsupported_elements_stays_script() {
+        for js in [
+            "this.resetForm([true]);",
+            "this . resetForm([true]);",
+            "this.resetForm([\"A\", true]);",
+            "this.resetForm([[\"A\"]]);",
+            "this.resetForm(true);",
+            "this.resetForm(123);",
+            "this.resetForm(\"A\", \"B\");",
+            "this.resetForm([x]);",
+            "this.resetForm([\"A\", x]);",
+            "this.resetForm([foo()]);",
+        ] {
+            assert_eq!(button_script(js), ButtonAction::Script(js.trim().to_string()), "unsupported resetForm must stay Script: {js}");
+        }
+    }
+
+    #[test]
+    fn reset_form_with_numeric_array_or_length_stays_script() {
+        for js in [
+            "this.resetForm(new Array(0));",
+            "this . resetForm(new Array(0));",
+            "this.resetForm(new Array(3));",
+            "this.resetForm(Array(3));",
+            "this.resetForm([0]);",
+            "this.resetForm([\"A\", 1]);",
+        ] {
+            assert_eq!(button_script(js), ButtonAction::Script(js.trim().to_string()), "numeric array/length resetForm must stay Script: {js}");
         }
     }
 }
