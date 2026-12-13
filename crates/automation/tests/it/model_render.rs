@@ -311,8 +311,8 @@ fn a_lighting_scheme_lights_the_model() {
         let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
         rgb(data, 32, 24)
     };
-    // Head on, the headlamp gives the colour times 0.1 + [0.8, 0.8, 0.9].
-    assert_eq!(centre(&mut a, "headlamp"), [171, 173, 200]);
+    // Head on, the headlamp gives the colour times [0.8, 0.8, 0.9], plus its ambient 0.1.
+    assert_eq!(centre(&mut a, "headlamp"), [178, 179, 206]);
     assert_eq!(centre(&mut a, "unlit"), [190, 192, 200]);
     assert_ne!(centre(&mut a, "primary"), centre(&mut a, "headlight"), "the primary lights tint the model");
     let err = a.call("model_render", &json!({ "doc": doc, "page": 1, "lighting": "CAD" })).unwrap_err().to_string();
