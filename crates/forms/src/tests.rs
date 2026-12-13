@@ -4638,6 +4638,31 @@ fn page_shapes_closes_only_last_stroked_subpath_but_all_filled_subpaths() {
     assert!(filled.rules.is_empty());
 }
 
+/// A number keystroke writes out more than was typed (`.5` is stored as `0.5`): `/MaxLen` applies
+/// to what was typed, so `.5` still fits a limit of 2. Only a date whose year the keystroke filled
+/// in is checked again once written out.
+#[test]
+fn a_number_written_out_longer_than_typed_fits_the_max_len_it_was_typed_in() {
+    let mut doc = fixture();
+    let name = fields(&doc).into_iter().find(|f| f.name == "name").unwrap();
+    let mut k = Dict::new();
+    k.set(b"S".to_vec(), Object::name("JavaScript"));
+    k.set(b"JS".to_vec(), Object::String(pdfcraft_cos::PdfString::text("AFNumber_Keystroke(2, 0, 0, 0, \"\", true);")));
+    let mut f = k.clone();
+    f.set(b"JS".to_vec(), Object::String(pdfcraft_cos::PdfString::text("AFNumber_Format(2, 0, 0, 0, \"\", true);")));
+    let mut aa = Dict::new();
+    aa.set(b"K".to_vec(), Object::Dict(k));
+    aa.set(b"F".to_vec(), Object::Dict(f));
+    doc.update_dict(name.obj, |d| {
+        d.set(b"MaxLen".to_vec(), Object::Int(2));
+        d.set(b"AA".to_vec(), Object::Dict(aa));
+    })
+    .unwrap();
+    set_value(&mut doc, "name", &FieldValue::Text(".5".into())).unwrap();
+    assert_eq!(field(&fields(&doc), "name").value, ["0.5"]);
+    assert!(set_value(&mut doc, "name", &FieldValue::Text("123".into())).is_err(), "what is typed still has to fit");
+}
+
 #[test]
 fn zero_max_len_is_unlimited_and_overrides_inherited_limit() {
     let mut doc = fixture();
