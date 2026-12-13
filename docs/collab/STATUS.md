@@ -6804,8 +6804,9 @@ Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`): fmt
 (upstream `crates/render` clippy under stable 1.99.1; the LibreOffice `open_worker` case and one
 timing flake that passes alone — 9964 of 9966 workspace tests). Drift
 `origin/main` `8d72729cf` (3 commits) is clean under `merge-tree` and is merged before the push;
-`.github` and the `bd573ed6` pin are untouched. Truth head `a8ba609f3`; upstream PR `#9753`
-and fork PR `copoka/pdfcraft#2` carry the same head.
+`.github` and the `bd573ed6` pin are untouched. Truth head `f10e48995` is docs-only over the
+gated code head `a8ba609f3` (`git diff --check` clean; no code changed since the gate); upstream PR
+`#9753` and fork PR `copoka/pdfcraft#2` carry the same head.
 
 Next: wire `BridgeRoom`/`InlineRoom` into the web shell's room tick, then the pin move when
 `craft-libs#8139` lands (still OPEN).
