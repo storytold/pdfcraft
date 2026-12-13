@@ -708,8 +708,17 @@ pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Re
     }
     // Whether each range sets a clip is read once here, not again for every operator in it.
     let spans: Vec<_> = spans.into_iter().map(|(start, end, whole)| (start, end, whole, !whole && sets_clip(&ops, start, end))).collect();
+    // Spans are sorted by start; when none overlaps, the one holding operator `i` is the last
+    // that starts at or before it, found by bisection instead of a scan per operator.
+    let disjoint = spans.windows(2).all(|w| w[0].1 <= w[1].0);
     let data = crate::text::splice(&pieces, &ops, |i| {
-        let Some((_, _, whole, clips)) = spans.iter().find(|(start, end, ..)| i >= *start && i < *end) else {
+        let found = if disjoint {
+            let k = spans.partition_point(|(start, ..)| *start <= i);
+            k.checked_sub(1).and_then(|k| spans.get(k)).filter(|(_, end, ..)| i < *end)
+        } else {
+            spans.iter().find(|(start, end, ..)| i >= *start && i < *end)
+        };
+        let Some((_, _, whole, clips)) = found else {
             return (Vec::new(), true);
         };
         let Some(op) = ops.get(i) else { return (Vec::new(), true) };
@@ -949,7 +958,9 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
     let all = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&all);
     let ops = pieces.parse().ops;
-    let cm = |m: Matrix| Op::new("cm", m.0.iter().copied().map(pdfcraft_content::num).collect());
+    // Full precision, as an image's own `cm` is written: rounding the operands to four decimals
+    // would move a graphic with large local coordinates by more than the resize check allows.
+    let cm = |m: Matrix| Op::new("cm", m.0.iter().copied().map(Object::Real).collect());
     // A whole graphics scope is transformed as one piece, `q cm <scope> Q`, the way an image's
     // own scope is: its clip paths and any nested state scale and move with the artwork instead
     // of cutting it off at its old box. A scope that already starts with a `cm` takes the change
@@ -1067,7 +1078,8 @@ pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usi
     }
     let graphics = page_graphics(doc, page)?;
     let mut targets = Targets::default();
-    // The page is parsed once, for the first path in a shared scope, not once per selected path.
+    // The page is parsed at most once, when the first path in a shared scope needs it, not once
+    // per selected path.
     let mut ops: Option<Vec<Op>> = None;
     for index in indexes {
         let graphic =
@@ -1075,7 +1087,10 @@ pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usi
         if graphic.whole_scope {
             targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
         } else {
-            if sets_clip(&*ops.get_or_insert(page_ops(doc, page)?), graphic.start, graphic.end) {
+            if ops.is_none() {
+                ops = Some(page_ops(doc, page)?);
+            }
+            if sets_clip(ops.as_deref().unwrap_or_default(), graphic.start, graphic.end) {
                 return Err(EditError::Invalid("a graphic that also clips the content after it can't be moved".into()));
             }
             targets.runs.extend_from_slice(&graphic.runs);

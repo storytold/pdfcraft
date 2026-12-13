@@ -598,7 +598,7 @@ fn a_zero_width_rule_is_listed_resized_and_deleted() {
     let doc = reopen(&doc);
     let grown = page_graphics(&doc, 0).unwrap();
     assert!(grown[0].rect[2] - grown[0].rect[0] > r[2] - r[0], "{:?}", grown[0].rect);
-    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("0 w"));
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("q 0 w "));
     let mut fresh = text_page(content);
     delete_graphic(&mut fresh, 0, 0).unwrap();
     assert!(page_graphics(&reopen(&fresh), 0).unwrap().is_empty());
@@ -640,6 +640,25 @@ fn a_resize_cut_short_by_a_fixed_clip_is_refused() {
     let mut free = text_page("10 10 20 10 re f");
     resize_graphic(&mut free, 0, 0, [10.0, 10.0, 31.0, 20.0]).unwrap();
     assert!(close(page_graphics(&reopen(&free), 0).unwrap()[0].rect, [10.0, 10.0, 31.0, 20.0]));
+}
+
+/// The post-resize check allows for rounding only, and the rewrite does not round: a graphic far
+/// from the origin still gets the requested box.
+#[test]
+fn a_resize_far_from_the_origin_keeps_the_requested_box() {
+    let mut doc = text_page("q 500 500 20 20 re f Q");
+    resize_graphic(&mut doc, 0, 0, [500.0, 500.0, 524.6913, 524.6913]).unwrap();
+    assert!(close(page_graphics(&reopen(&doc), 0).unwrap()[0].rect, [500.0, 500.0, 524.6913, 524.6913]));
+}
+
+/// The same inside a scope that scales down, so the rewrite's own coordinates are large.
+#[test]
+fn a_resize_in_a_scaled_scope_with_large_local_coordinates_keeps_the_requested_box() {
+    let mut scaled = text_page("q 0.05 0 0 0.05 0 0 cm 6000 6000 200 200 re f Q");
+    let before = page_graphics(&scaled, 0).unwrap()[0].rect;
+    let want = [before[0], before[1], before[0] + 24.6913, before[1] + 24.6913];
+    resize_graphic(&mut scaled, 0, 0, want).unwrap();
+    assert!(close(page_graphics(&reopen(&scaled), 0).unwrap()[0].rect, want));
 }
 
 /// A resize with no part on the page drops the graphic from the inventory: it is refused rather
