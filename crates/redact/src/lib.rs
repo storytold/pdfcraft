@@ -848,9 +848,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         let held: HashSet<u32> = mask_groups.iter().map(|g| g.num).filter(|g| reachable.contains(g)).collect();
         if !held.is_empty() {
             let drawn = interp::groups_pages_draw(doc);
-            let left = held.iter().filter(|g| !drawn.contains(g)).count();
-            if left > 0 {
-                return Err(RedactError::Residue(left));
+            if held.iter().any(|g| !drawn.contains(g)) {
+                return Err(RedactError::Refused(
+                    "a soft mask's group the redaction changed is also held by something the pages don't draw from (an annotation's appearance that lists its graphics state, for example), so a saved file would keep the text or image removed from it; nothing was changed".into(),
+                ));
             }
         }
     }

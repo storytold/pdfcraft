@@ -687,9 +687,12 @@ pub(crate) fn masks_with(doc: &Document, state: &Object, groups: &HashSet<ObjRef
 
 /// The soft-mask groups the pages can still draw (#7884): each that a graphics state names as its
 /// soft mask's group, in a page's resources (inherited ones included), or in the /Resources of a
-/// form, tiling pattern, Type 3 font or group those list, however deep. [`unlink_doomed`] has
-/// taken from those what nothing selects any more. A group held only from elsewhere -- a kept
-/// annotation's appearance, a private key -- is not among them, as object numbers.
+/// form, tiling pattern or group those list, however deep. [`unlink_doomed`] has taken from those
+/// what nothing selects any more. A Type 3 font's /Resources are not followed: the cleanup doesn't
+/// reach a font listed only under a group or pattern, so a state listed there may be one nothing
+/// took out, and the group it names counts as held from elsewhere (the redaction refuses). A group
+/// held only from elsewhere -- a kept annotation's appearance, a private key -- is not among
+/// them, as object numbers.
 pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
     let mut groups = HashSet::new();
     let mut seen = HashSet::new();
@@ -705,7 +708,6 @@ pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
         }
         holders.extend(res_dict(doc, &res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()));
         holders.extend(res_dict(doc, &res, b"Pattern").iter().filter_map(|(_, v)| v.as_ref()));
-        holders.extend(res_dict(doc, &res, b"Font").iter().filter_map(|(_, v)| v.as_ref()));
         for r in holders {
             if !seen.insert(r.num) {
                 continue;

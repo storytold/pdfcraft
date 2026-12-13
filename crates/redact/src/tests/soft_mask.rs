@@ -627,9 +627,13 @@ fn filled_rects(group: &[u8]) -> Vec<[f64; 4]> {
 fn a_rectangle_in_a_soft_mask_group_reaching_past_a_mark_is_cut_around_it() {
     // The page-sized white fill, which lets the stroke show, keeps doing so everywhere but under
     // the mark, under a CTM that scales and flips it too.
-    for (paths, scale) in
-        [(&b"1 g 0 0 300 300 re f"[..], 1.0), (b"1 g -1 0 0 -2 300 300 cm 0 0 300 150 re f", 1.0), (b"1 g 2 0 0 2 0 0 cm 0 0 150 150 re f", 2.0)]
-    {
+    // The last swaps the axes (a quarter turn), the other way the CTM can keep them.
+    for (paths, ctm) in [
+        (&b"1 g 0 0 300 300 re f"[..], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        (b"1 g -1 0 0 -2 300 300 cm 0 0 300 150 re f", [-1.0, 0.0, 0.0, -2.0, 300.0, 300.0]),
+        (b"1 g 2 0 0 2 0 0 cm 0 0 150 150 re f", [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
+        (b"1 g 0 1 -1 0 300 0 cm 0 0 300 300 re f", [0.0, 1.0, -1.0, 0.0, 300.0, 0.0]),
+    ] {
         let before = write_full(&mask_paths(paths), &SaveOptions::default()).unwrap();
         assert!(dark_at(before, 240, 240), "the stroke shows through the mask before apply");
 
@@ -649,11 +653,7 @@ fn a_rectangle_in_a_soft_mask_group_reaching_past_a_mark_is_cut_around_it() {
         let Object::Stream(group) = &*saved.get(mask.get(b"G").and_then(Object::as_ref).unwrap()) else { panic!("the group is a stream") };
         let rects = filled_rects(&group.decoded().unwrap());
         assert!(!rects.is_empty(), "the fill is kept outside the mark");
-        let ctm = if paths.contains(&b'-') {
-            pdfcraft_content::Matrix([-1.0, 0.0, 0.0, -2.0, 300.0, 300.0])
-        } else {
-            pdfcraft_content::Matrix([scale, 0.0, 0.0, scale, 0.0, 0.0])
-        };
+        let ctm = pdfcraft_content::Matrix(ctm);
         for r in rects {
             let b = ctm.bbox(r);
             let inside = b[0].max(MARK[0]) < b[2].min(MARK[2]) - 1e-6 && b[1].max(MARK[1]) < b[3].min(MARK[3]) - 1e-6;
@@ -684,7 +684,7 @@ fn an_appearance_listing_the_original_mask_state_refuses_the_redaction() {
     doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(9, 0))]))).unwrap();
     mark(&mut doc, 0, &[MARK], "");
     match apply(&mut doc, None) {
-        Err(e) => assert!(matches!(e, RedactError::Residue(_)), "{e}"),
+        Err(e) => assert!(matches!(&e, RedactError::Refused(reason) if reason.contains("appearance")), "{e}"),
         Ok(_) => {
             let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
             assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "apply succeeded, and the original group's text survived the save");
@@ -728,4 +728,143 @@ fn text_in_a_soft_mask_group_shown_before_any_font_refuses_the_page() {
     mark(&mut doc, 0, &[MARK], "");
     let err = apply(&mut doc, None).expect_err("the text may show under the mark");
     assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("font")), "{err}");
+}
+
+/// The page's resources (object 7) name two mask states: /GS0, whose group (object 8) shows the
+/// text under the mark, and /GS1, whose group (object 9) draws far from it. Group 9 lists a
+/// Type 3 font (object 10) whose own /Resources is the page's original object, so the original
+/// /GS0 and its group stay listed under that font once the page has its private copy. Apply must
+/// not report success while the original group's text stays in the file.
+#[test]
+fn a_type3_font_a_surviving_mask_group_lists_does_not_keep_the_original_group() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 7 0 R >>".to_vec(),
+        stream("", b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q q /GS1 gs 0 0 0.6 rg 200 200 50 50 re f Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Font << /F1 5 0 R >> /ExtGState << /GS0 << /SMask << /S /Luminosity /G 8 0 R >> >> /GS1 << /SMask << /S /Luminosity /G 9 0 R >> >> >> >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+            b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+        ),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /T3 10 0 R >> >>",
+            b"1 g 200 200 50 50 re f",
+        ),
+        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 11 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources 7 0 R >>".to_vec(),
+        stream("", b"1000 0 d0 0 0 1000 1000 re f"),
+    ]);
+    mark(&mut doc, 0, &[MARK], "");
+    if apply(&mut doc, None).is_ok() {
+        let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+        assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "apply succeeded, and the original group's text survived the save");
+    }
+}
+
+/// The content of the mask group the page's (only) state names, after a full save and reopen.
+fn saved_group(doc: &Document) -> Vec<u8> {
+    let bytes = write_full(doc, &SaveOptions::default()).unwrap();
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let page = pdfcraft_model::pages(&saved).swap_remove(0);
+    let res = saved.resolve(page.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let states = saved.resolve(res.get(b"ExtGState").unwrap()).as_dict().cloned().unwrap();
+    let (_, state) = states.iter().next().expect("a state is listed");
+    let mask = saved.resolve(saved.resolve(state).as_dict().unwrap().get(b"SMask").unwrap()).as_dict().cloned().unwrap();
+    let Object::Stream(group) = &*saved.get(mask.get(b"G").and_then(Object::as_ref).unwrap()) else { panic!("the group is a stream") };
+    group.decoded().unwrap()
+}
+
+#[test]
+fn rectangles_a_cut_cannot_keep_painting_once_refuse_the_page() {
+    // Even-odd with a second rectangle (a hole), and nonzero with two drawn opposite ways round
+    // (which cancel): the pieces would not paint what the rectangles did.
+    for paths in [&b"1 g 0 0 300 300 re 50 50 10 10 re f*"[..], b"1 g 0 0 300 300 re 300 0 -300 300 re f"] {
+        let mut doc = mask_paths(paths);
+        mark(&mut doc, 0, &[MARK], "");
+        let err = apply(&mut doc, None).expect_err(&String::from_utf8_lossy(paths));
+        assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("soft mask")), "{err}");
+    }
+}
+
+#[test]
+fn a_scaled_rectangle_cut_at_uneven_mark_edges_leaves_no_seam_and_stays_out_of_the_mark() {
+    // Under a 300x scale the operands' rounding is worth 0.03 pt, and the mark's edges fall
+    // between what they can say.
+    let mark_box = [4.998, 94.992, 70.0, 110.004];
+    let mut doc = mask_paths(b"1 g 300 0 0 300 0 0 cm 0 0 1 1 re f");
+    mark(&mut doc, 0, &[mark_box], "");
+    apply(&mut doc, None).unwrap();
+    let group = saved_group(&doc);
+    let ctm = pdfcraft_content::Matrix([300.0, 0.0, 0.0, 300.0, 0.0, 0.0]);
+    let pieces: Vec<[f64; 4]> = filled_rects(&group).into_iter().map(|r| ctm.bbox(r)).collect();
+    for b in &pieces {
+        let meets = b[0].max(mark_box[0]) < b[2].min(mark_box[2]) && b[1].max(mark_box[1]) < b[3].min(mark_box[3]);
+        assert!(!meets, "a piece {b:?} reaches into the mark");
+    }
+    // Every point clear of the mark is still filled: down a column left of it, and across a row
+    // through it.
+    let filled = |x: f64, y: f64| pieces.iter().any(|b| b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3]);
+    let clear = |x: f64, y: f64| x < mark_box[0] - 0.2 || x > mark_box[2] + 0.2 || y < mark_box[1] - 0.2 || y > mark_box[3] + 0.2;
+    for i in 0..300_000 {
+        let t = f64::from(i) / 1000.0;
+        for (x, y) in [(2.0, t), (t, 100.0)] {
+            assert!(!clear(x, y) || filled(x, y), "({x}, {y}) is no longer filled: {pieces:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rule_thinner_than_a_thousandth_crossing_a_mark_keeps_its_length_outside_it() {
+    let mut doc = mask_paths(b"1 g 0 100 300 0.0005 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    apply(&mut doc, None).unwrap();
+    let rects = filled_rects(&saved_group(&doc));
+    assert!(rects.iter().any(|r| r[2] <= MARK[0]), "the rule left of the mark is gone: {rects:?}");
+    assert!(rects.iter().any(|r| r[0] >= MARK[2]), "the rule right of the mark is gone: {rects:?}");
+}
+
+#[test]
+fn a_rectangle_with_no_area_crossing_a_mark_refuses_the_page() {
+    // A viewer may paint it as a hairline; it can't be cut as a rectangle. (On its own its box
+    // meets no mark; the fill below the mark gives the path one that does.)
+    let mut doc = mask_paths(b"1 g 0 0 300 50 re 0 100 300 0 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    let err = apply(&mut doc, None).expect_err("the hairline outside the mark would go");
+    assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("soft mask")), "{err}");
+}
+
+#[test]
+fn a_rectangle_whose_box_overflows_refuses_the_page() {
+    let big = "9".repeat(300);
+    let paths = format!("1 g {big} 0 0 1 0 0 cm 0 0 {big} 300 re f");
+    let mut doc = mask_paths(paths.as_bytes());
+    mark(&mut doc, 0, &[MARK], "");
+    if apply(&mut doc, None).is_ok() {
+        let rects = filled_rects(&saved_group(&doc));
+        assert!(rects.iter().all(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0]), "the fill was written as nothing: {rects:?}");
+    }
+}
+
+#[test]
+fn a_fill_whose_rectangles_all_miss_the_mark_is_kept_as_written() {
+    // An L: its box meets the mark, neither of its rectangles does.
+    let paths = b"1 g 0 0 300 50 re 0 0 2 300 re f";
+    let mut doc = mask_paths(paths);
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!((r.paths_removed, r.forms_rewritten), (0, 0), "nothing was cut, yet the report says so: {r:?}");
+}
+
+#[test]
+fn one_page_cuts_its_mask_rectangles_into_a_bounded_number_of_pieces() {
+    // 1,100 page-sized fills, each cut into four around the mark.
+    let paths = "1 g 0 0 300 300 re f ".repeat(1100);
+    let mut doc = mask_paths(paths.as_bytes());
+    mark(&mut doc, 0, &[MARK], "");
+    if apply(&mut doc, None).is_ok() {
+        let pieces = filled_rects(&saved_group(&doc)).len();
+        assert!(pieces <= 4096, "{pieces} pieces written for one page");
+    }
 }
