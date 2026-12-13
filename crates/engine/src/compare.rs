@@ -563,6 +563,22 @@ fn export_auto_size(field: &pdfcraft_export::Field) -> f64 {
     field.auto_size()
 }
 
+/// Only widgets selected for export contribute to the cost of a button field.
+#[derive(Default)]
+struct ButtonNeeds {
+    max_state_bytes: usize,
+    needs_value: bool,
+}
+
+impl ButtonNeeds {
+    fn include(&mut self, w: &pdfcraft_forms::Widget) {
+        if let Some(on) = &w.on_state {
+            self.max_state_bytes = self.max_state_bytes.max(on.len());
+            self.needs_value |= w.state.is_none();
+        }
+    }
+}
+
 /// Preparation shared by all widgets of one field.
 struct FieldPreparation<'a> {
     shown: Vec<&'a str>,
@@ -593,7 +609,16 @@ fn field_preparation(f: &pdfcraft_forms::Field) -> FieldPreparation<'_> {
     field_preparation_within(f, &mut { MAX_EXPORT_FIELD_BYTES })
 }
 
+#[cfg(test)]
 fn field_preparation_within<'a>(f: &'a pdfcraft_forms::Field, budget: &mut usize) -> FieldPreparation<'a> {
+    let mut buttons = ButtonNeeds::default();
+    for w in &f.widgets {
+        buttons.include(w);
+    }
+    prepare_selected_field(f, buttons, budget)
+}
+
+fn prepare_selected_field<'a>(f: &'a pdfcraft_forms::Field, buttons: ButtonNeeds, budget: &mut usize) -> FieldPreparation<'a> {
     let mut shown = Vec::new();
     let mut text = None;
     let mut button_values = HashSet::new();
@@ -660,10 +685,9 @@ fn field_preparation_within<'a>(f: &'a pdfcraft_forms::Field, budget: &mut usize
             pdfcraft_forms::FieldKind::CheckBox | pdfcraft_forms::FieldKind::Radio => {
                 if f.kind == pdfcraft_forms::FieldKind::CheckBox {
                     // Different widgets may export different state names; every copy is bounded.
-                    let state_bytes = f.widgets.iter().filter_map(|w| w.on_state.as_ref()).map(String::len).max().unwrap_or(0);
-                    bytes = cap(bytes.checked_add(state_bytes)?)?;
+                    bytes = cap(bytes.checked_add(buttons.max_state_bytes)?)?;
                 }
-                if f.value.len() > 1 && f.widgets.iter().any(|w| w.state.is_none() && w.on_state.is_some()) {
+                if f.value.len() > 1 && buttons.needs_value {
                     // Bound the borrowed names and hash table before indexing /V once.
                     retained = cap(retained.checked_add(f.value.len().checked_mul(64)?)?)?;
                     button_values = f.value.iter().map(String::as_str).collect();
@@ -1142,21 +1166,21 @@ impl crate::Document {
                 fields_cut.insert(page);
             }
         }
-        let mut selected = std::collections::BTreeSet::new();
+        let mut selected = std::collections::BTreeMap::<usize, ButtonNeeds>::new();
         for (page, heap) in eligible {
             for (_, field, widget) in heap.into_sorted_vec() {
                 if let Some(f) = fields.get(field)
                     && let Some(w) = f.widgets.get(widget)
                 {
                     fields_by_page.entry(page).or_default().push((field, f, w));
-                    selected.insert(field);
+                    selected.entry(field).or_default().include(w);
                 }
             }
         }
         let mut prepared = HashMap::new();
-        for index in selected {
+        for (index, buttons) in selected {
             let Some(f) = fields.get(index) else { continue };
-            let preparation = field_preparation_within(f, &mut field_bytes);
+            let preparation = prepare_selected_field(f, buttons, &mut field_bytes);
             if preparation.bytes.is_some() {
                 prepared.insert(index, preparation);
             }

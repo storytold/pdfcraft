@@ -339,6 +339,37 @@ fn review_button_fallback_is_budgeted_once_and_explicit_states_win() {
 }
 
 #[test]
+fn only_selected_buttons_spend_the_word_export_budget() {
+    let doc = office_regression_single_field("/FT /Btn", "10 10 30 30", "");
+    let mut session = Session::new();
+    let id = session.open("buttons.pdf", None, doc.bytes().clone(), None).unwrap();
+    let d = session.docs.iter_mut().find(|d| d.id == id).unwrap();
+    let mut field = d.form[0].clone();
+    field.value = vec!["One".into(), "Two".into()];
+    field.widgets[0].on_state = Some("Yes".into());
+    field.widgets[0].state = Some("Yes".into());
+    let limit = prepared_field_bytes(&field).unwrap();
+    field.widgets.push(field.widgets[0].clone());
+    field.widgets[1].tab = 1;
+
+    // Neither an unused /V index nor a longer hidden state name should displace
+    // the visible widget. When both are shown, the second needs the /V index.
+    for (hidden, state, on, budget, expected) in
+        [(true, None, "Two", limit, 1), (true, Some("Off"), "LongerHiddenName", limit, 1), (false, None, "Two", MAX_EXPORT_FIELD_BYTES, 2)]
+    {
+        field.widgets[1].hidden = hidden;
+        field.widgets[1].state = state.map(str::to_owned);
+        field.widgets[1].on_state = Some(on.into());
+        d.form = vec![field.clone()].into();
+        let cos = &d.editor.as_ref().unwrap().cos;
+        let (pages, dropped) = d.export_pages_with(false, 0, &mut pdfcraft_cos::ImageBudget::new(cos), true, MAX_EXPORT_SHAPE_POINTS, budget);
+        assert!(dropped.is_empty(), "hidden={hidden}, on-state={on}");
+        assert_eq!(pages[0].fields.len(), expected);
+        assert!(pages[0].fields.iter().all(|f| matches!(f.kind, pdfcraft_export::FieldKind::Check { checked: true, .. })));
+    }
+}
+
+#[test]
 fn office_regression_retained_form_tracks_edit_undo_and_redo() {
     let doc = office_regression_single_field("/FT /Tx /V (before) /DA (/Helv 10 Tf 0 g)", "10 10 150 30", "");
     let mut session = Session::new();
