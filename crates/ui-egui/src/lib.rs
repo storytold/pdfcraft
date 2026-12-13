@@ -838,7 +838,7 @@ pub struct PdfCraftApp {
     /// A document just opened asks for its window to fit its first page or to be centred
     /// (`FitWindow`, `CenterWindow`): done once the page is laid out.
     pub pending_window: Option<viewer_prefs::PendingWindow>,
-    /// An absolute GoToR target waiting for approval, before any target-file I/O (#1364).
+    /// A local GoToR or Launch target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
 }
 
