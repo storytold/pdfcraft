@@ -194,11 +194,24 @@ impl Automation {
                         out.push(json!({ "path": p, "skipped": r.file_skipped, "skipped_pages": skipped_pages }));
                         continue;
                     }
+                    // A file in which nothing could be read is a failure with the real
+                    // reason, never a recognized bucket: nothing is written for it.
+                    if r.read_nothing() {
+                        out.push(json!({ "path": p, "error": format!("nothing could be read: {}", r.unreadable_reasons().join("; ")) }));
+                        continue;
+                    }
                     let target = child(&folder, &name);
                     write_atomic(&target, &r.bytes)?;
                     ok += 1;
                     words += r.words();
                     let mut entry = json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped_pages });
+                    // A partial reading is not a full success: the pages left unread are
+                    // named with the real reason.
+                    let unreadable = r.unreadable_pages();
+                    if !unreadable.is_empty() {
+                        entry["unreadable_pages"] =
+                            json!({ "pages": unreadable.iter().map(|p| p.page + 1).collect::<Vec<_>>(), "reasons": r.unreadable_reasons() });
+                    }
                     // The batch's low-confidence note: at or under the settings' threshold (60
                     // by default), on 1-based sorted pages.
                     let threshold = settings.low_confidence_threshold;
