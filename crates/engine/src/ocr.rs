@@ -122,6 +122,12 @@ pub struct OcrSettings {
     /// that is read, so a scan with a few comments on it is still a scan. `false`: everything
     /// the page shows.
     pub native_text_only: bool,
+    /// Recognize text again where a page's only text is invisible (an earlier recognition's
+    /// layer, from this app or another program): such a page is read even with
+    /// `skip_text_pages`, its invisible text does not count as already there, and the new words
+    /// replace it in the same step ([`Edit::RemoveInvisibleText`]). Visible text still counts,
+    /// and a page where nothing is found keeps its old layer.
+    pub replace_invisible_text: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
     pub skip_text_files: bool,
@@ -172,6 +178,27 @@ pub(crate) fn own_text(r: &mut PageRenderer, page: usize) -> Result<pdfcraft_ren
     r.filtered_text(page, TextFilter { painted: true, ..Default::default() })
 }
 
+/// The page's text that shows: without invisible text (an earlier recognition's layer). Text
+/// tagged as part of a figure still counts.
+fn visible_text(r: &mut PageRenderer, page: usize) -> Result<pdfcraft_render::PageText, String> {
+    r.filtered_text(page, TextFilter { invisible: true, ..Default::default() })
+}
+
+/// Whether `page` has text of its own that shows ([`own_text`] without invisible text): a scan
+/// whose only text is an earlier recognition's layer has none.
+fn has_own_visible_text(r: &mut PageRenderer, page: usize) -> bool {
+    r.filtered_text(page, TextFilter { painted: true, invisible: true, ..Default::default() })
+        .is_ok_and(|t| t.glyphs.iter().any(|g| !g.text.trim().is_empty()))
+}
+
+/// Whether `page` of `doc` has text of its own and none of it shows (comments and text boxes
+/// left out).
+pub(crate) fn has_only_invisible_text(doc: &crate::Document, page: usize) -> bool {
+    let config = RenderConfig { password: doc.password.as_deref().map(Arc::from), hide_comments: true, ..Default::default() };
+    let mut r = PageRenderer::new(doc.bytes.clone(), config);
+    has_own_text(&mut r, page) && !has_own_visible_text(&mut r, page)
+}
+
 /// Whether `page` has text of its own ([`own_text`]). A stamp drawn as outlines on a scan still
 /// leaves the scan to read; its words are not read twice, since they count as already on the page.
 fn has_own_text(r: &mut PageRenderer, page: usize) -> bool {
@@ -200,6 +227,7 @@ impl Default for OcrSettings {
             language: "en".into(),
             skip_text_pages: true,
             native_text_only: false,
+            replace_invisible_text: false,
             skip_text_files: false,
             force_ocr: false,
             engine: EngineChoice::default(),
@@ -640,6 +668,10 @@ pub struct OcrGuard {
     /// The document's working bytes when the job started; any edit rewrites them, so a shared
     /// `Arc` pointer means "untouched".
     pub(crate) bytes: Arc<Vec<u8>>,
+    /// Whether the result replaces the pages' invisible text when it is written
+    /// ([`OcrSettings::replace_invisible_text`]): the guard travels with the result to where it
+    /// is applied.
+    pub(crate) replaces_invisible_text: bool,
 }
 
 /// Everything recognition needs from a document, detached from the session.
@@ -790,13 +822,18 @@ impl OcrSteps {
         let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), notes: Vec::new() };
         let r = &mut self.renderer;
         // The boxes of all text on the page, in view space: an earlier OCR layer's, and words
-        // only /ActualText names, so neither is read again.
-        let existing: Vec<[f32; 4]> = r
-            .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
-            .text
-            .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
-            .unwrap_or_default();
-        if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && has_own_text(r, page) {
+        // only /ActualText names, so neither is read again. When the new words replace the
+        // invisible text, only the text that shows counts.
+        let existing: Vec<[f32; 4]> = if settings.replace_invisible_text {
+            visible_text(r, page).map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect()).unwrap_or_default()
+        } else {
+            r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
+                .text
+                .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
+                .unwrap_or_default()
+        };
+        let own = if settings.replace_invisible_text { has_own_visible_text(r, page) } else { has_own_text(r, page) };
+        if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && own {
             return Err(skip("the page already contains text"));
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
@@ -1004,14 +1041,32 @@ impl Session {
                     .reduce(f32::max)
             })
             .collect();
-        let guard = OcrGuard { doc: id, pages: all, revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() };
+        let guard = OcrGuard {
+            doc: id,
+            pages: all,
+            revisions: doc.revision_ends().len(),
+            bytes: doc.bytes.clone(),
+            replaces_invisible_text: settings.replace_invisible_text,
+        };
         Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings, guard })
     }
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
     pub fn apply_ocr(&mut self, id: DocId, found: &[OcrPage]) -> Result<usize, EditError> {
-        let edits: Vec<Edit> =
-            found.iter().filter(|p| !p.words.is_empty()).map(|p| Edit::AddOcrText { page: p.page, words: p.words.clone() }).collect();
+        self.apply_ocr_with(id, found, false)
+    }
+
+    /// [`Self::apply_ocr`]; with `replace`, each page that gets words loses its invisible text
+    /// first, in the same step ([`OcrSettings::replace_invisible_text`]).
+    fn apply_ocr_with(&mut self, id: DocId, found: &[OcrPage], replace: bool) -> Result<usize, EditError> {
+        let edits: Vec<Edit> = found
+            .iter()
+            .filter(|p| !p.words.is_empty())
+            .flat_map(|p| {
+                let take_off = replace.then_some(Edit::RemoveInvisibleText { page: p.page });
+                take_off.into_iter().chain([Edit::AddOcrText { page: p.page, words: p.words.clone() }])
+            })
+            .collect();
         let words = found.iter().map(|p| p.words.len()).sum();
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Recognize text".into(), edits })?;
@@ -1046,7 +1101,13 @@ impl Session {
     /// here; any other edit in between still makes the next apply stale.
     pub fn ocr_guard(&self, id: DocId) -> Option<OcrGuard> {
         let doc = self.get(id)?;
-        Some(OcrGuard { doc: id, pages: doc.info.pages.len(), revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() })
+        Some(OcrGuard {
+            doc: id,
+            pages: doc.info.pages.len(),
+            revisions: doc.revision_ends().len(),
+            bytes: doc.bytes.clone(),
+            replaces_invisible_text: false,
+        })
     }
 
     /// [`Self::apply_ocr`], but only while the document is still the one that was read; a stale
@@ -1058,7 +1119,7 @@ impl Session {
         if let Some(why) = self.stale_reason(guard) {
             return Err(why);
         }
-        self.apply_ocr(id, found).map_err(|e| e.to_string())
+        self.apply_ocr_with(id, found, guard.replaces_invisible_text).map_err(|e| e.to_string())
     }
 
     /// The editable-text output: a NEW document with the recognized words as VISIBLE text at
@@ -1141,8 +1202,9 @@ impl Session {
             return Err(why);
         }
         let recognizers = recognizers(&job.settings)?;
+        let replace = job.settings.replace_invisible_text;
         let found = job.run(&recognizers, |_, _| true);
-        self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
+        self.apply_ocr_with(id, &found, replace).map_err(|e| e.to_string())?;
         Ok(found)
     }
 }
@@ -1617,9 +1679,9 @@ mod tests {
         // A page count and a revision count from another life are named too.
         let doc = s.get(id).unwrap();
         let (bytes, revisions) = (doc.bytes.clone(), doc.revision_ends().len());
-        let guard = OcrGuard { doc: id, pages: 5, revisions, bytes };
+        let guard = OcrGuard { doc: id, pages: 5, revisions, bytes, replaces_invisible_text: false };
         assert!(s.stale_reason(&guard).is_some_and(|r| r.contains("page count changed")), "{}", s.stale_reason(&guard).unwrap());
-        let guard = OcrGuard { doc: id, pages: 2, revisions: revisions + 3, bytes: s.get(id).unwrap().bytes.clone() };
+        let guard = OcrGuard { doc: id, pages: 2, revisions: revisions + 3, bytes: s.get(id).unwrap().bytes.clone(), replaces_invisible_text: false };
         assert!(s.stale_reason(&guard).is_some_and(|r| r.contains("revisions")), "{}", s.stale_reason(&guard).unwrap());
         // A guard for a different document refuses up front.
         let other = s.open("other.pdf", None, Arc::new(fixture(1)), None).unwrap();
@@ -1820,6 +1882,47 @@ mod tests {
         let again = recognize_file("t.pdf", out.bytes, None, OcrSettings::default(), &r, true, |_, _| true).unwrap();
         assert_eq!(fake.calls(), 0);
         assert_eq!(again.pages[0].skipped.as_deref(), Some("the page already contains text"));
+    }
+
+    /// A page whose only text is an earlier recognition's invisible layer is passed over by
+    /// default. Recognizing it again reads it, and the new words replace the old layer in one
+    /// undoable step; Undo brings the old layer back.
+    #[test]
+    fn recognizing_again_replaces_an_earlier_invisible_layer() {
+        let mut s = Session::new();
+        let bytes = s.create_blank(300.0, 200.0, 1).unwrap();
+        let id = s.open("scan.pdf", None, bytes, None).unwrap();
+        let old = PlacedWord {
+            text: "earlier".into(),
+            origin: [20.0, 100.0],
+            across: [60.0, 0.0],
+            up: [0.0, 12.0],
+            confidence: None,
+            source: "ocrs".into(),
+        };
+        s.apply(id, Edit::AddOcrText { page: 0, words: vec![old] }).unwrap();
+        let text = |s: &mut Session| crate::tests::page_texts(s, id).concat();
+        assert!(text(&mut s).contains("earlier"));
+
+        let Some(Err(skipped)) = s.ocr_job(id, &[], OcrSettings::default()).unwrap().steps().next_page() else {
+            panic!("by default the invisible layer counts as the page's text")
+        };
+        assert!(skipped.skipped.is_some());
+
+        let (r, fake) = fake_recognizers();
+        let job = s.ocr_job(id, &[], OcrSettings { replace_invisible_text: true, ..Default::default() }).unwrap();
+        let guard = job.guard.clone();
+        let found = job.run(&r, |_, _| true);
+        assert_eq!(fake.calls(), 1, "the page was read");
+        assert_eq!(found.first().map(|p| p.already_on_page), Some(0), "the old layer did not count as already there");
+        s.apply_ocr_checked(id, &found, &guard).unwrap();
+        let after = text(&mut s);
+        assert!(after.contains("word") && !after.contains("earlier"), "the new words replaced the old ones: {after:?}");
+        assert_eq!(s.get(id).unwrap().can_undo(), Some("Recognize text"));
+
+        s.undo(id).unwrap();
+        let undone = text(&mut s);
+        assert!(undone.contains("earlier") && !undone.contains("word"), "Undo brings the old layer back: {undone:?}");
     }
 
     /// The web build prepares pages with [`OcrJob::steps`] and has a worker read each image,

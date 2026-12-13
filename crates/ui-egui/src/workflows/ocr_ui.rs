@@ -183,12 +183,13 @@ fn parse_strategy(id: &str) -> MergeStrategy {
 }
 
 /// A page Edit should read now (see [`PdfCraftApp::scan_to_read`]).
-struct ScanToRead {
-    view: usize,
-    doc: DocId,
-    page: usize,
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ScanToRead {
+    pub(crate) view: usize,
+    pub(crate) doc: DocId,
+    pub(crate) page: usize,
     /// The document's edit generation when it was judged.
-    generation: u64,
+    pub(crate) generation: u64,
 }
 
 /// Files to recognize, by name, and the settings they were chosen with.
@@ -577,11 +578,35 @@ impl PdfCraftApp {
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
+        // A page whose only text is an earlier recognition by another program (an invisible layer
+        // over the scan, which Edit would otherwise open with its old words): ask before reading it
+        // again and putting the new words in that layer's place.
+        if self.session.get(scan.doc).is_some_and(|d| d.has_only_foreign_invisible_text(scan.page)) {
+            self.ask_recognize_again(scan);
+            return;
+        }
         // Only a page with no text of its own is read. Comments and text boxes over the picture do
         // not count as its text (a scan with a few comments is still a scan, as in Acrobat), but
         // a page with real text and a background picture is left alone.
         settings.skip_text_pages = true;
         settings.native_text_only = true;
+        self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
+    }
+
+    /// The answer to [`Self::ask_recognize_again`]'s Recognize again: read `scan` again, its
+    /// invisible text replaced by the new words in the same undoable step. A document changed
+    /// since the question (an edit behind it may have moved the page) is judged again instead.
+    pub(crate) fn recognize_again(&mut self, ctx: &egui::Context, scan: ScanToRead) {
+        if self.session.get(scan.doc).map(|d| d.edit_generation()) != Some(scan.generation) {
+            if let Some(view) = self.views.iter_mut().find(|v| v.id == scan.doc) {
+                view.auto_ocr_tried.remove(&scan.page);
+            }
+            return;
+        }
+        let mut settings = self.ocr_draft.settings();
+        settings.skip_text_pages = true;
+        settings.native_text_only = true;
+        settings.replace_invisible_text = true;
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 

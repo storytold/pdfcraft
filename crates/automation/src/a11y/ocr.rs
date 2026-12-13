@@ -60,6 +60,7 @@ impl Automation {
             ("skip_text_pages", &mut settings.skip_text_pages),
             ("skip_text_files", &mut settings.skip_text_files),
             ("force_ocr", &mut settings.force_ocr),
+            ("replace_invisible_text", &mut settings.replace_invisible_text),
         ] {
             if let Some(on) = a.opt_bool(key)? {
                 *flag = on;
