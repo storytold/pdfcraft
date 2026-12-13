@@ -18,6 +18,10 @@ pub(super) struct Memo {
     /// signed, by the pair of places. Many widgets can share one value (their parent field's, or
     /// one object each names), so it is compared once, not once per widget (review of #6771).
     values: RefCell<HashMap<(Place, Place), bool>>,
+    /// The revision each signature value signs ([`signed_revision`]), by where it is held. Many
+    /// widgets, or one listed many times, can name one value, so it is read once, not once per
+    /// widget or entry.
+    signed: RefCell<HashMap<Place, Option<std::ops::Range<usize>>>>,
 }
 
 /// Where a field value that several widgets may share is held: an object of its own (the value
@@ -958,7 +962,20 @@ pub(super) fn gains_signature(doc: &Document, old: &Document, memo: &Memo, num: 
     }
     let Some(found) = inherited(doc, d, b"V") else { return false };
     let Some(value) = found.value() else { return false };
-    let signed = with_resolved(doc, value, |v| v.as_dict().and_then(|v| signed_revision(doc, old, memo, v)));
+    let read = || with_resolved(doc, value, |v| v.as_dict().and_then(|v| signed_revision(doc, old, memo, v)));
+    let signed = match found.place() {
+        // A value held where other widgets can find it is read once ([`Memo::signed`]).
+        Some(place) => {
+            let cached = memo.signed.borrow().get(&place).cloned();
+            cached.unwrap_or_else(|| {
+                let signed = read();
+                memo.signed.borrow_mut().insert(place, signed.clone());
+                signed
+            })
+        }
+        // The widget's own direct value: no other widget holds it.
+        None => read(),
+    };
     let Some(signed) = signed else { return false };
     // Signing writes the widget that shows a signature in the revision that signature signs. One
     // added or changed in a later revision only points at an earlier signature.
@@ -985,14 +1002,27 @@ pub(super) fn gains_signature(doc: &Document, old: &Document, memo: &Memo, num: 
 /// checks, so a forged one is shown as invalid there. Any other dictionary in `/V` signs nothing:
 /// `<< /Foo /Bar >>` under an opaque appearance is a new annotation, not a signature.
 pub(super) fn signed_revision(doc: &Document, old: &Document, memo: &Memo, v: &Dict) -> Option<std::ops::Range<usize>> {
+    #[cfg(test)]
+    SIGNED_REVISIONS_READ.with(|n| n.set(n.get() + 1));
     let whole = |x: &f64| x.fract() == 0.0 && (0.0..9.0e15).contains(x);
-    let range = super::listing::nums(doc, v, b"ByteRange").and_then(|r| <[f64; 4]>::try_from(r).ok());
+    // Both entries are read where they are, not copied: a signature value's `/Contents` can be
+    // large, and a `/ByteRange` of any other length than four is no signature's.
+    let range = v.get(b"ByteRange").and_then(|r| {
+        with_resolved(doc, r, |r| {
+            let items = r.as_array().filter(|a| a.len() == 4)?;
+            let mut range = [0.0; 4];
+            for (n, item) in range.iter_mut().zip(items) {
+                *n = with_resolved(doc, item, Object::as_f64)?;
+            }
+            Some(range)
+        })
+    });
     let [start, first_end, second_start, second_len] = range.filter(|r| r.iter().all(whole))?;
     // Signing always writes signature bytes and covers the file after them (its trailer at
     // least): an empty `/Contents` or an empty second range is no signature (review of #6771).
-    let contents = v.get(b"Contents").is_some_and(|c| doc.resolve(c).as_string().is_some_and(|s| !s.bytes.is_empty()));
-    // Whole and below 9e15, so the sum is exact and fits. A revision's end counts up to two
-    // end-of-line bytes after its `%%EOF`, which a signature's range may leave out.
+    let contents = v.get(b"Contents").is_some_and(|c| with_resolved(doc, c, |c| c.as_string().is_some_and(|s| !s.bytes.is_empty())));
+    // Each is whole and below 9e15, so exact, and their sum fits. A revision's end counts up to
+    // two end-of-line bytes after its `%%EOF`, which a signature's range may leave out.
     let end = (second_start + second_len) as usize;
     if !contents || start != 0.0 || first_end > second_start || second_len == 0.0 || end <= old.bytes().len() {
         return None;
@@ -1046,6 +1076,8 @@ pub(super) fn only_changed(d: &Dict, before: &Dict, keys: &[&[u8]]) -> bool {
 thread_local! {
     /// How many pairs of field values [`value_changed`] has compared on this thread.
     pub(super) static VALUES_COMPARED: Cell<usize> = const { Cell::new(0) };
+    /// How many signature values [`signed_revision`] has read on this thread.
+    pub(super) static SIGNED_REVISIONS_READ: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Whether the value of the form field or widget `d` (its own `/V`, or the one it inherits) is not
@@ -1623,8 +1655,10 @@ fn change_kind(doc: &Document, old: &Document, memo: &Memo, snapshot: &Snapshot,
     // As for a widget: filling the form changes a field's value. A signed field rewritten with
     // its value unchanged (a new `/DA` on a field its widgets inherit from) is a change to how its
     // widgets look, as the same change on a widget is, wherever the field's type is set (review
-    // of #6771).
-    if typed && !value_changed(doc, old, memo, d, b) {
+    // of #6771). And as on a widget, a fill changes nothing on the field but its value, a list
+    // box's selected indices and the row it scrolls to, and drops its rich text: a new `/DA`,
+    // actions, flags or options with the value are a change to the field, not a fill.
+    if typed && !(only_changed(d, b, &[b"V", b"I", b"TI", b"RV"]) && value_changed(doc, old, memo, d, b)) {
         return kind::COMMENTS;
     }
     if typed || (b.contains(b"DR") && form) {
