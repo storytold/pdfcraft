@@ -486,7 +486,7 @@ mod tests {
         if let Some(l) = lock {
             d.set(b"Lock".to_vec(), l);
         }
-        Field { name: "Approval".into(), r: None, dict: d, widgets: Vec::new() }
+        Field { name: "Approval".into(), r: None, dict: d, widgets: Vec::new(), read_only: false }
     }
 
     fn field_mdp(action: &str, fields: &[&str]) -> Dict {

@@ -2,6 +2,9 @@ use craft::host::queue::Priority;
 // PLAN: needs the `platform-clipboard` feature on the `craft` dependency in crates/ui-egui/Cargo.toml (owner: pdf-hub-w1); `craft::platform::clipboard` exists only with it
 use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 
+#[cfg(target_os = "linux")]
+mod wayland;
+
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
@@ -60,6 +63,12 @@ fn color_image(image: &ClipboardImage) -> Option<egui::ColorImage> {
 }
 
 impl PdfCraftApp {
+    /// Use the window's selection seat for regular clipboard transfers under Wayland.
+    #[cfg(target_os = "linux")]
+    pub fn use_wayland_clipboard(&mut self, ctx: &egui::Context) {
+        self.clipboard = wayland::clipboard(ctx);
+    }
+
     /// Whether text and images may be copied out of document `id`; says why not when they may
     /// not. Reading aloud and accessibility tools don't ask (assistive technology may read
     /// anything, §7.6.4.2).
@@ -105,10 +114,10 @@ impl PdfCraftApp {
         }
     }
 
-    /// A newer copy wins over a whole-document copy still reading its pages: drops the waiting
-    /// job and cancels the running one.
+    /// A newer copy supersedes older whole-document copies, including results waiting for the clipboard.
     pub(crate) fn cancel_text_copies(&self) {
         self.text_copies.reprioritize(|_, _| None);
+        while self.text_copies.try_recv().is_some() {}
     }
 
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
@@ -126,11 +135,19 @@ impl PdfCraftApp {
         self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
     }
 
-    /// Copy on the canvas: with objects selected in Edit a PDF, those; with no text selected, the
-    /// selected comments with their replies; else the text; else the selected image.
+    /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
+    /// Edit a PDF, those; with no text selected, the selected comments with their replies; else
+    /// the text; else the selected image.
     pub(crate) fn copy_from_canvas(&mut self, ctx: &egui::Context, i: usize) -> bool {
         if self.views.get(i).is_some_and(|v| v.session.forms.focus.is_some() || v.organize) {
             return false;
+        }
+        if self.is_preparing()
+            && let Some(names) = self.copy_selected_fields(i)
+        {
+            // A whole-document text copy still running would put its older text over the names.
+            self.cancel_text_copies();
+            return self.put_text(&names);
         }
         // Objects selected together in Edit a PDF take the copy.
         if self.quick_tool == QuickTool::EditText && self.views.get(i).is_some_and(|v| v.session.objects.count() > 0) {
@@ -149,6 +166,13 @@ impl PdfCraftApp {
         let Some(sel) = self.views.get(i).and_then(|v| v.session.image_selection.clone()) else { return false };
         let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         self.may_copy(id) && self.copy_page_image(sel.page, sel.index)
+    }
+
+    /// Prepare's Copy in view `i`: its selected fields, with their widgets' objects.
+    fn copy_selected_fields(&mut self, i: usize) -> Option<String> {
+        let view = self.views.get_mut(i)?;
+        let form = self.session.get(view.id).map(|d| d.form.clone()).unwrap_or_default();
+        crate::prepare::copy_selected(&mut view.session.prepare, &form)
     }
 
     /// Cut on the canvas: objects selected in Edit a PDF, else the selected image.
@@ -204,9 +228,16 @@ impl PdfCraftApp {
             rgba.extend(img.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied));
             Some(ClipboardImage { width, height, rgba })
         });
-        let text = delivered_text
-            .or_else(|| if self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None });
-        let image = delivered_image.or_else(|| self.clipboard.read_image().ok().flatten());
+        let received = delivered_text.is_some() || delivered_image.is_some();
+        let text = delivered_text.or_else(|| {
+            if !received && self.clipboard.has(&[TEXT]) { self.clipboard.read_text().ok().flatten().filter(|t| !t.is_empty()) } else { None }
+        });
+        let image = delivered_image.or_else(|| if received { None } else { self.clipboard.read_image().ok().flatten() });
+        // Prepare a form keeps Paste for its fields: anything else on the clipboard pastes nothing.
+        if self.is_preparing() {
+            self.paste_fields(i, text.as_deref());
+            return;
+        }
         if self.quick_tool == QuickTool::EditText && self.object_clipboard.is_some() && self.pastes_objects(text.as_deref(), image.as_ref()) {
             self.paste_objects(ctx, i);
             return;
@@ -234,6 +265,19 @@ impl PdfCraftApp {
             }
         }
         self.paste_image(ctx, page, None);
+    }
+
+    /// Paste while preparing a form: the fields Copy took, when the clipboard still holds their
+    /// copy (`text`), they still exist, and the document may be changed.
+    fn paste_fields(&mut self, i: usize, text: Option<&str>) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let Some(doc) = self.session.get(view.id) else { return };
+        if !crate::prepare::pastes_fields(&view.session.prepare, text) || !doc.allows_modification() {
+            return;
+        }
+        if let Some(edit) = crate::prepare::paste_copied(view, &doc.form, &doc.info.pages) {
+            view.session.pending_edit = Some(edit);
+        }
     }
 
     /// Copy in Edit a PDF with objects selected together: copy them for Paste in any open
@@ -366,8 +410,10 @@ impl PdfCraftApp {
 
     /// Paste copied comments (`text`, XFDF from the system clipboard, or else the app's
     /// clipboard) into tab `i`. With `at` (a page and a user-space point, from the page's menu)
-    /// the bundle is placed at once, centred there; otherwise it hangs on the pointer as one
-    /// bundle until a click places it (`view.comments.paste`), so a copy never lands on its
+    /// the bundle is placed at once, centred there. Otherwise, on a current page that none of the
+    /// copies came from and that holds the bundle, they are placed at once where they were on
+    /// theirs, so the same markup repeats across pages (#7404); else the bundle hangs on the
+    /// pointer until a click places it (`view.comments.paste`), so a copy never lands on its
     /// original and a bundle from a large page goes where it fits on a small one. The copies are
     /// selected once placed (see `apply_edit`).
     pub fn paste_comments(&mut self, ctx: &egui::Context, i: usize, text: Option<String>, at: Option<(usize, [f64; 2])>) -> bool {
@@ -387,10 +433,26 @@ impl PdfCraftApp {
             self.notify_tr("The clipboard holds no comments");
             return false;
         };
+        let current = view.current();
+        let in_place = doc.info.pages.get(current).is_some_and(|p| {
+            let [x0, y0, x1, y1] = p.crop.map(f64::from);
+            bounds[0] >= x0.min(x1) && bounds[1] >= y0.min(y1) && bounds[2] <= x0.max(x1) && bounds[3] <= y0.max(y1)
+        }) && !pdfcraft_engine::comment_pages(&xfdf).contains(&current);
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
                 self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
+            }
+            None if in_place => {
+                let pasted = self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page: current, offset: None });
+                if pasted {
+                    // A bundle still on the pointer from an earlier paste goes, as a hung paste replaces it.
+                    if let Some(view) = self.views.get_mut(i) {
+                        view.session.comments.paste = None;
+                    }
+                    self.notify_tr("Pasted in the same place as the originals");
+                }
+                pasted
             }
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };
@@ -504,6 +566,17 @@ mod review_tests {
         assert_eq!(app.last_copied_image.as_ref().unwrap().2, vec![0, 255, 0, 255]);
     }
 
+    #[test]
+    fn delivered_text_does_not_paste_an_unrelated_native_image() {
+        let (mut app, _) = app_with_clipboard();
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 255, 0, 255] };
+        app.clipboard.offer_paste(vec![Flavor::rgba8(&image)]);
+        let mut pasted = craft::ui::runtime::commands::ClipContent::default();
+        pasted.text = Some("from the focused seat".into());
+        app.paste_from_clipboard_at(&egui::Context::default(), 0, Some(&pasted), None);
+        assert!(app.session.get(app.views[0].id).unwrap().page_images(0).is_empty());
+    }
+
     /// The clipboard holds one paste at a time: an image offered with text pastes, with the
     /// pasted pixels kept as the app's cache, whichever event came first.
     #[test]
@@ -556,5 +629,32 @@ mod review_tests {
         assert_eq!(jobs.waiting(), 1, "the selection's copy started");
         assert!(app.comment_clipboard.is_none(), "the comment was not copied");
         assert!(writes.lock().unwrap().is_empty(), "no comment payload reached the clipboard");
+    }
+
+    /// Review of #8604: Copy of the selected fields while a whole-document text copy is still
+    /// running drops that copy, so its older text can't land over the field names later.
+    #[test]
+    fn copying_fields_drops_a_running_text_copy() {
+        let ctx = &egui::Context::default();
+        let (mut app, writes) = app_with_clipboard();
+        let jobs = Arc::new(ManualJobs::new());
+        app.text_copies = JobQueue::new(jobs.clone(), Wake::none(), QueueOptions::default());
+        let field = pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 20.0, 50.0, 50.0],
+            kind: pdfcraft_engine::NewField::CheckBox,
+            name: Some("consent".into()),
+        };
+        assert!(app.apply_edit(ctx, field));
+        let id = app.views[0].id;
+        app.views[0].session.texts.clear();
+        app.views[0].session.all_text = true;
+        assert!(app.copy_selected_text(0));
+        assert!(app.text_copies.contains(&id), "the document's text copy is running");
+        assert!(app.execute(ctx, "form.prepare"));
+        app.views[0].session.prepare.selected = Some(("consent".into(), 0));
+        assert!(app.copy_from_canvas(ctx, 0));
+        assert!(!app.text_copies.contains(&id), "the older text copy was dropped");
+        assert_eq!(writes.lock().unwrap().len(), 1, "the field names reached the clipboard");
     }
 }

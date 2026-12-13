@@ -20,6 +20,26 @@ fn harness(size: egui::Vec2) -> Harness<'static, PdfCraftApp> {
 }
 
 #[test]
+fn the_all_tools_heading_aligns_with_its_list_on_home() {
+    let h = harness(egui::vec2(1400.0, 900.0));
+    let panel = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
+    let title = h.get_by_role_and_label(Role::Label, "All tools").rect();
+    let list = h.get_by_role_and_label(Role::List, "All tools").rect();
+    assert!(title.left() > panel.left(), "the heading touches the panel edge: {title:?}, {panel:?}");
+    assert!((title.left() - list.left()).abs() <= 1.0, "the heading and list have different insets: {title:?}, {list:?}");
+}
+
+#[test]
+fn home_separates_cards_more_than_a_heading_from_its_tools() {
+    let h = harness(egui::vec2(1280.0, 800.0));
+    let community = h.get_by_role_and_label(Role::Group, "Join the ArtCraft community").rect();
+    let recommended = h.get_by_role_and_label(Role::Group, "Recommended tools");
+    let title = recommended.get_by_role_and_label(Role::Label, "Recommended tools").rect();
+    let grid = recommended.get_by_role_and_label(Role::ListBox, "Recommended tools").rect();
+    assert!(recommended.rect().top() - community.bottom() > grid.top() - title.bottom());
+}
+
+#[test]
 fn at_the_minimum_width_the_menus_the_modes_and_search_stay_reachable() {
     let h = harness(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));

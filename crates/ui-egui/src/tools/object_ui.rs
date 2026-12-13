@@ -303,9 +303,11 @@ fn modified_target(session: &mut PageSession, doc: &Document, page: usize, xf: &
 
 /// An area selection begins: the single selections of the families let go. The sweep itself is the
 /// press's span, read from each pass's press phase.
-pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) {
+pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) -> Option<Edit> {
+    let edit = super::edit_text_ui::take_paragraph_edit(session);
     leave_single(session);
     session.objects.marquee_mods = mods;
+    edit
 }
 
 /// The swept rectangle on screen while the press `phase` drags, whatever it started from.

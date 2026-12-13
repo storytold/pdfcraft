@@ -456,8 +456,9 @@ impl LineEditor {
         self.size_chosen = true;
     }
 
-    /// After applying formatting: the paragraph now has it. Its old selection is cleared; the
-    /// rewritten paragraph may have different text or geometry.
+    /// After applying formatting: the paragraph now has it. The selection stays, so the next
+    /// format or keystroke acts on the same characters; [`Self::refresh_source`] drops it when
+    /// the rewritten paragraph's text differs.
     pub fn applied(&mut self) {
         self.size_chosen = false;
         self.font_resource = None;
@@ -465,7 +466,6 @@ impl LineEditor {
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
         self.original = self.text.clone();
-        self.selection = None;
         // The page now has this text: the box's history restarts, even when the format left the
         // text as it was, so a Redo from before can't put undone typing back on top of it.
         self.history.restart(self.typed());
@@ -812,13 +812,7 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
         if session.line_editor.as_ref().is_some_and(|open| open.page == page && open.block == block) {
             return finished;
         }
-        let applied = session.line_editor.take().and_then(|old| {
-            let style = old.style();
-            (old.text != old.original || style != pdfcraft_engine::BlockStyle::default()).then(|| {
-                session.applied_editor = Some(old.clone());
-                Edit::EditTextBlock { page: old.page, block: old.block, text: old.text, style }
-            })
-        });
+        let applied = take_paragraph_edit(session);
         // The clicked box opens next frame, from the document with that edit applied.
         session.pending_text_open = blocks.get(block).map(|l| (page, pdfcraft_engine::BlockKey::of(l)));
         return applied.or(finished);
@@ -1325,12 +1319,16 @@ fn editor_session(
             session.objects.select_paragraph_next(ed.page, ed.block);
             None
         }
-        Some(_) => {
-            let ed = session.line_editor.take()?;
-            session.applied_editor = Some(ed.clone());
-            finished_edit(ed)
-        }
+        Some(_) => take_paragraph_edit(session),
     }
+}
+
+/// Close the paragraph and keep its draft available for restoration if applying the edit fails.
+pub(super) fn take_paragraph_edit(session: &mut PageSession) -> Option<Edit> {
+    let ed = session.line_editor.take()?;
+    let edit = finished_edit(ed.clone())?;
+    session.applied_editor = Some(ed);
+    Some(edit)
 }
 
 /// The edit a closed paragraph editor applies, or `None` when nothing in it changed.
