@@ -8,6 +8,9 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
 
+#[cfg(all(feature = "collab", any(target_arch = "wasm32", test)))]
+mod cabinet;
+
 #[cfg(all(target_arch = "wasm32", feature = "collab"))]
 mod room;
 
@@ -72,6 +75,13 @@ fn main() {
                     #[cfg(feature = "collab")]
                     if let Some(room) = room {
                         app.attach_page_client(room);
+                    }
+                    // The page's cabinet (increment 1.34): `?cabinet=` attaches the browser's
+                    // `fetch` transport, so File › Save commits the document as the cabinet's next
+                    // version instead of downloading it. A page without it keeps the ordinary save.
+                    #[cfg(feature = "collab")]
+                    if let Some(cabinet) = cabinet::from_window(wake.clone()) {
+                        app.attach_page_cabinet(cabinet.cabinet, cabinet.file, cabinet.copy);
                     }
                     // `?embedded`: hide external community links when framed without `allow-popups` (#2490).
                     if query_flag("embedded") {

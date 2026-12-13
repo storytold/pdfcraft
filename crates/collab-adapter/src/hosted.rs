@@ -192,6 +192,9 @@ fn endpoint(config: &HostConfig) -> Result<HttpCabinet, AdapterError> {
         Err(CabinetError::Stale { .. }) => {
             return Err(AdapterError::Live("the cabinet endpoint answered a stale copy before any commit".to_owned()));
         }
+        // Neither can come from parsing a URL, but the answer enum is the cabinet's, so name them
+        // rather than guessing: an endpoint that is neither parsed nor unavailable is not usable.
+        Err(other) => return Err(AdapterError::Live(format!("{CABINET_VAR} is not usable: {other:?}"))),
     };
     Ok(match &config.cabinet_token {
         Some(token) => cabinet.with_token(token.clone()),

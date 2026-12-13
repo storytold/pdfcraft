@@ -89,16 +89,25 @@ pub enum CabinetError {
     /// The cabinet holds another etag: the contract's `409`. The room is flagged, its edits keep
     /// arriving, and the cabinet's copy has to be resolved before the base is published again.
     Stale { expected: Option<String>, actual: String },
+    /// The caller's ticket may not commit this file: the cabinet's `403`. The room is flagged like
+    /// a refusal, and a viewer's Save says why instead of retrying.
+    Forbidden,
+    /// The transport took the request and has not answered yet (a page's `fetch`, increment 1.34).
+    /// Not a failure: the base stays queued and the next ask returns the answer.
+    InFlight,
     /// The cabinet could not be reached or answered outside the contract; the queue retries.
     Unavailable(String),
 }
 
 impl CabinetError {
-    /// The HTTP status the contract gives this answer: a stale etag is `409`, an unreachable
-    /// cabinet is not a conflict and is retried.
+    /// The HTTP status the contract gives this answer: a stale etag is `409`, a refused ticket is
+    /// `403`, an unreachable cabinet is not a conflict and is retried, and an answer still in
+    /// flight has none of its own (`202`, the request was taken).
     pub const fn status(&self) -> u16 {
         match self {
             Self::Stale { .. } => 409,
+            Self::Forbidden => 403,
+            Self::InFlight => 202,
             Self::Unavailable(_) => 502,
         }
     }
@@ -180,6 +189,11 @@ impl<C: Cabinet> CabinetLink<C> {
                 expected.as_deref().unwrap_or("no copy")
             )),
             CabinetError::Unavailable(reason) => AdapterError::Live(format!("the cabinet could not take the commit: {reason}")),
+            // A page's `fetch` answers on a later frame (increment 1.34): the base stays queued and
+            // the next retry reads the answer, so this is not a refusal and does not move the link.
+            CabinetError::InFlight => AdapterError::Pending,
+            // The cabinet refused the ticket (`403`): a viewer may not commit this file.
+            CabinetError::Forbidden => AdapterError::Forbidden,
         })?;
         self.version = committed.version;
         self.expected = Some(committed.etag.clone());
@@ -189,7 +203,7 @@ impl<C: Cabinet> CabinetLink<C> {
 }
 
 /// What one Save got from the cabinet.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum SaveAnswer {
     /// The cabinet took the base: the link advanced and the room is clean at this version.
     Committed(Committed),
@@ -197,6 +211,9 @@ pub enum SaveAnswer {
     /// [`AdapterError::Conflict`] (the `409`, the save conflict the interface shows); an
     /// unreachable cabinet is [`AdapterError::Live`] and the base stays queued for a retry.
     Refused(AdapterError),
+    /// The transport took the base and has not answered yet (a page's `fetch`, increment 1.34).
+    /// Nothing failed: the base stays queued and the next retry reads the cabinet's answer.
+    Pending,
     /// Nothing was waiting to be published.
     Idle,
 }
@@ -319,6 +336,16 @@ impl<C: Cabinet> SessionSave<C> {
                 self.conflict = Some(error.to_string());
                 SaveAnswer::Refused(error)
             }
+            // The cabinet refused the ticket (`403`): the same ticket cannot succeed either, so the
+            // queue is emptied and the refusal is what the caller shows. It is not a `409`, so the
+            // conflict surface stays clear.
+            Err(error @ AdapterError::Forbidden) => {
+                self.queue.clear();
+                SaveAnswer::Refused(error)
+            }
+            // The transport has it and has not answered: the base keeps its place at the front of
+            // the queue, and this is not a conflict.
+            Err(AdapterError::Pending) => SaveAnswer::Pending,
             Err(error) => SaveAnswer::Refused(error),
         }
     }

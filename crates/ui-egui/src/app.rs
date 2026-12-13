@@ -570,7 +570,11 @@ impl PdfCraftApp {
             #[cfg(feature = "collab")]
             page_saves: Vec::new(),
             #[cfg(feature = "collab")]
+            session_saves: Vec::new(),
+            #[cfg(feature = "collab")]
             page_client: None,
+            #[cfg(feature = "collab")]
+            page_cabinet: None,
         }
     }
 
@@ -962,6 +966,9 @@ impl PdfCraftApp {
         // answer lets it attach to a document, then the per-view loop below serves it.
         #[cfg(feature = "collab")]
         let clienting = self.page_client_tick(ctx);
+        // The cabinet a page shell opened from `?cabinet=`, until its document is open.
+        #[cfg(feature = "collab")]
+        let cabinet = self.page_cabinet_tick();
         let elapsed = ctx.input(|input| std::time::Duration::from_secs_f32(input.stable_dt));
         let mut shared = false;
         let mut publishing = false;
@@ -1000,11 +1007,16 @@ impl PdfCraftApp {
         // on a cadence slower than the room's.
         let sessions: Vec<usize> = self.views.iter().enumerate().filter(|(_, view)| view.session_save.is_some()).map(|(index, _)| index).collect();
         for index in sessions {
-            self.retry_session_save(index);
+            self.retry_session_save(ctx, index);
         }
         if shared || publishing {
             // The pump polls rather than waits for a push: keep the cadence alive while a shared
             // document or a waiting publication is open. A single-user app still sleeps between frames.
+            ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
+        }
+        #[cfg(feature = "collab")]
+        if cabinet {
+            // A cabinet waiting for its document attaches on the next frame.
             ctx.request_repaint_after(pdfcraft_collab_adapter::ROOM_INTERVAL);
         }
         #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
@@ -1027,6 +1039,41 @@ impl PdfCraftApp {
     #[cfg(feature = "collab")]
     pub fn attach_page_client(&mut self, room: pdfcraft_collab_adapter::ClientRoom) {
         self.page_client = Some(room);
+    }
+
+    /// Attach the page shell's cabinet (increment 1.34). The shell hands it over once, from
+    /// `?cabinet=`; the window attaches it to the active document the first frame that document is
+    /// open, and File › Save becomes the cabinet's commit through the browser's `fetch`.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_cabinet(&mut self, cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>, file: Option<String>, copy: Option<(u64, String)>) {
+        self.page_cabinet = Some(crate::PageCabinet { cabinet, file, copy });
+    }
+
+    /// One pass of the shell's cabinet: attach it to the active document once it is open. A
+    /// document that already has a room (or a cabinet) keeps its own commit path and the shell's
+    /// cabinet is dropped, so a page with `?room=` is the room's client, not a second writer.
+    /// Returns whether a cabinet is still waiting for a document to attach to.
+    #[cfg(feature = "collab")]
+    fn page_cabinet_tick(&mut self) -> bool {
+        if self.page_cabinet.is_none() {
+            return false;
+        }
+        let Some((index, id)) = self.active_ids() else { return true };
+        let occupied = self.views.get(index).is_some_and(|view| view.has_room() || view.session_save.is_some());
+        if occupied {
+            self.page_cabinet = None;
+            return false;
+        }
+        let Some(pending) = self.page_cabinet.take() else { return false };
+        let name = self.session.get(id).map(|document| document.name.clone()).unwrap_or_default();
+        let file = pending.file.unwrap_or(name);
+        if let Some(view) = self.views.get_mut(index) {
+            match pending.copy {
+                Some((version, etag)) => view.attach_cabinet_from_copy(pending.cabinet, file, version, etag),
+                None => view.attach_cabinet(pending.cabinet, file),
+            }
+        }
+        false
     }
 
     /// Tick the page's client before it belongs to a document. Its join answer names the room's

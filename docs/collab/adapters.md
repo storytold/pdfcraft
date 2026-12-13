@@ -1175,3 +1175,48 @@ participants row and goes away when that socket closes.
 
 Next: the pin move when `craft-libs#8139` lands (still OPEN), then the page's cabinet over `fetch`
 (craft-cloud's half).
+
+## Increment 1.34: the page's cabinet over `fetch`
+
+The cabinet's commit is synchronous: `Cabinet::commit` owns a desktop socket and answers inside
+the call. A browser's `fetch` cannot — it resolves on a later microtask — so increment 1.34 splits
+the contract in two without moving what travels:
+
+- `crates/collab-adapter/src/sink.rs` — `CommitSink` is the shell's half: `send(request)` starts
+  the transport and `take()` hands back the answers that arrived since the last call, each with the
+  request it belongs to. `SinkCabinet<S: CommitSink>` is the room's half, a `Cabinet` that starts
+  one request and answers `CabinetError::InFlight` until the shell has the answer, then returns it
+  matched by the `fileId:version:sha256` idempotency key. One commit is in flight at a time, so a
+  newer base cannot overtake the one whose answer was lost.
+- The contract gains only timing outcomes: `CabinetError::InFlight` (not a failure; the base stays
+  queued), `CabinetError::Forbidden` (the cabinet's `403`: a viewer may not commit — the link's
+  queue is emptied and the refusal is shown) and `AdapterError::Pending`/`SaveAnswer::Pending`
+  (the transport has the base and has not answered). `SessionSave` and `Control` keep the queue
+  front on `Pending`; nothing is renumbered or flagged, so the link's version and etag advance only
+  on the answer. `Publication` carries `Pending` on the host wire for the same reason.
+- `apps/pdfcraft-web/src/cabinet.rs` — the page's transport: `POST` of `CommitRequest::callback`
+  (`{fileId, bytes(base64), sha256, version, expectedVersion}`) with the ticket in
+  `Authorization: Bearer …`, `200`/`201` read as `committed {version, etag}`, `409` as
+  `Stale { expected, actual }` (the copy the cabinet holds, by etag or version), `403` as
+  `Forbidden`, anything else as `Unavailable`. A `fetch` task answers into the shared queue and
+  wakes the window; a lost answer is the same key on the room's next retry. Shell parameters:
+  `?cabinet=<url>`, `#ticket=<jwt>` (a fragment — the token stays out of the request line and the
+  server log), `?file-id=<id>`, and `?version=<n>` with `#etag=<etag>` for a rejoin.
+- The window: `PdfCraftApp::attach_page_cabinet` (from the shell's `?cabinet=`),
+  `page_cabinet_tick` attaches it to the active document once that document is open (a document
+  already in a room keeps the room's commit), File › Save is `SessionSave`'s commit as in 1.13,
+  and a `Pending` answer remembers the save as `SessionSavePending`; `retry_session_save` finishes
+  that same save when the answer arrives, so the document is marked saved only at the bytes the
+  cabinet took. A page without `?cabinet=` is the single-user editor it was.
+
+Tests: adapter 129/129 (four new: a pending base stays queued and the link does not move until the
+answer; a pending commit holds its `expectedVersion` and a `409` keeps the copy it named; a `403`
+is a forbidden commit, never retried; a room's `Control` settles its marker and drains the queue
+on the answer) plus the ui-egui case
+`editing::a_page_saves_through_a_transport_that_answers_on_a_later_frame` (the click returns, the
+document stays dirty, the receipt on a later frame finishes the save); `apps/pdfcraft-web` native
+tests 10/10 (seven of them the cabinet's) pin the `committed`/`409`/`403` mapping, the callback
+body and the sink round-trip.
+
+Next: the pin move when `craft-libs#8139`/`#8201` land, then the page's own room in the web shell
+(the page bridge needs a browser store before `BridgeRoom` can open there).

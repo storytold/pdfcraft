@@ -345,6 +345,9 @@ impl ClientRoom {
                 self.saves.push_back((SaveAnswer::Refused(error), None));
             }
             Publication::Idle => self.saves.push_back((SaveAnswer::Idle, self.base_bytes())),
+            // The base is on the wire and the daemon has not answered yet: nothing failed, and the
+            // Save stays with the caller (the page's `fetch` in a page-hosted room, increment 1.34).
+            Publication::Pending => self.saves.push_back((SaveAnswer::Pending, self.base_bytes())),
         }
     }
 

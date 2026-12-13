@@ -67,6 +67,19 @@ pub(crate) struct PageSave {
     pub(crate) failed: SaveThen,
 }
 
+/// A session's Save waiting for an asynchronous cabinet (increment 1.34): the page's `fetch`
+/// took the base and answers on a later frame. The bytes are the base that is queued, so a receipt
+/// marks the document saved at exactly what the cabinet took.
+#[cfg(feature = "collab")]
+pub(crate) struct SessionSavePending {
+    pub(crate) view: usize,
+    pub(crate) id: DocId,
+    pub(crate) name: String,
+    pub(crate) bytes: Arc<Vec<u8>>,
+    pub(crate) after: SaveThen,
+    pub(crate) failed: SaveThen,
+}
+
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
 pub struct PendingLock {
     pub id: DocId,
@@ -416,6 +429,21 @@ impl PdfCraftApp {
                 failed(self, ctx);
                 false
             }
+            // The transport (the page's `fetch`, increment 1.34) took the base and answers on a
+            // later frame: the document stays dirty and `retry_session_save` finishes this Save
+            // when the receipt or the refusal arrives. A synchronous cabinet never answers
+            // `Pending`, so a build without `collab` has nothing to remember.
+            SaveAnswer::Pending => {
+                #[cfg(feature = "collab")]
+                {
+                    let save = SessionSavePending { view: index, id, name, bytes, after: Box::new(after), failed: Box::new(failed) };
+                    self.session_saves.push(save);
+                    ctx.request_repaint();
+                }
+                #[cfg(not(feature = "collab"))]
+                let _ = (ctx, index, id, name, bytes, after, failed);
+                false
+            }
             SaveAnswer::Idle => false,
         }
     }
@@ -472,6 +500,12 @@ impl PdfCraftApp {
     ) {
         let Some(position) = self.hosted_saves.iter().position(|save| save.view == index) else { return };
         let save = self.hosted_saves.remove(position);
+        // The transport took the base and has not answered yet (a page's `fetch`): the save keeps
+        // its place for the receipt.
+        if matches!(answer, pdfcraft_collab_adapter::SaveAnswer::Pending) {
+            self.hosted_saves.insert(position, save);
+            return;
+        }
         // A tab discarded while its Save waited (Don't save) has no document to mark: the answer
         // ends there.
         if self.session.get(save.id).is_none() {
@@ -529,6 +563,8 @@ impl PdfCraftApp {
                 }
                 (save.after)(self, ctx);
             }
+            // Returned before the match: a transport that still holds the base keeps the save.
+            pdfcraft_collab_adapter::SaveAnswer::Pending => {}
         }
     }
 
@@ -605,6 +641,12 @@ impl PdfCraftApp {
     pub(crate) fn finish_page_save(&mut self, ctx: &egui::Context, index: usize, answer: pdfcraft_collab_adapter::SaveAnswer, base: Option<Vec<u8>>) {
         let Some(position) = self.page_saves.iter().position(|save| save.view == index) else { return };
         let save = self.page_saves.remove(position);
+        // The transport took the base and has not answered yet (a page's `fetch`): the save keeps
+        // its place for the receipt.
+        if matches!(answer, pdfcraft_collab_adapter::SaveAnswer::Pending) {
+            self.page_saves.insert(position, save);
+            return;
+        }
         // A tab discarded while its Save waited (Don't save) has no document to mark.
         if self.session.get(save.id).is_none() {
             return;
@@ -658,13 +700,17 @@ impl PdfCraftApp {
                 }
                 (save.after)(self, ctx);
             }
+            // Returned before the match: a transport that still holds the base keeps the save.
+            pdfcraft_collab_adapter::SaveAnswer::Pending => {}
         }
     }
 
     /// Drain a hosted session's publication queue on a cadence: a cabinet that was down when Save
-    /// ran is asked again, and the answer is shown. The local dirty mark is left alone — the
-    /// document may have moved past the queued base, and the next Save publishes the newest one.
-    pub(crate) fn retry_session_save(&mut self, index: usize) {
+    /// ran is asked again, and the answer is shown. An answer the asynchronous transport produced
+    /// (the page's `fetch`, increment 1.34) finishes the Save that waited for it. The local dirty
+    /// mark is left alone — the document may have moved past the queued base, and the next Save
+    /// publishes the newest one.
+    pub(crate) fn retry_session_save(&mut self, ctx: &egui::Context, index: usize) {
         /// Room ticks (250 ms each) between probes: a cabinet that is down is not asked once per
         /// presence read.
         const RETRY_TICKS: u8 = 8;
@@ -681,6 +727,14 @@ impl PdfCraftApp {
             }
             save.retry()
         };
+        // A Save that handed its base to the transport finishes when this answer arrives; without
+        // one waiting the answer is only news.
+        #[cfg(feature = "collab")]
+        if self.finish_session_pending(ctx, index, answer.clone()) {
+            return;
+        }
+        #[cfg(not(feature = "collab"))]
+        let _ = ctx;
         match answer {
             SaveAnswer::Committed(committed) => {
                 if let Some(view) = self.views.get_mut(index) {
@@ -698,8 +752,49 @@ impl PdfCraftApp {
                 }
                 self.notify_error(error);
             }
-            SaveAnswer::Idle => {}
+            // Nothing new to publish, or the transport still has the base: neither is news.
+            SaveAnswer::Pending | SaveAnswer::Idle => {}
         }
+    }
+
+    /// Finish the session Save that waited for `answer`, when one did (increment 1.34). Returns
+    /// whether a save was completed or refused; `Pending`/`Idle` leave it waiting and return
+    /// `true` so the caller does not report the same answer twice.
+    #[cfg(feature = "collab")]
+    fn finish_session_pending(&mut self, ctx: &egui::Context, index: usize, answer: SaveAnswer) -> bool {
+        let Some(position) = self.session_saves.iter().position(|save| save.view == index) else { return false };
+        if matches!(answer, SaveAnswer::Pending | SaveAnswer::Idle) {
+            return true;
+        }
+        let save = self.session_saves.remove(position);
+        if self.session.get(save.id).is_none() {
+            return true;
+        }
+        let SessionSavePending { id, name, bytes, after, failed, .. } = save;
+        match answer {
+            SaveAnswer::Committed(committed) => {
+                if let Some(view) = self.views.get_mut(index) {
+                    view.save_conflict = None;
+                    view.save_ticks = 0;
+                }
+                if !self.finish_save(ctx, id, bytes, None) {
+                    failed(self, ctx);
+                    return true;
+                }
+                self.notify(format!("Committed {name} as version {}", committed.version));
+                after(self, ctx);
+            }
+            SaveAnswer::Refused(error) => {
+                let conflict = matches!(&error, pdfcraft_collab_adapter::AdapterError::Conflict(_)).then(|| error.to_string());
+                if let Some(view) = self.views.get_mut(index) {
+                    view.save_conflict = conflict;
+                }
+                self.notify_fmt("Couldn't publish {name}: {e}", &[("name", &name), ("e", &error.to_string())]);
+                failed(self, ctx);
+            }
+            SaveAnswer::Pending | SaveAnswer::Idle => {}
+        }
+        true
     }
 
     /// The browser's save picker answered: where the bytes went, a failure or a cancel.

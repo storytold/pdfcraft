@@ -29,6 +29,7 @@ use crate::hub::{DocSchema, HubAdapter, PAGE_TREE_SCOPE, PdfSession};
 use crate::presence::{PAGE_KIND, PageSelection};
 use crate::room::{CommitPolicy, Inbound, Outbound, RoomLink, RoomLoop, Seed};
 use crate::schema::PdfSchema;
+use crate::sink::{CommitSink, Resolved, SinkCabinet};
 use crate::store::{CURRENT, CabinetCopy, JOURNAL, Store, scratch_dir};
 use crate::text::TextTarget;
 
@@ -3054,4 +3055,109 @@ fn a_viewer_cannot_write_through_the_page() {
     assert_eq!(page.version(), 0, "the room did not accept the viewer's change");
     assert!(page.catch_up().expect("the window reads the room").is_empty(), "a refused change is never a window edit");
     assert!(page.view().annotations.is_empty(), "the page's window is unchanged");
+}
+
+// ── increment 1.34: the commit that answers on a later frame ─────────────────
+
+/// A stand-in for the page's `fetch`: it records what it was asked to send and answers only when
+/// the test says so, exactly as a browser task resolves after the click returned.
+#[derive(Clone, Default)]
+struct ScriptedSink {
+    started: Arc<std::sync::Mutex<Vec<CommitRequest>>>,
+    answers: Arc<std::sync::Mutex<Vec<Resolved>>>,
+}
+
+impl ScriptedSink {
+    fn started(&self) -> Vec<CommitRequest> {
+        self.started.lock().expect("the scripted sink's lock").clone()
+    }
+
+    fn resolve(&self, request: CommitRequest, answer: Result<Committed, CabinetError>) {
+        self.answers.lock().expect("the scripted sink's lock").push(Resolved { request, answer });
+    }
+}
+
+impl CommitSink for ScriptedSink {
+    fn send(&mut self, request: CommitRequest) {
+        self.started.lock().expect("the scripted sink's lock").push(request);
+    }
+
+    fn take(&mut self) -> Vec<Resolved> {
+        std::mem::take(&mut *self.answers.lock().expect("the scripted sink's lock"))
+    }
+}
+
+#[test]
+fn a_pending_commit_keeps_the_base_queued_until_the_answer_arrives() {
+    let sink = ScriptedSink::default();
+    let mut save = SessionSave::new(SinkCabinet::new(sink.clone()), "file-1");
+    let bytes = b"%PDF-1.7 pending".to_vec();
+    // The transport cannot answer inside the click: the base is queued, nothing failed, and the
+    // link did not move.
+    assert!(matches!(save.save(bytes.clone()), SaveAnswer::Pending), "a page's fetch answers later");
+    assert!(save.pending(), "the base waits for the answer");
+    assert_eq!((save.version(), save.expected()), (0, None), "a pending commit does not renumber the file");
+    assert_eq!(sink.started().len(), 1, "the shell was handed exactly one request");
+    assert!(!sink.started()[0].callback()["bytes"].as_str().unwrap_or_default().is_empty(), "the callback carries the base");
+
+    // The fetch resolved: the same retry reads the answer and the link advances, as a socket's
+    // answer would have in the commit that started it.
+    let committed = Committed { version: 1, etag: sha256(&bytes) };
+    sink.resolve(sink.started().remove(0), Ok(committed.clone()));
+    let SaveAnswer::Committed(answer) = save.retry() else { panic!("the cabinet took the queued base") };
+    assert_eq!(answer, committed);
+    assert_eq!((save.version(), save.expected()), (1, Some(sha256(&bytes).as_str())));
+    assert!(!save.pending());
+}
+
+#[test]
+fn a_pending_commit_holds_its_expectation_and_a_409_keeps_the_copy_it_named() {
+    let sink = ScriptedSink::default();
+    let mut save = SessionSave::from_copy(SinkCabinet::new(sink.clone()), "file-1", 7, "etag-7");
+    let bytes = b"%PDF-1.7 reopened".to_vec();
+    assert!(matches!(save.save(bytes.clone()), SaveAnswer::Pending));
+    let started = sink.started().remove(0);
+    assert_eq!(started.callback()["expectedVersion"], "etag-7", "the commit names the copy it replaces");
+
+    sink.resolve(started, Err(CabinetError::Stale { expected: Some("etag-7".to_owned()), actual: "etag-9".to_owned() }));
+    let SaveAnswer::Refused(refusal) = save.retry() else { panic!("the cabinet refused the base") };
+    assert!(matches!(&refusal, AdapterError::Conflict(_)), "the 409 is the save conflict: {refusal}");
+    assert!(refusal.to_string().contains("etag-9"), "the cabinet's copy is named: {refusal}");
+    assert_eq!((save.version(), save.expected()), (7, Some("etag-7")), "a refused commit keeps the link where it was");
+    assert!(save.conflict().is_some());
+    assert!(!save.pending(), "the same expectedVersion cannot succeed until the copy is resolved");
+}
+
+#[test]
+fn a_ticket_the_cabinet_refuses_is_a_forbidden_commit() {
+    let sink = ScriptedSink::default();
+    let mut save = SessionSave::new(SinkCabinet::new(sink.clone()), "file-1");
+    let bytes = b"%PDF-1.7 viewer".to_vec();
+    assert!(matches!(save.save(bytes.clone()), SaveAnswer::Pending));
+    let started = sink.started().remove(0);
+    sink.resolve(started, Err(CabinetError::Forbidden));
+    let SaveAnswer::Refused(refusal) = save.retry() else { panic!("the cabinet refused the ticket") };
+    assert!(matches!(refusal, AdapterError::Forbidden), "a 403 is not retried: {refusal}");
+    assert!(!save.pending());
+}
+
+#[test]
+fn a_rooms_control_plane_waits_for_the_transport_and_settles_on_the_answer() {
+    let dir = scratch_dir("sink-control");
+    let sink = ScriptedSink::default();
+    let mut control =
+        Control::open(SinkCabinet::new(sink.clone()), "file-1", Store::open(&dir).expect("the store opens")).expect("the control plane opens");
+    control.commit(1, 0, base("one")).expect("the commit lock writes the base");
+    assert!(matches!(control.publish(), SaveAnswer::Pending), "the page's fetch has not answered yet");
+    assert_eq!(control.pending_version(), Some(1), "the base keeps its place in the queue");
+    assert!(control.dirty(), "the base is not in the cabinet yet");
+    assert!(control.conflict().is_none());
+
+    // The answer arrives; the room's retry settles the marker and drains the queue.
+    let started = sink.started().remove(0);
+    sink.resolve(started, Ok(Committed { version: 1, etag: sha256(&base("one")) }));
+    assert!(matches!(control.retry(), SaveAnswer::Committed(_)));
+    assert!(!control.pending());
+    let marker = control.cabinet().expect("the cabinet marker is written");
+    assert_eq!((marker.version, marker.etag.as_str()), (1, sha256(&base("one")).as_str()));
 }

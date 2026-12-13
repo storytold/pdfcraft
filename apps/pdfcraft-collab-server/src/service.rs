@@ -223,6 +223,7 @@ fn publication(answer: &SaveAnswer) -> Value {
     match answer {
         SaveAnswer::Committed(committed) => json!({"status": "committed", "version": committed.version, "etag": committed.etag}),
         SaveAnswer::Refused(error) => json!({"status": "refused", "kind": refusal_kind(error), "message": error.to_string()}),
+        SaveAnswer::Pending => json!({"status": "pending"}),
         SaveAnswer::Idle => json!({"status": "idle"}),
     }
 }
@@ -235,6 +236,7 @@ fn refusal_kind(error: &AdapterError) -> &'static str {
         AdapterError::Missing(_) | AdapterError::Type(_) | AdapterError::Invalid(_) | AdapterError::OverBound { .. } => "invalid",
         AdapterError::Refused(_) => "refused",
         AdapterError::Open(_) | AdapterError::Encrypted => "unavailable",
+        AdapterError::Pending => "pending",
         AdapterError::Live(_) => "live",
     }
 }

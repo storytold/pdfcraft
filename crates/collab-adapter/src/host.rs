@@ -145,12 +145,20 @@ pub struct TailChange {
     pub change: Value,
 }
 
-/// What a publication answered, in the three shapes the interface shows.
+/// What a publication answered, in the shapes the interface shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Publication {
-    Committed { version: u64, etag: String },
-    Refused { kind: String, message: String },
+    Committed {
+        version: u64,
+        etag: String,
+    },
+    Refused {
+        kind: String,
+        message: String,
+    },
+    /// The transport took the base and has not answered yet (the page's `fetch`, increment 1.34).
+    Pending,
     Idle,
 }
 
@@ -204,6 +212,7 @@ fn refusal_kind(error: &AdapterError) -> &'static str {
         AdapterError::Missing(_) | AdapterError::Type(_) | AdapterError::Invalid(_) | AdapterError::OverBound { .. } => "invalid",
         AdapterError::Refused(_) => "refused",
         AdapterError::Open(_) | AdapterError::Encrypted => "unavailable",
+        AdapterError::Pending => "pending",
         AdapterError::Live(_) => "live",
     }
 }
@@ -216,6 +225,7 @@ fn publication(answer: &SaveAnswer) -> Publication {
     match answer {
         SaveAnswer::Committed(committed) => Publication::Committed { version: committed.version, etag: committed.etag.clone() },
         SaveAnswer::Refused(error) => Publication::Refused { kind: refusal_kind(error).to_owned(), message: error.to_string() },
+        SaveAnswer::Pending => Publication::Pending,
         SaveAnswer::Idle => Publication::Idle,
     }
 }

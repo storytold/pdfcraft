@@ -98,6 +98,7 @@ pub mod presence;
 pub mod replica;
 pub mod room;
 pub mod schema;
+pub mod sink;
 pub mod store;
 pub mod text;
 pub mod transport;
@@ -129,6 +130,7 @@ pub use room::{
     Accepted, CommitPolicy, DEFAULT_COMMIT_BYTES, DEFAULT_COMMIT_IDLE_MS, DEFAULT_COMMIT_OPS, Inbound, JoinAnswer, Outbound, RoomLink, RoomLoop, Seed,
 };
 pub use schema::{Bound, Kind, PdfSchema, Property, Unit};
+pub use sink::{CommitSink, Resolved, SinkCabinet};
 pub use store::{CABINET, CURRENT, CabinetCopy, JOURNAL, JournalRecord, Replay, Replayed, Store};
 pub use text::{TEXT_KIND, TextBody, TextTarget};
 pub use transport::{ROOM_INTERVAL, RoomFeed, RoomPump, Step};
