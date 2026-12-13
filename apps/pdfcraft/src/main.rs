@@ -825,7 +825,9 @@ fn app_creator<'a>(
         app.startup_time = Some(startup_time);
         #[cfg(target_os = "windows")]
         {
-            Ok(Box::new(pdfcraft_ui_egui::tab_windows::NativeWindows::new(app).require_native_windows()))
+            let windows =
+                pdfcraft_ui_egui::tab_windows::NativeWindows::new(app).require_native_windows().with_restore_check(window_frame::restored_document);
+            Ok(Box::new(windows))
         }
         #[cfg(not(target_os = "windows"))]
         {

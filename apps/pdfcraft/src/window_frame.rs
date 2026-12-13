@@ -38,6 +38,15 @@ pub(super) fn guard(window: &std::sync::Arc<winit::window::Window>) -> Option<Bo
     Some(Box::new(guard))
 }
 
+/// An immediate viewport does not refresh its minimized flag until its parent
+/// draws it. The active window belongs to this UI thread, unlike the global
+/// foreground window, which could be in an unrelated application.
+pub(super) fn restored_document(title: &str) -> bool {
+    HWND::GetActiveWindow().is_some_and(|window| {
+        window.IsWindowVisible() && !window.IsIconic() && !title.is_empty() && window.GetWindowText().is_ok_and(|text| text == title)
+    })
+}
+
 /// Immediate viewports do not hand the app a winit Window. Match the title and
 /// client origin on this UI thread, including windows already routed by Craft.
 pub(super) fn guard_document(ctx: &egui::Context, title: &str) {

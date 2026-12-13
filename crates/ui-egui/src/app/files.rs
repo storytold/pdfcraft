@@ -3,7 +3,7 @@ use super::{DocId, DocView, LeftPanel, Mode, PasswordPrompt, PdfCraftApp, Recent
 use super::{OpenOutcome, OpenRequest, PendingOpen, open_worker};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::OpeningNotice;
-use crate::state::OpenCommand;
+use crate::state::{OpenCommand, PendingAttachment};
 use craft::docpath::names::safe_file_name;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::Priority;
@@ -32,6 +32,20 @@ pub(crate) fn same_file(open: &str, path: &str) -> bool {
 struct OpenPolicy {
     activate: bool,
     route: bool,
+    /// A GoToR request must use the constrained reader even if a pending open disappears.
+    remote: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenPolicy {
+    const FILE: Self = Self { activate: true, route: true, remote: false };
+}
+
+pub(super) enum AttachmentAction {
+    Open,
+    Save,
+    Link(pdfcraft_render::RemoteDestination),
+    Initial,
 }
 
 impl PdfCraftApp {
@@ -128,18 +142,6 @@ impl PdfCraftApp {
         bytes: Vec<u8>,
         activate: bool,
     ) -> Result<(), String> {
-        self.open_bytes_with_origin(ctx, name, path, bytes, activate, None)
-    }
-
-    fn open_bytes_with_origin(
-        &mut self,
-        ctx: &egui::Context,
-        name: &str,
-        path: Option<String>,
-        bytes: Vec<u8>,
-        activate: bool,
-        origin: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
-    ) -> Result<(), String> {
         // Files opened before the first frame (the ones named at startup) are drawn once, in the
         // interface language, rather than in English and again when the frame applies it.
         self.apply_status_captions(i18n::Lang::from_pref(&self.language));
@@ -151,14 +153,7 @@ impl PdfCraftApp {
             }
             return r;
         }
-        if let Some(id) = self.try_open(ctx, name, path, std::sync::Arc::new(bytes), None, activate)? {
-            if let Some(view) = self.views.iter_mut().find(|view| view.id == id) {
-                view.from_attachment = origin;
-            }
-        } else if let Some(prompt) = &mut self.password_prompt {
-            prompt.from_attachment = origin;
-        }
-        Ok(())
+        self.try_open(ctx, name, path, std::sync::Arc::new(bytes), None, activate).map(|_| ())
     }
 
     /// Hand `request` to the open queue; the result arrives later as a pending open, under the
@@ -317,7 +312,18 @@ impl PdfCraftApp {
                 Ok(prepared) => match self.finish_open(ctx, &pending.name, pending.path.clone(), bytes.len(), prepared, pending.activate) {
                     Ok(id) => {
                         if let Some(idx) = self.views.iter().position(|v| v.id == id) {
-                            self.views[idx].from_attachment = pending.from_attachment;
+                            if let Some(attachment) = pending.from_attachment {
+                                self.finish_attachment_tab(idx, attachment);
+                            }
+                            // Grouping may move the new tab away from the end of the strip.
+                            match (pending.after_open, named) {
+                                // Reuse the worker's lookup only if no later request changed the name.
+                                (Some(pdfcraft_render::RemoteDestination::Named(name)), Some((looked_up, found))) if looked_up == name => {
+                                    self.apply_looked_up_destination(idx, name, found);
+                                }
+                                (Some(destination), _) => self.apply_destination_at(idx, destination),
+                                (None, _) => {}
+                            }
                             self.attach_tab_to_target_group(idx, pending.target_group);
                         }
                         if let Some(path) = pending.path.as_deref() {
@@ -325,15 +331,6 @@ impl PdfCraftApp {
                             if pending.reopen {
                                 self.forget_closed_tab(path);
                             }
-                        }
-                        match (pending.after_open, named) {
-                            // The open looked the name up with the document; a later request for another place
-                            // replaced it, and that one is shown as asked.
-                            (Some(pdfcraft_render::RemoteDestination::Named(name)), Some((looked_up, found))) if looked_up == name => {
-                                self.apply_looked_up_destination(name, found);
-                            }
-                            (Some(destination), _) => self.apply_remote_destination(destination),
-                            (None, _) => {}
                         }
                         if let Some((layout, continuous)) = pending.display_override
                             && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
@@ -581,6 +578,11 @@ impl PdfCraftApp {
     /// already open in). Only bytes that are a PDF open, whatever the file's name says; anything
     /// else asked to open is offered to save.
     pub fn attachment_action(&mut self, ctx: &egui::Context, doc: DocId, index: usize, open: bool) {
+        self.request_attachment(ctx, doc, index, if open { AttachmentAction::Open } else { AttachmentAction::Save });
+    }
+
+    /// Panel opens, embedded links and a portfolio's initial document share one identity.
+    pub(super) fn request_attachment(&mut self, ctx: &egui::Context, doc: DocId, index: usize, action: AttachmentAction) {
         if let Some(parent) = self.session.get(doc)
             && let Some(attachment) = parent.info.attachments.get(index)
             && matches!(attachment.source, pdfcraft_render::AttachmentSource::Document { .. })
@@ -590,7 +592,7 @@ impl PdfCraftApp {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if open && self.managed_windows {
+        if self.managed_windows && !matches!(action, AttachmentAction::Save) {
             let Some(identity) =
                 self.session.get(doc).and_then(|parent| parent.info.attachments.get(index).map(|attachment| parent.attachment_identity(attachment)))
             else {
@@ -599,8 +601,11 @@ impl PdfCraftApp {
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
                 scope: crate::agent_scope::current(),
                 order: self.window_open_paths.next_request(),
-                target: crate::tab_windows::WindowOpenTarget::Attachment { doc, identity },
-                destination: None,
+                target: crate::tab_windows::WindowOpenTarget::Attachment { doc, identity, initial: matches!(action, AttachmentAction::Initial) },
+                destination: match action {
+                    AttachmentAction::Link(destination) => Some(destination),
+                    _ => None,
+                },
                 commands: Vec::new(),
                 group: None,
                 display: None,
@@ -608,45 +613,28 @@ impl PdfCraftApp {
             });
             return;
         }
-        self.attachment_action_here(ctx, doc, index, open);
+        self.attachment_action_here(ctx, doc, index, action);
     }
 
     /// Apply an attachment action after the native host checked every live window.
-    pub(crate) fn attachment_action_here(&mut self, ctx: &egui::Context, doc: DocId, index: usize, open: bool) {
+    fn attachment_action_here(&mut self, ctx: &egui::Context, doc: DocId, index: usize, action: AttachmentAction) {
         let Some(d) = self.session.get(doc) else { return };
         let Some(att) = d.info.attachments.get(index).cloned() else { return };
         let data = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att);
         #[cfg(not(target_arch = "wasm32"))]
         let source = d.path.clone();
-        match (data, open) {
+        match (data, action) {
+            (Err(_), AttachmentAction::Initial) => {}
             (Err(e), _) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]),
-            (Ok(bytes), true) if looks_like_pdf(&bytes) => {
-                // The tab name later names files written from the tab (Split, Extract pages).
-                let name = safe_file_name(&att.name, "attachment");
-                // Already open: the tab opened from this attachment of this document (its bytes
-                // may have grown since, as a form laid out on open appends its layout).
-                let origin = (doc, d.attachment_identity(&att));
-                let open_in = self.views.iter().position(|v| {
-                    v.from_attachment.as_ref().is_some_and(|(parent, identity)| *parent == doc && identity.matches(&origin.1))
-                        && self.session.get(v.id).is_some()
-                });
-                if let Some(i) = open_in {
-                    self.active = Some(i);
-                    return;
-                }
-                match self.open_attachment_tab(ctx, doc, &name, bytes) {
-                    Ok(Some(id)) => {
-                        if let Some(v) = self.views.iter_mut().rev().find(|v| v.id == id) {
-                            v.from_attachment = Some(origin);
-                        }
-                    }
-                    Ok(None) => {
-                        if let Some(prompt) = &mut self.password_prompt {
-                            prompt.from_attachment = Some(origin);
-                        }
-                    }
-                    Err(e) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]),
-                }
+            (Ok(bytes), action) if !matches!(action, AttachmentAction::Save) && pdfcraft_render::looks_like_pdf(&bytes) => {
+                let identity = d.attachment_identity(&att);
+                self.open_attachment_tab(ctx, doc, identity, &att.name, bytes, action);
+            }
+            // Only the Attachments panel offers to save a non-PDF. An initial document
+            // that cannot be presented stays in the portfolio's list.
+            (Ok(_), AttachmentAction::Initial) => {}
+            (Ok(_), AttachmentAction::Link(_)) => {
+                self.notify_fmt("{name} isn't a PDF, so the link can't open it.", &[("name", &att.name)]);
             }
             (Ok(bytes), _) => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -669,16 +657,59 @@ impl PdfCraftApp {
         }
     }
 
-    /// Open `bytes`, a PDF attachment of document `doc`, in a tab of its own named `name`: from
-    /// the Attachments panel, an attachment comment or a form, or as the document a portfolio
-    /// presents first. Returns the tab's document, or `None` when no tab was added at once (a
-    /// password is asked for first).
-    ///
-    /// Windows: the tab has no file to carry a Mark-of-the-Web, so it records the parent's
-    /// (#7888): the zone of the parent's file, the one the parent recorded when it has no file (an
-    /// attachment of an attachment), or else the Internet zone, as a saved attachment gets
-    /// (#3990). What the tab writes then carries it.
-    fn open_attachment_tab(&mut self, ctx: &egui::Context, doc: DocId, name: &str, bytes: Vec<u8>) -> Result<Option<DocId>, String> {
+    /// A second request while entering or retrying a password shares that same prompt.
+    fn join_attachment_open(
+        &mut self,
+        doc: DocId,
+        identity: &pdfcraft_engine::AttachmentIdentity,
+        destination: Option<&pdfcraft_render::RemoteDestination>,
+    ) -> bool {
+        let matches = |a: &PendingAttachment| a.origin.0 == doc && a.origin.1.matches(identity);
+        if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.from_attachment.as_ref().is_some_and(matches)) {
+            prompt.activate = true;
+            if let Some(destination) = destination {
+                prompt.after_open = Some(destination.clone());
+            }
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.from_attachment.as_ref().is_some_and(matches)) {
+            pending.activate = true;
+            if let Some(destination) = destination {
+                pending.after_open = Some(destination.clone());
+            }
+            return true;
+        }
+        false
+    }
+
+    fn open_attachment_tab(
+        &mut self,
+        ctx: &egui::Context,
+        doc: DocId,
+        identity: pdfcraft_engine::AttachmentIdentity,
+        name: &str,
+        bytes: Vec<u8>,
+        action: AttachmentAction,
+    ) {
+        let initial = matches!(action, AttachmentAction::Initial);
+        let destination = match action {
+            AttachmentAction::Link(destination) => Some(destination),
+            _ => None,
+        };
+        if let Some(i) = self.views.iter().position(|view| {
+            view.from_attachment.as_ref().is_some_and(|(parent, id)| *parent == doc && id.matches(&identity)) && self.session.get(view.id).is_some()
+        }) {
+            self.active = Some(i);
+            if let Some(destination) = destination {
+                self.apply_destination_at(i, destination);
+            }
+            return;
+        }
+        if self.join_attachment_open(doc, &identity, destination.as_ref()) {
+            return;
+        }
+        // Windows: capture the parent's Mark-of-the-Web before any password prompt (#7888).
         #[cfg(not(target_arch = "wasm32"))]
         let zone = {
             let source = self.session.get(doc).and_then(|d| d.path.clone());
@@ -688,20 +719,44 @@ impl PdfCraftApp {
                 .flatten()
                 .or_else(|| pdfcraft_platform::zone::zone_from(source.as_deref().map(std::path::Path::new)))
         };
-        #[cfg(target_arch = "wasm32")]
-        let _ = doc;
-        let before = self.views.len();
-        self.open_bytes(ctx, name, None, bytes)?;
-        // Opening bytes adds their tab at once (unless a password is asked for first).
-        if self.views.len() <= before {
-            return Ok(None);
+        let attachment = PendingAttachment {
+            origin: (doc, identity),
+            initial,
+            #[cfg(not(target_arch = "wasm32"))]
+            zone,
+        };
+        self.startup_superseded = true;
+        self.apply_status_captions(i18n::Lang::from_pref(&self.language));
+        match self.try_open(ctx, &safe_file_name(name, "attachment"), None, std::sync::Arc::new(bytes), None, true) {
+            Ok(Some(id)) => {
+                if let Some(index) = self.views.iter().position(|view| view.id == id) {
+                    self.finish_attachment_tab(index, attachment);
+                    if let Some(destination) = destination {
+                        self.apply_destination_at(index, destination);
+                    }
+                }
+            }
+            Ok(None) => {
+                if let Some(prompt) = &mut self.password_prompt {
+                    prompt.from_attachment = Some(attachment);
+                    prompt.after_open = destination;
+                }
+            }
+            Err(e) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", name), ("e", &e)]),
         }
-        let Some(id) = self.views.last().map(|v| v.id) else { return Ok(None) };
+    }
+
+    fn finish_attachment_tab(&mut self, index: usize, attachment: PendingAttachment) {
+        let Some(view) = self.views.get_mut(index) else { return };
+        view.from_attachment = Some(attachment.origin);
+        // A nested portfolio waits for the reader, even if a password delayed its open.
+        if attachment.initial {
+            self.portfolio_initial = None;
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(zone) = zone {
-            self.attachment_zones.insert(id, zone);
+        if let Some(zone) = attachment.zone {
+            self.attachment_zones.insert(view.id, zone);
         }
-        Ok(Some(id))
     }
 
     /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
@@ -751,10 +806,7 @@ impl PdfCraftApp {
             && self.active_ids().is_some_and(|(_, id)| id == doc)
             && let Some(index) = self.portfolio_attachment(doc, &key)
         {
-            self.open_portfolio_initial(ctx, doc, index);
-            // A portfolio inside the portfolio waits until the reader opens it, so a nested
-            // file can't open tab after tab on its own.
-            self.portfolio_initial = None;
+            self.request_attachment(ctx, doc, index, AttachmentAction::Initial);
         }
         let active = self.active_ids().map(|(_, id)| id);
         if active == self.portfolio_seen {
@@ -794,20 +846,6 @@ impl PdfCraftApp {
             .attachments
             .iter()
             .position(|a| matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key: k } if k == key))
-    }
-
-    /// Open portfolio `doc`'s attachment `index` in a tab of its own when its bytes are a PDF,
-    /// whatever its name. A file of another kind, or one that can't be read, stays in the list.
-    fn open_portfolio_initial(&mut self, ctx: &egui::Context, doc: DocId, index: usize) {
-        let Some(d) = self.session.get(doc) else { return };
-        let Some(att) = d.info.attachments.get(index).cloned() else { return };
-        let Ok(bytes) = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att) else { return };
-        if pdfcraft_engine::source_kind(&att.name, &bytes) != Some(pdfcraft_engine::SourceKind::Pdf) {
-            return;
-        }
-        if let Err(e) = self.open_attachment_tab(ctx, doc, &safe_file_name(&att.name, "attachment"), bytes) {
-            self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
-        }
     }
 
     /// Leave a portfolio's tab: the panel its file list replaced comes back, unless the reader
@@ -917,11 +955,13 @@ impl PdfCraftApp {
             Err(e) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &p.name), ("e", &e.to_string())]),
             Ok(Some(id)) => {
                 if let Some(idx) = self.views.iter().position(|view| view.id == id) {
-                    self.views[idx].from_attachment = p.from_attachment;
+                    if let Some(attachment) = p.from_attachment {
+                        self.finish_attachment_tab(idx, attachment);
+                    }
+                    if let Some(destination) = after_open {
+                        self.apply_destination_at(idx, destination);
+                    }
                     self.attach_tab_to_target_group(idx, target_group);
-                }
-                if let Some(destination) = after_open {
-                    self.apply_remote_destination(destination);
                 }
                 if let Some((layout, continuous)) = p.display_override
                     && let Some(view) = self.views.iter_mut().find(|view| view.id == id)
@@ -1035,10 +1075,21 @@ impl PdfCraftApp {
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
-            Some((file, destination)) => {
-                self.open_file_request(&file, Some(destination), then, display_override, target_group, OpenPolicy { activate: true, route: true })
-            }
-            None => self.open_file_request(path, None, then, display_override, target_group, OpenPolicy { activate: true, route: true }),
+            Some((file, destination)) => self.open_file_request(&file, Some(destination), then, display_override, target_group, OpenPolicy::FILE),
+            None => self.open_file_request(path, None, then, display_override, target_group, OpenPolicy::FILE),
+        }
+    }
+
+    /// A resolved GoToR target is a literal path, including any '#' in the file name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_resolved_remote_link(&mut self, path: std::path::PathBuf, destination: pdfcraft_render::RemoteDestination) {
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+            self.notify_fmt("Couldn't follow linked PDF: {reason}", &[("reason", &pdfcraft_engine::RemoteDocumentPathError::NotPdf.to_string())]);
+            return;
+        }
+        let policy = OpenPolicy { remote: true, ..OpenPolicy::FILE };
+        if let OpenOutcome::Failed(reason) = self.open_file_request(&path.to_string_lossy(), Some(destination), Vec::new(), None, None, policy) {
+            self.notify_fmt("Couldn't follow linked PDF: {reason}", &[("reason", &reason)]);
         }
     }
 
@@ -1067,7 +1118,7 @@ impl PdfCraftApp {
             if doc.is_some() || pending {
                 let outcome = if doc.is_some() { OpenOutcome::Focused } else { OpenOutcome::Pending };
                 let target = doc.map_or_else(
-                    || crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned() },
+                    || crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned(), remote: policy.remote },
                     crate::tab_windows::WindowOpenTarget::Document,
                 );
                 self.startup_superseded = true;
@@ -1140,7 +1191,7 @@ impl PdfCraftApp {
             self.window_open_requests.push(crate::tab_windows::WindowOpenRequest {
                 scope: crate::agent_scope::current(),
                 order: self.window_open_paths.next_request(),
-                target: crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned() },
+                target: crate::tab_windows::WindowOpenTarget::Pending { path: path.to_owned(), remote: policy.remote },
                 destination: after_open,
                 commands: then,
                 group: target_group,
@@ -1157,7 +1208,7 @@ impl PdfCraftApp {
             name,
             path: Some(path.to_string()),
             stamp,
-            input: open_worker::Input::Path(std::path::PathBuf::from(path)),
+            input: if policy.remote { open_worker::Input::RemotePath(path.into()) } else { open_worker::Input::Path(path.into()) },
             password: None,
             activate,
             after_open,
@@ -1183,15 +1234,17 @@ impl PdfCraftApp {
     fn accept_scoped_window_open(&mut self, ctx: &egui::Context, request: crate::tab_windows::WindowOpenRequest) {
         let doc = match request.target {
             crate::tab_windows::WindowOpenTarget::Document(doc) => doc,
-            crate::tab_windows::WindowOpenTarget::Attachment { doc, identity } => {
+            crate::tab_windows::WindowOpenTarget::Attachment { doc, identity, initial } => {
                 if let Some(index) = self.session.get(doc).and_then(|parent| parent.attachment_index(&identity)) {
-                    self.attachment_action_here(ctx, doc, index, true);
+                    let action =
+                        if initial { AttachmentAction::Initial } else { request.destination.map_or(AttachmentAction::Open, AttachmentAction::Link) };
+                    self.attachment_action_here(ctx, doc, index, action);
                 } else {
                     self.notify_tr("The attachment changed before it could be opened; select it again");
                 }
                 return;
             }
-            crate::tab_windows::WindowOpenTarget::Pending { path } => {
+            crate::tab_windows::WindowOpenTarget::Pending { path, remote } => {
                 let commands = request.commands;
                 let outcome = self.open_file_request(
                     &path,
@@ -1199,7 +1252,7 @@ impl PdfCraftApp {
                     commands.clone(),
                     request.display,
                     request.group,
-                    OpenPolicy { activate: request.activate, route: false },
+                    OpenPolicy { activate: request.activate, route: false, remote },
                 );
                 if outcome == OpenOutcome::Focused
                     && let Some(id) = self.tab_showing(&path).map(|index| self.views[index].id)
@@ -1250,7 +1303,12 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn hold_window_open(&mut self, request: crate::tab_windows::WindowOpenRequest) -> Option<crate::tab_windows::WindowOpenRequest> {
         let joining = match &request.target {
-            crate::tab_windows::WindowOpenTarget::Pending { path } => {
+            crate::tab_windows::WindowOpenTarget::Attachment { doc, identity, .. }
+                if self.join_attachment_open(*doc, identity, request.destination.as_ref()) =>
+            {
+                return None;
+            }
+            crate::tab_windows::WindowOpenTarget::Pending { path, .. } => {
                 self.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|open| same_file(open, path)))
                     || self.password_prompt.as_ref().and_then(|prompt| prompt.path.as_deref()).is_some_and(|open| same_file(open, path))
             }
@@ -1294,7 +1352,7 @@ impl PdfCraftApp {
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reopen_path(&mut self, path: &str, place: pdfcraft_render::RemoteDestination, front: bool) {
-        self.open_file_request(path, Some(place), Vec::new(), None, None, OpenPolicy { activate: front, route: true });
+        self.open_file_request(path, Some(place), Vec::new(), None, None, OpenPolicy { activate: front, ..OpenPolicy::FILE });
     }
 
     /// Apply an explicit launch layout after the command-line display overrides settle.
@@ -1474,9 +1532,4 @@ impl PdfCraftApp {
             self.active = self.views.iter().position(|v| v.id == id);
         }
     }
-}
-
-/// Whether `bytes` are a PDF: a `%PDF-` header within the first 1024 bytes, as readers accept.
-fn looks_like_pdf(bytes: &[u8]) -> bool {
-    bytes.get(..1024).unwrap_or(bytes).windows(5).any(|w| w == b"%PDF-")
 }

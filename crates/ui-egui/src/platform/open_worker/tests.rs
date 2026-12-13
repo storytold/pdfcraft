@@ -785,6 +785,102 @@ fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_bac
 }
 
 #[test]
+fn a_remote_link_joins_an_encrypted_open_and_keeps_its_destination() {
+    let mut rig = Rig::empty();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.pdf").to_string_lossy().into_owned();
+    let target = dir.path().join("linked.pdf");
+    std::fs::write(&target, encrypted_fixture()).unwrap();
+    let ctx = rig.h.ctx.clone();
+    let app = rig.h.state_mut();
+    app.open_bytes(&ctx, "source.pdf", Some(source), fixture(1)).unwrap();
+    let parent = app.active_ids().unwrap().1;
+    // The target enters the group before a trailing unrelated tab.
+    let group = app.create_tab_group("Related".into(), crate::tab_group::TabGroupColor::Blue);
+    app.add_tab_to_group(0, group);
+    app.open_bytes(&ctx, "unrelated.pdf", None, fixture(3)).unwrap();
+    let other = app.active_ids().unwrap().1;
+    app.active = Some(0);
+    app.open_path_in_group(&target.to_string_lossy(), Some((group, crate::panes::Place::Main)));
+    app.open_remote_link(parent, "linked.pdf".into(), pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top });
+    assert_eq!(app.pending_opens.len(), 1);
+    rig.release();
+    assert!(rig.password_dialog());
+    rig.enter_password("tool-password");
+    rig.release();
+    let app = rig.h.state();
+    assert_eq!(app.views.len(), 3);
+    assert_eq!(app.active, Some(1));
+    assert_eq!(app.views[1].current(), 1);
+    assert_eq!(app.views[2].id, other);
+    assert_eq!(app.views[2].current(), 0);
+    assert!(app.pending_opens.is_empty());
+}
+
+#[test]
+fn a_remote_link_still_checks_the_target_when_the_original_open_disappears() {
+    let mut rig = Rig::empty();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("folder.pdf");
+    std::fs::create_dir(&path).unwrap();
+    let source = dir.path().join("source.pdf").to_string_lossy().into_owned();
+    let ctx = rig.h.ctx.clone();
+    let app = rig.h.state_mut();
+    app.open_bytes(&ctx, "source.pdf", Some(source), fixture(1)).unwrap();
+    let parent = app.active_ids().unwrap().1;
+    app.managed_windows = true;
+    // The path is reserved in another window, which cancels before the host routes this request.
+    assert!(app.window_open_paths.reserve(&path.to_string_lossy()));
+    app.open_remote_link(parent, "folder.pdf".into(), pdfcraft_render::RemoteDestination::Default);
+    let request = app.window_open_requests.pop().unwrap();
+    app.accept_window_open(&ctx, request);
+    rig.release();
+    assert_eq!(rig.tabs(), 1);
+    assert!(rig.notice_says("not a regular file"), "the fallback still uses the linked-PDF reader");
+}
+
+#[test]
+fn a_portfolio_and_an_embedded_link_share_the_password_wait_and_live_edits() {
+    let mut rig = Rig::new();
+    let ctx = rig.h.ctx.clone();
+    let app = rig.h.state_mut();
+    let parent = app.active_ids().unwrap().1;
+    let name = "initial.pdf".to_string();
+    app.session
+        .apply(parent, pdfcraft_engine::Edit::AddAttachment { name: name.clone(), bytes: encrypted_fixture(), description: None, mime: None })
+        .unwrap();
+    let source = app.session.get(parent).unwrap().info.attachments[0].source.clone();
+    let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n".to_vec();
+    app.attachment_zones.insert(parent, zone.clone());
+    app.portfolio_initial = Some((parent, name));
+    app.present_portfolios(&ctx);
+    assert!(app.password_prompt.is_some());
+    app.submit_password(&ctx, Some("wrong-test-password".into()));
+    let destination = pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top };
+    app.open_embedded_link(&ctx, parent, source.clone(), destination);
+    assert!(app.password_prompt.is_none(), "a second request joins the password retry");
+    rig.release();
+    assert!(rig.password_dialog());
+    rig.enter_password("tool-password");
+    rig.release();
+    let app = rig.h.state_mut();
+    let (index, child) = app.active_ids().unwrap();
+    assert_eq!(app.views[index].current(), 1);
+    assert_eq!(app.attachment_zone(child), Some(zone.as_slice()));
+    app.session.apply(child, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    app.active = Some(0);
+    app.open_embedded_link(&ctx, parent, source, pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top });
+    assert_eq!(app.active_ids().unwrap().1, child);
+    assert_eq!(app.views[index].current(), 0);
+    app.active = Some(0);
+    app.attachment_action(&ctx, parent, 0, true);
+    assert_eq!(app.active_ids().unwrap().1, child);
+    assert!(app.password_prompt.is_none());
+    assert!(app.session.get(child).unwrap().dirty);
+    assert_eq!(app.views.len(), 2);
+}
+
+#[test]
 fn an_encrypted_attachment_keeps_its_origin_through_password_retries() {
     let mut rig = Rig::new();
     let ctx = rig.h.ctx.clone();

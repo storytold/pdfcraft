@@ -118,6 +118,11 @@ impl Session {
         if doc.attachment_rebase.is_none() || !doc.editor.as_ref().is_some_and(|editor| Arc::ptr_eq(editor.cos.bytes(), &editor.saved)) {
             return Ok(());
         }
+        Self::refresh_reopened(doc)
+    }
+
+    /// Once the editable graph has been replaced, the old attachment list is no longer safe to use.
+    fn refresh_reopened(doc: &mut Document) -> Result<(), EditError> {
         guard(|| Self::refresh(doc)).unwrap_or_else(|reason| Err(EditError::Reopen(reason))).inspect_err(|_| {
             doc.info.attachments.clear();
             doc.info.portfolio = None;
@@ -183,7 +188,9 @@ impl Session {
         // The changes whose exits ran are gone with the rest: skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
-        Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
+        let refreshed = Self::refresh_reopened(doc);
+        doc.retain_reverted_attachment_identities();
+        refreshed?;
         // Reverting reopens the saved file, in a fresh realm: its opening scripts run again,
         // as they do on opening it (#269).
         self.run_open_scripts(id);

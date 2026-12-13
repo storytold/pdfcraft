@@ -1020,25 +1020,47 @@ fn comment_edits_keep_attachment_slots_current_through_undo_and_redo_without_ful
     assert_eq!(take_full_refreshes(), 0, "comment history does not need a full inspection");
 }
 
+fn attachment_comment(file: &str, pages: usize) -> Edit {
+    let shape = Shape::Attachment { at: [50.0, 50.0], icon: AttachIcon::PushPin, file: file.into(), data: fixture(pages) };
+    let style = Style::default_for(&shape);
+    Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() })
+}
+
+#[test]
+fn revert_keeps_saved_attachment_identities_and_forgets_discarded_object_numbers() {
+    let (mut session, id) = session_with(1);
+    session.apply(id, attachment_comment("saved.pdf", 1)).unwrap();
+    let doc = session.get(id).unwrap();
+    let retained = doc.attachment_identity(&doc.info.attachments[0]);
+    let saved = session.save_bytes(id).unwrap();
+    session.mark_saved(id, saved, None).unwrap();
+    session.apply(id, attachment_comment("discarded.pdf", 2)).unwrap();
+    let doc = session.get(id).unwrap();
+    let discarded = doc.attachment_identity(&doc.info.attachments[1]);
+    let number = doc.info.attachments[1].object.unwrap();
+
+    session.revert(id).unwrap();
+    session.apply(id, attachment_comment("replacement.pdf", 3)).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.info.attachments[1].object, Some(number), "revert reused the object number");
+    assert_eq!(doc.attachment_index(&retained), Some(0), "the saved attachment still owns its open document");
+    assert_eq!(doc.attachment_index(&discarded), None, "opening the replacement must not focus the discarded document");
+}
+
 #[test]
 fn a_new_undo_branch_does_not_inherit_the_discarded_attachment_identity() {
     let (mut session, id) = session_with(1);
-    let add = |file: &str, pages| {
-        let shape = Shape::Attachment { at: [50.0, 50.0], icon: AttachIcon::PushPin, file: file.into(), data: fixture(pages) };
-        let style = Style::default_for(&shape);
-        Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() })
-    };
-    session.apply(id, add("first.pdf", 1)).unwrap();
+    session.apply(id, attachment_comment("first.pdf", 1)).unwrap();
     let doc = session.get(id).unwrap();
     let first = doc.attachment_identity(&doc.info.attachments[0]);
-    session.apply(id, add("second.pdf", 2)).unwrap();
+    session.apply(id, attachment_comment("second.pdf", 2)).unwrap();
     let doc = session.get(id).unwrap();
     let discarded = doc.attachment_identity(&doc.info.attachments[1]);
     let reused_object = doc.info.attachments[1].object.unwrap();
     session.undo(id).unwrap();
     // Branch before the replacement is added, without allocating a new object.
     session.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-    session.apply(id, add("replacement.pdf", 3)).unwrap();
+    session.apply(id, attachment_comment("replacement.pdf", 3)).unwrap();
     let doc = session.get(id).unwrap();
     assert_eq!(doc.info.attachments[1].object, Some(reused_object), "the new branch can reuse the discarded object number");
     assert_eq!(doc.attachment_index(&first), Some(0), "the retained attachment keeps its token");

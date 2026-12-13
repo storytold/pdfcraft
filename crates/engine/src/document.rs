@@ -744,6 +744,24 @@ impl Document {
         }
     }
 
+    /// Revert restarts the object allocator on the same saved bytes and discards both
+    /// history stacks. Keep exactly the tokens that still name a saved attachment.
+    pub(crate) fn retain_reverted_attachment_identities(&self) {
+        let mut registry = self.attachment_registry();
+        let entries = registry.entries(self.attachment_base());
+        if entries.is_empty() {
+            return;
+        }
+        let direct = self.direct_annotation_keys(&self.info.attachments);
+        let mut previous = std::mem::take(entries);
+        for attachment in &self.info.attachments {
+            let key = Self::attachment_key(attachment, &direct);
+            if let Some(token) = previous.remove(&key) {
+                entries.insert(key, token);
+            }
+        }
+    }
+
     /// Keep only namespaces that current, saved or undo/redo states can still restore.
     /// Other jobs may retain old byte Arcs; they must not keep registry entries alive.
     fn attachment_registry(&self) -> MutexGuard<'_, AttachmentIdentities> {
