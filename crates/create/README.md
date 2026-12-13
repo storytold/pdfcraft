@@ -36,8 +36,11 @@ a separate process: a private temporary folder (owner-only on Unix; the document
 `document.<ext>` there, never its own name), a fresh profile with macros disabled, untrusted
 links blocked and Writer and Calc set never to update linked content (sections, files, external
 data) on load, no console window on Windows, and a stop after `TIMEOUT` (120 s) or as soon as the
-output grows past 512 MB (the whole process tree is stopped, not only `soffice`). LibreOffice is
-found through `PDFCRAFT_SOFFICE`, the `PATH`, then the usual install folders (`libreoffice()`).
+output grows past 512 MB (the whole process tree is stopped, not only `soffice`). It runs in that
+private folder, so nothing in the caller's folder is run in its place. LibreOffice is
+found through `PDFCRAFT_SOFFICE`, which must be a full path (a relative one is an error that
+says so), the `PATH`, whose relative entries are skipped, then the usual install folders
+(`libreoffice()`; one built from a relative environment value is skipped).
 A snap-installed LibreOffice is not among those folders: its private `/tmp` cannot see the work
 folder. Where `/snap/bin` is on the `PATH` it can still be found there, so point
 `PDFCRAFT_SOFFICE` at a non-snap install if conversions fail. It takes seconds, so callers keep it

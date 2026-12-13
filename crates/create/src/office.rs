@@ -271,6 +271,18 @@ mod native {
         }
     }
 
+    /// Windows' own `taskkill`, not one the PATH or the working folder holds: under `SystemRoot`
+    /// when that is a full path. Otherwise (unset, or relative, which would name a folder under
+    /// wherever the process runs) the bare name, which `Command` looks up in the program's own
+    /// folder and the system folder before the PATH.
+    #[cfg(windows)]
+    pub(super) fn taskkill(system_root: Option<OsString>) -> PathBuf {
+        match system_root.map(PathBuf::from) {
+            Some(root) if root.is_absolute() => root.join("System32").join("taskkill.exe"),
+            _ => PathBuf::from("taskkill.exe"),
+        }
+    }
+
     /// Kill `child` and every process it started, then reap it.
     fn kill_tree(child: &mut Child) {
         #[cfg(unix)]
@@ -285,10 +297,7 @@ mod native {
         {
             use std::os::windows::process::CommandExt;
             // `/T` walks the tree from the child's id, so it runs while the child is still alive.
-            // Windows' own copy, not whatever `taskkill` the PATH finds first.
-            let taskkill = std::env::var_os("SystemRoot")
-                .map_or_else(|| PathBuf::from("taskkill.exe"), |root| PathBuf::from(root).join("System32").join("taskkill.exe"));
-            let _ = Command::new(taskkill)
+            let _ = Command::new(taskkill(std::env::var_os("SystemRoot")))
                 .args(["/T", "/F", "/PID", &child.id().to_string()])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -325,6 +334,10 @@ mod native {
         prepared.map_err(|e| failed(format!("couldn't prepare the conversion: {e}")))?;
 
         let mut command = Command::new(program);
+        // Run in the private folder, not the caller's: LibreOffice's launcher is a script that runs
+        // bare commands (`dirname`, `basename`), which a relative `PATH` entry would otherwise find
+        // in the caller's folder.
+        command.current_dir(&work.0);
         command
             .arg(format!("-env:UserInstallation={}", file_url(&profile)))
             .args(["--headless", "--invisible", "--nologo", "--norestore", "--nodefault", "--nolockcheck", "--convert-to", "pdf", "--outdir"])
@@ -503,6 +516,43 @@ mod tests {
             let program = std::env::current_exe().unwrap();
             let error = convert_with(&program, "Report.docx", DOCX_HEAD, Duration::from_secs(60)).unwrap_err();
             assert!(error.to_string().contains("LibreOffice"), "{error}");
+        }
+
+        /// The converter runs in its private folder, not the caller's, so the bare commands
+        /// LibreOffice's launcher script runs aren't found there through a relative `PATH` entry.
+        /// The stand-in writes its PDF by a path relative to where it runs.
+        #[test]
+        fn the_converter_runs_in_its_private_folder() {
+            let dir = WorkDir::new().unwrap();
+            #[cfg(windows)]
+            let program = {
+                let program = dir.0.join("soffice.cmd");
+                std::fs::write(&program, "@echo %%PDF-1.7 from the work folder> out\\document.pdf\r\n").unwrap();
+                program
+            };
+            #[cfg(unix)]
+            let program = {
+                use std::os::unix::fs::PermissionsExt;
+                let program = dir.0.join("soffice");
+                std::fs::write(&program, "#!/bin/sh\nprintf '%%PDF-1.7 from the work folder' > out/document.pdf\n").unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+                program
+            };
+            let pdf = convert_with(&program, "Report.docx", DOCX_HEAD, Duration::from_secs(60));
+            assert!(pdf.as_ref().is_ok_and(|pdf| pdf.starts_with(b"%PDF-")), "{pdf:?}");
+        }
+
+        /// `taskkill` is taken from `SystemRoot` only when that is a full path: a relative one
+        /// would name a folder under wherever the process runs.
+        #[cfg(windows)]
+        #[test]
+        fn taskkill_comes_from_a_full_system_root_only() {
+            let full = taskkill(Some(OsString::from(r"C:\Windows")));
+            assert!(full.is_absolute() && full.starts_with(r"C:\Windows"), "{full:?}");
+            for root in [Some("."), Some(r"Windows"), Some(r"\Windows"), Some(""), None] {
+                let path = taskkill(root.map(OsString::from));
+                assert_eq!(path.components().count(), 1, "{root:?} gives a bare name to look up, not a path: {path:?}");
+            }
         }
 
         #[test]
