@@ -1393,8 +1393,9 @@ impl<'a> RowSpacing<'a> {
     fn place(&mut self, row_index: usize, mut baseline: f64) -> (f64, &'a TextLine) {
         let source_row = self.sources.get(row_index).copied().flatten();
         let anchor = source_row.and_then(|j| self.run_of(j));
-        // The baseline of the source row above the source row this row starts.
-        let above = source_row.and_then(|j| self.run_of(j.checked_sub(1)?)).map(|l| l.origin.baseline);
+        // The baseline of the source row above the source row this row starts, without its rise:
+        // rows are placed on unraised baselines and each run's rise is drawn on top.
+        let above = source_row.and_then(|j| self.run_of(j.checked_sub(1)?)).map(|l| l.origin.baseline - l.rise());
         // The space this row already had above it, beyond the ordinary row step.
         let existing = source_row.map_or(0.0, |j| existing_gap(self.block, self.lines, self.row_step, j));
         let starts_paragraph =
@@ -1406,9 +1407,9 @@ impl<'a> RowSpacing<'a> {
                 // written `here - (above - previous)` so a row below unmoved rows lands exactly
                 // on its source baseline.
                 (Some(a), Some(above), Some(previous)) => {
-                    baseline = a.origin.baseline - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
+                    baseline = a.origin.baseline - a.rise() - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
                 }
-                (Some(a), _, None) => baseline = a.origin.baseline,
+                (Some(a), _, None) => baseline = a.origin.baseline - a.rise(),
                 _ => baseline -= paragraph.unwrap_or(0.0),
             }
         } else {
@@ -1742,9 +1743,9 @@ impl Origins {
     }
 }
 
-/// The baseline of source row `row`'s first run.
+/// The unraised baseline of source row `row`'s first run.
 fn source_baseline(block: &TextBlock, lines: &[TextLine], row: usize) -> Option<f64> {
-    block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.origin.baseline)
+    block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.origin.baseline - l.rise())
 }
 
 /// The ordinary step between the block's source rows: the smallest, or `fallback` for one row.
@@ -2058,7 +2059,7 @@ pub(crate) fn rewrite_styled_block(
         .filter_map(|rows| {
             let a = rows[0].first().and_then(|i| lines.get(*i))?;
             let b = rows[1].first().and_then(|i| lines.get(*i))?;
-            Some((a.origin.baseline - b.origin.baseline).abs())
+            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
         })
         .rfind(|v| *v > 0.0)
         .unwrap_or(first.size * 1.5);
@@ -2076,7 +2077,7 @@ pub(crate) fn rewrite_styled_block(
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
-    let mut baseline = first.origin.baseline;
+    let mut baseline = first.origin.baseline - first.rise();
     for (row_index, row) in rows.iter().enumerate() {
         let anchor;
         (baseline, anchor) = spacing.place(row_index, baseline);
@@ -2125,7 +2126,7 @@ pub(crate) fn rewrite_styled_block(
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
-            let (ax, ay) = back.apply(x - source.origin.x, baseline - source.origin.baseline);
+            let (ax, ay) = back.apply(x - source.origin.x, baseline - (source.origin.baseline - source.rise()));
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);

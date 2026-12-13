@@ -168,6 +168,8 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Add, rename or delete a measurement group, or move measurements into one.
+    MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).
     AddAnnotation(NewAnnotation),
     /// A custom stamp from a picture file (a PDF page or an image) on `page`. A zero-size
@@ -267,6 +269,13 @@ pub enum Edit {
         rect: Option<[f64; 4]>,
         open: Option<bool>,
     },
+    /// Change the text a highlight, underline, strikethrough or squiggly underline marks: its new
+    /// text area, a `/QuadPoints` quadrilateral per line (user space).
+    SetMarkupRange {
+        page: usize,
+        index: usize,
+        quads: Vec<[f64; 8]>,
+    },
     /// Resize a rectangle, oval or text box.
     ResizeAnnotation {
         page: usize,
@@ -363,6 +372,22 @@ pub enum Edit {
         name: String,
         pages: Vec<usize>,
     },
+    /// Copy and paste a field: a new, independent field made of copies of its widgets
+    /// `widgets` (all when empty), on `page`, moved by `offset` (user space).
+    PasteField {
+        name: String,
+        widgets: Vec<usize>,
+        page: usize,
+        offset: [f64; 2],
+    },
+    /// Copy one widget into a separately named field on a page.
+    CopyField {
+        source: String,
+        widget: usize,
+        page: usize,
+        rect: [f64; 4],
+        name: String,
+    },
     DeleteField {
         name: String,
     },
@@ -393,6 +418,12 @@ pub enum Edit {
         pages: Vec<usize>,
         settings: Hairlines,
     },
+    /// Print production ▸ Rename ink: every colour space naming spot ink `from` names `to`
+    /// instead; renaming onto an ink the file already names prints the two on one plate.
+    RenameInk {
+        from: String,
+        to: String,
+    },
     /// Edit ▸ Attach a file: a document-level attachment (`/Names /EmbeddedFiles`) under
     /// `name`, made unique; `mime` is the embedded file's `/Subtype` when known.
     AddAttachment {
@@ -409,6 +440,11 @@ pub enum Edit {
     ConvertColours {
         pages: Vec<usize>,
         settings: pdfcraft_edit::ConvertColours,
+    },
+    /// Print production ▸ Convert spots to process: the named spot inks (every spot ink when
+    /// `inks` is empty) become the CMYK their tint transforms give, across the whole document.
+    ConvertSpotsToProcess {
+        inks: Vec<String>,
     },
     /// Change or clear only `/Desc` on a document-level attachment's file specification.
     EditAttachmentDescription {
@@ -444,6 +480,11 @@ pub enum Edit {
     /// Tags panel ▸ Mark as artifact: retire a leaf tag and mark its content as an artifact.
     MarkTagArtifact {
         object: pdfcraft_cos::ObjRef,
+    },
+    /// Mark the untagged content of tagged pages as artifacts (0-based pages; empty is every
+    /// page). See [`a11y::mark_untagged_artifacts`].
+    MarkUntaggedArtifact {
+        pages: Vec<usize>,
     },
     /// A layout table as plain blocks: the table, its row groups and rows become Div tags and its
     /// cells P tags (Div when they hold tags), without their Table attributes.
@@ -556,6 +597,13 @@ pub enum Edit {
         settings: HeaderFooter,
         replace: bool,
     },
+    /// Update one header and footer: `old` (settings from `Document::header_footers`) goes from
+    /// every page it is on and `settings` is added to `pages`. Others stay.
+    UpdateHeaderFooter {
+        old: HeaderFooter,
+        pages: Vec<usize>,
+        settings: HeaderFooter,
+    },
     /// `file`: a picture from a file (an image, or a page of a PDF) instead of text.
     AddWatermark {
         pages: Vec<usize>,
@@ -574,6 +622,8 @@ pub enum Edit {
     RemoveMarks {
         kind: MarkKind,
     },
+    /// Remove every header and footer that draws Bates numbers from every page, leaving the rest.
+    RemoveBates,
     /// Edit a PDF ▸ Add content ▸ Text (`text.rect` in display space).
     AddText {
         page: usize,

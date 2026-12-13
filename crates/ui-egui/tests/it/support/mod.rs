@@ -25,6 +25,11 @@ use std::path::PathBuf;
 pub mod fixtures;
 pub mod input;
 
+/// Numeric fields follow the formatting region even when the interface language is English.
+pub fn typed_decimal(value: f64, places: usize) -> String {
+    craft_i18n::Format::new(&craft_i18n::Region::system(), craft_i18n::Digits::Locale).number_ungrouped(value, places)
+}
+
 /// Step frames until `ready` holds or 30 seconds pass, and say whether it held. For background work
 /// (a worker-thread open, page text arriving) that a test then asserts on itself: a frame count is
 /// not a time, and a busy runner may not have finished the work within one. Sleeps briefly between
@@ -145,8 +150,23 @@ pub fn app_with_clipboard(clipboard: RecordingClipboard) -> PdfCraftApp {
 /// Installs the framework runtime on a harness's context, as the app's window does, with a system
 /// that opens no OS windows and the interface fonts of English. Every harness creator calls it.
 pub fn install_runtime(ctx: &egui::Context) {
-    let spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows));
+    install_runtime_with(ctx, Arc::new(NoWindows));
+}
+
+/// Install a runtime with the supplied desktop topology.
+pub fn install_runtime_with(ctx: &egui::Context, windows: Arc<dyn craft::window::system::WindowSystem>) {
+    let spec = InstallSpec::new(ShellInfo::default(), windows);
     embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
+    pin_shell_os(ctx);
+}
+
+/// Runs every test on the same shell whatever machine runs it: Linux's key table, chords, menu layout
+/// and capabilities. Without it a macOS runner gave the tests its own shell (⌘ chords, the macOS
+/// menu layout), so tests written for the in-window menu bar and Ctrl failed there and passed on
+/// Linux and Windows. A test of another platform's behaviour sets it with
+/// `craft::ui::testing::windows::set_os` (the shell) or `ctx.set_os` (egui's OS only), as before.
+pub fn pin_shell_os(ctx: &egui::Context) {
+    craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
 }
 
 /// A clipboard backend the tests share: what the app writes is read back through the clone the test keeps.
