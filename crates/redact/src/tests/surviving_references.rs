@@ -1374,11 +1374,12 @@ fn saved(doc: &Document) -> Vec<u8> {
 }
 
 /// A reset button the mark misses runs a chain of reset actions that reset only the redacted
-/// field, each running the next one twice, the last a list of other actions (#7885). Cleaned, the
-/// chain would grow to more actions than any memory holds: the redaction is refused, and nothing
-/// changes.
+/// field, each running the next one twice, the last a list of other actions (#7885). Each dropped
+/// action is rewritten once, in place, and every entry that ran it keeps its reference: the chain
+/// still ends in the other actions, and the saved file doesn't grow with the copies a cleaned
+/// chain would otherwise multiply into.
 #[test]
-fn a_chain_of_dropped_actions_that_multiplies_refuses_the_redaction() {
+fn a_chain_of_dropped_actions_that_multiplies_stays_shared() {
     const LEVELS: u32 = 24;
     let first = 10;
     let leaf = first + LEVELS;
@@ -1393,10 +1394,129 @@ fn a_chain_of_dropped_actions_that_multiplies_refuses_the_redaction() {
     }
     let mut doc = page_with(b"", "/AcroForm << /Fields [7 0 R 8 0 R] >>", "", "/Annots [7 0 R 8 0 R]", extra);
     mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    let before = saved(&doc).len();
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    let fields = pdfcraft_forms::fields(&doc);
+    let button = fields.iter().find(|f| f.name == "reset").map(|f| f.button.clone());
+    assert_eq!(button, Some(Some(pdfcraft_forms::af::ButtonAction::Named("NextPage".into()))), "the chain still runs the other actions");
+    assert!(!full_save_holds(&doc, b"CHAINSECRETV"), "the reset actions kept the redacted field");
+    assert!(saved(&doc).len() < 2 * before, "the cleaned chain was copied into the saved file");
+}
+
+/// Whether a redaction of `doc` either refuses with a chain reason and changes nothing, or succeeds
+/// with a saved file not many times the size of the original: the cleanup must not copy what a
+/// small file names many times into every place that names it.
+fn refused_or_bounded(mut doc: Document) -> bool {
+    let before = saved(&doc);
+    match apply(&mut doc, None) {
+        Err(RedactError::Refused(reason)) => reason.contains("chain") && saved(&doc) == before,
+        Ok(_) => saved(&doc).len() < 3 * before.len(),
+        Err(_) => false,
+    }
+}
+
+/// A button the mark misses runs a reset action that resets only the redacted field, then one
+/// shared reset action (held by reference) many times over, whose own `/Next` holds a large
+/// script written in place (#7885). The shared action is rewritten once, not copied into the
+/// button's action once per entry that runs it: the redaction succeeds, and the saved file holds about
+/// one more copy of the script, not one per entry.
+#[test]
+fn a_dropped_action_many_entries_run_is_rewritten_once() {
+    let runs: String = (0..2_000).map(|_| "9 0 R ").collect();
+    let script = "x".repeat(10_000);
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R] >>",
+        "",
+        "/Annots [7 0 R 8 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (SHAREDSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [200 200 250 220] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R] /Next [{runs}] >> >>"
+            )
+            .into_bytes(),
+            format!("<< /S /ResetForm /Fields [7 0 R] /Next << /S /JavaScript /JS ({script}) >> >>").into_bytes(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    let before = saved(&doc).len();
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    assert!(!full_save_holds(&doc, b"SHAREDSECRETV"), "the reset actions kept the redacted field");
+    assert!(saved(&doc).len() < 3 * before, "the shared action was copied once per entry");
+}
+
+/// Many reset actions written in place each reset only the redacted field and then run one list
+/// held by reference, which holds a large script (#7885). Each would copy the list where it ran:
+/// past what one redaction copies, it is refused, and nothing changes.
+#[test]
+fn a_list_many_dropped_actions_run_is_not_copied_past_the_allowance() {
+    let dropped: String = (0..2_000).map(|_| "<< /S /ResetForm /Fields [7 0 R] /Next 9 0 R >> ").collect();
+    let script = "x".repeat(10_000);
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R] >>",
+        "",
+        "/Annots [7 0 R 8 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (LISTSECRETV2) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [200 200 250 220] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R] /Next [{dropped}] >> >>"
+            )
+            .into_bytes(),
+            format!("[<< /S /JavaScript /JS ({script}) >>]").into_bytes(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert!(refused_or_bounded(doc), "the shared list was copied once per action that ran it");
+}
+
+/// A button the mark misses runs a chain of reset actions, deeper than the cleanup follows, that
+/// each reset only the redacted field and end in a submit action (#7885). Cutting the chain would
+/// leave the button submitting nothing: the redaction is refused, and nothing changes.
+#[test]
+fn a_chain_of_dropped_actions_too_deep_to_follow_refuses_the_redaction() {
+    const LEVELS: u32 = 70;
+    let first = 10;
+    let mut extra = vec![
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (DEEPSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (send) /Rect [200 200 250 220] /P 3 0 R /A {first} 0 R >>").into_bytes(),
+        b"<< /S /SubmitForm /F (https://example.invalid/submit) >>".to_vec(),
+    ];
+    for n in first..first + LEVELS {
+        let next = if n + 1 == first + LEVELS { 9 } else { n + 1 };
+        extra.push(format!("<< /S /ResetForm /Fields [7 0 R] /Next {next} 0 R >>").into_bytes());
+    }
+    let mut doc = page_with(b"", "/AcroForm << /Fields [7 0 R 8 0 R] >>", "", "/Annots [7 0 R 8 0 R]", extra);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
     let before = saved(&doc);
     let refused = apply(&mut doc, None);
     assert!(matches!(&refused, Err(RedactError::Refused(reason)) if reason.contains("chain")), "{refused:?}");
     assert!(saved(&doc) == before, "a refused redaction changes nothing");
+}
+
+/// A group the form lists holds a field with a value and a kid the mark misses; that field names
+/// no `/Parent`, and its only kid lies under the mark (#7885). The form deletes the emptied field
+/// but leaves it in the group's `/Kids`: it goes all the same, its value with it, and the group
+/// keeps its other kid.
+#[test]
+fn an_emptied_field_its_group_still_lists_leaves_the_saved_file() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R] >>",
+        "",
+        "/Annots [9 0 R 10 0 R]",
+        vec![
+            b"<< /T (gp) /Kids [8 0 R 10 0 R] >>".to_vec(),
+            b"<< /FT /Tx /T (p) /V (PSECRETV) /Kids [9 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /T (d) /Parent 8 0 R /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (x) /V (XKEPTV) /Parent 7 0 R /Rect [200 200 250 220] /P 3 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"PSECRETV"), "the emptied field kept its value in the saved file");
+    assert!(full_save_holds(&doc, b"XKEPTV"), "the field the mark misses stays");
+    assert!(pdfcraft_forms::fields(&doc).iter().any(|f| f.name == "gp.x"), "the group keeps its other kid");
 }
 
 /// The reset action the redaction drops runs a list after it whose entries before the last one

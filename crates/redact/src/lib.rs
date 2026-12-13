@@ -830,10 +830,13 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // comment text and the field value included. Widgets of a removed field on other pages count,
     // and so does a field separate from its widgets (#7885).
     let gone: HashSet<ObjRef> = listed_before.difference(&listed_annotations(doc)).copied().collect();
-    // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is.
+    // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is, and
+    // so is an ancestor left with no kids, however the form still reaches it.
     let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() { HashSet::new() } else { kept_by_form(doc) };
-    let removed: HashSet<ObjRef> =
-        gone.into_iter().chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f))).collect();
+    let removed: HashSet<ObjRef> = gone
+        .into_iter()
+        .chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f) || left_without_kids(doc, *f)))
+        .collect();
     report.tags += tags::drop_object_refs(doc, &removed)?;
 
     // 3b. An XFA form mirrors its field values in the /XFA datasets packet, and a relayout
@@ -977,6 +980,14 @@ fn kept_by_form(doc: &Document) -> HashSet<ObjRef> {
         }
     }
     kept
+}
+
+/// Whether field `field` lists `/Kids` and none is left: the form deletes such an ancestor with the
+/// field below it, but one that names no `/Parent` stays in its own parent's `/Kids`, where the walk
+/// down from `/Fields` in [`kept_by_form`] still finds it and its value (#7885).
+fn left_without_kids(doc: &Document, field: ObjRef) -> bool {
+    let kids = doc.get(field).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k)));
+    kids.is_some_and(|k| k.as_array().is_some_and(Vec::is_empty))
 }
 
 /// Field `field` and the fields above it through `/Parent`, as deep as the form deletes them.

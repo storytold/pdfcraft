@@ -7,7 +7,7 @@
 //! from every object a full save would write; any other reference that still keeps a removed
 //! object refuses the redaction, naming the object that holds it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -15,14 +15,23 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use crate::RedactError;
 
 /// How deep objects written in place are followed looking for actions. A deeper action is left as
-/// it is; the check after the cleanup still finds what it keeps.
+/// it is; the check after the cleanup still finds what it keeps. A chain of dropped actions deeper
+/// than this refuses the redaction instead: cutting it would drop the actions after it.
 const MAX_DEPTH: usize = 64;
 
 /// How many actions one pass may follow and gather from the `/Next` entries of actions it drops,
-/// each `/Next` entry read counting as one more. Actions shared between chains are followed once
-/// per chain, so a small file can multiply them past any memory: past this, the redaction is
-/// refused.
+/// each `/Next` entry read counting as one more. Past this, the redaction is refused.
 const MAX_CHAINED_ACTIONS: usize = 1 << 16;
+
+/// How much one pass may copy out of the actions it drops, each object counting
+/// [`OBJECT_SIZE`] and each byte of a string, name or key one more. An indirect action it drops is
+/// rewritten once and stays shared, but the actions an array held by reference lists, or a head
+/// action held by reference, are copied into each entry that runs them: a small file can multiply
+/// them past any memory, so past this the redaction is refused.
+const MAX_COPIED: usize = 1 << 24;
+
+/// What one object counts toward [`MAX_COPIED`], about what it takes in memory.
+const OBJECT_SIZE: usize = 32;
 
 /// Drop the references form actions and fields' `/Kids` hold to `removed`, then refuse if anything
 /// else a full save would write still reaches one of them. A field whose `/Kids` held only removed
@@ -60,9 +69,10 @@ pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>) -> 
         if deleted.is_empty() {
             break;
         }
-        // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is.
+        // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is,
+        // and so is an ancestor left with no kids, however the form still reaches it.
         let in_form = crate::kept_by_form(doc);
-        for f in deleted.into_iter().filter(|f| own.contains(f) || !in_form.contains(f)) {
+        for f in deleted.into_iter().filter(|f| own.contains(f) || !in_form.contains(f) || crate::left_without_kids(doc, *f)) {
             removed.insert(f);
             emptied_fields.insert(f);
         }
@@ -91,7 +101,7 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Vec<ObjRef
     let mut order: Vec<u32> = reachable.into_iter().collect();
     order.sort_unstable();
     let removed: HashSet<u32> = removed.iter().map(|r| r.num).collect();
-    let mut cleaner = Cleaner { doc, removed: &removed, emptied: HashMap::new(), followed: Cell::new(0), over: Cell::new(false) };
+    let mut cleaner = Cleaner::new(doc, &removed);
     for &num in &order {
         if let Some(d) = doc.get(ObjRef::new(num, doc.generation(num))).as_dict()
             && cleaner.acts_on_none(d)
@@ -102,6 +112,11 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Vec<ObjRef
     let mut changed = Vec::new();
     let mut childless = Vec::new();
     for &num in &order {
+        // An emptied action is rewritten once where something runs it, or left for the check
+        // after the cleanup, which refuses what still reaches it.
+        if cleaner.emptied.contains_key(&num) {
+            continue;
+        }
         let r = ObjRef::new(num, doc.generation(num));
         let object = doc.get(r);
         if let Some(new) = cleaner.object(&object, 0) {
@@ -112,9 +127,13 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Vec<ObjRef
         }
         if cleaner.over.get() {
             return Err(RedactError::Refused(
-                "the form actions that run after the removed fields' own actions chain into more actions than one redaction follows".into(),
+                "the form actions that run after the removed fields' own actions chain into more actions, or more deeply, than one redaction follows"
+                    .into(),
             ));
         }
+    }
+    for (num, action) in cleaner.rewritten.into_inner() {
+        changed.push((ObjRef::new(num, doc.generation(num)), action));
     }
     // An object whose xref and header generations disagree is reached by either: replace it under
     // both, or a reference by the other one would read null and drop what it names.
@@ -151,42 +170,44 @@ fn refuse_kept(doc: &Document, removed: &HashSet<ObjRef>) -> Result<(), RedactEr
 
 /// Which of `targets` a full save keeps other than through the structure tree's object references
 /// (`/OBJR`): those still drawn, or held by anything else. Follows what a full save follows from the
-/// trailer, except an object reference's `/Obj`.
+/// trailer, except an object reference's `/Obj`. Each object is read in place, once.
 pub(crate) fn kept_past_tags(doc: &Document, targets: &HashSet<u32>) -> HashSet<u32> {
     let mut found = HashSet::new();
     if targets.is_empty() {
         return found;
     }
     let mut seen: HashSet<u32> = HashSet::new();
-    let mut todo: Vec<Object> = doc.trailer().iter().map(|(_, v)| v.clone()).collect();
-    while let Some(o) = todo.pop() {
-        if let Object::Ref(r) = o {
-            if !seen.insert(r.num) {
-                continue;
-            }
-            if targets.contains(&r.num) {
-                found.insert(r.num);
-            }
-            held_past_tags(&doc.get(ObjRef::new(r.num, doc.generation(r.num))), &mut todo);
-        } else {
-            held_past_tags(&o, &mut todo);
+    let mut todo: Vec<ObjRef> = Vec::new();
+    for (_, v) in doc.trailer().iter() {
+        refs_past_tags(v, &mut todo);
+    }
+    while let Some(r) = todo.pop() {
+        if !seen.insert(r.num) {
+            continue;
         }
+        if targets.contains(&r.num) {
+            found.insert(r.num);
+        }
+        refs_past_tags(&doc.get(ObjRef::new(r.num, doc.generation(r.num))), &mut todo);
     }
     found
 }
 
-/// Push what `o` holds onto `todo`, for [`kept_past_tags`]: everything but an object reference's
-/// `/Obj`, and a stream's dictionary but not its data.
-fn held_past_tags(o: &Object, todo: &mut Vec<Object>) {
-    match o {
-        Object::Ref(_) => todo.push(o.clone()),
-        Object::Array(items) => todo.extend(items.iter().cloned()),
-        Object::Dict(d) => {
-            let tag = d.name(b"Type") == Some(b"OBJR");
-            todo.extend(d.iter().filter(|(k, _)| !(tag && k.as_slice() == b"Obj")).map(|(_, v)| v.clone()));
+/// Push the references `o` holds onto `todo`, for [`kept_past_tags`]: all of them but an object
+/// reference's `/Obj`, and those of a stream's dictionary but not its data.
+fn refs_past_tags(o: &Object, todo: &mut Vec<ObjRef>) {
+    let mut inside = vec![o];
+    while let Some(o) = inside.pop() {
+        match o {
+            Object::Ref(r) => todo.push(*r),
+            Object::Array(items) => inside.extend(items.iter()),
+            Object::Dict(d) => {
+                let tag = d.name(b"Type") == Some(b"OBJR");
+                inside.extend(d.iter().filter(|(k, _)| !(tag && k.as_slice() == b"Obj")).map(|(_, v)| v));
+            }
+            Object::Stream(s) => inside.extend(s.dict.iter().map(|(_, v)| v)),
+            _ => {}
         }
-        Object::Stream(s) => todo.extend(s.dict.iter().map(|(_, v)| v.clone())),
-        _ => {}
     }
 }
 
@@ -198,13 +219,39 @@ struct Cleaner<'a> {
     removed: &'a HashSet<u32>,
     /// Indirect actions that reset or submit only removed fields, by number, with their `/Next`.
     emptied: HashMap<u32, Option<Object>>,
+    /// What each of those runs in its place, worked out once ([`Self::stand_in`]): nothing, or a
+    /// reference, to the one action it runs or to itself rewritten as the actions it runs.
+    stand_ins: RefCell<HashMap<u32, Option<Object>>>,
+    /// The emptied actions rewritten in place, written over them after the pass: every entry that
+    /// ran one keeps its reference, so it stays shared.
+    rewritten: RefCell<HashMap<u32, Object>>,
+    /// The emptied actions whose stand-in is being worked out: a chain that comes back to one of
+    /// them ends there.
+    working: RefCell<HashSet<u32>>,
     /// Actions gathered and `/Next` entries read so far (see [`MAX_CHAINED_ACTIONS`]).
     followed: Cell<usize>,
-    /// Whether that passed [`MAX_CHAINED_ACTIONS`]: the pass stops gathering and refuses.
+    /// How much has been copied so far (see [`MAX_COPIED`]).
+    copied: Cell<usize>,
+    /// Whether a limit was passed: [`MAX_CHAINED_ACTIONS`], [`MAX_COPIED`], or a chain of dropped
+    /// actions deeper than [`MAX_DEPTH`]. The pass stops gathering and refuses.
     over: Cell<bool>,
 }
 
-impl Cleaner<'_> {
+impl<'a> Cleaner<'a> {
+    fn new(doc: &'a Document, removed: &'a HashSet<u32>) -> Self {
+        Self {
+            doc,
+            removed,
+            emptied: HashMap::new(),
+            stand_ins: RefCell::default(),
+            rewritten: RefCell::default(),
+            working: RefCell::default(),
+            followed: Cell::new(0),
+            copied: Cell::new(0),
+            over: Cell::new(false),
+        }
+    }
+
     fn gone(&self, o: &Object) -> bool {
         o.as_ref().is_some_and(|r| self.removed.contains(&r.num))
     }
@@ -216,6 +263,36 @@ impl Cleaner<'_> {
         self.followed.set(total);
         if total > MAX_CHAINED_ACTIONS {
             self.over.set(true);
+        }
+        !self.over.get()
+    }
+
+    /// Count a copy of `items` and everything written in place inside them toward [`MAX_COPIED`]:
+    /// whether that is still within it. Stops reading once it isn't.
+    fn charge_copy<'o>(&self, items: impl IntoIterator<Item = &'o Object>) -> bool {
+        let mut todo: Vec<&Object> = items.into_iter().collect();
+        while let Some(o) = todo.pop() {
+            if self.over.get() {
+                break;
+            }
+            let bytes = match o {
+                Object::String(s) => s.bytes.len(),
+                Object::Name(n) => n.len(),
+                Object::Array(items) => {
+                    todo.extend(items.iter());
+                    0
+                }
+                Object::Dict(d) => {
+                    todo.extend(d.iter().map(|(_, v)| v));
+                    d.iter().map(|(k, _)| k.len()).sum()
+                }
+                _ => 0,
+            };
+            let total = self.copied.get().saturating_add(OBJECT_SIZE).saturating_add(bytes);
+            self.copied.set(total);
+            if total > MAX_COPIED {
+                self.over.set(true);
+            }
         }
         !self.over.get()
     }
@@ -239,10 +316,9 @@ impl Cleaner<'_> {
         let mut changed = false;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            if let Some(next) = self.emptied_next(item) {
+            if let Some(gathered) = self.replaced(item, depth) {
                 changed = true;
-                let gathered = self.successors(next.as_ref(), depth + 1);
-                if !self.charge(gathered.len()) {
+                if self.over.get() {
                     break;
                 }
                 out.extend(gathered);
@@ -278,8 +354,7 @@ impl Cleaner<'_> {
             if lists.contains(&key.as_slice()) {
                 continue;
             }
-            if let Some(next) = self.emptied_next(value) {
-                let actions = self.successors(next.as_ref(), depth + 1);
+            if let Some(actions) = self.replaced(value, depth) {
                 let out = out.get_or_insert_with(|| d.clone());
                 if key.as_slice() == b"Next" && actions.len() > 1 {
                     out.set(key.clone(), Object::Array(actions));
@@ -326,29 +401,92 @@ impl Cleaner<'_> {
         !entries.is_empty() && entries.iter().all(|e| self.gone(e))
     }
 
-    /// For an action that [`Self::acts_on_none`], held in place or by reference, its `/Next`.
-    fn emptied_next(&self, o: &Object) -> Option<Option<Object>> {
+    /// For an action that [`Self::acts_on_none`], held in place or by reference, the actions that
+    /// run in its place; `None` for anything else, and for an indirect one rewritten in place,
+    /// whose references stay as they are.
+    fn replaced(&self, o: &Object, depth: usize) -> Option<Vec<Object>> {
         match o {
-            Object::Ref(r) => self.emptied.get(&r.num).cloned(),
-            Object::Dict(d) if self.acts_on_none(d) => Some(d.get(b"Next").cloned()),
+            Object::Ref(r) if self.emptied.contains_key(&r.num) => match self.stand_in(r.num, depth) {
+                Some(same) if same == *o => None,
+                stand_in => Some(stand_in.into_iter().collect()),
+            },
+            Object::Dict(d) if self.acts_on_none(d) => {
+                let gathered = self.successors(d.get(b"Next"), depth + 1);
+                self.charge(gathered.len());
+                Some(gathered)
+            }
             _ => None,
         }
     }
 
+    /// What indirect action `num`, which [`Self::acts_on_none`], runs in its place, worked out once
+    /// however many entries run it: nothing, the one action it runs (by reference), or a reference
+    /// to itself, rewritten as the actions it runs. Copying those into every entry instead would let
+    /// a small file that runs one action from many places fill any memory.
+    fn stand_in(&self, num: u32, depth: usize) -> Option<Object> {
+        let known = self.stand_ins.borrow().get(&num).cloned();
+        if let Some(known) = known {
+            return known;
+        }
+        // A chain that comes back to an action it is still inside ends there.
+        if !self.working.borrow_mut().insert(num) {
+            return None;
+        }
+        let next = self.emptied.get(&num).and_then(Option::as_ref);
+        let actions = self.successors(next, depth + 1);
+        self.charge(actions.len());
+        let stand_in = match self.one_action(actions, depth) {
+            Some(Object::Ref(r)) => Some(Object::Ref(r)),
+            Some(action) => {
+                self.rewritten.borrow_mut().insert(num, action);
+                Some(Object::Ref(ObjRef::new(num, self.doc.generation(num))))
+            }
+            None => None,
+        };
+        self.working.borrow_mut().remove(&num);
+        self.stand_ins.borrow_mut().insert(num, stand_in.clone());
+        stand_in
+    }
+
     /// The actions a `/Next` entry runs, cleaned as [`Self::actions`] cleans them.
-    /// Every entry read and every action gathered is charged to [`MAX_CHAINED_ACTIONS`]; past it
-    /// nothing more is gathered, and the pass refuses.
+    /// Every entry read is charged to [`MAX_CHAINED_ACTIONS`] and every copy to [`MAX_COPIED`]; past
+    /// either, or deeper than [`MAX_DEPTH`], nothing more is gathered and the pass refuses: cutting
+    /// the chain would drop the actions after it.
     fn successors(&self, next: Option<&Object>, depth: usize) -> Vec<Object> {
-        let Some(next) = next.filter(|_| depth <= MAX_DEPTH) else { return Vec::new() };
+        let Some(next) = next else { return Vec::new() };
+        if depth > MAX_DEPTH {
+            self.over.set(true);
+            return Vec::new();
+        }
         if !self.charge(1) {
             return Vec::new();
         }
         let items = match &*self.doc.resolve(next) {
-            Object::Array(items) if self.charge(items.len()) => items.clone(),
+            Object::Array(items) if self.charge(items.len()) && self.charge_copy(items) => items.clone(),
             Object::Array(_) => return Vec::new(),
+            _ if !self.charge_copy([next]) => return Vec::new(),
             _ => vec![next.clone()],
         };
         self.actions(&items, depth).unwrap_or(items)
+    }
+
+    /// Whether `a` is a dictionary or refers to one, as this pass leaves it.
+    fn is_dict(&self, a: &Object) -> bool {
+        match a.as_ref().and_then(|r| self.rewritten.borrow().get(&r.num).map(|o| o.as_dict().is_some())) {
+            Some(rewritten) => rewritten,
+            None => self.doc.resolve(a).as_dict().is_some(),
+        }
+    }
+
+    /// The dictionary `a` is or refers to, as this pass leaves it: an emptied action it rewrote
+    /// reads as rewritten.
+    fn dict_of(&self, a: &Object) -> Option<Dict> {
+        if let Some(r) = a.as_ref()
+            && let Some(rewritten) = self.rewritten.borrow().get(&r.num)
+        {
+            return rewritten.as_dict().cloned();
+        }
+        self.doc.resolve(a).as_dict().cloned()
     }
 
     /// One action that runs `actions` in order, for an entry that holds one action (`/A`, an `/AA`
@@ -356,17 +494,22 @@ impl Cleaner<'_> {
     /// comes before it isn't an action and goes; the last entry stands alone whatever it is.
     fn one_action(&self, mut actions: Vec<Object>, depth: usize) -> Option<Object> {
         let last = actions.len().checked_sub(1)?;
-        let at = actions.iter().position(|a| self.doc.resolve(a).as_dict().is_some()).unwrap_or(last);
+        let at = actions.iter().position(|a| self.is_dict(a)).unwrap_or(last);
         let rest = actions.split_off(at + 1);
         let first = actions.pop()?;
         if rest.is_empty() {
             return Some(first);
         }
-        let head = self.doc.resolve(&first).as_dict().cloned()?;
+        let head = self.dict_of(&first)?;
+        // A head held by reference is copied here, and so is a `/Next` list it holds by reference.
+        if first.as_ref().is_some() && !self.charge_copy(head.iter().map(|(_, v)| v)) {
+            return None;
+        }
         let mut head = self.dict(&head, depth + 1).unwrap_or(head);
         let mut next = match head.get(b"Next") {
             Some(n) => match &*self.doc.resolve(n) {
-                Object::Array(items) => items.clone(),
+                Object::Array(items) if n.as_ref().is_none() || self.charge_copy(items) => items.clone(),
+                Object::Array(_) => return None,
                 _ => vec![n.clone()],
             },
             None => Vec::new(),
