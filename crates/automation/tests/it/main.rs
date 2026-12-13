@@ -2,6 +2,7 @@
 
 mod action_failures;
 mod attachment_key;
+mod attachment_mime;
 mod automation;
 mod automation_roots;
 mod backdrop;
@@ -9,6 +10,7 @@ mod batch;
 mod batch_failures;
 mod batch_secrets;
 mod button_caption;
+mod doc_info_boxes;
 mod document_actions;
 mod find_text;
 mod form_bulk;

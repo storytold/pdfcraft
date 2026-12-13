@@ -40,7 +40,8 @@ pub struct FieldChange {
     /// Optional exact object target for malformed forms with duplicate field names.
     pub object: Option<ObjRef>,
     pub value: Option<Vec<String>>,
-    /// This value came from a Calculate script; redraw it through the field's Format script.
+    /// This value came from a Calculate script or a `field.value` assignment; redraw it through
+    /// the field's Format script.
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,

@@ -177,14 +177,16 @@ pub(crate) struct PageTool<'a> {
 /// session by [`apply`](Self::apply).
 #[derive(Default)]
 pub(crate) struct ToolFinish {
-    /// The running tool is done and the app goes back to the Select tool (a stamp placed, a crop committed).
+    /// The running tool is done and the app goes back to the Select tool (a stamp placed, a crop rectangle drawn).
     pub(crate) back_to_select: bool,
     /// A Snapshot area drawn: (page, view-space rect).
     pub(crate) snapshot: Option<(usize, [f32; 4])>,
     /// The Crop tool's double click: open Set Page Boxes on that page.
     pub(crate) open_boxes: Option<usize>,
-    /// The Crop tool's drawn rectangle, which the page body turns into the crop edit.
-    pub(crate) crop: Option<CropResult>,
+    /// The Crop tool's drawn rectangle, as [`apply`](Self::apply) leaves it: its page and the rectangle in that page's
+    /// user space. Set Page Boxes opens seeded from it; nothing is cropped before OK (#5695).
+    pub(crate) drawn_crop: Option<(usize, [f64; 4])>,
+    crop: Option<CropResult>,
     /// Fill & Sign asked for a signature (`false`) or initials (`true`) before it can place one.
     pub(crate) open_signature: Option<bool>,
     /// Fill & Sign refused a click, and why.
@@ -512,10 +514,8 @@ impl ToolFinish {
         if let Some(edit) = self.edit.take() {
             session.pending_edit = Some(edit);
         }
-        if let Some(done) = self.crop.take()
-            && let Some(edit) = super::crop::crop_edit(cx.info, &done)
-        {
-            session.pending_edit = Some(edit);
+        if let Some(done) = self.crop.take() {
+            self.drawn_crop = super::crop::crop_rect(cx.info, &done);
         }
         if let Some(page) = self.camera_page.take()
             && let Some(placed) = cx.pages.iter().find(|placed| placed.page == page)
