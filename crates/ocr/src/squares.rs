@@ -475,28 +475,28 @@ impl Page<'_> {
         // ragged edge (see the module doc). The sides are the shape's width: the bottom stroke is measured across
         // them, and the paper beside the square from them.
         let between = y + thick + 1..(y + side).saturating_sub(thick + 1);
-        let left_edge = between
-            .clone()
-            .filter_map(|row| {
-                let start = (x0..=x0 + RAGGED).find(|&x| self.ink(x, row))?;
-                Some((start.saturating_sub(RAGGED)..start).rev().take_while(|&x| self.ink(x, row)).last().unwrap_or(start))
-            })
-            .min()
-            .unwrap_or(x0);
-        let right_edge = between
-            .filter_map(|row| {
-                let start = (x1.saturating_sub(RAGGED + 1)..x1).rev().find(|&x| self.ink(x, row))?;
-                Some((start + 1..start + 1 + RAGGED).take_while(|&x| self.ink(x, row)).last().unwrap_or(start) + 1)
-            })
-            .max()
-            .unwrap_or(x1);
+        let left_edge_on = |row: usize| {
+            let start = (x0..=x0 + RAGGED).find(|&x| self.ink(x, row))?;
+            Some((start.saturating_sub(RAGGED)..start).rev().take_while(|&x| self.ink(x, row)).last().unwrap_or(start))
+        };
+        let right_edge_on = |row: usize| {
+            let start = (x1.saturating_sub(RAGGED + 1)..x1).rev().find(|&x| self.ink(x, row))?;
+            Some((start + 1..start + 1 + RAGGED).take_while(|&x| self.ink(x, row)).last().unwrap_or(start) + 1)
+        };
+        let left_edge = between.clone().filter_map(left_edge_on).min().unwrap_or(x0);
+        let right_edge = between.filter_map(right_edge_on).max().unwrap_or(x1);
         let span = right_edge - left_edge;
         // The sides are strokes, not the edges of a filled area or a letter's bowl: as thin
-        // as the top, and the ink between them is paper for the most part.
+        // as the top, and the ink between them is paper for the most part. Each side's
+        // thickness is the ink running inward along the middle row from that row's own edge,
+        // or from the ragged margin outward of it where the edge's reach stopped short of the
+        // ink. The widest edge stands outward of the row's own where another row bulges, and
+        // probes from there landed on paper and counted nothing (eliets2 on #9600).
         let mid = y + side / 2;
         let inset = |x: usize, step: isize| (0..=RAGGED).map(move |k| x.checked_add_signed(step * k as isize)).map(Option::unwrap_or_default);
-        let left_thick = inset(left_edge, -1).map(|x| self.ink_right(x, mid, cap)).max()?;
-        let right_stroke = inset(right_edge - 1, 1).map(|x| (0..cap).take_while(|&k| x >= k && self.ink(x - k, mid)).count()).max()?;
+        let left_thick = inset(left_edge_on(mid).unwrap_or(left_edge), -1).map(|x| self.ink_right(x, mid, cap)).max()?;
+        let right_stroke =
+            inset(right_edge_on(mid).unwrap_or(right_edge) - 1, 1).map(|x| (0..cap).take_while(|&k| x >= k && self.ink(x - k, mid)).count()).max()?;
         if left_thick > limits.max_thick || right_stroke > limits.max_thick {
             return None;
         }
@@ -924,6 +924,37 @@ mod tests {
         let out = (e.pixels, 200, 100);
         assert_eq!(ink_in(&out, 10, 20, 56, 70), 0, "the checkbox and its cross");
         assert_eq!(ink_in(&out, 56, 20, 70, 70), 104, "the label's stem");
+    }
+
+    /// A side's thickness is measured on the middle row from that row's own edge (eliets2 on
+    /// #9600): the widest edge over all rows stands outward of it where another row bulges on
+    /// a scan, and probes stepping outward from there landed on paper and counted nothing, so
+    /// a hollow shape with sides too thick passed for a checkbox once a side had a ragged pixel.
+    /// The sides are a pixel over the limit, so they lie within the frame's rim (`thick` +
+    /// [`RAGGED`]) and the thickness check alone must tell them (a thicker side is deep ink,
+    /// which `frames_a_glyph` rejects on its own); the fixture is drawn beside 12 px words to
+    /// keep it small, a 10 to 24 px box with a 3 px stroke.
+    #[test]
+    fn thick_sides_are_told_from_a_ragged_edge() {
+        // A 20 px hollow shape, 3 px top and bottom, 4 px sides: no checkbox, with straight
+        // sides and with a pixel bulging out of each side on a row of its own.
+        let word = 12.0;
+        let mut img = page(60, 60, 255);
+        fill(&mut img, 20, 20, 20, 3, 0);
+        fill(&mut img, 20, 37, 20, 3, 0);
+        fill(&mut img, 20, 20, 4, 20, 0);
+        fill(&mut img, 36, 20, 4, 20, 0);
+        assert!(erase_squares(&img.0, 60, 60, 1, word).is_none(), "straight thick sides");
+        fill(&mut img, 19, 26, 1, 1, 0);
+        fill(&mut img, 40, 34, 1, 1, 0);
+        assert!(erase_squares(&img.0, 60, 60, 1, word).is_none(), "thick sides with a ragged pixel each");
+        // A checkbox with the same ragged pixels is still erased, the pixels with it.
+        let mut img = page(60, 60, 255);
+        hollow(&mut img, 20, 20, 20, 2);
+        fill(&mut img, 19, 26, 1, 1, 0);
+        fill(&mut img, 40, 34, 1, 1, 0);
+        let out = erased(&img, word).expect("the ragged checkbox is erased");
+        assert_eq!(ink_in(&out, 10, 10, 50, 50), 0);
     }
 
     #[test]
