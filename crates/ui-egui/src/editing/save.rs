@@ -443,6 +443,11 @@ impl PdfCraftApp {
     ) {
         let Some(position) = self.hosted_saves.iter().position(|save| save.view == index) else { return };
         let save = self.hosted_saves.remove(position);
+        // A tab discarded while its Save waited (Don't save) has no document to mark: the answer
+        // ends there.
+        if self.session.get(save.id).is_none() {
+            return;
+        }
         let published = self.views.get(index).and_then(|view| view.hosted.as_ref()).is_some_and(pdfcraft_collab_adapter::HostedReplica::published);
         let id = save.id;
         let finish = |app: &mut Self, bytes: Vec<u8>| app.finish_save(ctx, id, Arc::new(bytes), None);

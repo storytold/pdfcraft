@@ -922,3 +922,35 @@ the existing `save_writes_an_incremental_update_and_clears_dirty`.
 Next: a cadence for a queued hosted publication (the daemon's `spawn_publication_retries` has no
 window counterpart yet; today the next Save retries it), then the pin move when `craft-libs#8139`
 lands (still OPEN).
+
+## Increment 1.27: the hosted room runs on its own worker (2026-12-13)
+
+`crates/collab-adapter/src/worker.rs` takes the whole hosted loop — socket, journal, commit lock and
+publication queue — off the window's thread. `RoomWorker::spawn` moves a `HostedRoom` onto a
+thread; the window sends `RoomCommand::Submit`/`Commit`/`Publish` and reads `RoomUpdate`s back on a
+later frame, so no frame serves the socket and no click waits for a cabinet. A submission is a
+channel send applied to the worker's replica in the order the window made it; the host's accepted
+change is broadcast by the worker, exactly as 1.25 did on the window's thread. `HostedReplica`
+keeps the window's copy of the document, applies each edit at once and reads the room's reports in
+`pump`; `request_commit` queues the Save and returns, and `finish_hosted_save` (`app.rs`,
+`editing/save.rs`) runs the pending save's continuation when `Committed {version, etag}`,
+`Idle` or `Refused` arrives — a refusal/failure is a notice, the document stays dirty and nothing is
+written beside the cabinet's copy. `version`/`pending`/`published`/`conflict`/`poisoned` come from
+`RoomStatus`, sent only when it changed; `HostedRoom::commit_now` now also restarts the publication
+retry cadence after a refused attempt, so a down cabinet is asked every 5 s instead of every tick.
+The 1.13 cabinet contract (`Cabinet`/`SessionSave`) and the single-user path are unchanged, and
+`collab` stays off by default.
+
+Tests: adapter 112/112 (new: a slow cabinet answers while the window keeps drawing — `request_commit`
+returns in under 200 ms, the receipt arrives on a later tick; a queued publication is republished by
+the room; the existing 1.25/1.26 cases now drive the room through the worker); ui-egui `it` with
+`--features collab` 1738/1738 (9 ignored), where a hosted Save returns before the cabinet answers
+and the document is marked saved only when the receipt arrives.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`): fmt and `metadata --locked`
+clean, adapter clippy `-D warnings`, ui-egui clippy with `collab`, wasm32 adapter check, `cargo
+xtask layers` 40 crates OK. Drift `origin/main` 53 commits merged; `.github` and the `bd573ed6` pin
+untouched.
+
+Next: the page bridge (`BridgeHost`) under the worker — the browser half — and the pin move when
+`craft-libs#8139` lands.
