@@ -81,11 +81,15 @@ impl Automation {
                 "ocrs" => settings.engine = EngineChoice::Ocrs,
                 "tesseract" => settings.engine = EngineChoice::Tesseract,
                 "auto" | "automatic" | "ensemble" => settings.engine = EngineChoice::Auto,
-                _ => model = Some(addon_name(e)?),
+                _ => {
+                    model = Some(addon_name(e).map_err(|c| {
+                        ToolError::InvalidArgs(format!("unsupported engine {e:?}: not ocrs, tesseract or auto, and not an add-on name ({c})"))
+                    })?)
+                }
             }
         }
         if let Some(m) = a.opt_str("model")? {
-            let m = addon_name(m)?;
+            let m = addon_name(m).map_err(|c| ToolError::InvalidArgs(format!("model {m:?} is not an add-on name ({c})")))?;
             if let Some(other) = model.as_ref().filter(|n| **n != m) {
                 return Err(ToolError::InvalidArgs(format!("engine names the add-on {other:?} but model names {m:?}")));
             }
@@ -99,10 +103,9 @@ impl Automation {
     }
 }
 
-/// An add-on name, as a manifest's `name` must be.
-fn addon_name(name: &str) -> Result<String> {
-    addon_manifest::checked_name(name.trim())
-        .map_err(|e| ToolError::InvalidArgs(format!("unsupported engine {name:?}: not ocrs, tesseract or auto, and not an add-on name ({e})")))
+/// An add-on name, as a manifest's `name` must be; the error is why it is not one.
+fn addon_name(name: &str) -> std::result::Result<String, String> {
+    addon_manifest::checked_name(name.trim()).map_err(|e| e.to_string())
 }
 
 /// `language` as a normalised set, every code one the chosen built-in engine reads.

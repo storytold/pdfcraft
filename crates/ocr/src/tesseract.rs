@@ -67,6 +67,17 @@ pub fn language_code(code: &str) -> &'static str {
     LANGUAGE_CODES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or("eng")
 }
 
+/// Whether Tesseract reads every code of a settings language as it is named: each code, of a
+/// set or alone, is allow-listed, none falling back to English.
+#[must_use]
+pub fn reads_language(language: &str) -> bool {
+    if crate::languages::is_set(language) {
+        return language_arg(language).is_ok();
+    }
+    let c = language.trim().to_ascii_lowercase();
+    LANGUAGE_CODES.iter().any(|(k, _)| *k == c)
+}
+
 /// The `-l` value for a settings language. One code maps as [`language_code`] does. A set
 /// (`en+fr`, see [`crate::languages`]) maps every code, refuses one that is not allow-listed
 /// rather than reading without it, and joins the Tesseract codes with `+`.

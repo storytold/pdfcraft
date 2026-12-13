@@ -561,8 +561,27 @@ pub fn recognizers_within(
         return built_in_recognizers(settings);
     };
     let primary = engines::addon_recognizer(settings, roots, name, allowed)?;
-    let secondary = if settings.engine == EngineChoice::Auto { tesseract_engine(configured_tesseract(settings).as_deref()) } else { None };
+    // A second engine never stands in for the add-on's language: Tesseract joins only when it
+    // reads every requested code as named, not as English.
+    let secondary = if second_engine_joins(settings) { tesseract_engine(configured_tesseract(settings).as_deref()) } else { None };
     Ok(Recognizers { primary, secondary })
+}
+
+/// Whether Tesseract is attached beside a named add-on: only on "automatic", and only when it
+/// reads every requested language as named.
+fn second_engine_joins(settings: &OcrSettings) -> bool {
+    settings.engine == EngineChoice::Auto && tesseract_reads(&settings.language)
+}
+
+/// Whether Tesseract reads `language` as named (the web build has no Tesseract).
+#[cfg(not(target_arch = "wasm32"))]
+fn tesseract_reads(language: &str) -> bool {
+    pdfcraft_ocr::tesseract::reads_language(language)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tesseract_reads(_language: &str) -> bool {
+    false
 }
 
 fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
@@ -1772,6 +1791,20 @@ mod tests {
         let wants = OcrSettings { engine: EngineChoice::Tesseract, tesseract_path: Some(program), ..Default::default() };
         let _ = recognizers(&wants);
         assert!(marker.exists(), "a tesseract job probes its program");
+    }
+
+    /// Beside a named add-on, "automatic" brings Tesseract along only for a language it reads as
+    /// named: a code it does not list (`pl`, `deu`, `pt-br`), alone or in a set, would be read as
+    /// English and mixed into the add-on's text.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tesseract_joins_an_addon_only_for_languages_it_reads_as_named() {
+        let with = |engine, language: &str| second_engine_joins(&OcrSettings { engine, language: language.into(), ..Default::default() });
+        assert!(with(EngineChoice::Auto, "en") && with(EngineChoice::Auto, "en+fr"));
+        for unread in ["pl", "deu", "pt-br", "pl+en", "en+deu"] {
+            assert!(!with(EngineChoice::Auto, unread), "{unread}");
+        }
+        assert!(!with(EngineChoice::Ocrs, "en"), "a named engine never takes a second");
     }
 
     /// A fake engine for the batch skip logic: reads one confident word from anything, counts
