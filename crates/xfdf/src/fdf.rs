@@ -351,11 +351,71 @@ const MAX_FDF_IMPORT_VALUES: usize = 1_000_000;
 pub(crate) struct ImportBudget {
     values: usize,
     bytes: usize,
+    /// What the import may still decode to measure embedded files (the data is dropped as soon
+    /// as it is counted), over all of its comments. Each file is measured once: the report names
+    /// a file once over the whole import ([`CopiedFiles`]).
+    measure: usize,
+}
+
+/// At most this much embedded-file data is decoded, over a whole import, to say how big a file is.
+const MAX_MEASURED_BYTES: usize = 16 * 1024 * 1024;
+
+/// Whether measuring may decode `stream`: every filter it names is a general-purpose one (ISO
+/// 32000-2 §7.4.1, Table 6). An image codec, a name it doesn't know, or a `/Filter` that is not a
+/// name or an array of names is not decoded, so it spends none of the allowance.
+fn measurable(stream: &pdfcraft_cos::Stream) -> bool {
+    let general = |n: &[u8]| {
+        matches!(
+            n,
+            b"FlateDecode"
+                | b"Fl"
+                | b"LZWDecode"
+                | b"LZW"
+                | b"ASCIIHexDecode"
+                | b"AHx"
+                | b"ASCII85Decode"
+                | b"A85"
+                | b"RunLengthDecode"
+                | b"RL"
+                | b"Crypt"
+        )
+    };
+    match stream.dict.get(b"Filter") {
+        None | Some(Object::Null) => true,
+        Some(Object::Name(n)) => general(n),
+        Some(Object::Array(a)) => a.iter().all(|f| f.as_name().is_some_and(general)),
+        Some(_) => false,
+    }
 }
 
 impl ImportBudget {
+    /// The decoded length of `stream`, measured within what is left of the allowance (the data is
+    /// dropped at once), or `None` when it can't be: a filter measuring doesn't decode
+    /// ([`measurable`]; nothing is spent), damaged data, or too much for the allowance. The
+    /// allowance pays for the stream's stored length first, so the input is bounded as well as the
+    /// output (a stream too long for what is left is not decoded). A decoding that fails spends
+    /// what is left: the decoder doesn't say how far it got, so a stream that expands past the
+    /// allowance costs no more than one that decodes.
+    fn measure(&mut self, stream: &pdfcraft_cos::Stream) -> Option<usize> {
+        if !measurable(stream) {
+            return None;
+        }
+        let left = self.measure.checked_sub(stream.raw.len()).filter(|left| *left > 0)?;
+        self.measure = left;
+        match stream.decoded_strict_within(left) {
+            Ok(data) => {
+                self.measure = left.saturating_sub(data.len());
+                Some(data.len())
+            }
+            Err(_) => {
+                self.measure = 0;
+                None
+            }
+        }
+    }
+
     pub(crate) fn new() -> Self {
-        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES }
+        Self { values: MAX_FDF_IMPORT_VALUES, bytes: MAX_FDF_BYTES, measure: MAX_MEASURED_BYTES }
     }
 
     fn spend(&mut self, values: usize, bytes: usize) -> Result<(), DataError> {
@@ -373,10 +433,105 @@ impl ImportBudget {
 }
 
 /// Where [`deep`] copies to: the document, and the streams already copied into it (by their
-/// reference in the FDF), so a stream two comments share is copied once.
+/// reference in the FDF), so a stream two comments share is copied once. `files` notes the
+/// embedded files the copy brought in, for the report.
 struct DeepTarget<'a> {
     doc: &'a mut Document,
     streams: HashMap<ObjRef, ObjRef>,
+    files: CopiedFiles,
+}
+
+/// The embedded files the import's copies brought into the document, each a stream `deep` copied
+/// (by its reference in the document). The current comment's files are `pending` until it is
+/// placed ([`CopiedFiles::commit`]) or left out ([`CopiedFiles::discard`]). A file is reported
+/// once over the whole import, with the first placed comment that holds it, and only the first
+/// [`MAX_LISTED_FILES`] of the import keep their names (cut to [`MAX_NAME_CHARS`]): the rest are
+/// counted. Only that is kept, not the file specifications, so what the report holds stays small
+/// whatever inline data a comment carries and however often the file repeats a comment.
+#[derive(Default)]
+struct CopiedFiles {
+    /// The current comment's files not reported yet, each with its name while the import's list
+    /// has room.
+    pending: Vec<(ObjRef, Option<String>)>,
+    pending_seen: HashSet<ObjRef>,
+    pending_named: usize,
+    /// Every file reported so far.
+    reported: HashSet<ObjRef>,
+    /// How many of them were listed by name.
+    listed: usize,
+}
+
+impl CopiedFiles {
+    fn note(&mut self, stream: ObjRef, name: impl FnOnce() -> String) {
+        if self.reported.contains(&stream) || !self.pending_seen.insert(stream) {
+            return;
+        }
+        let name = (self.listed + self.pending_named < MAX_LISTED_FILES).then(|| cut_name(name()));
+        self.pending_named += usize::from(name.is_some());
+        self.pending.push((stream, name));
+    }
+
+    /// The current comment was placed: its files are reported. Gives those listed by name, and
+    /// how many more there are.
+    fn commit(&mut self) -> (Vec<(String, ObjRef)>, usize) {
+        let mut named = Vec::new();
+        let mut unlisted = 0;
+        for (stream, name) in self.pending.drain(..) {
+            self.reported.insert(stream);
+            match name {
+                Some(name) => named.push((name, stream)),
+                None => unlisted += 1,
+            }
+        }
+        self.listed += named.len();
+        self.pending_seen.clear();
+        self.pending_named = 0;
+        (named, unlisted)
+    }
+
+    /// The current comment was left out: none of its files is reported for it.
+    fn discard(&mut self) {
+        self.pending.clear();
+        self.pending_seen.clear();
+        self.pending_named = 0;
+    }
+
+    /// Note the embedded files of `spec`, a dictionary as [`deep`] copied it: the streams of its
+    /// `/EF` (named by the specification's `/UF` or `/F`) and of its related-files arrays (`/RF`,
+    /// each stream named by the string before it, ISO 32000-2 §7.11.4.2). In a copy, a reference
+    /// is always a stream that was copied (other objects are copied in place, and a page or a
+    /// cycle becomes null), so an entry `deep` dropped is not reported; the names are read as
+    /// held, since a reference in the copy points into the document, not the FDF.
+    fn note_spec(&mut self, spec: &Dict) {
+        let text = |o: &Object| match o {
+            Object::String(s) => Some(s.to_text()),
+            Object::Name(n) => Some(pdfcraft_forms::name_text(n)),
+            _ => None,
+        };
+        let spec_name = || spec.get(b"UF").and_then(text).or_else(|| spec.get(b"F").and_then(text)).unwrap_or_else(|| "unnamed file".to_string());
+        if let Some(Object::Dict(ef)) = spec.get(b"EF") {
+            for (_, entry) in ef.iter() {
+                if let Object::Ref(r) = entry {
+                    self.note(*r, spec_name);
+                }
+            }
+        }
+        if let Some(Object::Dict(rf)) = spec.get(b"RF") {
+            for (_, related) in rf.iter() {
+                let Object::Array(related) = related else { continue };
+                for pair in related.chunks(2) {
+                    if let [name, Object::Ref(r)] = pair {
+                        self.note(*r, || text(name).unwrap_or_else(spec_name));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A comment or file name for the report, cut to [`MAX_NAME_CHARS`] characters.
+fn cut_name(t: String) -> String {
+    t.chars().take(MAX_NAME_CHARS).collect()
 }
 
 /// How deeply [`deep`] follows a comment's objects, references included. A form that draws a form
@@ -431,7 +586,13 @@ fn deep(
         // of an indirect /Type).
         Object::Dict(d) if d.get(b"Type").is_some_and(|t| matches!(src.resolve(t).as_name(), Some(b"Page" | b"Pages"))) => Object::Null,
         Object::Dict(d) => {
-            Object::Dict(d.iter().map(|(k, v)| Ok((k.clone(), deep(src, dst, v, depth + 1, path, budget)?))).collect::<Result<_, DataError>>()?)
+            let copy: Dict = d.iter().map(|(k, v)| Ok((k.clone(), deep(src, dst, v, depth + 1, path, budget)?))).collect::<Result<_, DataError>>()?;
+            // A file specification with embedded files brings them into the document under
+            // whatever key holds it (`/FS`, `/AF` or any other) on whatever kind of comment: the
+            // streams its copy holds are noted here, so the report misses none and lists only
+            // what was copied.
+            dst.files.note_spec(&copy);
+            Object::Dict(copy)
         }
         // A stream is always an indirect object (ISO 32000-2 §7.3.8); one held directly is not
         // read.
@@ -524,6 +685,42 @@ pub(crate) fn fdf_body(fdf: &Document) -> Result<Dict, DataError> {
         .ok_or(DataError::UnknownFormat)
 }
 
+/// At most this many embedded files of one import are listed by name in the report; the rest are
+/// counted.
+const MAX_LISTED_FILES: usize = 16;
+/// A comment or file name in the report is cut to this many characters.
+const MAX_NAME_CHARS: usize = 200;
+
+/// The files the comment named `comment` brought in, as [`CopiedFiles::commit`] listed them (from
+/// a `FileAttachment` comment's `/FS`, and any other file specification on any kind of comment),
+/// one per stream copied into `doc`. The size is what the data really is: the stream's length when
+/// it has no filter, else its decoded length (measured within [`MAX_MEASURED_BYTES`] for the whole
+/// import, the data dropped at once), else the stored length (`stored`: the data couldn't be
+/// decoded within that allowance). The file's own `/Params /Size` is never taken as the size; when
+/// it says something else it is kept as `declared`.
+fn attachments_of(doc: &Document, comment: &str, files: &[(String, ObjRef)], budget: &mut ImportBudget) -> Vec<Attachment> {
+    let name = cut_name(comment.to_string());
+    let mut out = Vec::new();
+    for (file, r) in files {
+        let stream = doc.get(*r);
+        let Object::Stream(stream) = &*stream else { continue };
+        let declared = stream
+            .dict
+            .get(b"Params")
+            .and_then(|p| p.as_dict().and_then(|p| p.get(b"Size")).and_then(Object::as_int))
+            .and_then(|n| usize::try_from(n).ok());
+        // Unfiltered data is the file as it is; anything else is measured decoded, or not at all.
+        let measured = if stream.filters().is_empty() && measurable(stream) { Some(stream.raw.len()) } else { budget.measure(stream) };
+        let (size, stored) = match measured {
+            Some(n) => (n, false),
+            None => (stream.raw.len(), true),
+        };
+        let declared = declared.filter(|d| *d != size);
+        out.push(Attachment { comment: name.clone(), file: file.clone(), size, stored, declared });
+    }
+    out
+}
+
 pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, DataError> {
     let fdf = Document::open(std::sync::Arc::new(bytes.to_vec())).map_err(|e| DataError::Malformed(e.to_string()))?;
     let body = fdf_body(&fdf)?;
@@ -539,6 +736,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     let mut placed: HashMap<ObjRef, ObjRef> = HashMap::new();
     let mut later: HashMap<ObjRef, (Option<ObjRef>, Option<String>)> = HashMap::new();
     let mut copied_streams: HashMap<ObjRef, ObjRef> = HashMap::new();
+    let mut copied_files = CopiedFiles::default();
     for a in body.get(b"Annots").map(|a| fdf.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
         // Only a comment of a known type on a page of this document is copied in: its streams
@@ -575,10 +773,14 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
+        let name = text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string());
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
-        let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
+        // What an earlier comment that was left out noted is not reported for this one.
+        copied_files.discard();
+        let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams), files: std::mem::take(&mut copied_files) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
         copied_streams = target.streams;
+        copied_files = target.files;
         let Object::Dict(mut d) = copy? else { continue };
         let Some(page) = d.get(b"Page").and_then(Object::as_int).and_then(|p| usize::try_from(p).ok()).and_then(|p| pages.get(p).copied()) else {
             continue;
@@ -602,6 +804,12 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
             later.insert(r, (irt.as_ref(), parent_name));
         }
         report.comments += 1;
+        // The embedded files of every file specification the copy brought in (a file attachment's
+        // file is its content; any other comment's too) are kept but said in the report, not
+        // slipped in: each once over the import, a bounded number by name.
+        let (listed, unlisted) = copied_files.commit();
+        report.attachments.extend(attachments_of(doc, &name, &listed, &mut budget));
+        report.attachments_unlisted += unlisted;
     }
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.
@@ -612,4 +820,39 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     }
     apply_values(doc, &values, &mut report);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// File specifications nested in one comment over a long inline name, the outer ones with
+    /// nothing embedded (`/EF null`): what the copy keeps for the report is the one stream it
+    /// copied, named within [`MAX_NAME_CHARS`], not each specification with the inline data
+    /// beneath it.
+    #[test]
+    fn the_copy_keeps_only_the_copied_streams_and_short_names_for_the_report() {
+        let long = "N".repeat(1 << 20);
+        let mut fs = format!("<< /UF ({long}) /EF << /F 2 0 R >> >>");
+        for _ in 0..8 {
+            fs = format!("<< /UF ({long}) /EF << /F 2 0 R >> /X {fs} >>");
+        }
+        for _ in 0..40 {
+            fs = format!("<< /EF null /X {fs} >>");
+        }
+        let bytes = format!(
+            "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /FS {fs} >>] >> >>\nendobj\n\
+             2 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        );
+        let open = || Document::open(std::sync::Arc::new(bytes.clone().into_bytes())).unwrap();
+        let fdf = open();
+        let mut doc = open();
+        let annots = fdf_body(&fdf).unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+        let mut target = DeepTarget { doc: &mut doc, streams: HashMap::new(), files: CopiedFiles::default() };
+        deep(&fdf, &mut target, &annots[0], 0, &mut Vec::new(), &mut ImportBudget::new()).unwrap();
+        let files = target.files;
+        assert_eq!(files.pending.len(), 1, "one stream was copied: {:?}", files.pending.len());
+        let kept: usize = files.pending.iter().filter_map(|(_, name)| name.as_ref()).map(String::len).sum();
+        assert!(kept < long.len(), "the report keeps {kept} bytes of names for one file");
+    }
 }

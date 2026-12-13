@@ -16901,6 +16901,28 @@ fn a_comment_imported_without_its_appearance_is_said_in_the_repair_log() {
     assert_eq!(said(&s, id), 1, "{:?}", s.get(id).unwrap().repair_log());
 }
 
+/// An FDF comment that brings an embedded file into the document says so in an import notice,
+/// which the interface shows and the tools return. The file isn't damaged and nothing was left out,
+/// so the repair log (which makes the interface call the file damaged and repaired) stays empty.
+#[test]
+fn a_file_an_fdf_comment_brings_in_is_an_import_notice_not_a_repair() {
+    let fdf = "%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /FileAttachment /NM (att1) /Page 0 /Rect [10 10 30 30] /FS << /Type /Filespec /UF (report.txt) /EF << /F 2 0 R >> >> >>] >> >>\nendobj\n2 0 obj\n<< /Length 11 >>\nstream\nhello world\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.as_bytes().to_vec()) }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(doc.repair_log().is_empty(), "a normal import reads as a repair: {:?}", doc.repair_log());
+    let said: Vec<String> = doc.edit_notices.iter().filter(|n| matches!(n, EditNotice::ImportedFiles { .. })).map(ToString::to_string).collect();
+    assert!(
+        said.len() == 1
+            && said[0].contains("embedded file")
+            && said[0].contains("report.txt")
+            && said[0].contains("att1")
+            && said[0].contains("11 bytes"),
+        "{:?}",
+        doc.edit_notices
+    );
+}
+
 /// A comment whose action was dropped is said in its own repair-log line, not as one imported
 /// without its appearance.
 #[test]

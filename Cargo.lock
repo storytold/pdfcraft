@@ -6797,6 +6797,7 @@ dependencies = [
  "craft-xml",
  "pdfcraft-annot",
  "pdfcraft-cos",
+ "pdfcraft-filters",
  "pdfcraft-forms",
  "pdfcraft-model",
  "proptest",

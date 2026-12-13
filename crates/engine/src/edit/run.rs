@@ -202,6 +202,15 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
     ));
 }
 
+/// The files an imported comment brought into the document (an FDF file-attachment comment
+/// carries its file), kept for the edit's import notice ([`crate::EditNotice::ImportedFiles`]):
+/// the file is kept, and said, not slipped in. Not in the repair log: nothing was damaged or left
+/// out, so the document must not read as repaired.
+fn note_attachments(cx: &mut EditCtx, report: &pdfcraft_xfdf::Report) {
+    cx.imported_files.extend(report.attachments.iter().cloned());
+    cx.imported_files_total += report.attachments.len() + report.attachments_unlisted;
+}
+
 /// The comments whose actions an import did not carry in (an action can run code or open a file),
 /// in the repair log as one line of their own: the comments themselves were imported.
 fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
@@ -316,6 +325,10 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// The embedded files the edit's imports brought in with their comments (the first few of
+    /// each import), and how many there were in all, for the import notice.
+    pub(crate) imported_files: Vec<pdfcraft_xfdf::Attachment>,
+    pub(crate) imported_files_total: usize,
 }
 
 impl EditCtx {
@@ -371,6 +384,8 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            imported_files: Vec::new(),
+            imported_files_total: 0,
         }
     }
 
@@ -1141,6 +1156,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                                 return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
                             }
                             note_skipped(&mut data, &report);
+                            note_attachments(cx, &report);
                             note_actions_dropped(&mut data, &report);
                             note_rejected(&mut data, &report);
                             *doc = data;

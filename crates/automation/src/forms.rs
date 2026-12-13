@@ -942,8 +942,26 @@ impl Automation {
         let mut out = self.apply(a, Edit::ImportData { name, bytes: std::sync::Arc::new(bytes) })?;
         let doc = self.doc(a)?;
         // What this import added to the repair log (values the form refused, comments taken
-        // without their appearance): the log is otherwise only in `doc_info`.
+        // without their appearance, comments whose actions were dropped): the log is otherwise
+        // only in `doc_info`.
         out["import_repairs"] = json!(doc.repair_log().into_iter().skip(repairs_before).collect::<Vec<_>>());
+        // The embedded files the comments brought in: kept, so the import's notice says them, not
+        // the repair log. The first few are listed; the total counts them all.
+        let (files, total) = doc
+            .edit_notices
+            .iter()
+            .find_map(|n| match n {
+                pdfcraft_engine::EditNotice::ImportedFiles { files, total } => Some((files.as_slice(), *total)),
+                _ => None,
+            })
+            .unwrap_or_default();
+        out["imported_files"] = json!(
+            files
+                .iter()
+                .map(|f| json!({ "comment": f.comment, "file": f.file, "size": f.size, "stored": f.stored, "declared_size": f.declared }))
+                .collect::<Vec<_>>()
+        );
+        out["imported_files_total"] = json!(total);
         out["comments"] = json!(doc.info.annotations.len() as i64 - before.0 as i64);
         out["filled_fields"] = json!(doc.form.iter().filter(|f| !f.value.is_empty()).count());
         Ok(out)

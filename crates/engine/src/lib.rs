@@ -124,6 +124,8 @@ pub use pdfcraft_a11y as a11y;
 pub use pdfcraft_edit::{Backdrop, BlockKey, BlockStyle, PageImage, RangeStyle, TextBlock, TextLine, block_overlapping, first_undrawable};
 pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;
+/// An embedded file an import brought in with a comment ([`EditNotice::ImportedFiles`]).
+pub use pdfcraft_xfdf::Attachment as ImportedFile;
 
 pub use object_clip::{ObjectClip, ObjectClipboard};
 pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};

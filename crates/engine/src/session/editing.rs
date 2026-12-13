@@ -399,6 +399,10 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        // Embedded files an import's comments brought in: an import notice, said, not a repair.
+        if cx.imported_files_total > 0 {
+            notices.push(EditNotice::ImportedFiles { files: std::mem::take(&mut cx.imported_files), total: cx.imported_files_total });
+        }
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);

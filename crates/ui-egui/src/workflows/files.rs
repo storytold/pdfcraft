@@ -779,6 +779,42 @@ impl PdfCraftApp {
     }
 }
 
+/// The import notice for the embedded files an import's comments brought into the document
+/// ([`pdfcraft_engine::EditNotice::ImportedFiles`]): how many, and the first few by name and size.
+/// The files are kept; the document was not damaged, so this is not the repaired-file notice.
+pub(crate) fn imported_files_message(files: &[pdfcraft_engine::ImportedFile], total: usize) -> String {
+    let shown: Vec<String> = files
+        .iter()
+        .take(3)
+        .map(|f| {
+            let mut size = crate::panels::byte_count(f.size);
+            if f.stored {
+                size = crate::i18n::fmt(tl!("{size} as stored"), &[("size", &size)]);
+            }
+            if let Some(declared) = f.declared {
+                size = crate::i18n::fmt(
+                    tl!("{size}; the file declares {declared}"),
+                    &[("size", &size), ("declared", &crate::panels::byte_count(declared))],
+                );
+            }
+            // A name from the file is shown with its control characters escaped.
+            format!("“{}” ({size})", f.file.escape_debug())
+        })
+        .collect();
+    let mut list = shown.join(", ");
+    let more = total.saturating_sub(shown.len());
+    if more > 0 {
+        list = crate::i18n::fmt(tl!("{files} and {n} more"), &[("files", &list), ("n", &more.to_string())]);
+    }
+    let template = crate::i18n::trn(
+        crate::i18n::current(),
+        total as u64,
+        "The imported comments brought {n} embedded file into the document: {files}.",
+        "The imported comments brought {n} embedded files into the document: {files}.",
+    );
+    crate::i18n::fmt(&template, &[("n", &total.to_string()), ("files", &list)])
+}
+
 pub(crate) fn strip_pdf(name: &str) -> &str {
     name.strip_suffix(".pdf").or_else(|| name.strip_suffix(".PDF")).unwrap_or(name)
 }

@@ -20,4 +20,5 @@ base64 = "0.23"
 thiserror = { workspace = true }
 
 [dev-dependencies]
+pdfcraft-filters = { workspace = true }
 proptest = { workspace = true }
