@@ -73,7 +73,9 @@ text comes back word by word: each piece of a line is split at the spaces the re
 reads, and each word is placed by the output columns its letters were read in, so its box is
 approximate along the line. The recogniser reads a whole line in one piece and can run two
 words together; a word that runs across a space the detector found is split there again, so
-the labels of a form, each in its own box, come back as the words they are.
+the labels of a form, each in its own box, come back as the words they are. A space is blank
+paper: where the detector's boxes leave a gap that holds ink, the reading is not cut, so a
+word the detector split in two is read whole.
 A line wider than about forty times its height is read in pieces
 split at the gaps between words. A line that long used to be
 refused, and the whole page with it; it is now read in pieces split at the gaps between words.
