@@ -7083,3 +7083,29 @@ Gate on `agents` (gate-env, `-j 8`): fmt and `metadata --locked` clean, clippy a
 MERGEABLE again via the same merge on `feat/collab-adapter-projection` (`b2c66ddd7`), and
 `#9770`/`copoka#2`/`copoka#3` follow. Next: the page's own room needs a browser store for
 `BridgeRoom`; the pin drops when `craft-libs#8139`/`#8201` land.
+
+## Drift: `origin/main` `db1058b2a` (2026-12-13)
+
+Upstream moved eight commits past the truth head: the XFA live-form work (#8835 — a field's
+value, path and message charged against the live form's byte allowance, shared fields walked
+once), the release profile's `codegen-units = 4` (#6034) and its two review follow-ups.
+`merge-tree` answers rc 0 and the merge `c2745a57b` resolves itself: the single auto-modified
+line is `Cargo.toml`'s `codegen-units` (1 → 4 with its comment), the rest is the XFA crates,
+`crates/engine/src/xfa.rs` and `packaging/web/package.sh`. No adapter, daemon or web path is
+touched, so conformance does not move. 0 behind, 120 ahead; `.github` keeps origin/main and the
+`83724dbd` pin is untouched.
+
+`feat/collab-adapter-projection` merges the same truth head (no-ff like `b12d38cde`) and ends on
+the same tree, so `#9753`/`#9770` carry the drift.
+
+Gate on `agents` (`CARGO_INCREMENTAL=0`, `-j 4`, gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`):
+`fmt` and `metadata --locked` clean, `clippy -p pdfcraft-collab-adapter --all-targets --no-deps
+-D warnings` clean, adapter 132/132. `cargo xtask ci` is 9/11 with the two known environment reds:
+`clippy` fails on upstream `crates/render` (`needless_borrow` at `src/text/layout.rs:291`, stable
+1.99.1) and `test` on the LibreOffice `open_worker::file_open_converts_an_office_document_on_the_worker`
+(the ui-egui lib run is 21 passed / that one failed) — `pdfcraft-host-gate-env-20261211`, no code
+change.
+
+Next: increment 1.36 — snapshot compaction / incremental journal for big PDFs in the page's
+IndexedDB store and the page's reconnect, or a second tab as a room reader; the pin drops to the
+`craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
