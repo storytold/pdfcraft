@@ -30,7 +30,6 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetBookmarkColor { .. }
         | Edit::SetBookmarkStyle { .. }
         | Edit::ImportBookmarks { .. }
-        | Edit::BookmarksFromStructure
         | Edit::NumberPages { .. } => {
             if p.assemble() {
                 Ok(())
@@ -40,7 +39,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         }
         // Creates bookmarks (assembly), and their titles are the document's text, copied out of it
         // (Table 22, bit 5), as an export of it would be.
-        Edit::BookmarksFromTextStyles { .. } => {
+        Edit::BookmarksFromTextStyles { .. } | Edit::BookmarksFromStructure => {
             if !p.assemble() {
                 Err(EditError::NotPermitted("page changes"))
             } else if !p.copy() {
@@ -899,6 +898,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             if object.is_some_and(|object| !pdfcraft_forms::fields(doc).iter().any(|f| f.name == *name && f.obj == object)) {
                 return Err(EditError::Invalid("the selected image field is no longer available".into()));
+            }
+            // As filling a value does: a read-only field keeps its picture.
+            let read_only = |f: &pdfcraft_forms::Field| f.name == *name && f.read_only() && object.is_none_or(|object| f.obj == object);
+            if pdfcraft_forms::fields(doc).iter().any(read_only) {
+                return Err(pdfcraft_forms::FormError::ReadOnly(name.clone()).into());
             }
             let (img, _) = embed_image(doc, name, image)?;
             let px = match &*doc.get(img) {
