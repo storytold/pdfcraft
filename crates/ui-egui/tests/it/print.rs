@@ -50,11 +50,19 @@ impl std::ops::DerefMut for Rig {
 
 /// An app on a scripted host, prepared by `setup`.
 pub(crate) fn rig_on(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Rig {
+    rig_on_desktop(files, Arc::new(craft::window::system::NoWindows), setup)
+}
+
+fn rig_on_desktop(
+    files: ScriptedFiles,
+    windows: Arc<dyn craft::window::system::WindowSystem>,
+    setup: impl FnOnce(&mut PdfCraftApp) + 'static,
+) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
     let files = Arc::new(files);
     let (host_jobs, host_files) = (jobs.clone(), files.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
+        crate::support::install_runtime_with(&cc.egui_ctx, windows);
         {
             let mut app = crate::support::test_app(crate::support::host_with(host_jobs, host_files));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
@@ -333,6 +341,51 @@ fn current_print_page_saves_the_viewed_page_when_labels_restart() {
         let center = ((shot.height / 2 * shot.width + shot.width / 2) * 4) as usize;
         assert_eq!(&shot.rgba[center..center + 3], &expected, "saved the wrong physical page for {current}");
     }
+}
+
+#[test]
+fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
+    use craft::behavior::{Monitor, MonitorKey};
+    use craft::window::system::FakeSystem;
+
+    let windows = Arc::new(FakeSystem::new());
+    windows.set_monitors(vec![
+        Monitor::new(MonitorKey::new("laptop", [1920, 1080]), [0, 0], [1920, 1080], 1.0),
+        Monitor::new(MonitorKey::new("portrait", [1080, 1920]), [1920, -240], [1080, 1920], 1.0).with_work_px([1920, -240], [1080, 1872]),
+    ]);
+    let mut h = rig_on_desktop(saves(1), windows, |app| {
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    });
+    let size = egui::vec2(1040., 1100.);
+    h.set_size(size);
+    let viewport = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+    viewport.inner_rect = Some(egui::Rect::from_min_size(egui::pos2(1920., -240.), size));
+    viewport.monitor_size = Some(egui::vec2(1080., 1920.));
+    h.run_steps(4);
+
+    h.get_by_role_and_label(Role::Button, "Hand").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Hand);
+    h.get_by_role_and_label(Role::Button, "Select").click();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
+
+    let file = crate::support::menu_row(&h, "File").rect();
+    crate::support::open_menu(&mut h, "File");
+    let print = crate::support::menu_row(&h, "Print…");
+    assert!(print.rect().left() <= file.right(), "File menu shifted away from its title: {:?} vs {file:?}", print.rect());
+    print.click();
+    h.run_steps(3);
+    assert!(h.is_open());
+    h.settle();
+    h.pick(None);
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Save as PDF").click();
+    h.run_steps(2);
+    h.settle();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
 }
 
 #[test]
@@ -787,6 +840,22 @@ fn print_as_image_is_an_advanced_choice_that_saves_pictures() {
     let pictures =
         doc.scan_objects().filter(|(_, o)| matches!(&**o, pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image"))).count();
     assert_eq!(pictures, 1, "the page is one picture");
+}
+
+/// Print colours as black is a choice in the dialog's Advanced section, and it keeps the resolution enabled.
+#[test]
+fn print_colours_as_black_is_an_advanced_choice() {
+    let mut h = harness();
+    // Print as image opens the Advanced section; turning it off leaves the section open.
+    h.state_mut().print_draft.as_image = true;
+    h.open();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Print colours as black").is_some(), "the choice is in the Advanced section");
+    h.set("as_image", json!(false));
+    let resolution = |h: &Rig| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Resolution")) && !n.is_disabled()).next().is_some();
+    assert!(!resolution(&h), "the resolution is off while nothing prints as pictures");
+    h.set("black_only", json!(true));
+    assert!(resolution(&h), "Print colours as black prints pictures at the chosen resolution");
 }
 
 /// The spooler answering with no printers at all says so (#160), and Save as PDF still works.
@@ -1578,6 +1647,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     d.content = Content::Document;
     d.binding = Binding::Right;
     d.as_image = true;
+    d.black_only = true;
     d.dpi = 600.0;
     d.copies = 5;
     d.which = PrintWhich::Range;
@@ -1622,6 +1692,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     assert_eq!(d.binding, Binding::Right, "a booklet's binding side is kept (#2707)");
     assert!(d.as_image, "Print as image is kept, for a printer that needs pictures (#6392)");
     assert_eq!(d.dpi, 600.0, "and its resolution");
+    assert!(d.black_only, "and Print colours as black");
     assert_eq!(d.copies, 1, "copies are this job's");
     assert_eq!(d.which, PrintWhich::All, "the page choice is this job's");
     assert_eq!(d.range, "");
