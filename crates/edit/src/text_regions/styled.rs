@@ -1891,7 +1891,9 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
     let editor: Vec<(usize, char)> = block.editor_text.char_indices().collect();
     let mut e = 0usize;
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
-    let mut joining = false;
+    // Spaces the current wrap added beyond its first, not yet placed: `/PCSoft`'s `/N` minus one.
+    // Counted at the wrap, so the next row's own leading spaces are not mistaken for them.
+    let mut gap_left = 0usize;
     for (db, ch) in draft.char_indices() {
         // A soft wrap: the editor's row break is the draft's joining space, styled as the text
         // before it.
@@ -1901,22 +1903,25 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
             && range.end == db
         {
             range.end = db + 1;
+            let draft_run = draft[db..].chars().take_while(|c| *c == ' ').count();
+            let literal = editor[e + 1..].iter().take_while(|(_, c)| *c == ' ').count();
+            gap_left = draft_run.saturating_sub(1 + literal);
             e += 1;
-            joining = true;
             continue;
         }
-        // The wrap's further spaces (a `/PCSoft` gap of two or more): the editor has no character
-        // for them, so they join the run before the wrap without moving through the editor text.
+        // The wrap's further spaces (a `/PCSoft` gap of two or more) come first: the editor has no
+        // character for them, so they join the run before the wrap without moving through the
+        // editor text. The row's own leading spaces follow and match below like any character.
         if ch == ' '
-            && joining
-            && editor.get(e).is_none_or(|(_, c)| *c != ' ')
+            && gap_left > 0
             && let Some((range, _)) = out.last_mut()
             && range.end == db
         {
             range.end = db + 1;
+            gap_left -= 1;
             continue;
         }
-        joining = false;
+        gap_left = 0;
         while e < editor.len() && editor[e].1 != ch {
             // Only the wrap's own separators may disappear: a typed break or hyphen, or whitespace.
             if !(editor[e].1.is_whitespace() || editor[e].1 == '-') {
@@ -2371,13 +2376,17 @@ mod tests {
         }
     }
 
-    /// A wrap rejoined with two spaces, and a space put between two runs of a row, map without a diff.
+    /// A wrap rejoined with two spaces, and a space put between two runs of a row, map without a diff,
+    /// even before a row that starts with its own space.
     #[test]
     fn a_wide_wrap_gap_and_a_space_between_runs_keep_their_runs() {
         let wide = block("aa\nbb", "aa  bb", vec![(0..2, 0), (3..5, 1)], 2);
         assert_eq!(reflow_sources(&wide, &wide.reflow_text).expect("a two-space wrap reflows"), vec![(0..4, 0), (4..6, 1)]);
         let between = block("aa bb", "aa bb", vec![(0..2, 0), (3..5, 1)], 1);
         assert_eq!(reflow_sources(&between, &between.reflow_text).expect("an inter-run space reflows"), vec![(0..3, 0), (3..5, 1)]);
+        // Two gap spaces, then the next row's own leading space (its run covers that space).
+        let leading = block("aa\n bb", "aa   bb", vec![(0..2, 0), (3..6, 1)], 2);
+        assert_eq!(reflow_sources(&leading, &leading.reflow_text).expect("a wide wrap before a leading space reflows"), vec![(0..4, 0), (4..7, 1)]);
     }
 
     #[test]
