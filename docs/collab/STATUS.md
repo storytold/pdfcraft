@@ -6837,3 +6837,31 @@ Drift: `origin/main` `8d72729cf` is `0` behind. `.github` and the `bd573ed6` pin
 
 Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when
 `craft-libs#8139` lands (still OPEN).
+
+## Drift: `origin/main` `80acbd070` (2026-12-13)
+
+`origin/main` moved four commits past the branch base `8d72729cf`, all inside `crates/ui-egui`: the
+Watermark text row keeps its caption beside a multiline field again, and a marks test pins a picture
+behind the page. `merge-tree origin/main HEAD` was clean, so the branch took the merge `ebc603b95`
+instead of a rebase: replaying the 93 increment commits over the new base conflicts in `AGENTS.md`,
+`Cargo.toml`, the `ui-egui` app files and the packaging scripts on the earliest picks, because those
+diffs are relative to the fork's Phase-0 base, while the tree merge applies the whole upstream change
+with no hunk rejected and touches no collab file. The four upstream files (`control.rs` +15,
+`dialogs/marks_ui.rs` +38/−5, `tests/it/control.rs` +14, `tests/it/marks.rs` +25) land unchanged, so
+the Watermark caption and the marks assertion stay exactly as upstream pins them.
+
+Gate on `agents` (`CRAFT_I18N_DIR`, `CRAFT_FONTS_DIR`, `umask 022`, `-j 4`) on the merge head: fmt and
+`metadata --locked` clean, adapter 117/117, adapter clippy `-D warnings`, ui-egui clippy with
+`collab`, wasm32 checks of the adapter and `pdfcraft-web --features collab`, `cargo xtask layers`
+40 crates OK, ui-egui `it` 1742/1742 with `--features collab` (9 ignored — the two new upstream cases
+included). `cargo xtask ci` is 9 of 11 and workspace tests are 9975 passed / 1 failed / 33 ignored;
+the only reds are the known environment ones — `crates/render/src/text/layout.rs:291` clippy under
+stable 1.99.1 and the LibreOffice `open_worker` case.
+
+`behind=0` (`origin/main...HEAD` = 0/94) and no conflicts remain. `.github` and the `bd573ed6` pin are
+untouched by the merge and unchanged on the branch. Truth `collab/integration` and the upstream-ready
+`feat/collab-adapter-projection` carry the merge head; `#9753`/`#9770` and fork PR
+`copoka/pdfcraft#2` follow it and stay MERGEABLE.
+
+Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when `craft-libs#8139`
+lands (still OPEN).
