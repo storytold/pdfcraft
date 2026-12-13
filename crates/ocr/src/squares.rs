@@ -109,10 +109,18 @@ const INSIDE_INK_MAX: usize = 50;
 /// quarter.
 const INSIDE_INK_CROSSED: usize = 65;
 /// The most of a crossed square's inside ink that may lie on upright runs, in percent, by
-/// [`Page::strokes`]: a typed X is drawn in diagonal strokes (43 to 56 % upright on the 45
-/// crossed NIST SD2 boxes, the 1:1 slants reading a bold arm's rows as often as its slope), a
-/// bold K is a stem and two thin arms (82 % on the review's K, whose arm root passes the arm
-/// probes; 69 % on the 5 px K, which its stem's run keeps). Measured Dec 13, 2026.
+/// [`Page::strokes`]: a typed X is drawn in diagonal strokes (35 to 56 % upright on the 43
+/// NIST SD2 boxes whose arms pass the probes, the 1:1 slants reading a bold arm's rows as
+/// often as its slope, and 66 % on a narrow X with heavy serifs beside a 2106 page's `Yes`,
+/// 132 of 199 inside pixels upright and 16 diagonal), a K is a stem and two thin arms (82 % on
+/// the review's bold K, whose arm root passes the arm probes; 69 % on the 5 px K, which its
+/// stem's run keeps; about 70 % or more on a K with a 9 to 10 px stem whose probes pass). The
+/// classifier knows only the 45 degree slants, so an X narrower or steeper than SD2's 58
+/// degrees reads more upright, up to the 63 of [`ARM_SLOPES`]: at 65 the narrow SD2 X was
+/// lost, so the limit stands 9 points above it and 7 under the bold K, the margin given to the
+/// X, which is on every page of the forms, rather than to a framed K with a 9 to 10 px stem
+/// and arms that pass the probes, which none of the sets measured holds (a K between 70 and
+/// 75 % would go as a cross). Measured Dec 13, 2026.
 const UPRIGHT_CROSS_MAX: usize = 75;
 /// How far a cross drawn over a checkbox reaches past its frame, in word heights: a typed
 /// serif X's serifs stand 1 to 6 px past a 34 to 45 px frame beside 32 to 37 px words (NIST
@@ -296,7 +304,12 @@ pub(crate) struct Square {
     pub thick: usize,
     /// The margin around the square within which ink joined to the frame is the square's: a
     /// ragged edge or a tick's tail within `thick` + [`RAGGED`], a cross's serifs within its
-    /// reach plus [`RAGGED`], as far as an overhang may run ([`Page::overhang`]).
+    /// reach plus [`RAGGED`], as far as an overhang may run ([`Page::overhang`]) and a side
+    /// may run past the other. Under a word height of about 40 px a crossed square's margin
+    /// stands a pixel or two past the paper wanted beside it (a fifth of the word height plus
+    /// two against a quarter): the margin box then reaches a label's first column, where the
+    /// erasure repaints the paper and the fringe pixels lighter than the threshold and leaves
+    /// the label's ink alone, since nothing there is joined to the frame.
     pub margin: usize,
     /// Whether a cross drawn over the frame ([`Page::crossed`]) is what made the square a
     /// checkbox: it failed a test for what stands outside it, or for the ink inside, by no
@@ -621,7 +634,7 @@ impl Page<'_> {
     /// lands in (the slope through the stem runs on into an arm), and no local run near a
     /// crossing tells that stem from the blob a bold typed X makes in a small box (on SD2 a
     /// column through the crossing runs 15 to 20 px of 18 to 28 rows), where the whole inside
-    /// does (43 to 56 % upright against 82 %). A glyph with
+    /// does (35 to 66 % upright against 82 %). A glyph with
     /// one diagonal (an N, a Z, a 4, a 7) has such a run down one slope only; a V's, an A's or
     /// an M's strokes meet at the top or the bottom, not in the middle; a Y's legs meet above
     /// its stem, so the run on through either is the stem's width; a K's legs meet at its stem,
@@ -846,9 +859,12 @@ impl Page<'_> {
         }
         // The sides run as far as each other, to within the frame's rim; a typed X's serif
         // hanging below the bottom stroke at one corner (6 rows on an SD2 box) runs one band
-        // on by a cross's reach.
+        // on, as far as an overhang may run and a crossed square's margin reaches, the reach
+        // plus the ragged margin. Ink running on further is no serif the erasure would take
+        // (a thin tail under [`OUTSIDE_INK_MAX`] of the run passes the paper test below the
+        // bottom unseen, so the overhang test is never asked), and the box is left whole.
         if left.abs_diff(right) > thick + RAGGED {
-            if left.abs_diff(right) > thick + RAGGED + limits.reach {
+            if left.abs_diff(right) > (limits.reach + RAGGED).max(thick + RAGGED) {
                 return None;
             }
             crossed_only = true;
@@ -1796,6 +1812,30 @@ mod tests {
         assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "a serif past the overhang");
     }
 
+    /// A thin tail running down from a crossed box's corner (3 px, under [`OUTSIDE_INK_MAX`] of
+    /// the run, so the paper test below the bottom passes and the overhang test is never
+    /// asked) makes that side run past the other. As far as the margin reaches, the reach plus
+    /// the ragged margin (8 rows here), the tail goes with the box; 10 rows is past the margin,
+    /// and the box is left whole, tail, X and all. At b0fef8740 a side could run past the other
+    /// by the reach more than the frame's rim (12 rows on this 4 px frame), so the 10-row tail
+    /// made a crossed square whose joined ink escaped the margin, and the erasure took the box
+    /// and the X and left the tail standing (from the third review).
+    #[test]
+    fn a_tail_past_the_margin_leaves_a_crossed_box_whole() {
+        let mut img = page(120, 100, 255);
+        hollow(&mut img, 20, 30, 36, 4);
+        typed_x(&mut img, 25, 34, 26, 30, 8, (8, 3));
+        fill(&mut img, 64, 32, 4, 26, 0);
+        fill(&mut img, 20, 66, 3, 8, 0);
+        let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box is a checkbox");
+        assert_eq!(e.squares.len(), 1, "{:?}", e.squares);
+        let out = (e.pixels, 120, 100);
+        assert_eq!(ink_in(&out, 10, 20, 62, 90), 0, "the box, the X and the tail of 8 rows");
+        assert_eq!(ink_in(&out, 62, 20, 70, 76), 104, "the label's stem");
+        fill(&mut img, 20, 74, 3, 2, 0);
+        assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "a tail of 10 rows leaves the box whole");
+    }
+
     /// A typed X joins a side on the middle rows: on SD2 an X typed low in its box stood its
     /// top-right serif against the right side over 6 of the 26 rows between the strokes, the
     /// middle row among them, so the side read 12 px there on a 4 px stroke; the crossing of an
@@ -1966,7 +2006,7 @@ mod tests {
         // columns every two rows. A quarter of a span out from the meeting the probe lands in
         // the stem, and the slope through the stem runs on into the arm, so the probe read as
         // a diagonal stroke and the K went as a cross; its inside is 82 % upright ink, where a
-        // typed X's is at most 56 %, and the K is kept.
+        // typed X's is at most 66 %, and the K is kept.
         let mut img = page(120, 100, 255);
         hollow(&mut img, 20, 30, 44, 3);
         fill(&mut img, 25, 35, 10, 34, 0);

@@ -104,11 +104,11 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   the way out from the crossing, at least two steps and more than the ragged margin in pixels
   (the curves of a 9 pt digit in a tight frame of 14 to 21 px have no quarter that far), and
   the inside drawn in diagonal strokes, no more than 75 % of its ink on upright runs (a bold K's
-  arms pass the probes from its stem; its inside is 82 % upright, a typed X's at most 56 % on
+  arms pass the probes from its stem; its inside is 82 % upright, a typed X's at most 66 % on
   the SD2 boxes): the probes
   of the top's thickness that run down the arms are left out, a side the X joins on the middle
   row is measured by its median over the rows between the strokes, and the ink past the frame within
-  that fifth, a side longer than the other by it, ink no wider than that fifth beside the
+  that fifth, a side longer than the other by it and the ragged margin, ink no wider than that fifth beside the
   serifs' rows and an inside up to 65 % ink are allowed, the erasure reaching that far and the
   ragged margin past it; a glyph flush
   against a crossed square over its middle rows still leaves both (a mark no wider than that
