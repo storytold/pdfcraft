@@ -23,6 +23,9 @@ fn outside_mark(info: &PageInfo, keep: [f32; 4]) -> Result<Shape> {
     if keep.iter().any(|v| !v.is_finite()) {
         return Err(ToolError::InvalidArgs("rect must be 4 finite numbers".into()));
     }
+    if keep[0] == keep[2] || keep[1] == keep[3] {
+        return Err(ToolError::InvalidArgs("rect must have an area: a box with no area keeps nothing".into()));
+    }
     let c = info.crop.map(f64::from);
     let outer = [c[0].min(-OUTSIDE_REACH), c[1].min(-OUTSIDE_REACH), c[2].max(OUTSIDE_REACH), c[3].max(OUTSIDE_REACH)];
     if outside_quads(keep, outer).is_empty() {

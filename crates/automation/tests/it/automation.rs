@@ -6590,6 +6590,13 @@ fn redacting_outside_a_box_takes_the_rest_of_the_page_through_tools() {
         a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": [-1e6, -1e6, 1e6, 1e6], "outside": true })),
         Err(ToolError::Failed(_))
     ));
+    // A kept box with no area keeps nothing, so it would mark the whole page.
+    for flat in [[50, 70, 50, 120], [50, 70, 150, 70], [50, 70, 50, 70]] {
+        assert!(
+            matches!(a.call("redact_mark", &json!({ "doc": doc, "page": 1, "rect": flat, "outside": true })), Err(ToolError::InvalidArgs(_))),
+            "{flat:?}"
+        );
+    }
     let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": keep, "outside": true }));
     assert_eq!((r["marked"].as_u64(), r["marks_pending"].as_u64()), (Some(1), Some(1)), "one mark for the whole outside");
     ok(&mut a, "redact_apply", json!({ "doc": doc }));

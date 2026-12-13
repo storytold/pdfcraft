@@ -29,6 +29,7 @@ mod globals;
 mod identification;
 mod image;
 mod interp;
+mod keep;
 mod metadata;
 mod overlay;
 mod pattern_guard;
@@ -434,7 +435,9 @@ pub(crate) fn marks_checked(doc: &Document) -> (Vec<Mark>, Vec<usize>) {
                 None => None,
                 // A box reaching the outside areas' far edge would leave content crossing it
                 // clear of those areas ([`apply_rects`]): refused like an unreadable one.
-                Some(k) => match rect_of(doc, Some(k)).filter(|r| r.iter().all(|v| v.abs() < KEEP_LIMIT)) {
+                // A box that isn't the one the mark's strips are drawn around, such as one from
+                // another file's XFDF, would clear content under no visible mark: refused too.
+                Some(k) => match rect_of(doc, Some(k)).filter(|r| r.iter().all(|v| v.abs() < KEEP_LIMIT) && keep::matches_strips(*r, &rects)) {
                     Some(r) => Some(r),
                     None => {
                         unreadable.push(pi);

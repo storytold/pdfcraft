@@ -71,8 +71,9 @@ fn portable(o: &Object, depth: usize) -> bool {
 
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
 /// angle, …) as one PDF dictionary, for a copy that is what the original was. Values that point
-/// into this document stay behind.
-fn own_keys(d: &Dict) -> Option<String> {
+/// into this document stay behind. `keep_only`: just a redaction mark's kept box, which any XFDF
+/// of the mark carries, since without it the mark covers only its strips.
+fn own_keys(d: &Dict, keep_only: bool) -> Option<String> {
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
     let writes_as_text = |v: &Object| {
@@ -80,7 +81,9 @@ fn own_keys(d: &Dict) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         std::str::from_utf8(&out).is_ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0) && writes_as_text(v)) {
+    for (k, v) in d.iter().filter(|(k, v)| {
+        k.starts_with(b"PC") && (!keep_only || k.as_slice() == pdfcraft_annot::REDACT_KEEP_KEY) && portable(v, 0) && writes_as_text(v)
+    }) {
         keys.set(k.clone(), v.clone());
     }
     if keys.is_empty() {
@@ -439,7 +442,9 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             if let Some(irt) = d.get(b"IRT").and_then(Object::as_ref).and_then(|r| names.get(&r)) {
                 let _ = write!(attrs, " inreplyto=\"{}\"", esc(irt));
             }
-            if own && let Some(keys) = own_keys(&d) {
+            if (own || sub == b"Redact")
+                && let Some(keys) = own_keys(&d, !own)
+            {
                 let _ = write!(attrs, " pdfcraft:keys=\"{}\"", esc(&keys));
             }
             let _ = write!(out, "<{tag}{attrs}>");
@@ -701,7 +706,7 @@ fn translate(d: &mut Dict, dx: f64, dy: f64) {
         let v: Vec<f64> = o.as_array()?.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()?;
         Some(arr(&v.iter().enumerate().map(|(i, x)| if i % 2 == 0 { x + dx } else { x + dy }).collect::<Vec<f64>>()))
     };
-    for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL"] {
+    for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL", pdfcraft_annot::REDACT_KEEP_KEY] {
         if let Some(moved) = d.get(key).and_then(shift) {
             d.set(key.to_vec(), moved);
         }
@@ -714,7 +719,10 @@ fn translate(d: &mut Dict, dx: f64, dy: f64) {
 
 /// XFDF with the document's comments and/or field values.
 pub fn export_xfdf(doc: &Document, comments: bool, fields: bool, file: &str) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xml:space=\"preserve\">\n");
+    // The namespace of the kept box an outside mark's XFDF carries.
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xfdf xmlns=\"http://ns.adobe.com/xfdf/\" xmlns:pdfcraft=\"{PDFCRAFT_NS}\" xml:space=\"preserve\">\n"
+    );
     if comments {
         out.push_str("<annots>\n");
         xfdf_annots(doc, &mut out, None, false);

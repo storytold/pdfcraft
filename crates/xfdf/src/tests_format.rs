@@ -191,6 +191,38 @@ fn line_leaders_and_caption_round_trip() {
     assert_eq!(f64s(&dst, sub_dict(&dst, &d, b"BS").get(b"D")), vec![4.0, 3.0, 2.0, 3.0]);
 }
 
+/// An outside mark: strips around a kept box, which the mark itself records.
+fn outside_mark(keep: [f64; 4]) -> Dict {
+    let mut rd = annot("Redact", "out", [0.0, 0.0, 300.0, 300.0]);
+    let quads: Vec<f64> = pdfcraft_annot::outside_quads(keep, [0.0, 0.0, 300.0, 300.0]).concat();
+    rd.set(b"QuadPoints".to_vec(), nums(&quads));
+    rd.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), nums(&keep));
+    rd
+}
+
+#[test]
+fn an_outside_mark_keeps_its_kept_box_through_xfdf() {
+    let mut src = pages(1);
+    put(&mut src, outside_mark([100.0, 90.0, 200.0, 130.0]));
+    let (xml, dst) = round_trip_xfdf(&src);
+    assert!(xml.contains("pdfcraft:keys"), "{xml}");
+    let d = named(&dst, "out");
+    assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![100.0, 90.0, 200.0, 130.0]);
+}
+
+#[test]
+fn a_pasted_outside_mark_moves_its_kept_box_with_its_strips() {
+    let mut src = pages(1);
+    put(&mut src, outside_mark([100.0, 90.0, 200.0, 130.0]));
+    let xml = export_xfdf(&src, true, false, "src.pdf");
+    let mut dst = pages(1);
+    import_comments(&mut dst, &xml, None, Some("copy"), Some([10.0, 20.0])).unwrap();
+    let d = named(&dst, "copy-1");
+    assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![110.0, 110.0, 210.0, 150.0]);
+    let moved = pdfcraft_annot::outside_quads([110.0, 110.0, 210.0, 150.0], [10.0, 20.0, 310.0, 320.0]).concat();
+    assert_eq!(f64s(&dst, d.get(b"QuadPoints")), moved);
+}
+
 #[test]
 fn square_circle_caret_and_redaction_attributes_round_trip() {
     let mut src = pages(1);

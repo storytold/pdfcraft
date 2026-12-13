@@ -720,7 +720,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "doc": doc(),
                 "page": { "type": "integer", "minimum": 1, "description": "Single page to mark; mutually exclusive with pages." },
                 "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
-                "outside": { "type": "boolean", "description": "With rect: mark everything on the page outside the rect instead of inside it (default false)." },
+                "outside": { "type": "boolean", "description": "With rect: mark everything on the page outside the rect instead of inside it (default false). Two outside marks on one page keep only where their rects overlap; the rect needs an area." },
                 "find": { "type": "string", "minLength": 1 },
                 "words": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "maxItems": 1000 },
                 "case_sensitive": { "type": "boolean", "description": "Match letter case for find or words (default false)." },

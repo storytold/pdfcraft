@@ -7927,6 +7927,29 @@ fn an_unreadable_kept_box_refuses_the_apply() {
     apply(&mut doc, None).unwrap();
 }
 
+/// A kept box that isn't the one the mark's strips are drawn around (an outside mark from
+/// someone else's file can show a small box and carry a kept box elsewhere) refuses the apply.
+#[test]
+fn a_kept_box_that_does_not_match_the_strips_refuses_the_apply() {
+    let page = b"BT /F1 10 Tf 100 100 Td (KEPT) Tj ET BT /F1 10 Tf 400 400 Td (OTHER) Tj ET";
+    for keep in [[0.0, 0.0, 1.0, 1.0], [95.0, 90.0, 210.0, 130.0], [400.0, 400.0, 500.0, 500.0]] {
+        let mut doc = one_page(page, "", vec![]);
+        mark_outside_box(&mut doc);
+        let obj = marks(&doc)[0].obj;
+        doc.update_dict(obj, |d| d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Array(keep.iter().map(|v| Object::Real(*v)).collect())))
+            .unwrap();
+        let mut doc = reopen(&doc);
+        assert_eq!(apply(&mut doc, None), Err(RedactError::UnreadableMark(1)), "{keep:?}");
+        assert!(content(&doc, 0).contains("OTHER"), "nothing changed");
+    }
+    // The box the mark was made with applies as before.
+    let mut doc = one_page(page, "", vec![]);
+    mark_outside_box(&mut doc);
+    apply(&mut doc, None).unwrap();
+    let c = content(&doc, 0);
+    assert!(c.contains("KEPT") && !c.contains("OTHER"), "{c}");
+}
+
 /// A kept box reaching past the far edge of the areas outside it is refused: text crossing its
 /// lower edge out there would be clear of every one of those areas, and kept.
 #[test]
@@ -8006,7 +8029,7 @@ fn an_outside_mark_keeps_a_shading_in_a_far_kept_box() {
     let shading =
         "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 300 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
     let mut doc = one_page(b"/Sh sh", "/Shading << /Sh 7 0 R >>", vec![shading.as_bytes().to_vec()]);
-    let shape = Shape::RedactOutside { keep: [2000000.0, 90.0, 2000100.0, 130.0], outer: [0.0, 0.0, 300.0, 300.0] };
+    let shape = Shape::RedactOutside { keep: [2000000.0, 90.0, 2000100.0, 130.0], outer: [1999900.0, 0.0, 2000200.0, 300.0] };
     let style = Style::default_for(&shape);
     add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default()).unwrap();
     let mut doc = reopen(&doc);
@@ -8083,21 +8106,26 @@ fn an_outside_mark_takes_a_stroke_whose_box_is_all_nan() {
 /// A shading in a kept box near a million million units out is shown there, and clipped away
 /// outside it.
 #[test]
-fn an_outside_mark_keeps_a_shading_in_a_kept_box_near_1e12() {
+fn an_outside_mark_keeps_a_shading_in_a_kept_box_near_1e7() {
     let shading =
         "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 300 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>";
     let mut doc = one_page(b"/Sh sh", "/Shading << /Sh 7 0 R >>", vec![shading.as_bytes().to_vec()]);
     mark_outside_box(&mut doc);
-    // Set directly: the kept box a caller draws stays near the page.
-    let keep = [1.0e12, 90.0, 1.0e12 + 100.0, 130.0];
+    // Set directly: the kept box a caller draws stays near the page. Its strips go with it.
+    let keep = [1.0e7, 90.0, 1.0e7 + 100.0, 130.0];
+    let quads: Vec<f64> = pdfcraft_annot::outside_quads(keep, [1.0e7 - 50.0, 0.0, 1.0e7 + 150.0, 300.0]).concat();
+    let reals = |v: &[f64]| Object::Array(v.iter().map(|v| Object::Real(*v)).collect());
     let obj = marks(&doc)[0].obj;
-    doc.update_dict(obj, |d| d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Array(keep.iter().map(|v| Object::Real(*v)).collect())))
-        .unwrap();
+    doc.update_dict(obj, |d| {
+        d.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), reals(&keep));
+        d.set(b"QuadPoints".to_vec(), reals(&quads));
+    })
+    .unwrap();
     let mut doc = reopen(&doc);
     assert_eq!(marks(&doc)[0].keep, Some(keep));
     apply(&mut doc, None).unwrap();
     let c = content(&doc, 0);
-    assert!(shading_clip_shows(&c, (1.0e12 + 50.0, 110.0)), "{c}");
+    assert!(shading_clip_shows(&c, (1.0e7 + 50.0, 110.0)), "{c}");
     assert!(!shading_clip_shows(&c, (100.0, 110.0)), "{c}");
 }
 
