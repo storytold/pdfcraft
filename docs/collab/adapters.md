@@ -1015,5 +1015,8 @@ participant's note reaching the window, and Save committing to the cabinet). `ca
 of 11, red only on the known environment clippy (`crates/render/src/text/layout.rs:291`) and the
 LibreOffice `open_worker` test; `.github` and the `bd573ed6` pin untouched.
 
+`acceptance.md` maps the eleven `TASK.md` acceptance criteria and the §9 test matrix to the
+adapter's tests and increments (2026-12-13).
+
 Next: the page's cabinet over `fetch` (craft-cloud's half) and the pin move when
 `craft-libs#8139` lands (still OPEN).

@@ -6868,3 +6868,30 @@ the fork (known item `pdfcraft-fork-actions-disabled`), so the host gate above i
 
 Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when `craft-libs#8139`
 lands (still OPEN).
+
+## Review: #9770 threads and the acceptance matrix (2026-12-13)
+
+The three remaining CodeRabbit threads on `#9770` (`697e27163`) are resolved with a reply, not a
+`.github` edit. Both files come from the fork's `main` (`981193ad`) byte-for-byte —
+`.github/pull_request_template.md` blob `50ff3e96`, `.github/workflows/sonarcloud.yml` blob
+`e78fe1ea` — and are unchanged by `7ebb8f567` (touches only `AGENTS.md`) and by the merge
+`697e27163`; upstream `main` deleted the template and moved the workflow on, so the three-dot
+diff is base skew. Rebasing onto `origin/main` would push upstream workflows into the fork,
+which its credentials refuse for the missing `workflow` scope. `#9770` now has zero unresolved
+threads and stays MERGEABLE.
+
+`docs/collab/acceptance.md` maps all eleven `TASK.md` acceptance criteria and the §9 matrix to
+named tests and increments; 11/11 are met. Remote carets are the one visible presence piece not
+drawn (the feed carries page + geometric selection; the participants row lists everyone) and are
+the already-queued `accessibility-panel` item, not an acceptance blocker. The `TASK.md`
+checkboxes carry the same evidence.
+
+Gate: docs-only — `git diff --check` clean and no code changed since the gated merge head
+`ebc603b95` (adapter 117/117, ui-egui `it` 1742/1742 with `collab`). `.github` and the
+`bd573ed6` pin untouched. Drift `origin/main` `80acbd070` is `0` behind with a clean
+`merge-tree`. After the fork push, truth `collab/integration` and the upstream-ready
+`feat/collab-adapter-projection` carry this head; `#9753`, `#9770` and `copoka/pdfcraft#2` stay
+MERGEABLE.
+
+Next: the page's cabinet over `fetch` (craft-cloud's half), then the pin move when
+`craft-libs#8139` lands (still OPEN).
