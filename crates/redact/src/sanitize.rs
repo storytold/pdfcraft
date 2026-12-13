@@ -213,18 +213,23 @@ pub(crate) fn hidden_templates(doc: &Document) -> (usize, bool) {
 }
 
 /// What [`hidden_templates`] finds, with the pages held by reference.
+#[derive(Default)]
 struct HiddenPages {
     count: usize,
     outside: bool,
     refs: std::collections::HashSet<ObjRef>,
+    /// The annotations held by reference of the pages written in place in a tree, which `refs`
+    /// can't name: they go with their page.
+    annots: std::collections::HashSet<ObjRef>,
     /// A tree was too large to read whole: `refs` may miss pages past where it stopped.
     incomplete: bool,
 }
 
 fn hidden_pages(doc: &Document) -> HiddenPages {
     let mut refs = std::collections::HashSet::new();
+    let mut annots = std::collections::HashSet::new();
     let Some(names) = catalog(doc).and_then(|(_, cat)| sub(doc, &cat, b"Names")) else {
-        return HiddenPages { count: 0, outside: false, refs, incomplete: false };
+        return HiddenPages::default();
     };
     let tree: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
     // A value written in place is read where it is, not copied.
@@ -236,7 +241,10 @@ fn hidden_pages(doc: &Document) -> HiddenPages {
                 true
             }
         }
-        other => other.as_dict().is_some(),
+        other => other.as_dict().is_some_and(|page| {
+            annots.extend(crate::annots_of(doc, page).iter().filter_map(Object::as_ref));
+            true
+        }),
     };
     let mut incomplete = false;
     let mut count_in = |key: &[u8]| {
@@ -249,58 +257,100 @@ fn hidden_pages(doc: &Document) -> HiddenPages {
     };
     let templates = count_in(b"Templates");
     let outside = count_in(b"Pages");
-    HiddenPages { count: templates + outside, outside: outside > 0, refs, incomplete }
+    HiddenPages { count: templates + outside, outside: outside > 0, refs, annots, incomplete }
 }
 
-/// Drop what still names the hidden template pages `pages` (and their annotations) once their
-/// trees are gone (#7919): the structure tree's object references to their annotations, named
-/// destinations that open them, and a bookmark's, link's or the document's destination or GoTo
-/// action that goes to them. Then refuse if a full save would still write one of them, naming the
-/// object that keeps it (a structure element's `/Pg`, say): the template and what it holds would
-/// stay in the file. When a tree was too large to read whole (`incomplete`), `pages` may miss
-/// some: every page still reachable outside the page tree once the trees are gone
-/// ([`stray_pages`]) is taken as one too.
-fn drop_template_references(doc: &mut Document, pages: &std::collections::HashSet<ObjRef>, incomplete: bool) -> Result<(), RedactError> {
-    let mut pages = pages.clone();
-    if incomplete {
+/// Every object `roots` reach by reference, through dictionaries, arrays and stream dictionaries
+/// (not stream data), as a full save follows them. Each object is read once, so the walk is
+/// bounded by the number of objects in the file.
+fn reachable_from<'a>(doc: &Document, roots: impl IntoIterator<Item = &'a Object>) -> std::collections::HashSet<u32> {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = Vec::new();
+    let refs_in = |o: &Object, todo: &mut Vec<ObjRef>| {
+        let mut inside = vec![o];
+        while let Some(o) = inside.pop() {
+            match o {
+                Object::Ref(r) => todo.push(*r),
+                Object::Array(items) => inside.extend(items.iter()),
+                Object::Dict(d) => inside.extend(d.iter().map(|(_, v)| v)),
+                Object::Stream(s) => inside.extend(s.dict.iter().map(|(_, v)| v)),
+                _ => {}
+            }
+        }
+    };
+    for root in roots {
+        refs_in(root, &mut todo);
+    }
+    while let Some(r) = todo.pop() {
+        if seen.insert(r.num) {
+            refs_in(&doc.get(ObjRef::new(r.num, doc.generation(r.num))), &mut todo);
+        }
+    }
+    seen
+}
+
+/// Drop what still names the hidden template pages `hidden` found (and their annotations) once
+/// their trees are gone (#7919): the structure tree's object references to their annotations,
+/// named destinations that open them, and a bookmark's, link's or the document's destination or
+/// GoTo action that goes to them. Then refuse if a full save would still write one of them, naming
+/// the object that keeps it (a structure element's `/Pg`, say): the template and what it holds
+/// would stay in the file. When a tree was too large to read whole, the pages it held past the cut
+/// are unknown: every page still reachable outside the page tree ([`stray_pages`]) is cleaned as
+/// one too, and the removal also refuses if anything the removed trees reached (`removed_trees`,
+/// read before they went) is still in the file and not reached from the page tree, whatever its
+/// shape.
+fn drop_template_references(doc: &mut Document, hidden: &HiddenPages, removed_trees: &std::collections::HashSet<u32>) -> Result<(), RedactError> {
+    let mut pages = hidden.refs.clone();
+    if hidden.incomplete {
         pages.extend(stray_pages(doc)?);
     }
     let pages = &pages;
-    if pages.is_empty() {
-        return Ok(());
-    }
     let mut doomed = pages.clone();
+    doomed.extend(hidden.annots.iter().copied());
     for p in pages {
         let page = doc.get(*p).as_dict().cloned().unwrap_or_default();
         doomed.extend(crate::annots_of(doc, &page).iter().filter_map(Object::as_ref));
     }
-    crate::tags::drop_object_refs(doc, &doomed)?;
-    let nums: std::collections::HashSet<u32> = pages.iter().map(|r| r.num).collect();
-    drop_named_destinations_to(doc, &nums)?;
-    let reachable = pdfcraft_cos::reachable_objects(doc)?;
-    let mut order: Vec<u32> = reachable.into_iter().collect();
-    order.sort_unstable();
-    for &num in &order {
-        let r = ObjRef::new(num, doc.generation(num));
-        // A dictionary written in place (a link in a page's `/Annots`, say) is cleaned where it is.
-        let mut object = match &*doc.get(r) {
-            o @ (Object::Dict(_) | Object::Array(_)) => o.clone(),
-            _ => continue,
-        };
-        if drop_destinations_in(doc, &mut object, &nums, 0)? {
-            doc.set_existing(r, object)?;
-        }
-    }
-    let doomed: std::collections::HashSet<u32> = doomed.iter().map(|r| r.num).collect();
-    let reachable = pdfcraft_cos::reachable_objects(doc)?;
-    if !doomed.iter().any(|n| reachable.contains(n)) {
+    if doomed.is_empty() && removed_trees.is_empty() {
         return Ok(());
     }
-    let mut order: Vec<u32> = reachable.into_iter().filter(|n| !doomed.contains(n)).collect();
+    crate::tags::drop_object_refs(doc, &doomed)?;
+    let nums: std::collections::HashSet<u32> = pages.iter().map(|r| r.num).collect();
+    if !nums.is_empty() {
+        drop_named_destinations_to(doc, &nums)?;
+        let reachable = pdfcraft_cos::reachable_objects(doc)?;
+        let mut order: Vec<u32> = reachable.into_iter().collect();
+        order.sort_unstable();
+        for &num in &order {
+            let r = ObjRef::new(num, doc.generation(num));
+            // A dictionary written in place (a link in a page's `/Annots`, say) is cleaned where it is.
+            let mut object = match &*doc.get(r) {
+                o @ (Object::Dict(_) | Object::Array(_)) => o.clone(),
+                _ => continue,
+            };
+            if drop_destinations_in(doc, &mut object, &nums, 0)? {
+                doc.set_existing(r, object)?;
+            }
+        }
+    }
+    let reachable = pdfcraft_cos::reachable_objects(doc)?;
+    let mut kept: std::collections::HashSet<u32> = doomed.iter().map(|r| r.num).filter(|n| reachable.contains(n)).collect();
+    if removed_trees.iter().any(|n| reachable.contains(n)) {
+        // What the page tree reaches (a font a template shares with a visible page, say) stays.
+        let cat = catalog(doc).map(|(_, cat)| cat).unwrap_or_default();
+        let shown = reachable_from(doc, cat.get(b"Pages"));
+        kept.extend(removed_trees.iter().filter(|n| reachable.contains(n) && !shown.contains(n)));
+    }
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let mut order: Vec<u32> = reachable.into_iter().filter(|n| !kept.contains(n)).collect();
     order.sort_unstable();
-    let held = order.into_iter().find_map(|by| names_any(&doc.get(ObjRef::new(by, doc.generation(by))), &doomed, 0).map(|t| (t, Some(by))));
-    let (template, by) =
-        held.unwrap_or_else(|| (doomed.iter().copied().filter(|n| pages.iter().any(|p| p.num == *n)).min().unwrap_or_default(), None));
+    let held = order.into_iter().find_map(|by| names_any(&doc.get(ObjRef::new(by, doc.generation(by))), &kept, 0).map(|t| (t, Some(by))));
+    let (template, by) = held.unwrap_or_else(|| {
+        let first_page = kept.iter().copied().filter(|n| nums.contains(n)).min();
+        (first_page.or_else(|| kept.iter().copied().min()).unwrap_or_default(), None)
+    });
     Err(RedactError::TemplateKept { template, by })
 }
 
@@ -1506,14 +1556,16 @@ pub(crate) fn remove_counted(
         crate::tags::drop_object_refs(doc, &gone)?;
     }
     let off = hidden_layers(doc);
-    let hidden = if which.contains(&Hidden::FormFields) {
-        hidden_pages(doc)
-    } else {
-        HiddenPages { count: 0, outside: false, refs: Default::default(), incomplete: false }
-    };
+    let hidden = if which.contains(&Hidden::FormFields) { hidden_pages(doc) } else { HiddenPages::default() };
     let pages_outside = hidden.outside;
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
+    // A tree cut short may hold pages of any shape past the cut: what the trees reach is read now,
+    // before they go, so the check after the cleanup can find any of it left.
+    let removed_trees = match names.as_ref() {
+        Some(n) if hidden.incomplete => reachable_from(doc, [n.get(b"Templates"), n.get(b"Pages")].into_iter().flatten()),
+        _ => std::collections::HashSet::new(),
+    };
     for &h in which {
         match h {
             Hidden::Metadata => {
@@ -1605,7 +1657,7 @@ pub(crate) fn remove_counted(
     }
     doc.set(root, Object::Dict(cat));
     // The template pages are off the form's trees now; nothing else may keep them.
-    drop_template_references(doc, &hidden.refs, hidden.incomplete)?;
+    drop_template_references(doc, &hidden, &removed_trees)?;
     // Metadata, private data, associated files and additional actions on every object that
     // still owns them (the catalog and pages included).
     let keys: Vec<&[u8]> = OWNED.iter().filter(|o| which.contains(&o.0)).map(|o| o.1).collect();

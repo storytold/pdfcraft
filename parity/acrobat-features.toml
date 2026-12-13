@@ -6055,7 +6055,7 @@ status = "shipped"
 commands = ["redact.apply"]
 tools = ["redact_apply"]
 evidence = ["crates/redact/src/tests.rs::unreadable_content_fails_closed", "crates/engine/src/tests.rs::redaction_marks_apply_for_good_and_undo", "crates/redact/src/tests/templates.rs::apply_refuses_a_term_a_hidden_template_repeats"]
-notes = "re-reads redacted pages; residue or unreadable content fails the whole operation. A document with page templates kept off its pages (/Names /Templates, or /Names /Pages naming a page outside the page tree), which redaction does not reach, is refused until Remove hidden information (Form fields) removes them (#7919)"
+notes = "re-reads redacted pages; residue or unreadable content fails the whole operation. A document with page templates kept off its pages (/Names /Templates, or /Names /Pages naming a page outside the page tree), which redaction does not reach, is refused until Remove hidden information (Form fields) removes them, which fails while something else in the file still refers to one (#7919)"
 
 [[feature]]
 id = "protect.redact-filename-suffix"

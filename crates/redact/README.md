@@ -154,7 +154,8 @@ Page templates a form keeps off the page tree (each page the catalog's `/Names /
 `/Names /Pages` tree names that the page tree doesn't hold) are pages no page walk reaches, yet a
 full save writes them. `apply` doesn't redact them, so a document that has any is refused before
 anything changes (`RedactError::HiddenTemplates`, with how many; a tree too large to read whole
-counts one more); removing hidden information's form fields deletes them first.
+counts one more); removing hidden information's form fields deletes them first, unless something
+else still refers to one (`RedactError::TemplateKept`, below).
 
 Tiling-pattern cells are separate streams. Applying a mark removes a pattern resource when no
 surviving paint uses it. If a cell remains reachable after rewriting the selected pages and may
@@ -208,7 +209,9 @@ values on the pages stay visible; the page templates the form keeps off the page
 with the values on them, and so are the structure tree's object references to their annotations,
 the named destinations that open them and a bookmark's, link's or the document's destination or
 GoTo action that goes to them; anything else that would keep one in a full save, such as a
-structure element's `/Pg`, makes the removal fail with `RedactError::TemplateKept`), hidden text (render modes 3 and 7, or wholly off the page), hidden layers
+structure element's `/Pg`, makes the removal fail with `RedactError::TemplateKept`; when a tree is too
+large to read whole, so is anything it reached that is still in the file and not reached from the
+page tree, whatever its shape), hidden text (render modes 3 and 7, or wholly off the page), hidden layers
 (content of off optional-content groups, then the groups), bookmarks, links/actions/JavaScript,
 and private data (`/PieceInfo`, prepress `/OPI` and `/Alternates`, and pages' thumbnails, `/Thumb`,
 which picture the page as it was). XMP metadata, private data other than thumbnails, associated files (`/AF`) and

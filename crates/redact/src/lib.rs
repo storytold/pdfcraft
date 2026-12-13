@@ -92,7 +92,7 @@ pub enum RedactError {
     /// `/Names /Pages` naming a page the tree doesn't hold). Redaction reaches only the page
     /// tree, so text a mark removes could stay on a template and in the saved file (#7919).
     #[error(
-        "the document has {0} page template(s) kept off its pages, which redaction can't reach, so what the marks remove could stay in the file on them; nothing was changed. Remove hidden information (Form fields) removes them; then apply again"
+        "the document has {0} page template(s) kept off its pages, which redaction can't reach, so what the marks remove could stay in the file on them; nothing was changed. Remove hidden information (Form fields) removes them, unless something else in the file still refers to them, which it then names; after that, apply again"
     )]
     HiddenTemplates(usize),
     /// Removing form fields took a page template off the form's trees, but object `by` (the

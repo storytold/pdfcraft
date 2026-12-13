@@ -343,3 +343,53 @@ fn a_template_a_link_written_in_place_goes_to_leaves_the_file() {
         assert!(template_gone(&doc), "{name}: the link kept the template");
     }
 }
+
+/// A `/Templates` tree nested deeper than it is read names, past the cut, a template with no
+/// `/Type`, `/MediaBox` or `/Contents` (object 7), only a widget holding a value; a structure
+/// element (object 10) names it as its `/Pg`. Nothing tells it from any other dictionary, so the
+/// removal must refuse rather than report the template gone while it stays in the file.
+#[test]
+fn a_typeless_template_past_a_depth_cut_a_structure_element_names_refuses_the_removal() {
+    const LEVELS: u32 = 40;
+    let first = 11;
+    let mut extra = vec![
+        b"<< /Annots [9 0 R] /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K [10 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (t1) /V (TYPELESSVAL7) /Rect [10 10 100 30] >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 8 0 R /Pg 7 0 R /K 0 >>".to_vec(),
+    ];
+    for n in first..first + LEVELS {
+        extra.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
+    }
+    extra.push(b"<< /Names [(t) 7 0 R] >>".to_vec());
+    let doc = with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", &format!("<< /Templates {first} 0 R >> /StructTreeRoot 8 0 R"), extra);
+    assert_eq!(crate::sanitize::hidden_templates(&doc), (1, false), "only the cut is counted");
+    for (name, remove) in template_removals() {
+        let mut doc = doc.clone();
+        let refused = remove(&mut doc);
+        assert!(matches!(refused, Err(RedactError::TemplateKept { .. })), "{name}: {refused:?}");
+    }
+}
+
+/// A template written in place in the `/Templates` tree lists a widget (object 9) of a field
+/// (object 10) holding a value, and a structure element tags the widget through an object
+/// reference (`/OBJR`). The reference goes with the template, as it does for one held by
+/// reference, and the value leaves the file.
+#[test]
+fn a_template_written_in_place_whose_widget_a_structure_element_tags_leaves_the_file() {
+    for (name, remove) in template_removals() {
+        let mut doc = with_names(
+            b"BT /F1 12 Tf 20 150 Td (Public) Tj ET",
+            "<< /Templates << /Names [(t) << /Type /Template /MediaBox [0 0 300 200] /Annots [9 0 R] >>] >> >> /AcroForm << /Fields [10 0 R] >> /StructTreeRoot 7 0 R /MarkInfo << /Marked true >>",
+            vec![
+                b"<< /Type /StructTreeRoot /K [8 0 R] >>".to_vec(),
+                b"<< /Type /StructElem /S /Form /P 7 0 R /K << /Type /OBJR /Obj 9 0 R >> >>".to_vec(),
+                b"<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [10 10 100 30] >>".to_vec(),
+                b"<< /FT /Tx /T (t1) /V (INLINEVAL7) /Kids [9 0 R] >>".to_vec(),
+            ],
+        );
+        assert!(full_save_holds(&doc, b"INLINEVAL7"), "{name}: the value is written before the removal");
+        remove(&mut doc).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(!full_save_holds(&doc, b"INLINEVAL7"), "{name}: the structure element kept the template's widget");
+    }
+}
