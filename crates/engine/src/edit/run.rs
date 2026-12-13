@@ -78,7 +78,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::BorderColorAnnotation { .. }
         | Edit::BorderShapeAnnotation { .. }
         | Edit::SetAnnotationInfo { .. }
-        | Edit::SetMeasurementScale { .. } => {
+        | Edit::SetMeasurementScale { .. }
+        | Edit::MeasurementGroup(_) => {
             if p.annotate() {
                 Ok(())
             } else {
@@ -104,6 +105,10 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::ConvertColours { settings, .. } if settings.annotations && !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
+        // Spots in the appearances of comments and form fields are converted too.
+        Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
         // Converting to PDF/A takes the encryption off (PDF/A forbids it), so on an encrypted
         // document it is a change of security (#3921).
         Edit::ConvertPdfA { .. } => {
@@ -120,6 +125,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddWatermark { .. }
         | Edit::AddBackground { .. }
         | Edit::RemoveMarks { .. }
+        | Edit::RemoveBates
         | Edit::AddField { .. }
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
@@ -152,9 +158,11 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetCalculationOrder { .. }
         | Edit::SetInitialView(_)
         | Edit::FixHairlines { .. }
+        | Edit::RenameInk { .. }
         | Edit::AddAttachment { .. }
         | Edit::DeleteAttachment { .. }
         | Edit::ConvertColours { .. }
+        | Edit::ConvertSpotsToProcess { .. }
         | Edit::EditAttachmentDescription { .. }
         | Edit::AutoTagText
         | Edit::SetAltText { .. }
@@ -391,7 +399,7 @@ impl EditCtx {
     }
 
     /// A fresh `/NM`: a random-looking UUID (version 4 layout) from a splitmix64 stream.
-    fn meta(&mut self) -> pdfcraft_annot::Meta {
+    pub(crate) fn meta(&mut self) -> pdfcraft_annot::Meta {
         let mut next = || {
             self.count += 1;
             let mut z = self.seed.wrapping_add(self.count.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -461,6 +469,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         ImageEdit::Arrange(order) => pdfcraft_edit::ImageChange::Arrange(*order),
         ImageEdit::RemoveCrop => pdfcraft_edit::ImageChange::RemoveCrop,
         ImageEdit::Ungroup => pdfcraft_edit::ImageChange::Ungroup,
+        ImageEdit::Opacity(alpha) => pdfcraft_edit::ImageChange::Opacity(*alpha),
     };
     let page_model = pdfcraft_model::pages(doc)
         .into_iter()
@@ -493,7 +502,15 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
             if !((b.abs() < 1e-5 && c.abs() < 1e-5) || (a.abs() < 1e-5 && d.abs() < 1e-5)));
         let should_promote = has_active_crop
             || non_axis_transform
-            || matches!(change, ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete);
+            || matches!(
+                change,
+                ImageEdit::Crop(_)
+                    | ImageEdit::RemoveCrop
+                    | ImageEdit::RotateBy(_)
+                    | ImageEdit::Arrange(_)
+                    | ImageEdit::Delete
+                    | ImageEdit::Opacity(_)
+            );
 
         if should_promote {
             doc.update_dict(added_item.obj, |d| {
@@ -563,7 +580,13 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 ai.image = new_image;
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete | ImageEdit::Ungroup => {
+            ImageEdit::Crop(_)
+            | ImageEdit::RemoveCrop
+            | ImageEdit::RotateBy(_)
+            | ImageEdit::Arrange(_)
+            | ImageEdit::Delete
+            | ImageEdit::Ungroup
+            | ImageEdit::Opacity(_) => {
                 pdfcraft_edit::change_image(doc, page, index, &c)?;
             }
         }
@@ -671,6 +694,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             measure::add(doc, m, &cx.meta())?;
         }
         Edit::SetMeasurementScale { page, bbox, name, scale } => measure::set_scale(doc, *page, *bbox, name, scale)?,
+        Edit::MeasurementGroup(g) => {
+            measure::groups::apply(doc, g, &cx.meta())?;
+        }
         Edit::AddAnnotation(a) => {
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
         }
@@ -752,6 +778,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("no hairlines found on those pages".into())));
             }
         }
+        Edit::RenameInk { from, to } => {
+            let done = pdfcraft_edit::rename_ink(doc, from, to)?;
+            if !done.complete {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(format!(
+                    "the rename stopped at a limit or an object it couldn't read, so a colour space may still name the ink {from}; the document was not changed"
+                ))));
+            }
+            if done.spaces == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("no colour space names the ink {from}"))));
+            }
+        }
         Edit::AddAttachment { name, bytes, description, mime } => {
             pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
         }
@@ -768,6 +805,22 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let done = pdfcraft_edit::convert_colours(doc, pages, settings, &mut recolour)?;
             if done.colours == 0 && done.images == 0 {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on those pages needed converting".into())));
+            }
+        }
+        Edit::ConvertSpotsToProcess { inks } => {
+            let done = pdfcraft_edit::convert_spots_to_process(doc, inks)?;
+            if done.converted() == 0 {
+                let why = done.refused.first().map_or_else(
+                    || "no spot ink to convert was found".to_owned(),
+                    |r| {
+                        if r.ink.is_empty() {
+                            format!("nothing was converted: {}", r.reason)
+                        } else {
+                            format!("nothing was converted: {} ({})", r.reason, r.ink)
+                        }
+                    },
+                );
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(why)));
             }
         }
         Edit::EditAttachmentDescription { key, description } => {
@@ -1056,6 +1109,15 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let n = pdfcraft_model::pages(doc).len();
             if pdfcraft_edit::remove_marks(doc, &(0..n).collect::<Vec<_>>(), *kind)? == 0 {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there is nothing to remove".into())));
+            }
+        }
+        Edit::RemoveBates => {
+            let n = pdfcraft_model::pages(doc).len();
+            if pdfcraft_edit::remove_bates(doc, &(0..n).collect::<Vec<_>>())? == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
+                    "there are no marked Bates numbers to remove (ones PdfCraft added as headers and footers without the Bates marker come off with Remove header & footer)"
+                        .into(),
+                )));
             }
         }
         Edit::AddText { page, text } => {

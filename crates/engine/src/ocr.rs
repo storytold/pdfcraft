@@ -14,17 +14,18 @@ use std::time::{Duration, Instant};
 use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
-pub use pdfcraft_ocr::addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
+pub use pdfcraft_ocr::{addon_manifest, languages};
 
 use crate::{DocId, Edit, EditError, Session};
 
 pub mod dictionary;
+pub mod engines;
 pub(crate) mod layer;
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
@@ -156,6 +157,10 @@ pub struct OcrSettings {
     /// file; an invalid configuration makes the engine unavailable rather than silently
     /// searching the PATH. `None` means the PATH search decides.
     pub tesseract_path: Option<String>,
+    /// The OCR add-on to read with, by name ([`engines::engine_list`]); `None` reads with
+    /// `engine`'s built-in models. A named add-on that is missing or cannot run is an error,
+    /// never replaced. With [`EngineChoice::Auto`] it is the first engine and Tesseract the second.
+    pub model: Option<String>,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -212,6 +217,7 @@ impl Default for OcrSettings {
             region: None,
             low_confidence_threshold: 60.0,
             tesseract_path: None,
+            model: None,
         }
     }
 }
@@ -536,9 +542,49 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 }
 
 /// The engine selector: builds each engine once and hands out the pair `settings.engine`
-/// asks for. "Automatic" is an ensemble when both engines are available; a named engine that
-/// cannot start fails with its cause named.
+/// asks for, or the add-on `settings.model` names. "Automatic" is an ensemble when both engines
+/// are available; a named engine or add-on that cannot start fails with its cause named, and a
+/// language set (`en+fr`) the engine does not read in full is refused.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
+    recognizers_within(settings, None, &|_| true)
+}
+
+/// [`recognizers`], reading add-ons under `roots` (the default roots when `None`) and only in
+/// folders `allowed` accepts.
+pub fn recognizers_within(
+    settings: &OcrSettings,
+    roots: Option<&[std::path::PathBuf]>,
+    allowed: &dyn Fn(&std::path::Path) -> bool,
+) -> Result<Recognizers, String> {
+    let Some(name) = settings.model.as_deref() else {
+        engines::check_language_set(settings, None)?;
+        return built_in_recognizers(settings);
+    };
+    let primary = engines::addon_recognizer(settings, roots, name, allowed)?;
+    // A second engine never stands in for the add-on's language: Tesseract joins only when it
+    // reads every requested code as named, not as English.
+    let secondary = if second_engine_joins(settings) { tesseract_engine(configured_tesseract(settings).as_deref()) } else { None };
+    Ok(Recognizers { primary, secondary })
+}
+
+/// Whether Tesseract is attached beside a named add-on: only on "automatic", and only when it
+/// reads every requested language as named.
+fn second_engine_joins(settings: &OcrSettings) -> bool {
+    settings.engine == EngineChoice::Auto && tesseract_reads(&settings.language)
+}
+
+/// Whether Tesseract reads `language` as named (the web build has no Tesseract).
+#[cfg(not(target_arch = "wasm32"))]
+fn tesseract_reads(language: &str) -> bool {
+    pdfcraft_ocr::tesseract::reads_language(language)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tesseract_reads(_language: &str) -> bool {
+    false
+}
+
+fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
@@ -1134,7 +1180,9 @@ impl Session {
         self.write_new(&created).map_err(|e| e.to_string())
     }
 
-    /// Recognise text on `pages` and add it, in one call (the CLI and agents use this).
+    /// Recognise text on `pages` and add it, in one call. The engines come from [`recognizers`],
+    /// which may read an add-on in any model folder; a caller that limits the folders builds them
+    /// with [`recognizers_within`] and calls [`Self::recognize_text_with`].
     pub fn recognize_text(&mut self, id: DocId, pages: &[usize], settings: OcrSettings) -> Result<Vec<OcrPage>, String> {
         let job = self.ocr_job(id, pages, settings).ok_or("no such document")?;
         if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
@@ -1142,6 +1190,24 @@ impl Session {
         }
         let recognizers = recognizers(&job.settings)?;
         let found = job.run(&recognizers, |_, _| true);
+        self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
+        Ok(found)
+    }
+
+    /// [`Self::recognize_text`] reading with `recognizers`, built by the caller (for example with
+    /// [`recognizers_within`]); no engine is built here.
+    pub fn recognize_text_with(
+        &mut self,
+        id: DocId,
+        pages: &[usize],
+        settings: OcrSettings,
+        recognizers: &Recognizers,
+    ) -> Result<Vec<OcrPage>, String> {
+        let job = self.ocr_job(id, pages, settings).ok_or("no such document")?;
+        if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
+            return Err(why);
+        }
+        let found = job.run(recognizers, |_, _| true);
         self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
         Ok(found)
     }
@@ -1727,6 +1793,20 @@ mod tests {
         assert!(marker.exists(), "a tesseract job probes its program");
     }
 
+    /// Beside a named add-on, "automatic" brings Tesseract along only for a language it reads as
+    /// named: a code it does not list (`pl`, `deu`, `pt-br`), alone or in a set, would be read as
+    /// English and mixed into the add-on's text.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tesseract_joins_an_addon_only_for_languages_it_reads_as_named() {
+        let with = |engine, language: &str| second_engine_joins(&OcrSettings { engine, language: language.into(), ..Default::default() });
+        assert!(with(EngineChoice::Auto, "en") && with(EngineChoice::Auto, "en+fr"));
+        for unread in ["pl", "deu", "pt-br", "pl+en", "en+deu"] {
+            assert!(!with(EngineChoice::Auto, unread), "{unread}");
+        }
+        assert!(!with(EngineChoice::Ocrs, "en"), "a named engine never takes a second");
+    }
+
     /// A fake engine for the batch skip logic: reads one confident word from anything, counts
     /// its calls, and never touches the filesystem.
     struct Fake {
@@ -1761,6 +1841,19 @@ mod tests {
     fn fake_recognizers() -> (Recognizers, Arc<Fake>) {
         let fake = Arc::new(Fake::new());
         (Recognizers { primary: fake.clone(), secondary: None }, fake)
+    }
+
+    /// Recognising text in a document reads with the engines handed in, and builds none of its
+    /// own (the caller's choice of add-on and folders is the one that reads).
+    #[test]
+    fn recognize_text_with_reads_with_the_engines_it_is_given() {
+        let mut s = Session::new();
+        let bytes = s.create_from_text("t", "Already typed here").unwrap();
+        let id = s.open("t.pdf", None, bytes, None).unwrap();
+        let (r, fake) = fake_recognizers();
+        let unbuildable = OcrSettings { force_ocr: true, model: Some("no-such-addon".into()), ..Default::default() };
+        s.recognize_text_with(id, &[], unbuildable, &r).unwrap();
+        assert!(fake.calls() > 0, "the engine handed in read the page");
     }
 
     /// Skip-files: a file that already has text is passed over entirely — the engine never
