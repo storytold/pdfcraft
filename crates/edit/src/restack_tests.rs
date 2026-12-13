@@ -443,3 +443,46 @@ fn a_soft_mask_is_replayed_at_the_transform_that_set_it() {
         assert!(ctm.iter().zip([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]).all(|(a, b)| (a - b).abs() < 1e-9), "{ctm:?}");
     }
 }
+
+/// The deepest `q` nesting of the page's content.
+fn max_q_depth(content: &[u8]) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    for op in pdfcraft_content::parse(content).ops {
+        match op.op.as_slice() {
+            b"q" => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b"Q" => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// A picture in its own scope, moved between places with the same inherited state, moves as it
+/// is: raising and lowering it again must not nest a new `q … Q` each time.
+#[test]
+fn raising_and_lowering_a_scoped_picture_does_not_nest_wrappers() {
+    let mut doc = image_page_with("q 200 0 0 100 100 100 cm /Im0 Do Q q 200 0 0 100 300 100 cm /Im0 Do Q");
+    let before_depth = max_q_depth(&page_content_bytes(&doc, 0));
+    let rects = images::page_images(&doc, 0).unwrap().into_iter().map(|i| i.rect).collect::<Vec<_>>();
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Forward).unwrap());
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 1 }, Restack::Backward).unwrap());
+    let doc = reopen(&doc);
+    assert!(max_q_depth(&page_content_bytes(&doc, 0)) <= before_depth, "a wrapper was nested");
+    assert_eq!(images::page_images(&doc, 0).unwrap().into_iter().map(|i| i.rect).collect::<Vec<_>>(), rects, "same place, same order");
+}
+
+/// A group moved together can include a text object that sets the colour its other member
+/// inherits: that member still needs its restated state, so it keeps its wrapper.
+#[test]
+fn a_group_with_text_keeps_the_colour_its_member_inherited() {
+    let content = "BT 0 0 1 rg /F1 12 Tf 50 600 Td (Blue) Tj ET q BT /F1 12 Tf 50 500 Td (Inherits) Tj ET Q q 200 0 0 100 300 100 cm /Im0 Do Q";
+    let mut doc = image_page_with(content);
+    let colour = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text == "Inherits").unwrap().color;
+    let before = colour(&doc);
+    let targets = [target_of_text(&doc, "Blue"), target_of_text(&doc, "Inherits")];
+    restack_objects(&mut doc, 0, &targets, Restack::Front).unwrap();
+    assert_eq!(colour(&reopen(&doc)), before);
+}

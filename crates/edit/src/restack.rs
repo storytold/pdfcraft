@@ -251,6 +251,15 @@ struct Clip {
     even_odd: bool,
 }
 
+fn same_clip(a: &Clip, b: &Clip) -> bool {
+    a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path
+}
+
+/// Whether two operators are the same setter (their source positions do not matter).
+fn same_op(a: &Op, b: &Op) -> bool {
+    a.op == b.op && a.operands == b.operands && a.inline == b.inline
+}
+
 /// Everything that holds where an operator is drawn.
 #[derive(Clone)]
 struct Frame {
@@ -259,6 +268,19 @@ struct Frame {
     clips: Vec<Rc<Clip>>,
     /// A clip comes from text (`Tr` 4–7), or from more paths than a moved object restates.
     unsupported: Option<&'static str>,
+}
+
+impl Frame {
+    /// Whether `other` draws exactly as this frame does: the same transform, clips and paint state
+    /// (soft-mask transforms included), so a range moves between them with no restating.
+    fn same_as(&self, other: &Frame) -> bool {
+        let (mine, theirs) = (self.paint.ops(), other.paint.ops());
+        self.ctm.0 == other.ctm.0
+            && self.clips.len() == other.clips.len()
+            && self.clips.iter().zip(&other.clips).all(|(a, b)| same_clip(a, b))
+            && mine.len() == theirs.len()
+            && mine.iter().zip(&theirs).all(|((a, x), (b, y))| same_op(a, b) && x.map(|m| m.0) == y.map(|m| m.0))
+    }
 }
 
 fn colour_space(name: &str, stroke: bool) -> Op {
@@ -675,6 +697,31 @@ impl Sheet {
             }
         }
         q == 0 && text == 0
+    }
+
+    /// Whether `range` is whole `q … Q` scopes, at most with marked-content delimiters between and
+    /// around them: it sets nothing that outlives it, so it can move as it is.
+    fn self_contained(&self, range: &Range<usize>) -> bool {
+        let mut depth = 0usize;
+        let mut scopes = 0usize;
+        for op in self.ops.get(range.clone()).unwrap_or_default() {
+            match op.op.as_slice() {
+                b"q" => {
+                    if depth == 0 {
+                        scopes += 1;
+                    }
+                    depth += 1;
+                }
+                b"Q" => match depth.checked_sub(1) {
+                    Some(less) => depth = less,
+                    None => return false,
+                },
+                b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" => {}
+                _ if depth > 0 => {}
+                _ => return false,
+            }
+        }
+        depth == 0 && scopes > 0
     }
 
     /// Whether `range` holds one end of an optional-content sequence but not the other.
@@ -1198,7 +1245,10 @@ impl Sheet {
     }
 
     /// One moved range, drawn at `insert` (the transform at its new level).
-    fn wrap(&self, range: &Range<usize>, insert: Matrix, frames: &BTreeMap<usize, Frame>) -> Result<Vec<u8>, EditError> {
+    ///
+    /// With `bare`, a range that is whole `q … Q` scopes and lands where the same transform, clips
+    /// and paint state are in force moves as it is, without another wrapper around it.
+    fn wrap(&self, range: &Range<usize>, insert: &Frame, bare: bool, frames: &BTreeMap<usize, Frame>) -> Result<Vec<u8>, EditError> {
         let frame = frames.get(&range.start).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
         let data = self.data();
         let start = self.ops.get(range.start).map_or(0, |op| op.span.start);
@@ -1206,7 +1256,12 @@ impl Sheet {
         if start >= end || end > data.len() {
             return Err(EditError::Invalid("the object's drawing is missing".into()));
         }
-        let mut bytes = self.opening(frame, insert)?;
+        if bare && frame.same_as(insert) {
+            let mut bytes = data[start..end].to_vec();
+            bytes.push(b'\n');
+            return Ok(bytes);
+        }
+        let mut bytes = self.opening(frame, insert.ctm)?;
         bytes.extend_from_slice(&data[start..end]);
         bytes.extend_from_slice(b"\nQ\n");
         Ok(bytes)
@@ -1214,7 +1269,11 @@ impl Sheet {
 
     /// The parts that draw the moved objects at their new level, in their original stream order:
     /// a range of a paragraph that lies after an image must stay after it when both move.
-    fn moved_parts(&self, levels: &[&Level], insert: Matrix, frames: &BTreeMap<usize, Frame>) -> Result<Vec<Part>, EditError> {
+    fn moved_parts(&self, levels: &[&Level], insert: &Frame, frames: &BTreeMap<usize, Frame>) -> Result<Vec<Part>, EditError> {
+        // The insert frame is read from the original operators, so it still holds what a moved
+        // `BT … ET` or loose operator sets: only a selection made wholly of self-contained scopes
+        // leaves the destination as the insert frame says.
+        let bare = levels.iter().all(|level| matches!(&level.unit, Unit::Ops(ranges) if ranges.iter().all(|r| self.self_contained(r))));
         let mut order: Vec<(usize, Vec<Part>)> = Vec::new();
         for level in levels {
             match &level.unit {
@@ -1222,12 +1281,12 @@ impl Sheet {
                     let first = self.entry_ops[*e];
                     let frame =
                         frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
-                    let parts = vec![Part::Bytes(self.opening(frame, insert)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())];
+                    let parts = vec![Part::Bytes(self.opening(frame, insert.ctm)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())];
                     order.push((first, parts));
                 }
                 Unit::Ops(ranges) => {
                     for range in ranges {
-                        order.push((range.start, vec![Part::Bytes(self.wrap(range, insert, frames)?)]));
+                        order.push((range.start, vec![Part::Bytes(self.wrap(range, insert, bare, frames)?)]));
                     }
                 }
                 Unit::Only => {}
@@ -1254,7 +1313,7 @@ impl Sheet {
     }
 
     /// Rebuild the page with `levels` moved to `place`, removing them from where they were.
-    fn rebuild(&self, doc: &mut Document, levels: &[&Level], place: Place, insert: Matrix, frames: &BTreeMap<usize, Frame>) -> Result<(), EditError> {
+    fn rebuild(&self, doc: &mut Document, levels: &[&Level], place: Place, insert: &Frame, frames: &BTreeMap<usize, Frame>) -> Result<(), EditError> {
         let units: Vec<&Unit> = levels.iter().map(|l| &l.unit).collect();
         let removals = self.removals(&units)?;
         let removed_entries: BTreeSet<usize> = levels
@@ -1506,8 +1565,6 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
     positions.insert(insert_op);
     let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;
     let insert_frame = frames.get(&insert_op).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
-    let insert = insert_frame.ctm;
-    let same_clip = |a: &Clip, b: &Clip| a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path;
     let names = |frame: &Frame| -> BTreeSet<Vec<u8>> {
         frame.paint.gs.iter().filter_map(|(_, op, _)| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
     };
@@ -1535,7 +1592,7 @@ pub fn restack_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget]
         }
     }
     let mut work = doc.clone();
-    sheet.rebuild(&mut work, &selected, place, insert, &frames)?;
+    sheet.rebuild(&mut work, &selected, place, insert_frame, &frames)?;
     // The moved object adds its wrapper operators: refuse before committing a page the next
     // restack or the object inventory could no longer read. `Sheet::open` checks the operator
     // count; the inventory also enforces its nesting and object limits.
