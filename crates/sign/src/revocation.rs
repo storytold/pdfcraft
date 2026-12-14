@@ -154,24 +154,36 @@ impl CertificateList {
 
 /// The CRLs that can revoke a delegated OCSP responder certified by one issuer. Each list is
 /// authenticated once here, however many OCSP responses are then checked.
-pub struct ResponderCrls<'a> {
+pub struct ResponderCrls {
     /// The revoked serials of the kept lists, without a leading zero byte.
-    serials: HashSet<&'a [u8]>,
+    serials: HashSet<Vec<u8>>,
     complete: bool,
 }
 
-impl<'a> ResponderCrls<'a> {
+impl ResponderCrls {
     /// Keep the lists in `crls` that `issuer` issued and signed. No window is required: a
     /// list that names the responder says its key was withdrawn, whenever the list is read.
     /// `complete` says whether `crls` is all of the evidence: when a cap left some unread, a
     /// list that would revoke the responder may be among them.
-    pub fn new(crls: &'a [CertificateList], issuer: &Certificate, complete: bool) -> Self {
-        let serials = crls
-            .iter()
-            .filter(|l| l.issuer_raw == issuer.subject.raw && verify_signature(&l.tbs, &l.sig_alg, &l.signature, &issuer.public_key))
-            .flat_map(|l| l.revoked.iter().map(|(serial, _)| strip(serial)))
-            .collect();
-        ResponderCrls { serials, complete }
+    pub fn new(crls: &[CertificateList], issuer: &Certificate, complete: bool) -> Self {
+        let mut kept = ResponderCrls { serials: HashSet::new(), complete };
+        for list in crls {
+            kept.add(list, issuer);
+        }
+        kept
+    }
+
+    /// Keep `list`'s revoked serials when `issuer` issued and signed it, so a caller can drop
+    /// the list itself before reading the next.
+    pub fn add(&mut self, list: &CertificateList, issuer: &Certificate) {
+        if list.issuer_raw == issuer.subject.raw && verify_signature(&list.tbs, &list.sig_alg, &list.signature, &issuer.public_key) {
+            self.serials.extend(list.revoked.iter().map(|(serial, _)| strip(serial).to_vec()));
+        }
+    }
+
+    /// Record that some evidence was left unread, so a responder cannot be shown unrevoked.
+    pub fn mark_incomplete(&mut self) {
+        self.complete = false;
     }
 
     /// No CRLs, and none left unread.
