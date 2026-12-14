@@ -143,6 +143,34 @@ impl PdfCraftApp {
         }
     }
 
+    /// Applies the text box open on the page (added text, a paragraph in the editor) once Add
+    /// text or Edit text is put down, however that happened: a toolbar button, a key, a menu, a
+    /// command. Left open, the document stayed unmodified, with no undo step, until a click on
+    /// the page or a save applied it. Text that can't be applied keeps its tool up, so it stays
+    /// shown, as Undo leaves it. Read mode keeps every tool down (`enter_mode`), so there the
+    /// text and its warning are kept without the tool. Select holds added text retyped from a
+    /// double click, so putting Select down applies that too. Split view shows a second tab under
+    /// the same tool, so its text is applied as well, in its own document.
+    pub(crate) fn apply_text_of_put_down_tool(&mut self, ctx: &egui::Context) {
+        let tool = self.quick_tool;
+        let types = matches!(tool, QuickTool::EditText | QuickTool::AddText);
+        let retyping = tool == QuickTool::Select && self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.content.draft.is_some());
+        let up = (types || retyping).then_some(tool);
+        let Some(was) = std::mem::replace(&mut self.text_tool_up, up) else { return };
+        if types || was == tool {
+            return;
+        }
+        let shown: Vec<_> = self.views_on_screen().into_iter().filter_map(|i| Some((i, self.views.get(i)?.id))).collect();
+        let mut applied = true;
+        for (i, id) in shown {
+            applied &= self.close_text_editors(ctx, i, id);
+        }
+        if !applied && self.mode != Mode::Read {
+            self.quick_tool = was;
+            self.text_tool_up = Some(was);
+        }
+    }
+
     /// Switches workspace because the user chose to (mode bar, Read mode command). Entering Read
     /// mode closes the right panel, as Acrobat's Read mode hides its panes, and leaving it reopens
     /// that panel. The rail stays in Read mode, and its buttons open panels there too (#932).

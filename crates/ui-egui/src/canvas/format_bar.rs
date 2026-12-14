@@ -31,7 +31,7 @@ use craft::ui::runtime::requests::ColorRequest;
 
 use crate::content_ui::ImageAction;
 use crate::format_text_ui::{self, Target};
-use crate::panels::edit::{Formatting, format_target};
+use crate::panels::edit::{ArmedText, Formatting, format_target};
 use crate::{PdfCraftApp, QuickTool};
 
 use super::PageSession;
@@ -50,9 +50,9 @@ pub(crate) struct FormatBarPrefs {
 /// What the page body reads to show the bar.
 pub(crate) struct FormatBarCx<'a> {
     pub prefs: FormatBarPrefs,
-    /// The style Add text gives the next text.
-    pub text_style: &'a pdfcraft_engine::AddedText,
-    /// The installed fonts the paragraph's font picker lists; `None` while they are being found.
+    /// The style Add text gives the next text, on the view's current page.
+    pub armed: ArmedText<'a>,
+    /// The installed fonts All text formatting's font picker lists; `None` while they are being found.
     #[cfg(not(target_arch = "wasm32"))]
     pub installed: Option<&'a crate::files::InstalledFonts>,
 }
@@ -97,7 +97,7 @@ pub(super) fn show(
     if cx.prefs.hidden {
         return None;
     }
-    let shown = format_target(session, doc, tool, cx.text_style)?;
+    let shown = format_target(session, doc, tool, cx.armed)?;
     // At the top of the view, below the middle of its top edge: clear of the text being formatted and of the text
     // around it, wherever that is.
     let top = egui::Rect::from_center_size(egui::pos2(body.rect.center().x, body.rect.top()), egui::Vec2::splat(1.0));
@@ -152,7 +152,7 @@ fn text_controls(
     // Format text's own words, so each control has the panel's name.
     let env = Env::of(ui);
     let (words, cw, pw) = (env.words::<FormatTextWords>(), env.words::<CharacterWords>(), env.words::<ParagraphWords>());
-    // The standard families; the open paragraph's own fonts are in All text formatting's font picker.
+    // The standard families; the page's own and the installed fonts are in All text formatting's font picker.
     let families: Vec<Entry<String>> = format_text_ui::STANDARD.iter().map(|f| Entry::new(f.label().to_string(), f.label())).collect();
     let family = disabled_for(
         Select::new(cw.family.clone(), Bind::given(mixed(v.character.family.clone())), &families),
@@ -256,7 +256,7 @@ pub(crate) fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, view: usize, out
             if let Some(request) = out.colour {
                 format_text_ui::pick_colour(app, view, &target, request);
             }
-            format_text_ui::apply(ctx, app, view, target, &out.edits);
+            format_text_ui::apply(ctx, app, view, *target, &out.edits);
         }
         Formatting::Image { page, index, .. } => match out.image {
             Some(ImageAction::Update(content)) => {

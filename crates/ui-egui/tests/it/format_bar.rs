@@ -286,28 +286,31 @@ fn retyping_added_text_beside_selected_page_text_shows_both_bars() {
     assert!(h.query_by_label_contains("an internal error").is_none(), "without a caught panic");
 }
 
-/// Added text retyped under Select is put down by Hand, as a new box is.
+/// Added text retyped under Select is put down by every other tool, as a new box is.
 #[test]
-fn hand_puts_down_text_retyped_under_select() {
-    let mut h = harness_bytes(paragraph_pdf());
-    assert!(h.execute("edit.text"));
-    h.run_steps(2);
-    let p = at(&h, 40.0, 300.0);
-    click(&mut h, p);
-    h.event(egui::Event::Text("Live".into()));
-    h.run_steps(2);
-    h.set_option("quick", "select").unwrap();
-    h.run_steps(3);
-    let word = at(&h, 48.0, 306.0);
-    double_click(&mut h, word);
-    assert!(h.state().views[0].session.content.draft.as_ref().is_some_and(|d| d.index.is_some()), "Select retypes the text");
-    h.event(egui::Event::Text(" now".into()));
-    h.run_steps(2);
-    h.set_option("quick", "hand").unwrap();
-    h.run_steps(3);
-    assert!(h.state().views[0].session.content.draft.is_none(), "Hand puts the box down");
-    assert!(added(&h).iter().any(|a| matches!(&a.content, AddedContent::Text(t) if t.text.contains("now"))), "keeping what was typed");
-    assert!(h.query_by_label("Done adding text").is_none(), "with its Done and Discard");
+fn another_tool_puts_down_text_retyped_under_select() {
+    for tool in ["hand", "highlight", "note"] {
+        let mut h = harness_bytes(paragraph_pdf());
+        assert!(h.execute("edit.text"));
+        h.run_steps(2);
+        let p = at(&h, 40.0, 300.0);
+        click(&mut h, p);
+        h.event(egui::Event::Text("Live".into()));
+        h.run_steps(2);
+        h.set_option("quick", "select").unwrap();
+        h.run_steps(3);
+        let word = at(&h, 48.0, 306.0);
+        double_click(&mut h, word);
+        let retyping = h.state().views[0].session.content.draft.as_ref().is_some_and(|d| d.index.is_some());
+        assert!(retyping, "Select retypes the text, and keeps it open");
+        h.event(egui::Event::Text(" now".into()));
+        h.run_steps(2);
+        h.set_option("quick", tool).unwrap();
+        h.run_steps(3);
+        assert!(h.state().views[0].session.content.draft.is_none(), "{tool} puts the box down");
+        assert!(added(&h).iter().any(|a| matches!(&a.content, AddedContent::Text(t) if t.text.contains("now"))), "keeping what was typed ({tool})");
+        assert!(h.query_by_label("Done adding text").is_none(), "with its Done and Discard ({tool})");
+    }
 }
 
 /// Two documents side by side: picking Select while the other pane is active puts the box down in

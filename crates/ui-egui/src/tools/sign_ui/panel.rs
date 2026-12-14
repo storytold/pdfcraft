@@ -12,10 +12,11 @@ use craft::ui::runtime::env::Label;
 
 use super::{Certificate, SignatureInfo, SignatureStatus, sign};
 
-/// The message bar for signed documents: (icon, tone, template, argument).
+/// The message bar for signed documents: (icon, tone, template, argument, dismissal key).
 /// The template renders through [`crate::i18n::tr_fmt`] at the call site, so the bar follows
-/// the UI language; names inside `argument` stay as they are.
-pub(crate) fn banner(sigs: &[SignatureInfo]) -> Option<(&'static str, Tone, &'static str, String)> {
+/// the UI language; names inside `argument` stay as they are. The key identifies the state
+/// behind the message, so a dismissed bar returns when that state changes (#8637).
+pub(crate) fn banner(sigs: &[SignatureInfo]) -> Option<(&'static str, Tone, &'static str, String, String)> {
     let signed: Vec<&SignatureInfo> = sigs.iter().filter(|s| s.signed).collect();
     if signed.is_empty() {
         return None;
@@ -25,24 +26,44 @@ pub(crate) fn banner(sigs: &[SignatureInfo]) -> Option<(&'static str, Tone, &'st
     if let Some(c) = signed.iter().find(|s| s.certify.is_some())
         && signed.iter().all(|s| s.status == SignatureStatus::Valid)
     {
-        let by = c.certificate.as_ref().map(|x| {
-            let org = x.subject.organization().map(|o| format!(", {o}")).unwrap_or_default();
-            let who = format!("{}{org}", x.display_name());
-            let (template, issuer) = match x.issuer.common_name() {
-                Some(issuer) => ("{who}, certificate issued by {issuer}.", issuer),
-                None => ("{who}, certificate issued by an unknown issuer.", ""),
-            };
-            crate::i18n::fmt(tl!(template), &[("who", &who), ("issuer", issuer)])
-        });
-        return Some(("badge-check", Tone::Info, "Certified by {by}", by.unwrap_or_default()));
+        let by = c
+            .certificate
+            .as_ref()
+            .map(|x| {
+                let org = x.subject.organization().map(|o| format!(", {o}")).unwrap_or_default();
+                let who = format!("{}{org}", x.display_name());
+                let (template, issuer) = match x.issuer.common_name() {
+                    Some(issuer) => ("{who}, certificate issued by {issuer}.", issuer),
+                    None => ("{who}, certificate issued by an unknown issuer.", ""),
+                };
+                crate::i18n::fmt(tl!(template), &[("who", &who), ("issuer", issuer)])
+            })
+            .unwrap_or_default();
+        return Some(("badge-check", Tone::Info, "Certified by {by}", by.clone(), state_key(&signed, &by)));
     }
+    let key = state_key(&signed, "");
     Some(if signed.iter().any(|s| s.status == SignatureStatus::Invalid) {
-        ("circle-x", Tone::Bad, "At least one signature is invalid.", String::new())
+        ("circle-x", Tone::Bad, "At least one signature is invalid.", String::new(), key)
     } else if signed.iter().all(|s| s.status == SignatureStatus::Valid) {
-        ("circle-check", Tone::Good, "Signed and all signatures are valid.", String::new())
+        ("circle-check", Tone::Good, "Signed and all signatures are valid.", String::new(), key)
     } else {
-        ("triangle-alert", Tone::Warn, "At least one signature has problems.", String::new())
+        ("triangle-alert", Tone::Warn, "At least one signature has problems.", String::new(), key)
     })
+}
+
+/// A fingerprint of the signature state behind the bar: every signed signature's verdict
+/// plus the message's argument. Adding a second broken signature or changing one's verdict
+/// gives a different key, so a dismissed bar returns (#8637).
+fn state_key(signed: &[&SignatureInfo], arg: &str) -> String {
+    let verdicts: String = signed
+        .iter()
+        .map(|s| match s.status {
+            SignatureStatus::Valid => 'V',
+            SignatureStatus::Unknown => 'U',
+            SignatureStatus::Invalid => 'I',
+        })
+        .collect();
+    format!("{verdicts}|{arg}")
 }
 
 /// One look per signature verdict, shared by the Signatures panel and the page badges so
@@ -87,6 +108,8 @@ enum SigRow {
 enum Child {
     /// The unsigned field's "Sign this field…" button.
     Sign,
+    /// Says an unsigned field is read-only, in place of the button.
+    ReadOnly,
     /// The verdict sentence.
     Status,
     /// One finding of the validation, already in the panel's language.
@@ -97,14 +120,16 @@ enum Child {
     Pair(&'static str, String),
     /// The field's page, as a link that goes there.
     Page(usize),
-    /// The buttons under the details.
-    Buttons,
+    /// One action under the details, with its own line in the tree.
+    Button(Label, PanelAction),
 }
 
 /// The lines under the head of `s`, in the order they show.
 fn children(s: &SignatureInfo) -> Vec<Child> {
     if !s.signed {
-        return vec![Child::Sign];
+        // The writer refuses a read-only field, so the panel does not offer to sign it, and says
+        // why instead of showing an empty expansion.
+        return vec![if s.read_only { Child::ReadOnly } else { Child::Sign }];
     }
     let mut lines = vec![Child::Status];
     // Each detail is a whole sentence of ours plus what the signature itself says; said in the
@@ -132,7 +157,19 @@ fn children(s: &SignatureInfo) -> Vec<Child> {
         Some(p) => Child::Page(p),
         None => Child::Pair("Field", s.field.clone()),
     });
-    lines.push(Child::Buttons);
+    // Trust only the signer shown above. The Certificate Viewer handles trust in an issuer.
+    if let Some(c) = &s.certificate
+        && s.status == SignatureStatus::Unknown
+    {
+        lines.push(Child::Button(tl!("Add to trusted certificates").into(), PanelAction::Trust(Box::new(c.clone()))));
+    }
+    lines.push(Child::Button(tl!("View signed version").into(), PanelAction::ViewSigned { len: s.signed_len, revision: s.revision }));
+    if let Some(c) = &s.certificate {
+        let mut chain = vec![c.clone()];
+        chain.extend(s.chain.iter().filter(|x| x.raw != c.raw).cloned());
+        lines.push(Child::Button(tl!("Show certificate…").into(), PanelAction::ViewCertificate(chain)));
+        lines.push(Child::Button(tl!("Export certificate…").into(), PanelAction::ExportCertificate(Box::new(c.clone()))));
+    }
     lines
 }
 
@@ -184,7 +221,7 @@ fn head_row(s: &SignatureInfo, open: bool) -> ListRow<'static> {
 }
 
 /// One line under a head. The buttons and the page link put what they ask for in `action`.
-fn line_row<'a>(s: &SignatureInfo, child: &Child, action: &'a RefCell<Option<PanelAction>>) -> ListRow<'a> {
+fn line_row<'a>(s: &SignatureInfo, child: &'a Child, action: &'a RefCell<Option<PanelAction>>) -> ListRow<'a> {
     let row = |label: Label| ListRow::new(label).depth(1);
     match child {
         Child::Sign => {
@@ -195,6 +232,7 @@ fn line_row<'a>(s: &SignatureInfo, child: &Child, action: &'a RefCell<Option<Pan
                 }
             })
         }
+        Child::ReadOnly => row(tl!("This field is read-only, so it can't be signed.").into()).ink(RowInk::Muted),
         Child::Status => row(match s.status {
             SignatureStatus::Valid => tl!("Signature is valid:"),
             SignatureStatus::Unknown => tl!("Signature validity is UNKNOWN:"),
@@ -214,43 +252,14 @@ fn line_row<'a>(s: &SignatureInfo, child: &Child, action: &'a RefCell<Option<Pan
                 }
             })
         }
-        Child::Buttons => {
-            let mut row = row(Label::Empty).accessible_name(tl!("Signature actions"));
-            // Trust exactly the signer shown above (s.certificate), not the chain top the
-            // document embedded: trusting an issuer or root is a separate, explicit step in
-            // the Certificate Viewer's Trust tab, which names that certificate.
-            if let Some(c) = s.certificate.as_ref()
-                && s.status == SignatureStatus::Unknown
-            {
-                let c = c.clone();
-                row = row.below(Button::new(tl!("Add to trusted certificates")), move |out| {
-                    if out.clicked() {
-                        *action.borrow_mut() = Some(PanelAction::Trust(Box::new(c)));
-                    }
-                });
-            }
-            let (len, revision) = (s.signed_len, s.revision);
-            row = row.below(Button::new(tl!("View signed version")), move |out| {
+        Child::Button(label, request) => {
+            // The name starts with the button's label but is not the label itself, so the row and the button inside it are not two exact matches.
+            let name = crate::i18n::fmt(tl!("{action} (signature action)"), &[("action", label.as_str())]);
+            row(Label::Empty).accessible_name(name).trailing_field(Button::new(label.clone()), move |out| {
                 if out.clicked() {
-                    *action.borrow_mut() = Some(PanelAction::ViewSigned { len, revision });
+                    *action.borrow_mut() = Some(request.clone());
                 }
-            });
-            if let Some(c) = &s.certificate {
-                let mut chain = vec![c.clone()];
-                chain.extend(s.chain.iter().filter(|x| x.raw != c.raw).cloned());
-                row = row.below(Button::new(tl!("Show certificate…")), move |out| {
-                    if out.clicked() {
-                        *action.borrow_mut() = Some(PanelAction::ViewCertificate(chain));
-                    }
-                });
-                let c = c.clone();
-                row = row.below(Button::new(tl!("Export certificate…")), move |out| {
-                    if out.clicked() {
-                        *action.borrow_mut() = Some(PanelAction::ExportCertificate(Box::new(c)));
-                    }
-                });
-            }
-            row
+            })
         }
     }
 }
@@ -266,7 +275,8 @@ pub(crate) fn panel(ui: &mut egui::Ui, sigs: &[SignatureInfo], open: &mut OpenSe
             Notice::new(Tone::Info, tl!("This document has no signatures.")).show(ui);
             return;
         }
-        let mut ordered: Vec<(&SignatureInfo, Vec<Child>)> = sigs.iter().map(|s| (s, children(s))).collect();
+        let mut ordered: Vec<(&SignatureInfo, Vec<Child>)> =
+            sigs.iter().map(|s| (s, if open.is_open(&s.field) { children(s) } else { Vec::new() })).collect();
         ordered.sort_by_key(|(s, _)| (!s.signed, s.revision));
         let heads: Vec<SigRow> = ordered.iter().map(|(s, _)| SigRow::Head(s.field.clone())).collect();
         let fields: Vec<String> = ordered.iter().map(|(s, _)| s.field.clone()).collect();

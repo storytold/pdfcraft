@@ -178,7 +178,11 @@ impl Rig {
     /// Whether a notice on screen says `text`.
     fn notice_says(&self, text: &str) -> bool {
         use egui_kittest::kittest::NodeT as _;
-        self.h.query_all_by_label_contains(text).any(|node| node.accesskit_node().role() == egui::accesskit::Role::Status)
+        self.h.query_all_by_label_contains(text).any(|node| {
+            let card = node.accesskit_node();
+            matches!(card.role(), egui::accesskit::Role::Label | egui::accesskit::Role::Status | egui::accesskit::Role::Alert)
+                && card.children().next().is_some()
+        })
     }
 
     fn password_dialog(&self) -> bool {
@@ -223,6 +227,19 @@ fn open_prepare_keeps_control_and_existing_tabs_live_until_atomic_commit() {
     let reply = rig.request("ui.open", json!({ "path": file.path() }));
     assert_eq!(reply["pending"], true);
     assert_eq!(rig.jobs.waiting(), 1);
+    let opening_label = format!("Opening {}…", file.name());
+    assert_eq!(rig.h.state().opening_notice.as_ref().map(|notice| notice.label.as_str()), Some(opening_label.as_str()));
+    rig.h.run_steps(1);
+    assert!(rig.notice_says(&opening_label));
+    if crate::i18n::needs_catalogs() {
+        let language = std::mem::replace(&mut rig.h.state_mut().language, "ja".into());
+        rig.h.run_steps(1);
+        let japanese_label = format!("{} を開いています…", file.name());
+        assert_eq!(rig.h.state().opening_notice.as_ref().map(|notice| notice.label.as_str()), Some(japanese_label.as_str()));
+        rig.h.state_mut().language = language;
+        rig.h.run_steps(1);
+    }
+    assert_eq!(rig.h.state().opening_notice.as_ref().map(|notice| notice.label.as_str()), Some(opening_label.as_str()));
 
     let state = rig.request("ui.state", json!({}));
     assert_eq!(state["documents"].as_array().map(Vec::len), Some(1));
@@ -238,6 +255,8 @@ fn open_prepare_keeps_control_and_existing_tabs_live_until_atomic_commit() {
     assert_eq!(app.views.len(), 2, "one prepared document commits exactly once");
     assert_eq!(app.session.get(app.views[1].id).expect("new tab").info.pages.len(), 2);
     assert_eq!(app.active, Some(1));
+    assert!(app.opening_notice.is_none(), "the opening notice clears after commit");
+    assert!(!rig.notice_says(&opening_label), "the opening notice is no longer visible");
 }
 
 /// Picking a file for a tool must carry the tool through native preparation; another file
@@ -524,12 +543,12 @@ fn inline_tool_open_keeps_its_command_for_pdf_conversion_and_password_retry() {
 #[test]
 fn startup_files_wait_for_absolute_link_consent_and_preparation() {
     let target = TempFile::new("link-target", "pdf", &fixture(2));
+    let escaped_target = target.path().replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
     let source = format!(
         "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
          3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R] >> endobj\n\
-         4 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 200 300] /Border [0 0 0] /A << /S /GoToR /F ({}) /D [0 /Fit] >> >> endobj\n\
+         4 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 200 300] /Border [0 0 0] /A << /S /GoToR /F ({escaped_target}) /D [0 /Fit] >> >> endobj\n\
          trailer << /Root 1 0 R >>\n%%EOF",
-        target.path()
     );
     let mut rig = Rig::empty();
     let ctx_h = rig.h.ctx.clone();
