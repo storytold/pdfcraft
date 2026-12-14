@@ -7442,6 +7442,10 @@ edit 771 (1 ign)+107, redact 515 (1 ign)+58 (2 ign), adapter 138/138, ui-egui `i
 ignored), clippy edit/redact/adapter/ui-egui, wasm32 check/clippy, `xtask layers` 41 OK. Known
 host-env red: upstream `crates/render` clippy under stable 1.99.1 (not this merge).
 
+While gated, `origin/main` moved two more commits (`facadc2b9` #9652, `5e1ee4b9c` anchor command
+search, 1 file `crates/ui-egui/tests/it/min_window.rs`), merged rc 0 as `f8055a471` (truth) and
+`bf1213f3c` (upstream-ready); ui-egui clippy clean, `it` 1788/1788 (9 ignored), layers 41.
+
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41.
 
