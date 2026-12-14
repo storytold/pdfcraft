@@ -310,14 +310,36 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // step that repeats on the following row is that leading; one large gap, with no
             // second step to compare, stays a break. The old cap of 2.5 × the size joined the
             // blank line too.
-            let own_leading = block.rows.len().checked_sub(2).and_then(|i| {
-                let above = block.rows.get(i)?.first().and_then(|n| lines.get(*n));
-                let below = prev_row.first().and_then(|n| lines.get(*n));
-                match (above, below) {
-                    (Some(above), Some(below)) => Some((above.frame_origin().1 - below.frame_origin().1).abs()),
-                    _ => None,
+            let above = block.rows.len().checked_sub(2).and_then(|i| block.rows.get(i));
+            let above_first = above.and_then(|row| row.first()).and_then(|i| lines.get(*i));
+            let own_leading = above_first.map(|line| (line.frame_origin().1 - prev.frame_origin().1).abs());
+            // A producer can write each body paragraph as a separate multi-line text object.
+            // A little extra space at that boundary is significant even below the blank-line
+            // threshold. Inside an object, the same step can be intentional paragraph spacing
+            // applied to rows that the editor must still be able to restyle together.
+            if first.scope.is_none()
+                && first.origin.bt_op != prev.origin.bt_op
+                && let Some(above_first) = above_first
+                && above_first.origin.bt_op == prev.origin.bt_op
+                && let Some(lead) = own_leading.filter(|lead| *lead > tol * 0.8)
+            {
+                if gap > lead * 1.15 {
+                    return false;
                 }
-            });
+                // With ordinary leading, require evidence of justification on both sides: the
+                // two stretched rows reach the same margin, while the natural final row ends short.
+                if above_first.origin.state.word_spacing.abs() > 0.0
+                    && first.origin.state.word_spacing.abs() > 0.0
+                    && prev.origin.state.word_spacing == 0.0
+                    && let Some(full) = above.and_then(|row| frame_row_rect(row, lines))
+                    && (full[2] - frame[2]).abs() < tol
+                    && full[2].min(frame[2]) - pr[2] > tol
+                    && (full[0] - frame[0]).abs() < tol
+                    && (pr[0] - frame[0]).abs() < tol
+                {
+                    return false;
+                }
+            }
             let stated = (prev.origin.state.leading > 0.0).then(|| prev.wrap_leading()).filter(|lead| lead.is_finite() && *lead > tol * 0.4);
             // The next row is not in this block yet. Its gap is only a leading when it matches
             // this one: a blank line is a single wider gap and has no matching step after it.
