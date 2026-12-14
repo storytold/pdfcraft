@@ -43,14 +43,17 @@ fn reopen_widget(
 
 /// Move a position to the same option (including its duplicate occurrence) in a reordered list.
 fn remap_choice_indices(before: &[(String, String)], after: &[(String, String)], picked: &[usize]) -> Option<Vec<usize>> {
-    picked
-        .iter()
-        .map(|&index| {
-            let option = before.get(index)?;
-            let occurrence = before[..index].iter().filter(|item| *item == option).count();
-            after.iter().enumerate().filter_map(|(i, item)| (item == option).then_some(i)).nth(occurrence)
-        })
-        .collect()
+    if before == after {
+        return picked.iter().all(|&index| index < before.len()).then(|| picked.to_vec());
+    }
+
+    let mut positions = std::collections::HashMap::<_, std::collections::VecDeque<_>>::new();
+    for (index, option) in after.iter().enumerate() {
+        positions.entry(option).or_default().push_back(index);
+    }
+    // Consume even unselected occurrences so a selected duplicate keeps its original ordinal.
+    let remapped: Vec<_> = before.iter().map(|option| positions.get_mut(option).and_then(|indices| indices.pop_front())).collect();
+    picked.iter().map(|&index| remapped.get(index).copied().flatten()).collect()
 }
 
 /// A commit or reset can change a field in any view, including one updated by a calculation.
@@ -2221,6 +2224,17 @@ mod revert_draft_tests {
             }
             assert_eq!(value_of(&app, "price"), ["7"]);
         }
+    }
+
+    #[test]
+    fn a_queued_list_pick_keeps_the_original_duplicate_occurrence() {
+        let option = |value: &str| (value.to_string(), value.to_string());
+        let before = [option("x"), option("y"), option("x")];
+        let after = [option("x"), option("x"), option("y")];
+        assert_eq!(remap_choice_indices(&before, &after, &[2, 1]), Some(vec![1, 2]));
+        assert_eq!(remap_choice_indices(&before, &after[..1], &[2]), None);
+        assert_eq!(remap_choice_indices(&before, &before, &[2, 1]), Some(vec![2, 1]));
+        assert_eq!(remap_choice_indices(&before, &before, &[3]), None);
     }
 
     #[test]
