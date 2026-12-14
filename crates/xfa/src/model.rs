@@ -296,6 +296,8 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    /// `hyphenate="1"`: break long words with a hyphen.
+    pub hyphenate: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,6 +311,8 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    /// `hyphenate="1"`: break long words with a hyphen.
+    pub hyphenate: bool,
 }
 
 impl Para {
@@ -322,6 +326,7 @@ impl Para {
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            hyphenate: spec.hyphenate.unwrap_or(self.hyphenate),
         }
     }
 }
@@ -903,6 +908,12 @@ pub struct Template {
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
+    /// The named connections the form's `<connectionSet>` declares, each with its address:
+    /// `xfa.connectionSet.<name>.execute(…)` is given to the scripts, which refuse to connect.
+    pub connections: Vec<(String, String)>,
+    /// The named sources the form's `<sourceSet>` declares, each with its address:
+    /// `xfa.sourceSet.<name>.…` is given to the scripts, which refuse to connect.
+    pub sources: Vec<(String, String)>,
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

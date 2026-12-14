@@ -81,6 +81,10 @@ pub struct XfaDoc {
     pub page_count: usize,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
+    /// The `connectionSet` connections the template declares, by name and address.
+    pub connections: Vec<(String, String)>,
+    /// The `sourceSet` sources the template declares, by name and address.
+    pub sources: Vec<(String, String)>,
 }
 
 /// Something a script changed or asked for.

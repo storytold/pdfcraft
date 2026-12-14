@@ -243,6 +243,39 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
     out
 }
 
+/// Break `w` into pieces that fit `first_room` (the first piece) and `rest_room` (the rest),
+/// in order. When `hyphenate`, a hyphen is added to a piece that ends a line (every piece but
+/// the last): a word broken with a hyphen, as a hyphenating paragraph lays it out.
+fn break_word(w: &Word, first_room: f64, rest_room: f64, hyphenate: bool) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut piece = String::new();
+    let mut advance = 0.0;
+    let mut buf = [0u8; 4];
+    let mut first = true;
+    for ch in w.text.chars() {
+        let ch_width = w.face.width(ch.encode_utf8(&mut buf));
+        let room = if first { first_room } else { rest_room };
+        piece.push(ch);
+        advance += ch_width;
+        if advance > room && piece.len() > ch.len_utf8() {
+            piece.pop();
+            if hyphenate {
+                piece.push('-');
+            }
+            let width = w.face.width(&piece);
+            out.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
+            piece.push(ch);
+            advance = ch_width;
+            first = false;
+        }
+    }
+    if !piece.is_empty() {
+        let width = w.face.width(&piece);
+        out.push(Word { text: piece, face: w.face.clone(), width, link: w.link.clone() });
+    }
+    out
+}
+
 /// Lay `rich` out inside `rect` with `para` and `base` face. `embed` resolves embedded fields to
 /// their text. Returns the spans (absolute coordinates) and the height the text takes.
 pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> Block {
@@ -278,36 +311,39 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             let blank = w.text.trim_end_matches(' ').is_empty();
             let fits = blank || line.width + ink <= avail - indent(line.first) || line.words.is_empty() && ink <= avail - indent(line.first);
             if !fits && !line.words.is_empty() {
+                if para.hyphenate {
+                    // Break the word with a hyphen: the prefix that fits the line's room left
+                    // ends the line, the rest goes on the lines after.
+                    let room_left = (avail - indent(line.first) - line.width).max(0.0);
+                    let pieces = break_word(&w, room_left, avail - indent(line.first), para.hyphenate);
+                    for (i, piece) in pieces.into_iter().enumerate() {
+                        if i > 0 {
+                            let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
+                            lines.push((done, p.h_align));
+                        }
+                        line.size = line.size.max(piece.face.size);
+                        line.width += piece.width;
+                        line.words.push(piece);
+                    }
+                    first_in_para = false;
+                    continue;
+                }
                 let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
                 lines.push((done, p.h_align));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
-                // A word longer than a line: break it by character. The piece's advance grows by
-                // each character's (widths add up), so no prefix is measured again.
-                let mut piece = String::new();
-                let mut advance = 0.0;
-                let mut buf = [0u8; 4];
-                for ch in w.text.chars() {
-                    let ch_width = w.face.width(ch.encode_utf8(&mut buf));
-                    piece.push(ch);
-                    advance += ch_width;
-                    if advance > avail - indent(line.first) && piece.len() > ch.len_utf8() {
-                        piece.pop();
-                        let width = w.face.width(&piece);
-                        line.words.push(Word { text: std::mem::take(&mut piece), face: w.face.clone(), width, link: w.link.clone() });
-                        line.width += width;
-                        line.size = line.size.max(w.face.size);
+                // A word longer than a line: break it by character (with a hyphen, when the
+                // paragraph hyphenates). The piece's advance grows by each character's (widths
+                // add up), so no prefix is measured again.
+                let pieces = break_word(&w, avail - indent(line.first), avail - indent(line.first), para.hyphenate);
+                for piece in pieces {
+                    if !line.words.is_empty() {
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
                         lines.push((done, p.h_align));
-                        piece.push(ch);
-                        advance = ch_width;
                     }
-                }
-                if !piece.is_empty() {
-                    let width = w.face.width(&piece);
-                    line.size = line.size.max(w.face.size);
-                    line.width += width;
-                    line.words.push(Word { text: piece, face: w.face.clone(), width, link: w.link.clone() });
+                    line.size = line.size.max(piece.face.size);
+                    line.width += piece.width;
+                    line.words.push(piece);
                 }
                 first_in_para = false;
                 continue;
