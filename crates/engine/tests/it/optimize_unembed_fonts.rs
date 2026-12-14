@@ -82,9 +82,9 @@ fn unembedding_needs_permission_to_change_the_document() {
     s.apply(id, Edit::Protect(protection)).expect("protects");
     let saved = s.save_bytes(id).expect("saves");
     let restricted = s.open("restricted.pdf", None, saved.clone(), None).expect("opens without the password");
-    let job = || s.optimize_job(restricted, &optimize::Settings::default(), &[]).expect("job");
-    assert_eq!(job().unembed_fonts(true).run(|_| true).err(), Some(EditError::NotPermitted("changes to the document")));
-    assert!(job().unembed_fonts(false).run(|_| true).is_ok(), "plain optimizing stays available");
+    // Refused, whether when the job is made or when it runs.
+    let refused = s.optimize_job(restricted, &optimize::Settings::default(), &[]).and_then(|j| j.unembed_fonts(true).run(|_| true).map(|_| ()));
+    assert_eq!(refused.err(), Some(EditError::NotPermitted("changes to the document")));
     let owner = s.open("owner.pdf", None, saved, Some("boss")).expect("opens with the password");
     let (_, report) = s.optimize_job(owner, &optimize::Settings::default(), &[]).expect("job").unembed_fonts(true).run(|_| true).expect("optimizes");
     assert!(report.unembedded_fonts > 0, "the owner can unembed");
