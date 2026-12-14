@@ -384,7 +384,7 @@ fn standards_identification_uses_namespace_not_prefix() {
         let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
         build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "")
     }
-    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="b" u:part="1"/></rdf:RDF>"#;
+    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="B" u:part="1"/></rdf:RDF>"#;
     let element = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description><part xmlns="http://www.aiim.org/pdfa/ns/id/">2</part><x:conformance xmlns:x="http://www.aiim.org/pdfa/ns/id/" >B</x:conformance></rdf:Description></rdf:RDF>"#;
     for xml in [attribute, element] {
         let doc = with_xmp(xml);
@@ -398,6 +398,35 @@ fn standards_identification_uses_namespace_not_prefix() {
     assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.6.4"));
     let nested = format!("{}{}", "<n>".repeat(1100), "</n>".repeat(1100));
     assert_eq!(declared(&with_xmp(&nested)).pdfa, None);
+}
+
+#[test]
+fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
+    fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
+        let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();
+        let xmp = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>{part}</pdfaid:part>{conformance}</rdf:Description></rdf:RDF>"#
+        );
+        let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "");
+        !verify(&doc, level).iter().any(|i| i.clause == "6.6.4")
+    }
+    // ISO 19005-2/-3 §6.6.4: the conformance is A, B or U, and a level A or U file meets level B.
+    for (part, level) in [("2", Level::A2b), ("3", Level::A3b)] {
+        for conformance in ["A", "B", "U"] {
+            assert!(identifies(part, Some(conformance), level), "part {part}, conformance {conformance}");
+        }
+        // The value is a capital letter: lower case does not identify the file.
+        for conformance in [None, Some(""), Some("a"), Some("b"), Some("u"), Some("C"), Some("E"), Some("F"), Some("AU")] {
+            assert!(!identifies(part, conformance, level), "part {part}, conformance {conformance:?}");
+        }
+    }
+    // The part must still be the one checked.
+    for (part, level) in [("3", Level::A2b), ("2", Level::A3b), ("1", Level::A2b), ("4", Level::A3b)] {
+        for conformance in ["A", "B", "U"] {
+            assert!(!identifies(part, Some(conformance), level), "part {part} at {level:?}, conformance {conformance}");
+        }
+    }
 }
 
 #[test]
@@ -2366,4 +2395,47 @@ fn a_form_cut_short_on_one_page_is_read_again_on_the_next() {
     let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
     let said: Vec<String> = verify(&build(&objs, ""), Level::A2b).into_iter().filter(|i| i.clause == "6.2.10").map(|i| i.message).collect();
     assert_eq!(said, ["Page 2 has transparency but no device-independent blending colour space or PDF/A output intent"]);
+}
+
+#[test]
+fn xmp_packet_drops_xml_illegal_characters_from_info() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Title <410142> /Author <410142> /Subject <410142> /Keywords <410142> /Producer <410142> /Creator <410142> >>",
+        ],
+        "/Info 3 0 R",
+    );
+    let packet = xmp::packet(&doc, Level::A2b);
+    let bad: Vec<char> =
+        packet.chars().filter(|c| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')).collect();
+    assert!(bad.is_empty(), "XMP packet holds XML-illegal control chars {bad:?}");
+    assert_eq!(xmp::value(&packet, "dc:title").as_deref(), Some("AB"));
+}
+
+/// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
+/// read in time that grows with its length, not its square, and what follows the run is still
+/// read: here, a fill in DeviceRGB, found as device colour and not as content left unread.
+#[test]
+fn a_long_run_of_unclosed_brackets_does_not_stall_verification() {
+    let content = format!("{} 1 0 0 rg 0 0 10 10 re f", "[".repeat(40_000));
+    let page = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R >>",
+            &page,
+        ],
+        "",
+    );
+    let started = std::time::Instant::now();
+    let issues = verify(&doc, Level::A2b);
+    let took = started.elapsed();
+    // Release builds take well under a second; before the fix they took a minute, debug builds
+    // far longer.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    let said: Vec<&str> = issues.iter().filter(|i| i.clause == "6.2.3").map(|i| i.message.as_str()).collect();
+    assert_eq!(said, ["Device colour is used, but there is no PDF/A output intent"]);
 }
