@@ -78,14 +78,15 @@ it. Content in a scope shared with other objects moves just its own operators, w
 clips it was drawn under (their paths restated at the transform they were set in), the paint state it
 inherited (colour spaces included, a colour restated after its space) and a `cm` that restores its
 page-space transform at the new level, then `Q`, so its colour, text state, transparency, clip and
-position stay. A clip made by text, an unclosed `q`, or an optional-content (`/OC`) layer shared with
-other content is refused; marked content (`BDC … EMC`) that holds only the object travels with it,
-and an object never lands inside a marked-content sequence or a text object. A paragraph that shares
-its `BT … ET` with another paragraph can't be moved itself, but the page's other objects still can,
-as long as the move doesn't have to pass it. `Forward` and `Backward` cross one object, where
-paragraphs that share one text object count as one. When the next object is drawn together with
-another one (in a shared marked-content sequence, say), the move is refused and the page is left
-unchanged. A stream that can't be decoded or is damaged is kept as it
+position stay. A clip made by text, an unclosed `q`, or an optional-content (`/OC`) layer shared
+with other content is refused; so is a move that would separate a path from the operator that paints
+it (a path built in the object's scope and filled after it, say); marked content (`BDC … EMC`) that
+holds only the object travels with it, and an object never lands inside a marked-content sequence or
+a text object. A paragraph that shares its `BT … ET` with another paragraph can't be moved itself,
+but the page's other objects still can, and cross it as one object. `Forward` and `Backward` cross
+one object, where paragraphs that share one text object count as one. When the next object is drawn
+together with another one (in a shared marked-content sequence, say), the move is refused and the
+page is left unchanged. A stream that can't be decoded or is damaged is kept as it
 is, and nothing is drawn after it from the outside. An added item moves as a whole
 `/Contents` entry with its `/PCAdded` parameters, so it remains editable. `Front` inserts after all
 content, above marks already there; `Back` inserts after a leading background or watermark but
