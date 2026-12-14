@@ -273,7 +273,9 @@ impl Square {
     /// Whether more than half of the run `x0..x1` on row `y` lies in the square or its ragged
     /// margin: the run on the next row of a stroke is the same square, a pixel longer or
     /// shorter, or a few columns longer where a thick top's corner spreads; a run that only
-    /// touches the margin is a neighbour's.
+    /// touches the margin is a neighbour's. A hairline frame glued under the square, or a row
+    /// of paper below it, offset by less than half its width, is taken for the bottom's next
+    /// row too and lost: traded away, as it was when the same columns were the test.
     fn holds_most_of(&self, x0: usize, x1: usize, y: usize) -> bool {
         let (left, right) = (x0.max(self.x0.saturating_sub(RAGGED)), x1.min(self.x1 + RAGGED));
         (self.y0.saturating_sub(RAGGED)..self.y1 + RAGGED).contains(&y) && right.saturating_sub(left) * 2 > x1 - x0
@@ -458,15 +460,17 @@ impl Page<'_> {
     /// the right band, against the left side for the bottom), and a scan's fillet there
     /// deeper than the band plus the margin fails the band and keeps the box, where a bound
     /// on the start rows is what tells a glyph's stem from a ragged corner: a trade-off,
-    /// measured as absent on Wilboc85's scan (its seven shadowed boxes still go), the kit,
-    /// the #9560 pages, the SD2 sample and the shop sweep. The side is solid at both corners, with ink in its outer [`RAGGED`] + 1 columns
-    /// on every row of the top stroke and of the bottom stroke; and none of the band lies on
-    /// a diagonal stroke. A glyph's stem against a side is deeper on the rows where its bars,
-    /// bowl or flag leave it, a stem shorter than the side is missing from the rows under the
-    /// top stroke or over the bottom one, a label's stem glued to a side leaves the corner
-    /// above or below it open, and a cross or a tick meets a side over part of its length (a
-    /// glyph in its middle half, [`Page::frames_a_glyph`]), where a side's thickening is the
-    /// same from corner to corner. Only the right side and the bottom carry a shadow, the
+    /// measured as absent on Wilboc85's scan (its seven shadowed boxes still go), the #9600
+    /// test pages (three form pages and three drawings at three resolutions), the #9560
+    /// pages, the SD2 sample and the shop sweep. The side is solid at both corners, with ink
+    /// in its outer [`RAGGED`] + 1 columns on every row of the top stroke and of the bottom
+    /// stroke; and none of the band lies on a diagonal stroke. A glyph's stem against a side
+    /// is deeper on the rows where its bars, bowl or flag leave it, a stem shorter than the
+    /// side is missing from the rows under the top stroke or over the bottom one, a label's
+    /// stem glued to a side leaves the corner above or below it open, and a cross or a tick
+    /// meets a side over part of its length (a glyph in its middle half,
+    /// [`Page::frames_a_glyph`]), where a side's thickening is the same from corner to
+    /// corner. Only the right side and the bottom carry a shadow, the
     /// sides the glyphs in use thicken: the top's thickness is the frame's own, measured as
     /// `thick`, and a bold stem flush with the left side is a glyph. The exposure this leaves
     /// is the glyph that is the shadowed box's own shape: a bold stem flush with the right
@@ -564,7 +568,11 @@ impl Page<'_> {
                 // #9805, two frames three columns apart, the second's top rows reaching into
                 // the first's margin). A test on the run's two ends alone let a row that
                 // overshot the corner by more than the margin find the same box again, three
-                // columns wider. The squares are found top to bottom and each is at most
+                // columns wider. A frame whose top lies on the square's bottom rows, glued
+                // under a hairline bottom or a row of paper below it, and offset by less than
+                // half its width, is skipped as that bottom's next row: a staircase of
+                // hairline frames is traded away, as it was by the test on the same columns.
+                // The squares are found top to bottom and each is at most
                 // `max_side` tall, so only the last few can reach this row: the scan back
                 // stops at the first whose bottom lies above it (CodeRabbit on #9805: a page
                 // of thousands of boxes made the scan quadratic). The walk up a thick top
@@ -1348,8 +1356,8 @@ mod tests {
     /// own stroke rows, since 32 of its 33 columns lie inside, and is skipped. A test on the
     /// run's two ends alone tried it again, walked up to the same top, took the run's end for
     /// the right edge where the rows between the strokes showed no ink out there, and pushed
-    /// the same box a second time, three columns wider (the blind review of #9805's round
-    /// two). Two things hid that on the fixture as drawn: the 5 px right side put a column
+    /// the same box a second time, three columns wider (a review of #9805). Two things hid
+    /// that on the fixture as drawn: the 5 px right side put a column
     /// of deep ink inside the wider box's rim, which the glyph test rejected, and the label
     /// at letter spacing fell within the wider box's clearance; a side thinner than that rim
     /// allows and a label further off, or none, let it through.
