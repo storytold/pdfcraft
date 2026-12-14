@@ -1463,12 +1463,11 @@ fn own_clip_scopes(ops: &[Op], selected: &std::collections::BTreeSet<usize>, hid
     let mut ctm = Matrix::IDENTITY;
     let mut stack = Vec::new();
     let mut i = 0;
-    // A scan doesn't start inside the operators an earlier one read, so the walk stays linear.
-    // (A field clip nested in a shared one is then left as it is, as the shared clip would
-    // hide the moved text anyway.)
-    let mut scanned = 0;
+    // A field's clip nested in a shared one (often a page-wide clip) is judged on its own: the
+    // shared clip stays, and the text shows wherever that allows. The walk stays linear without
+    // skipping nested scopes: `re` ends a scan, and a nested clip's scan starts after its `re`.
     while let Some(op) = ops.get(i) {
-        if op.is("q") && i >= scanned {
+        if op.is("q") {
             let mut j = i + 1;
             while ops.get(j).is_some_and(|o| o.is("cm")) {
                 j += 1;
@@ -1496,21 +1495,7 @@ fn own_clip_scopes(ops: &[Op], selected: &std::collections::BTreeSet<usize>, hid
                     }
                     k += 1;
                 }
-                // A scan stopped by other drawing makes the clip shared: none of the scopes
-                // nested in it may move either, so the next scan starts after its own `Q`.
-                let mut end = k;
-                if !ops.get(k).is_some_and(|o| o.is("Q")) {
-                    while let Some(o) = ops.get(end) {
-                        if o.is("q") {
-                            depth = depth.saturating_add(1);
-                        } else if o.is("Q") {
-                            let Some(up) = depth.checked_sub(1) else { break };
-                            depth = up;
-                        }
-                        end += 1;
-                    }
-                }
-                scanned = end;
+                // A scan stopped by other drawing, short of its `Q`, found a shared clip.
                 if own && shows > 0 && k < hidden && ops.get(k).is_some_and(|o| o.is("Q")) {
                     scopes.push((i, k, ctm));
                 }
