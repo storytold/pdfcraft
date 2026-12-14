@@ -89,3 +89,17 @@ fn unembedding_needs_permission_to_change_the_document() {
     let (_, report) = s.optimize_job(owner, &optimize::Settings::default(), &[]).expect("job").unembed_fonts(true).run(|_| true).expect("optimizes");
     assert!(report.unembedded_fonts > 0, "the owner can unembed");
 }
+
+#[test]
+fn cancelling_before_the_font_pass_stops_ahead_of_it() {
+    use pdfcraft_engine::optimizer::OptimizeStage;
+    let mut s = Session::new();
+    let id = s.open("fonts.pdf", None, Arc::new(fixture(true)), None).expect("opens");
+    let mut seen = Vec::new();
+    let r = s.optimize_job(id, &optimize::Settings::default(), &[]).expect("job").unembed_fonts(true).run(|st| {
+        seen.push(st);
+        false
+    });
+    assert_eq!(r.err(), Some(EditError::Cancelled));
+    assert_eq!(seen, [OptimizeStage::Fonts], "the first check comes before the fonts are planned");
+}

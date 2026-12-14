@@ -654,6 +654,7 @@ pub(crate) type SpaceAuditJobs = JobQueue<(DocId, u64), Vec<pdfcraft_engine::opt
 fn stage_label(stage: OptimizeStage) -> String {
     match stage {
         OptimizeStage::Discarding => tl!("Optimizing… removing user data").to_string(),
+        OptimizeStage::Fonts => tl!("Optimizing… unembedding fonts").to_string(),
         OptimizeStage::Reading { done: 0, .. } => tl!("Optimizing… reading the pages").to_string(),
         OptimizeStage::Reading { done, total } => crate::i18n::fmt(
             tl!("Optimizing… reading page {d} of {t}"),

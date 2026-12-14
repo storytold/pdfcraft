@@ -16,6 +16,8 @@ use crate::{DocId, EditError, Hidden, OptimizeReport, Session, guard, optimize};
 pub enum OptimizeStage {
     /// Removing the user data chosen under Discard User Data, if any was.
     Discarding,
+    /// Taking the programs out of fonts a reader can substitute, when that was asked for.
+    Fonts,
     /// Reading what the pages draw: `done` of `total` read.
     Reading { done: usize, total: usize },
     /// Merging the fragments of a page picture into one image.
@@ -42,7 +44,7 @@ impl OptimizeStage {
     pub fn fraction(self) -> f32 {
         let part = |done: usize, total: usize| if total == 0 { 1.0 } else { done.min(total) as f32 / total as f32 };
         match self {
-            OptimizeStage::Discarding | OptimizeStage::Fragments => 0.0,
+            OptimizeStage::Discarding | OptimizeStage::Fonts | OptimizeStage::Fragments => 0.0,
             OptimizeStage::Reading { done, total } => 0.25 * if total == 0 { 0.0 } else { part(done, total) },
             OptimizeStage::Images { done, total } => 0.25 + 0.55 * part(done, total),
             OptimizeStage::CleaningUp => 0.8,
@@ -121,7 +123,12 @@ impl OptimizeJob {
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         let mut step = |stage| if progress(stage) { Ok(()) } else { Err(EditError::Cancelled) };
-        let unembedded_fonts = if unembed_fonts { unembed_substitutable(&mut cos)? } else { 0 };
+        let unembedded_fonts = if unembed_fonts {
+            step(OptimizeStage::Fonts)?;
+            unembed_substitutable(&mut cos)?
+        } else {
+            0
+        };
         let discarded = if discard.is_empty() {
             Vec::new()
         } else {
