@@ -26,7 +26,7 @@ pub enum AreaChoice {
 }
 
 /// The Snapshot tool, built per pass over the placed pages. A drag reports the page and the
-/// rectangle in page view points; a click with no drag, or under 2 points either way, reports nothing.
+/// rectangle in page view points; a click with no drag, or a drag under 2 points either way, reports the whole page.
 pub(crate) struct SnapshotTool<'a> {
     placed: Vec<PlacedPage>,
     /// Per placed page: its unrotated view-space size.
@@ -69,7 +69,17 @@ impl CanvasTool for SnapshotTool<'_> {
             self.drag.cancel();
             return;
         };
-        let Some((page, rect)) = self.drag.release(2.0 * scale) else { return };
+        // A click, or a drag too small to be an area, copies the whole page, as Acrobat's Snapshot
+        // tool does (#2078).
+        let click_page = self.drag.current().and_then(|(bounds, _)| self.placed.iter().find(|p| p.rect == bounds)).map(|p| p.page);
+        let Some((page, rect)) = self.drag.release(2.0 * scale) else {
+            if let Some(page) = click_page
+                && let Some((_, (w, h))) = self.sizes.iter().find(|(p, _)| *p == page)
+            {
+                self.done = Some((page, [0.0, 0.0, *w, *h]));
+            }
+            return;
+        };
         let Some(placed) = self.placed.iter().find(|p| p.page == page) else { return };
         let Some(size) = self.sizes.iter().find(|(p, _)| *p == page).map(|(_, s)| *s) else { return };
         let xf = PageXform::of(placed, self.rotation, size);
@@ -250,7 +260,12 @@ impl PdfCraftApp {
     ) -> Result<(u32, u32, pdfcraft_render::Pixels), String> {
         let view = self.views.get(index).ok_or("no document")?;
         let doc = self.session.get(view.id).ok_or("no document")?;
-        let scale = snapshot_scale(view.render_scale(ctx.pixels_per_point()), view_rect[2] - view_rect[0], view_rect[3] - view_rect[1]);
+        let (width, height) = (view_rect[2] - view_rect[0], view_rect[3] - view_rect[1]);
+        // Below this the renderer draws at 0.01 anyway, which would cut the area short again.
+        if SNAPSHOT_MAX_SIDE / width.max(height).max(1.0) < 0.01 {
+            return Err("the area is too large to copy".into());
+        }
+        let scale = snapshot_scale(view.render_scale(ctx.pixels_per_point()), width, height);
         let tile = Tile {
             x: (view_rect[0] * scale).floor().max(0.0) as u32,
             y: (view_rect[1] * scale).floor().max(0.0) as u32,
@@ -260,8 +275,10 @@ impl PdfCraftApp {
         if (tile.w as u64) * (tile.h as u64) > 64_000_000 {
             return Err("the area is too large at this zoom".into());
         }
-        let config = RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..RenderConfig::default() };
-        let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
+        // What the page view shows, with its settings (the password, Hide all comments): comments
+        // without an appearance of their own are drawn, unless comments are hidden.
+        let config = self.session.render_config(view.id).ok_or("no document")?;
+        let mut r = pdfcraft_render::PageRenderer::new(doc.display.clone(), config);
         let out = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
         if let Some(e) = out.error {
             return Err(e);
