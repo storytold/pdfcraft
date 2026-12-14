@@ -94,8 +94,9 @@ A whole `q … Q` graphic moves and scales as one piece, so a clip box that wrap
 pasted or exported icons often have) travels with it: enlarging is not cut off at the old box,
 and moving does not leave the clip behind.
 A degenerate or unchanged box and a stale index are refused without changing the document, as is
-a resize that would take the graphic off the page, leave it cut short by a clip or the page edge,
-or split it or drop it from the list; and
+a resize that would take the graphic entirely off the page, leave a clip cutting it short, or
+split it or drop it from the list. A box that the page edge partly cuts is accepted, and the
+graphic is then listed cut to the page; and
 the resize is one undo step. The UI keeps a graphic's aspect ratio while dragging a corner
 handle and changes one axis freely from a side handle; the engine API accepts any box with
 positive width and height.
