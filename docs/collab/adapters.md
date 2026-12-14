@@ -1424,3 +1424,39 @@ profiles are still the journal's problem, not the channel's.
 
 Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN); then the
 remaining accessibility note on the remote caret.
+
+## Increment 1.39: the remote caret has an accessible note (2026-12-14)
+
+The caret of 1.33 was painted for sighted readers only: a one-point line on the page with the
+peer's name above it, and nothing in the accessibility tree. `paint_remote` now puts every caret it
+paints into that tree:
+
+- `caret_note(name, page)` builds the phrase from the same English catalog-key style as the rest of
+  the module — `"{name}'s caret on page {n}"`, so `Cy` on page 2 reads "Cy's caret on page 2".
+- `caret_note_at` scopes a `Label` node over the caret's own screen rectangle (`max_rect` is the
+  caret line from `PageXform`, so a zoomed or rotated page keeps the note on the line) and gives it
+  the bounds through `WidgetInfo`, which is where a screen reader's reading cursor finds it. The
+  node takes no click, draws nothing and is not focusable: it is read in the page's browse order,
+  not inserted into the Tab path.
+- The note is a plain label, not a live region. A caret moves as its owner types; a `Status` node
+  would speak on every keystroke. The participant list (1.8) remains the place that announces a
+  peer joining, leaving and their page.
+- A caret clipped off its placed page gets no note (the same `caret_rect` guard that stops the
+  paint); a single-user page has no room, so it publishes no note at all.
+
+Tests (ui-egui lib, `--features collab`):
+`a_remote_caret_carries_an_accessible_note_where_it_is_painted` (the note is a `Label` "Cy's caret
+on page 1" whose rectangle starts at the caret's 70/20 point and is one text line tall; a peer
+without a caret has none), `a_single_user_page_has_no_caret_note`, and
+`a_caret_off_the_page_has_no_note`. The presence module is 11/11; ui-egui `it` 1749/1749 (9
+ignored) and the adapter's 136/136 are unchanged. fmt, `metadata --locked`, clippy ui-egui
+`--all-targets -D warnings`, wasm32 check/clippy of `pdfcraft-web --features collab`, `xtask
+layers` 41 OK (gate env: `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`).
+
+Limits: the note names the peer and the page, not a text offset or a line; a reader jumps to the
+caret's page through the participant row of 1.8. The peer's display name is still user text, so
+the phrase is escaped by the UI only as far as any other label is.
+
+Next: a reader tab claims the store lease when the writer's tab goes away (the lease takeover of
+1.36 currently happens only when a tab opens), and the pin drops to the merge commit when
+`craft-libs#8139`/`#8201` land (both OPEN).
