@@ -159,3 +159,85 @@ fn hide_actions_hide_and_show_fields() {
     click_field(&mut h, "show");
     assert!(!name_hidden(&h), "the Hide action with /H false showed it again");
 }
+
+/// One page: local fields `Total` ("10") and `Note` ("draft"), a mixed push button that adds 32
+/// to `Total` and resets `Note`, and a standalone `this.resetForm(["Note"])` push button.
+fn mixed_button_script_fixture() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 360 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (10) /DV (10) /Rect [20 340 160 364] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Note) /V (draft) /Rect [180 340 340 364] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (mixed) /Rect [20 290 160 320] /P 3 0 R \
+         /A << /S /JavaScript /JS (this.getField\\(\"Total\"\\).value = String\\(Number\\(this.getField\\(\"Total\"\\).value\\) + 32\\); this.resetForm\\([\"Note\"]\\);) >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (standalone_reset) /Rect [180 290 340 320] /P 3 0 R \
+         /A << /S /JavaScript /JS (this.resetForm\\([\"Note\"]\\);) >> >>",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+fn field_value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Vec<String> {
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    doc.form.iter().find(|f| f.name == name).unwrap().value.clone()
+}
+
+#[test]
+fn a_mixed_button_script_runs_its_calculation_and_reset_while_standalone_reset_works_without_js() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.open_bytes(&egui::Context::default(), "mixed-buttons.pdf", None, mixed_button_script_fixture()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+        app
+    });
+    h.run_steps(6);
+
+    // Mixed script with JavaScript on: both the local Total calculation and Note reset run.
+    click_field(&mut h, "mixed");
+    let settled = crate::support::step_until(&mut h, |h| field_value(h, "Total") == ["42"] && field_value(h, "Note").is_empty());
+    assert!(
+        settled,
+        "mixed push-button script must update Total to 42 and reset Note; got Total={:?}, Note={:?}",
+        field_value(&h, "Total"),
+        field_value(&h, "Note"),
+    );
+
+    // Standalone resetForm button still works with JavaScript off, leaving Total untouched.
+    let id = h.state().views[0].id;
+    h.state_mut().session.set_javascript(false);
+    h.state_mut()
+        .session
+        .apply(id, pdfcraft_engine::Edit::SetFieldValue { name: "Note".into(), value: pdfcraft_engine::FieldValue::Text("kept".into()) })
+        .unwrap();
+    h.run_steps(2);
+    click_field(&mut h, "standalone_reset");
+    assert!(field_value(&h, "Note").is_empty(), "standalone resetForm still works with JavaScript off");
+    assert_eq!(field_value(&h, "Total"), ["42"]);
+
+    // Standalone resetForm button also works with JavaScript on.
+    h.state_mut().session.set_javascript(true);
+    h.state_mut()
+        .session
+        .apply(id, pdfcraft_engine::Edit::SetFieldValue { name: "Note".into(), value: pdfcraft_engine::FieldValue::Text("again".into()) })
+        .unwrap();
+    h.run_steps(2);
+    click_field(&mut h, "standalone_reset");
+    assert!(field_value(&h, "Note").is_empty(), "standalone resetForm still works with JavaScript on");
+    assert_eq!(field_value(&h, "Total"), ["42"]);
+}
