@@ -741,6 +741,9 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut shape_head: Option<usize> = None;
     let mut clip_edges = 0usize;
     let mut work = 0usize;
+    // Path points flattened so far on the page: separate from the clip-edge work, so a complex
+    // clip does not use up the detail a later path may hold (and the other way round).
+    let mut points = 0usize;
     let mut in_text = false;
     let mut runs: Vec<Run> = Vec::new();
     let current = |stack: &[usize]| stack.last().copied().unwrap_or(0);
@@ -843,10 +846,12 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     let scope = current(&stack);
                     scopes[scope].painted = true;
                     let fills = matches!(keyword, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
-                    let background = if fills && covers_page(clip, crop, rect) {
+                    // A non-rectangular clip's bounding box spans more than the region it leaves
+                    // visible, so only a rectangular clip can make a fill the page's background.
+                    let background = if fills && shape_head.is_none() && covers_page(clip, crop, rect) {
                         // Only one filled rectangle is the shortcut: under either fill rule, an
                         // outline with a cutout paints less than its box covers.
-                        let polys = subpaths(&segments.segs, &mut work).ok_or_else(|| {
+                        let polys = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
                         polys.len() == 1 && axis_rect(&polys[0]).is_some_and(|r| covers_page(clip, crop, r))
@@ -879,7 +884,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
                     // Anything but one axis-aligned rectangle is also kept as an outline, so what
                     // it hides is not listed.
-                    let polygons = subpaths(&segments.segs, &mut work).ok_or_else(|| {
+                    let polygons = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                         EditError::Invalid("a clip on this page is too detailed to tell what it hides, so its graphics can't be listed".into())
                     })?;
                     if !(polygons.len() == 1 && axis_rect(&polygons[0]).is_some()) {

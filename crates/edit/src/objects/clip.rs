@@ -105,17 +105,17 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     let shows = crate::text::show_starts(doc, &ops, &res)?;
     let mut drawn = replay(&ops, &keep, &shows)?;
     // A graphic cut by the page edge is copied clipped to the source page: the part the page hid
-    // must not appear when the copy is pasted on a wider page.
+    // must not appear when the copy is pasted on a wider page. The clip opens the content, inside
+    // the `q … Q` the paste draws it in: a second wrapper here would consume one more save, and a
+    // source nested close to the limit would no longer paste.
     if !graphics.is_empty() {
         let [x0, y0, x1, y1] = p.crop(doc);
         let mut clip = vec![
-            Op::new("q", Vec::new()),
             Op::new("re", vec![Object::Real(x0), Object::Real(y0), Object::Real(x1 - x0), Object::Real(y1 - y0)]),
             Op::new("W", Vec::new()),
             Op::new("n", Vec::new()),
         ];
         clip.append(&mut drawn);
-        clip.push(Op::new("Q", Vec::new()));
         drawn = clip;
     }
     let rect = objects.iter().map(|o| o.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();

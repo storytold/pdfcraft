@@ -271,6 +271,8 @@ pub fn tools() -> Vec<ToolDef> {
                 "offset":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
                 "generation":{"type":"integer","minimum":0,"description":"Use generation returned by object_list to reject a stale selection."}}), &["doc","page","offset"])),
         t("object_copy", "Copy or cut objects together", "Edit ▸ Copy (cut: Cut) of 1–1000 mixed references from object_list, or with all: true every object on the page, like ⌘A then ⌘C in Edit a PDF, except that it is refused when graphics are omitted from object_list. The copy keeps their content operators and every resource they use (fonts, images, ExtGStates, colour spaces, patterns, shadings) and is kept for object_paste into any open document, also after this one changes or closes. cut then deletes them as one undo step. Refused when the document doesn't allow copying (cut: or changes), when text used as a clipping path is drawn before them, or all: true on a page whose graphics object_list omits (graphicsOmitted: pass objects instead). Returns the count copied and their text.")
+            // cut removes the objects, so the tool can change the document.
+            .destructive()
             .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},
                 "objects":{"type":"array","minItems":1,"maxItems":1000,"uniqueItems":true,"items":{
                     "type":"object","properties":{"kind":{"type":"string","enum":["added","text","image","graphic"]},"index":{"type":"integer","minimum":1}},"required":["kind","index"],"additionalProperties":false}},
