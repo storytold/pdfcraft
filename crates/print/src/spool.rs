@@ -555,6 +555,53 @@ pub(crate) fn cups_paper_info_in(printer: &str, ppd_dir: &std::path::Path) -> (V
     (papers.into_iter().map(|p| (p.label, p.size)).collect(), default)
 }
 
+/// Imageable rectangles advertised by one queue. No driver data is shared between queues.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrintableAreas {
+    #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+    papers: Vec<PpdPaper>,
+}
+
+impl PrintableAreas {
+    /// Called by the printer discovery worker, never by the paint loop.
+    pub fn read(_printer: &str) -> Self {
+        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        {
+            Self { papers: ppd_papers_in(_printer, std::path::Path::new("/etc/cups/ppd")) }
+        }
+        #[cfg(not(all(unix, not(target_arch = "wasm32"))))]
+        {
+            Self::default()
+        }
+    }
+
+    /// Match the driver keyword before dimensions (borderless stock may have the same size).
+    pub fn area(&self, _media: &str, _size: (f64, f64)) -> Option<[f64; 4]> {
+        #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+        {
+            let paper = self
+                .papers
+                .iter()
+                .find(|p| p.key == _media)
+                .or_else(|| self.papers.iter().find(|p| p.label == _media))
+                .or_else(|| ppd_paper_of_size(&self.papers, _size))?;
+            let (w, h) = paper.size;
+            let (short, long) = (_size.0.min(_size.1), _size.0.max(_size.1));
+            if (short - w.min(h)).abs() > 0.5 || (long - w.max(h)).abs() > 0.5 {
+                return None;
+            }
+            let [l, b, r, t] = paper.printable?;
+            let [l, b, r, t] = if w > h { [h - t, l, h - b, r] } else { [l, b, r, t] };
+            // Nominal ISO dimensions and integer PPD dimensions can differ by a fraction of a point.
+            Some([l, b, r.min(short), t.min(long)])
+        }
+        #[cfg(not(any(test, all(unix, not(target_arch = "wasm32")))))]
+        {
+            None
+        }
+    }
+}
+
 /// A paper of a PPD: one `*PaperDimension` entry.
 #[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 #[derive(Clone, Debug, PartialEq)]
@@ -568,6 +615,7 @@ pub(crate) struct PpdPaper {
     pub size: (f64, f64),
     /// Whether it is the PPD's `*DefaultPageSize`.
     pub default: bool,
+    pub printable: Option<[f64; 4]>,
 }
 
 /// The papers of the queue's PPD in `ppd_dir`; none when the destination is not a plain name or
@@ -607,8 +655,18 @@ pub(crate) fn parse_ppd_papers(ppd: &str) -> Vec<PpdPaper> {
         };
         keyword(key).then(|| (key.to_string(), label.to_string(), value.trim().to_string()))
     };
+    let mut areas = std::collections::BTreeMap::new();
     let mut names: std::collections::BTreeMap<String, String> = Default::default();
     for line in ppd.lines() {
+        if areas.len() < MAX_PAPERS
+            && let Some((key, _, value)) = entry(line, "*ImageableArea ")
+        {
+            let mut fields = value.trim_matches('"').split_whitespace();
+            let rect = [(); 4].map(|_| fields.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(f64::NAN));
+            if fields.next().is_none() && rect.iter().all(|v| v.is_finite()) {
+                areas.insert(key, rect);
+            }
+        }
         if let Some((key, label, _)) = entry(line, "*PageSize ")
             && label != key
         {
@@ -637,7 +695,8 @@ pub(crate) fn parse_ppd_papers(ppd: &str) -> Vec<PpdPaper> {
         }
         let label = if label == key { names.get(&key).cloned().unwrap_or(label) } else { label };
         let default = default_key.as_deref() == Some(key.as_str());
-        out.push(PpdPaper { key, label, size: (w, h), default });
+        let printable = areas.remove(&key).filter(|&[l, b, r, t]| l >= 0. && b >= 0. && r <= w && t <= h && r - l >= 1. && t - b >= 1.);
+        out.push(PpdPaper { key, label, size: (w, h), default, printable });
     }
     out
 }
@@ -885,4 +944,21 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
             }
         }
     }
+}
+
+#[test]
+fn printer_bounds_require_a_valid_matching_medium() {
+    let ppd = r#"*ImageableArea A4/A4: "12 12 583 830"
+*PaperDimension A4/A4: "595 842"
+*PaperDimension Letter: "612 792"
+*ImageableArea Letter: "0 0 615 792"
+*PaperDimension Small: "300 400"
+*ImageableArea Small: "NaN 2 290 398"
+*PaperDimension Other: "400 500""#;
+    let areas = PrintableAreas { papers: parse_ppd_papers(ppd) };
+    assert_eq!(areas.area("A4", (595.28, 841.89)), Some([12., 12., 583., 830.]));
+    assert_eq!(areas.area("Letter", (612., 792.)), None);
+    assert_eq!(areas.area("A4", (612., 792.)), None);
+    assert_eq!(areas.area("Small", (300., 400.)), None);
+    assert_eq!(areas.area("Other", (400., 500.)), None);
 }

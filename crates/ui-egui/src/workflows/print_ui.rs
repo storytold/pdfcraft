@@ -96,7 +96,7 @@ pub(crate) struct PrintTasks {
     options: JobQueue<String, Vec<spool::PrinterOption>>,
     /// The papers and default paper, by printer (`read_papers_in_background`).
     #[cfg(not(target_arch = "wasm32"))]
-    papers: JobQueue<String, PaperInfo>,
+    papers: JobQueue<String, (PaperInfo, spool::PrintableAreas)>,
     /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
     #[cfg(not(target_arch = "wasm32"))]
     two_sided: JobQueue<String, Option<bool>>,
@@ -340,6 +340,7 @@ impl PdfCraftApp {
                 }
             }
         }
+        self.print_draft.printable = None;
         self.print_draft.papers_loading = Some(printer.clone());
         if self.print_tasks.papers.contains(&printer) {
             return;
@@ -348,7 +349,7 @@ impl PdfCraftApp {
         let default_source = self.default_paper_source.clone();
         let name = printer.clone();
         self.print_tasks.papers.submit(printer, Priority::VISIBLE, move |_| {
-            pdfcraft_engine::guard(|| match (&papers_source, &default_source) {
+            let info = pdfcraft_engine::guard(|| match (&papers_source, &default_source) {
                 (None, None) => spool::printer_paper_info(&name),
                 (papers_s, def_s) => {
                     let papers = match papers_s {
@@ -363,7 +364,8 @@ impl PdfCraftApp {
                 }
             })
             // A read that died leaves the paper list as it is.
-            .unwrap_or_default()
+            .unwrap_or_default();
+            (info, spool::PrintableAreas::read(&name))
         });
     }
 
@@ -420,7 +422,10 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             while let Some(done) = self.print_tasks.papers.try_recv() {
-                let (papers, default_paper) = done.result;
+                let ((papers, default_paper), areas) = done.result;
+                if self.print_draft.printer.as_ref() == Some(&done.key) {
+                    self.print_draft.printable = Some((done.key.clone(), areas));
+                }
                 self.receive_papers(done.key, papers, default_paper);
             }
             while let Some(done) = self.print_tasks.options.try_recv() {
@@ -807,6 +812,29 @@ pub(crate) fn preview_rasters(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn mac_defaults_use_printer_bounds_and_keep_explicit_settings() {
+        let mut d = PrintDraft::default();
+        d.use_default_paper("fr");
+        d.apply_printer_papers(vec![("Letter".into(), (612., 792.))]);
+        assert!(!d.paper_overridden);
+        assert_eq!(d.paper_name(), "A4");
+        assert_eq!(d.size, SizeMode::Optimized(None));
+        // Missing driver bounds fall back to Fit.
+        let sizes = [(595.26, 841.86)];
+        let output = print::layout(&sizes, &d.settings(1, &["1".into()]).unwrap()).unwrap();
+        assert_eq!(output[0].size, (595.28, 841.89));
+        assert!((output[0].placed[0].matrix.0[0] - 0.94).abs() < 0.001);
+        d.size = SizeMode::Actual;
+        d.paper = d.paper_index("Tabloid").unwrap();
+        d.paper_overridden = true;
+        d.use_default_paper("fr");
+        assert_eq!(d.paper_name(), "Tabloid");
+        let output = print::layout(&sizes, &d.settings(1, &["1".into()]).unwrap()).unwrap();
+        assert_eq!(output[0].placed[0].matrix.0[0], 1.);
+    }
+
     use super::*;
 
     /// A paper box as the dialog might draw it.

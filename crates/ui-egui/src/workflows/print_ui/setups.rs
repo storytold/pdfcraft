@@ -98,6 +98,14 @@ mod tests {
     }
 
     #[test]
+    fn remember_optimization_without_reusing_stale_driver_bounds() {
+        let saved = setup(0, SizeMode::Optimized(Some([12., 12., 583., 830.])), None);
+        let entries = to_json(&[("Office".to_string(), saved)]);
+        let restored = from_json(&entries).unwrap();
+        assert_eq!(restored[0].1.size, SizeMode::Optimized(None));
+    }
+
+    #[test]
     fn setups_round_trip_through_the_settings_file() {
         let mut setups = Vec::new();
         // A printer that stacks its output face up keeps Reverse pages; the others don't.

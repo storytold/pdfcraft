@@ -102,6 +102,7 @@ pub mod names {
     pub fn size_mode(mode: SizeMode) -> &'static str {
         match mode {
             SizeMode::Fit => "fit",
+            SizeMode::Optimized(_) => "optimized",
             SizeMode::Actual => "actual",
             SizeMode::Shrink => "shrink",
             SizeMode::Custom(_) => "custom",
@@ -112,6 +113,7 @@ pub mod names {
     pub fn parse_size_mode(name: &str, scale: f64) -> Option<SizeMode> {
         match name {
             "fit" => Some(SizeMode::Fit),
+            "optimized" => Some(SizeMode::Optimized(None)),
             "actual" => Some(SizeMode::Actual),
             "shrink" => Some(SizeMode::Shrink),
             "custom" => Some(SizeMode::Custom(scale)),
