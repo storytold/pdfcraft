@@ -161,36 +161,40 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .section(StartPlace::BeforeRecent, |ui, _| {
             let _ = Text::new(tl!("Welcome to PdfCraft").to_string()).role(TypeRole::Display).show(ui);
             let _ = Text::new(tl!("An open-source PDF workbench — local, private, and scriptable.").to_string()).show(ui);
-            if community_card {
-                Stack::new().label(tl!("Join the ArtCraft community")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).show(
-                    ui,
-                    |ui, _| {
-                        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
-                                brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
-                                let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
-                            });
-                            if clicked(&IconButton::new(IconId::new("close")).id_salt("community-close").label(tl!("Close")).show(ui)) {
-                                asked.borrow_mut().push(Asked::CloseCommunityCard);
-                            }
-                        });
-                        let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
-                        Row::new().wrap(true).show(ui, |ui, _| {
-                            for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
-                                let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };
-                                let variant = if i == 0 { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
-                                if clicked(&Button::new(label.to_string()).variant(variant).icon(IconId::new(link.icon)).show(ui)) {
-                                    asked.borrow_mut().push(Asked::Link(link.command));
-                                }
-                            }
-                        });
-                    },
-                );
-            }
-            Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).show(ui, |ui, _| {
+        });
+    if community_card {
+        screen = screen.section(StartPlace::BeforeRecent, |ui, _| {
+            Stack::new().label(tl!("Join the ArtCraft community")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
+                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
+                        let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
+                    });
+                    if clicked(&IconButton::new(IconId::new("close")).id_salt("community-close").label(tl!("Close")).show(ui)) {
+                        asked.borrow_mut().push(Asked::CloseCommunityCard);
+                    }
+                });
+                let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
+                        let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };
+                        let variant = if i == 0 { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
+                        if clicked(&Button::new(label.to_string()).variant(variant).icon(IconId::new(link.icon)).show(ui)) {
+                            asked.borrow_mut().push(Asked::Link(link.command));
+                        }
+                    }
+                });
+            });
+        });
+    }
+    screen = screen
+        .section(StartPlace::BeforeRecent, |ui, _| {
+            Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
                 let _ = Text::new(tl!("Recommended tools").to_string()).role(TypeRole::Heading).show(ui);
                 recommended_grid(ui, &recommended, &asked);
             });
+        })
+        .section(StartPlace::BeforeRecent, |ui, _| {
             // The heading is the page's, with "Pin a tool…" at its end, as the framework's own sections show theirs.
             let _ = Section::fixed(tl!("Pinned Tools").to_string())
                 .strength(HeaderStrength::Heading)
