@@ -23,8 +23,10 @@ pub struct Layout {
     pub system_title_bar: Option<bool>,
     pub reload_changed_files: Option<bool>,
     pub update_check_at_start: Option<bool>,
+    pub last_update_prompt_day: Option<(i64, u32, u32)>,
     pub show_secured_notice: Option<bool>,
     pub text_links: Option<bool>,
+    pub selection_footer_percent: Option<u8>,
     /// JSON text: the pinned folders.
     pub pinned_folders: Option<String>,
     /// JSON text: which pinned folders are collapsed.
@@ -66,6 +68,7 @@ pub struct Print {
     pub comments_forms: Option<String>,
     pub binding: Option<String>,
     pub as_image: Option<bool>,
+    pub black_only: Option<bool>,
     pub dpi: Option<f64>,
 }
 
@@ -193,6 +196,9 @@ pub struct Dock {
     /// JSON text: the dock workspace.
     pub dock: Option<String>,
     pub rail_side: Option<String>,
+    /// Whether the rail's view controls (page number, page stepping, zoom, page display) sit in a bar above the
+    /// document instead of in the rail.
+    pub rail_controls_top: Option<bool>,
 }
 
 impl Dock {
@@ -613,8 +619,10 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             system_title_bar: r.bool("system_title_bar"),
             reload_changed_files: r.bool("reload_changed_files"),
             update_check_at_start: r.bool("update_check_at_start"),
+            last_update_prompt_day: None, // Older releases did not record when the prompt appeared.
             show_secured_notice: r.bool("show_secured_notice"),
             text_links: r.bool("text_links"),
+            selection_footer_percent: r.typed("selection_footer_percent"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
@@ -652,6 +660,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             comments_forms: r.string("comments_forms"),
             binding: r.string("binding"),
             as_image: r.bool("as_image"),
+            black_only: r.bool("black_only"),
             dpi: r.f64("dpi"),
         }
     };
@@ -731,17 +740,19 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     let hotbar = Hotbar { tools: hotbar_tools };
 
     let dock = {
-        let r = Reader::new(&root, Dock::KEY, &mut errors);
+        let mut r = Reader::new(&root, Dock::KEY, &mut errors);
         let saved_side = r.text("rail_side").and_then(|t| serde_json::from_str::<String>(&t).ok());
+        let controls_top = r.bool("rail_controls_top");
         match r.text("dock") {
-            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side },
+            Some(workspace) => Dock { dock: Some(workspace), rail_side: saved_side, rail_controls_top: controls_top },
             // Settings from before the dock keep their panels in `side_panels` or `docking`.
             None => match crate::side_panels::migrate(&Value::Object(root.clone())) {
                 Some(m) => Dock {
                     dock: serde_json::to_string(&m.workspace).ok(),
                     rail_side: serde_json::to_value(m.rail_side).ok().and_then(|v| v.as_str().map(str::to_string)),
+                    rail_controls_top: controls_top,
                 },
-                None => Dock { dock: None, rail_side: saved_side },
+                None => Dock { dock: None, rail_side: saved_side, rail_controls_top: controls_top },
             },
         }
     };

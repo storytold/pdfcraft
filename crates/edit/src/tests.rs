@@ -4,6 +4,8 @@ use pdfcraft_cos::{Document, SaveOptions, write_full, write_incremental};
 
 use super::*;
 
+#[path = "added_view_tests.rs"]
+mod added_view_tests;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
@@ -12,6 +14,10 @@ mod paragraph_grouping;
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
 fn fixture() -> Document {
+    fixture_with_content("2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET")
+}
+
+fn fixture_with_content(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 600 800] /Resources 6 0 R >>".into(),
@@ -19,7 +25,7 @@ fn fixture() -> Document {
         "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents [7 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
         "<< /Font << /F1 8 0 R >> >>".into(),
-        "<< /Length 37 >>\nstream\n2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET\nendstream".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -302,6 +308,159 @@ fn replace_and_remove_restore_the_original_content() {
     assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
 }
 
+#[test]
+fn removing_bates_numbers_takes_their_shrink_and_leaves_other_headers() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    let mut plain = HeaderFooter::default();
+    plain.text[1] = "CONFIDENTIAL".into();
+    add_header_footer(&mut doc, &[0], &plain, false, &cx()).unwrap();
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0, "a header without a Bates token is not one");
+    add_header_footer(&mut doc, &[0], &shrinking("", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the Bates footer and its shrink, after a save");
+    let s = streams(&doc, 0);
+    assert!(s.iter().all(|x| !x.contains("X-000001")), "{s:?}");
+    assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the other header stays: {s:?}");
+    let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
+    assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn a_header_and_bates_numbers_with_shrink_on_a_page_with_an_unclosed_text_object_sit_at_the_margin() {
+    // The shrink wraps the page's content once: a second wrapping would put it round the header.
+    let mut doc = fixture_with_content("BT /F1 9 Tf (Hi) Tj");
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let s = streams(&reopen(&doc), 0);
+    let at = |needle: &str| s.iter().position(|x| x.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {s:?}"));
+    let wrapper = |open: bool| s.iter().position(|x| x.trim() == if open { "q %PdfCraft" } else { "Q %PdfCraft" });
+    let (open, close) = (wrapper(true).expect("a wrapper opens"), wrapper(false).expect("a wrapper closes"));
+    let shrink = s.iter().position(|x| x.contains(" cm") && !x.contains("/PCMark")).expect("a shrink");
+    assert!(open < shrink && shrink < close, "the shrink is inside the wrapper: {s:?}");
+    assert!(close < at("(CONFIDENTIAL)") && close < at("X-000001"), "the header and the numbers draw after it: {s:?}");
+    assert_eq!(s.iter().filter(|x| x.trim() == "q %PdfCraft").count(), 1, "the page is wrapped once: {s:?}");
+}
+
+#[test]
+fn one_call_mixing_bates_and_other_text_loses_only_the_bates_numbers() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the Bates footer and its shrink");
+    let s = streams(&doc, 0);
+    assert!(s.iter().all(|x| !x.contains("X-000001")), "{s:?}");
+    assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the header from the same call stays: {s:?}");
+    let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
+    assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    let left = newest_header_footer(&doc, 0).flatten().expect("the header left records its settings");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false), "only what it still draws");
+    let mut changed = left.clone();
+    changed.text[1] = "DRAFT".into();
+    update_header_footer(&mut doc, &left, &[0], &changed, &cx()).unwrap();
+    let s = streams(&doc, 0);
+    assert!(s.iter().any(|x| x.contains("(DRAFT)")) && s.iter().all(|x| !x.contains("X-000001")), "Update brings no Bates back: {s:?}");
+    assert_eq!(shrinks(&s), shrinks(&original), "nor the shrink: {s:?}");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn removing_bates_from_one_page_leaves_a_stream_it_shares_with_another_alone() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let list = crate::place::content_list(&doc, &pages[0]);
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    let before = on(&doc, 1);
+    assert_eq!(before.len(), 1, "page 2 draws the same header: {before:?}");
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2);
+    assert_eq!(on(&doc, 1), before, "the page not chosen still records one header, unchanged");
+    let left = newest_header_footer(&doc, 0).flatten().expect("page 1 keeps its plain header");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
+}
+
+/// Both pages are chosen, but only the first draws the Bates stream: the plain stream they share
+/// keeps its settings on the second, whose Bates numbers weren't removed.
+#[test]
+fn a_chosen_page_without_the_bates_stream_keeps_the_settings_it_shares() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let list: Vec<Object> = crate::place::content_list(&doc, &pages[0]).into_iter().filter(|o| !crate::apply::is_bates(&doc, o)).collect();
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    let before = on(&doc, 1);
+    assert_eq!(before.len(), 1, "page 2 draws the plain stream: {before:?}");
+    assert_eq!(remove_bates(&mut doc, &[0, 1]).unwrap(), 2, "page 1's two Bates streams");
+    assert_eq!(on(&doc, 1), before, "page 2 had no Bates stream removed and records its header unchanged");
+    let left = newest_header_footer(&doc, 0).flatten().expect("page 1 keeps its plain header");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
+}
+
+/// Page 2 shares the first header's plain stream but has no Bates stream of
+/// it, only one of a second header. Removing the second header's Bates numbers there leaves the
+/// first header's settings on page 2 as they were.
+#[test]
+fn removing_one_headers_bates_leaves_a_shared_stream_of_another_header_alone() {
+    let mut doc = fixture();
+    let (a, b) = (shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), shrinking("SECRET", "<<Bates Number#6#1#Y-#>>"));
+    add_header_footer(&mut doc, &[0], &a, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[1], &b, false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let first = crate::place::content_list(&doc, &pages[0]);
+    let plain_a: Vec<Object> = first.into_iter().zip(streams(&doc, 0)).filter(|(_, s)| s.contains("(CONFIDENTIAL)")).map(|(o, _)| o).collect();
+    assert_eq!(plain_a.len(), 1, "the first header's plain stream");
+    let mut second = crate::place::content_list(&doc, &pages[1]);
+    second.extend(plain_a);
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(second))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    assert!(on(&doc, 1).contains(&a), "page 2 draws the first header too: {:?}", on(&doc, 1));
+    assert!(remove_bates(&mut doc, &[0, 1]).unwrap() >= 2);
+    assert!(on(&doc, 1).contains(&a), "page 2 had none of the first header's Bates removed: {:?}", on(&doc, 1));
+    assert!(!on(&doc, 0).contains(&a), "page 1's copy no longer records the Bates slots: {:?}", on(&doc, 0));
+}
+
+#[test]
+fn headers_without_the_bates_key_survive_remove_bates() {
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = contents(&mut doc, &page).unwrap();
+    let label = b"q
+BT /PCHelv 10 Tf 500 30 Td (X-000001) Tj ET
+Q
+";
+    // A header and footer written before Bates numbers were told apart, and another producer's.
+    let old = doc.add(Object::Stream(Stream::flate(tagged(MarkKind::HeaderFooter.tag()), label)));
+    let foreign = doc.add(Object::Stream(Stream::flate(Dict::new(), label)));
+    list.extend([Object::Ref(old), Object::Ref(foreign)]);
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let before = streams(&doc, 0);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0);
+    assert_eq!(streams(&doc, 0), before, "neither stream is taken");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1, "the old header goes with Remove header and footer");
+}
+
+#[test]
+fn remove_header_and_footer_takes_bates_numbers_too() {
+    let mut doc = fixture();
+    let mut hf = HeaderFooter::default();
+    hf.text[2] = "<<Bates Number#6#1#X-#>>".into();
+    add_header_footer(&mut doc, &[0], &hf, false, &cx()).unwrap();
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0);
+}
+
 fn with_text(text: &str) -> HeaderFooter {
     let mut hf = HeaderFooter::default();
     hf.text[1] = text.into();
@@ -348,6 +507,29 @@ fn update_keeps_the_header_and_footer_in_its_place_among_the_others() {
     assert!(at(&doc, 0, "(New)") < at(&doc, 0, "(Over)"), "still under the footer added after it: {s:?}");
     assert!(!s.iter().any(|x| x.contains("(Under)") || x.trim_end().ends_with(" cm")), "the old one and its shrink are gone: {s:?}");
     assert!(at(&doc, 1, "(New)") > at(&doc, 1, "(Over)"), "on a page it was not on, it goes on top");
+}
+
+/// A header and footer with Bates numbers is two streams; updated, both new streams take the old
+/// one's place among the page's marks, and Remove Bates numbering still finds the new numbers.
+#[test]
+fn update_puts_both_streams_of_a_bates_header_in_its_place() {
+    let mut doc = fixture();
+    let (old, over) = (shrinking("Under", "<<Bates Number#6#1#X-#>>"), with_text("Over"));
+    add_header_footer(&mut doc, &[0], &old, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0], &over, false, &cx()).unwrap();
+    let new = shrinking("New", "<<Bates Number#6#1#Y-#>>");
+    update_header_footer(&mut doc, &old, &[0], &new, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    let at = |text: &str| s.iter().position(|x| x.contains(text));
+    assert!(at("(New)").is_some() && at("Y-000001").is_some(), "{s:?}");
+    assert!(at("(New)") < at("(Over)") && at("Y-000001") < at("(Over)"), "both under the header added after: {s:?}");
+    assert!(!s.iter().any(|x| x.contains("(Under)") || x.contains("X-000001")), "the old streams are gone: {s:?}");
+    let found: Vec<_> = header_footers(&doc).into_iter().map(|m| (m.settings, m.pages)).collect();
+    assert_eq!(found, [(new.clone(), vec![0]), (over.clone(), vec![0])], "its two streams list as one");
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the new Bates footer and its shrink");
+    let s = streams(&doc, 0);
+    assert!(s.iter().any(|x| x.contains("(New)")) && s.iter().any(|x| x.contains("(Over)")), "{s:?}");
 }
 
 /// Update's preview draws its draft between the two: the page under the header and footer it
@@ -589,8 +771,8 @@ fn shrink_scales_the_original_content_into_the_band_between_header_and_footer() 
     add_header_footer(&mut doc, &[0], &shrinking("ACME", "<<Bates Number#6#1##>>"), false, &cx()).unwrap();
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
-    // q-wrapper, shrink, original, Q-wrapper, header/footer.
-    assert_eq!(s.len(), 5, "{s:?}");
+    // q-wrapper, shrink, original, Q-wrapper, header, Bates footer.
+    assert_eq!(s.len(), 6, "{s:?}");
     assert_eq!((s[0].as_str(), s[3].as_str()), ("q %PdfCraft\n", "\nQ %PdfCraft\n"));
     assert!(s[2].contains("(Hi) Tj"), "the original content follows the shrink: {s:?}");
     let m = first_cm(&s[1]);
@@ -599,7 +781,8 @@ fn shrink_scales_the_original_content_into_the_band_between_header_and_footer() 
     // The page's corners land on the band, centred across.
     assert!(near(map_point(m, 0.0, 0.0), ((600.0 - 600.0 * k) / 2.0, 46.4)), "{m:?}");
     assert!(near(map_point(m, 600.0, 800.0), ((600.0 + 600.0 * k) / 2.0, 800.0 - 48.0)), "{m:?}");
-    assert!(s[4].contains("(000001) Tj"), "{}", s[4]);
+    assert!(s[4].contains("(ACME) Tj") && !s[4].contains("000001"), "{}", s[4]);
+    assert!(s[5].contains("(000001) Tj"), "{}", s[5]);
 }
 
 #[test]
@@ -4053,6 +4236,123 @@ fn a_five_letter_prefix_is_not_a_subset_tag() {
     ]);
     let lines = text::text_lines(&doc, 0).unwrap();
     assert_eq!(lines.len(), 3, "{:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
+}
+
+/// A page drawing `content` in two Chromium-style Type 3 subsets of one face, `/F1` and `/F2`
+/// (#5769): each encodes only its own glyphs, the first the space, `a` and `b`, the second `c` and
+/// `d`. `fillers` more resources for `/F1` are listed under names that sort first.
+fn two_type3_subsets(content: &str, fillers: usize) -> Document {
+    type3_subsets(content, fillers, &[&[(32, "space", 250), (97, "a", 500), (98, "b", 500)], &[(99, "c", 500), (100, "d", 500)]])
+}
+
+/// A page drawing `content` in Chromium-style Type 3 subsets of one face, `/F1`, `/F2` and so on,
+/// one per entry of `subsets`, each encoding only its own glyphs (code, glyph name, width).
+/// `fillers` more resources for `/F1` are listed under names that sort first.
+fn type3_subsets(content: &str, fillers: usize, subsets: &[&[(u32, &str, u32)]]) -> Document {
+    let (descriptor, proc) = (5 + subsets.len(), 6 + subsets.len());
+    let type3 = |glyphs: &[(u32, &str, u32)]| {
+        let (first, last) = (glyphs[0].0, glyphs[glyphs.len() - 1].0);
+        let widths: Vec<String> = (first..=last).map(|code| glyphs.iter().find(|g| g.0 == code).map_or(0, |g| g.2).to_string()).collect();
+        let names: Vec<String> = glyphs.iter().map(|(code, name, _)| format!("{code} /{name}")).collect();
+        let procs: Vec<String> = glyphs.iter().map(|(_, name, _)| format!("/{name} {proc} 0 R")).collect();
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar {first} /LastChar {last}              /Widths [{}] /Encoding << /Type /Encoding /Differences [{}] >> /CharProcs << {} >> /Resources << >> /FontDescriptor {descriptor} 0 R >>",
+            widths.join(" "),
+            names.join(" "),
+            procs.join(" "),
+        )
+    };
+    let fillers: String = (0..fillers).map(|i| format!("/A{i:04} 5 0 R ")).collect();
+    let names: String = (0..subsets.len()).map(|i| format!("/F{} {} 0 R ", i + 1, i + 5)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << {fillers}{names}>> >> >>"),
+        stream("", content),
+    ];
+    objects.extend(subsets.iter().map(|glyphs| type3(glyphs)));
+    objects.push("<< /Type /FontDescriptor /FontName /AAAAAA+Inter /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 700 /StemV 80 >>".to_owned());
+    objects.push(stream("", "500 0 d0"));
+    build(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Edits the first word of `doc`'s two-row paragraph and returns the horizontal scales the
+/// rewrite sets, with the page's content.
+fn rewritten_scales(mut doc: Document) -> (Vec<String>, String) {
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let draft = blocks[0].editor_text.replacen("ab", "ba", 1);
+    assert!(draft.contains('\n'), "{draft:?}");
+    text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    (content.lines().filter(|l| l.ends_with(" Tz")).map(str::to_owned).collect(), content)
+}
+
+/// A line joined across two subsets of one font (#3661) is measured run by run, each in its own
+/// resource's widths. Measured in the first subset alone, the words only the second one can
+/// encode counted for nothing, the line seemed narrower than it is drawn, and a paragraph edit
+/// stretched every row to make up for it (`200 Tz` in the issue's file, #5769).
+#[test]
+fn a_paragraph_across_two_subsets_of_one_font_keeps_its_scale() {
+    let doc = two_type3_subsets("BT /F1 20 Tf 72 700 Td (ab ) Tj /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td (ba ) Tj /F2 20 Tf (dc) Tj ET", 0);
+    let (scales, content) = rewritten_scales(doc);
+    assert_eq!(scales, ["100 Tz"; 3], "{content}");
+    assert!(content.contains("(ba ) Tj") && content.contains("(cd) Tj"), "{content}");
+}
+
+/// The general case of the run-by-run measure: three subsets, the space only in the middle one.
+/// The edited row draws its first space as that subset's glyph, then joins its last word across a
+/// 5 pt gap, which reading turns into a space measured in the line's font. That subset has no
+/// space, so its face's space is used (the middle subset's 250 units), and the row, drawn exactly
+/// that wide, keeps `100 Tz`. Leaving the joined space out measured the row 5 pt short.
+#[test]
+fn a_space_joined_between_subsets_is_measured_in_the_face() {
+    let subsets: [&[(u32, &str, u32)]; 3] = [&[(97, "a", 500), (98, "b", 500)], &[(32, "space", 250)], &[(99, "c", 500), (100, "d", 500)]];
+    let content = "BT /F1 20 Tf 72 700 Td (ab) Tj /F2 20 Tf ( ) Tj /F3 20 Tf (cd) Tj /F1 20 Tf 50 0 Td (ba) Tj /F3 20 Tf -50 -24 Td (dc) Tj ET";
+    let doc = type3_subsets(content, 0, &subsets);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["ab cd ba", "dc"]);
+    let (scales, content) = rewritten_scales(doc);
+    assert_eq!(scales, ["100 Tz"; 4], "{content}");
+}
+
+/// The run-by-run measure reads every run's font, also one past the first 256 resources that are
+/// read for the paragraph up front: kerning the row is drawn with (here 10 pt after `ab `) is kept
+/// the same way wherever the second subset is listed (the edited row is 55 pt where its text
+/// measures 45 pt: `122.2222 Tz`).
+#[test]
+fn a_subset_past_the_first_256_fonts_is_measured_too() {
+    let content = "BT /F1 20 Tf 72 700 Td [(ab ) -500] TJ /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td [(ba ) -500] TJ /F2 20 Tf (dc) Tj ET";
+    let (near, _) = rewritten_scales(two_type3_subsets(content, 0));
+    assert_eq!(near, ["122.2222 Tz", "122.2222 Tz", "100 Tz"], "the kerning is calibrated");
+    let (far, content) = rewritten_scales(two_type3_subsets(content, 300));
+    assert_eq!(far, near, "{content}");
+}
+
+/// A row restyled into another face (here bold for the whole paragraph) keeps the runs it was read
+/// from, but it is written in the new face: it is still measured whole in that face, not run by run
+/// in the fonts it was drawn in, so the rewrite keeps the row's width.
+#[test]
+fn a_row_restyled_into_another_face_is_measured_in_that_face() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello world) Tj ET");
+    let before = text::text_lines(&doc, 0).unwrap()[0].rect;
+    // A coloured range sends the edit through the styled path; the bold applies to every row.
+    let range = text::RangeStyle {
+        range: 0..5,
+        family: None,
+        resource: None,
+        size: None,
+        color: Some([1.0, 0.0, 0.0]),
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    };
+    let style = text::BlockStyle { bold: Some(true), ranges: vec![range], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Hello world"), &style).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let (left, right) = lines.iter().fold((f64::MAX, f64::MIN), |(l, r), line| (l.min(line.rect[0]), r.max(line.rect[2])));
+    assert!(lines.iter().all(|l| l.base_font == "Helvetica-Bold"), "{lines:?}");
+    assert!(((right - left) - (before[2] - before[0])).abs() < 0.5, "{left}..{right} against {before:?}");
 }
 
 #[test]
@@ -7629,6 +7929,35 @@ fn a_one_row_title_keeps_its_centre_when_it_grows_and_when_it_wraps() {
     }
 }
 
+/// #9327: on a page where every row is centred and starts at its own left edge, no left edge is the page's, so
+/// editing a row (whatever others sit a few points from its own edge) keeps its centre, run after run.
+#[test]
+fn a_centred_row_on_an_all_centred_page_keeps_its_centre_when_it_grows() {
+    // Six one-row paragraphs in three pairs of nearly equal widths (an `i` is 2.664 pt wide at 12 pt), so each row has
+    // another whose left edge is under half its font size away; all are centred on x = 300.
+    let counts = [30usize, 32, 60, 62, 90, 92];
+    let rows: Vec<String> = counts.iter().map(|n| "i".repeat(*n)).collect();
+    let src: String = rows
+        .iter()
+        .enumerate()
+        .map(|(k, row)| format!("BT /F1 12 Tf 1 0 0 1 {:.3} {} Tm ({row}) Tj ET\n", 300.0 - row.len() as f64 * 1.332, 700 - 60 * k))
+        .collect();
+    for row in &rows {
+        let mut doc = text_page(&src);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let at = blocks.iter().position(|b| &b.text == row).expect("the row is a paragraph of its own");
+        let centre = (blocks[at].rect[0] + blocks[at].rect[2]) / 2.0;
+        assert!((centre - 300.0).abs() < 1.0, "the row is centred on the page: {centre}");
+        let grown = format!("{row} and some more words");
+        text::rewrite_block(&mut doc, 0, at, Some(&grown), &text::BlockStyle::default()).unwrap();
+        let doc = reopen(&doc);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let after = blocks.iter().find(|b| b.text == grown).expect("the grown row is a paragraph");
+        let now = (after.rect[0] + after.rect[2]) / 2.0;
+        assert!((now - centre).abs() < 1.0, "the grown row keeps its centre {centre}, it is {now}");
+    }
+}
+
 #[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
@@ -11032,6 +11361,46 @@ fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
             "{to}: the source program draws it"
         );
     }
+}
+
+#[test]
+fn turned_paragraph_takes_a_document_font_in_its_displayed_writing_direction() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    for (rotation, matrix) in [(90, "0 1 -1 0"), (180, "-1 0 0 -1"), (270, "0 -1 1 0")] {
+        let mut doc = text_page(&format!("q 1 0 0 1 11 17 cm BT /F1 14 Tf {matrix} 240 360 Tm (Site survey) Tj ET Q"));
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        doc.update_dict(page.obj, |p| {
+            p.set(b"Rotate".to_vec(), Object::Int(rotation));
+            p.set(b"CropBox".to_vec(), Object::Array([20, 40, 550, 690].map(Object::Int).to_vec()));
+        })
+        .unwrap();
+        let original = text::text_lines(&doc, 0).unwrap().remove(0);
+        let resource = text::register_text_font(&mut doc, 0, inter).unwrap();
+        let style = text::BlockStyle { resource: Some(resource.clone()), ..Default::default() };
+        let draft = "Șoseaua nouă";
+        let preview = text::text_edit_layout(&doc, 0, 0, draft, &style).unwrap();
+        assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, original.text);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+        let saved = reopen(&doc);
+        let edited = text::text_lines(&saved, 0).unwrap().remove(0);
+        assert_eq!(edited.text, draft);
+        assert_eq!(edited.font, resource);
+        assert!((edited.rotation() - original.rotation()).abs() < 0.01);
+        let [x, y] = edited.baseline();
+        let [old_x, old_y] = original.baseline();
+        assert!((x - old_x).hypot(y - old_y) < 1.0, "{rotation}: {:?} vs {:?}", edited.baseline(), original.baseline());
+        let bounds = preview.draft_rect.unwrap();
+        assert!(bounds.iter().zip(edited.rect).all(|(a, b)| (a - b).abs() < 0.1));
+    }
+}
+
+#[test]
+fn a_document_font_for_text_still_sideways_on_screen_is_refused_before_mutation() {
+    let mut doc = text_page("BT /F1 12 Tf 0 1 -1 0 72 300 Tm (Sideways caption) Tj ET");
+    let style = text::BlockStyle { resource: Some("F4".into()), ..Default::default() };
+    let before = page_content_bytes(&doc, 0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap_err().to_string().contains("upright"));
+    assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
 #[test]
