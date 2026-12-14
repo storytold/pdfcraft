@@ -56,8 +56,6 @@ pub(crate) struct PageSelectTool<'a> {
     /// single-glyph press anchor on release, as production's text selection did.
     dragged: &'a mut bool,
     column: bool,
-    /// The view's Select All of the document, while it applies: Escape ends it.
-    all_text: Option<&'a mut bool>,
 }
 
 impl<'a> PageSelectTool<'a> {
@@ -76,29 +74,13 @@ impl<'a> PageSelectTool<'a> {
         generation: u64,
         dragged: &'a mut bool,
     ) -> Self {
-        Self {
-            text: TextSelectTool::new(pages, texts, text),
-            info,
-            picks,
-            xforms,
-            generation,
-            cap_clicks: false,
-            dragged,
-            column: false,
-            all_text: None,
-        }
+        Self { text: TextSelectTool::new(pages, texts, text), info, picks, xforms, generation, cap_clicks: false, dragged, column: false }
     }
 
     /// The Column Select tool is active.
     pub(crate) fn column(mut self, on: bool) -> Self {
         self.text = self.text.column(on);
         self.column = on;
-        self
-    }
-
-    /// Select All of the document applies, through the view's flag: Escape ends it.
-    pub(crate) fn all_text(mut self, flag: Option<&'a mut bool>) -> Self {
-        self.all_text = flag;
         self
     }
 
@@ -166,15 +148,7 @@ impl CanvasTool for PageSelectTool<'_> {
             return true;
         }
         // Esc clears a text selection (Select All too) and counts as taken, so full screen stays until the next Esc
-        // (#5302, L-318): the text tool answers true only when it had a selection to clear. Select All of the
-        // document holds no page selection, only the view's flag (#9397).
-        if matches!(key, ToolKey::Cancel)
-            && let Some(flag) = self.all_text.as_deref_mut()
-            && *flag
-        {
-            *flag = false;
-            return true;
-        }
+        // (#5302, L-318): the text tool answers true only when it had a selection to clear.
         self.text.key(key, cx)
     }
 

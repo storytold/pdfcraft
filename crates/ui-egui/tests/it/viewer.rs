@@ -3106,7 +3106,7 @@ fn text_read(h: &mut Harness<'static, PdfCraftApp>, page: usize) -> bool {
 }
 
 #[test]
-fn select_all_under_the_hand_reads_the_text_it_paints() {
+fn select_all_under_the_hand_reads_its_text_and_escape_ends_it() {
     // The Hand reads no page's text; Select All of the document paints the shown pages' text, so it must read it.
     let mut h = harness();
     h.state_mut().active = Some(0);
@@ -3117,6 +3117,10 @@ fn select_all_under_the_hand_reads_the_text_it_paints() {
     h.run_steps(2);
     assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
     assert!(text_read(&mut h, 0), "Select All under the Hand reads the shown page's text");
+    // The Hand takes no Escape: the window's Escape ends Select All under it too.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().views[0].all_text_active(), "Escape under the Hand ends Select All");
 }
 
 #[test]
