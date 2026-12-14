@@ -189,10 +189,10 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
                                 _ => None,
                             })
                             .unwrap_or_default();
-                        // ISO 32000-2 §7.10.3: N <= 0 is valid when Domain excludes 0; fractional
+                        // ISO 32000-2 §7.10.3: N = 0 is always valid; N < 0 needs a Domain that excludes 0; fractional
                         // N requires Domain >= 0.
                         let domain_excludes_zero = domain[0] > 0.0 || domain[1] < 0.0;
-                        let valid_n = |n: f64| n.is_finite() && (n > 0.0 || domain_excludes_zero) && (n.fract() == 0.0 || domain[0] >= 0.0);
+                        let valid_n = |n: f64| n.is_finite() && (n >= 0.0 || domain_excludes_zero) && (n.fract() == 0.0 || domain[0] >= 0.0);
                         let n = d.get(b"N").and_then(|v| doc.resolve(v).as_f64()).filter(|&n| valid_n(n)).unwrap_or(1.0);
                         Some(Type2 { c0, c1, n, domain, range })
                     });
@@ -331,6 +331,24 @@ mod tests {
         );
         let rc = rgb(&ranged, &[0.5]);
         assert!((rc[0] - 0.3).abs() < 1e-6 && (rc[1] - 0.4).abs() < 1e-6 && (rc[2] - 0.4).abs() < 1e-6, "{rc:?}");
+    }
+
+    #[test]
+    fn zero_type2_exponent_over_default_domain_gives_c1() {
+        let doc = Document::new_empty();
+        let cs_res = Dict::new();
+        let mut tint = Dict::new();
+        tint.set(b"FunctionType".to_vec(), Object::Int(2));
+        tint.set(b"Domain".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(1.0)]));
+        tint.set(b"C0".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0)]));
+        tint.set(b"C1".to_vec(), Object::Array(vec![Object::Real(1.0), Object::Real(0.5), Object::Real(0.25)]));
+        tint.set(b"N".to_vec(), Object::Int(0));
+        let sep = Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Dict(tint)]);
+        let space = space_of(&doc, &sep, &cs_res, 0);
+        for t in [0.0, 0.25, 1.0] {
+            let c = rgb(&space, &[t]);
+            assert!((c[0] - 1.0).abs() < 1e-6 && (c[1] - 0.5).abs() < 1e-6 && (c[2] - 0.25).abs() < 1e-6, "{t}: {c:?}");
+        }
     }
 
     #[test]
