@@ -522,7 +522,8 @@ impl Drawers {
     }
 
     /// The `/Properties` the layer names in `ops`, the content of `r` (which has no `/Resources`),
-    /// mean where it is drawn ([`Drawers::hidden_target`]). A stream drawn as an annotation's
+    /// mean where it is drawn ([`Drawers::target`]): hidden layers, and shown property lists
+    /// that hold replacement text. A stream drawn as an annotation's
     /// appearance, where no resources are given, is refused.
     fn properties(&mut self, doc: &Document, r: ObjRef, ops: &[Op], hidden: &States) -> Result<Dict, RedactError> {
         let names: HashSet<&[u8]> =
@@ -535,23 +536,25 @@ impl Drawers {
         }
         let mut out = Dict::new();
         for name in names {
-            if let Some(t) = self.hidden_target(doc, r, name, hidden)? {
+            if let Some(t) = self.target(doc, r, name, hidden)? {
                 out.set(name.to_vec(), t);
             }
         }
         Ok(out)
     }
 
-    /// The hidden layer `name` means in `r`, or `None` for a shown one. Each caller answers: a
-    /// name it holds means what it names, and one it lacks shows, except in a resource dictionary
-    /// a glyph may only inherit, where a lack says nothing. Callers that disagree are refused, and
-    /// so is a name none holds, unless every caller is the glyph's own font resources.
-    fn hidden_target(&mut self, doc: &Document, r: ObjRef, name: &[u8], hidden: &States) -> Result<Option<Object>, RedactError> {
+    /// The hidden layer `name` means in `r`, or the shown property list it means when that holds
+    /// replacement text ([`reader_text`]); else `None`. Each caller answers: a name it holds means
+    /// what it names, and one it lacks shows, except in a resource dictionary a glyph may only
+    /// inherit, where a lack says nothing. Callers that disagree on the state, or on a shown
+    /// block's replacement text, are refused, and so is a name none holds, unless every caller is
+    /// the glyph's own font resources.
+    fn target(&mut self, doc: &Document, r: ObjRef, name: &[u8], hidden: &States) -> Result<Option<Object>, RedactError> {
         let refused = RedactError::LayerContentUnreadable(r.num);
         let callers = self.by.get(&r).map_or(&[][..], Vec::as_slice);
         let anywhere = if self.inherits.contains(&r) { self.anywhere.as_slice() } else { &[][..] };
         let answers = callers.iter().map(|c| (&c.props, true)).chain(anywhere.iter().map(|p| (p, false)));
-        let (mut state, mut found) = (None, None);
+        let (mut state, mut found, mut text) = (None, None, None);
         for (props, lack_shows) in answers {
             self.lookups = self.lookups.saturating_add(1);
             if self.lookups > MAX_NAME_LOOKUPS {
@@ -563,15 +566,18 @@ impl Drawers {
                 None if lack_shows => false,
                 None => continue,
             };
-            if state.is_some_and(|was| was != off) {
+            let said = if off { None } else { target.and_then(|t| reader_text(doc, t)) };
+            if state.is_some_and(|was| was != off) || text.as_ref().is_some_and(|was| *was != said) {
                 return Err(refused);
             }
             state = Some(off);
+            text = Some(said);
             found = found.or(target);
         }
         let own = !callers.is_empty() && callers.iter().all(|c| c.own);
         match (state, found) {
             (Some(true), Some(t)) => Ok(Some(t.clone())),
+            (Some(false), Some(t)) if text.is_some_and(|said| said.is_some()) => Ok(Some(t.clone())),
             (_, None) if !own => Err(refused),
             _ => Ok(None),
         }

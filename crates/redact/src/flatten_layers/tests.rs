@@ -427,6 +427,43 @@ fn a_form_without_resources_reads_its_layers_where_it_is_drawn() {
     assert!(form.contains("7 7 l") && !form.contains("BDC"), "the visible one stays, unwrapped: {form}");
 }
 
+/// A form without `/Resources` reads replacement text in the property list its drawer names, as
+/// a stream with its own resources does: the shown block stays a `Span` with that text.
+#[test]
+fn a_form_without_resources_keeps_the_replacement_text_its_drawer_names() {
+    let inner = b"/OC /P BDC 3 3 m 7 7 l S EMC /OC /L2 BDC 2 2 m 8 8 l S EMC";
+    let mut doc = drawn_by_an_appearance("<< /L1 5 0 R /L2 6 0 R /P 10 0 R >>", inner, vec![b"<< /ActualText (Hi) >>".to_vec()]);
+    flatten_layers(&mut doc).unwrap();
+    let form = form_9(&doc);
+    assert!(form.contains("/Span") && form.contains("ActualText") && form.contains("7 7 l"), "the text stays on its drawing: {form}");
+    assert!(!form.contains("8 8 l") && !form.contains("/OC"), "{form}");
+}
+
+/// Drawers whose property lists give one shown block different replacement text can't share one
+/// rewritten form.
+#[test]
+fn a_form_without_resources_whose_drawers_disagree_on_replacement_text_refuses() {
+    let mut doc = Layered {
+        props: "<< /L1 5 0 R /L2 6 0 R /P 11 0 R >>",
+        extra_res: "/XObject << /In 9 0 R >>",
+        page_extra: "/Annots [7 0 R]",
+        contents: stream("", b"/In Do"),
+        extra: vec![
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AP << /N 8 0 R >> >>".to_vec(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Properties << /P 10 0 R >> /XObject << /In 9 0 R >> >>",
+                b"/In Do",
+            ),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"/OC /P BDC 3 3 m 7 7 l S EMC"),
+            b"<< /ActualText (Hi) >>".to_vec(),
+            b"<< /ActualText (Bye) >>".to_vec(),
+        ],
+        ..Default::default()
+    }
+    .build();
+    assert!(flatten_layers(&mut doc).is_err());
+}
+
 #[test]
 fn a_form_without_resources_whose_layers_cant_be_told_refuses() {
     let inner = b"/OC /L2 BDC 2 2 m 8 8 l S EMC";
