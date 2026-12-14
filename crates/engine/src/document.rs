@@ -332,6 +332,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
@@ -389,6 +394,12 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
     }
+    /// The document's measurement groups and the measurements in each.
+    pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::groups::groups(&e.cos))
+    }
+
     /// Saved centre lines and marks, and whether the list stopped at its bound.
     pub fn centre_geometry(&self) -> Result<(Vec<measure::centre::Saved>, bool), String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
@@ -487,6 +498,17 @@ impl Document {
     /// Marked-content items directly owned by one reachable indirect structure tag.
     pub fn tag_content(&self, object: pdfcraft_cos::ObjRef) -> Result<Vec<a11y::TagContentItem>, a11y::TagError> {
         self.editor.as_ref().map(|e| a11y::tag_content(&e.cos, object)).unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page),
+    /// refused the same way the edit is: `ReadOnly` when the document can't be edited and
+    /// `NotPermitted` when its permissions forbid the edit.
+    pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&Edit::MarkUntaggedArtifact { pages: Vec::new() }, &p)?;
+        }
+        a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
     }
 
     /// The edit that fixes `rule`, for the rules with an automatic fix: the document language
