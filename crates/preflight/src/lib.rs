@@ -1525,6 +1525,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         cat.set(b"OutputIntents".to_vec(), Object::Array(list));
         fixed.push("Added an sRGB output intent".into());
     }
+    sanitize_info(doc)?;
     let x = xmp::packet(doc, level);
     let mut md = Dict::new();
     md.set(b"Type".to_vec(), Object::name("Metadata"));
@@ -1620,6 +1621,34 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     }
     let remaining = verify(doc, level);
     Ok(Report { fixed, remaining })
+}
+
+fn sanitize_info_dict(doc: &Document, d: &mut Dict) {
+    for key in [b"Title".as_slice(), b"Author", b"Subject", b"Keywords", b"Producer", b"Creator"] {
+        if let Some(s) = d.get(key).and_then(|v| doc.resolve(v).as_string().map(|st| st.to_text())) {
+            let cleaned = xmp::strip_xml_illegal(&s);
+            if cleaned != s {
+                d.set(key.to_vec(), PdfString::text(&cleaned));
+            }
+        }
+    }
+}
+
+fn sanitize_info(doc: &mut Document) -> Result<(), pdfcraft_cos::CosError> {
+    match doc.trailer().get(b"Info").cloned() {
+        Some(Object::Ref(r)) => {
+            if let Some(mut d) = doc.get(r).as_dict().cloned() {
+                sanitize_info_dict(doc, &mut d);
+                doc.set_existing(r, Object::Dict(d))?;
+            }
+        }
+        Some(Object::Dict(mut d)) => {
+            sanitize_info_dict(doc, &mut d);
+            doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(d));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
