@@ -1485,9 +1485,10 @@ fn sets_clip(ops: &[Op], start: usize, end: usize) -> bool {
 /// paths scale about the box's top-left corner. Stroke widths, dashes and colours keep their
 /// size; only the drawn geometry scales. A graphic that is stroked has its path coordinates
 /// rewritten (a `cm` around a stroke would scale its width, unevenly when the box changes shape),
-/// which a clip inside it can't follow, so that case is refused. A resize that leaves the page,
-/// or that a fixed clip or the page edge keeps from the requested box, is refused too. One content
-/// rewrite, one undo step in the caller.
+/// which a clip inside it can't follow, so that case is refused. A box entirely off the page is
+/// refused, and so is one that a fixed clip keeps the graphic from filling. A box partly off the
+/// page is accepted, and the graphic is listed cut to the page. Where the crop box cuts the
+/// graphic, its whole painted box is what scales. One content rewrite, one undo step in the caller.
 pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64; 4]) -> Result<(), EditError> {
     if !rect.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || rect[2] <= rect[0] || rect[3] <= rect[1] {
         return Err(EditError::Invalid("the graphic rectangle must be finite with positive width and height".into()));
@@ -1511,7 +1512,17 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
         let (sy, bottom) = fit_stroke_extent(&graphic.run_boxes, 1, 3, y0, rect[1], rect[3] - rect[1])?;
         (sx, sy, Matrix([sx, 0.0, 0.0, sy, left - sx * x0, bottom - sy * y0]))
     } else {
-        let [x0, y0, x1, y1] = graphic.rect;
+        // The transform moves the whole painted geometry, not the part the crop box shows: where
+        // the crop cuts the graphic, fit its painted edge. A clip inside a whole scope moves with
+        // it, so elsewhere the visible box is the one that scales.
+        let mut fit = graphic.rect;
+        for i in 0..4 {
+            let beyond = if i < 2 { graphic.painted_rect[i] < crop[i] } else { graphic.painted_rect[i] > crop[i] };
+            if graphic.rect[i] == crop[i] && beyond {
+                fit[i] = graphic.painted_rect[i];
+            }
+        }
+        let [x0, y0, x1, y1] = fit;
         let (sx, sy) = ((rect[2] - rect[0]) / (x1 - x0), (rect[3] - rect[1]) / (y1 - y0));
         (sx, sy, Matrix([sx, 0.0, 0.0, sy, rect[0] - sx * x0, rect[1] - sy * y0]))
     };
@@ -1557,7 +1568,7 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     // Only rounding separates the result from the request; a clip or the page edge it can't move
     // cuts it short.
     if !(0..4).all(|i| (result.rect[i] - expected[i]).abs() <= 0.01) {
-        return Err(EditError::Invalid("the page edge or a clip keeps the resized graphic from having the requested box".into()));
+        return Err(EditError::Invalid("a clip keeps the resized graphic from having the requested box".into()));
     }
     *doc = work;
     Ok(())

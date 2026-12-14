@@ -789,3 +789,20 @@ fn a_diagonal_rule_across_the_page_is_listed_and_deleted() {
     assert_eq!(graphics.len(), 1, "{graphics:?}");
     assert!(close(graphics[0].rect, [10.0, 10.0, 60.0, 60.0]), "{:?}", graphics[0].rect);
 }
+
+/// A graphic the crop box cuts is fitted by its whole painted box: that is what the transform
+/// moves. A clip inside a whole scope still scales with it.
+#[test]
+fn a_resize_of_a_graphic_the_crop_cuts_fits_its_painted_box() {
+    let mut doc = text_page("-10 10 20 10 re f");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert!(close(graphics[0].rect, [0.0, 10.0, 10.0, 20.0]), "{:?}", graphics[0].rect);
+    resize_graphic(&mut doc, 0, 0, [20.0, 10.0, 40.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [20.0, 10.0, 40.0, 20.0]));
+
+    let mut doc = text_page("q 20 20 10 10 re W n 20 20 20 20 re f Q");
+    resize_graphic(&mut doc, 0, 0, [20.0, 20.0, 40.0, 40.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [20.0, 20.0, 40.0, 40.0]));
+}
