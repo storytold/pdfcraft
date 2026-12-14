@@ -67,8 +67,9 @@ impl Automation {
             "doc_list" => json!({ "documents": self.session.docs().iter().map(summary).collect::<Vec<_>>() }),
             "doc_info" => {
                 let id = self.doc(&a)?.id;
+                let box_pages = if a.get("box_pages").is_some() { self.pages(&a, "box_pages")? } else { Vec::new() };
                 self.session.refresh_fonts(id);
-                info(self.doc(&a)?)
+                info(self.doc(&a)?, &box_pages.into_iter().collect())
             }
             "doc_close" => self.doc_close(&a)?,
             "doc_save" => self.doc_save(&a)?,
@@ -778,6 +779,7 @@ impl Automation {
             "content_copy" => self.content_copy(&a)?,
             "doc_print" => self.doc_print(&a)?,
             "doc_fix_hairlines" => self.fix_hairlines(&a)?,
+            "doc_rename_ink" => self.rename_ink(&a)?,
             "attachment_add" => {
                 let path = self.resolve(a.str("path")?, false)?;
                 let bytes = read_input(&path)?;
@@ -798,6 +800,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "doc_convert_colours" => self.convert_colours(&a)?,
+            "doc_convert_spots" => self.convert_spots(&a)?,
             "attachment_edit" => {
                 let key = a.opt_str("key")?;
                 let name = a.opt_str("name")?;
@@ -855,6 +858,10 @@ impl Automation {
             "measure_scale" => self.measurement_scale(&a)?,
             "measure_snap" => self.measurement_snap(&a)?,
             "measure_export" => self.measurement_export(&a)?,
+            "measure_groups" => self.measurement_groups(&a)?,
+            "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
+                self.measurement_group_edit(&a, name)?
+            }
             "comment_list" => self.comment_list(&a)?,
             "comment_add" => self.comment_add(&a)?,
             "stamp_custom" => self.stamp_custom(&a)?,
@@ -883,6 +890,7 @@ impl Automation {
             "action_list" => self.action_list()?,
             "pdfa_verify" => self.pdfa_verify(&a)?,
             "print_readiness" => self.print_readiness(&a)?,
+            "print_inks" => self.print_inks(&a)?,
             "doc_export_office" => self.doc_export_office(&a)?,
             "pdfa_convert" => self.pdfa_convert(&a)?,
             "standards_remove_id" => {
@@ -898,6 +906,7 @@ impl Automation {
             "doc_compare_mark" => self.doc_compare_mark(&a)?,
             "form_set_actions" => self.form_set_actions(&a)?,
             "ocr_status" => self.ocr_status()?,
+            "ocr_engines" => self.ocr_engines()?,
             #[cfg(not(target_arch = "wasm32"))]
             "ocr_models" => self.ocr_models(&a)?,
             "ocr_recognize_files" => self.ocr_recognize_files(&a)?,
@@ -916,6 +925,7 @@ impl Automation {
             "accessibility_tag_content" => self.accessibility_tag_content(&a)?,
             "accessibility_set_tag_property" => self.accessibility_set_tag_property(&a)?,
             "accessibility_mark_tag_artifact" => self.accessibility_mark_tag_artifact(&a)?,
+            "accessibility_mark_untagged_artifact" => self.accessibility_mark_untagged_artifact(&a)?,
             "accessibility_layout_table_to_blocks" => self.accessibility_layout_table_to_blocks(&a)?,
             "accessibility_move_tag" => self.accessibility_move_tag(&a)?,
             "sign_id_create" => self.sign_id_create(&a)?,
@@ -978,7 +988,9 @@ impl Automation {
             return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
         }
         let text = a.str("text")?.to_owned();
-        let wanted: String = text.split_whitespace().collect();
+        // The information separators U+001C to U+001E are not white space to Rust, but the rewrite
+        // turns them into spaces, so they count as blank here too.
+        let wanted: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{1c}'..='\u{1e}')).collect();
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
@@ -1005,9 +1017,14 @@ impl Automation {
                     .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
             });
         let shown = exact.is_some();
-        let found = exact
-            .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
-            .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)));
+        // Empty edits report only a surviving blank line; never label a neighbour as the removed line.
+        let found = if wanted.is_empty() {
+            exact
+        } else {
+            exact
+                .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+                .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)))
+        };
         if let Some((i, l)) = found {
             // `index`: the edited line's 1-based number on the page as it is now.
             out["line"] = json!({ "font": l.base_font, "index": i + 1 });

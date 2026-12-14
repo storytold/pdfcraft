@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Document, Object, SaveOptions, write_incremental};
-use pdfcraft_edit::{ArrangeOrder, ImageChange, change_image, image_opacities, page_images, rect_to_rect};
+use pdfcraft_edit::{ArrangeOrder, ImageChange, ObjectKind, ObjectTarget, change_image, image_opacities, move_objects, page_images, rect_to_rect};
 
 /// A 200 × 100 page: a black picture /Im0 on the left half and a black form /Fm0 on the right
 /// half, drawn by `content`; `extra` adds entries to the page's `/ExtGState`.
@@ -307,4 +307,16 @@ fn a_close_but_different_opacity_does_not_change_the_other_picture() {
     opacity(&mut doc, 1, 0.500_000_5);
     let read = image_opacities(&doc, 0).unwrap();
     assert!((read[0] - 0.5).abs() < 1e-9 && (read[1] - 0.500_000_5).abs() < 1e-9, "{read:?}");
+}
+
+#[test]
+fn a_clipped_picture_moves_with_its_clip_after_its_opacity_is_set() {
+    let mut doc = page("q 0 0 50 50 re W n 100 0 0 100 0 0 cm /Im0 Do Q", "");
+    opacity(&mut doc, 0, 0.5);
+    assert!(grey(&doc, 25, 25) > 100, "the picture shows through the clip before the move");
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Image, index: 0 }], [100.0, 0.0]).unwrap();
+    let (inside, behind) = (grey(&doc, 125, 25), grey(&doc, 25, 25));
+    assert!((100..160).contains(&inside), "the clip stayed behind and cut the picture off, got {inside}");
+    assert!(behind > 240, "the old place still shows the picture, got {behind}");
+    assert!(grey(&doc, 175, 75) > 240, "the picture shows outside its own clip");
 }

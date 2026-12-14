@@ -192,11 +192,14 @@ pub(crate) enum Isolation {
     /// Marked content nests past [`ISOLATION_MAX_DEPTH`]: how many sequences a mark on top would
     /// have to close (some may be hidden optional content) is unknown.
     TooDeep,
+    /// The content is too large to read in full (too many streams, bytes or operators), so
+    /// whether it leaves a marked-content sequence open is unknown.
+    TooLarge,
 }
 
-const ISOLATION_MAX_STREAMS: usize = 100_000;
+pub(crate) const ISOLATION_MAX_STREAMS: usize = 100_000;
 
-const ISOLATION_MAX_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const ISOLATION_MAX_BYTES: usize = 128 * 1024 * 1024;
 
 const ISOLATION_MAX_OPS: usize = 1_000_000;
 
@@ -205,21 +208,31 @@ pub(crate) const ISOLATION_MAX_DEPTH: usize = 10_000;
 pub(crate) fn isolation(doc: &Document, list: &[Object]) -> Isolation {
     let unknown = Isolation::Unknown { unclosed: 0, marked: 0 };
     if list.len() > ISOLATION_MAX_STREAMS {
-        return unknown;
+        return Isolation::TooLarge;
     }
     let mut remaining = ISOLATION_MAX_BYTES;
     let mut data = Vec::with_capacity(list.len());
     for object in list {
         let resolved = doc.resolve(object);
         let Object::Stream(stream) = &*resolved else { return unknown };
-        let Ok(bytes) = stream.decoded_within(remaining) else { return unknown };
-        let Some(left) = remaining.checked_sub(bytes.len().saturating_add(1)) else { return unknown };
+        // Past the byte allowance, as opposed to a stream that does not decode at all.
+        let bytes = match stream.decoded_within(remaining) {
+            Ok(bytes) => bytes,
+            Err(e) if e.to_string().contains("exceeds the limit") => return Isolation::TooLarge,
+            Err(_) => return unknown,
+        };
+        // Only decoded bytes count, so the limit is inclusive; the joins' separators are bounded by
+        // ISOLATION_MAX_STREAMS.
+        let Some(left) = remaining.checked_sub(bytes.len()) else { return Isolation::TooLarge };
         remaining = left;
         data.push(bytes);
     }
     let pieces = pdfcraft_content::Pieces::join(&data);
     let parsed = pieces.parse();
-    if parsed.skipped != 0 || parsed.ops.len() > ISOLATION_MAX_OPS {
+    if parsed.ops.len() > ISOLATION_MAX_OPS {
+        return Isolation::TooLarge;
+    }
+    if parsed.skipped != 0 {
         return unknown;
     }
     let edges = pieces.comment_edges(&parsed);
@@ -327,6 +340,22 @@ pub(crate) fn place_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usiz
     Ok(mark_ref)
 }
 
+/// Put a mark's content on a page at `at` in its `/Contents`, before the stream there (at the end
+/// when `at` is the list's length): a second stream of a mark [`place_at`] put in an earlier one's
+/// place, so the two keep that place together.
+pub(crate) fn insert_at(doc: &mut Document, page: &pdfcraft_model::Page, at: usize, kind: MarkKind, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    let mut list = contents(doc, page)?;
+    if at > list.len() {
+        return Err(EditError::Invalid("the mark to replace is no longer on the page".into()));
+    }
+    let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(kind.tag()), &content)));
+    list.insert(at, Object::Ref(mark_ref));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list)))?;
+    #[cfg(test)]
+    fail_after_mark_placement(kind)?;
+    Ok(mark_ref)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Force an error after N completed placements of one kind, on this test thread only.
@@ -356,6 +385,19 @@ fn fail_after_mark_placement(kind: MarkKind) -> Result<(), EditError> {
 /// sequences are closed at the end too, so hidden optional content cannot hide the new mark; when
 /// their number is unknown, nothing is placed on top. Returns the new content stream.
 pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>, behind: bool) -> Result<ObjRef, EditError> {
+    place_tagged_sized(doc, page, tag, content, behind, false)
+}
+
+/// [`place_tagged`]; with `wrap_large`, content too large to read in full is wrapped whole, as
+/// content that cannot be read precisely is, instead of refusing the mark.
+fn place_tagged_sized(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    tag: &str,
+    content: Vec<u8>,
+    behind: bool,
+    wrap_large: bool,
+) -> Result<ObjRef, EditError> {
     let mut list = contents(doc, page)?;
     // The behind-marks at the start: backgrounds in the order added, then watermarks.
     let behind_kinds = [MarkKind::Background.tag(), MarkKind::Watermark.tag()];
@@ -371,6 +413,8 @@ pub(crate) fn place_tagged(doc: &mut Document, page: &pdfcraft_model::Page, tag:
             Isolation::Unknown { unclosed, marked } => (behind_marks < list.len()).then_some((behind_marks, unclosed, marked)),
             // Content left inside an optional-content sequence it cannot close could be hidden.
             Isolation::TooDeep => return Err(too_deep_on_top()),
+            Isolation::TooLarge if wrap_large => (behind_marks < list.len()).then_some((behind_marks, 0, 0)),
+            Isolation::TooLarge => return Err(too_large_on_top()),
         }
     };
     let mark_ref = doc.add(Object::Stream(Stream::flate(tagged(tag), &content)));
@@ -468,6 +512,10 @@ pub(crate) fn lift_on_top(over: bool, paragraph: &mut Vec<pdfcraft_content::Op>)
     if over { std::mem::take(paragraph) } else { Vec::new() }
 }
 
+fn too_large_on_top() -> EditError {
+    EditError::Invalid("the page's content is too large to check for open marked content before adding anything on top of it".into())
+}
+
 fn too_deep_on_top() -> EditError {
     EditError::Invalid("the page's marked content is nested too deeply to add anything on top of it".into())
 }
@@ -477,6 +525,7 @@ fn too_deep_on_top() -> EditError {
 pub(crate) fn check_on_top(doc: &Document, page: &pdfcraft_model::Page) -> Result<(), EditError> {
     match isolation(doc, &content_list(doc, page)) {
         Isolation::TooDeep => Err(too_deep_on_top()),
+        Isolation::TooLarge => Err(too_large_on_top()),
         _ => Ok(()),
     }
 }
@@ -535,15 +584,40 @@ pub fn stamp_with_fonts(
     plan: &mut pdfcraft_fonts::TextPlan,
     make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
 ) -> Result<ObjRef, EditError> {
+    stamp_sized(doc, page, tag, plan, make, false)
+}
+
+/// [`stamp`] for the boxes of an applied redaction. The content under the marks is already gone,
+/// so a page too large to check for open marked content (see [`stamp`]) still takes the box, with
+/// the original content wrapped whole, rather than failing the whole redaction.
+pub fn stamp_redaction(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    stamp_sized(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content, true)
+}
+
+fn stamp_sized(
+    doc: &mut Document,
+    page: usize,
+    tag: &str,
+    plan: &mut pdfcraft_fonts::TextPlan,
+    make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
+    wrap_large: bool,
+) -> Result<ObjRef, EditError> {
     let all = page_list(doc);
     check(&[page], all.len())?;
-    check_on_top(doc, &all[page])?;
+    if wrap_large {
+        // Only a page too deeply nested is refused; a page too large is wrapped whole.
+        if matches!(isolation(doc, &content_list(doc, &all[page])), Isolation::TooDeep) {
+            return Err(too_deep_on_top());
+        }
+    } else {
+        check_on_top(doc, &all[page])?;
+    }
     add_type3_fonts(doc, page, plan)?;
     let content = make(plan);
     let all = page_list(doc);
     add_resources(doc, &all[page], None, Some(&content))?;
     let p = page_list(doc).swap_remove(page);
-    place_tagged(doc, &p, tag, content, false)
+    place_tagged_sized(doc, &p, tag, content, false, wrap_large)
 }
 
 /// Add the plan's Type3 fonts to a page's (0-based) resources, building each font once and
