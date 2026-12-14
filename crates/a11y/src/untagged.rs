@@ -58,7 +58,27 @@ pub struct UntaggedArtifacts {
     pub items: usize,
     pub skipped: Vec<SkippedPage>,
     /// What was left untouched on the pages that were read, and what the change means.
-    pub notes: Vec<String>,
+    pub notes: Vec<Note>,
+}
+
+/// One of [`UntaggedArtifacts::notes`]: a wording listed in [`crate::WORDINGS`] and the count in
+/// its `{n}` hole, so an interface can say it in its own language.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub pattern: &'static str,
+    pub n: usize,
+}
+
+impl Note {
+    /// The note in English.
+    pub fn message(&self) -> String {
+        self.said(&crate::in_english)
+    }
+
+    /// The note in the language `words` translates into.
+    pub fn said(&self, words: crate::Words) -> String {
+        crate::say(&words(self.pattern), &[("{n}", self.n.to_string())])
+    }
 }
 
 /// The marked content the structure tree claims: `(page, MCID)`, and MCIDs with no page.
@@ -265,38 +285,27 @@ impl Left {
         self.split_paths = self.split_paths.saturating_add(wraps.split_paths);
     }
 
-    fn notes(&self, out: &UntaggedArtifacts) -> Vec<String> {
-        let mut notes = Vec::new();
-        if out.items > 0 {
-            notes.push(format!(
-                "Treated {} untagged content item(s) as decorative and marked them as artifacts; assistive technology will skip them. Tag any that carry meaning.",
-                out.items
-            ));
-        }
-        if self.orphans > 0 {
-            notes.push(format!(
-                "Left {} marked-content sequence(s) whose MCID the structure tree doesn't claim; tag them or mark them as artifacts.",
-                self.orphans
-            ));
-        }
-        if !self.mixed.is_empty() {
-            notes.push(format!(
-                "Left {} form(s) that hold content marked with an MCID beside unmarked content; their unmarked content is still untagged.",
-                self.mixed.len()
-            ));
-        }
-        if !self.unread.is_empty() {
-            notes.push(format!("Left {} form(s) that could not be read in full.", self.unread.len()));
-        }
-        if self.split > 0 {
-            notes.push(format!("Left {} untagged item(s) whose operator is split across two content streams.", self.split));
-        }
-        if self.split_paths > 0 {
-            notes.push(format!(
-                "Left {} path(s) built in one content stream and ended in the next; marking them would split the path.",
-                self.split_paths
-            ));
-        }
-        notes
+    fn notes(&self, out: &UntaggedArtifacts) -> Vec<Note> {
+        [
+            (out.items, NOTE_MARKED),
+            (self.orphans, NOTE_ORPHANS),
+            (self.mixed.len(), NOTE_MIXED),
+            (self.unread.len(), NOTE_UNREAD),
+            (self.split, NOTE_SPLIT),
+            (self.split_paths, NOTE_SPLIT_PATHS),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, pattern)| Note { pattern, n })
+        .collect()
     }
 }
+
+pub(crate) const NOTE_MARKED: &str = "Treated {n} untagged content item(s) as decorative and marked them as artifacts; assistive technology will skip them. Tag any that carry meaning.";
+pub(crate) const NOTE_ORPHANS: &str =
+    "Left {n} marked-content sequence(s) whose MCID the structure tree doesn't claim; tag them or mark them as artifacts.";
+pub(crate) const NOTE_MIXED: &str =
+    "Left {n} form(s) that hold content marked with an MCID beside unmarked content; their unmarked content is still untagged.";
+pub(crate) const NOTE_UNREAD: &str = "Left {n} form(s) that could not be read in full.";
+pub(crate) const NOTE_SPLIT: &str = "Left {n} untagged item(s) whose operator is split across two content streams.";
+pub(crate) const NOTE_SPLIT_PATHS: &str = "Left {n} path(s) built in one content stream and ended in the next; marking them would split the path.";

@@ -375,10 +375,10 @@ pub(crate) fn precheck_untagged(doc: &pdfcraft_engine::Document, edit: &mut Opti
         return None;
     }
     match doc.untagged_artifacts(&[]) {
-        Ok(plan) if plan.sequences > 0 => Some(Untagged::Marked(plan.items, left_untouched(&plan))),
+        Ok(plan) if plan.sequences > 0 => Some(Untagged::Marked(plan.items, left_untouched(&plan, &crate::i18n::words))),
         Ok(plan) => {
             *edit = None;
-            Some(Untagged::Nothing(left_untouched(&plan)))
+            Some(Untagged::Nothing(left_untouched(&plan, &crate::i18n::words)))
         }
         Err(e) => {
             *edit = None;
@@ -387,14 +387,15 @@ pub(crate) fn precheck_untagged(doc: &pdfcraft_engine::Document, edit: &mut Opti
     }
 }
 
-/// The plan's notes, then each tagged page it skipped and why. Engine wordings are not translated.
-fn left_untouched(plan: &pdfcraft_engine::a11y::UntaggedArtifacts) -> Vec<String> {
+/// The plan's notes, said through `words`, then each tagged page it skipped and why (the reasons
+/// are the engine's own and stay as they are).
+fn left_untouched(plan: &pdfcraft_engine::a11y::UntaggedArtifacts, words: pdfcraft_engine::a11y::Words) -> Vec<String> {
     let skipped = plan
         .skipped
         .iter()
         .filter(|s| s.reason != pdfcraft_engine::a11y::NO_TAGS)
         .map(|s| crate::i18n::fmt(tl!("Page {p} was skipped: {reason}"), &[("p", &s.page.saturating_add(1).to_string()), ("reason", &s.reason)]));
-    plan.notes.iter().cloned().chain(skipped).collect()
+    plan.notes.iter().map(|n| n.said(words)).chain(skipped).collect()
 }
 
 /// Posts the notice for [`precheck_untagged`]'s result; `applied` is whether the edit was made.
@@ -422,4 +423,18 @@ pub(crate) fn untagged_notice(app: &mut crate::PdfCraftApp, applied: bool, found
 fn post(app: &mut crate::PdfCraftApp, head: String, details: &[String]) {
     let notice = craft::ui::notices::PostedNotice::new(head);
     app.posted_notices.push(if details.is_empty() { notice } else { notice.message(details.join("\n")) });
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_engine::a11y::{UntaggedArtifacts, UntaggedNote, WORDINGS};
+
+    /// The plan's notes reach the notice through the interface's translation, count and all.
+    #[test]
+    fn untagged_notes_are_said_in_the_interface_language() {
+        let pattern = WORDINGS.iter().copied().find(|w| w.contains("could not be read in full")).expect("listed");
+        let plan = UntaggedArtifacts { notes: vec![UntaggedNote { pattern, n: 3 }], ..UntaggedArtifacts::default() };
+        let said = super::left_untouched(&plan, &|w: &str| if w == pattern { "{n} formulaires illisibles.".into() } else { w.into() });
+        assert_eq!(said, ["3 formulaires illisibles."]);
+    }
 }

@@ -636,7 +636,7 @@ fn untagged_json(r: &pdfcraft_engine::a11y::UntaggedArtifacts) -> Value {
         "items": r.items,
         "pages": r.marked.iter().map(|m| json!({ "page": page(m.page), "sequences": m.sequences, "items": m.items })).collect::<Vec<_>>(),
         "skipped": r.skipped.iter().map(|s| json!({ "page": page(s.page), "reason": s.reason })).collect::<Vec<_>>(),
-        "notes": r.notes,
+        "notes": r.notes.iter().map(|n| n.message()).collect::<Vec<_>>(),
     })
 }
 
