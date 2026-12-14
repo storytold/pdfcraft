@@ -4,10 +4,10 @@
 use icu_properties::props::Script;
 use std::path::{Path, PathBuf};
 
-/// The app's name in repository URLs (`github.com/storytold/{APP}`).
+/// The app's name in repository URLs (`github.com/r0mish/{APP}`).
 pub const APP: &str = "rpdf";
 
-pub const GITHUB: &str = "https://github.com/storytold/pdfcraft";
+pub const GITHUB: &str = "https://github.com/r0mish/rpdf";
 
 /// A link and the registry command that opens it.
 #[derive(Clone, Copy, Debug)]

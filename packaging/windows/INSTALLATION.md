@@ -1,7 +1,10 @@
 # Windows installation policy checks
 
-New installations default to the current account under `Programs\ArtCraft\<App>`.
-The first setup page offers installation for everyone. Scope is selected before duplicate
+New installations default to everyone on the computer, under `Program Files\ArtCraft\<App>`,
+because a shared machine such as a Remote Desktop session host needs one copy per computer
+rather than one per account. The first setup page can still choose the current account alone,
+under `Programs\ArtCraft\<App>`; that choice stays available for a single-user desktop.
+Scope is selected before duplicate
 checks and directory costing. An update uses the existing context's remembered exact folder;
 `INSTALLFOLDER` supplied explicitly is never replaced. It is a secure MSI property so the
 chosen folder reaches the elevated installer. Silent machine updates pass `ALLUSERS=1`.

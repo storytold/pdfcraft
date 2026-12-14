@@ -5,7 +5,9 @@
        per-machine and skip the existing per-user copy, so an interactive upgrade installs beside it
        (two registered products, and uninstall leaves files behind). Checked with real msiexec runs. -->
   <Property Id="INSTALLFOLDER" Secure="yes" />
-  <Property Id="CRAFT_SCOPE" Value="user" Secure="yes" />
+  <!-- Everyone is the first choice: a new copy belongs to the machine, as an administrator
+       installing for a whole server expects. Only for me stays available below it. -->
+  <Property Id="CRAFT_SCOPE" Value="machine" Secure="yes" />
   <Property Id="CRAFT_U_DIR" Secure="yes"><RegistrySearch Id="CRAFT_U_DIRSearch" Root="HKCU" Key="Software\rpdf" Name="InstallDir" Type="raw" /></Property>
   <SetProperty Id="CRAFT_USER_DIR" Action="CraftUFromDIR" Value="[CRAFT_U_DIR]" After="AppSearch" Sequence="both" Condition="NOT CRAFT_USER_DIR AND CRAFT_U_DIR" />
   <Property Id="CRAFT_U_FOLDER" Secure="yes"><RegistrySearch Id="CRAFT_U_FOLDERSearch" Root="HKCU" Key="Software\rpdf" Name="InstallFolder" Type="raw" /></Property>
