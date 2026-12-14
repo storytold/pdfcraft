@@ -257,3 +257,45 @@ fn a_dynamic_custom_stamp_keeps_its_line_and_fills_it_in_when_placed() {
     again.apply_settings(&s.settings_snapshot());
     assert_eq!(again.custom_stamps[0].line, s.custom_stamps[0].line, "kept with the library");
 }
+
+#[test]
+fn custom_stamp_creation_refuses_restricted_pdfs_but_keeps_unrestricted_pdfs_and_images() {
+    use crate::support::{dialog_open, shown_notice};
+    use egui_kittest::kittest::Queryable;
+
+    let source = crate::editing::encrypted(crate::support::fixtures::pdf_pages(1), pdfcraft_cos::Algorithm::Aes256, "", "owner", -1 ^ 0b1_0000);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "destination.pdf", None, crate::support::fixtures::pdf_pages(1)).unwrap();
+        app
+    });
+    h.run_steps(6);
+    assert!(h.execute("comment.stamp"));
+    let ctx = h.ctx.clone();
+    h.state_mut().start_custom_stamp(&ctx, "restricted.pdf".into(), source);
+    h.run_steps(2);
+    assert!(h.state().custom_stamps.is_empty(), "a restricted PDF cannot enter the stamp library");
+    assert!(!dialog_open(&h), "refusal happens before the Create Custom Stamp dialog opens");
+    let notice = shown_notice(&h).expect("the user is told why this file cannot be a custom stamp");
+    assert!(notice.contains("restricted.pdf"), "the notice names the source: {notice}");
+    assert!(notice.to_lowercase().contains("security settings don't allow copying pages"), "the notice gives the placement restriction: {notice}");
+
+    let add = |h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, name: &str, bytes: Vec<u8>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().start_custom_stamp(&ctx, name.into(), bytes);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Create Custom Stamp");
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+    };
+
+    add(&mut h, "allowed.pdf", crate::support::fixtures::pdf_pages(1));
+    assert_eq!(h.state().custom_stamps.len(), 1, "an unrestricted PDF still reaches the library");
+
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(24, 12, image::Rgb([40, 100, 180])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    add(&mut h, "image.png", png);
+    assert_eq!(h.state().custom_stamps.len(), 2, "an image still reaches the library");
+}
