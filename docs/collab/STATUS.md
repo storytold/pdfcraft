@@ -7444,3 +7444,26 @@ host-env red: upstream `crates/render` clippy under stable 1.99.1 (not this merg
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41.
+
+## Drift `origin/main` `95fb67d38`..`c4a2b1b57` merged (2026-12-14)
+
+`origin/main` moved 19 commits ahead of the truth head `b5d6e4fce` (merge base `9430ac981b866`,
+11 files, +353/−49): the parity notes merge #5065 (`parity/acrobat-features.toml`), contributor
+names #5514 (`contributors/people.toml`), M3 File and Edit menus in Acrobat's sections
+(`crates/ui-egui/src/menus.rs`), the tools panel Coming soon marks (#1839), the signing refusal of
+an edited rebuilt file until saved (#6759, `crates/engine/src/session/save.rs` + tests), and the
+roster/attribution/pane updates (#9322/#2694/#2298). `git merge-tree` rc 0 on both branches,
+only `crates/ui-egui/tests/it/signing.rs` auto-merged; merged `--no-ff` as `af86b0216` (truth
+`collab/integration`) and the same tree as the merge on `feat/collab-adapter-projection`;
+`.github` (fork base), the `craft-live` pin `83724dbd` and `Cargo.lock` untouched; 0 behind.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022): fmt and `metadata --locked` clean; engine 961 passed (2
+ignored) + 9, adapter 138/138; ui-egui `it` 1787/1787 (9 ignored, `--features collab`);
+clippy ui-egui `--features collab --all-targets --no-deps -D warnings` and engine/adapter
+`--all-targets --no-deps -D warnings` clean; `cargo xtask layers` 41 crates, no violations.
+Known host-env reds (`open_worker` LibreOffice, Tesseract pack test, upstream `crates/render`
+clippy) are not part of this gate.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41.
