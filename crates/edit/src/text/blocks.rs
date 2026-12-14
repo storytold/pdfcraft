@@ -44,6 +44,35 @@ impl TextBlock {
         (self.invisible && self.size.is_finite() && self.size > 0.0).then_some(self.size)
     }
 
+    /// Whether a rewrite sets all of `draft` in one size and colour, its first run's, and each
+    /// character in the first of [`Self::fonts_by_use`] that has it, whichever run it was typed
+    /// into. So it is for Hebrew text, which is written back in drawing order.
+    pub fn rewrites_in_one_style(draft: &str) -> bool {
+        draft.chars().any(crate::bidi::is_hebrew)
+    }
+
+    /// The faces a rewrite draws a character of Hebrew text with where none of the paragraph's
+    /// fonts has it: the Hebrew face, then the faces for what that one lacks. Empty in a build
+    /// without a Hebrew face.
+    pub fn hebrew_stand_ins(&self) -> Vec<&'static pdfcraft_fonts::EmbeddedFace> {
+        super::fallback::type3_faces("א", super::fallback::source_family(&self.base_font), self.bold).map(|(faces, _)| faces).unwrap_or_default()
+    }
+
+    /// The fonts `runs` are set in, the one that drew more of them first (spaces aside); fonts
+    /// that drew as much stay in the order the runs name them.
+    pub fn fonts_by_use<'a>(runs: impl IntoIterator<Item = &'a TextLine>) -> Vec<&'a str> {
+        let mut drew: Vec<(&str, usize)> = Vec::new();
+        for line in runs {
+            let count = line.text.chars().filter(|c| !c.is_whitespace()).count();
+            match drew.iter_mut().find(|(font, _)| *font == line.font) {
+                Some((_, n)) => *n = n.saturating_add(count),
+                None => drew.push((&line.font, count)),
+            }
+        }
+        drew.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        drew.into_iter().map(|(font, _)| font).collect()
+    }
+
     /// Whether `draft` says what the paragraph says, give or take space around it. Spacing inside
     /// it has to match: a typed second space is a change.
     pub fn same_words(&self, draft: &str) -> bool {

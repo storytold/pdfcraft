@@ -79,7 +79,7 @@ impl<'a> ParagraphCover<'a> {
     /// The paragraph laid out for the pass: by paint, which keeps it for finish, or by finish when no paint ran.
     fn lay_out(&self, cx: &impl FacesCx, ctx: &egui::Context) -> Laid {
         let (ed, scale) = (self.ed, self.scale);
-        let faces = source_faces(cx, self.doc, ed.page);
+        let faces = source_faces(cx, ctx, self.doc, ed.page);
         // The editor opens at the source size. Once text changes, show the real draft extent: single rows grow toward
         // the page edge, paragraphs rewrap at their source width, and the visible frame grows/shrinks vertically with
         // their rows. An OCR phrase (several stretched words on one scanned line) also grows rightwards.

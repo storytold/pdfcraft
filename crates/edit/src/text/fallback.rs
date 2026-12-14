@@ -249,14 +249,31 @@ fn pdf_num(v: f64) -> String {
     if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string() }
 }
 
-fn type3_path(face: &EmbeddedFace, ch: char) -> Result<(Vec<u8>, f64), EditError> {
+/// How far above the baseline a paragraph's own fonts draw the characters its stand-in glyphs are
+/// fitted by ([`pdfcraft_fonts::FitKind::references`]), in ems. Empty where the stand-ins are
+/// drawn as their face has them.
+pub(crate) type SourceTops = HashMap<char, f64>;
+
+/// The paragraph a stand-in font is made for, where the paragraph keeps its own fonts for the
+/// rest of its text: the stand-in then follows the paragraph, not only the characters it draws.
+#[derive(Default)]
+pub(crate) struct Beside {
+    pub(crate) tops: SourceTops,
+    /// The paragraph is Hebrew. A digit or Latin letter it lacks then takes the Hebrew face
+    /// first too, as it does where the whole paragraph is drawn in the stand-in, and as the
+    /// editor shows it ([`TextBlock::hebrew_stand_ins`]).
+    pub(crate) hebrew: bool,
+}
+
+/// `ch` of `face` as a glyph procedure and its advance, both scaled by `fit`.
+fn type3_path(face: &EmbeddedFace, ch: char, fit: f64) -> Result<(Vec<u8>, f64), EditError> {
     let glyph = japanese_glyph_from(face, ch).map_err(|e| match e {
         GlyphError::NoFont => no_japanese_font(),
         GlyphError::Missing => EditError::Invalid(format!("the {} fallback font has no glyph for U+{:04X}", face.family, ch as u32)),
         GlyphError::TooComplex => EditError::Invalid(format!("the {} fallback glyph U+{:04X} is too complex", face.family, ch as u32)),
     })?;
     let (dx, width) = proportional(ch, &glyph);
-    let scale = 1000.0;
+    let scale = 1000.0 * fit;
     // d1 is `wx wy llx lly urx ury` (ISO 32000-2 §9.6.4) with a box enclosing the glyph;
     // Acrobat draws a bullet in place of a glyph whose d1 is malformed.
     let b = if glyph.contours.is_empty() { [0.0; 4] } else { glyph.bbox };
@@ -278,7 +295,7 @@ fn type3_path(face: &EmbeddedFace, ch: char) -> Result<(Vec<u8>, f64), EditError
         out.extend_from_slice(b"h\n");
     }
     out.extend_from_slice(b"f\n");
-    Ok((out, width))
+    Ok((out, width * fit))
 }
 
 /// Side bearing (em) given to a respaced glyph on each side.
@@ -306,9 +323,14 @@ fn unicode_hex(ch: char) -> String {
 /// The same outline for a face that may simply lack the glyph: `None` then, so the caller can try
 /// the next face (and report the character once none of them has it).
 pub(crate) fn type3_glyph(face: &EmbeddedFace, ch: char) -> Result<Option<(Vec<u8>, f64)>, EditError> {
+    type3_glyph_fitted(face, ch, 1.0)
+}
+
+/// [`type3_glyph`] scaled by `fit`, outline and advance: a stand-in as tall as the text it is in.
+fn type3_glyph_fitted(face: &EmbeddedFace, ch: char, fit: f64) -> Result<Option<(Vec<u8>, f64)>, EditError> {
     match japanese_glyph_from(face, ch) {
         Err(GlyphError::Missing) => Ok(None),
-        _ => type3_path(face, ch).map(Some),
+        _ => type3_path(face, ch, fit).map(Some),
     }
 }
 
@@ -382,9 +404,22 @@ fn no_hebrew_font() -> EditError {
 /// bundled Latin face behind them, which covers the Latin, Greek and Cyrillic letters they lack
 /// (#2593: the Japanese faces have no қ, ғ, ҳ, ә, ө, ү, ұ or һ).
 pub(crate) fn type3_faces(text: &str, family: crate::added::Family, bold: bool) -> Result<(Vec<&'static EmbeddedFace>, bool), EditError> {
+    type3_faces_in(text, false, family, bold)
+}
+
+/// [`type3_faces`] for `text` of a paragraph that is Hebrew (`hebrew_paragraph`) though `text`,
+/// the characters its own fonts lack, may hold no Hebrew letter: it takes the Hebrew face first
+/// all the same, where the build has one.
+fn type3_faces_in(
+    text: &str,
+    hebrew_paragraph: bool,
+    family: crate::added::Family,
+    bold: bool,
+) -> Result<(Vec<&'static EmbeddedFace>, bool), EditError> {
     let japanese = pdfcraft_fonts::document_japanese_fonts_for_style(family == crate::added::Family::Times, bold);
     let latin = pdfcraft_fonts::document_latin_fonts(bold);
-    if !text.chars().any(crate::bidi::is_hebrew) {
+    let letters = text.chars().any(crate::bidi::is_hebrew);
+    if !letters && !(hebrew_paragraph && pdfcraft_fonts::document_hebrew_font(bold).is_some()) {
         return Ok((japanese.into_iter().chain(latin).collect(), false));
     }
     // Points are drawn on their letter with the font's positioning, which a one-glyph-per-
@@ -403,8 +438,19 @@ pub(super) fn type3_font(
     family: crate::added::Family,
     bold: bool,
     max_glyphs: usize,
+    beside: &Beside,
 ) -> Result<Type3Fallback, EditError> {
-    let (faces, hebrew) = type3_faces(text, family, bold)?;
+    let tops = &beside.tops;
+    let (faces, hebrew) = type3_faces_in(text, beside.hebrew, family, bold)?;
+    // A letter or digit of a stand-in face is drawn as tall as the paragraph's own: each face's
+    // scale for each kind, worked out once.
+    let mut fits: HashMap<(*const u8, pdfcraft_fonts::FitKind), f64> = HashMap::new();
+    let mut fit = |face: &EmbeddedFace, ch: char| match pdfcraft_fonts::FitKind::of(ch).filter(|_| !tops.is_empty()) {
+        Some(kind) => {
+            *fits.entry((face.bytes.as_ptr(), kind)).or_insert_with(|| pdfcraft_fonts::stand_in_fit(kind, |c| tops.get(&c).copied(), face.bytes))
+        }
+        None => 1.0,
+    };
     // Each unique character once, in order of first appearance.
     let mut chars = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -439,12 +485,12 @@ pub(super) fn type3_font(
             // The chosen face first, then the faces after it (Hebrew text takes a character the
             // Hebrew face lacks from the next face that has it); a character no face draws is
             // reported once.
-            let mut drawn = type3_glyph(face, ch)?;
+            let mut drawn = type3_glyph_fitted(face, ch, fit(face, ch))?;
             for f in others.iter().copied() {
                 if drawn.is_some() {
                     break;
                 }
-                drawn = type3_glyph(f, ch)?;
+                drawn = type3_glyph_fitted(f, ch, fit(f, ch))?;
             }
             drawn
         };
@@ -489,6 +535,12 @@ pub(crate) fn write_type3_glyphs(
 /// outlines were read already.
 pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &EmbeddedFace, hebrew: bool, glyphs: Vec<Type3Glyph>) -> String {
     let last_char = glyphs.len();
+    // No glyph may mark outside the font's box (ISO 32000-2 §9.6.4), and one fitted to taller text
+    // is drawn larger than its face has it: the box takes in each glyph's own `d1` box.
+    let bbox = glyphs
+        .iter()
+        .filter_map(|glyph| d1_box(&glyph.path))
+        .fold([0.0_f64, -300.0, 1000.0, 1000.0], |[l, b, r, t], [gl, gb, gr, gt]| [l.min(gl), b.min(gb), r.max(gr), t.max(gt)]);
     let mut charprocs = Dict::new();
     let mut widths = Vec::with_capacity(last_char);
     let mut differences = vec![Object::Int(1)];
@@ -526,7 +578,7 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Em
     descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
     // PDF 1.7 tables 5.9 and 5.19: a Type 3 descriptor is indirect; Ascent/Descent may be omitted.
     font.set(b"FontDescriptor".to_vec(), Object::Ref(doc.add(Object::Dict(descriptor))));
-    font.set(b"FontBBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(-300), Object::Int(1000), Object::Int(1000)]));
+    font.set(b"FontBBox".to_vec(), Object::Array(bbox.map(pdf_box_edge).to_vec()));
     font.set(
         b"FontMatrix".to_vec(),
         Object::Array(vec![Object::Real(0.001), Object::Int(0), Object::Int(0), Object::Real(0.001), Object::Int(0), Object::Int(0)]),
@@ -545,6 +597,21 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Em
     }
     fonts_res.set(name.as_bytes().to_vec(), Object::Dict(font));
     name
+}
+
+/// The box `d1` declares at the start of a glyph procedure we wrote: `wx wy llx lly urx ury d1`.
+fn d1_box(path: &[u8]) -> Option<[f64; 4]> {
+    let line = path.split(|b| *b == b'\n').next()?;
+    let words: Vec<f64> = std::str::from_utf8(line).ok()?.strip_suffix("d1")?.split_whitespace().map(str::parse).collect::<Result<_, _>>().ok()?;
+    match words[..] {
+        [_, _, llx, lly, urx, ury] if [llx, lly, urx, ury].iter().all(|v| v.is_finite()) => Some([llx, lly, urx, ury]),
+        _ => None,
+    }
+}
+
+/// A font box edge, whole where it is.
+fn pdf_box_edge(edge: f64) -> Object {
+    if edge.fract() == 0.0 && edge.abs() < 1e9 { Object::Int(edge as i64) } else { Object::Real(edge) }
 }
 
 /// A glyph's CharProc body at 1000 units per em, with a six-operand `d1` and its actual ink box.
@@ -748,6 +815,15 @@ thread_local! {
 /// Returns the number of source-character measurements on this thread and resets the counter.
 pub(crate) fn take_source_character_measurements() -> usize {
     SOURCE_CHARACTER_MEASUREMENTS.with(|count| count.replace(0))
+}
+
+/// Whether `metrics` both encodes `text` and draws it: `encode` accepts a code whose glyph the
+/// subset emptied (#1443), which would show nothing. For a font asked on behalf of another, where
+/// a font further down the list, or the fallback, has the character.
+pub(crate) fn source_draws(metrics: &Metrics, text: &str) -> bool {
+    metrics.encode(text).is_some_and(|bytes| {
+        text.chars().all(char::is_whitespace) || metrics.codes(&bytes).iter().all(|(code, _)| metrics.has_outline(*code) != Some(false))
+    })
 }
 
 /// An actually encodable source character in the normalized `Tw = 0` drawing state.
