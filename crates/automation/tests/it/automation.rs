@@ -15295,11 +15295,27 @@ fn redacting_clipping_titles_does_not_flood_the_page() {
         let reopened = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
         let (after_w, after_h, after) = a.render_pixels(reopened, 1, 1.0).unwrap();
         assert_eq!((after_w, after_h), (w, h));
+        let mut mask_interior = 0;
         for (i, (old, new)) in before.as_ref().as_chunks::<4>().0.iter().zip(after.as_ref().as_chunks::<4>().0.iter()).enumerate() {
             let (x, y) = (i % w as usize, i / w as usize);
-            if !(59..=201).contains(&x) || !(89..=141).contains(&y) {
+            if (59..=201).contains(&x) && (89..=141).contains(&y) {
+                continue;
+            }
+            if suffix == "(MASK) Tj" {
+                // A rewritten shading can change antialiasing on the edge of a surviving
+                // outline. Check the opaque interior and that the clip admits no new artwork.
+                if *old == [0, 0, 255, 255] {
+                    assert!(new[0] < 80 && new[1] < 80 && new[2] > 180, "the mask interior disappeared at ({x}, {y})");
+                    mask_interior += 1;
+                } else if *old == [255; 4] {
+                    assert!(new[0] > 245 && new[1] > 245, "shading escaped the mask at ({x}, {y})");
+                }
+            } else {
                 assert_eq!(old, new, "mode {mode}, translated {translated}, suffix {suffix:?}, pixel ({x}, {y}) outside the mark changed");
             }
+        }
+        if suffix == "(MASK) Tj" {
+            assert!(mask_interior > 0, "the fixture must render the surviving mask outside the mark");
         }
         assert!(page_text(&mut a, reopened)[0].contains("Body text"));
     }
