@@ -117,6 +117,13 @@ pub(crate) struct XHost {
 }
 
 impl XHost {
+    /// Whether node `node`'s SOM path is not simply its parent's (as an unnamed subform's, area's
+    /// or draw's is).
+    pub(crate) fn owns_som(&self, node: usize) -> bool {
+        let Some(n) = self.nodes.get(node) else { return false };
+        n.parent.and_then(|p| self.nodes.get(p)).is_none_or(|p| p.som != n.som)
+    }
+
     /// The host for a script on `root` (the template's root subform), with `this` at the node
     /// named by `target`. `xfa.form` is a synthetic root whose child is the root subform.
     /// With `reuse`, the flattened form is kept on this thread for the next script given the

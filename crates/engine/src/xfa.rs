@@ -346,9 +346,30 @@ fn has_node(n: &FormNode, som: &str, depth: usize) -> bool {
     depth <= 64 && (n.som == som || n.children.iter().any(|c| has_node(c, som, depth + 1)))
 }
 
-fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
+/// One past the highest number a live object named `name` has in the container at
+/// `parent_som` (0 with none): how many data nodes of that name hold everything shown, an
+/// instance taking the data node of its number. The container's content includes what its
+/// unnamed subforms and areas hold: they are live nodes with the container's own path (XFA
+/// 3.3, "Transparent Nodes", p. 94), and the rows inside one are the container's rows.
+fn end_number(root: &FormNode, parent_som: &str, name: &str) -> usize {
+    fn walk(p: &FormNode, name: &str, depth: usize, end: &mut usize) {
+        if depth > 64 {
+            return;
+        }
+        for c in &p.children {
+            if c.name == name {
+                *end = (*end).max(c.index.saturating_add(1));
+            } else if c.som == p.som && matches!(c.kind, Some(NodeKind::Subform | NodeKind::Area)) {
+                walk(c, name, depth + 1, end);
+            }
+        }
+    }
     let parent = if parent_som.is_empty() { Some(root) } else { find_container(root, parent_som, 0) };
-    parent.map_or(0, |p| p.children.iter().filter(|c| c.name == name).count())
+    let mut end = 0;
+    if let Some(p) = parent {
+        walk(p, name, 0, &mut end);
+    }
+    end
 }
 
 /// An instance SOM (`…table[0].row[2]`) split into its parent's data path (areas left out,
@@ -931,7 +952,8 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Apply what a script of `ev` did. Returns whether the form has to be laid out again.
     fn apply_effects(&mut self, ev: &ScriptEvent, effects: &[XfaEffect]) -> Result<bool, String> {
         let mut relayout = false;
-        // Instances of each repeating subform before the script ran, as the effects leave them.
+        // One past the last number of each repeating subform's instances before the script ran,
+        // as the effects leave it.
         let mut counts: HashMap<(String, String), usize> = HashMap::new();
         {
             // A copy of the shared reference: `live()` borrows `self` mutably.
@@ -941,7 +963,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e
                     && let Some((_, parent_som, name, _)) = split_instance(tpl, som)
                 {
-                    let have = count_instances(&live.root, &parent_som, &name);
+                    let have = end_number(&live.root, &parent_som, &name);
                     counts.entry((parent_som, name)).or_insert(have);
                 }
             }
@@ -1718,9 +1740,11 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
     }
 
-    /// Verify that a shared layout name cannot cause a data-binding index to redirect pending focus.
+    /// A pending focus follows the removed instance by its SOM index. A subform that shares its
+    /// name with an area before it is numbered after the area, and is the instance its path
+    /// names: the area alone is no data scope, so the subform keeps its segment and number.
     #[test]
-    fn focus_shift_uses_the_som_index_when_data_binding_omits_the_segment() {
+    fn focus_shift_uses_the_som_index_of_a_subform_named_as_an_area() {
         let (tpl, _) = pdfcraft_xfa::parse(
             r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
                 <subform name="form"><area name="row"/><subform name="row"><occur min="1" max="4"/></subform></subform>
@@ -1728,7 +1752,8 @@ mod tests {
         )
         .unwrap();
         let removed = "form[0].row[1]";
-        assert_eq!(split_instance(&tpl, removed).unwrap().3, 0);
+        let (_, parent, name, index) = split_instance(&tpl, removed).unwrap();
+        assert_eq!((parent.as_str(), name.as_str(), index), ("form[0]", "row", 1));
         let (prefix, index) = indexed_som_tail(removed).unwrap();
         for (before, after) in [
             ("form[0].row[0].amount[0]", Some("form[0].row[0].amount[0]")),
@@ -2023,5 +2048,217 @@ mod tests {
         // A changed pick reaches the template, which this document doesn't have.
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
         assert!(relayout_changed_text(&mut doc, None, &before).is_err());
+    }
+
+    fn value_of(s: &crate::Session, id: crate::DocId, field: &str) -> String {
+        s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(field)).unwrap().value.join(
+            "
+",
+        )
+    }
+
+    /// A header row named as the rows after it are takes the first number of the name (XFA 3.3
+    /// pp. 94-95), so the repeating row's first instance is `row[1]` and its data the second
+    /// `row`. The data nodes before a subform's number are not instances of it: a value typed
+    /// in the first row shows one row, a click adds one, a script removes one and the row after
+    /// it moves up with its value, and the saved form opens the same. With the header and the
+    /// rows side by side, and each in an unnamed subform of the table.
+    #[test]
+    fn rows_numbered_after_a_header_of_their_name_are_typed_in_added_and_removed() {
+        const HEADER: &str = r#"<subform name="row" layout="row"><field name="head" h="0.3in"><ui><textEdit/></ui></field><field name="unit" h="0.3in"><ui><textEdit/></ui></field></subform>"#;
+        const HEAD: &str = "form[0].page1[0].table[0].row[0].head[0]";
+        let legacy = r#"table._row.removeInstance(0)
+$host.messageBox(concat(table._row.count, "|", table.row[0].head, "|", table.row[1].amount))"#;
+        let side_by_side = pdfcraft_xfa::fixtures::scripted_template()
+            .replace(
+                r#"<subform name="row" layout="row"><occur min="1" max="-1"/>"#,
+                &format!(r#"{HEADER}<subform name="row" layout="row"><occur min="1" max="-1"/>"#),
+            )
+            .replace(r#"$host.messageBox("FormCalc")"#, legacy);
+        let in_unnamed = side_by_side
+            .replace(
+                r#"<subform name="table" layout="table" columnWidths="3in 2in">"#,
+                r#"<subform name="table" layout="tb"><subform layout="table" columnWidths="3in 2in">"#,
+            )
+            .replace(
+                r#"</subform><subform name="row" layout="row"><occur"#,
+                r#"</subform></subform><subform layout="table" columnWidths="3in 2in"><subform name="row" layout="row"><occur"#,
+            )
+            .replace("   </subform>\n  </subform>\n  <field name=\"grand\"", "   </subform>\n  </subform></subform>\n  <field name=\"grand\"");
+        assert!(side_by_side.contains(HEADER) && side_by_side.contains("removeInstance(0)"));
+        assert!(in_unnamed.contains("</subform></subform><subform layout") && in_unnamed.contains("</subform></subform>\n  <field"));
+        let amount = |row: usize| format!("form[0].page1[0].table[0].row[{row}].amount[0]");
+        // The header's value, and each row's amount by its SOM path.
+        let state = |s: &crate::Session, id| {
+            let doc = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+            let mut rows: Vec<(String, String)> = Vec::new();
+            let mut head = None;
+            for (som, name) in pdfcraft_xfa::fields_by_som(&doc) {
+                if som.contains(".amount[") {
+                    rows.push((som, value_of(s, id, &name)));
+                } else if som == HEAD {
+                    head = Some(value_of(s, id, &name));
+                }
+            }
+            rows.sort();
+            (head, rows)
+        };
+        let type_at = |s: &mut crate::Session, id, som: &str, value: &str| {
+            let doc = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+            let name = pdfcraft_xfa::fields_by_som(&doc).into_iter().find(|(x, _)| x == som).map(|(_, n)| n).unwrap();
+            s.apply(id, crate::Edit::SetFieldValue { name, value: pdfcraft_forms::FieldValue::Text(value.into()) }).unwrap();
+        };
+        let rows = |values: &[(usize, &str)]| values.iter().map(|(row, v)| (amount(*row), v.to_string())).collect::<Vec<_>>();
+        for (shape, template) in [("side by side", side_by_side), ("in unnamed subforms", in_unnamed)] {
+            let mut s = crate::Session::new();
+            let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+            assert_eq!(state(&s, id), (Some(String::new()), rows(&[(1, "")])), "{shape}");
+            type_at(&mut s, id, HEAD, "Item");
+            type_at(&mut s, id, &amount(1), "5");
+            assert_eq!(state(&s, id), (Some("Item".into()), rows(&[(1, "5")])), "{shape}: the header's data is no row");
+            let mut again = crate::Session::new();
+            let reopened = again.open("typed.pdf", None, s.save_bytes(id).unwrap(), None).unwrap();
+            assert_eq!(state(&again, reopened), (Some("Item".into()), rows(&[(1, "5")])), "{shape}: nor when the form is opened again");
+            s.run_javascript(id, "", Some("addRow")).unwrap();
+            assert_eq!(state(&s, id), (Some("Item".into()), rows(&[(1, "5"), (2, "")])), "{shape}: a click adds one row");
+            type_at(&mut s, id, &amount(2), "7");
+            let typed = state(&s, id);
+            assert_eq!(typed, (Some("Item".into()), rows(&[(1, "5"), (2, "7")])), "{shape}");
+            let _ = s.take_js_output(id);
+            let out = s.run_javascript(id, "", Some("legacy")).unwrap();
+            assert_eq!(out.alerts, [pdfcraft_js::Message::plain("1|Item|7")], "{shape}: {out:?}");
+            let removed = state(&s, id);
+            assert_eq!(removed, (Some("Item".into()), rows(&[(1, "7")])), "{shape}: the first row went, the second took its number");
+            s.undo(id).unwrap();
+            assert_eq!(state(&s, id), typed, "{shape}");
+            s.redo(id).unwrap();
+            assert_eq!(state(&s, id), removed, "{shape}");
+            let mut again = crate::Session::new();
+            let reopened = again.open("saved.pdf", None, s.save_bytes(id).unwrap(), None).unwrap();
+            assert_eq!(state(&again, reopened), removed, "{shape}: saved and opened again");
+        }
+    }
+
+    /// The template of `tests/data/xfa-saved-numbered-by-container.pdf`: two `verified`
+    /// subforms, each in an unnamed subform of `tax`, the first holding `yes` and `note`, the
+    /// second `no`, `note` and a `lock` button whose click makes `no` read-only and its `note`
+    /// invisible.
+    const TWO_VERIFIED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="tax" layout="tb">
+  <subform layout="tb"><subform name="verified" layout="tb">
+   <field name="yes" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  </subform></subform>
+  <subform layout="tb"><subform name="verified" layout="tb">
+   <field name="no" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <field name="note" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+   <field name="lock" w="1in" h="0.3in"><ui><button/></ui>
+    <event activity="click"><script contentType="application/x-javascript">this.parent.no.access = "readOnly"; this.parent.note.presence = "invisible";</script></event></field>
+  </subform></subform>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"#;
+
+    /// Each field of the live form `doc` gives scripts, in document order: its name, value,
+    /// presence and access, as the template the document is read with lays them out.
+    fn fields_in_order(doc: &pdfcraft_cos::Document) -> Vec<(String, String, String, String)> {
+        fn walk(n: &FormNode, out: &mut Vec<(String, String, String, String)>, depth: usize) {
+            if n.kind == Some(NodeKind::Field) {
+                out.push((n.name.clone(), n.value.clone(), n.presence.clone(), n.access.clone()));
+            }
+            if depth < 64 {
+                n.children.iter().for_each(|c| walk(c, out, depth + 1));
+            }
+        }
+        let tpl = pdfcraft_xfa::template_of(doc).unwrap();
+        let live = pdfcraft_xfa::form_tree(&tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc));
+        let mut out = Vec::new();
+        walk(&live.root, &mut out, 0);
+        out
+    }
+
+    fn row(name: &str, value: &str, presence: &str, access: &str) -> (String, String, String, String) {
+        (name.into(), value.into(), presence.into(), access.into())
+    }
+
+    /// A file saved before same-named objects were numbered through unnamed subforms
+    /// (`tests/data/xfa-saved-numbered-by-container.pdf`, saved by PdfCraft 0.23.1 from
+    /// [`TWO_VERIFIED`] after typing `first` in `yes`, `typed` in `no`, and clicking `lock`)
+    /// named both `verified` subforms `form[0].tax[0].verified[0]`. Its `/PCXfaOverrides` keys
+    /// (`…verified[0].no[0]` read-only, `…verified[0].note[0]` invisible) and its data
+    /// (`no` under the one `verified` node) were written by those paths, and its layout mark
+    /// has no `/Numbering`. Opened now, every value and override lands on the objects it did:
+    /// both notes invisible (one key named both), `no` read-only with its value, `yes` as
+    /// typed; the layout keeps those paths. A form laid out now is numbered through the
+    /// unnamed subforms, says so in its mark, and keeps each change at the object's own path.
+    #[test]
+    fn a_file_saved_with_paths_numbered_by_container_opens_as_it_was_saved() {
+        let saved = include_bytes!("../tests/data/xfa-saved-numbered-by-container.pdf");
+        let doc = pdfcraft_cos::Document::open(Arc::new(saved.to_vec())).unwrap();
+        let ov = pdfcraft_xfa::overrides(&doc);
+        assert_eq!(
+            (ov.presence.keys().map(String::as_str).collect::<Vec<_>>(), ov.access.keys().map(String::as_str).collect::<Vec<_>>()),
+            (vec!["form[0].tax[0].verified[0].note[0]"], vec!["form[0].tax[0].verified[0].no[0]"]),
+            "the file is as that version saved it"
+        );
+        let as_saved = [
+            row("yes", "first", "visible", "open"),
+            row("note", "", "invisible", "open"),
+            row("no", "typed", "visible", "readOnly"),
+            row("note", "", "invisible", "open"),
+            row("lock", "", "visible", "open"),
+        ];
+        assert_eq!(fields_in_order(&doc), as_saved, "read as it was saved");
+
+        // Opened in a session: the widgets keep their paths and show the same values and access.
+        let mut s = crate::Session::new();
+        let id = s.open("saved.pdf", None, Arc::new(saved.to_vec()), None).unwrap();
+        let opened = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&opened);
+        let widget = |som: &str| {
+            let name = by_som.get(som).unwrap_or_else(|| panic!("{som}: {by_som:?}"));
+            let f = s.get(id).unwrap().form.iter().find(|f| f.name == *name).unwrap();
+            (f.value.join("\n"), f.read_only())
+        };
+        assert_eq!(widget("form[0].tax[0].verified[0].yes[0]"), ("first".to_string(), false));
+        assert_eq!(widget("form[0].tax[0].verified[0].no[0]"), ("typed".to_string(), true));
+        assert!(!by_som.keys().any(|som| som.contains("verified[1]")), "{by_som:?}");
+        // Saved again, it is still read as it was.
+        let again = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        assert_eq!(fields_in_order(&again), as_saved, "saved again");
+
+        // The same steps on a form laid out now: each change at its own object's path.
+        let mut s = crate::Session::new();
+        let id = s.open("new.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(TWO_VERIFIED)), None).unwrap();
+        let doc = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&doc);
+        let name = |som: &str| by_som.get(som).cloned().unwrap_or_else(|| panic!("{som}: {by_som:?}"));
+        for (som, value) in [("form[0].tax[0].verified[0].yes[0]", "first"), ("form[0].tax[0].verified[1].no[0]", "typed")] {
+            s.apply(id, crate::Edit::SetFieldValue { name: name(som), value: pdfcraft_forms::FieldValue::Text(value.into()) }).unwrap();
+        }
+        let out = s.run_javascript(id, "", Some(&name("form[0].tax[0].verified[1].lock[0]"))).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        let new = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let ov = pdfcraft_xfa::overrides(&new);
+        assert_eq!(
+            (ov.presence.keys().map(String::as_str).collect::<Vec<_>>(), ov.access.keys().map(String::as_str).collect::<Vec<_>>()),
+            (vec!["form[0].tax[0].verified[1].note[0]"], vec!["form[0].tax[0].verified[1].no[0]"])
+        );
+        assert_eq!(
+            fields_in_order(&new),
+            [
+                row("yes", "first", "visible", "open"),
+                row("note", "", "visible", "open"),
+                row("no", "typed", "visible", "readOnly"),
+                row("note", "", "invisible", "open"),
+                row("lock", "", "visible", "open"),
+            ]
+        );
     }
 }

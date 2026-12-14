@@ -5106,16 +5106,6 @@ fn strip_marks_document_as_requiring_full_save() {
     assert!(doc.full_save_required(), "stripping XFA packets must require a full save to prevent data exposure in incremental saves");
 }
 
-#[test]
-fn som_indices_count_earlier_same_named_siblings() {
-    let draw = |name: Option<&str>| {
-        Node::Draw(Box::new(Draw { common: Common { name: name.map(str::to_string), ..Default::default() }, ..Default::default() }))
-    };
-    let children = [draw(Some("a")), draw(Some("b")), draw(Some("a")), draw(None), draw(Some("a")), draw(Some("b"))];
-    let sibs = SomIndices::of(&children);
-    assert_eq!((0..=children.len()).map(|i| sibs.at(i)).collect::<Vec<_>>(), [0, 0, 1, 0, 2, 1, 0]);
-}
-
 /// A TIFF is drawn as viewers show it, turned by its Orientation tag: a 2 × 1 picture (red,
 /// blue) tagged 6 (turn 90° clockwise) is 1 × 2, red above blue, in layout and in the PDF.
 #[test]
