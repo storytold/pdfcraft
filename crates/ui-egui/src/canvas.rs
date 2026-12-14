@@ -736,11 +736,18 @@ impl DocView {
 
     /// Another view of this document changed it (split view: an edit, Undo,
     /// a reload): start afresh as a reload does, keeping the reader's place, so nothing here
-    /// points into the old version.
-    pub(crate) fn follow_document(&mut self, ctx: &egui::Context, info: &DocInfo) {
+    /// points into the old version. Text typed on the page that the page doesn't have yet stays
+    /// open, on what it belongs to in the new version: leaving this view applied all the text it
+    /// could (`apply_text_of_left_tab`), so this is text that was refused, and it is never lost.
+    pub(crate) fn follow_document(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document) {
+        let pages = doc.info.pages.len();
+        let draft = self.session.content.draft.take().filter(|d| d.has_unapplied_typing() && d.page < pages);
+        let editor = self.session.line_editor.take().filter(|ed| ed.has_changes());
         let continuous = self.view.continuous;
-        self.document_replaced(ctx, info);
+        self.document_replaced(ctx, &doc.info);
         self.view.continuous = continuous;
+        self.session.content.draft = draft.map(|d| d.followed(doc.added()));
+        self.session.line_editor = editor.and_then(|ed| ed.followed(doc));
     }
 
     /// A second view of this document (split view), showing what this one shows.

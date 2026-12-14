@@ -125,6 +125,21 @@ impl TextDraft {
         self.text != self.style.text
     }
 
+    /// The box after another view changed the document to have `added`: on its item, wherever that
+    /// is now, or new text when the item is gone or was changed there, so it never overwrites
+    /// another one.
+    pub(crate) fn followed(mut self, added: &[Added]) -> TextDraft {
+        let Some(index) = self.index else { return self };
+        let items = on_page(added, self.page);
+        let same = |a: &Added| matches!(&a.content, AddedContent::Text(t) if t.text == self.style.text && t.rect == self.style.rect);
+        let here = items.iter().find(|(k, a)| *k == index && same(a));
+        self.index = here.or_else(|| items.iter().find(|(_, a)| same(a))).map(|(k, _)| *k);
+        if self.index.is_none() {
+            self.style.text.clear();
+        }
+        self
+    }
+
     /// The box as the history records it.
     fn typed(&self) -> Typed {
         Typed::of(self.text.clone(), self.selection, self.style.aligns.clone())
@@ -1728,6 +1743,30 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    /// Retyping kept (its edit was refused) while another view changed the document: the box stays on
+    /// its item when others go, and is new text once the item is gone, so it never overwrites another.
+    #[test]
+    fn kept_retyping_follows_its_item() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        for (text, y) in [("First", 100.0), ("Second", 200.0), ("Third", 300.0)] {
+            let text = AddedText { text: text.into(), rect: [40.0, y, 200.0, y + 20.0], ..default_style() };
+            assert!(app.apply_edit(&ctx, Edit::AddText { page: 0, text }));
+        }
+        let added = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().added().to_vec();
+        let AddedContent::Text(second) = added(&app)[1].content.clone() else { panic!("text") };
+        let draft = TextDraft::new(0, Some(1), second.rect, "Typed".into(), second);
+
+        assert!(app.apply_edit(&ctx, Edit::DeleteContent { page: 0, index: 0 }));
+        assert_eq!(draft.clone().followed(&added(&app)).index, Some(0), "still on Second");
+
+        assert!(app.apply_edit(&ctx, Edit::DeleteContent { page: 0, index: 0 }));
+        let kept = draft.followed(&added(&app));
+        assert_eq!((kept.index, kept.text.as_str()), (None, "Typed"), "new text, not Third");
+        assert!(kept.has_unapplied_typing());
+    }
 
     // PLAN: these fixtures still build `PdfCraftApp::for_unit_tests()`; moving them onto `with_host` with an
     // `EventClipboard` needs the test host recipe (`AppServices::new` arguments), which no owner set provides yet (pdf-hub-w1).

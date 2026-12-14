@@ -489,6 +489,25 @@ impl LineEditor {
         self.history.restart(self.typed());
     }
 
+    /// The editor after another view changed the document to `doc`: on its paragraph, wherever that
+    /// is now, with what was typed. A paragraph rewritten there is found by its place on the page;
+    /// `None` when it is gone.
+    pub(crate) fn followed(mut self, doc: &pdfcraft_engine::Document) -> Option<LineEditor> {
+        let blocks = doc.text_blocks(self.page);
+        let same = |b: &pdfcraft_engine::TextBlock| b.editor_text == self.original;
+        let over = |b: &pdfcraft_engine::TextBlock| {
+            let ([x0, y0, x1, y1], s) = (b.rect, self.source_rect.map(f64::from));
+            x0 < s[2] && s[0] < x1 && y0 < s[3] && s[1] < y1
+        };
+        let here = blocks.get(self.block).is_some_and(same).then_some(self.block);
+        let block = here.or_else(|| blocks.iter().position(same)).or_else(|| blocks.iter().position(over))?;
+        let typed = self.typed();
+        self.block = block;
+        self.refresh_source(blocks.get(block)?, doc.text_lines(self.page));
+        (self.text, self.selection, self.look.aligns) = (typed.text, typed.selection, typed.aligns);
+        Some(self)
+    }
+
     fn current_formatting(&self, sources: &[(String, String)]) -> SelectionFormatting {
         SelectionFormatting {
             font_shown: self.font_shown(sources),
@@ -1689,6 +1708,30 @@ mod tests {
 
         assert!(!app.commit_typing_in(&egui::Context::default(), app.views[0].id));
         assert_eq!(app.views[0].session.line_editor, Some(ed), "the paragraph keeps its unsaved text");
+    }
+
+    /// Typing a paragraph kept (its edit was refused) while another view changed the document: it
+    /// stays on that paragraph, found by its text or its place, and goes only when the paragraph does.
+    #[test]
+    fn kept_paragraph_typing_follows_its_paragraph() {
+        let (mut app, mut ed) = preview_app();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        let block = ed.block;
+        ed.text = "Typed here".into();
+
+        let moved = LineEditor { block: 7, ..ed.clone() }.followed(app.session.get(id).unwrap()).expect("found by its text");
+        assert_eq!((moved.block, moved.text.as_str()), (block, "Typed here"));
+
+        let rewrite = |text: &str| Edit::EditTextBlock { page: 0, block, text: text.into(), style: Default::default() };
+        assert!(app.apply_edit(&ctx, rewrite("Other text")));
+        let mut kept = ed.clone().followed(app.session.get(id).unwrap()).expect("found by its place");
+        assert_eq!((kept.block, kept.text.as_str()), (block, "Typed here"));
+        assert!(kept.has_unsaved_text(), "still to apply");
+        kept.text = "Other text".into();
+        assert!(!kept.has_unsaved_text(), "over the paragraph as it is now");
+
+        assert!(app.apply_edit(&ctx, rewrite("")));
+        assert_eq!(ed.followed(app.session.get(id).unwrap()), None, "gone with its paragraph");
     }
 
     #[test]
