@@ -52,7 +52,7 @@ pub(crate) const STANDARD: [FontFamily; 3] = [FontFamily::Helvetica, FontFamily:
 
 impl FontPick {
     /// The key the font picker reports when the host row of this pick is run.
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         match self {
             FontPick::KeepSource => "keep".to_string(),
             FontPick::Resource(resource) => format!("res:{resource}"),

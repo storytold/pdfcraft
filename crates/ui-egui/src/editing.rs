@@ -492,12 +492,22 @@ impl PdfCraftApp {
         }
     }
 
-    /// Brings tab `view` forward for a change made in it, as a click in its pane does. False when text typed in
-    /// another view of its document can't be applied: that tab stays forward, and the change is not to be made.
+    /// Brings tab `view` forward for a change made in it, as a click in its pane does. False when the change is not to
+    /// be made: text typed in another view of its document can't be applied, and that tab stays forward, or it was
+    /// applied just now, and the change was made for the document as it was before. The user is told either way.
     pub(crate) fn bring_tab_forward(&mut self, ctx: &egui::Context, view: usize) -> bool {
+        let generation = |app: &Self| app.views.get(view).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
+        let before = generation(self);
         self.active = Some(view);
         self.apply_text_of_other_views(ctx);
-        self.active == Some(view)
+        if self.active != Some(view) {
+            return false;
+        }
+        if generation(self) != before {
+            self.notify_tr("The text being typed in the other view was applied first. Try the change again.");
+            return false;
+        }
+        true
     }
 
     /// Tab `i` changed document `id` while another tab was active: the document's other tabs catch

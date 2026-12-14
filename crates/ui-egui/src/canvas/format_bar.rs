@@ -124,8 +124,9 @@ pub(super) fn show(
         })
         .inner;
     // Kept where it first shows: its width changes with what it formats (the hint, the image tools), and centred it
-    // would shift sideways each time. Reset bar position centres it again.
-    if place.at.is_none() && bar_out.rect.is_positive() {
+    // would shift sideways each time. Reset bar position centres it again: in the pass it is picked, the bar still shows
+    // where it was, so its place is taken from the next one.
+    if cx.prefs.place.at.is_none() && place.at.is_none() && bar_out.rect.is_positive() {
         let offset = bar_out.rect.min - body.rect.min;
         place.at = Some([offset.x, offset.y]);
     }
@@ -153,15 +154,27 @@ fn text_controls(
     let env = Env::of(ui);
     let (words, cw, pw) = (env.words::<FormatTextWords>(), env.words::<CharacterWords>(), env.words::<ParagraphWords>());
     // The standard families; the page's own and the installed fonts are in All text formatting's font picker.
-    let families: Vec<Entry<String>> = format_text_ui::STANDARD.iter().map(|f| Entry::new(f.label().to_string(), f.label())).collect();
+    let mut families: Vec<Entry<String>> = format_text_ui::STANDARD.iter().map(|f| Entry::new(f.label().to_string(), f.label())).collect();
+    // The font in use, when it is another one: a select shows only a value it has a row for.
+    if let Some(name) = v.character.family.as_ref().filter(|name| !format_text_ui::STANDARD.iter().any(|f| f.label() == name.as_str())) {
+        families.push(Entry::new(name.clone(), name.clone()));
+    }
     let family = disabled_for(
         Select::new(cw.family.clone(), Bind::given(mixed(v.character.family.clone())), &families),
         &cw.family,
         reason(FormatControl::Font),
     )
     .show(ui);
-    edits.extend(family.events.map(|name: String| FormatTextChange::Character(CharacterChange::Family(name))));
-    let sizes: Vec<Entry<f32>> = format_text_ui::SIZES.iter().map(|s| Entry::new(*s as f32, format!("{s} pt"))).collect();
+    // The font in use picked again is that same font, not a family to look up among the installed ones.
+    edits.extend(family.events.map(|name: String| match &v.font {
+        Some(font) if v.character.family.as_ref() == Some(&name) => FormatTextChange::HostFont(font.key()),
+        _ => FormatTextChange::Character(CharacterChange::Family(name)),
+    }));
+    let mut sizes: Vec<f32> = format_text_ui::SIZES.iter().map(|s| *s as f32).collect();
+    if let Some(size) = v.character.size.filter(|size| !sizes.contains(size)) {
+        sizes.insert(sizes.partition_point(|s| *s < size), size);
+    }
+    let sizes: Vec<Entry<f32>> = sizes.into_iter().map(|s| Entry::new(s, format!("{s} pt"))).collect();
     let size =
         disabled_for(Select::new(cw.size.clone(), Bind::given(mixed(v.character.size)), &sizes), &cw.size, reason(FormatControl::Size)).show(ui);
     edits.extend(size.events.map(|s: f32| FormatTextChange::Character(CharacterChange::Size(s))));
@@ -255,7 +268,7 @@ pub(crate) fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, view: usize, out
         return;
     }
     // Edits, the colour picker's answer and a picked picture go to the tab in use: in split view, using the other pane's
-    // bar brings that pane forward. Text typed elsewhere that can't be applied keeps its own tab instead.
+    // bar brings that pane forward. Nothing is applied when that changed the document the bar showed.
     if !app.bring_tab_forward(ctx, view) {
         return;
     }

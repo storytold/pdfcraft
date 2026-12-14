@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use craft::host::{Host, InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
 use pdfcraft_ui_egui::panes::Place;
 
@@ -234,4 +235,33 @@ fn a_change_queued_with_a_refused_switch_is_dropped() {
     h.run_steps(3);
     assert_eq!(h.state().active, Some(0), "back to the box");
     assert_eq!(pages(&h), before, "its page is still where it was");
+}
+
+/// Using the other view's format bar applies the text being retyped here first. The bar showed the text as it was before
+/// that, so its change is dropped rather than written over what was typed.
+#[test]
+fn a_bar_of_the_other_view_never_writes_back_the_text_from_before_typing() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(4);
+    assert_eq!(added(&h, 0), ["Live"]);
+    h.state_mut().views[1].session.content.selected = Some((0, 0));
+    h.run_steps(3);
+    h.set_option("quick", "select").unwrap();
+    h.run_steps(3);
+    let page = h.state().views[0].page_screen_rect(0).expect("on screen");
+    crate::support::input::double_click(&mut h, page.min + page.size() * egui::vec2(0.2, 0.8) + egui::vec2(8.0, 6.0));
+    h.event(egui::Event::Text(" typed".into()));
+    h.run_steps(2);
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert!(draft.as_ref().is_some_and(|d| d != "Live"), "retyping: {draft:?}");
+    let bold = h.get_all_by_label("Bold").max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    bold.expect("the second pane's bar").click();
+    h.run_steps(4);
+    assert_eq!(added(&h, 0), [draft.unwrap()], "what was typed is kept");
 }

@@ -486,3 +486,38 @@ fn the_bar_keeps_its_left_edge_as_its_target_changes() {
     let selected = h.get_by_label("Move bar").rect().left();
     assert!((typing - armed).abs() < 1.0 && (selected - armed).abs() < 1.0, "no jump sideways: {armed} → {typing} → {selected}");
 }
+
+/// Reset bar position puts a moved bar back where it first showed.
+#[test]
+fn resetting_the_bars_position_centres_it_again() {
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    let grip = |h: &Harness<'static, PdfCraftApp>| h.get_by_label("Move bar").rect().center();
+    let first = grip(&h);
+    drag(&mut h, first, first + egui::vec2(-120.0, 150.0));
+    h.run_steps(3);
+    assert!((grip(&h) - first).length() > 100.0, "the bar moved");
+    h.get_by_label("More options").click();
+    h.run_steps(3);
+    h.get_by_label("Reset bar position").click();
+    h.run_steps(6);
+    assert!((grip(&h) - first).length() < 1.0, "{:?} → {:?}", first, grip(&h));
+}
+
+/// A size and a font that aren't among the bar's choices still show.
+#[test]
+fn the_bar_shows_a_size_and_font_outside_its_lists() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let text = pdfcraft_engine::AddedText { rect: [40.0, 85.0, 240.0, 100.0], text: "Proof".into(), size: 13.0, ..Default::default() };
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    h.state_mut().views[0].session.content.selected = Some((0, 0));
+    h.run_steps(3);
+    let value = |h: &Harness<'static, PdfCraftApp>, label: &str| h.get_by_label(label).value();
+    assert_eq!((value(&h, "Font family").as_deref(), value(&h, "Font size").as_deref()), (Some("Helvetica"), Some("13 pt")));
+    let font = vec![("Inter-Regular.ttf".to_string(), pdfcraft_fonts::INTER_REGULAR.to_vec())];
+    h.state_mut().use_files(&ctx, pdfcraft_ui_egui::FilePurpose::TextFont { page: 0 }, font);
+    h.run_steps(3);
+    assert!(value(&h, "Font family").is_some_and(|v| v.contains("Inter")), "{:?}", value(&h, "Font family"));
+}
