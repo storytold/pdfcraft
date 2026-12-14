@@ -206,6 +206,12 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     }
     h.run_steps(2);
     h.get_by_label("Signature validity is UNKNOWN:");
+    // An unknown signer can be inspected before deciding whether to trust it.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show certificate…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
     // Seed a find so the trust path proves it invalidates the view: trust rebuilds
     // the display copy, and the next frame must draw from it without any zoom change.
     let mut find = pdfcraft_ui_egui::canvas::Find::default();

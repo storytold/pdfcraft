@@ -2278,11 +2278,16 @@ title = "Object properties (colour space, font, convert colour)"
 area = "C"
 tier = "P2"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["image_edit", "page_images"]
+evidence = [
+  "crates/edit/tests/it/image_opacity.rs::a_picture_set_to_half_opacity_lets_the_paper_show_through_and_reads_back",
+  "crates/edit/tests/it/image_opacity.rs::setting_opacity_again_replaces_it_instead_of_stacking",
+  "crates/edit/tests/it/image_opacity.rs::placed_artwork_takes_the_opacity",
+  "crates/automation/tests/it/image_opacity.rs::image_edit_sets_opacity_that_renders_undoes_and_saves",
+]
+notes = "The image_edit action opacity sets an image or placed artwork to any value from 0 to 1, and page_images reports the fill opacity (ca) each is drawn at by the page's own graphics states: a soft mask, a transparency group around it or a form's own opacity is not counted, so it is not the full rendered opacity. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately, and artwork that sets its own opacity is refused. Text colour is in Edit text. Still missing: text opacity, recolouring vector paths (edit.vector-edit), a properties panel showing colour space and font, and Convert colour on a selection."
 
 [[feature]]
 id = "edit.link-create"
@@ -2637,11 +2642,11 @@ title = "Remove Bates numbering"
 area = "C"
 tier = "P1"
 milestone = "M7"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["doc_remove_marks"]
+evidence = ["crates/automation/tests/it/bates_remove.rs::removing_bates_numbers_keeps_the_other_header_and_survives_a_save", "crates/automation/tests/it/bates_remove.rs::numbers_the_multi_file_tool_added_are_removed_from_its_output"]
+notes = "`doc_remove_marks` kind `bates` removes the headers and footers that draw Bates numbers and leaves the others; a header and footer with a Bates token is marked `/PCBates true` in its stream dictionary when added. Missing: a menu command (Acrobat: Bates Numbering ▸ Remove), and numbers added before this marker or by other tools are not recognised."
 
 [[feature]]
 id = "edit.spell-check"
@@ -3188,6 +3193,18 @@ evidence = ["crates/organize/src/tests.rs::combine_nests_source_bookmarks_and_ke
 notes = "Also preserved by Insert from File, including native undo/redo and existing destination name trees. This covers catalog EmbeddedFiles, not PDF 2.0 associated-file relationships (AF)."
 
 [[feature]]
+id = "organize.preserve-separations"
+title = "Keep preseparated page sets consistent when deleting, extracting, splitting and combining"
+area = "D"
+tier = "P2"
+milestone = "M4"
+status = "shipped"
+commands = []
+tools = ["page_delete", "page_extract", "doc_split", "doc_combine"]
+evidence = ["crates/organize/src/tests/separation.rs::deleting_a_plate_leaves_the_others_listing_only_each_other", "crates/organize/src/tests/separation.rs::extracting_a_plate_brings_no_other_plate_along", "crates/organize/src/tests/separation.rs::extracting_and_splitting_list_only_the_plates_that_came_along", "crates/organize/src/tests/separation.rs::combining_keeps_each_file_s_set_to_its_own_copies", "crates/organize/src/tests/separation.rs::a_copied_plate_is_a_set_of_its_own", "crates/automation/tests/it/separation_info.rs::extracted_and_remaining_plates_list_only_pages_of_their_own_file"]
+notes = "Each plate's /SeparationInfo /Pages keeps only pages of the same file: deleted plates leave the list, copies list only the plates copied with them, and a repeated copy is a set of its own. Lists are repaired, never refused; colorant names are not checked."
+
+[[feature]]
 id = "organize.field-name-conflicts"
 title = "Rename or merge colliding field names when combining"
 area = "D"
@@ -3231,9 +3248,9 @@ tier = "P1"
 milestone = "M4"
 status = "shipped"
 commands = ["page.boxes"]
-tools = ["page_set_box"]
-evidence = ["crates/ui-egui/tests/it/pageboxes.rs::set_page_boxes_dialog_applies_margins_to_the_chosen_pages", "crates/organize/src/tests.rs::page_boxes_default_inherit_and_set"]
-notes = "crop/trim/bleed/art/media, margins in pt/in/mm, page ranges, preview; no Remove white margins yet"
+tools = ["page_set_box", "doc_info"]
+evidence = ["crates/ui-egui/tests/it/pageboxes.rs::set_page_boxes_dialog_applies_margins_to_the_chosen_pages", "crates/organize/src/tests.rs::page_boxes_default_inherit_and_set", "crates/automation/tests/it/automation.rs::doc_info_reports_the_five_page_boxes", "crates/automation/tests/it/doc_info_boxes.rs::doc_info_page_boxes_are_normalized_as_the_page_displays"]
+notes = "crop/trim/bleed/art/media, margins in pt/in/mm, page ranges, preview; doc_info reads the five boxes back for the pages named in box_pages (normalized and clipped as displayed; displayed-page coordinates as page_set_box takes them, and user space); no Remove white margins yet"
 
 [[feature]]
 id = "organize.crop-tool"
@@ -3956,8 +3973,8 @@ milestone = "M5"
 status = "shipped"
 commands = ["comment.attach"]
 tools = ["comment_add"]
-evidence = ["crates/annot/src/tests.rs::files_attach_as_comments", "crates/ui-egui/tests/it/comments.rs::attaching_a_file_as_a_comment", "crates/ui-egui/tests/it/comments.rs::comment_menu_rows_follow_permissions_and_run_their_action", "crates/ui-egui/tests/it/comments.rs::panel_and_card_actions_become_engine_edits", "crates/automation/tests/it/automation.rs::drawing_comments_through_tools", "crates/ui-egui/tests/it/comments.rs::add_comments_attach_file_places_an_icon_where_clicked"]
-notes = "All tools ▸ Add comments ▸ Attach file, or the quick toolbar's comment tools: click the page where the icon goes, then pick the file (#8172). Push pin, paperclip, graph or tag icon; the file is embedded and listed in the Attachments panel. The comment's menu, on the page and in the Comments panel, saves the file or opens a PDF in a new tab (#2565)"
+evidence = ["crates/annot/src/tests.rs::files_attach_as_comments", "crates/ui-egui/tests/it/comments.rs::attaching_a_file_as_a_comment", "crates/ui-egui/tests/it/comments.rs::comment_menu_rows_follow_permissions_and_run_their_action", "crates/ui-egui/tests/it/comments.rs::panel_and_card_actions_become_engine_edits", "crates/automation/tests/it/automation.rs::drawing_comments_through_tools", "crates/ui-egui/tests/it/comments.rs::add_comments_attach_file_places_an_icon_where_clicked", "crates/automation/tests/it/attachment_mime.rs::a_page_attachment_keeps_the_media_type_and_date_a_document_attachment_gets"]
+notes = "All tools ▸ Add comments ▸ Attach file, or the quick toolbar's comment tools: click the page where the icon goes, then pick the file (#8172). Push pin, paperclip, graph or tag icon; the file is embedded, with the media type and date a document attachment gets, and listed in the Attachments panel. The comment's menu, on the page and in the Comments panel, saves the file or opens a PDF in a new tab (#2565)"
 
 [[feature]]
 id = "comment.record-audio"
@@ -4534,6 +4551,17 @@ commands = ["measure.scale"]
 tools = ["measure_scale"]
 evidence = ["crates/measure/src/tests.rs::viewport_precedence_first_point_user_unit_and_roundtrip", "crates/measure/src/tests.rs::coordinates_roundtrip_for_crop_rotation_and_user_unit", "crates/automation/tests/it/automation.rs::measurements_calibrate_draw_save_reopen_and_export", "crates/ui-egui/tests/it/control.rs::measurement_tools_draw_live_calibrate_save_and_export", "crates/automation/tests/it/automation.rs::measurement_scale_reads_a_length_typed_as_a_drawing_writes_it", "crates/measure/src/length.rs::feet_and_inches_with_hyphen_space_or_nothing_between"]
 notes = "Persistent rectangular viewports with last-containing-viewport precedence, numeric scale and two-point calibration. The real distance can be typed as a drawing writes it (measure_scale distance as text: 55 5/8\", 4'-7 1/2\", 12', 1200mm), its unit becoming the scale's; feet and inches calibrate a decimal-feet scale. The panel's real-distance field still takes a number. First vertex selects the scale; prior annotations retain theirs. Partial: single-unit decimal rectilinear scales only; compound (ft-in), fractional and differing distance units can't be authored or imported as a compound scale, no viewport editing/removal UI, and interop with Acrobat's scale ratio dialog and its saved viewports is untested."
+
+[[feature]]
+id = "comment.measure-groups"
+title = "Measurement groups"
+area = "E"
+tier = "P3"
+milestone = "M12"
+status = "partial"
+tools = ["measure_groups", "measure_group_add", "measure_group_rename", "measure_group_delete", "measure_group_assign"]
+evidence = ["crates/measure/src/groups_tests.rs::groups_and_membership_survive_a_save", "crates/measure/src/groups_tests.rs::deleting_a_group_with_measurements_needs_somewhere_to_put_them", "crates/measure/src/groups_tests.rs::a_newer_record_is_read_but_not_rewritten", "crates/measure/src/groups_tests.rs::a_measurement_inside_the_annotation_list_is_listed_and_refused_by_name", "crates/measure/src/groups_tests.rs::the_id_of_the_highest_deleted_group_is_not_given_again", "crates/measure/src/groups_tests.rs::next_group_is_written_only_when_a_deleted_id_needs_it", "crates/measure/src/groups_tests.rs::a_new_record_without_a_date_takes_the_documents_or_is_refused", "crates/measure/src/groups_tests.rs::keys_this_build_does_not_use_in_the_private_record_are_kept", "crates/measure/src/groups_tests.rs::an_edit_that_would_overfill_the_record_is_refused_at_the_limit_not_before", "crates/measure/src/groups_tests.rs::geometry_past_the_budget_stays_unlisted_and_moving_it_is_refused", "crates/measure/src/groups_tests.rs::no_measurement_id_is_given_twice", "crates/measure/src/groups_tests.rs::a_measurement_without_readable_geometry_gets_no_entry_and_cant_be_moved", "crates/measure/src/groups_tests.rs::a_listed_measurement_moves_with_its_stored_shape_even_when_the_annotation_has_none", "crates/automation/tests/it/automation.rs::measurement_groups_are_saved_with_their_members"]
+notes = "Named groups of measurements saved in the document (catalog /PieceInfo, private data), measurements moved between them, a default group for the rest. Each measurement keeps its own standard /Measure for other readers. Partial: a group has no scale of its own yet, so changing a group does not re-measure its members, and there is no panel; other applications drop the grouping (not the measurements) when they don't keep private data; a measurement written inside its page's annotation list, or whose shape can't be read, stays in the default group. Groups find measurements by their /IT, so one measure_list can't read is still listed in a group. One edit adds at most 2^20 coordinates of new shapes to the record: measurements not yet listed wait in the default group past that, and a move past it is refused. The record's /LastModified takes the edit's date, else the stored one, else the document's /ModDate or /CreationDate; with none the edit is refused."
 
 [[feature]]
 id = "comment.measure-snap"
@@ -7021,9 +7049,9 @@ tier = "P1"
 milestone = "M10"
 status = "partial"
 commands = ["ocr.recognize"]
-tools = ["ocr_recognize", "ocr_models"]
-evidence = ["crates/engine/src/ocr.rs::selector_names_the_missing_engine", "crates/ocr/src/tesseract.rs::recognize_runs_the_installed_binary", "crates/ocr/src/merge.rs::rover_vote_always_runs_both_and_degrades_without_a_secondary", "crates/ocr/src/merge.rs::confidence_weighted_runs_the_secondary_on_an_unknown_primary", "crates/ocr/src/merge.rs::an_unknown_primary_word_yields_only_to_a_confident_secondary", "crates/ocr/src/tesseract.rs::an_invalid_configured_program_fails_closed", "crates/ocr/src/tesseract.rs::list_langs_come_from_stderr_when_stdout_has_none", "crates/engine/src/ocr.rs::automatic_defaults_to_the_confidence_weighted_strategy", "crates/ocr/src/addons.rs::verify_checks_every_listed_file", "crates/ocr/src/addons.rs::the_first_name_wins_and_the_shadow_is_reported", "crates/automation/tests/it/automation.rs::ocr_models_lists_verifies_and_reports_shadowed_addons"]
-notes = "ocrs (pure Rust, MIT/Apache, CC-BY-SA models fetched by `cargo xtask models`) is the default; an installed tesseract binary runs as an external process (fixed argv, allow-listed language codes, private temp dir, timeout and output cap, a user-validated PDFCRAFT_TESSERACT path or the PATH); Automatic is an ensemble (ROVER and confidence-weighted merge; a failing partner degrades to the primary with a note). Partial, because part of the evidence is conditional: `recognize_runs_the_installed_binary` runs only where tesseract is installed and skips elsewhere, so a build machine without it proves nothing about the process path, the absent-binary paths are exercised only on machines without tesseract, and the process-level tests (timeout, output cap, minimal environment) are Unix-only (fake scripts). What always runs: location validation and the fail-closed rule, the --list-langs parsing (stdout or stderr), the engine selector, the merge rules and the default strategy. Automatic defaults to the confidence-weighted strategy (Primary only would never run the second engine). Model add-ons: ocr_models lists add-on folders (a pdfcraft-ocr-model.txt manifest each, or a bare ocrs folder) and checks each listed file's SHA-256; recognition does not use them yet, and nothing is downloaded."
+tools = ["ocr_recognize", "ocr_models", "ocr_engines"]
+evidence = ["crates/engine/src/ocr.rs::selector_names_the_missing_engine", "crates/ocr/src/tesseract.rs::recognize_runs_the_installed_binary", "crates/ocr/src/merge.rs::rover_vote_always_runs_both_and_degrades_without_a_secondary", "crates/ocr/src/merge.rs::confidence_weighted_runs_the_secondary_on_an_unknown_primary", "crates/ocr/src/merge.rs::an_unknown_primary_word_yields_only_to_a_confident_secondary", "crates/ocr/src/tesseract.rs::an_invalid_configured_program_fails_closed", "crates/ocr/src/tesseract.rs::list_langs_come_from_stderr_when_stdout_has_none", "crates/engine/src/ocr.rs::automatic_defaults_to_the_confidence_weighted_strategy", "crates/ocr/src/addons.rs::verify_checks_every_listed_file", "crates/ocr/src/addons.rs::the_first_name_wins_and_the_shadow_is_reported", "crates/automation/tests/it/automation.rs::ocr_models_lists_verifies_and_reports_shadowed_addons", "crates/engine/src/ocr/engines.rs::a_named_addon_is_refused_with_its_reason_and_never_replaced", "crates/engine/src/ocr/engines.rs::a_listed_file_that_does_not_match_stops_the_load", "crates/engine/src/ocr/engines.rs::an_addon_runs_only_with_an_engine_and_files_this_build_has", "crates/engine/src/ocr/engines.rs::a_remembered_choice_that_is_gone_is_reported_not_replaced", "crates/engine/src/ocr/engines.rs::a_language_set_must_be_read_in_full", "crates/engine/src/ocr.rs::recognize_text_with_reads_with_the_engines_it_is_given", "crates/ocr/src/languages.rs::a_malformed_or_oversized_set_is_refused", "crates/ocr/src/tesseract.rs::a_language_set_maps_every_code_and_refuses_an_unknown_one", "crates/ocr/src/tesseract.rs::a_set_is_short_of_every_pack_the_program_lacks", "crates/ocr/src/addons.rs::read_file_returns_only_bytes_that_match_their_listed_digest", "crates/automation/tests/it/automation.rs::ocr_engines_lists_engines_and_a_named_engine_or_language_set_is_never_substituted"]
+notes = "ocrs (pure Rust, MIT/Apache, CC-BY-SA models fetched by `cargo xtask models`) is the default; an installed tesseract binary runs as an external process (fixed argv, allow-listed language codes, private temp dir, timeout and output cap, a user-validated PDFCRAFT_TESSERACT path or the PATH); Automatic is an ensemble (ROVER and confidence-weighted merge; a failing partner degrades to the primary with a note). Partial, because part of the evidence is conditional: `recognize_runs_the_installed_binary` runs only where tesseract is installed and skips elsewhere, so a build machine without it proves nothing about the process path, the absent-binary paths are exercised only on machines without tesseract, and the process-level tests (timeout, output cap, minimal environment) are Unix-only (fake scripts). What always runs: location validation and the fail-closed rule, the --list-langs parsing (stdout or stderr), the engine selector, the merge rules and the default strategy. Automatic defaults to the confidence-weighted strategy (Primary only would never run the second engine). Model add-ons: ocr_models lists add-on folders (a pdfcraft-ocr-model.txt manifest each, or a bare ocrs folder) and checks each listed file's SHA-256; nothing is downloaded. Engine choice: ocr_engines lists ocrs, tesseract and every add-on with its languages and, when it cannot run, why; a recognize tool's engine (or model) argument names an add-on, which is checked file by file and loaded from the bytes checked. A named add-on that is missing or cannot run is an error, never replaced by another engine. Only ocrs add-ons (an ocrs model pair) run; a Tesseract add-on folder or another engine is listed as not runnable. Languages: one code, or a set joined by + (en+fr) read in one pass; the engine must read every code of a set (Tesseract: each allow-listed and its pack installed; an add-on: each stated in its manifest), else nothing is read. Not yet: the GUI engine and language pickers, and no add-on engine other than ocrs."
 
 [[feature]]
 id = "ocr.ocr-web"
@@ -7613,8 +7641,8 @@ milestone = "M11"
 status = "partial"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
-evidence = ["crates/optimize/tests/it/optimize.rs::images_are_measured_where_drawn_and_downsampled", "crates/optimize/tests/it/optimize.rs::settings_choose_what_happens", "crates/optimize/tests/it/jpeg_color_transform.rs::optimize_keeps_the_colours_of_an_rgb_jpeg_whatever_its_colour_transform"]
-notes = "JPEG (quality steps) and ZIP; a JPEG is decoded with its colour transform (Adobe marker, else /ColorTransform), and one whose marker and /ColorTransform disagree is left as it is; no JPEG 2000"
+evidence = ["crates/optimize/tests/it/optimize.rs::images_are_measured_where_drawn_and_downsampled", "crates/optimize/tests/it/optimize.rs::settings_choose_what_happens", "crates/optimize/tests/it/jpeg_color_transform.rs::optimize_keeps_the_colours_of_an_rgb_jpeg_whatever_its_colour_transform", "crates/optimize/tests/it/optimize.rs::png_prediction_shrinks_resampled_images_and_their_masks_to_the_same_samples", "crates/optimize/tests/it/optimize.rs::with_a_predictor_a_zip_image_at_its_size_is_stored_again_only_when_smaller", "crates/automation/tests/it/automation.rs::image_samples_are_png_predicted_through_tools"]
+notes = "JPEG (quality steps) and ZIP; a JPEG is decoded with its colour transform (Adobe marker, else /ColorTransform), and one whose marker and /ColorTransform disagree is left as it is. ZIP output can be PNG-predicted (flate_predictor: off by default, png, or auto keeping the smaller), for colour and grey images, the soft masks resampled with them, and 1-bit Flate images; with a predictor, an 8-bit grey or RGB ZIP image is also stored again at its size, kept only if smaller. Not in the optimizer panel yet (automation only). No JPEG 2000"
 
 [[feature]]
 id = "optimize.mono-compression"
@@ -7889,8 +7917,8 @@ milestone = "M11"
 status = "partial"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
-evidence = ["crates/optimize/tests/it/optimize.rs::discards_and_clean_up", "crates/optimize/tests/it/optimize.rs::lzw_streams_become_flate_and_decode_to_the_same_bytes", "crates/optimize/tests/it/optimize.rs::a_page_drawn_from_lzw_streams_renders_the_same_after_conversion"]
-notes = "Two Clean Up options, as in Acrobat: unencoded streams are Flate-compressed, and LZW streams (content and image XObjects; EarlyChange 0 and 1, with or without a predictor, LZW anywhere in a filter chain) are decoded and stored with Flate instead, keeping the predictor and the filters after the LZW one; LZW data that doesn't decode cleanly is left as it is. Not yet: LZW inline images inside content streams."
+evidence = ["crates/optimize/tests/it/optimize.rs::discards_and_clean_up", "crates/optimize/tests/it/optimize.rs::lzw_streams_become_flate_and_decode_to_the_same_bytes", "crates/optimize/tests/it/optimize.rs::a_page_drawn_from_lzw_streams_renders_the_same_after_conversion", "crates/optimize/tests/it/optimize.rs::clean_up_predicts_unencoded_images_of_more_than_eight_bits_and_four_components"]
+notes = "Two Clean Up options, as in Acrobat: unencoded streams are Flate-compressed (an image XObject whose layout is known from direct entries PNG-predicted first under flate_predictor png or auto), and LZW streams (content and image XObjects; EarlyChange 0 and 1, with or without a predictor, LZW anywhere in a filter chain) are decoded and stored with Flate instead, keeping the predictor and the filters after the LZW one; LZW data that doesn't decode cleanly is left as it is. Not yet: LZW inline images inside content streams."
 
 [[feature]]
 id = "optimize.remove-invalid-links"
@@ -8461,6 +8489,18 @@ evidence = ["crates/engine/src/tests.rs::printing_as_image_sends_pictures_instea
 notes = "asks the printer for monochrome (lp -o, and the Windows page settings as the job's); with Print as image the pictures themselves are rendered grey (Rec. 601 luma), so the print-ready PDF is grayscale too and the printer isn't asked for it: a driver that keeps no grayscale setting (Microsoft Print to PDF) prints them (#5806). Still missing against Acrobat: a grey conversion of the vector pages without rendering them, so vector pages to such a driver are refused rather than printed in colour."
 
 [[feature]]
+id = "print.colours-as-black"
+title = "Print colours as black"
+area = "L"
+tier = "P2"
+milestone = "M10"
+status = "shipped"
+commands = ["print.dialog"]
+tools = ["doc_print"]
+evidence = ["crates/engine/src/tests.rs::printing_colours_as_black_leaves_only_black_and_white", "crates/engine/src/print_raster.rs::black_only_keeps_white_paper_and_blackens_the_rest", "crates/engine/src/tests.rs::low_resolution_printing_keeps_colours_as_black", "crates/automation/tests/it/automation.rs::doc_print_colours_as_black", "crates/ui-egui/src/workflows/print_ui.rs::colours_as_black_print_black_and_white_pictures", "crates/ui-egui/tests/it/print.rs::print_colours_as_black_is_an_advanced_choice"]
+notes = "The Print dialog's Advanced section, and doc_print black_only: the pages print as images (at the Print as image resolution) in pure black and white. Every pixel with a channel below 250 of 255 over white paper prints solid black, the rest white, so colour, grey and antialiased edges come out black and a monochrome printer has no grey to screen. It can't be combined with app-managed colour. Not yet: black-only for vector pages without rendering them, and a threshold of the user's own."
+
+[[feature]]
 id = "print.print-as-image"
 title = "Print as image"
 area = "L"
@@ -8577,11 +8617,11 @@ title = "Overprint and rich-black warnings"
 area = "L"
 tier = "P1"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["print_readiness"]
+evidence = ["crates/engine/src/printcheck/overprint_tests.rs::overprint_in_a_form_xobject_is_found_on_the_page_that_draws_it", "crates/engine/src/printcheck/overprint_tests.rs::a_false_or_uninvoked_graphics_state_asks_for_nothing", "crates/engine/src/printcheck/overprint_tests.rs::a_walk_cut_short_is_not_proven", "crates/engine/src/printcheck/overprint_tests.rs::requests_in_patterns_glyphs_masks_and_appearances_are_found", "crates/engine/src/printcheck/overprint_tests.rs::a_pattern_is_read_when_it_paints_not_when_it_is_selected", "crates/engine/src/printcheck/overprint_tests.rs::a_form_paints_with_the_pattern_it_inherits_and_a_request_only_its_font_makes_is_a_doubt", "crates/engine/src/printcheck/overprint_tests.rs::a_long_differences_array_is_read_only_as_far_as_the_allowance_goes", "crates/engine/src/printcheck/overprint_tests.rs::a_form_drawn_again_and_again_under_one_pattern_is_walked_once", "crates/engine/src/printcheck/overprint_tests.rs::a_tile_starts_with_the_font_the_stream_naming_its_pattern_started_with", "crates/engine/src/printcheck/overprint_tests.rs::a_tile_a_form_inherits_starts_with_the_font_its_holder_started_with", "crates/engine/src/printcheck/overprint_tests.rs::a_long_differences_array_counts_against_the_walk_s_operators", "crates/engine/src/printcheck/overprint_tests.rs::ordinary_text_paints_with_the_patterns_its_rendering_mode_uses", "crates/engine/src/printcheck/overprint_tests.rs::a_type3_font_s_glyphs_run_in_every_rendering_mode_but_invisible", "crates/engine/src/printcheck/overprint_tests.rs::a_request_after_an_inline_image_that_ends_by_guess_is_not_proven", "crates/engine/src/printcheck/overprint_tests.rs::a_form_whose_tile_was_cut_off_by_depth_is_walked_again_where_it_is_shallower", "crates/engine/src/printcheck/overprint_tests.rs::only_a_stencil_mask_paints_with_the_fill_pattern", "crates/engine/src/printcheck/overprint_tests.rs::a_hit_only_the_painting_form_s_font_finds_is_not_proven", "crates/engine/src/printcheck/overprint_tests.rs::a_tile_named_in_a_form_paints_with_the_pattern_the_form_inherits", "crates/engine/src/printcheck/overprint_tests.rs::a_glyph_name_without_a_readable_char_procs_dictionary_is_not_proven", "crates/engine/src/printcheck/overprint_tests.rs::a_form_walked_under_invisible_text_is_walked_again_when_its_text_shows", "crates/engine/src/printcheck/overprint_tests.rs::a_form_walked_under_a_doubt_is_walked_again_where_there_is_none", "crates/engine/src/printcheck/overprint_tests.rs::a_type3_glyph_paints_with_a_pattern_in_force_only_where_it_inherits_that_colour", "crates/engine/src/printcheck/overprint_tests.rs::a_type3_font_held_directly_is_read_where_it_is_held", "crates/engine/src/printcheck/overprint_tests.rs::a_d1_after_a_glyph_s_first_operator_leaves_the_walk_unproven", "crates/engine/src/printcheck/overprint_tests.rs::a_glyph_paints_with_the_colour_in_force_when_it_paints", "crates/engine/src/printcheck/overprint_tests.rs::what_a_glyph_draws_paints_with_the_colour_the_glyph_inherits", "crates/automation/tests/it/automation.rs::print_readiness_through_tools"]
+notes = "Print readiness names the first page whose drawing turns overprint on (a gs invoking /OP or /op true, or a shading pattern's graphics state; page content, form XObjects, tiling patterns, soft-mask groups, Type 3 glyphs and annotation appearances), and says the answer isn't proven when its bounded walk stopped short; a graphics state that is listed but never invoked doesn't count. Still missing against Acrobat: per-object warnings with their place on the page, overprint of white or of a rich black, rich-black warnings, and a panel in the app."
 
 [[feature]]
 id = "print.object-inspector"
@@ -8637,11 +8677,11 @@ title = "Ink manager"
 area = "L"
 tier = "P1"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["print_inks"]
+evidence = ["crates/preflight/src/inks.rs::inks_are_listed_with_their_alternates_and_the_pages_that_draw_from_them", "crates/preflight/src/inks.rs::a_resource_cycle_ends_and_a_flood_of_names_is_cut_off", "crates/preflight/src/inks.rs::resources_nested_past_the_depth_limit_leave_the_list_incomplete", "crates/preflight/src/inks.rs::process_inks_survive_a_flood_and_too_many_alternates_leave_the_list_incomplete", "crates/preflight/src/inks.rs::names_that_differ_only_in_bytes_that_arent_text_stay_two_inks", "crates/preflight/src/inks.rs::a_page_with_no_type_is_still_a_page_the_walk_stops_at", "crates/preflight/src/inks.rs::a_names_array_longer_than_a_space_can_be_is_read_only_to_the_limit", "crates/automation/tests/it/automation.rs::listing_inks_through_tools"]
+notes = "Read only, headless: print_inks lists the Separation and DeviceN inks, process or spot, the alternate spaces each is defined with, and the pages whose resources name it (whether or not content paints with it). At most 1024 spot inks are listed, the rest counted as dropped; a DeviceN space is read up to 32 colorants. complete is false when a walk reached a limit, so an ink or a page may be missing. Missing: no panel, no ink aliasing, no spot-to-process conversion, no output-time ink handling."
 
 [[feature]]
 id = "print.ink-aliases"
@@ -8649,11 +8689,11 @@ title = "Ink aliases and spot-to-process"
 area = "L"
 tier = "P2"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["doc_rename_ink", "doc_convert_spots"]
+evidence = ["crates/edit/src/rename_ink.rs::renaming_an_ink_renames_every_space_and_attribute_that_names_it", "crates/edit/src/rename_ink.rs::renaming_onto_a_named_ink_merges_them_and_leaves_a_devicen_naming_both", "crates/edit/src/rename_ink.rs::a_name_given_with_hex_escapes_is_the_ink_with_those_bytes", "crates/edit/src/rename_ink.rs::an_indirect_name_is_renamed_where_it_is_used_and_never_in_the_object_shared", "crates/edit/src/rename_ink.rs::a_refused_devicen_sharing_objects_with_a_renamed_space_refuses_the_rename", "crates/automation/tests/it/automation.rs::renaming_an_ink_through_tools", "crates/edit/tests/it/spots_to_process.rs::a_spot_colour_becomes_the_cmyk_its_tint_transform_gives", "crates/edit/tests/it/spots_to_process.rs::a_devicen_that_also_names_a_spot_not_chosen_is_left_and_reported", "crates/edit/tests/it/spots_to_process.rs::a_spot_whose_alternate_is_not_cmyk_is_refused", "crates/edit/tests/it/spots_to_process.rs::a_form_is_converted_under_the_colour_its_caller_set", "crates/edit/tests/it/spots_to_process.rs::a_comment_appearance_is_converted", "crates/edit/tests/it/spots_to_process.rs::overprint_on_a_converted_ink_is_reported_in_either_mode", "crates/edit/tests/it/spots_to_process.rs::an_image_in_the_spot_becomes_cmyk_samples", "crates/edit/tests/it/spots_to_process.rs::an_indexed_space_over_the_spot_gets_a_cmyk_lookup_table", "crates/edit/tests/it/spots_to_process.rs::an_axial_shading_in_the_spot_is_resampled_in_cmyk", "crates/edit/tests/it/spots_to_process.rs::an_ink_named_with_hex_escapes_is_the_one_with_those_bytes", "crates/edit/tests/it/spots_to_process.rs::a_shading_with_an_empty_domain_is_refused", "crates/edit/tests/it/spots_to_process.rs::a_form_drawn_twice_counts_its_paints_once", "crates/edit/tests/it/spots_to_process.rs::an_image_decode_array_is_applied_before_the_tint_transform", "crates/edit/tests/it/spots_to_process.rs::an_overprinted_stencil_mask_in_a_converted_fill_is_reported", "crates/edit/tests/it/spots_to_process.rs::an_overprinted_inline_stencil_in_a_converted_fill_is_reported", "crates/edit/tests/it/spots_to_process.rs::overprint_is_reported_only_for_an_image_or_shading_that_converts", "crates/edit/tests/it/spots_to_process.rs::a_painted_shading_pattern_in_the_spot_loses_its_overprint", "crates/edit/tests/it/spots_to_process.rs::a_shading_pattern_follows_the_fill_and_stroke_overprint_apart", "crates/edit/tests/it/spots_to_process.rs::a_colour_set_after_a_shading_pattern_clears_it", "crates/edit/tests/it/spots_to_process.rs::invisible_text_does_not_paint_its_shading_pattern", "crates/edit/tests/it/spots_to_process.rs::a_stencil_mask_paints_the_fill_shading_pattern", "crates/edit/tests/it/spots_to_process.rs::indirect_patterns_on_one_shading_share_it_and_others_stay_apart", "crates/edit/tests/it/spots_to_process.rs::a_space_nothing_was_converted_out_of_is_not_counted", "crates/edit/tests/it/spots_to_process.rs::a_space_only_a_refused_page_uses_is_not_counted", "crates/edit/tests/it/spots_to_process.rs::a_form_reached_through_a_wrapper_under_other_resources_is_left", "crates/edit/tests/it/spots_to_process.rs::a_form_another_page_draws_only_in_a_soft_mask_is_left", "crates/edit/tests/it/spots_to_process.rs::a_form_drawn_only_by_a_type_3_glyph_is_left", "crates/edit/tests/it/spots_to_process.rs::a_page_that_may_draw_more_glyphs_or_mask_streams_than_can_be_listed_is_left", "crates/edit/tests/it/spots_to_process.rs::a_type_3_font_with_its_own_resources_leaves_the_page_converting", "crates/automation/tests/it/automation.rs::converting_a_spot_ink_to_process_through_the_tool", "crates/edit/tests/it/spots_to_process.rs::a_type_3_font_without_resources_also_draws_from_the_page", "crates/edit/tests/it/spots_to_process.rs::fonts_sharing_many_glyphs_are_counted_each_time_they_are_met", "crates/edit/tests/it/spots_to_process.rs::a_shading_pattern_paints_under_its_own_overprint", "crates/edit/tests/it/spots_to_process.rs::a_page_selecting_a_type_3_font_without_resources_converts_its_own_content", "crates/edit/tests/it/spots_to_process.rs::a_font_without_resources_selected_again_is_charged_one_step_each_time"]
+notes = "doc_rename_ink renames a spot ink in the file: every Separation and DeviceN space naming it, the DeviceN colorant and mixing-hint entries keyed by it, and a page's separation info. Names are written as in a PDF name, #XX for bytes that aren't text. Renaming onto an ink already named prints both on one plate, each space keeping its own alternate. One undo step. A DeviceN naming both inks is left as it is and reported; when renaming would change an object it uses, nothing is renamed. A rename that couldn't read every space is refused. Headless only: doc_convert_spots converts the chosen spot inks (default every spot ink) to process, across the whole document, to the CMYK each space's own tint transform gives, evaluated by the renderer's function evaluator (ISO 32000-1 §8.6.6.4, §8.6.6.5). Converted: colours set in page content, the forms it draws, and comment and field appearances; images (written as 8-bit DeviceCMYK, Flate); Indexed lookup tables over the spot; axial and radial shadings (the colour resampled as 64 linear pieces; Background converted). A space converts only when every ink it names is chosen, it has at most 32 colorants and its alternate is DeviceCMYK; anything else stays as it is and is listed in refused with the reason (an RGB, Lab or ICC alternate, a DeviceN naming an ink not chosen, a picture codec, a colour-key mask, function, mesh and patch shadings, a content stream whose inline images can't be told apart). Streams drawn through soft-mask groups or Type 3 glyphs, or past the listing bound, are left unconverted. The space definitions stay in the file. An overprinted spot paint left the process plates alone; as CMYK it replaces them where it is nonzero, and where it is zero too under overprint mode 0, so every object painting a converted ink with overprint on is reported in overprint_changed; a shading pattern's own ExtGState /OP and /op (§8.7.4.3), where set, decide that for its paint over the caller's. Chosen inks no space names are reported in notes. One undo step. Missing: a renamed ink's inline images keep the old name (content streams aren't rewritten); an output-time alias that leaves the file alone; per-ink choice of process versus spot at print time; a panel or dialog."
 
 [[feature]]
 id = "print.printer-marks"
@@ -9356,6 +9396,18 @@ evidence = ["crates/automation/tests/it/automation.rs::finding_untagged_content_
 notes = "Lists findings for untagged painted page content, non-widget annotations and form widgets, optionally on selected pages. It reuses the checker and does not identify untagged table structure, links already represented by an annotation, or structure-tree elements that lack content."
 
 [[feature]]
+id = "a11y.mark-untagged-artifact"
+title = "Mark leftover untagged content as artifacts"
+area = "M"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+commands = []
+tools = ["accessibility_mark_untagged_artifact"]
+evidence = ["crates/a11y/src/tests/untagged.rs::untagged_content_on_a_tagged_page_becomes_an_artifact", "crates/a11y/src/tests/untagged.rs::an_image_with_a_struct_parent_is_never_enclosed", "crates/a11y/src/tests/untagged.rs::a_path_built_in_one_stream_and_ended_in_the_next_is_left_and_disclosed", "crates/automation/tests/it/automation.rs::marking_untagged_content_as_artifacts_through_automation_is_one_undo_step_and_saved"]
+notes = "Automation only, no panel yet. On pages with tags it wraps painted content that is neither in claimed marked content nor an artifact in /Artifact marked content, nested inside the page's q/Q, BT/ET, BX/EX and marked-content pairs and inside one content stream, in one undo step; only the streams that change are rewritten. Treating the content as decorative is an inference and the result says so. Pages without tags or with damaged, unreadable or unpaired content are skipped with a reason; marked content with an MCID the tree doesn't claim, forms holding MCID-marked content beside unmarked content, forms too deep to read and paths built in one content stream and ended in the next are left and reported. Images and forms with /StructParent are structure content and are never enclosed. Annotation appearances aren't touched or reported."
+
+[[feature]]
 id = "a11y.table-editor"
 title = "Table editor (headers, scope, spans)"
 area = "M"
@@ -9524,8 +9576,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["doc.compare"]
 tools = ["doc_compare"]
-evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools"]
-notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them."
+evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools"]
+notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared; the GUI does not show it yet."
 
 [[feature]]
 id = "misc.compare-side-by-side"

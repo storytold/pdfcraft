@@ -283,18 +283,18 @@ fn console_clear(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 /// Recalculate fields in the document's `/CO` order against the writes already made by this
-/// script. A small depth cap stops calculate scripts from recursing forever.
+/// script. A call made while that pass is running (a calculate script that calls
+/// `calculateNow()`, which forms made in Acrobat do) does nothing: the pass already under way
+/// computes every field, and starting another would only recurse.
 fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    const MAX_CALCULATE_DEPTH: usize = 8;
     let calculations = {
         let shared = host(ctx)?;
         let mut h = shared.borrow_mut();
         if h.calculation_limit_exceeded {
             return Err(error("script calculation work limit exceeded"));
         }
-        if h.calculate_depth >= MAX_CALCULATE_DEPTH {
-            h.calculation_limit_exceeded = true;
-            return Err(error("calculateNow recursion limit exceeded"));
+        if h.calculate_depth > 0 {
+            return Ok(JsValue::undefined());
         }
         h.calculate_depth += 1;
         h.calculations.clone()
