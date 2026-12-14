@@ -130,7 +130,7 @@ fn compatibility_inspection_gets_a_fresh_budget_on_every_open() {
     let pdf = Arc::new(compatibility_fixture());
     for _ in 0..2 {
         start_capture();
-        let info = pdfcraft_render::inspect(pdf.clone(), None).unwrap();
+        let info = rpdf_render::inspect(pdf.clone(), None).unwrap();
         assert_eq!(info.pages.len(), 1);
         let messages = records();
         assert!(messages.iter().any(|(level, text)| *level == Level::Warn && text.starts_with("Cross-reference offset ")));

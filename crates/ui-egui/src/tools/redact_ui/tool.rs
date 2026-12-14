@@ -6,8 +6,8 @@ use craft::pages::ui::PlacedPage;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use egui::Pos2;
-use pdfcraft_engine::rect_quad;
-use pdfcraft_render::DocInfo;
+use rpdf_engine::rect_quad;
+use rpdf_render::DocInfo;
 
 use crate::QuickTool;
 use crate::canvas::PageXform;

@@ -4,13 +4,13 @@ A PDF reader and editor drawn entirely on the CPU: no GPU, no web view. The wind
 the panels and the page view are painted by [`cpui`](https://crates.io/crates/cpui) 0.3, and the
 pages are rasterized by the document's own CPU render pool.
 
-rpdf is a modified version of the PdfCraft code base. What it keeps, and what it
+rpdf is a modified version of the PdfCraft code base (storytold/pdfcraft). What it keeps, and what it
 replaces:
 
 - `crates/engine`, `crates/render` and every crate under them are unchanged: opening, editing,
   rendering, exporting and checking a document is the engine's work.
-- `crates/ui-cpui` and `apps/pdfcraft-cpu` are new: the application, written against the engine's
-  command registry (`pdfcraft_engine::commands`), so an edit a panel makes is the same edit the
+- `crates/ui-cpui` and `apps/rpdf` are new: the application, written against the engine's
+  command registry (`rpdf_engine::commands`), so an edit a panel makes is the same edit the
   CLI and the automation interface make.
 - `crates/ui-egui` stays in the tree as the behaviour reference this front end is checked
   against. It is not part of the default build.
@@ -79,7 +79,7 @@ audit and the word count all run on a worker and report back through the shell's
 - OCR (`ocr.*`), accessibility checks (`a11y.*`), measure (`measure.*`), document compare
   (`doc.compare`), the JavaScript console (`tools.js_console`, `tools.document_js`).
 - Every image of the document as a file (`export.all_images`), because the engine's image-export
-  type is not re-exported by `pdfcraft_engine`.
+  type is not re-exported by `rpdf_engine`.
 - Editing existing text (`edit.edit_text`), Create from the clipboard (`create.clipboard`),
   merging form data (`form.merge_data`), `actions.*`, `app.preferences` and `view.palette`.
 - Printing builds its print-ready PDF on the frame thread: the engine offers no worker for it.
@@ -99,19 +99,19 @@ publishing anything.
 
 ```sh
 cargo fmt --check
-cargo clippy -p pdfcraft-ui-cpui --all-targets -- -D warnings
-cargo test -p pdfcraft-ui-cpui
-cargo build -p pdfcraft-cpu
+cargo clippy -p rpdf-ui-cpui --all-targets -- -D warnings
+cargo test -p rpdf-ui-cpui
+cargo build -p rpdf
 cargo xtask french --check   # every label has its French
 cargo xtask ci          # every repository-wide check: fmt, clippy, tests, assets, layers, wasm, parity, i18n
 ```
 
 The front end can also be photographed without a window, which is how the screenshots of a change
-are made. `PDFCRAFT_CPU_NO_SETTINGS` is required, so a capture never touches your settings:
+are made. `RPDF_CPU_NO_SETTINGS` is required, so a capture never touches your settings:
 
 ```sh
-PDFCRAFT_CPU_NO_SETTINGS=1 cargo run -q -p pdfcraft-ui-cpui --example capture -- --sample target/captures/sample.png
-PDFCRAFT_CPU_NO_SETTINGS=1 cargo run -q -p pdfcraft-ui-cpui --example capture -- --sample target/captures/organize.png --command page.organize
+RPDF_CPU_NO_SETTINGS=1 cargo run -q -p rpdf-ui-cpui --example capture -- --sample target/captures/sample.png
+RPDF_CPU_NO_SETTINGS=1 cargo run -q -p rpdf-ui-cpui --example capture -- --sample target/captures/organize.png --command page.organize
 ```
 
 `--help` on that example lists the options: size, scale, page, panel, search, theme, view turn,
@@ -124,7 +124,7 @@ zoom, layout, tool, drag, commands, clicks and typing.
 | `crates/` | One crate per concern, in layers; nothing below the UI layer depends on cpui, egui, winit, eframe or rfd. |
 | `crates/ui-cpui` | The interface: shell, page view, chrome, rail, theme, panels, dialogs and the tool modules. |
 | `apps/rpdf` | The desktop binary: a window around `crates/ui-cpui`. |
-| `apps/pdfcraft-cli` | The CLI and MCP server over the same commands, unchanged. |
+| `apps/rpdf-cli` | The CLI and MCP server over the same commands, unchanged. |
 | `crates/ui-egui` | The egui front end, kept as the behaviour reference; not in the default build. |
 | `parity/`, `docs/`, `xtask/` | Feature parity entries, documentation, and the repository checks. |
 

@@ -6319,640 +6319,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdfcraft"
-version = "0.23.1"
-dependencies = [
- "craft",
- "craft-nightly",
- "craft-update",
- "eframe",
- "egui",
- "egui_kittest",
- "fmv-macos-events",
- "log",
- "pdfcraft-automation",
- "pdfcraft-engine",
- "pdfcraft-platform",
- "pdfcraft-ui-egui",
- "pollster 1.0.1",
- "raw-window-handle",
- "rfd",
- "serde_json",
- "uds_windows",
- "wayland-client",
- "wayland-protocols",
- "winit",
- "winresource",
- "winsafe",
-]
-
-[[package]]
-name = "pdfcraft-a11y"
-version = "0.23.1"
-dependencies = [
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-annot"
-version = "0.23.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-geom",
- "pdfcraft-model",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-audit"
-version = "0.23.1"
-dependencies = [
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-edit",
- "pdfcraft-model",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-automation"
-version = "0.23.1"
-dependencies = [
- "base64 0.23.1",
- "craft",
- "craft-cms",
- "craft-docx",
- "craft-image-codecs",
- "craft-jsonrpc",
- "craft-mcp-server",
- "craft-prc",
- "craft-wordmodel",
- "flate2",
- "pdfcraft-cos",
- "pdfcraft-engine",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-organize",
- "pdfcraft-platform",
- "pdfcraft-prc-render",
- "pdfcraft-render",
- "pdfcraft-xfa",
- "rustix 1.1.6",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
-]
-
-[[package]]
-name = "pdfcraft-cli"
-version = "0.23.1"
-dependencies = [
- "base64 0.23.1",
- "craft",
- "craft-image-codecs",
- "pdfcraft-audit",
- "pdfcraft-automation",
- "pdfcraft-cos",
- "pdfcraft-engine",
- "pdfcraft-platform",
- "pdfcraft-preflight",
- "pdfcraft-render",
- "serde_json",
- "winresource",
-]
-
-[[package]]
-name = "pdfcraft-compare"
-version = "0.23.1"
-
-[[package]]
-name = "pdfcraft-content"
-version = "0.23.1"
-dependencies = [
- "craft-pdf",
- "hayro-syntax",
-]
-
-[[package]]
-name = "pdfcraft-cos"
-version = "0.23.1"
-dependencies = [
- "craft-pdf",
- "hayro-syntax",
- "pdfcraft-crypt",
- "pdfcraft-filters",
- "pdfcraft-oracle",
- "pdfcraft-testkit",
- "proptest",
- "serde_json",
-]
-
-[[package]]
-name = "pdfcraft-create"
-version = "0.23.1"
-dependencies = [
- "craft-image-codecs",
- "craft-jpeg",
- "craft-tiff",
- "encoding_rs",
- "hayro-ccitt",
- "hayro-syntax",
- "image",
- "pdfcraft-cos",
- "pdfcraft-filters",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-xfa",
- "rustix 1.1.6",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-crypt"
-version = "0.23.1"
-dependencies = [
- "craft-pdf",
- "proptest",
-]
-
-[[package]]
-name = "pdfcraft-edit"
-version = "0.23.1"
-dependencies = [
- "hayro-syntax",
- "icu_segmenter",
- "kurbo 0.13.1",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-render",
- "proptest",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "unicode-bidi",
-]
-
-[[package]]
-name = "pdfcraft-engine"
-version = "0.23.1"
-dependencies = [
- "chrono",
- "craft-cms",
- "craft-docpath",
- "craft-font-catalog",
- "craft-image-codecs",
- "craft-tiff",
- "getrandom 0.4.3",
- "icu_properties",
- "idna",
- "image",
- "pdfcraft-a11y",
- "pdfcraft-annot",
- "pdfcraft-audit",
- "pdfcraft-compare",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-create",
- "pdfcraft-edit",
- "pdfcraft-export",
- "pdfcraft-filters",
- "pdfcraft-fonts",
- "pdfcraft-forms",
- "pdfcraft-geom",
- "pdfcraft-js",
- "pdfcraft-measure",
- "pdfcraft-model",
- "pdfcraft-ocr",
- "pdfcraft-optimize",
- "pdfcraft-organize",
- "pdfcraft-preflight",
- "pdfcraft-print",
- "pdfcraft-redact",
- "pdfcraft-render",
- "pdfcraft-sign",
- "pdfcraft-testkit",
- "pdfcraft-xfa",
- "pdfcraft-xfdf",
- "rustix 1.1.6",
- "thiserror 2.0.21",
- "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "pdfcraft-export"
-version = "0.23.1"
-dependencies = [
- "craft-docx",
- "craft-html",
- "craft-markdown",
- "craft-mime",
- "craft-pptx",
- "craft-rtf",
- "craft-wordmodel",
- "craft-xml",
- "craft-zip",
- "flate2",
- "image",
-]
-
-[[package]]
-name = "pdfcraft-filters"
-version = "0.23.1"
-dependencies = [
- "craft-pdf",
- "proptest",
- "weezl 0.2.1",
-]
-
-[[package]]
-name = "pdfcraft-fonts"
-version = "0.23.1"
-dependencies = [
- "craft-fonts-build",
- "craft-pdf",
- "harfrust 0.12.0",
- "pdfcraft-cos",
- "skrifa 0.44.0",
- "unicode-bidi",
-]
-
-[[package]]
-name = "pdfcraft-forms"
-version = "0.23.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-geom"
-version = "0.23.1"
-
-[[package]]
-name = "pdfcraft-js"
-version = "0.23.1"
-dependencies = [
- "boa_engine",
- "chrono",
-]
-
-[[package]]
-name = "pdfcraft-measure"
-version = "0.23.1"
-dependencies = [
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
- "pdfcraft-testkit",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-model"
-version = "0.23.1"
-dependencies = [
- "pdfcraft-cos",
-]
-
-[[package]]
-name = "pdfcraft-ocr"
-version = "0.23.1"
-dependencies = [
- "craft-image-codecs",
- "ocrs",
- "pdfcraft-fonts",
- "rten",
- "rten-imageproc",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-ocr-worker"
-version = "0.23.1"
-dependencies = [
- "js-sys",
- "pdfcraft-ocr",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "pdfcraft-optimize"
-version = "0.23.1"
-dependencies = [
- "craft-image-codecs",
- "craft-jpeg",
- "image",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-filters",
- "pdfcraft-model",
- "pdfcraft-render",
- "proptest",
- "thiserror 2.0.21",
- "thread-priority",
-]
-
-[[package]]
-name = "pdfcraft-oracle"
-version = "0.23.1"
-
-[[package]]
-name = "pdfcraft-organize"
-version = "0.23.1"
-dependencies = [
- "hayro-syntax",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
- "pdfcraft-oracle",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-platform"
-version = "0.23.1"
-dependencies = [
- "async-channel",
- "futures-lite",
- "log",
- "rustix 1.1.6",
- "zbus",
-]
-
-[[package]]
-name = "pdfcraft-prc-render"
-version = "0.23.1"
-dependencies = [
- "craft-prc",
- "flate2",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-preflight"
-version = "0.23.1"
-dependencies = [
- "craft-cms",
- "craft-xml",
- "flate2",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
-]
-
-[[package]]
-name = "pdfcraft-print"
-version = "0.23.1"
-dependencies = [
- "craft-cms",
- "craft-print",
- "log",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-model",
- "pdfcraft-render",
- "skrifa 0.44.0",
- "thiserror 2.0.21",
- "winprint 0.2.1 (git+https://github.com/storytold/winprint.rs?rev=5f80b9baf6b58937c401656634e42d33f00ddf49)",
-]
-
-[[package]]
-name = "pdfcraft-redact"
-version = "0.23.1"
-dependencies = [
- "aho-corasick",
- "craft-xml",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-edit",
- "pdfcraft-filters",
- "pdfcraft-fonts",
- "pdfcraft-forms",
- "pdfcraft-geom",
- "pdfcraft-model",
- "pdfcraft-render",
- "pdfcraft-testkit",
- "pdfcraft-xfa",
- "regex",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "unicode-normalization",
-]
-
-[[package]]
-name = "pdfcraft-render"
-version = "0.23.1"
-dependencies = [
- "bytemuck",
- "craft-pdf",
- "flate2",
- "getrandom 0.4.3",
- "hayro",
- "hayro-syntax",
- "kurbo 0.13.1",
- "log",
- "lopdf",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-geom",
- "pdfcraft-testkit",
- "serde",
- "skrifa 0.44.0",
- "thiserror 2.0.21",
- "unicode-bidi",
- "url",
-]
-
-[[package]]
-name = "pdfcraft-sign"
-version = "0.23.1"
-dependencies = [
- "aes",
- "aws-lc-rs",
- "base64 0.23.1",
- "bp256",
- "bp384",
- "cbc",
- "chrono",
- "craft-pkcs7",
- "crypto-bigint",
- "des",
- "ecdsa",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hmac 0.13.0",
- "p256",
- "p384",
- "p521",
- "pbkdf2",
- "pdfcraft-annot",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-testkit",
- "rc2",
- "ripemd",
- "rsa",
- "rustls-cng",
- "security-framework",
- "sha1 0.11.0",
- "sha2 0.11.1",
- "sha3",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "pdfcraft-testkit"
-version = "0.23.1"
-
-[[package]]
-name = "pdfcraft-ui-cpui"
-version = "0.23.1"
-dependencies = [
- "cpui",
- "log",
- "pdfcraft-engine",
- "pdfcraft-platform",
- "pdfcraft-render",
- "png 0.17.16",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "pdfcraft-ui-egui"
-version = "0.23.1"
-dependencies = [
- "arboard",
- "base64 0.23.1",
- "block2 0.6.2",
- "bytemuck",
- "chrono",
- "craft",
- "craft-i18n",
- "craft-image-codecs",
- "craft-keymap",
- "craft-menu",
- "craft-quit",
- "craft-ui",
- "craft-update",
- "edit-session",
- "eframe",
- "egui",
- "egui_extras",
- "egui_kittest",
- "flate2",
- "getrandom 0.4.3",
- "image",
- "js-sys",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "pdfcraft-content",
- "pdfcraft-cos",
- "pdfcraft-engine",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "pdfcraft-ocr",
- "pdfcraft-platform",
- "pdfcraft-render",
- "pdfcraft-testkit",
- "pdfcraft-xfa",
- "plist",
- "proptest",
- "rfd",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "skrifa 0.44.0",
- "sys-locale",
- "tempfile",
- "toml",
- "unicode-bidi",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
- "winsafe",
- "xattr",
- "zeroize",
-]
-
-[[package]]
-name = "pdfcraft-web"
-version = "0.23.1"
-dependencies = [
- "craft",
- "craft-web-api",
- "craft-web-host",
- "eframe",
- "egui",
- "js-sys",
- "pdfcraft-ui-egui",
- "serde_json",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "pdfcraft-xfa"
-version = "0.23.1"
-dependencies = [
- "base64 0.23.1",
- "craft-image-codecs",
- "craft-xfa",
- "craft-xml",
- "pdfcraft-cos",
- "pdfcraft-fonts",
- "pdfcraft-model",
- "sha2 0.11.1",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "pdfcraft-xfdf"
-version = "0.23.1"
-dependencies = [
- "base64 0.23.1",
- "craft-csv",
- "craft-xfdf",
- "craft-xml",
- "pdfcraft-annot",
- "pdfcraft-cos",
- "pdfcraft-forms",
- "pdfcraft-model",
- "proptest",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "pem"
 version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7960,8 +7326,642 @@ name = "rpdf"
 version = "0.23.1"
 dependencies = [
  "log",
- "pdfcraft-ui-cpui",
  "rfd",
+ "rpdf-ui-cpui",
+]
+
+[[package]]
+name = "rpdf-a11y"
+version = "0.23.1"
+dependencies = [
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-annot"
+version = "0.23.1"
+dependencies = [
+ "hayro-syntax",
+ "proptest",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-geom",
+ "rpdf-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-audit"
+version = "0.23.1"
+dependencies = [
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-edit",
+ "rpdf-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-automation"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "craft",
+ "craft-cms",
+ "craft-docx",
+ "craft-image-codecs",
+ "craft-jsonrpc",
+ "craft-mcp-server",
+ "craft-prc",
+ "craft-wordmodel",
+ "flate2",
+ "rpdf-cos",
+ "rpdf-engine",
+ "rpdf-fonts",
+ "rpdf-model",
+ "rpdf-organize",
+ "rpdf-platform",
+ "rpdf-prc-render",
+ "rpdf-render",
+ "rpdf-xfa",
+ "rustix 1.1.6",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
+name = "rpdf-cli"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "craft",
+ "craft-image-codecs",
+ "rpdf-audit",
+ "rpdf-automation",
+ "rpdf-cos",
+ "rpdf-engine",
+ "rpdf-platform",
+ "rpdf-preflight",
+ "rpdf-render",
+ "serde_json",
+ "winresource",
+]
+
+[[package]]
+name = "rpdf-compare"
+version = "0.23.1"
+
+[[package]]
+name = "rpdf-content"
+version = "0.23.1"
+dependencies = [
+ "craft-pdf",
+ "hayro-syntax",
+]
+
+[[package]]
+name = "rpdf-cos"
+version = "0.23.1"
+dependencies = [
+ "craft-pdf",
+ "hayro-syntax",
+ "proptest",
+ "rpdf-crypt",
+ "rpdf-filters",
+ "rpdf-oracle",
+ "rpdf-testkit",
+ "serde_json",
+]
+
+[[package]]
+name = "rpdf-create"
+version = "0.23.1"
+dependencies = [
+ "craft-image-codecs",
+ "craft-jpeg",
+ "craft-tiff",
+ "encoding_rs",
+ "hayro-ccitt",
+ "hayro-syntax",
+ "image",
+ "rpdf-cos",
+ "rpdf-filters",
+ "rpdf-fonts",
+ "rpdf-model",
+ "rpdf-xfa",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-crypt"
+version = "0.23.1"
+dependencies = [
+ "craft-pdf",
+ "proptest",
+]
+
+[[package]]
+name = "rpdf-edit"
+version = "0.23.1"
+dependencies = [
+ "hayro-syntax",
+ "icu_segmenter",
+ "kurbo 0.13.1",
+ "proptest",
+ "rpdf-annot",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-model",
+ "rpdf-render",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "unicode-bidi",
+]
+
+[[package]]
+name = "rpdf-egui"
+version = "0.23.1"
+dependencies = [
+ "craft",
+ "craft-nightly",
+ "craft-update",
+ "eframe",
+ "egui",
+ "egui_kittest",
+ "fmv-macos-events",
+ "log",
+ "pollster 1.0.1",
+ "raw-window-handle",
+ "rfd",
+ "rpdf-automation",
+ "rpdf-engine",
+ "rpdf-platform",
+ "rpdf-ui-egui",
+ "serde_json",
+ "uds_windows",
+ "wayland-client",
+ "wayland-protocols",
+ "winit",
+ "winresource",
+ "winsafe",
+]
+
+[[package]]
+name = "rpdf-engine"
+version = "0.23.1"
+dependencies = [
+ "chrono",
+ "craft-cms",
+ "craft-docpath",
+ "craft-font-catalog",
+ "craft-image-codecs",
+ "craft-tiff",
+ "getrandom 0.4.3",
+ "icu_properties",
+ "idna",
+ "image",
+ "rpdf-a11y",
+ "rpdf-annot",
+ "rpdf-audit",
+ "rpdf-compare",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-create",
+ "rpdf-edit",
+ "rpdf-export",
+ "rpdf-filters",
+ "rpdf-fonts",
+ "rpdf-forms",
+ "rpdf-geom",
+ "rpdf-js",
+ "rpdf-measure",
+ "rpdf-model",
+ "rpdf-ocr",
+ "rpdf-optimize",
+ "rpdf-organize",
+ "rpdf-preflight",
+ "rpdf-print",
+ "rpdf-redact",
+ "rpdf-render",
+ "rpdf-sign",
+ "rpdf-testkit",
+ "rpdf-xfa",
+ "rpdf-xfdf",
+ "rustix 1.1.6",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
+ "url",
+]
+
+[[package]]
+name = "rpdf-export"
+version = "0.23.1"
+dependencies = [
+ "craft-docx",
+ "craft-html",
+ "craft-markdown",
+ "craft-mime",
+ "craft-pptx",
+ "craft-rtf",
+ "craft-wordmodel",
+ "craft-xml",
+ "craft-zip",
+ "flate2",
+ "image",
+]
+
+[[package]]
+name = "rpdf-filters"
+version = "0.23.1"
+dependencies = [
+ "craft-pdf",
+ "proptest",
+ "weezl 0.2.1",
+]
+
+[[package]]
+name = "rpdf-fonts"
+version = "0.23.1"
+dependencies = [
+ "craft-fonts-build",
+ "craft-pdf",
+ "harfrust 0.12.0",
+ "rpdf-cos",
+ "skrifa 0.44.0",
+ "unicode-bidi",
+]
+
+[[package]]
+name = "rpdf-forms"
+version = "0.23.1"
+dependencies = [
+ "hayro-syntax",
+ "proptest",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-geom"
+version = "0.23.1"
+
+[[package]]
+name = "rpdf-js"
+version = "0.23.1"
+dependencies = [
+ "boa_engine",
+ "chrono",
+]
+
+[[package]]
+name = "rpdf-measure"
+version = "0.23.1"
+dependencies = [
+ "rpdf-annot",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-model",
+ "rpdf-testkit",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-model"
+version = "0.23.1"
+dependencies = [
+ "rpdf-cos",
+]
+
+[[package]]
+name = "rpdf-ocr"
+version = "0.23.1"
+dependencies = [
+ "craft-image-codecs",
+ "ocrs",
+ "rpdf-fonts",
+ "rten",
+ "rten-imageproc",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-ocr-worker"
+version = "0.23.1"
+dependencies = [
+ "js-sys",
+ "rpdf-ocr",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "rpdf-optimize"
+version = "0.23.1"
+dependencies = [
+ "craft-image-codecs",
+ "craft-jpeg",
+ "image",
+ "proptest",
+ "rpdf-annot",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-filters",
+ "rpdf-model",
+ "rpdf-render",
+ "thiserror 2.0.21",
+ "thread-priority",
+]
+
+[[package]]
+name = "rpdf-oracle"
+version = "0.23.1"
+
+[[package]]
+name = "rpdf-organize"
+version = "0.23.1"
+dependencies = [
+ "hayro-syntax",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-model",
+ "rpdf-oracle",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-platform"
+version = "0.23.1"
+dependencies = [
+ "async-channel",
+ "futures-lite",
+ "log",
+ "rustix 1.1.6",
+ "zbus",
+]
+
+[[package]]
+name = "rpdf-prc-render"
+version = "0.23.1"
+dependencies = [
+ "craft-prc",
+ "flate2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-preflight"
+version = "0.23.1"
+dependencies = [
+ "craft-cms",
+ "craft-xml",
+ "flate2",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-model",
+]
+
+[[package]]
+name = "rpdf-print"
+version = "0.23.1"
+dependencies = [
+ "craft-cms",
+ "craft-print",
+ "log",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-model",
+ "rpdf-render",
+ "skrifa 0.44.0",
+ "thiserror 2.0.21",
+ "winprint 0.2.1 (git+https://github.com/storytold/winprint.rs?rev=5f80b9baf6b58937c401656634e42d33f00ddf49)",
+]
+
+[[package]]
+name = "rpdf-redact"
+version = "0.23.1"
+dependencies = [
+ "aho-corasick",
+ "craft-xml",
+ "regex",
+ "rpdf-annot",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-edit",
+ "rpdf-filters",
+ "rpdf-fonts",
+ "rpdf-forms",
+ "rpdf-geom",
+ "rpdf-model",
+ "rpdf-render",
+ "rpdf-testkit",
+ "rpdf-xfa",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "rpdf-render"
+version = "0.23.1"
+dependencies = [
+ "bytemuck",
+ "craft-pdf",
+ "flate2",
+ "getrandom 0.4.3",
+ "hayro",
+ "hayro-syntax",
+ "kurbo 0.13.1",
+ "log",
+ "lopdf",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-geom",
+ "rpdf-testkit",
+ "serde",
+ "skrifa 0.44.0",
+ "thiserror 2.0.21",
+ "unicode-bidi",
+ "url",
+]
+
+[[package]]
+name = "rpdf-sign"
+version = "0.23.1"
+dependencies = [
+ "aes",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bp256",
+ "bp384",
+ "cbc",
+ "chrono",
+ "craft-pkcs7",
+ "crypto-bigint",
+ "des",
+ "ecdsa",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "p256",
+ "p384",
+ "p521",
+ "pbkdf2",
+ "rc2",
+ "ripemd",
+ "rpdf-annot",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-model",
+ "rpdf-testkit",
+ "rsa",
+ "rustls-cng",
+ "security-framework",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "sha3",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "rpdf-testkit"
+version = "0.23.1"
+
+[[package]]
+name = "rpdf-ui-cpui"
+version = "0.23.1"
+dependencies = [
+ "cpui",
+ "log",
+ "png 0.17.16",
+ "rpdf-engine",
+ "rpdf-platform",
+ "rpdf-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rpdf-ui-egui"
+version = "0.23.1"
+dependencies = [
+ "arboard",
+ "base64 0.23.1",
+ "block2 0.6.2",
+ "bytemuck",
+ "chrono",
+ "craft",
+ "craft-i18n",
+ "craft-image-codecs",
+ "craft-keymap",
+ "craft-menu",
+ "craft-quit",
+ "craft-ui",
+ "craft-update",
+ "edit-session",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "egui_kittest",
+ "flate2",
+ "getrandom 0.4.3",
+ "image",
+ "js-sys",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "plist",
+ "proptest",
+ "rfd",
+ "rpdf-content",
+ "rpdf-cos",
+ "rpdf-engine",
+ "rpdf-fonts",
+ "rpdf-model",
+ "rpdf-ocr",
+ "rpdf-platform",
+ "rpdf-render",
+ "rpdf-testkit",
+ "rpdf-xfa",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "skrifa 0.44.0",
+ "sys-locale",
+ "tempfile",
+ "toml",
+ "unicode-bidi",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "winsafe",
+ "xattr",
+ "zeroize",
+]
+
+[[package]]
+name = "rpdf-web"
+version = "0.23.1"
+dependencies = [
+ "craft",
+ "craft-web-api",
+ "craft-web-host",
+ "eframe",
+ "egui",
+ "js-sys",
+ "rpdf-ui-egui",
+ "serde_json",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "rpdf-xfa"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "craft-image-codecs",
+ "craft-xfa",
+ "craft-xml",
+ "rpdf-cos",
+ "rpdf-fonts",
+ "rpdf-model",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rpdf-xfdf"
+version = "0.23.1"
+dependencies = [
+ "base64 0.23.1",
+ "craft-csv",
+ "craft-xfdf",
+ "craft-xml",
+ "proptest",
+ "rpdf-annot",
+ "rpdf-cos",
+ "rpdf-forms",
+ "rpdf-model",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -11043,8 +11043,8 @@ dependencies = [
  "chrono",
  "craft-image-codecs",
  "lopdf",
- "pdfcraft-cos",
- "pdfcraft-oracle",
+ "rpdf-cos",
+ "rpdf-oracle",
  "serde",
  "serde_json",
  "sha2 0.11.1",

@@ -2,7 +2,7 @@
 
 use super::area::{sign_tab_layout, sign_tab_on_page, sign_tabs};
 use super::*;
-use pdfcraft_engine::{FormField, FormFieldKind, FormWidget, SignatureInfo};
+use rpdf_engine::{FormField, FormFieldKind, FormWidget, SignatureInfo};
 
 /// The widget rectangle the unit tests use (user space).
 const RECT: [f64; 4] = [20.0, 110.0, 140.0, 180.0];
@@ -34,8 +34,8 @@ fn listing(name: &str, page: usize, rect: [f64; 4]) -> SignatureInfo {
         algorithm: None,
         timestamp: false,
         timestamp_time: None,
-        status: pdfcraft_engine::SignatureStatus::Unknown,
-        modification: pdfcraft_engine::sign::Modification::None,
+        status: rpdf_engine::SignatureStatus::Unknown,
+        modification: rpdf_engine::sign::Modification::None,
         details: Vec::new(),
         verdict_shown: false,
     }
@@ -45,7 +45,7 @@ fn listing(name: &str, page: usize, rect: [f64; 4]) -> SignatureInfo {
 fn field(name: &str, page: usize, rect: [f64; 4]) -> FormField {
     FormField {
         name: name.into(),
-        obj: pdfcraft_cos::ObjRef::new(4, 0),
+        obj: rpdf_cos::ObjRef::new(4, 0),
         kind: FormFieldKind::Signature,
         value: Vec::new(),
         default: Vec::new(),
@@ -60,7 +60,7 @@ fn field(name: &str, page: usize, rect: [f64; 4]) -> FormField {
         widgets: vec![FormWidget {
             mouse_up_script: None,
             mouse_down: false,
-            obj: pdfcraft_cos::ObjRef::new(4, 0),
+            obj: rpdf_cos::ObjRef::new(4, 0),
             page: Some(page),
             rect,
             on_state: None,
@@ -136,7 +136,7 @@ fn sign_tabs_skip_fields_that_a_click_cannot_sign() {
         vec![f]
     };
     let cases = [
-        ("read-only", empty(), with(|f| f.flags = pdfcraft_engine::field_flags::READ_ONLY), true),
+        ("read-only", empty(), with(|f| f.flags = rpdf_engine::field_flags::READ_ONLY), true),
         ("filling refused", empty(), with(|_| {}), false),
         ("no form field", empty(), Vec::new(), true),
         ("another kind", empty(), with(|f| f.kind = FormFieldKind::Text), true),
@@ -209,7 +209,7 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 /// Where the named field's first widget is on screen.
-fn field_on_screen(h: &egui_kittest::Harness<'static, PdfCraftApp>, name: &str) -> Rect {
+fn field_on_screen(h: &egui_kittest::Harness<'static, RpdfApp>, name: &str) -> Rect {
     let app = h.state();
     let view = &app.views[0];
     let doc = app.session.get(view.id).expect("open");
@@ -229,11 +229,11 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 /// The real shell with `bytes` open, the side panes closed, after the first frames.
-fn shell(ctx: &egui::Context, bytes: &'static [u8]) -> egui_kittest::Harness<'static, PdfCraftApp> {
+fn shell(ctx: &egui::Context, bytes: &'static [u8]) -> egui_kittest::Harness<'static, RpdfApp> {
     let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        crate::RpdfApp::install_runtime(&cc.egui_ctx);
         {
-            let mut app = PdfCraftApp::for_unit_tests();
+            let mut app = RpdfApp::for_unit_tests();
             app.set_option(&cc.egui_ctx, "language", "en").unwrap();
             app.open_bytes(ctx, "sign-fields.pdf", None, bytes.to_vec()).unwrap();
             app.set_option(&cc.egui_ctx, "left", "closed").unwrap();
@@ -248,13 +248,13 @@ fn shell(ctx: &egui::Context, bytes: &'static [u8]) -> egui_kittest::Harness<'st
 /// Where the sign tab of the named field is on screen: the chip in the corner of the part of its
 /// widget on the first page, which is where a click on it signs. A label's width only widens the
 /// chip to the right, so the icon chip (no label) is the part of the tab that is there at every width.
-fn tab_on_screen(h: &egui_kittest::Harness<'static, PdfCraftApp>, name: &str) -> Rect {
+fn tab_on_screen(h: &egui_kittest::Harness<'static, RpdfApp>, name: &str) -> Rect {
     let page = h.state().views[0].page_xform(0).expect("page 0 is on screen").rect;
     sign_tab_on_page(field_on_screen(h, name), page, 0.0).expect("the field has room for a tab").rect
 }
 
 /// Clicks at `at` and lets the shell answer.
-fn click_at(h: &mut egui_kittest::Harness<'static, PdfCraftApp>, at: Pos2) {
+fn click_at(h: &mut egui_kittest::Harness<'static, RpdfApp>, at: Pos2) {
     h.drag_at(at);
     h.run_steps(1);
     h.drop_at(at);

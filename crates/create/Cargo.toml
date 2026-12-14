@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-create"
+name = "rpdf-create"
 description = "Create PDFs: blank documents, from images (PNG, JPEG) and from plain text"
 version.workspace = true
 edition.workspace = true
@@ -9,12 +9,12 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-cos = { workspace = true }
-pdfcraft-filters = { workspace = true }
-pdfcraft-model = { workspace = true }
-pdfcraft-fonts = { workspace = true }
+rpdf-cos = { workspace = true }
+rpdf-filters = { workspace = true }
+rpdf-model = { workspace = true }
+rpdf-fonts = { workspace = true }
 # For `image::bmp_with_pixel_offset`, shared with XFA pictures.
-pdfcraft-xfa = { workspace = true }
+rpdf-xfa = { workspace = true }
 craft-image-codecs = { workspace = true }
 craft-jpeg = { workspace = true }
 craft-tiff = { workspace = true }
@@ -25,7 +25,7 @@ thiserror = { workspace = true }
 encoding_rs = "0.8"
 
 [target.'cfg(unix)'.dependencies]
-# Already in the graph (pdfcraft-platform, ui-egui); stops a timed-out LibreOffice's whole process
+# Already in the graph (rpdf-platform, ui-egui); stops a timed-out LibreOffice's whole process
 # group, soffice.bin included, without unsafe code.
 rustix = { version = "1", features = ["process"] }
 
@@ -33,4 +33,4 @@ rustix = { version = "1", features = ["process"] }
 # An independent CCITT decoder, to check Create PDF's Group 4 images.
 hayro-ccitt.workspace = true
 hayro-syntax = { workspace = true }
-pdfcraft-filters = { workspace = true }
+rpdf-filters = { workspace = true }

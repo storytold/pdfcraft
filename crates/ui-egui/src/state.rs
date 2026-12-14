@@ -79,7 +79,7 @@ pub enum QuickTool {
     /// Edit a PDF ▸ Edit text: click a line of existing text to edit it.
     EditText,
     /// Add a stamp: click to place this stamp.
-    Stamp(pdfcraft_engine::StampKind),
+    Stamp(rpdf_engine::StampKind),
     /// A custom stamp from the library (its index).
     CustomStamp(usize),
     /// Edit a PDF ▸ Link: draw link areas, select and edit links.
@@ -114,7 +114,7 @@ pub struct PagePropsDraft {
     pub doc: DocId,
     pub generation: u64,
     pub pages: Vec<usize>,
-    pub before: Option<pdfcraft_engine::TabOrder>,
+    pub before: Option<rpdf_engine::TabOrder>,
 }
 
 /// Copied comments: their XFDF (each with its replies), for `Edit::PasteComments`.
@@ -138,7 +138,7 @@ pub struct PageClip {
 /// One page of a whole-document copy: its text as read for display, to read, or not to try
 /// (reading it failed before).
 pub(crate) enum CopyPage {
-    Read(std::sync::Arc<pdfcraft_render::PageText>),
+    Read(std::sync::Arc<rpdf_render::PageText>),
     ToRead,
     Skip,
 }
@@ -154,7 +154,7 @@ pub(crate) struct DocumentCopyJob {
 }
 
 impl DocumentCopyJob {
-    pub(crate) fn of(v: &DocView, doc: &pdfcraft_engine::Document) -> DocumentCopyJob {
+    pub(crate) fn of(v: &DocView, doc: &rpdf_engine::Document) -> DocumentCopyJob {
         let pages = (0..v.page_count())
             .map(|p| match v.session.texts.get(&p) {
                 Some(t) => CopyPage::Read(t.clone()),
@@ -167,7 +167,7 @@ impl DocumentCopyJob {
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
     /// other page skipped.
-    pub(crate) fn of_selection(v: &DocView, doc: &pdfcraft_engine::Document, span: crate::canvas::TextSpan) -> DocumentCopyJob {
+    pub(crate) fn of_selection(v: &DocView, doc: &rpdf_engine::Document, span: crate::canvas::TextSpan) -> DocumentCopyJob {
         let mut job = DocumentCopyJob::of(v, doc);
         for (page, p) in job.pages.iter_mut().enumerate() {
             if page < span.start.0 || page > span.end.0 {
@@ -182,7 +182,7 @@ impl DocumentCopyJob {
     /// once its text is taken, so a large document never holds every page's text layer at once.
     /// `None` when `cancel` was set.
     pub(crate) fn text(self, cancel: &craft::host::queue::Cancel) -> Option<String> {
-        let mut renderer: Option<pdfcraft_render::PageRenderer> = None;
+        let mut renderer: Option<rpdf_render::PageRenderer> = None;
         let mut out = String::new();
         let mut push = |text: String| {
             if !text.is_empty() {
@@ -194,7 +194,7 @@ impl DocumentCopyJob {
         };
         // The glyphs taken from `page`: all of them, or the part a selection covers.
         let span = self.span;
-        let part = |page: usize, t: &pdfcraft_render::PageText| match span {
+        let part = |page: usize, t: &rpdf_render::PageText| match span {
             Some(span) => span.on(page, t.glyphs.len()).map(|r| t.text_of(r)).unwrap_or_default(),
             None => t.text_of(0..t.glyphs.len()),
         };
@@ -206,17 +206,11 @@ impl DocumentCopyJob {
                 CopyPage::Read(t) => push(part(page, &t)),
                 CopyPage::ToRead => {
                     let r = renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: self.password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(self.bytes.clone(), config)
+                        let config = rpdf_render::RenderConfig { password: self.password.clone(), ..Default::default() };
+                        rpdf_render::PageRenderer::new(self.bytes.clone(), config)
                     });
-                    let req = pdfcraft_render::RenderRequest {
-                        page,
-                        kind: pdfcraft_render::RequestKind::Text,
-                        tile: None,
-                        scale: 1.0,
-                        tag: 0,
-                        preview: false,
-                    };
+                    let req =
+                        rpdf_render::RenderRequest { page, kind: rpdf_render::RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false };
                     if let Some(t) = r.render(req).text {
                         push(part(page, &t));
                     }
@@ -244,7 +238,7 @@ pub struct PasswordPrompt {
     /// the document is unlocked.
     pub(crate) then: Option<&'static str>,
     /// A link destination to apply after the linked PDF is unlocked.
-    pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
+    pub(crate) after_open: Option<rpdf_render::RemoteDestination>,
     /// A launch-time display override, applied only after this PDF is unlocked.
     pub(crate) display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
@@ -259,7 +253,7 @@ pub(crate) struct OpenRequest {
     pub(crate) input: open_worker::Input,
     pub(crate) password: Option<zeroize::Zeroizing<String>>,
     pub(crate) activate: bool,
-    pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
+    pub(crate) after_open: Option<rpdf_render::RemoteDestination>,
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,
     pub(crate) then: Option<&'static str>,
     /// Where the open waits in the worker's queue: a file the user named goes before files
@@ -282,7 +276,7 @@ pub struct UnlockPrompt {
 
 impl UnlockPrompt {
     /// Ask for document `doc`'s permissions password, then run command `then`, if any.
-    pub(crate) fn new(doc: &pdfcraft_engine::Document, then: Option<&'static str>) -> Self {
+    pub(crate) fn new(doc: &rpdf_engine::Document, then: Option<&'static str>) -> Self {
         Self { doc: doc.id, name: doc.name.clone(), error: None, then }
     }
 }
@@ -333,10 +327,10 @@ pub struct PendingLink {
 pub struct PendingRemoteLink {
     pub source: DocId,
     pub path: std::path::PathBuf,
-    pub destination: pdfcraft_render::RemoteDestination,
+    pub destination: rpdf_render::RemoteDestination,
 }
 
-/// What [`PdfCraftApp::open_path`] did: opened the file in a new tab, focused the tab already
+/// What [`RpdfApp::open_path`] did: opened the file in a new tab, focused the tab already
 /// showing it, handed it to the background open worker, or failed. Failures tell the user
 /// through a notice; this is the programmatic contract for callers that must know (the control
 /// channel, tools that wait for a file) (#1620).

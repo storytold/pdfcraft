@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-audit"
+name = "rpdf-audit"
 description = "Verification tooling: audit documents for faux redactions (opaque covers over extractable text)"
 version.workspace = true
 edition.workspace = true
@@ -11,10 +11,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-cos = { workspace = true }
-pdfcraft-content = { workspace = true }
-pdfcraft-edit = { workspace = true }
-pdfcraft-model = { workspace = true }
+rpdf-cos = { workspace = true }
+rpdf-content = { workspace = true }
+rpdf-edit = { workspace = true }
+rpdf-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

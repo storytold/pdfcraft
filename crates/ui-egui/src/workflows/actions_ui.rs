@@ -1,4 +1,4 @@
-//! Action Wizard: the actions (PdfCraft's and your own), running one over files in the
+//! Action Wizard: the actions (rpdf's and your own), running one over files in the
 //! background, and creating or editing an action's steps. Your actions are remembered.
 
 use std::path::{Path, PathBuf};
@@ -18,10 +18,10 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::text::TextField;
 use egui::Ui;
-use pdfcraft_engine::actions::{Action, Step, builtin};
+use rpdf_engine::actions::{Action, Step, builtin};
 
 use super::job_count::JobCount;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
 /// What a finished run reports: its summary, in the UI's language.
@@ -179,7 +179,7 @@ impl StackDialog for ActionEditorDialog {
 }
 
 /// Opens the wizard listing every action, with the entry named `select` (as shown) chosen.
-fn open_list(app: &mut PdfCraftApp, select: Option<String>) {
+fn open_list(app: &mut RpdfApp, select: Option<String>) {
     let entries = app
         .all_actions()
         .iter()
@@ -189,20 +189,20 @@ fn open_list(app: &mut PdfCraftApp, select: Option<String>) {
 }
 
 /// Opens the Action Wizard with the built-in or custom action named `preselect` (its untranslated name) chosen.
-pub(crate) fn open_wizard(app: &mut PdfCraftApp, _ctx: &egui::Context, preselect: Option<&str>) {
+pub(crate) fn open_wizard(app: &mut RpdfApp, _ctx: &egui::Context, preselect: Option<&str>) {
     let select = preselect.and_then(|n| app.all_actions().iter().find(|a| a.name == n).map(shown_name));
     open_list(app, select);
 }
 
 /// Opens the editor over `draft`; `original` is the name the action had when it is being edited.
-fn open_editor(app: &mut PdfCraftApp, original: Option<String>, draft: ActionDraft) {
+fn open_editor(app: &mut RpdfApp, original: Option<String>, draft: ActionDraft) {
     let mut taken: Vec<String> = builtin().into_iter().map(|a| a.name).collect();
     taken.extend(app.custom_actions.iter().filter(|c| original.as_deref() != Some(c.name.as_str())).map(|c| c.name.clone()));
     crate::dialogs::host::open(app, ActionEditorDialog { id: dialog_id("action.editor"), draft, original, taken });
 }
 
 /// Takes what the wizard and the editor answered this pass.
-pub(crate) fn pass(app: &mut PdfCraftApp) {
+pub(crate) fn pass(app: &mut RpdfApp) {
     if let Some(DialogResult::Ok(choice)) = app.dialogs.take::<ActionWizardDialog>() {
         let entry = choice.entry.clone().unwrap_or_default();
         match choice.action.as_str() {
@@ -247,7 +247,7 @@ fn write_result(files: &dyn Files, dir: &Path, name: &str, bytes: &[u8]) -> Resu
     files.write(&dir.join(&unique), bytes, WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Built-in actions, then the user's.
     pub fn all_actions(&self) -> Vec<Action> {
         let mut v = builtin();
@@ -294,7 +294,7 @@ impl PdfCraftApp {
             for (i, (name, bytes)) in files.into_iter().enumerate() {
                 job_count.set(i, total);
                 wake.wake();
-                let r = pdfcraft_engine::actions::run_on(&action, &name, Arc::new(bytes), javascript, |_, _| {})
+                let r = rpdf_engine::actions::run_on(&action, &name, Arc::new(bytes), javascript, |_, _| {})
                     .and_then(|r| write_result(host.files(), &dir, &name, &r.bytes));
                 match r {
                     Ok(()) => ok += 1,

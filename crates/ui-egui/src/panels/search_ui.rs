@@ -16,7 +16,7 @@ use craft::ui::style::Span;
 use craft::ui::text::TextField;
 
 use super::right::PanelResult;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Glyphs of context shown on each side of a match.
 const CONTEXT: usize = 36;
@@ -53,7 +53,7 @@ impl DisplayOrder<Hit> for Results {
 impl ItemSource<Hit> for Results {}
 
 /// Draw the Search panel with its query, options, progress and clickable result excerpts.
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+pub(crate) fn show(app: &mut RpdfApp, ui: &mut egui::Ui) -> PanelResult {
     let result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
     let pages = app.session.get(id).map_or(0, |d| d.info.pages.len());

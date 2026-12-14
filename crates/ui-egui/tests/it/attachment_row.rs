@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft::host::{Picked, ScriptedFiles};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 /// A one-page PDF with no embedded files, to attach to.
 const INNER: &[u8] = b"%PDF-1.7
@@ -47,16 +47,16 @@ fn attachments_pdf() -> Vec<u8> {
 
 /// The app with [`attachments_pdf`] open and the Attachments panel showing, at 60 frames a
 /// second so two clicks a frame apart make a double-click.
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     harness_with_pdf(attachments_pdf())
 }
 
-fn harness_with_pdf(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn harness_with_pdf(pdf: Vec<u8>) -> Harness<'static, RpdfApp> {
     harness_answering(pdf, Arc::new(ScriptedFiles::new()))
 }
 
 /// [`harness_with_pdf`] whose file picks `files` answers.
-fn harness_answering(pdf: Vec<u8>, files: Arc<ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+fn harness_answering(pdf: Vec<u8>, files: Arc<ScriptedFiles>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -106,7 +106,7 @@ fn submitting_blank_leaves_an_absent_description_untouched() {
 }
 
 /// Two pointer clicks a frame apart on `label` (an accessibility click is never a double-click).
-fn double_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn double_click(h: &mut Harness<'static, RpdfApp>, label: &str) {
     let at = row_name(h, label);
     h.hover_at(at);
     h.run_steps(1);
@@ -118,7 +118,7 @@ fn double_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.run_steps(3);
 }
 
-fn right_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn right_click(h: &mut Harness<'static, RpdfApp>, label: &str) {
     let at = row_name(h, label);
     h.hover_at(at);
     h.run_steps(1);
@@ -138,7 +138,7 @@ fn attachment_rows_turn_their_events_into_attachment_actions() {
     let mut h = harness_answering(attachments_pdf(), files.clone());
     assert_eq!(h.state().views.len(), 1);
     double_click(&mut h, "notes.txt");
-    assert_eq!(files.file(saved).as_deref(), Some(&b"hello notes"[..]), "PdfCraft opens only PDFs, so it saves the rest");
+    assert_eq!(files.file(saved).as_deref(), Some(&b"hello notes"[..]), "rpdf opens only PDFs, so it saves the rest");
     assert_eq!(h.state().views.len(), 1, "nothing opens");
     double_click(&mut h, "inner.pdf");
     assert_eq!(h.state().views.len(), 2, "the attached PDF opens in a tab of its own");
@@ -218,7 +218,7 @@ fn editing_the_document_while_description_dialog_is_open_discards_its_stale_draf
     h.run_steps(2);
     assert!(h.state_mut().apply_edit(
         &egui::Context::default(),
-        pdfcraft_engine::Edit::EditAttachmentDescription { key: "notes.txt".into(), description: Some("Changed elsewhere".into()) }
+        rpdf_engine::Edit::EditAttachmentDescription { key: "notes.txt".into(), description: Some("Changed elsewhere".into()) }
     ));
     h.get_by_label("OK").click();
     h.run_steps(3);
@@ -231,7 +231,7 @@ fn editing_the_document_while_description_dialog_is_open_discards_its_stale_draf
 /// Where the attachment named `label` shows in the panel: the lowest text with that name, below
 /// a tab of the same name once the attachment is open. The row's accessible name is its name
 /// followed by its details.
-fn row_name(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Pos2 {
+fn row_name(h: &Harness<'static, RpdfApp>, label: &str) -> egui::Pos2 {
     let row = h.get_by(|node| {
         node.role() == egui::accesskit::Role::ListItem && node.label().is_some_and(|text| text.starts_with(label)) && !node.is_hidden()
     });

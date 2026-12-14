@@ -7,8 +7,8 @@
 //! subsets of one font), the size the text is shown at, and whether it is bold and italic.
 //! Lines are taken in reading order down each page: top to bottom, then left to right.
 
-use pdfcraft_cos::Document;
-use pdfcraft_organize::OutlineEntry;
+use rpdf_cos::Document;
+use rpdf_organize::OutlineEntry;
 
 /// How a line of text looks.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,13 +115,13 @@ pub(crate) fn lines(doc: &Document) -> Vec<Line> {
 /// [`lines`], and how many pages' text was read: a page whose text can't be read (its content
 /// past the page's decode allowance, say) is skipped and not counted.
 pub(crate) fn read_lines(doc: &Document) -> (Vec<Line>, usize) {
-    let pages = pdfcraft_organize::page_count(doc).unwrap_or(0).min(MAX_PAGES);
-    let rotations = pdfcraft_organize::page_rotations(doc).unwrap_or_default();
+    let pages = rpdf_organize::page_count(doc).unwrap_or(0).min(MAX_PAGES);
+    let rotations = rpdf_organize::page_rotations(doc).unwrap_or_default();
     let mut out = Vec::new();
     let mut read = 0usize;
     for page in 0..pages {
         let rotation = rotations.get(page).copied().unwrap_or(0);
-        let Ok(found) = pdfcraft_edit::text_lines(doc, page) else { continue };
+        let Ok(found) = rpdf_edit::text_lines(doc, page) else { continue };
         read = read.saturating_add(1);
         let mut on_page: Vec<Line> = found
             .into_iter()

@@ -2,7 +2,7 @@
 //! about and shortcut lists.
 
 use cpui::Ui;
-use pdfcraft_engine::{DocId, Edit, commands};
+use rpdf_engine::{DocId, Edit, commands};
 
 use crate::app::Shell;
 use crate::files;
@@ -180,7 +180,7 @@ fn about(ui: &mut Ui<'_>) {
     ui.column().w(360.0).gap(6.0).children(|ui| {
         ui.text(fill("rpdf {}", &[&env!("CARGO_PKG_VERSION")]));
         ui.text(tr("A PDF reader and editor whose interface is drawn on the CPU.")).muted();
-        ui.text(tr("The interface uses cpui; pages are rasterized on the CPU by the PdfCraft engine.")).muted();
+        ui.text(tr("The interface uses cpui; pages are rasterized on the CPU by the rpdf engine.")).muted();
     });
 }
 

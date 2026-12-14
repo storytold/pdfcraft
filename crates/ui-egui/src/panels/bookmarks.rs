@@ -1,5 +1,5 @@
 use super::right::PanelResult;
-use super::{Nav, PdfCraftApp};
+use super::{Nav, RpdfApp};
 use craft::behavior::IconId;
 use craft::behavior::{DisplayOrder, GesturePhase, ItemSource, Mixed, Selection};
 use craft::keymap::CommandRef;
@@ -12,7 +12,7 @@ use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
-use pdfcraft_render::OutlineItem;
+use rpdf_render::OutlineItem;
 
 /// What the user asked to do with a bookmark (applied after the panel is drawn).
 #[derive(Clone, Debug, PartialEq)]
@@ -52,17 +52,17 @@ pub enum BmAction {
 const MAX_DEPTH: usize = 256;
 
 /// The id of a document's bookmark list, so a new bookmark's rename can be requested from outside the panel.
-pub(crate) fn list_id(doc: pdfcraft_engine::DocId) -> egui::Id {
+pub(crate) fn list_id(doc: rpdf_engine::DocId) -> egui::Id {
     egui::Id::unique(("bookmark-list", doc.0))
 }
 
 /// Asks the bookmark list of `doc` to open the rename editor on the bookmark at `path`.
-pub(crate) fn start_rename(ctx: &egui::Context, doc: pdfcraft_engine::DocId, path: &[usize]) {
+pub(crate) fn start_rename(ctx: &egui::Context, doc: rpdf_engine::DocId, path: &[usize]) {
     request_rename(ctx, list_id(doc), &path.to_vec());
 }
 
 /// The Bookmark options menu rows.
-pub(super) fn options_menu(_app: &PdfCraftApp) -> Vec<PanelRow> {
+pub(super) fn options_menu(_app: &RpdfApp) -> Vec<PanelRow> {
     [
         "bookmark.from_structure",
         "bookmark.from_text_styles",
@@ -77,7 +77,7 @@ pub(super) fn options_menu(_app: &PdfCraftApp) -> Vec<PanelRow> {
 }
 
 /// The header's New bookmark button, shown while the document may be edited.
-pub(super) fn header(app: &PdfCraftApp, ui: &mut egui::Ui) {
+pub(super) fn header(app: &RpdfApp, ui: &mut egui::Ui) {
     let editable = app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|d| d.allows_assembly() && d.read_only_reason.is_none());
     if editable {
         IconButton::command(IconSpec::svg(IconId::new("bookmark-plus")), CommandRef::new("bookmark.add")).show(ui);
@@ -212,7 +212,7 @@ impl ItemSource<Vec<usize>> for Rows<'_> {}
 
 /// The Bookmarks panel body: the search field, then the outline as a tree. Navigation goes in `nav`, the actions in
 /// `bookmark`.
-pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+pub(super) fn body(app: &mut RpdfApp, ui: &mut egui::Ui) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
     let Some(doc) = app.session.get(id) else { return result };

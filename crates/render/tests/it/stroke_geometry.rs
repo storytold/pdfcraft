@@ -11,7 +11,7 @@ use hayro::hayro_interpret::{
     TransformExt, interpret_page,
 };
 use kurbo::{Affine, BezPath, Rect};
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RenderedPage, RequestKind};
+use rpdf_render::{PageRenderer, RenderConfig, RenderRequest, RenderedPage, RequestKind};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];

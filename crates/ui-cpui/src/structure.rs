@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use cpui::{Color, FileDialog, Ui};
-use pdfcraft_engine::text_style_bookmarks::{TextStyle, TextStyleUse};
-use pdfcraft_engine::{AddedText, Edit, LinkAction, LinkItem, LinkStyle, LinkZoom, mime_for_name};
-use pdfcraft_render::{Attachment, AttachmentSource, OutlineItem, PageInfo};
+use rpdf_engine::text_style_bookmarks::{TextStyle, TextStyleUse};
+use rpdf_engine::{AddedText, Edit, LinkAction, LinkItem, LinkStyle, LinkZoom, mime_for_name};
+use rpdf_render::{Attachment, AttachmentSource, OutlineItem, PageInfo};
 
 use crate::app::Shell;
 use crate::files;
@@ -1045,7 +1045,7 @@ fn attachment_bytes(shell: &Shell, index: usize) -> Result<Vec<u8>, String> {
     let Some(file) = doc.info.attachments.get(index) else {
         return Err(tr("The attachment is gone").to_string());
     };
-    pdfcraft_render::attachment_data(&doc.bytes, doc.password.as_deref(), file)
+    rpdf_render::attachment_data(&doc.bytes, doc.password.as_deref(), file)
 }
 
 // ---- the helpers --------------------------------------------------------------------------
@@ -1190,7 +1190,7 @@ fn text_rect(info: &PageInfo, left: f64, top: f64, width: f64, size: f64) -> [f6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfcraft_render::DestView;
+    use rpdf_render::DestView;
 
     fn item(title: &str, page: Option<usize>, children: Vec<OutlineItem>) -> OutlineItem {
         OutlineItem {

@@ -1,4 +1,4 @@
-# Developing PdfCraft
+# Developing rpdf
 
 Working instructions for agents and contributors are in `AGENTS.md` and `CLAUDE.md`. This page
 collects what the desktop app reads from its environment and where it writes its diagnostics.
@@ -8,8 +8,8 @@ collects what the desktop app reads from its environment and where it writes its
 When local build storage is constrained, select the opt-in `low-disk` profile explicitly:
 
 ```sh
-cargo build --profile low-disk -p pdfcraft-cli
-cargo test --profile low-disk -p pdfcraft-cos --lib
+cargo build --profile low-disk -p rpdf-cli
+cargo test --profile low-disk -p rpdf-cos --lib
 ```
 
 The profile inherits the normal development settings, including debug assertions, overflow
@@ -25,7 +25,7 @@ Cargo stores custom-profile artifacts separately under `target/low-disk`. Switch
 normal and low-disk profiles can therefore leave both sets of artifacts on disk. To remove only
 the low-disk artifacts, run `cargo clean --profile low-disk`.
 
-Building PdfCraft requires Rust 1.95 or later: the UI crate and its `egui` and `craft-ui`
+Building rpdf requires Rust 1.95 or later: the UI crate and its `egui` and `craft-ui`
 dependencies need it, and the workspace `rust-version` states the same minimum.
 
 ## Annotation tool pin
@@ -39,8 +39,8 @@ the current choice and the other valid settings.
 The existing opt-in UI control channel uses the same preference:
 
 ```sh
-pdfcraft-cli ui --control 4242 --control-token-file /path/to/token set key=comment-tool-pinned value=true
-pdfcraft-cli ui --control 4242 --control-token-file /path/to/token state
+rpdf-cli ui --control 4242 --control-token-file /path/to/token set key=comment-tool-pinned value=true
+rpdf-cli ui --control 4242 --control-token-file /path/to/token state
 ```
 
 `ui.state.comment_tool_pinned` reports the boolean. `ui.set` accepts `true` or `false` and refuses
@@ -70,23 +70,23 @@ do not contact a desktop session bus. Page and document colours retain their exi
 
 ## Logs
 
-The desktop app writes its `log` records to standard error and to `logs/pdfcraft.log` in its
-data folder: Linux and FreeBSD `~/.local/share/pdfcraft/logs/` (or
-`$XDG_DATA_HOME/pdfcraft/logs/`), macOS `~/Library/Application Support/PdfCraft/logs/`, Windows
-`%APPDATA%\PdfCraft\data\logs\`. In portable mode (a `portable.txt` file next to the executable, as
-the Windows portable zip ships) the settings folder is `PdfCraftData\` beside the executable, and
+The desktop app writes its `log` records to standard error and to `logs/rpdf.log` in its
+data folder: Linux and FreeBSD `~/.local/share/rpdf/logs/` (or
+`$XDG_DATA_HOME/rpdf/logs/`), macOS `~/Library/Application Support/rpdf/logs/`, Windows
+`%APPDATA%\rpdf\data\logs\`. In portable mode (a `portable.txt` file next to the executable, as
+the Windows portable zip ships) the settings folder is `RpdfData\` beside the executable, and
 crash recovery and new digital IDs go there too. A start from a desktop menu, Finder or the Start
 menu has no terminal, so this file is what to attach to a bug report: a failed autosave, a page that
 would not render, a render worker that could not start and the report of an internal error all land
 there.
-Each launch moves the previous log to `pdfcraft.1.log` (and that one to `pdfcraft.2.log`), so the
+Each launch moves the previous log to `rpdf.1.log` (and that one to `rpdf.2.log`), so the
 log of a run that crashed survives the next start. The file stops growing at 16 MiB. `--version`
 writes no file.
 
-By default PdfCraft's own crates (`pdfcraft*`) log at `info` and everything else at `warn`.
+By default rpdf's own crates (`rpdf*`) log at `info` and everything else at `warn`.
 `RUST_LOG` replaces that with env_logger-style directives, for example `RUST_LOG=debug`,
-`RUST_LOG=warn,pdfcraft_render=trace` or `RUST_LOG=info,wgpu_core=warn`; a directive ending in `*`
-covers every target starting with it (`pdfcraft*=debug`). The logger is
+`RUST_LOG=warn,rpdf_render=trace` or `RUST_LOG=info,wgpu_core=warn`; a directive ending in `*`
+covers every target starting with it (`rpdf*=debug`). The logger is
 `craft_platform::logs`. It never records the control-channel token or document passwords.
 
 ## GPU surface limits
@@ -97,51 +97,51 @@ default 8192-pixel extent even when the GPU supports a larger surface (#577). Th
 never exceeds the adapter's capability. A window larger than even that (restored at another
 monitor's scale, or stretched across monitors) gets a surface fitted within the limit and is drawn
 at a correspondingly lower scale instead of panicking in `Surface::configure` (vendored egui-wgpu,
-`surface_fit`; see `vendor/README.md`). On DX12, PdfCraft's Windows default, the surface is
+`surface_fit`; see `vendor/README.md`). On DX12, rpdf's Windows default, the surface is
 stretched over the window: softer, but complete and lined up with the pointer. wgpu's GL backend
 copies it unscaled into a corner of the window instead.
 
-For blurry or incorrectly scaled UI reports, attach `pdfcraft.log`. Look for the successful
+For blurry or incorrectly scaled UI reports, attach `rpdf.log`. Look for the successful
 startup `renderer:` line, which records the wgpu adapter, device type, backend and enabled texture
 limit, or the OpenGL renderer. Also look for the `drawing it at … and scaling it up` warning: it
-means PdfCraft hit the surface-size safety fallback and rendered below the physical window size, so
+means rpdf hit the surface-size safety fallback and rendered below the physical window size, so
 softness is expected.
 
 ## Renderer fallback
 
-PdfCraft draws with wgpu, and starts again with eframe's own OpenGL renderer (glow) when wgpu fails
+rpdf draws with wgpu, and starts again with eframe's own OpenGL renderer (glow) when wgpu fails
 before the app is created: no adapter, no device, or a window surface the device can't configure.
 The last of these was a panic, not an error, because wgpu's default error handler panics and
 eframe configures the surface before any app code runs; a 2015 Intel GPU whose driver timed out in
-`Surface::configure` on wgpu's GL backend closed PdfCraft at launch (#519). Vendored egui-wgpu
+`Surface::configure` on wgpu's GL backend closed rpdf at launch (#519). Vendored egui-wgpu
 configures a new window's surface inside `winit::catch_errors` and returns a validation,
 out-of-memory or internal error as `WgpuError::ConfigureSurface` (see `vendor/README.md`). Still a
 panic, as upstream: an error in a later reconfigure (resizing, a lost surface); a device lost
 during that first configure (wgpu reports it only to a callback, so the first frame panics, after
 the app has started); and a window shown at zero size, which is first configured on resize. If
-OpenGL can't start either, PdfCraft exits with both errors in the log. The fallback is logged at
+OpenGL can't start either, rpdf exits with both errors in the log. The fallback is logged at
 `error`, with the wgpu error. Renderer resource creation now uses the same scopes and returns
 `WgpuError::CreateRenderer` before the app is created, so a rejected `egui_pipeline` can also
 reach this retry instead of the uncaptured-error panic handler. This does not fix the failing
-driver's shader compilation, and explicit `PDFCRAFT_RENDERER=wgpu` still disables the retry.
-`PDFCRAFT_RENDERER` skips it or chooses OpenGL from the start.
+driver's shader compilation, and explicit `RPDF_RENDERER=wgpu` still disables the retry.
+`RPDF_RENDERER` skips it or chooses OpenGL from the start.
 
 ## Back up or recover preferences on Windows
 
-Close PdfCraft before copying its settings. For an installed copy, paste `%APPDATA%\PdfCraft` into File Explorer and back up `config.toml`. For a portable copy, back up `PdfCraftData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen PdfCraft. Settings may contain recent paths, comment authors and other personal information.
+Close rpdf before copying its settings. For an installed copy, paste `%APPDATA%\rpdf` into File Explorer and back up `config.toml`. For a portable copy, back up `RpdfData\config.toml` beside the executable. To restore a backup, keep a copy of the current file, put the backup in the same folder, and reopen rpdf. Settings may contain recent paths, comment authors and other personal information.
 
-To recover a 0.22 setup after preferences reset in 0.23.0, first close the app and make a backup of the current `config.toml`. In an installed copy, check for the old `%APPDATA%\PdfCraft\data\app.ron`. In a portable copy, check `PdfCraftData\app.ron`. Keep a backup of this file too. Move the current `config.toml` to a backup name and open PdfCraft 0.23.1. It imports the older profile if its PdfCraft settings are still present. To return to settings you already changed in 0.23, close PdfCraft and restore your backed-up `config.toml`.
+To recover a 0.22 setup after preferences reset in 0.23.0, first close the app and make a backup of the current `config.toml`. In an installed copy, check for the old `%APPDATA%\rpdf\data\app.ron`. In a portable copy, check `RpdfData\app.ron`. Keep a backup of this file too. Move the current `config.toml` to a backup name and open rpdf 0.23.1. It imports the older profile if its rpdf settings are still present. To return to settings you already changed in 0.23, close rpdf and restore your backed-up `config.toml`.
 
 ## Preferences
 
-Linux and FreeBSD store `app.ron` in `$XDG_CONFIG_HOME/pdfcraft/`, or
-`~/.config/pdfcraft/` when that variable is unset, empty or relative. This follows the
+Linux and FreeBSD store `app.ron` in `$XDG_CONFIG_HOME/rpdf/`, or
+`~/.config/rpdf/` when that variable is unset, empty or relative. This follows the
 [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/).
 On first launch after upgrading, existing `app.ron` preferences are copied from the old
 data folder without replacing an existing configuration file. The old copy is retained;
 logs, crash recovery and digital IDs stay in their data locations. If migration fails,
 the app logs the failure and continues using the original preferences folder.
-The existing PrintCraft-to-PdfCraft migration runs first. macOS, Windows and portable
+The existing PrintCraft-to-rpdf migration runs first. macOS, Windows and portable
 copies retain their current preferences locations.
 
 Preferences ▸ Documents and view ▸ **Show form field reminder** controls the ordinary
@@ -154,7 +154,7 @@ Secured forms retain their combined form/security notice and field-highlighting 
 either reminder preference. Closing that security notice dismisses it only for the current view.
 
 The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|off`; the same
-option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
+option is available as `rpdf --form-reminder off`. `ui.state.show_form_field_reminder`
 reports the persistent choice even with no document open.
 
 ## Environment variables
@@ -163,20 +163,20 @@ reports the persistent choice even with no document open.
 |---|---|
 | `RUST_LOG` | Log levels for standard error and the log file (see [Logs](#logs)) |
 | `RUST_BACKTRACE` | `1` adds a backtrace to the report of an internal error |
-| `XDG_CONFIG_HOME` | Linux/FreeBSD: absolute configuration base for `pdfcraft/app.ron`; defaults to `~/.config` |
+| `XDG_CONFIG_HOME` | Linux/FreeBSD: absolute configuration base for `rpdf/app.ron`; defaults to `~/.config` |
 | `XDG_DATA_HOME` | Linux/FreeBSD: base of the log folder and crash recovery; previous preferences are migrated from here |
-| `WGPU_POWER_PREF` | GPU choice; by default PdfCraft draws on the GPU the Wayland compositor draws with (it says so through linux-dmabuf feedback), else the GPU that drives the primary display (Windows) or the built-in panel (Linux), else the low-power (integrated) GPU. The log says which one was chosen |
+| `WGPU_POWER_PREF` | GPU choice; by default rpdf draws on the GPU the Wayland compositor draws with (it says so through linux-dmabuf feedback), else the GPU that drives the primary display (Windows) or the built-in panel (Linux), else the low-power (integrated) GPU. The log says which one was chosen |
 | `WGPU_BACKEND` | Graphics backend; by default Windows uses Direct3D 12, falling back to OpenGL |
-| `WGPU_DX12_PRESENTATION_SYSTEM` | Windows, Direct3D 12: `hwnd` presents through a swap chain on the window itself, which Windows stretches while the window is resized (#2738); unset or `visual`, PdfCraft presents through a DirectComposition visual |
-| `WGPU_VALIDATION_INDIRECT_CALL` | `1` turns wgpu's check of indirect draw arguments back on. PdfCraft draws nothing indirectly and turns it off, since the compute shader the check needs fails to compile on some drivers (Metal on an Intel Iris Pro), which lost the device at start-up |
-| `PDFCRAFT_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start (see [Renderer fallback](#renderer-fallback)) |
-| `PDFCRAFT_TITLEBAR` | Linux: `app` draws PdfCraft's own title bar (window buttons in the tab strip, in the order of GNOME's `button-layout`, and resize edges); `system` keeps the frame winit or the desktop draws; unset, PdfCraft draws its own when the Wayland compositor draws no frames (GNOME), and leaves it to the desktop otherwise (KDE, Sway, Hyprland, X11). Where PdfCraft draws it, Preferences ▸ Use system title bar switches back to winit's frame without a restart; `system` also hides that option |
-| `PDFCRAFT_BUILD_LABEL` | Build time: a label for a local or patched build (letters, digits, inner dots), shown after the version in `--version`, About and the log (`0.7.1 (titlebar)`). `packaging/linux/package.sh` also puts it in the file names and the .rpm/.deb release (`1.titlebar`), which upgrades over the release of the same version |
-| `PDFCRAFT_BUILD_SHA` | Build time: the commit the build was made from. The app crates read it (`option_env!`, so the engine isn't rebuilt per commit); it is shown, cut to 8 characters, in About ▸ Copy version info. The macOS Info.plist records it as `PdfCraftBuildCommit`: `packaging/macos/package.sh` writes it (`unknown` when the variable is empty, for example in a source tarball where `git rev-parse` fails), and nightly bundles get it from `packaging/macos/nightly.sh` through `nightly_plist.py`. Session health and the nightly source checks use it for nightly builds only. Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows) |
-| `PDFCRAFT_BUILD_DATE` | Build time: the UTC build date (`YYYY-MM-DD`), read by the app crates (`option_env!`) and shown as `built <date>` in About ▸ Copy version info. It also goes into the Linux and FreeBSD package metadata (`@DATE@` in `packaging/linux/package.sh` and `packaging/freebsd/package.sh`), and nightlies require it to match the version (`packaging/nightly-common.sh`, `packaging/windows/nightly.ps1`). Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows). The release Flatpak (`packaging/linux/flatpak-bundle.sh`, `flatpak-oci.sh`) repackages the `package.sh` tarball, so it carries both values. The from-source manifest (`packaging/linux/flatpak/ai.storyteller.pdfcraft.yml`) is an exception: it sets neither variable (its metainfo date comes from its own `date -u`), so a Flatpak built from it shows no commit or date in About |
+| `WGPU_DX12_PRESENTATION_SYSTEM` | Windows, Direct3D 12: `hwnd` presents through a swap chain on the window itself, which Windows stretches while the window is resized (#2738); unset or `visual`, rpdf presents through a DirectComposition visual |
+| `WGPU_VALIDATION_INDIRECT_CALL` | `1` turns wgpu's check of indirect draw arguments back on. rpdf draws nothing indirectly and turns it off, since the compute shader the check needs fails to compile on some drivers (Metal on an Intel Iris Pro), which lost the device at start-up |
+| `RPDF_RENDERER` | `gl` starts with OpenGL (glow) and never loads wgpu; `wgpu` reports a wgpu failure instead of retrying with OpenGL; unset, wgpu is retried with OpenGL when it can't start (see [Renderer fallback](#renderer-fallback)) |
+| `RPDF_TITLEBAR` | Linux: `app` draws rpdf's own title bar (window buttons in the tab strip, in the order of GNOME's `button-layout`, and resize edges); `system` keeps the frame winit or the desktop draws; unset, rpdf draws its own when the Wayland compositor draws no frames (GNOME), and leaves it to the desktop otherwise (KDE, Sway, Hyprland, X11). Where rpdf draws it, Preferences ▸ Use system title bar switches back to winit's frame without a restart; `system` also hides that option |
+| `RPDF_BUILD_LABEL` | Build time: a label for a local or patched build (letters, digits, inner dots), shown after the version in `--version`, About and the log (`0.7.1 (titlebar)`). `packaging/linux/package.sh` also puts it in the file names and the .rpm/.deb release (`1.titlebar`), which upgrades over the release of the same version |
+| `RPDF_BUILD_SHA` | Build time: the commit the build was made from. The app crates read it (`option_env!`, so the engine isn't rebuilt per commit); it is shown, cut to 8 characters, in About ▸ Copy version info. The macOS Info.plist records it as `RpdfBuildCommit`: `packaging/macos/package.sh` writes it (`unknown` when the variable is empty, for example in a source tarball where `git rev-parse` fails), and nightly bundles get it from `packaging/macos/nightly.sh` through `nightly_plist.py`. Session health and the nightly source checks use it for nightly builds only. Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows) |
+| `RPDF_BUILD_DATE` | Build time: the UTC build date (`YYYY-MM-DD`), read by the app crates (`option_env!`) and shown as `built <date>` in About ▸ Copy version info. It also goes into the Linux and FreeBSD package metadata (`@DATE@` in `packaging/linux/package.sh` and `packaging/freebsd/package.sh`), and nightlies require it to match the version (`packaging/nightly-common.sh`, `packaging/windows/nightly.ps1`). Set by the packaging scripts (`packaging/env.sh`, and `packaging/windows/package.ps1` on Windows). The release Flatpak (`packaging/linux/flatpak-bundle.sh`, `flatpak-oci.sh`) repackages the `package.sh` tarball, so it carries both values. The from-source manifest (`packaging/linux/flatpak/ai.storyteller.rpdf.yml`) is an exception: it sets neither variable (its metainfo date comes from its own `date -u`), so a Flatpak built from it shows no commit or date in About |
 | `CRAFT_FONTS_DIR` | Build time: a [craft-fonts](https://github.com/storytold/craft-fonts) checkout to embed (Japanese fonts) |
 | `CRAFT_I18N_DIR` | Build time: a [craft-i18n](https://github.com/storytold/craft-i18n) checkout, at the commit in `craft-i18n.rev`, whose catalogs the build embeds. Unset, the build is English only; `CRAFT_I18N_REQUIRED=1` makes that an error (see [localization](localization.md)) |
-| `PDFCRAFT_SYSTEM_FONTS` | `0` disables installed-font fallback for both interface text and non-embedded CJK page text in the desktop viewer, Combine thumbnails and accessibility figure previews (`cargo xtask screenshots` sets it). Document fallback is display-only: exports, printing, OCR and automation retain the bundled-font path. |
+| `RPDF_SYSTEM_FONTS` | `0` disables installed-font fallback for both interface text and non-embedded CJK page text in the desktop viewer, Combine thumbnails and accessibility figure previews (`cargo xtask screenshots` sets it). Document fallback is display-only: exports, printing, OCR and automation retain the bundled-font path. |
 | `FONTCONFIG_FILE` | On Linux/Unix, the Fontconfig configuration file used to discover installed UI fallback fonts (default: `/etc/fonts/fonts.conf`); relative filenames are resolved under `FONTCONFIG_PATH` |
 | `FONTCONFIG_PATH` | Directory for a relative `FONTCONFIG_FILE` (default: `/etc/fonts`; the first entry of a search path is used) |
 
@@ -195,7 +195,7 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
 ## Fonts and attribution
 
 - `CRAFT_FONTS_DIR=<craft-fonts checkout> cargo build` makes `crates/fonts/build.rs` embed the
-  craft-fonts faces as `pdfcraft_fonts::CRAFT_FONTS`. Without it PdfCraft builds, tests and runs, but
+  craft-fonts faces as `rpdf_fonts::CRAFT_FONTS`. Without it rpdf builds, tests and runs, but
   has no Japanese face: Japanese UI text shows replacement boxes and writing Japanese into a PDF
   returns an error. Release builds set it (`.github/workflows/release.yml`), and `ATTRIBUTION.toml`
   lists it as a `[[build_input]]`. Code that uses `CRAFT_FONTS` works when it is empty.
@@ -204,7 +204,7 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
   collection that a PDF does not embed with an installed face, on screen only
   (`crates/render/src/system_font.rs`; `RenderConfig::system_fonts` is off by default and set by
   `RenderConfig::on_screen`). Neither font is embedded, shipped, committed or copied, and nothing drawn
-  with them is saved or printed. `PDFCRAFT_SYSTEM_FONTS=0` turns both off; `cargo xtask screenshots`
+  with them is saved or printed. `RPDF_SYSTEM_FONTS=0` turns both off; `cargo xtask screenshots`
   sets it.
 - `cargo xtask assets` fails when an asset file has no `ATTRIBUTION.toml` entry, an entry's hash is
   missing or wrong, a licence is not on the allowlist or its file is missing, or an image, icon or font
@@ -212,4 +212,4 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
   closed list in `xtask/src/assets.rs` (`adobe_data = true`). `cargo xtask demo-pdf` fails if the PDF
   embeds a font that is not an `ATTRIBUTION.toml` entry.
 - The ArtCraft name, wordmark and logos in `docs/brand/` are trademarks of the ArtCraft Team, not open
-  source (terms in `docs/brand/LICENSE-brand.txt`); they stay in PdfCraft, unmodified.
+  source (terms in `docs/brand/LICENSE-brand.txt`); they stay in rpdf, unmodified.

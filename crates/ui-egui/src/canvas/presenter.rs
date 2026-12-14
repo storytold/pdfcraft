@@ -18,8 +18,8 @@ use craft::ui::canvas::ToolKey;
 use craft::ui::primitives::textures::{CachedTexture, TextureState};
 use craft::ui::runtime::frame::request_repaint_after;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, pos2};
-use pdfcraft_render::transition::{self, Effect, Piece};
-use pdfcraft_render::{DocInfo, PageTransition};
+use rpdf_render::transition::{self, Effect, Piece};
+use rpdf_render::{DocInfo, PageTransition};
 
 /// Seconds the pointer stays still before full screen hides it.
 pub(crate) const HIDE_POINTER_AFTER: f64 = 3.0;
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn only_a_visible_effect_with_a_length_plays() {
-        use pdfcraft_render::TransitionStyle;
+        use rpdf_render::TransitionStyle;
         let t = |style, duration| PageTransition {
             page: 1,
             style,

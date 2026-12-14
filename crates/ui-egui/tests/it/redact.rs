@@ -9,9 +9,9 @@ use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::{PdfCraftApp, SaveTarget};
+use rpdf_ui_egui::{RpdfApp, SaveTarget};
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -28,7 +28,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// The app with the file at `path` open, whose file pickers answer from `files`: a Save writes into
 /// `files` (read back with `files.file(..)`), not to disk.
-fn harness_on_file(path: String, files: Arc<ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+fn harness_on_file(path: String, files: Arc<ScriptedFiles>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -50,17 +50,17 @@ fn pick(files: &ScriptedFiles, path: &std::path::Path) {
 }
 
 /// The text of the newest notice card the main window shows.
-fn latest_notice(h: &Harness<'static, PdfCraftApp>) -> String {
+fn latest_notice(h: &Harness<'static, RpdfApp>) -> String {
     crate::support::shown_notice(h).unwrap_or_default()
 }
 
-fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, RpdfApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
-fn marks(h: &Harness<'static, PdfCraftApp>) -> usize {
+fn marks(h: &Harness<'static, RpdfApp>) -> usize {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().redaction_marks()
 }
@@ -115,7 +115,7 @@ fn marking_applying_and_clearing() {
 /// it in place again.
 #[test]
 fn saving_after_applying_redactions_asks_where() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-save-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -154,7 +154,7 @@ fn saving_after_applying_redactions_asks_where() {
 /// where, so the restored content is not written over the copy. Redo makes Save write in place.
 #[test]
 fn undoing_saved_redactions_does_not_save_over_the_redacted_copy() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-saved-undo-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-saved-undo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -207,7 +207,7 @@ fn undoing_saved_redactions_does_not_save_over_the_redacted_copy() {
 /// step do not bring Save in place back over the `_Redacted` copy.
 #[test]
 fn redoing_a_new_apply_after_undoing_saved_redactions_still_asks_where() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-branch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-branch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -257,7 +257,7 @@ fn redoing_a_new_apply_after_undoing_saved_redactions_still_asks_where() {
 /// Save ask where, so a host does not write the restored content over the redacted copy.
 #[test]
 fn undoing_delivered_redactions_asks_where() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-delivered-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-delivered-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -302,7 +302,7 @@ fn undoing_delivered_redactions_asks_where() {
 /// build keeps the steps counted for the `_Redacted` name.
 #[test]
 fn delivered_redactions_save_in_place() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-delivered-save-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-delivered-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -336,7 +336,7 @@ fn delivered_redactions_save_in_place() {
     assert!(h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save writes in place after the step is delivered");
     let saved = std::fs::read(&original).unwrap();
     assert_ne!(saved.as_slice(), include_bytes!("../data/form.pdf").as_slice(), "the original path now holds the redacted PDF");
-    let mut session = pdfcraft_engine::Session::new();
+    let mut session = rpdf_engine::Session::new();
     let id = session.open("contract.pdf", None, Arc::new(saved), None).unwrap();
     let reopened = session.get(id).unwrap();
     assert_eq!(reopened.info.pages.len(), page_count);
@@ -348,7 +348,7 @@ fn delivered_redactions_save_in_place() {
 /// restored content is not written to the redacted copy the dialog proposed.
 #[test]
 fn undoing_saved_redactions_while_the_save_dialog_is_open_asks_again() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-dialog-undo-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-dialog-undo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -357,7 +357,7 @@ fn undoing_saved_redactions_while_the_save_dialog_is_open_asks_again() {
     // Picks stay open until answered: the Save dialog is on screen while Undo runs.
     let files = Arc::new(ScriptedFiles::held());
     let mut h = harness_on_file(path, files.clone());
-    let apply = |h: &mut Harness<'static, PdfCraftApp>| {
+    let apply = |h: &mut Harness<'static, RpdfApp>| {
         h.execute("redact.pages");
         h.run_steps(2);
         h.get_by_label("OK").click();
@@ -399,7 +399,7 @@ fn undoing_saved_redactions_while_the_save_dialog_is_open_asks_again() {
 /// makes Save ask again, so the unredacted content is not saved under that name.
 #[test]
 fn undoing_apply_redactions_while_the_save_dialog_is_open_asks_again() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-dialog-unapply-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-dialog-unapply-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -436,7 +436,7 @@ fn undoing_apply_redactions_while_the_save_dialog_is_open_asks_again() {
 /// Undo of Apply redactions brings back Save in place; Redo makes Save ask where again.
 #[test]
 fn undoing_apply_redactions_saves_in_place_again() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-undo-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-undo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -488,7 +488,7 @@ fn undoing_apply_redactions_saves_in_place_again() {
 /// File ▸ Revert discards the applied redactions, so Save writes the opened file in place again.
 #[test]
 fn reverting_after_apply_redactions_saves_in_place_again() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-redacted-revert-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-redacted-revert-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let original = dir.join("contract.pdf");
@@ -551,10 +551,10 @@ fn redaction_codes_become_the_overlay_text() {
     h.run_steps(2);
     let prefs = &h.state().redact_prefs;
     assert_eq!(prefs.overlay_text(), "(b)(6), (b)(7)(C)", "codes in the set's order");
-    let pdfcraft_engine::Edit::AddAnnotation(a) = prefs.mark(0, vec![pdfcraft_engine::rect_quad([10.0, 10.0, 50.0, 30.0])], "T") else {
+    let rpdf_engine::Edit::AddAnnotation(a) = prefs.mark(0, vec![rpdf_engine::rect_quad([10.0, 10.0, 50.0, 30.0])], "T") else {
         panic!("a mark adds an annotation")
     };
-    assert!(matches!(a.shape, pdfcraft_engine::Shape::Redact { ref overlay, .. } if overlay == "(b)(6), (b)(7)(C)"));
+    assert!(matches!(a.shape, rpdf_engine::Shape::Redact { ref overlay, .. } if overlay == "(b)(6), (b)(7)(C)"));
     h.state_mut().redact_prefs.use_code = false;
     assert_eq!(h.state().redact_prefs.overlay_text(), "CONFIDENTIAL", "custom text is kept while codes are used");
 }
@@ -570,10 +570,10 @@ fn redaction_properties_survive_a_restart() {
         p.fill = None;
         p.use_overlay = true;
         p.use_code = true;
-        p.code_set = pdfcraft_engine::REDACTION_CODE_SETS[0];
+        p.code_set = rpdf_engine::REDACTION_CODE_SETS[0];
         p.codes = vec!["(b)(6)", "(b)(7)(C)"];
         p.overlay = "CONFIDENTIAL".into();
-        p.look.font = pdfcraft_engine::OverlayFont::Courier;
+        p.look.font = rpdf_engine::OverlayFont::Courier;
         p.look.size = 12.0;
         p.look.color = [0.0, 0.0, 1.0];
         p.look.align = 2;
@@ -596,11 +596,11 @@ fn redaction_properties_survive_a_restart() {
     assert_eq!(p.fill, None, "no colour is a saved choice, not a missing one");
     assert_eq!(p.overlay_text(), "(b)(6), (b)(7)(C)");
     assert_eq!(p.overlay, "CONFIDENTIAL");
-    assert_eq!(p.look.font, pdfcraft_engine::OverlayFont::Courier);
+    assert_eq!(p.look.font, rpdf_engine::OverlayFont::Courier);
     assert_eq!((p.look.size, p.look.color, p.look.align, p.look.repeat), (12.0, [0.0, 0.0, 1.0], 2, true));
     assert_eq!((p.outline, p.hover_fill, p.opacity), ([0.0, 0.5, 0.0], [1.0, 1.0, 0.0], 0.4));
     // The next mark takes the outline and opacity.
-    let pdfcraft_engine::Edit::AddAnnotation(a) = p.mark(0, vec![pdfcraft_engine::rect_quad([10.0, 10.0, 50.0, 30.0])], "T") else {
+    let rpdf_engine::Edit::AddAnnotation(a) = p.mark(0, vec![rpdf_engine::rect_quad([10.0, 10.0, 50.0, 30.0])], "T") else {
         panic!("a mark adds an annotation")
     };
     assert_eq!((a.style.color, a.style.opacity, a.style.fill), ([0.0, 0.5, 0.0], 0.4, None));
@@ -608,16 +608,16 @@ fn redaction_properties_survive_a_restart() {
     // dropped, the rest kept.
     let mut odd = crate::control::new_app();
     odd.apply_settings(
-        &pdfcraft_ui_egui::settings::import_json(
+        &rpdf_ui_egui::settings::import_json(
             r#"{"redact_prefs":{"outline":[2,0,0],"opacity":0.7,"code_set":"nope","codes":["(b)(6)","bogus"],"use_overlay":true,"use_code":true,"size":500,"align":3}}"#,
         )
         .0,
     );
     let p = &odd.redact_prefs;
     assert_eq!((p.outline, p.opacity), ([0.89, 0.13, 0.13], 0.7));
-    assert_eq!(p.code_set.id, pdfcraft_engine::REDACTION_CODE_SETS[0].id);
+    assert_eq!(p.code_set.id, rpdf_engine::REDACTION_CODE_SETS[0].id);
     assert_eq!(p.overlay_text(), "(b)(6)");
-    let look = pdfcraft_engine::OverlayLook::default();
+    let look = rpdf_engine::OverlayLook::default();
     assert_eq!((p.look.size, p.look.align), (look.size, look.align), "an out-of-range size and alignment keep the defaults");
 }
 
@@ -659,7 +659,7 @@ fn redaction_properties_for_this_run_only_and_cancel() {
 
 #[test]
 fn redacting_an_imported_word_list() {
-    let memo = pdfcraft_engine::Session::new().create_from_text("memo", "Call Ada today\nAda is private\nPublic line").unwrap().to_vec();
+    let memo = rpdf_engine::Session::new().create_from_text("memo", "Call Ada today\nAda is private\nPublic line").unwrap().to_vec();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -675,9 +675,9 @@ fn redacting_an_imported_word_list() {
     h.get_by_label("Multiple words or phrases");
     let list = b"  Ada \n\nprivate\nAda\nabsent\n".to_vec();
     let ctx_h = h.ctx.clone();
-    h.state_mut().use_files(&ctx_h, pdfcraft_ui_egui::FilePurpose::RedactWords, vec![("names.txt".into(), list)]);
+    h.state_mut().use_files(&ctx_h, rpdf_ui_egui::FilePurpose::RedactWords, vec![("names.txt".into(), list)]);
     let d = &h.state().redact_search;
-    assert_eq!((d.mode, d.words.as_str()), (pdfcraft_ui_egui::RedactSearchMode::Words, "Ada\nprivate\nabsent"));
+    assert_eq!((d.mode, d.words.as_str()), (rpdf_ui_egui::RedactSearchMode::Words, "Ada\nprivate\nabsent"));
     h.run_steps(2);
     h.get_by_label("3 word(s) or phrase(s)");
     h.get_by_label("Mark all").click();
@@ -685,13 +685,13 @@ fn redacting_an_imported_word_list() {
     assert_eq!((marks(&h), h.state().redact_search.found), (3, Some(3)));
     let too_big = vec![b'a'; 2 << 20];
     let ctx_h = h.ctx.clone();
-    h.state_mut().use_files(&ctx_h, pdfcraft_ui_egui::FilePurpose::RedactWords, vec![("huge.txt".into(), too_big)]);
+    h.state_mut().use_files(&ctx_h, rpdf_ui_egui::FilePurpose::RedactWords, vec![("huge.txt".into(), too_big)]);
     assert_eq!(h.state().redact_search.words, "Ada\nprivate\nabsent", "an oversized list changes nothing");
 }
 
 #[test]
 fn redaction_search_can_match_case_and_whole_words() {
-    let memo = pdfcraft_engine::Session::new().create_from_text("memo", "Ada ada Adaline\nAda beta betamax").unwrap().to_vec();
+    let memo = rpdf_engine::Session::new().create_from_text("memo", "Ada ada Adaline\nAda beta betamax").unwrap().to_vec();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -722,7 +722,7 @@ fn removing_hidden_information_and_sanitizing() {
     h.get_by_role_and_label(Role::Dialog, "Remove hidden information");
     {
         let d = h.state().hidden_draft.as_ref().unwrap();
-        let fields = d.found.iter().find(|f| f.0 == pdfcraft_engine::Hidden::FormFields).unwrap();
+        let fields = d.found.iter().find(|f| f.0 == rpdf_engine::Hidden::FormFields).unwrap();
         assert_eq!((fields.1, fields.2), (5, true), "five fields, checked");
     }
     h.get_by_label("Remove").click();

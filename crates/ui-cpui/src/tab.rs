@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use cpui::Bitmap;
-use pdfcraft_engine::{DocId, Document};
+use rpdf_engine::{DocId, Document};
 
 use crate::find::Find;
 use crate::render_cache::RenderCache;

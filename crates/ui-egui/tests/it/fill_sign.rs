@@ -8,9 +8,9 @@ use craft::review::ui::signature::SignaturePadDialog;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_ui_egui::fill_sign::FillTool;
-use pdfcraft_ui_egui::settings::import_json;
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool, SaveTarget};
+use rpdf_ui_egui::fill_sign::FillTool;
+use rpdf_ui_egui::settings::import_json;
+use rpdf_ui_egui::{QuickTool, RpdfApp, SaveTarget};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -22,26 +22,26 @@ trailer << /Root 1 0 R >>
 use crate::gpu;
 use crate::support::AppHarness as _;
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     harness_bytes(FIXTURE)
 }
 
-fn harness_bytes(fixture: &[u8]) -> Harness<'static, PdfCraftApp> {
+fn harness_bytes(fixture: &[u8]) -> Harness<'static, RpdfApp> {
     harness_on(fixture, None, None)
 }
 
 /// [`harness`] on a host whose file pickers answer from `files`: queue the answer before the click that asks.
-fn harness_with_files(files: &Arc<ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+fn harness_with_files(files: &Arc<ScriptedFiles>) -> Harness<'static, RpdfApp> {
     harness_on(FIXTURE, Some(files.clone()), None)
 }
 
 /// [`harness`] whose document came from `out` on a host that keeps what is written in `files`: a save writes
 /// `out` there without a picker, and the test reads it back with `files.file(out)`.
-fn harness_saving(files: &Arc<ScriptedFiles>, out: &std::path::Path) -> Harness<'static, PdfCraftApp> {
+fn harness_saving(files: &Arc<ScriptedFiles>, out: &std::path::Path) -> Harness<'static, RpdfApp> {
     harness_on(FIXTURE, Some(files.clone()), Some(out.to_string_lossy().into_owned()))
 }
 
-fn harness_on(fixture: &[u8], files: Option<Arc<ScriptedFiles>>, path: Option<String>) -> Harness<'static, PdfCraftApp> {
+fn harness_on(fixture: &[u8], files: Option<Arc<ScriptedFiles>>, path: Option<String>) -> Harness<'static, RpdfApp> {
     let fixture = fixture.to_vec();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -62,10 +62,10 @@ fn harness_on(fixture: &[u8], files: Option<Arc<ScriptedFiles>>, path: Option<St
     h
 }
 
-fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, RpdfApp>, x: f32, y: f32) -> Pos2 {
     let s = h.state();
     let page = &s.session.get(s.views[0].id).unwrap().info.pages[0];
-    let xf = pdfcraft_ui_egui::canvas::PageXform {
+    let xf = rpdf_ui_egui::canvas::PageXform {
         rect: s.views[0].page_screen_rect(0).expect("on screen"),
         rot: s.views[0].view.rotation,
         pw: page.width,
@@ -77,10 +77,10 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
 
 /// The screen point `dx` points right and `dy` points up, as displayed, from the user-space point
 /// (`x`, `y`): unlike `at`, offsets don't turn with the page's /Rotate.
-fn shown(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32, dx: f32, dy: f32) -> Pos2 {
+fn shown(h: &Harness<'static, RpdfApp>, x: f32, y: f32, dx: f32, dy: f32) -> Pos2 {
     let s = h.state();
     let page = &s.session.get(s.views[0].id).unwrap().info.pages[0];
-    let xf = pdfcraft_ui_egui::canvas::PageXform {
+    let xf = rpdf_ui_egui::canvas::PageXform {
         rect: s.views[0].page_screen_rect(0).expect("on screen"),
         rot: s.views[0].view.rotation,
         pw: page.width,
@@ -90,7 +90,7 @@ fn shown(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32, dx: f32, dy: f32) ->
     xf.norm_to_screen((p[0] + dx) / xf.pw, (p[1] - dy) / xf.ph)
 }
 
-fn click(h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32) {
+fn click(h: &mut Harness<'static, RpdfApp>, x: f32, y: f32) {
     let p = at(h, x, y);
     h.hover_at(p);
     h.run_steps(1);
@@ -102,19 +102,19 @@ fn click(h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32) {
 
 /// The toolbar's Fill & Sign slot, named by the command of the tool it shows (`command` is that command's label). The
 /// slot's flyout mark carries the same name, inside the slot, so the slot is the first of them.
-fn fill_slot<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &'h str) -> egui_kittest::Node<'h> {
+fn fill_slot<'h>(h: &'h Harness<'static, RpdfApp>, command: &'h str) -> egui_kittest::Node<'h> {
     h.query_all_by_role_and_label(egui::accesskit::Role::Button, command).next().unwrap_or_else(|| panic!("no toolbar slot named {command:?}"))
 }
 
 /// The row of the Fill & Sign slot's flyout that runs `command` (its label).
-fn fill_flyout_row<'h>(h: &'h Harness<'static, PdfCraftApp>, command: &str) -> egui_kittest::Node<'h> {
+fn fill_flyout_row<'h>(h: &'h Harness<'static, RpdfApp>, command: &str) -> egui_kittest::Node<'h> {
     let command = command.to_owned();
     h.get_by(move |n| {
         matches!(n.role(), egui::accesskit::Role::MenuItem | egui::accesskit::Role::MenuItemRadio) && n.label().as_deref() == Some(command.as_str())
     })
 }
 
-fn items(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<String>)> {
+fn items(h: &Harness<'static, RpdfApp>) -> Vec<(String, Option<String>)> {
     let s = h.state();
     let mut v: Vec<_> = s.session.get(s.views[0].id).unwrap().info.annotations.iter().map(|a| (a.subtype.clone(), a.contents.clone())).collect();
     v.sort();
@@ -122,48 +122,48 @@ fn items(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<String>)> {
 }
 
 /// Whether the signature pad is open.
-fn pad_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn pad_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.state().dialogs.is_open::<SignaturePadDialog>()
 }
 
 /// Whether something on screen is named `label` (a name the pad's dialog and its tabs may share).
-fn shows(h: &Harness<'static, PdfCraftApp>, label: &str) -> bool {
+fn shows(h: &Harness<'static, RpdfApp>, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
 }
 
 /// Whether the pad's Apply button is enabled: the draft holds something to save.
-fn can_apply(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn can_apply(h: &Harness<'static, RpdfApp>) -> bool {
     !h.get_by_label("Apply").accesskit_node().is_disabled()
 }
 
 /// The saved settings written and read back into `app`, as a restart does.
-fn restore_from(app: &mut PdfCraftApp, saved: &PdfCraftApp) {
+fn restore_from(app: &mut RpdfApp, saved: &RpdfApp) {
     app.apply_settings(&saved.settings_snapshot());
 }
 
 /// `json`, a legacy settings text, applied to `app` as an import does.
-fn restore_json(app: &mut PdfCraftApp, json: &str) {
+fn restore_json(app: &mut RpdfApp, json: &str) {
     app.apply_settings(&import_json(json).0);
 }
 
-fn undo(h: &mut Harness<'static, PdfCraftApp>) {
+fn undo(h: &mut Harness<'static, RpdfApp>) {
     let ctx = h.ctx.clone();
     h.state_mut().undo(&ctx);
 }
 
-fn redo(h: &mut Harness<'static, PdfCraftApp>) {
+fn redo(h: &mut Harness<'static, RpdfApp>) {
     let ctx = h.ctx.clone();
     h.state_mut().redo(&ctx);
 }
 
 /// Turn the view a quarter turn clockwise.
-fn turn_view(h: &mut Harness<'static, PdfCraftApp>) {
+fn turn_view(h: &mut Harness<'static, RpdfApp>) {
     let view = &mut h.state_mut().views[0].view;
     view.rotation = (view.rotation + 90) % 360;
 }
 
 /// Page rasters arrive from the render worker independently of kittest's virtual frames.
-fn rendered_ink(h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32) -> image::RgbaImage {
+fn rendered_ink(h: &mut Harness<'static, RpdfApp>, x: f32, y: f32) -> image::RgbaImage {
     for _ in 0..50 {
         h.run_steps(2);
         let p = at(h, x, y);
@@ -185,7 +185,7 @@ fn the_line_mark_runs_across_turned_pages() {
         {
             let s = h.state_mut();
             let id = s.views[0].id;
-            s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+            s.session.apply(id, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
         }
         h.run_steps(4);
         assert!(h.execute("sign.fill.line"));
@@ -223,7 +223,7 @@ fn text_marks_and_date() {
 }
 
 /// The open type box, found by its accessible name for either input role.
-fn type_box_rect(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+fn type_box_rect(h: &Harness<'static, RpdfApp>) -> egui::Rect {
     h.get_by_label("Text to place").rect()
 }
 
@@ -327,13 +327,13 @@ fn fill_text_size_resizes_the_selected_text() {
     h.run_steps(1);
     commit_typed_text(&mut h);
     h.run_steps(3);
-    let height = |h: &Harness<'static, PdfCraftApp>| {
+    let height = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let a = s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.contents.as_deref() == Some("Resize me")).cloned().unwrap();
         a.rect[3] - a.rect[1]
     };
     let before = height(&h);
-    let set_size = |h: &mut Harness<'static, PdfCraftApp>, value: &str| {
+    let set_size = |h: &mut Harness<'static, RpdfApp>, value: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Font size").click();
         h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Font size").click();
@@ -411,7 +411,7 @@ fn dragging_the_font_size_resizes_the_selected_text_to_where_the_drag_ends() {
 }
 
 /// The font sizes of the texts `text` drawn in the last frame.
-fn drawn_sizes(h: &Harness<'static, PdfCraftApp>, text: &str) -> Vec<f32> {
+fn drawn_sizes(h: &Harness<'static, RpdfApp>, text: &str) -> Vec<f32> {
     fn walk(shape: &egui::Shape, text: &str, out: &mut Vec<f32>) {
         match shape {
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, text, out)),
@@ -471,15 +471,14 @@ fn the_toolbar_shows_and_changes_the_selected_texts_border() {
         let a = s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.contents.as_deref() == Some("Framed")).cloned().unwrap();
         (a.page, a.index)
     };
-    let props = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().comment_props(page, index).unwrap();
-    let shows = |h: &Harness<'static, PdfCraftApp>, value: &str| {
+    let props = |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().comment_props(page, index).unwrap();
+    let shows = |h: &Harness<'static, RpdfApp>, value: &str| {
         h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some(value))
     };
     h.state_mut().views[0].session.comments.select_only((page, index));
     // As Comment Properties ▸ Thickness does.
     let ctx_h = h.ctx.clone();
-    h.state_mut()
-        .apply_edit(&ctx_h, pdfcraft_engine::Edit::StyleAnnotation { page, index, color: None, opacity: None, width: Some(2.0), endings: None });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::StyleAnnotation { page, index, color: None, opacity: None, width: Some(2.0), endings: None });
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Border").click();
     h.run_steps(2);
@@ -509,7 +508,7 @@ fn the_toolbar_shows_and_changes_the_selected_texts_border() {
 /// for the selected text, and shows the selected text's own. The text stays where it was typed.
 #[test]
 fn typed_text_takes_an_oval_or_a_circle_from_the_toolbar() {
-    use pdfcraft_engine::BorderShape;
+    use rpdf_engine::BorderShape;
     let mut h = harness();
     h.execute("sign.fill.text");
     h.run_steps(2);
@@ -539,13 +538,13 @@ fn typed_text_takes_an_oval_or_a_circle_from_the_toolbar() {
         let a = s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.contents.as_deref() == Some("12")).cloned().unwrap();
         (a.page, a.index)
     };
-    let props = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().comment_props(page, index).unwrap();
+    let props = |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().comment_props(page, index).unwrap();
     assert_eq!(props(&h).border_shape, Some(BorderShape::Circle), "new text gets the circle");
     let r = h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().find(|a| a.index == index).unwrap().rect;
     assert!(((r[2] - r[0]) - (r[3] - r[1])).abs() < 0.01, "a circle's square box: {r:?}");
     // Snug around "12" at 10 pt: its box no wider than the text needs (not the 40 pt a box to type
     // into keeps), so the circle is as wide as that box, where it was 50 pt around the wider one.
-    let w = pdfcraft_engine::annot_text::text_width("12", 10.0) + 10.0;
+    let w = rpdf_engine::annot_text::text_width("12", 10.0) + 10.0;
     let across = f64::from(r[2] - r[0]);
     assert!((across - w.max(20.0)).abs() < 0.01, "the circle is {across} pt across, not {w}: {r:?}");
     // Selected, an oval from the toolbar: one undo step.
@@ -567,11 +566,11 @@ fn typed_text_takes_an_oval_or_a_circle_from_the_toolbar() {
     assert_eq!(h.state().fill_text_border_shape, BorderShape::Circle, "new text keeps the circle");
     // As Comment Properties does: the toolbar shows it.
     let ctx_h = h.ctx.clone();
-    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::BorderShapeAnnotation { page, index, shape: BorderShape::Rectangle });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::BorderShapeAnnotation { page, index, shape: BorderShape::Rectangle });
     h.run_steps(3);
     assert!(h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.value().as_deref() == Some("Rectangle")), "the selected text's own");
 
-    // The circle for new text lasts until PdfCraft quits; a saved default is read back.
+    // The circle for new text lasts until rpdf quits; a saved default is read back.
     let mut restored = crate::control::new_app();
     restore_from(&mut restored, h.state());
     assert_eq!(restored.fill_text_border_shape, BorderShape::Rectangle);
@@ -585,7 +584,7 @@ fn typed_text_takes_an_oval_or_a_circle_from_the_toolbar() {
 /// text: without one, the text's box stayed grown around a shape that isn't drawn.
 #[test]
 fn no_border_takes_the_oval_or_circle_away_too() {
-    use pdfcraft_engine::BorderShape;
+    use rpdf_engine::BorderShape;
     let mut h = harness();
     h.execute("sign.fill.text");
     h.state_mut().fill_text_border = 1.0;
@@ -600,9 +599,9 @@ fn no_border_takes_the_oval_or_circle_away_too() {
         let a = s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.contents.as_deref() == Some("12")).cloned().unwrap();
         (a.page, a.index)
     };
-    let props = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().comment_props(page, index).unwrap();
+    let props = |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().comment_props(page, index).unwrap();
     assert_eq!(props(&h).border_shape, Some(BorderShape::Circle));
-    let no_border = |h: &mut Harness<'static, PdfCraftApp>| {
+    let no_border = |h: &mut Harness<'static, RpdfApp>| {
         if h.query_all_by_role_and_label(egui::accesskit::Role::Dialog, "Border").count() == 0 {
             h.get_by_role_and_label(egui::accesskit::Role::Button, "Border").click();
             h.run_steps(2);
@@ -644,14 +643,14 @@ fn fill_text_border_frames_new_and_selected_text() {
     h.get_by_label("Border:");
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Border").click();
     h.run_steps(2);
-    let type_at = |h: &mut Harness<'static, PdfCraftApp>, y: f32| {
+    let type_at = |h: &mut Harness<'static, RpdfApp>, y: f32| {
         click(h, 50.0, y);
         h.event(egui::Event::Text("Same".into()));
         h.run_steps(1);
         commit_typed_text(h);
     };
     // The two texts, oldest first: (page, index, rect).
-    let texts = |h: &Harness<'static, PdfCraftApp>| {
+    let texts = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let mut v: Vec<_> =
@@ -685,7 +684,7 @@ fn fill_text_border_frames_new_and_selected_text() {
     assert!((width(now) - width(plain) - 4.0).abs() < 0.01, "2 pt on each side: {plain:?} {now:?}");
     assert!((plain[0] - now[0] - 2.0).abs() < 0.01 && (now[3] - plain[3] - 2.0).abs() < 0.01, "grown outwards, the text in place: {plain:?} {now:?}");
 
-    // The toolbar's border lasts until PdfCraft quits; a saved default is read back.
+    // The toolbar's border lasts until rpdf quits; a saved default is read back.
     let mut restored = crate::control::new_app();
     restore_from(&mut restored, h.state());
     assert_eq!(restored.fill_text_border, 0.0);
@@ -699,10 +698,10 @@ fn fill_text_border_frames_new_and_selected_text() {
 /// border, and keeps it across launches.
 #[test]
 fn typed_text_made_default_is_what_new_text_gets() {
-    use pdfcraft_engine::{BorderShape, Edit};
+    use rpdf_engine::{BorderShape, Edit};
     let mut h = harness();
     h.execute("sign.fill.text");
-    let type_at = |h: &mut Harness<'static, PdfCraftApp>, y: f32, text: &str| {
+    let type_at = |h: &mut Harness<'static, RpdfApp>, y: f32, text: &str| {
         click(h, 50.0, y);
         h.event(egui::Event::Text(text.into()));
         h.run_steps(1);
@@ -933,7 +932,7 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 300.0);
     let original = format!("{:?}", h.state().session.get(h.state().views[0].id).unwrap().info.annotations);
-    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().left = rpdf_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
     h.get_by_label("Use signature").click();
@@ -976,13 +975,13 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
 fn long_typed_names_fit_the_placed_signature_and_keep_every_outline() {
     let text = "Alexandria Catherine Elizabeth Montgomery-Wellington";
     let sig = SavedSig::Typed(text.into());
-    let page = pdfcraft_render::PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
-    let pdfcraft_engine::Edit::AddAnnotation(a) = pdfcraft_ui_egui::fill_sign::place(0, &page, [40.0, 200.0], &sig, false, "").unwrap() else {
+    let page = rpdf_render::PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
+    let rpdf_engine::Edit::AddAnnotation(a) = rpdf_ui_egui::fill_sign::place(0, &page, [40.0, 200.0], &sig, false, "").unwrap() else {
         panic!("expected annotation");
     };
-    let pdfcraft_engine::Shape::TypedSignature { rect, contours } = a.shape else { panic!("expected typed signature") };
+    let rpdf_engine::Shape::TypedSignature { rect, contours } = a.shape else { panic!("expected typed signature") };
     assert!((rect[2] - rect[0] - 150.0).abs() < 0.001, "long names shrink to fit: {rect:?}");
-    assert_eq!(contours.len(), pdfcraft_engine::script_outline(text).contours.len());
+    assert_eq!(contours.len(), rpdf_engine::script_outline(text).contours.len());
     assert!(contours.iter().flatten().all(|p| p.iter().all(|v| (0.0..=1.0).contains(v))), "all ink stays inside the appearance bounds");
     let mut h = harness();
     h.state_mut().signature = Some(sig.clone());
@@ -1005,7 +1004,7 @@ fn signature_file(test: &str) -> std::path::PathBuf {
 /// A 120 x 40 signature: a stroke across the middle and a block above it at the columns `mark`
 /// (the rest is transparent), so a turned or flipped picture shows.
 fn signature_file_with_mark(test: &str, mark: std::ops::Range<u32>) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("pdfcraft-signature-{test}-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rpdf-signature-{test}-{}.png", std::process::id()));
     let image = image::RgbaImage::from_fn(120, 40, |x, y| {
         if (10..110).contains(&x) && (15..25).contains(&y) || mark.contains(&x) && (5..15).contains(&y) {
             image::Rgba([20, 30, 40, 255])
@@ -1019,20 +1018,20 @@ fn signature_file_with_mark(test: &str, mark: std::ops::Range<u32>) -> std::path
 
 /// The picture in `path` as the saved-signature slot holds it.
 fn saved_image(path: &std::path::Path) -> craft::review::SignatureImage {
-    let image = pdfcraft_engine::SignatureImage::read(std::fs::File::open(path).unwrap()).unwrap();
+    let image = rpdf_engine::SignatureImage::read(std::fs::File::open(path).unwrap()).unwrap();
     let [width, height] = image.size();
     craft::review::SignatureImage::new(width as u32, height as u32, image.rgba().to_vec())
 }
 
 /// Browse… on the pad's Image tab, answered with the file `path` as the user choosing it.
-fn browse_image(h: &mut Harness<'static, PdfCraftApp>, files: &ScriptedFiles, path: &std::path::Path) {
+fn browse_image(h: &mut Harness<'static, RpdfApp>, files: &ScriptedFiles, path: &std::path::Path) {
     files.queue(Picked::Contents(vec![("signature".into(), std::fs::read(path).unwrap())]));
     h.get_by_label("Browse…").click();
     settle_decode(h);
 }
 
 /// The pad decodes a picked image on a worker: step frames until it has arrived.
-fn settle_decode(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle_decode(h: &mut Harness<'static, RpdfApp>) {
     for _ in 0..40 {
         h.run_steps(2);
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1053,7 +1052,7 @@ fn image_signatures_and_initials_can_be_imported_placed_and_remembered() {
         assert!(!can_apply(&h), "Apply needs an image");
         browse_image(&mut h, &files, &path);
         assert!(can_apply(&h), "the picked image is ready to apply");
-        if !initials && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        if !initials && let Ok(dir) = std::env::var("RPDF_SHOTS") {
             h.render().unwrap().save(format!("{dir}/image-signature-dialog.png")).unwrap();
         }
         assert_eq!(items(&h).len(), usize::from(initials), "importing doesn't edit the PDF");
@@ -1100,7 +1099,7 @@ fn image_signatures_and_initials_can_be_imported_placed_and_remembered() {
     h.run_steps(3);
     h.get_by_label("Use signature");
     h.get_by_label("Use initials");
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_SHOTS") {
         h.render().unwrap().save(format!("{dir}/image-signatures.png")).unwrap();
     }
     std::fs::remove_file(path).unwrap();
@@ -1117,11 +1116,11 @@ fn image_signature_preview_follows_pointer_at_page_size_with_zoom_and_rotation()
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(
         &ctx_h,
-        pdfcraft_engine::Edit::AddLink {
+        rpdf_engine::Edit::AddLink {
             page: 0,
             rect: [30.0, 230.0, 60.0, 270.0],
-            action: pdfcraft_engine::LinkAction::Page { page: 0, zoom: pdfcraft_engine::LinkZoom::FitPage },
-            style: pdfcraft_engine::LinkStyle::default(),
+            action: rpdf_engine::LinkAction::Page { page: 0, zoom: rpdf_engine::LinkZoom::FitPage },
+            style: rpdf_engine::LinkStyle::default(),
         },
     );
     h.state_mut().signature = Some(SavedSig::Image(image));
@@ -1133,7 +1132,7 @@ fn image_signature_preview_follows_pointer_at_page_size_with_zoom_and_rotation()
         let delta = document_rotation - previous_document_rotation;
         if delta != 0 {
             let ctx_h = h.ctx.clone();
-            assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: delta }));
+            assert!(h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: delta }));
         }
         previous_document_rotation = document_rotation;
         while h.state().views[0].view.rotation != view_rotation {
@@ -1167,7 +1166,7 @@ fn image_signature_preview_follows_pointer_at_page_size_with_zoom_and_rotation()
             if document_rotation == 0
                 && view_rotation == 0
                 && y == 250.0
-                && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS")
+                && let Ok(dir) = std::env::var("RPDF_SHOTS")
             {
                 pixels.save(format!("{dir}/image-signature-pointer.png")).unwrap();
             }
@@ -1195,7 +1194,7 @@ fn image_signature_placement_selects_resize_handles_and_requires_reselecting_to_
     assert_eq!(h.state().quick_tool, QuickTool::Select, "signatures place once even when comment tools are pinned");
     assert_eq!(h.state().views[0].session.comments.primary(), Some((0, 0)));
     let placed = rendered_ink(&mut h, 90.0, 250.0);
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_SHOTS") {
         placed.save(format!("{dir}/image-signature-selected.png")).unwrap();
     }
     // The bottom-right handle is ready without another selection click.
@@ -1241,7 +1240,7 @@ fn assert_rect(actual: [f32; 4], expected: [f32; 4]) {
     assert!(actual.iter().zip(expected).all(|(a, b)| (*a - b).abs() < 0.001), "{actual:?} != {expected:?}");
 }
 
-fn pixel_at(h: &Harness<'static, PdfCraftApp>, pixels: &image::RgbaImage, x: f32, y: f32) -> [u8; 4] {
+fn pixel_at(h: &Harness<'static, RpdfApp>, pixels: &image::RgbaImage, x: f32, y: f32) -> [u8; 4] {
     let p = at(h, x, y);
     pixels.get_pixel(p.x.round() as u32, p.y.round() as u32).0
 }
@@ -1290,7 +1289,7 @@ fn image_signature_live_resize_and_move_preserve_background_and_hide_moving_hand
     assert_eq!(doc.edit_generation(), generation, "pointer frames never edit the document");
     assert_eq!(doc.can_undo(), Some("Add signature"));
     assert_rect(doc.info.annotations[0].rect, [40.0, 234.0, 136.0, 266.0]);
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_SHOTS") {
         resized.save(format!("{dir}/image-signature-live-resize.png")).unwrap();
     }
     h.drop_at(end);
@@ -1321,7 +1320,7 @@ fn image_signature_live_resize_and_move_preserve_background_and_hide_moving_hand
         }
         assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), Some("Resize comment"));
         if y == 140.0
-            && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS")
+            && let Ok(dir) = std::env::var("RPDF_SHOTS")
         {
             moving.save(format!("{dir}/image-signature-live-move.png")).unwrap();
         }
@@ -1336,7 +1335,7 @@ fn image_signature_live_resize_and_move_preserve_background_and_hide_moving_hand
     assert_eq!(doc.edit_generation(), generation + 2, "one edit for each completed gesture");
     assert_rect(doc.info.annotations[0].rect, [60.0, 110.0, 240.0, 170.0]);
     assert_eq!(h.state().views[0].session.comments.primary(), Some((0, 0)));
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_SHOTS") {
         released.save(format!("{dir}/image-signature-move-released.png")).unwrap();
     }
     undo(&mut h);
@@ -1377,7 +1376,7 @@ fn embedded_image_signature_live_gestures_follow_document_and_view_rotation() {
     for (document_rotation, view_rotation) in [(90, 0), (0, 90), (90, 270)] {
         let mut h = harness();
         let ctx_h = h.ctx.clone();
-        h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: document_rotation });
+        h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: document_rotation });
         while h.state().views[0].view.rotation != view_rotation {
             turn_view(&mut h);
         }
@@ -1489,7 +1488,7 @@ fn image_signature_corners_restore_original_aspect_after_edge_resize_and_reopen(
         assert_rect(doc.info.annotations[0].rect, [70.0, 170.0, 214.0, 226.0]);
         if hx > 0.0
             && hy < 0.0
-            && let Ok(dir) = std::env::var("PDFCRAFT_SHOTS")
+            && let Ok(dir) = std::env::var("RPDF_SHOTS")
         {
             pixels.save(format!("{dir}/image-signature-aspect-corner.png")).unwrap();
         }
@@ -1583,11 +1582,11 @@ fn flatten_on_save_is_off_by_default_and_round_trips() {
 
 #[test]
 fn saving_flattens_fill_and_sign_only_when_the_preference_is_on() {
-    use pdfcraft_engine::{Edit, FillMark, NewAnnotation, Shape, Style};
-    use pdfcraft_ui_egui::SaveTarget;
-    use pdfcraft_ui_egui::fill_sign::TypeBox;
+    use rpdf_engine::{Edit, FillMark, NewAnnotation, Shape, Style};
+    use rpdf_ui_egui::SaveTarget;
+    use rpdf_ui_egui::fill_sign::TypeBox;
 
-    let dir = std::path::PathBuf::from("/pdfcraft-fill-flatten");
+    let dir = std::path::PathBuf::from("/rpdf-fill-flatten");
     let mark = Edit::AddAnnotation(NewAnnotation {
         page: 0,
         shape: Shape::Mark { rect: [40.0, 80.0, 56.0, 96.0], mark: FillMark::Check },
@@ -1608,7 +1607,7 @@ fn saving_flattens_fill_and_sign_only_when_the_preference_is_on() {
         text: "Typed".into(),
         size: 10.0,
         color: [0.0; 3],
-        border: pdfcraft_ui_egui::fill_sign::TextBorder::NONE,
+        border: rpdf_ui_egui::fill_sign::TextBorder::NONE,
         focus: false,
     });
     assert!(app.save_active(&egui::Context::default(), SaveTarget::InPlace));
@@ -1625,7 +1624,7 @@ fn saving_flattens_fill_and_sign_only_when_the_preference_is_on() {
         text: "More".into(),
         size: 10.0,
         color: [0.0; 3],
-        border: pdfcraft_ui_egui::fill_sign::TextBorder::NONE,
+        border: rpdf_ui_egui::fill_sign::TextBorder::NONE,
         focus: false,
     });
     app.flatten_fill_sign_on_save = true;
@@ -1647,24 +1646,24 @@ fn drawn_and_typed_signatures_stay_upright_on_rotated_pages() {
     // (signature, initials, displayed left-centre point)
     let cases = [(&drawn, false, [40.0_f32, 60.0]), (&typed, false, [40.0, 140.0]), (&typed, true, [40.0, 230.0])];
     let ink_mask = |rotation: i64| {
-        let mut session = pdfcraft_engine::Session::new();
+        let mut session = rpdf_engine::Session::new();
         let blank = session.create_blank(300.0, 400.0, 1).unwrap();
         let id = session.open_new("form.pdf", blank).unwrap();
         if rotation != 0 {
-            session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: rotation }).unwrap();
+            session.apply(id, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: rotation }).unwrap();
         }
         let page = session.get(id).unwrap().info.pages[0].clone();
         assert_eq!(i64::from(page.rotation), rotation);
         for (sig, initials, shown) in cases {
             let at = page.view_to_user(shown[0], shown[1]);
-            let edit = pdfcraft_ui_egui::fill_sign::place(0, &page, [f64::from(at[0]), f64::from(at[1])], sig, initials, "Ada").unwrap();
+            let edit = rpdf_ui_egui::fill_sign::place(0, &page, [f64::from(at[0]), f64::from(at[1])], sig, initials, "Ada").unwrap();
             session.apply(id, edit).unwrap();
         }
         let annotations = &session.get(id).unwrap().info.annotations;
         assert_eq!(annotations.len(), cases.len());
         let bytes = session.get(id).unwrap().bytes.clone();
-        let mut renderer = pdfcraft_render::PageRenderer::new(bytes, Default::default());
-        let out = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        let mut renderer = rpdf_render::PageRenderer::new(bytes, Default::default());
+        let out = renderer.render(rpdf_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
         assert!(out.error.is_none(), "{:?}", out.error);
         let shown_size = if rotation % 180 == 0 { (300, 400) } else { (400, 300) };
         assert_eq!((out.width, out.height), shown_size, "rendered as displayed");
@@ -1723,17 +1722,17 @@ fn drawn_and_typed_signatures_stay_upright_on_rotated_pages() {
 #[test]
 fn legacy_drawn_signature_and_initials_keep_their_original_pdf_coordinates() {
     let old = serde_json::json!([[[0.1, 0.0], [0.3, 0.2]]]);
-    let slots = pdfcraft_ui_egui::fill_sign::legacy_signatures(&serde_json::json!({"signature": old, "initials": {"Drawn": old}}));
+    let slots = rpdf_ui_egui::fill_sign::legacy_signatures(&serde_json::json!({"signature": old, "initials": {"Drawn": old}}));
     for slot in [slots.signature, slots.initials] {
         let saved = slot.unwrap();
-        let Some(pdfcraft_engine::sign::Graphic::Strokes(lines)) = pdfcraft_ui_egui::fill_sign::graphic(&saved) else { panic!("expected ink") };
+        let Some(rpdf_engine::sign::Graphic::Strokes(lines)) = rpdf_ui_egui::fill_sign::graphic(&saved) else { panic!("expected ink") };
         let expected = [[0.1, 0.0], [0.3, 0.2]];
         assert!(lines[0].iter().flatten().zip(expected.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6));
     }
 }
 
 /// Press, move in steps and release, from one user-space point to another.
-fn drag(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32, f32)) {
+fn drag(h: &mut Harness<'static, RpdfApp>, from: (f32, f32), to: (f32, f32)) {
     let (a, b) = (at(h, from.0, from.1), at(h, to.0, to.1));
     h.hover_at(a);
     h.run_steps(1);
@@ -1747,7 +1746,7 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32, f32))
     h.run_steps(4);
 }
 
-fn rects(h: &Harness<'static, PdfCraftApp>) -> Vec<[f32; 4]> {
+fn rects(h: &Harness<'static, RpdfApp>) -> Vec<[f32; 4]> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().map(|a| a.rect).collect()
 }
@@ -1821,10 +1820,10 @@ fn fill_and_sign_tools_pick_up_placed_marks_to_move_and_resize_them() {
     h.execute("sign.fill.signature");
     click(&mut h, 40.0, 250.0);
     let id = h.state().views[0].id;
-    let square = pdfcraft_engine::Shape::Rectangle { rect: [100.0, 80.0, 200.0, 140.0] };
-    let style = pdfcraft_engine::Style::default_for(&square);
-    let new = pdfcraft_engine::NewAnnotation { page: 0, shape: square, style, contents: String::new(), author: "Ada".into() };
-    h.state_mut().session.apply(id, pdfcraft_engine::Edit::AddAnnotation(new)).unwrap();
+    let square = rpdf_engine::Shape::Rectangle { rect: [100.0, 80.0, 200.0, 140.0] };
+    let style = rpdf_engine::Style::default_for(&square);
+    let new = rpdf_engine::NewAnnotation { page: 0, shape: square, style, contents: String::new(), author: "Ada".into() };
+    h.state_mut().session.apply(id, rpdf_engine::Edit::AddAnnotation(new)).unwrap();
     h.run_steps(2);
     h.execute("sign.fill.check");
     click(&mut h, 60.0, 100.0);
@@ -1890,15 +1889,14 @@ fn lines_grow_and_shrink_with_their_handles_before_release() {
         let rot = (document_rotation, view_rotation);
         // A line runs across the page as /Rotate displays it (#3781): along user y on a quarter turn.
         // `d` is the distance along the line from the click at (100, 250).
-        let along =
-            |h: &Harness<'static, PdfCraftApp>, d: f32| if document_rotation == 90 { at(h, 100.0, 250.0 + d) } else { at(h, 100.0 + d, 250.0) };
+        let along = |h: &Harness<'static, RpdfApp>, d: f32| if document_rotation == 90 { at(h, 100.0, 250.0 + d) } else { at(h, 100.0 + d, 250.0) };
         let line = |from: f32, to: f32| {
             if document_rotation == 90 { [98.0, 250.0 + from, 102.0, 250.0 + to] } else { [100.0 + from, 248.0, 100.0 + to, 252.0] }
         };
         let mut h = harness();
         if document_rotation != 0 {
             let ctx_h = h.ctx.clone();
-            h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: document_rotation });
+            h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: document_rotation });
         }
         while h.state().views[0].view.rotation != view_rotation {
             turn_view(&mut h);
@@ -1940,7 +1938,7 @@ fn lines_grow_and_shrink_with_their_handles_before_release() {
         }
         let doc = h.state().session.get(h.state().views[0].id).unwrap();
         assert_eq!((doc.edit_generation(), doc.can_undo()), (generation, Some("Add line")), "{rot:?}: pointer frames never edit the document");
-        if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        if let Ok(dir) = std::env::var("RPDF_SHOTS") {
             grown.save(format!("{dir}/line-live-grow-{document_rotation}-{view_rotation}.png")).unwrap();
             shrunk.save(format!("{dir}/line-live-shrink-{document_rotation}-{view_rotation}.png")).unwrap();
         }
@@ -1967,7 +1965,7 @@ fn select_tool_picks_up_a_signature_over_a_form_field() {
     let id = h.state().views[0].id;
     let index = h.state().session.get(id).unwrap().info.annotations[0].index;
     let dy = (190.0 - mid_y) as f64;
-    h.state_mut().session.apply(id, pdfcraft_engine::Edit::MoveAnnotation { page: 0, index, dx: 0.0, dy }).unwrap();
+    h.state_mut().session.apply(id, rpdf_engine::Edit::MoveAnnotation { page: 0, index, dx: 0.0, dy }).unwrap();
     h.state_mut().views[0].session.comments.clear_selection();
     h.state_mut().quick_tool = QuickTool::Select;
     h.run_steps(3);
@@ -1998,7 +1996,7 @@ fn select_tool_picks_up_a_signature_over_a_form_field() {
 /// A synthetic phone photo of a signature on paper: a dark table along the left edge, a sheet
 /// with a lighting gradient and a soft shadow, and a ballpoint-blue signature in two words.
 fn signature_photo(test: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("pdfcraft-signature-photo-{test}-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rpdf-signature-photo-{test}-{}.png", std::process::id()));
     let image = image::RgbImage::from_fn(800, 600, |x, y| {
         if x < 60 {
             return image::Rgb([70, 55, 45]);
@@ -2018,7 +2016,7 @@ fn signature_photo(test: &str) -> std::path::PathBuf {
 }
 
 /// Choose photo… on the pad's Scan tab, answered with the file `path`, then wait for the scan.
-fn choose_photo(h: &mut Harness<'static, PdfCraftApp>, files: &ScriptedFiles, path: &std::path::Path) -> bool {
+fn choose_photo(h: &mut Harness<'static, RpdfApp>, files: &ScriptedFiles, path: &std::path::Path) -> bool {
     files.queue(Picked::Contents(vec![("photo".into(), std::fs::read(path).unwrap())]));
     h.get_by_label("Choose photo…").click();
     h.run_steps(3);
@@ -2026,7 +2024,7 @@ fn choose_photo(h: &mut Harness<'static, PdfCraftApp>, files: &ScriptedFiles, pa
 }
 
 /// Scans run on a worker thread: step frames, bounded, until the pad can apply a result. Says whether it can.
-fn settle_scan(h: &mut Harness<'static, PdfCraftApp>) -> bool {
+fn settle_scan(h: &mut Harness<'static, RpdfApp>) -> bool {
     for _ in 0..400 {
         h.run_steps(1);
         if can_apply(h) {
@@ -2038,7 +2036,7 @@ fn settle_scan(h: &mut Harness<'static, PdfCraftApp>) -> bool {
 }
 
 /// Draw a new scan frame on the pad's photo from one point of the photo (800 × 600) to another.
-fn drag_frame(h: &mut Harness<'static, PdfCraftApp>, from: (f32, f32), to: (f32, f32)) -> bool {
+fn drag_frame(h: &mut Harness<'static, RpdfApp>, from: (f32, f32), to: (f32, f32)) -> bool {
     let area = h.get_by_label("Photo").rect();
     let mut view = craft::behavior::CanvasView::new(area, craft::behavior::kurbo::Point::ORIGIN, 1.0);
     let target = craft::ui::canvas::ViewTarget::new(craft::behavior::kurbo::Size::new(800.0, 600.0));
@@ -2081,7 +2079,7 @@ fn scanned_signatures_are_framed_cleaned_adjusted_placed_and_remembered() {
     h.run_steps(2);
     assert!(!can_apply(&h), "Apply needs a photo");
     assert!(choose_photo(&mut h, &files, &path), "the photo is scanned and the cleaned signature is ready");
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_SHOTS") {
         h.render().unwrap().save(format!("{dir}/scan-signature-dialog.png")).unwrap();
     }
 
@@ -2223,16 +2221,15 @@ fn photos_and_images_dropped_on_the_signature_pad_are_imported_not_opened() {
 /// does (review on #2348).
 #[test]
 fn the_first_save_after_placing_a_signature_asks_to_lock_it() {
-    let out = std::env::temp_dir().join(format!("pdfcraft-lock-signature-{}.pdf", std::process::id()));
+    let out = std::env::temp_dir().join(format!("rpdf-lock-signature-{}.pdf", std::process::id()));
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
     h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
-    let signed = |h: &Harness<'static, PdfCraftApp>| {
-        h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().filter(|a| a.fill_sign).count()
-    };
+    let signed =
+        |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().filter(|a| a.fill_sign).count();
     assert_eq!(signed(&h), 1);
     // Keep editable: saved, still a comment, and not asked again for this placement.
     let ctx_h = h.ctx.clone();
@@ -2263,7 +2260,7 @@ fn the_first_save_after_placing_a_signature_asks_to_lock_it() {
     h.state_mut().flatten_fill_sign_on_save = false;
     h.run_steps(2);
     assert!(h.query_by_label("Lock into the page when saving").is_none(), "the panel is closed");
-    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+    h.state_mut().left = rpdf_ui_egui::LeftPanel::Tool("fill_sign");
     h.state_mut().set_left_open(true);
     h.run_steps(3);
     h.get_by_label("Use signature");
@@ -2278,8 +2275,8 @@ fn the_first_save_after_placing_a_signature_asks_to_lock_it() {
 /// save that succeeds does. When the save after the answer fails, the next save asks again.
 #[test]
 fn a_save_that_fails_after_the_lock_question_asks_again() {
-    let bad = std::path::PathBuf::from("/pdfcraft-no-such-dir/out.pdf");
-    let good = std::path::PathBuf::from("/pdfcraft-lock-retry.pdf");
+    let bad = std::path::PathBuf::from("/rpdf-no-such-dir/out.pdf");
+    let good = std::path::PathBuf::from("/rpdf-lock-retry.pdf");
     let files = Arc::new(ScriptedFiles::new().failing_writes(&bad));
     let mut h = harness_saving(&files, &bad);
     h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
@@ -2311,7 +2308,7 @@ fn a_save_that_fails_after_the_lock_question_asks_again() {
 /// doesn't ask to lock one, even when the saved file holds an earlier Fill & Sign signature.
 #[test]
 fn reverting_forgets_a_signature_just_placed() {
-    let out = std::env::temp_dir().join(format!("pdfcraft-lock-revert-{}.pdf", std::process::id()));
+    let out = std::env::temp_dir().join(format!("rpdf-lock-revert-{}.pdf", std::process::id()));
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
     h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
@@ -2346,17 +2343,16 @@ fn reverting_forgets_a_signature_just_placed() {
 #[test]
 fn placing_a_signature_offers_to_lock_it_now() {
     const NOTICE: &str = "Signature added. Others can move it until it's locked.";
-    let out = std::env::temp_dir().join(format!("pdfcraft-lock-now-{}.pdf", std::process::id()));
-    let place = |h: &mut Harness<'static, PdfCraftApp>, y: f32| {
+    let out = std::env::temp_dir().join(format!("rpdf-lock-now-{}.pdf", std::process::id()));
+    let place = |h: &mut Harness<'static, RpdfApp>, y: f32| {
         h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
         h.execute("sign.fill.signature");
         h.run_steps(2);
         click(h, 40.0, y);
         h.run_steps(2);
     };
-    let marks = |h: &Harness<'static, PdfCraftApp>| {
-        h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().filter(|a| a.fill_sign).count()
-    };
+    let marks =
+        |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().filter(|a| a.fill_sign).count();
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
     assert!(h.query_by_label(NOTICE).is_none(), "nothing placed yet");
@@ -2411,8 +2407,8 @@ fn placing_a_signature_offers_to_lock_it_now() {
         let app = h.state_mut();
         let id = app.views[0].id;
         let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-        let digital_id = pdfcraft_engine::sign::pkcs12::open(&p12, "test").unwrap();
-        let opts = pdfcraft_engine::SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..Default::default() };
+        let digital_id = rpdf_engine::sign::pkcs12::open(&p12, "test").unwrap();
+        let opts = rpdf_engine::SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..Default::default() };
         app.session.sign(id, &digital_id, opts).expect("signs")
     };
     let mut h = harness_bytes(&std::mem::take(&mut doc));
@@ -2442,10 +2438,10 @@ fn locking_a_signature_clears_the_comment_selection() {
 /// remembered.
 #[test]
 fn a_lock_that_fails_keeps_the_question() {
-    let out = std::env::temp_dir().join(format!("pdfcraft-lock-fails-{}.pdf", std::process::id()));
-    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
-        algorithm: pdfcraft_cos::Algorithm::Aes256,
+    let out = std::env::temp_dir().join(format!("rpdf-lock-fails-{}.pdf", std::process::id()));
+    let mut doc = rpdf_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
+    doc.set_encryption(&rpdf_cos::NewEncryption {
+        algorithm: rpdf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         // Everything but bit 4, modifying the document.
@@ -2455,15 +2451,13 @@ fn a_lock_that_fails_keeps_the_question() {
     })
     .unwrap();
     let files = Arc::new(ScriptedFiles::new());
-    let mut h =
-        harness_on(&pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), Some(files.clone()), Some(out.to_string_lossy().into_owned()));
+    let mut h = harness_on(&rpdf_cos::write_full(&doc, &Default::default()).unwrap(), Some(files.clone()), Some(out.to_string_lossy().into_owned()));
     h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
     h.execute("sign.fill.signature");
     h.run_steps(2);
     click(&mut h, 40.0, 300.0);
-    let signed = |h: &Harness<'static, PdfCraftApp>| {
-        h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().filter(|a| a.fill_sign).count()
-    };
+    let signed =
+        |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().info.annotations.iter().filter(|a| a.fill_sign).count();
     assert_eq!(signed(&h), 1, "comments are allowed");
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "asks first");
@@ -2488,14 +2482,14 @@ fn a_lock_that_fails_keeps_the_question() {
 /// signing.
 #[test]
 fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
-    let place = |h: &mut Harness<'static, PdfCraftApp>| {
+    let place = |h: &mut Harness<'static, RpdfApp>| {
         h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
         h.execute("sign.fill.signature");
         h.run_steps(2);
         click(h, 40.0, 300.0);
     };
     // A file that changed on disk.
-    let path = std::env::temp_dir().join(format!("pdfcraft-lock-changed-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rpdf-lock-changed-{}.pdf", std::process::id()));
     std::fs::write(&path, FIXTURE).unwrap();
     let mut h = harness_bytes(FIXTURE);
     h.state_mut().close_tab(0);
@@ -2520,7 +2514,7 @@ fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
     let _ = std::fs::remove_file(&path);
 
     // Placed, then undone: nothing to lock, so the save just saves.
-    let out = std::env::temp_dir().join(format!("pdfcraft-lock-undone-{}.pdf", std::process::id()));
+    let out = std::env::temp_dir().join(format!("rpdf-lock-undone-{}.pdf", std::process::id()));
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
     place(&mut h);
@@ -2536,8 +2530,8 @@ fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
         let app = h.state_mut();
         let id = app.views[0].id;
         let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-        let digital_id = pdfcraft_engine::sign::pkcs12::open(&p12, "test").unwrap();
-        let opts = pdfcraft_engine::SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..Default::default() };
+        let digital_id = rpdf_engine::sign::pkcs12::open(&p12, "test").unwrap();
+        let opts = rpdf_engine::SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..Default::default() };
         app.session.sign(id, &digital_id, opts).expect("signs")
     };
     let mut h = harness_on(&std::mem::take(&mut doc), Some(files.clone()), Some(out.to_string_lossy().into_owned()));
@@ -2552,7 +2546,7 @@ fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
 /// #2149: Cancel saves nothing, and Keep editable with Don't show again turns the question off.
 #[test]
 fn cancelling_the_lock_question_saves_nothing() {
-    let out = std::env::temp_dir().join(format!("pdfcraft-lock-cancel-{}.pdf", std::process::id()));
+    let out = std::env::temp_dir().join(format!("rpdf-lock-cancel-{}.pdf", std::process::id()));
     let _ = std::fs::remove_file(&out);
     let files = Arc::new(ScriptedFiles::new());
     let mut h = harness_saving(&files, &out);
@@ -2584,13 +2578,13 @@ fn cancelling_the_lock_question_saves_nothing() {
 }
 
 /// Where a mode bar tab is, by its label.
-fn mode_tab(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Rect {
+fn mode_tab(h: &Harness<'static, RpdfApp>, label: &str) -> egui::Rect {
     h.get_by_role_and_label(egui::accesskit::Role::Tab, label).rect()
 }
 
 /// Scroll the page until `what` lies across every mode bar tab.
-fn scroll_under_mode_tabs(h: &mut Harness<'static, PdfCraftApp>, what: impl Fn(&Harness<'static, PdfCraftApp>) -> egui::Rect) {
-    let page = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
+fn scroll_under_mode_tabs(h: &mut Harness<'static, RpdfApp>, what: impl Fn(&Harness<'static, RpdfApp>) -> egui::Rect) {
+    let page = |h: &Harness<'static, RpdfApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
     let y = what(h).center().y - page(h).top();
     let tabs = mode_tab(h, "Convert").center().y;
     h.state_mut().views[0].view.go_to_fraction(0, 0.0);
@@ -2613,7 +2607,7 @@ fn mode_tabs_keep_the_hand_over_a_type_box_scrolled_under_them() {
     assert!(h.execute("sign.fill.text"));
     h.set_option("left", "closed").unwrap();
     // The page across the window, so the box reaches under the tabs.
-    h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::Width;
+    h.state_mut().views[0].view.fit = rpdf_ui_egui::canvas::Fit::Width;
     h.run_steps(4);
     assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Text));
     click(&mut h, 10.0, 360.0);
@@ -2627,10 +2621,10 @@ fn mode_tabs_keep_the_hand_over_a_type_box_scrolled_under_them() {
     h.run_steps(1);
     h.drop_at(convert);
     h.run_steps(3);
-    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Convert, "the tab takes the click, not the text box");
+    assert_eq!(h.state().mode, rpdf_ui_egui::Mode::Convert, "the tab takes the click, not the text box");
 }
 
-fn place_selected_text(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+fn place_selected_text(h: &mut Harness<'static, RpdfApp>, text: &str) {
     h.execute("sign.fill.text");
     click(h, 50.0, 250.0);
     h.event(egui::Event::Text(text.into()));
@@ -2652,13 +2646,13 @@ fn place_selected_text(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
     h.run_steps(2);
 }
 
-fn placed_height(h: &Harness<'static, PdfCraftApp>, text: &str) -> f32 {
+fn placed_height(h: &Harness<'static, RpdfApp>, text: &str) -> f32 {
     let s = h.state();
     let a = s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).unwrap();
     a.rect[3] - a.rect[1]
 }
 
-fn placed_color(h: &Harness<'static, PdfCraftApp>, text: &str) -> Option<[f32; 3]> {
+fn placed_color(h: &Harness<'static, RpdfApp>, text: &str) -> Option<[f32; 3]> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).unwrap().color
 }
@@ -2667,13 +2661,13 @@ fn placed_color(h: &Harness<'static, PdfCraftApp>, text: &str) -> Option<[f32; 3
 /// or the selected text changes.
 #[test]
 fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
-    type Row = fn(&mut Harness<'static, PdfCraftApp>);
+    type Row = fn(&mut Harness<'static, RpdfApp>);
     // The size flyout opens from its icon and leaves a stored size alone.
     let size_flyout: Row = |h| {
         h.state_mut().fill_text_size = 9.1;
         place_selected_text(h, "Keep me");
         let height = placed_height(h, "Keep me");
-        let holds_size = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "Font size").count();
+        let holds_size = |h: &Harness<'static, RpdfApp>| h.query_all_by_role_and_label(egui::accesskit::Role::SpinButton, "Font size").count();
         assert_eq!(holds_size(h), 0);
         h.get_by_label("Font size").click();
         h.run_steps(4);
@@ -2713,7 +2707,7 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
         h.run_steps(2);
         assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature));
         assert!(!pad_open(h), "a saved signature opens no pad");
-        h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("fill_sign");
+        h.state_mut().left = rpdf_ui_egui::LeftPanel::Tool("fill_sign");
         h.state_mut().set_left_open(true);
         h.run_steps(3);
         assert_eq!(h.get_by_label("Use signature").accesskit_node().is_selected(), Some(true), "the active tool's card is marked");
@@ -2786,7 +2780,7 @@ fn typing_a_fill_text_size_that_rounds_to_the_stored_one_adds_no_undo_step() {
     let height = placed_height(&h, "Round me");
     h.get_by_label("Font size").click();
     h.run_steps(2);
-    let type_size = |h: &mut Harness<'static, PdfCraftApp>, value: &str| {
+    let type_size = |h: &mut Harness<'static, RpdfApp>, value: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Font size").click();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -2832,7 +2826,7 @@ fn a_fill_tool_selected_while_the_quick_bar_is_hidden_is_remembered() {
     fill_slot(&h, "Fill & Sign: initials");
 }
 
-fn commit_typed_text(h: &mut Harness<'static, PdfCraftApp>) {
+fn commit_typed_text(h: &mut Harness<'static, RpdfApp>) {
     let p = pos2(350.0, 850.0); // Blank canvas outside the page and the type box.
     h.hover_at(p);
     h.drag_at(p);
@@ -2841,7 +2835,7 @@ fn commit_typed_text(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(3);
 }
 
-fn fill_key(h: &mut Harness<'static, PdfCraftApp>, key: egui::Key) {
+fn fill_key(h: &mut Harness<'static, RpdfApp>, key: egui::Key) {
     crate::support::input::native_input(
         h,
         [true, false].map(|pressed| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }),
@@ -2850,7 +2844,7 @@ fn fill_key(h: &mut Harness<'static, PdfCraftApp>, key: egui::Key) {
 
 #[test]
 fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
-    let shots = std::env::var_os("PDFCRAFT_FILL_SIGN_SHOTS").is_some();
+    let shots = std::env::var_os("RPDF_FILL_SIGN_SHOTS").is_some();
     let _gpu = shots.then(gpu);
     let mut h = harness();
     assert!(h.execute("sign.fill.text"));
@@ -2898,13 +2892,13 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     assert_eq!(items(&h), [("FreeText".to_owned(), Some(text.to_owned()))]);
     let id = h.state().views[0].id;
     let saved = h.state().session.save_bytes(id).unwrap();
-    let mut session = pdfcraft_engine::Session::new();
+    let mut session = rpdf_engine::Session::new();
     let reopened = session.open("again.pdf", None, saved.clone(), None).unwrap();
     let annot = &session.get(reopened).unwrap().info.annotations[0];
     assert_eq!(annot.contents.as_deref(), Some(text));
     assert!(annot.rect[3] - annot.rect[1] >= 5.0 * 10.0 * 1.2, "the saved box keeps all five lines");
     // Compared as edits, not saved bytes: a save stamps its time, so two saves a second apart differ.
-    let unchanged = |h: &Harness<'static, PdfCraftApp>| {
+    let unchanged = |h: &Harness<'static, RpdfApp>| {
         let doc = h.state().session.get(id).unwrap();
         (doc.edit_generation(), doc.dirty, doc.can_undo().map(str::to_owned))
     };

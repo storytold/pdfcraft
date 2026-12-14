@@ -17,7 +17,7 @@ use craft::ui::style::DataColor;
 use egui::Color32;
 
 use super::edit::{actions_menu, edit_panel, stamp_palette};
-use super::{Availability, LeftPanel, PdfCraftApp, TOOL_GROUPS, ToolGroup, ToolItem, catalog};
+use super::{Availability, LeftPanel, RpdfApp, TOOL_GROUPS, ToolGroup, ToolItem, catalog};
 
 const COLLAPSED_TOOLS: usize = 14;
 
@@ -64,7 +64,7 @@ pub(super) fn caption_row(ui: &mut egui::Ui, text: &str, heading: bool) {
     });
 }
 
-pub fn left_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn left_panel(app: &mut RpdfApp, ui: &mut egui::Ui) {
     // Organize closed another way (the grid's Close, or a page opened from it) closes the tool too,
     // as its panel's Close does, back to the workspace's own panel.
     if app.left == LeftPanel::Tool("organize") && app.active.and_then(|i| app.views.get(i)).is_some_and(|v| !v.organize) {
@@ -121,12 +121,12 @@ pub(super) fn all_tools_width(ui: &egui::Ui, expanded: bool) -> f32 {
 
 /// The All tools sidebar body: the tool list, the first few tools until View more shows them all. Its Expand and
 /// Close belong to the dock's group header.
-fn all_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn all_tools(app: &mut RpdfApp, ui: &mut egui::Ui) {
     // The natural-height list reveals its focused row through the scroll owner around it.
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| all_tools_body(app, ui));
 }
 
-fn all_tools_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn all_tools_body(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let shown = visible_tools(app.all_tools_expanded);
     let pins: Vec<bool> = shown.iter().map(|g| app.is_tool_pinned(g.id)).collect();
     let out = List::<usize>::new(tl!("All tools").to_owned())
@@ -185,7 +185,7 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
 
 /// The detail view for one tool group, dispatching its commands and tool-specific panels. Its Back and Close belong
 /// to the dock's group header.
-fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
+fn tool_detail(app: &mut RpdfApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
     if g.id == "edit" {
         edit_panel(app, ui, g);
         return;
@@ -280,13 +280,13 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
 }
 
 /// Whether the Tools panel shows a tool whose actions sit in a footer pinned under the body: Redact a PDF's.
-pub(crate) fn has_footer(app: &PdfCraftApp) -> bool {
+pub(crate) fn has_footer(app: &RpdfApp) -> bool {
     app.left == LeftPanel::Tool("redact") && !(app.active.is_some() && crate::organize_panel::showing(app))
 }
 
 /// The Tools panel's pinned footer: Redact a PDF's mark count, Clear all and Redact all, in view while the body
 /// scrolls, as production pinned them.
-pub(crate) fn footer(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn footer(app: &mut RpdfApp, ui: &mut egui::Ui) {
     if !has_footer(app) {
         return;
     }

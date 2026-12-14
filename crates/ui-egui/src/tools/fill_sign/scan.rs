@@ -17,8 +17,8 @@ use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::primitives::Revision;
 use craft::ui::runtime::drag::OsFile;
-use pdfcraft_engine::signature_scan::{DEFAULT_SENSITIVITY, MAX_PHOTO_BYTES, PREVIEW_MAX_SIDE, SCAN_MAX_SIDE, ScanError};
-use pdfcraft_engine::{PhotoRect, SignatureImage, SignaturePhoto, Turn};
+use rpdf_engine::signature_scan::{DEFAULT_SENSITIVITY, MAX_PHOTO_BYTES, PREVIEW_MAX_SIDE, SCAN_MAX_SIDE, ScanError};
+use rpdf_engine::{PhotoRect, SignatureImage, SignaturePhoto, Turn};
 
 /// The Scan tab's photo, the frame around the signature and how strongly faint ink is picked up.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +65,7 @@ impl ScanDraft {
 
     fn run(photo: &SignaturePhoto, req: ScanRequest) -> ScanAnswer {
         let max_side = if req.full { SCAN_MAX_SIDE } else { PREVIEW_MAX_SIDE };
-        pdfcraft_engine::guard(|| photo.scan(req.frame, req.sensitivity, max_side))
+        rpdf_engine::guard(|| photo.scan(req.frame, req.sensitivity, max_side))
     }
 
     /// Show a scan's answer. It is the result only if it was full and for the current frame and
@@ -282,7 +282,7 @@ impl ScanTabState {
         self.collect(draft);
 
         Text::new(tl!(
-            "Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PdfCraft finds the signature and removes the paper."
+            "Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: rpdf finds the signature and removes the paper."
         ))
         .shade(Shade::Muted)
         .show(ui);

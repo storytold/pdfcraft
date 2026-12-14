@@ -10,8 +10,8 @@ use craft::pages::{PageRange, PageScope};
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui_kittest::Harness;
-use pdfcraft_engine::{Edit, NewAnnotation, NoteIcon, Session, Shape, Style};
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::{Edit, NewAnnotation, NoteIcon, Session, Shape, Style};
+use rpdf_ui_egui::RpdfApp;
 
 /// A two-page PDF: page 1 a grey scan with a darker gutter and text bars (and a sticky note),
 /// page 2 the same scan again.
@@ -33,7 +33,7 @@ fn scan() -> Vec<u8> {
 }
 
 /// The scan open in an app whose jobs wait until `run_jobs` runs them.
-fn harness() -> (Harness<'static, PdfCraftApp>, Arc<ManualJobs>) {
+fn harness() -> (Harness<'static, RpdfApp>, Arc<ManualJobs>) {
     let (app, jobs) = crate::control::app_with_manual_jobs();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -49,7 +49,7 @@ fn harness() -> (Harness<'static, PdfCraftApp>, Arc<ManualJobs>) {
 }
 
 /// Runs the host's queued jobs, then lets the app poll them.
-fn run_jobs(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
+fn run_jobs(h: &mut Harness<'static, RpdfApp>, jobs: &ManualJobs) {
     jobs.run_all();
     h.run_steps(3);
 }
@@ -82,7 +82,7 @@ fn enhance_scanned_file_cleans_the_chosen_pages_and_says_what_it_did() {
 fn nothing_to_enhance_is_said_not_done() {
     let (mut h, jobs) = harness();
     let id = h.state().active_ids().unwrap().1;
-    h.state_mut().scan_clean_draft.settings = pdfcraft_engine::scan_clean::ScanCleanSettings { level: 0, edge_shadows: false, despeckle: false };
+    h.state_mut().scan_clean_draft.settings = rpdf_engine::scan_clean::ScanCleanSettings { level: 0, edge_shadows: false, despeckle: false };
     // With every filter off the dialog's OK is disabled; starting anyway changes nothing.
     let ctx_h = h.ctx.clone();
     h.state_mut().start_scan_clean(&ctx_h);

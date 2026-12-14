@@ -7,11 +7,11 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 /// The app over six 300×200 pt pages, shown continuously at 300 %: 3600 pt of content in a 900 pt
 /// window, so the vertical scroll bar is always on screen (and 900 < 1400 keeps the horizontal one off).
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -30,7 +30,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// The vertical scroll bar's track, from the access tree: the bar's clickable rect, whose width is
 /// the bar's drawn width.
-fn vertical_bar(h: &Harness<'static, PdfCraftApp>) -> egui::Rect {
+fn vertical_bar(h: &Harness<'static, RpdfApp>) -> egui::Rect {
     h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect()
 }
 

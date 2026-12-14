@@ -15,9 +15,9 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, NumberU
 use craft::ui::primitives::StrokeWidth;
 use craft::ui::runtime::env::{Env, UnitKind};
 use egui::{CornerRadius, Rect, Stroke, pos2, vec2};
-use pdfcraft_engine::{BoxSpec, DocId, Edit, PageBox};
+use rpdf_engine::{BoxSpec, DocId, Edit, PageBox};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::units::Unit;
 
 /// The dialog's key.
@@ -289,7 +289,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
     rows
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Set Page Boxes over the active document; `current_only` starts on the current page alone.
     pub(crate) fn open_page_boxes(&mut self, ctx: &egui::Context, current_only: bool) {
         let Some((i, id)) = self.active_ids() else { return };
@@ -455,12 +455,12 @@ mod tests {
     }
 
     /// Two pages of 432 x 360 points, the first with `/UserUnit` 1 and the second with 2, opened in a session.
-    fn session_with_user_units() -> (pdfcraft_engine::Session, pdfcraft_engine::DocId) {
-        use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
-        let mut session = pdfcraft_engine::Session::new();
+    fn session_with_user_units() -> (rpdf_engine::Session, rpdf_engine::DocId) {
+        use rpdf_cos::{Document as Cos, Object, SaveOptions, write_full};
+        let mut session = rpdf_engine::Session::new();
         let blank = session.create_blank(432.0, 360.0, 2).unwrap();
         let mut cos = Cos::open(blank).unwrap();
-        let second = pdfcraft_model::pages(&cos)[1].obj;
+        let second = rpdf_model::pages(&cos)[1].obj;
         cos.update_dict(second, |d| d.set(b"UserUnit".to_vec(), Object::Int(2))).unwrap();
         let bytes = write_full(&cos, &SaveOptions::default()).unwrap();
         let id = session.open_new("units.pdf", std::sync::Arc::new(bytes)).unwrap();

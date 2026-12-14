@@ -2,7 +2,7 @@
 //! document in a new tab, as the Attachments panel's Open does, and goes to its destination.
 
 use egui_kittest::Harness;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 /// A PDF of `objs` (object 1 the catalog), with a cross-reference table.
 fn write_pdf(objs: &[Vec<u8>]) -> Vec<u8> {
@@ -78,7 +78,7 @@ fn fixture() -> Vec<u8> {
     write_pdf(&objs)
 }
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -94,7 +94,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 /// Click the link at height `y` on page 1 of the first tab.
-fn click(h: &mut Harness<'static, PdfCraftApp>, y: f32) {
+fn click(h: &mut Harness<'static, RpdfApp>, y: f32) {
     let r = h.state().views[0].page_screen_rect(0).expect("page 1 on screen");
     let k = r.width() / 300.0;
     let p = r.min + egui::vec2(150.0 * k, (400.0 - y) * k);
@@ -106,11 +106,11 @@ fn click(h: &mut Harness<'static, PdfCraftApp>, y: f32) {
     h.run_steps(4);
 }
 
-fn toast(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+fn toast(h: &Harness<'static, RpdfApp>) -> Option<String> {
     crate::support::shown_notice(h)
 }
 
-fn tab_name(h: &Harness<'static, PdfCraftApp>, i: usize) -> Option<String> {
+fn tab_name(h: &Harness<'static, RpdfApp>, i: usize) -> Option<String> {
     let s = h.state();
     s.views.get(i).and_then(|v| s.session.get(v.id)).map(|d| d.name.clone())
 }

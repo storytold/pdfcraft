@@ -13,8 +13,8 @@ use craft::pages::ui::{PageBody, PlacedPage};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::Show as _;
 use egui::{Pos2, Rect, Ui, Vec2};
-use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
+use rpdf_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
@@ -547,7 +547,7 @@ pub(crate) fn nudge(session: &mut PageSession, doc: &Document, direction: Vec2, 
     let (page, index) = image?;
     let r = doc.page_images(page).get(index).map(|im| im.rect)?;
     let rect = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-    Some(Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Move(rect) })
+    Some(Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::Move(rect) })
 }
 
 /// Delete removes the selected objects, as in Acrobat: a paragraph selected by its frame, or
@@ -563,7 +563,7 @@ pub(crate) fn delete(session: &PageSession) -> Option<Edit> {
 }
 
 /// Keep the UI refusal actionable and translated; headless callers retain the detailed error.
-pub(crate) fn move_error(error: &pdfcraft_engine::EditError) -> String {
+pub(crate) fn move_error(error: &rpdf_engine::EditError) -> String {
     let detail = error.to_string();
     match detail.as_str() {
         "vertical text cannot be moved in a group" => tl!("Vertical text cannot be moved with this selection.").into(),

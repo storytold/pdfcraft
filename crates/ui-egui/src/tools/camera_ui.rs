@@ -2,7 +2,7 @@
 //! a photographed document; Enhance page straightens what they enclose
 //! (`Session::enhance_camera_page`, one undoable step).
 
-// PLAN: `craft-draw`, `craft-pages` and `craft-behavior` must be dependencies of pdfcraft-ui-egui (Cargo.toml is not in this set's files).
+// PLAN: `craft-draw`, `craft-pages` and `craft-behavior` must be dependencies of rpdf-ui-egui (Cargo.toml is not in this set's files).
 use craft::behavior::kurbo::{Point, Rect as DocRect};
 use craft::behavior::overlay::Align;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, IconId, PressState};
@@ -20,14 +20,14 @@ use craft_ui::value_drag::Slider;
 use egui::Ui;
 
 use crate::canvas::{PageSession, ViewAction};
-pub use pdfcraft_engine::camera_clean::Look;
+pub use rpdf_engine::camera_clean::Look;
 
 /// How far in from the page's edges the corners start, as a share of its size.
 const INSET: f32 = 0.05;
 /// How strongly the area outside the quadrilateral is greyed, in percent: production's page reads mid grey there.
 const SHIELD_OPACITY: f32 = 43.0;
 /// The slider's top.
-pub const MAX_LEVEL: u8 = pdfcraft_engine::camera_clean::MAX_LEVEL;
+pub const MAX_LEVEL: u8 = rpdf_engine::camera_clean::MAX_LEVEL;
 
 /// The quadrilateral being placed: its page and its corners in view space (points, y down).
 #[derive(Clone, Copy, Debug, PartialEq)]

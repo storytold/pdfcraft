@@ -1,9 +1,9 @@
 //! Left tool panel (All tools + tool sub-panels, generated from the engine catalogue) and the
 //! right-hand panels (Comments, Bookmarks, Pages, Fields, Layers, Attachments).
 
-use pdfcraft_engine::catalog::{self, Availability, TOOL_GROUPS, ToolGroup, ToolItem};
+use rpdf_engine::catalog::{self, Availability, TOOL_GROUPS, ToolGroup, ToolItem};
 
-use crate::{LeftPanel, PdfCraftApp, RightPanel};
+use crate::{LeftPanel, RightPanel, RpdfApp};
 
 pub(super) mod all_tools_ui;
 mod attachments;
@@ -28,9 +28,9 @@ pub use tools::left_panel;
 pub(crate) enum Nav {
     Page(usize),
     /// A bookmark's destination: its page and where on it.
-    Dest(usize, pdfcraft_render::DestView),
+    Dest(usize, rpdf_render::DestView),
     /// A bookmark's action that goes nowhere in this document, run as a link's is.
-    Action(pdfcraft_render::LinkTarget),
+    Action(rpdf_render::LinkTarget),
     Flash(usize, [f32; 4]),
 }
 

@@ -1,5 +1,5 @@
 //! Contributor-original synthetic stream collision; no external document assets.
-use pdfcraft_cos::{Document, ObjRef, Object};
+use rpdf_cos::{Document, ObjRef, Object};
 use std::sync::Arc;
 
 fn collision_with(kids: &str, extra: &[&str]) -> Document {
@@ -52,14 +52,14 @@ fn stream(doc: &Document, number: u32) -> Vec<u8> {
 fn run(decorative: bool) {
     let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 10 0 R /Pg 3 0 R >>", &[]);
     assert!(!doc.is_modified());
-    let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let before = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
     let original_streams = [stream(&doc, 4), stream(&doc, 10)];
     let error = mutate(&mut doc, decorative, 8).unwrap_err();
     assert!(error.contains("form"), "useful error: {error}");
     assert!(!doc.is_modified());
     assert_eq!([stream(&doc, 4), stream(&doc, 10)], original_streams);
-    assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
-    assert_eq!(pdfcraft_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 7, 8]);
+    assert_eq!(rpdf_cos::write_full(&doc, &Default::default()).unwrap(), before);
+    assert_eq!(rpdf_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 7, 8]);
 }
 
 #[test]
@@ -73,9 +73,9 @@ fn artifact_refuses_form_collision() {
 
 fn mutate(doc: &mut Document, decorative: bool, number: u32) -> Result<(), String> {
     if decorative {
-        pdfcraft_a11y::mark_decorative(doc, ObjRef::new(number, 0)).map_err(|e| e.to_string())
+        rpdf_a11y::mark_decorative(doc, ObjRef::new(number, 0)).map_err(|e| e.to_string())
     } else {
-        pdfcraft_a11y::mark_tag_artifact(doc, ObjRef::new(number, 0)).map_err(|e| e.to_string())
+        rpdf_a11y::mark_tag_artifact(doc, ObjRef::new(number, 0)).map_err(|e| e.to_string())
     }
 }
 
@@ -87,7 +87,7 @@ fn page_owned(kids: &str, extra: &[&str]) -> Document {
     doc.update_dict(ObjRef::new(7, 0), |d| d.set(b"K".to_vec(), page_kids)).unwrap();
     doc.update_dict(ObjRef::new(8, 0), |d| d.set(b"K".to_vec(), form_kids)).unwrap();
     // Reopen an incremental save to keep the fixture's object IDs and start from a clean state.
-    Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap()
+    Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap()
 }
 
 #[test]
@@ -127,10 +127,10 @@ fn unsupported_owned_references_refuse_without_changing_document_or_saved_data()
     for decorative in [true, false] {
         for (kids, extra) in &cases {
             let mut doc = collision_with(kids, extra);
-            let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+            let before = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
             let original_streams = [stream(&doc, 4), stream(&doc, 10)];
             let original_objects: Vec<_> = (1..=10).map(|i| doc.get(ObjRef::new(i, 0))).collect();
-            let original_alts = pdfcraft_a11y::figures(&doc).into_iter().map(|figure| figure.alt).collect::<Vec<_>>();
+            let original_alts = rpdf_a11y::figures(&doc).into_iter().map(|figure| figure.alt).collect::<Vec<_>>();
             let error = match mutate(&mut doc, decorative, 8) {
                 Ok(()) => panic!("decorative={decorative} K={kids} must refuse"),
                 Err(error) => error,
@@ -146,10 +146,10 @@ fn unsupported_owned_references_refuse_without_changing_document_or_saved_data()
                 original_objects,
                 "tags, Alt and ParentTree stay unchanged: {kids}"
             );
-            let saved = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+            let saved = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
             assert_eq!(saved, before, "saved object graph remains exact: {kids}");
             let reopened = Document::open(Arc::new(saved)).unwrap();
-            let page = &pdfcraft_model::pages(&reopened)[0];
+            let page = &rpdf_model::pages(&reopened)[0];
             let Object::Stream(page_stream) = &*reopened.resolve(page.dict.get(b"Contents").unwrap()) else { panic!("page stream") };
             assert_eq!(page_stream.decoded().unwrap(), original_streams[0]);
             let resources = reopened.dict(page.dict.get(b"Resources").unwrap()).unwrap();
@@ -157,7 +157,7 @@ fn unsupported_owned_references_refuse_without_changing_document_or_saved_data()
             let Object::Stream(form_stream) = &*reopened.resolve(xobjects.get(b"Form").unwrap()) else { panic!("form stream") };
             assert_eq!(form_stream.decoded().unwrap(), original_streams[1]);
             assert_eq!(
-                pdfcraft_a11y::figures(&reopened).into_iter().map(|figure| figure.alt).collect::<Vec<_>>(),
+                rpdf_a11y::figures(&reopened).into_iter().map(|figure| figure.alt).collect::<Vec<_>>(),
                 original_alts,
                 "all original figures, including children, survive: {kids}"
             );
@@ -180,12 +180,12 @@ fn page_only_owned_references_still_become_artifacts() {
             let mut doc = page_owned(kids, extra);
             let original_form = stream(&doc, 10);
             mutate(&mut doc, decorative, 7).unwrap();
-            let page = pdfcraft_model::pages(&doc)[0].dict.get(b"Contents").unwrap().as_ref().unwrap();
+            let page = rpdf_model::pages(&doc)[0].dict.get(b"Contents").unwrap().as_ref().unwrap();
             let content = String::from_utf8(stream(&doc, page.num)).unwrap();
             assert!(content.contains("/Artifact BMC"), "page content changes for {kids}: {content}");
             assert!(!content.contains("/MCID"));
             assert_eq!(stream(&doc, 10), original_form);
-            assert_eq!(pdfcraft_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 8]);
+            assert_eq!(rpdf_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 8]);
         }
     }
 }
@@ -194,8 +194,8 @@ fn page_only_owned_references_still_become_artifacts() {
 fn ordinary_alt_edit_remains_available_for_a_stream_figure() {
     let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 10 0 R >>", &[]);
     let original = [stream(&doc, 4), stream(&doc, 10)];
-    pdfcraft_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("  Blue square  ")).unwrap();
-    assert_eq!(pdfcraft_a11y::figures(&doc)[1].alt.as_deref(), Some("Blue square"));
+    rpdf_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("  Blue square  ")).unwrap();
+    assert_eq!(rpdf_a11y::figures(&doc)[1].alt.as_deref(), Some("Blue square"));
     assert_eq!([stream(&doc, 4), stream(&doc, 10)], original);
 }
 
@@ -203,14 +203,14 @@ fn ordinary_alt_edit_remains_available_for_a_stream_figure() {
 fn refusal_preserves_preexisting_document_changes() {
     for decorative in [true, false] {
         let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 10 0 R >>", &[]);
-        pdfcraft_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("Saved later")).unwrap();
-        let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        rpdf_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("Saved later")).unwrap();
+        let before = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
         let modified = doc.modified_objects();
         assert!(mutate(&mut doc, decorative, 8).is_err());
         assert!(doc.is_modified());
         assert_eq!(doc.modified_objects(), modified);
-        assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
-        assert_eq!(pdfcraft_a11y::figures(&doc)[1].alt.as_deref(), Some("Saved later"));
+        assert_eq!(rpdf_cos::write_full(&doc, &Default::default()).unwrap(), before);
+        assert_eq!(rpdf_a11y::figures(&doc)[1].alt.as_deref(), Some("Saved later"));
     }
 }
 
@@ -226,16 +226,16 @@ fn owned_reference_walk_accepts_limits_and_refuses_excess_depth_or_work() {
     for decorative in [true, false] {
         for (kids, supported) in &cases {
             let mut doc = page_owned(kids, &[]);
-            let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+            let before = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
             let result = mutate(&mut doc, decorative, 7);
             assert_eq!(result.is_ok(), *supported, "decorative={decorative}, result={result:?}");
             if *supported {
-                let page = pdfcraft_model::pages(&doc)[0].dict.get(b"Contents").unwrap().as_ref().unwrap();
+                let page = rpdf_model::pages(&doc)[0].dict.get(b"Contents").unwrap().as_ref().unwrap();
                 assert!(String::from_utf8(stream(&doc, page.num)).unwrap().contains("/Artifact BMC"));
-                assert_eq!(pdfcraft_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 8]);
+                assert_eq!(rpdf_a11y::tags(&doc).iter().map(|t| t.object.num).collect::<Vec<_>>(), [6, 8]);
             } else {
                 assert!(!doc.is_modified());
-                assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+                assert_eq!(rpdf_cos::write_full(&doc, &Default::default()).unwrap(), before);
             }
         }
     }
@@ -247,12 +247,12 @@ fn decorative_refuses_matching_invalid_element_and_content_pages() {
         for kids in [format!("<< /Type /MCR /MCID 0 /Pg {page} >>"), "0".into(), "<< /Type /MCR /MCID 0 >>".into()] {
             let mut doc = collision_with(&kids, &[]);
             doc.update_dict(ObjRef::new(8, 0), |d| d.set(b"Pg".to_vec(), Object::Ref(page))).unwrap();
-            let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
-            let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
-            let error = pdfcraft_a11y::mark_decorative(&mut doc, ObjRef::new(8, 0)).unwrap_err();
+            let mut doc = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+            let before = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
+            let error = rpdf_a11y::mark_decorative(&mut doc, ObjRef::new(8, 0)).unwrap_err();
             assert!(error.to_string().contains("form"));
             assert!(!doc.is_modified());
-            assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+            assert_eq!(rpdf_cos::write_full(&doc, &Default::default()).unwrap(), before);
         }
     }
 }
@@ -279,17 +279,17 @@ fn annotation_reference_refusal_names_the_unsupported_content_and_preserves_its_
             )
         })
         .unwrap();
-        let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
-        let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        let mut doc = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+        let before = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
         let original_objects: Vec<_> = (1..=11).map(|i| doc.get(ObjRef::new(i, 0))).collect();
         let error = mutate(&mut doc, decorative, 8).unwrap_err();
         assert!(error.contains("annotation or object references"), "useful OBJR refusal: {error}");
         assert!(!doc.is_modified());
         assert_eq!((1..=11).map(|i| doc.get(ObjRef::new(i, 0))).collect::<Vec<_>>(), original_objects);
-        let saved = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        let saved = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
         assert_eq!(saved, before);
         let reopened = Document::open(Arc::new(saved)).unwrap();
-        let page = &pdfcraft_model::pages(&reopened)[0];
+        let page = &rpdf_model::pages(&reopened)[0];
         let annotation = reopened.resolve(&page.dict.get(b"Annots").unwrap().as_array().unwrap()[0]);
         assert_eq!(annotation.as_dict().unwrap().get(b"StructParent"), Some(&Object::Int(2)));
         let catalog = reopened.get(reopened.root().unwrap());
@@ -302,28 +302,28 @@ fn annotation_reference_refusal_names_the_unsupported_content_and_preserves_its_
     }
 }
 
-fn assert_artifact_refusal_preserves(doc: &mut Document, expected: &pdfcraft_a11y::ArtifactError) {
+fn assert_artifact_refusal_preserves(doc: &mut Document, expected: &rpdf_a11y::ArtifactError) {
     let state = doc.read_state();
     let dirty = doc.is_modified();
     let modified = doc.modified_objects();
-    let saved = pdfcraft_cos::write_full(doc, &Default::default()).unwrap();
+    let saved = rpdf_cos::write_full(doc, &Default::default()).unwrap();
     let objects: Vec<_> = (1..=12).map(|number| doc.get(ObjRef::new(number, 0))).collect();
     let streams = [stream(doc, 4), stream(doc, 10)];
-    let tags = pdfcraft_a11y::tags(doc);
-    let alts = pdfcraft_a11y::figures(doc).into_iter().map(|figure| figure.alt).collect::<Vec<_>>();
+    let tags = rpdf_a11y::tags(doc);
+    let alts = rpdf_a11y::figures(doc).into_iter().map(|figure| figure.alt).collect::<Vec<_>>();
     assert!(tags.iter().any(|tag| tag.object == ObjRef::new(7, 0)), "the malformed leaf remains reachable");
-    assert_eq!(pdfcraft_a11y::mark_tag_artifact(doc, ObjRef::new(7, 0)).as_ref(), Err(expected));
+    assert_eq!(rpdf_a11y::mark_tag_artifact(doc, ObjRef::new(7, 0)).as_ref(), Err(expected));
     assert!(state.matches(doc), "refusal preserves the exact overlay and allocates no stream");
     assert_eq!(doc.is_modified(), dirty);
     assert_eq!(doc.modified_objects(), modified);
     assert_eq!((1..=12).map(|number| doc.get(ObjRef::new(number, 0))).collect::<Vec<_>>(), objects);
     assert_eq!([stream(doc, 4), stream(doc, 10)], streams);
-    let after = pdfcraft_cos::write_full(doc, &Default::default()).unwrap();
+    let after = rpdf_cos::write_full(doc, &Default::default()).unwrap();
     assert_eq!(after, saved);
     // Full saves renumber objects; incremental saves retain the fixture IDs checked below.
-    let reopened = Document::open(Arc::new(pdfcraft_cos::write_incremental(doc, &Default::default()).unwrap())).unwrap();
-    assert_eq!(pdfcraft_a11y::tags(&reopened), tags);
-    assert_eq!(pdfcraft_a11y::figures(&reopened).into_iter().map(|figure| figure.alt).collect::<Vec<_>>(), alts);
+    let reopened = Document::open(Arc::new(rpdf_cos::write_incremental(doc, &Default::default()).unwrap())).unwrap();
+    assert_eq!(rpdf_a11y::tags(&reopened), tags);
+    assert_eq!(rpdf_a11y::figures(&reopened).into_iter().map(|figure| figure.alt).collect::<Vec<_>>(), alts);
     assert_eq!([stream(&reopened, 4), stream(&reopened, 10)], streams);
     assert_eq!(reopened.get(ObjRef::new(3, 0)), objects[2]);
     assert_eq!(reopened.get(ObjRef::new(9, 0)), objects[8]);
@@ -336,7 +336,7 @@ fn assert_artifact_refusal_preserves(doc: &mut Document, expected: &pdfcraft_a11
 
 #[test]
 fn artifact_parent_refusals_preserve_direct_library_state_and_saved_content() {
-    use pdfcraft_a11y::ArtifactError::{AmbiguousParent, NoParent};
+    use rpdf_a11y::ArtifactError::{AmbiguousParent, NoParent};
     let cases = [
         (None, "<< >>", NoParent),
         (Some(Object::Int(6)), "<< >>", NoParent),
@@ -357,9 +357,9 @@ fn artifact_parent_refusals_preserve_direct_library_state_and_saved_content() {
                 }
             })
             .unwrap();
-            let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+            let mut doc = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
             if dirty {
-                pdfcraft_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("Saved later")).unwrap();
+                rpdf_a11y::set_alt(&mut doc, ObjRef::new(8, 0), Some("Saved later")).unwrap();
             }
             assert_artifact_refusal_preserves(&mut doc, expected);
         }
@@ -377,11 +377,11 @@ fn artifact_mismatched_parent_refuses_before_changing_content_or_saved_state() {
                     doc.update_dict(ObjRef::new(5, 0), |dict| dict.set(b"K".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
                 }
                 doc.update_dict(ObjRef::new(7, 0), |dict| dict.set(b"P".to_vec(), Object::Ref(ObjRef::new(12, 0)))).unwrap();
-                let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+                let mut doc = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
                 if dirty {
-                    pdfcraft_a11y::set_alt(&mut doc, ObjRef::new(7, 0), Some("Saved later")).unwrap();
+                    rpdf_a11y::set_alt(&mut doc, ObjRef::new(7, 0), Some("Saved later")).unwrap();
                 }
-                assert_artifact_refusal_preserves(&mut doc, &pdfcraft_a11y::ArtifactError::NoParent);
+                assert_artifact_refusal_preserves(&mut doc, &rpdf_a11y::ArtifactError::NoParent);
             }
         }
     }
@@ -393,16 +393,16 @@ fn artifact_inline_parent_does_not_become_a_removable_indirect_ancestor() {
         for root in [false, true] {
             let mut doc = page_owned("11 0 R", &["<< /Type /MCR /MCID 0 /Pg 3 0 R >>"]);
             let parent = ObjRef::new(if root { 5 } else { 6 }, 0);
-            let mut inline = pdfcraft_cos::Dict::new();
+            let mut inline = rpdf_cos::Dict::new();
             inline.set(b"S".to_vec(), Object::name("Document"));
             inline.set(b"K".to_vec(), Object::Ref(ObjRef::new(7, 0)));
             doc.update_dict(parent, |dict| dict.set(b"K".to_vec(), Object::Dict(inline))).unwrap();
             doc.update_dict(ObjRef::new(7, 0), |dict| dict.set(b"P".to_vec(), Object::Ref(parent))).unwrap();
-            let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+            let mut doc = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
             if dirty {
-                pdfcraft_a11y::set_alt(&mut doc, ObjRef::new(7, 0), Some("Saved later")).unwrap();
+                rpdf_a11y::set_alt(&mut doc, ObjRef::new(7, 0), Some("Saved later")).unwrap();
             }
-            assert_artifact_refusal_preserves(&mut doc, &pdfcraft_a11y::ArtifactError::NoParent);
+            assert_artifact_refusal_preserves(&mut doc, &rpdf_a11y::ArtifactError::NoParent);
         }
     }
 }
@@ -416,8 +416,8 @@ fn artifact_invalid_parent_precedes_missing_page_content_without_mutation() {
         dict.remove(b"P");
     })
     .unwrap();
-    let mut doc = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
-    assert_artifact_refusal_preserves(&mut doc, &pdfcraft_a11y::ArtifactError::NoParent);
+    let mut doc = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+    assert_artifact_refusal_preserves(&mut doc, &rpdf_a11y::ArtifactError::NoParent);
 }
 
 #[test]
@@ -437,10 +437,10 @@ fn artifact_indirect_content_removes_scalar_or_array_parent_child_and_preserves_
         }
         let original_form = stream(&doc, 10);
         let other_figure = doc.get(ObjRef::new(8, 0));
-        pdfcraft_a11y::mark_tag_artifact(&mut doc, ObjRef::new(7, 0)).unwrap();
-        let reopened = Document::open(Arc::new(pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
+        rpdf_a11y::mark_tag_artifact(&mut doc, ObjRef::new(7, 0)).unwrap();
+        let reopened = Document::open(Arc::new(rpdf_cos::write_incremental(&doc, &Default::default()).unwrap())).unwrap();
         let contents = reopened.get(ObjRef::new(3, 0)).as_dict().unwrap().get(b"Contents").unwrap().as_ref().unwrap();
-        let ops = pdfcraft_content::parse(&stream(&reopened, contents.num)).ops;
+        let ops = rpdf_content::parse(&stream(&reopened, contents.num)).ops;
         assert!(ops.iter().any(|op| op.op == b"BMC" && op.operands == [Object::name("Artifact")]));
         assert!(!ops.iter().any(|op| op.op == b"BDC"));
         let rectangle = ops.iter().find(|op| op.op == b"re").unwrap();
@@ -458,7 +458,7 @@ fn artifact_indirect_content_removes_scalar_or_array_parent_child_and_preserves_
             (true, false) => vec![8],
             (true, true) => vec![],
         };
-        assert_eq!(pdfcraft_a11y::tags(&reopened).iter().map(|tag| tag.object.num).collect::<Vec<_>>(), expected_tags);
+        assert_eq!(rpdf_a11y::tags(&reopened).iter().map(|tag| tag.object.num).collect::<Vec<_>>(), expected_tags);
         assert_eq!(
             reopened.get(ObjRef::new(9, 0)).as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap()[1],
             Object::Array(vec![Object::Null])

@@ -11,7 +11,7 @@ use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _,
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
-use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
+use rpdf_engine::print::{self, Binding, BookletSubset, Content, Orientation, PageOrder, Subset, spool};
 
 use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 use crate::print_paper::CustomPaper;
@@ -252,7 +252,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
-    // thing PdfCraft can do.
+    // thing rpdf can do.
     if no_printers {
         params.push(note(
             "note.no_printers",

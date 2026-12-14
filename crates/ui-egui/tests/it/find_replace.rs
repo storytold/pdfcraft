@@ -5,7 +5,7 @@
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
+use rpdf_ui_egui::{QuickTool, RpdfApp};
 
 use crate::support;
 use crate::support::AppHarness as _;
@@ -37,13 +37,13 @@ fn fixture() -> Vec<u8> {
     out
 }
 
-fn texts(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+fn texts(h: &Harness<'static, RpdfApp>) -> Vec<String> {
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     (0..2).flat_map(|p| doc.text_blocks(p).into_iter().map(|b| b.text)).collect()
 }
 
-fn has_field(h: &Harness<'static, PdfCraftApp>, placeholder: &str) -> bool {
+fn has_field(h: &Harness<'static, RpdfApp>, placeholder: &str) -> bool {
     h.query_all_by(|n| n.placeholder() == Some(placeholder)).next().is_some()
 }
 
@@ -56,7 +56,7 @@ fn replace_all() -> String {
 /// The find bar's Replace with field: a text field named by its label, with no placeholder.
 const REPLACE_WITH: &str = "Replace with:";
 
-fn has_replace_field(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn has_replace_field(h: &Harness<'static, RpdfApp>) -> bool {
     h.query_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).is_some()
 }
 

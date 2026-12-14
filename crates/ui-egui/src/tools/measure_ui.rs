@@ -1,5 +1,5 @@
 //! Measure objects: page-space clicks, live readings and persistent drawing scales.
-use crate::{LeftPanel, PdfCraftApp, QuickTool, comments::PageMap};
+use crate::{LeftPanel, QuickTool, RpdfApp, comments::PageMap};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, ItemSource, Selection, geometry::turn_to_45, kurbo};
 use craft::host::{
     Host, PickRequest, Picked, Wake, WriteIntent,
@@ -19,11 +19,11 @@ use craft::ui::{
     runtime::env::UnitKind,
     text::{NumberField, TextField},
 };
-use pdfcraft_engine::{
+use rpdf_engine::{
     Document, Edit, Style,
     measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
-// PLAN: assumed `pdfcraft_render::DocInfo` as the type of `Document::info` (pdf-canvas-w9 passes `cx.info`)
+// PLAN: assumed `rpdf_render::DocInfo` as the type of `Document::info` (pdf-canvas-w9 passes `cx.info`)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
@@ -284,7 +284,7 @@ fn start_read(state: &mut MeasureView, doc: &Document, page: usize, generation: 
     let job = doc.measurement_paths_job(page);
     queue.submit((), Priority::VISIBLE, move |_cancel| {
         // The queue delivers nothing for a panicked job, so the guard reports the stop.
-        let read = pdfcraft_engine::guard(job).unwrap_or_else(|_| Err("the snapping read stopped unexpectedly".into()));
+        let read = rpdf_engine::guard(job).unwrap_or_else(|_| Err("the snapping read stopped unexpectedly".into()));
         (page, generation, read)
     });
     // Without lanes (the web) the owner runs the job.
@@ -588,7 +588,7 @@ fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
 }
 
 /// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
-pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn panel(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let Some((index, id)) = app.active_ids() else {
         Notice::new(Tone::Info, tl!("Open a PDF to measure it.")).show(ui);
         return;
@@ -836,7 +836,7 @@ impl DisplayOrder<usize> for MeasurementRows {
 
 impl ItemSource<usize> for MeasurementRows {}
 
-pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
+pub(crate) fn command(app: &mut RpdfApp, id: &str) {
     app.left = LeftPanel::Tool("measure");
     app.set_left_open(true);
     if let Some((index, _)) = app.active_ids()
@@ -849,7 +849,7 @@ pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
         export_csv(app);
     }
 }
-fn export_csv(app: &mut PdfCraftApp) {
+fn export_csv(app: &mut RpdfApp) {
     let Some((_, id)) = app.active_ids() else { return };
     let result = app.session.get(id).ok_or_else(|| "no such document".to_string()).and_then(|d| d.measurements());
     match result {
@@ -863,7 +863,7 @@ fn export_csv(app: &mut PdfCraftApp) {
                 ));
             }
             let request = PickRequest::save("measurements").file_name("measurements.csv").filter("CSV", &["csv"]);
-            app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
+            app.pick_file(request, None, move |app: &mut RpdfApp, _: &egui::Context, picked: Picked| {
                 let Some(path) = picked.first_path() else { return };
                 // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
                 let written = match picked {
@@ -939,7 +939,7 @@ mod tests {
     /// file's is there at once.
     #[test]
     fn only_a_small_file_is_read_for_snapping_on_the_window_thread() {
-        let mut session = pdfcraft_engine::Session::new();
+        let mut session = rpdf_engine::Session::new();
 
         let small = session.open_new("small.pdf", Arc::new(lined_pdf(10))).unwrap();
         let mut state = MeasureView { reads: Some(manual_reads()), ..MeasureView::default() };
@@ -967,7 +967,7 @@ mod tests {
         let lines = measure::snap::Limits::WITHIN_A_FRAME.segments + 1;
         let pdf = lined_pdf(lines);
         assert!(pdf.len() < SNAP_SMALL_FILE);
-        let mut session = pdfcraft_engine::Session::new();
+        let mut session = rpdf_engine::Session::new();
         let id = session.open_new("small.pdf", Arc::new(pdf)).unwrap();
         let doc = session.get(id).unwrap();
         let mut state = MeasureView { reads: Some(manual_reads()), ..MeasureView::default() };
@@ -982,7 +982,7 @@ mod tests {
     /// A read of another page is let finish before the next starts, and only then is it dropped.
     #[test]
     fn only_one_snapping_read_runs_at_a_time() {
-        let mut session = pdfcraft_engine::Session::new();
+        let mut session = rpdf_engine::Session::new();
         let id = session.open_new("big.pdf", Arc::new(lined_pdf(SNAP_SMALL_FILE / 20 + 1))).unwrap();
         let doc = session.get(id).unwrap();
         let reads = manual_reads();
@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn the_reading_message_goes_when_the_drawing_is_read() {
-        let mut session = pdfcraft_engine::Session::new();
+        let mut session = rpdf_engine::Session::new();
         let id = session.open_new("small.pdf", Arc::new(lined_pdf(10))).unwrap();
         let doc = session.get(id).unwrap();
         let mut state = MeasureView { error: Some(tl!("Reading the drawing for snapping…").into()), ..MeasureView::default() };

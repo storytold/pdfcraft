@@ -5,8 +5,8 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use pdfcraft_engine::{AddedContent, AddedImage, Edit};
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::{AddedContent, AddedImage, Edit};
+use rpdf_ui_egui::RpdfApp;
 
 fn fixture(rotation: u16, cropped: bool, shared: bool) -> Vec<u8> {
     fixture_at(rotation, cropped, shared, false)
@@ -40,7 +40,7 @@ fn fixture_at(rotation: u16, cropped: bool, shared: bool, collision: bool) -> Ve
     out
 }
 
-fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn harness(bytes: Vec<u8>) -> Harness<'static, RpdfApp> {
     let copies = crate::editing::Copies::default();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -56,20 +56,20 @@ fn harness(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 }
 
 /// Answers the paste the app asked the platform for with a 40×20 blue image.
-fn deliver_image(h: &mut Harness<'static, PdfCraftApp>) {
+fn deliver_image(h: &mut Harness<'static, RpdfApp>) {
     h.step();
     h.event(egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([40, 20], egui::Color32::BLUE))));
     h.run_steps(3);
 }
 
-fn point(h: &Harness<'static, PdfCraftApp>, user: [f64; 2]) -> Pos2 {
+fn point(h: &Harness<'static, RpdfApp>, user: [f64; 2]) -> Pos2 {
     let app = h.state();
     let info = &app.session.get(app.views[0].id).unwrap().info.pages[0];
     let v = info.user_to_view(user[0] as f32, user[1] as f32);
     app.views[0].page_xform(0).unwrap().norm_to_screen(v[0] / info.width, v[1] / info.height)
 }
 
-fn right_click(h: &mut Harness<'static, PdfCraftApp>, user: [f64; 2]) {
+fn right_click(h: &mut Harness<'static, RpdfApp>, user: [f64; 2]) {
     let p = point(h, user);
     h.hover_at(p);
     h.run_steps(1);
@@ -79,7 +79,7 @@ fn right_click(h: &mut Harness<'static, PdfCraftApp>, user: [f64; 2]) {
     h.run_steps(2);
 }
 
-fn reopened(app: &mut PdfCraftApp) -> PdfCraftApp {
+fn reopened(app: &mut RpdfApp) -> RpdfApp {
     let id = app.views[0].id;
     let bytes = app.session.save_bytes(id).unwrap();
     let mut saved = crate::control::new_app();
@@ -95,7 +95,7 @@ fn check_placement(case: &str, rotation: u16, cropped: bool, view_rotation: u16,
         let ctx_h = h.ctx.clone();
         h.state_mut().add_image(&ctx_h, "existing.png".into(), png);
         assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().added().len(), 1);
-        h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+        h.state_mut().quick_tool = rpdf_ui_egui::QuickTool::Select;
         h.state_mut().views[0].session.image_selection = None;
         h.state_mut().views[0].session.content.selected = None;
     }
@@ -240,7 +240,7 @@ fn whole_page_actions_still_require_copy_permission() {
     app.open_bytes(&egui::Context::default(), "source.pdf", None, fixture(0, false, false)).unwrap();
     assert!(app.apply_edit(
         &egui::Context::default(),
-        Edit::Protect(pdfcraft_engine::Protection { permissions_password: Some("owner".into()), ..Default::default() })
+        Edit::Protect(rpdf_engine::Protection { permissions_password: Some("owner".into()), ..Default::default() })
     ));
     let bytes = app.session.save_bytes(app.views[0].id).unwrap();
     let mut h = harness(bytes.as_ref().clone());
@@ -260,11 +260,11 @@ fn legacy_text_delete_survives_switching_out_of_the_image_tool() {
     let ctx_h = h.ctx.clone();
     assert!(h.state_mut().apply_edit(
         &ctx_h,
-        Edit::AddText { page: 0, text: pdfcraft_engine::AddedText { text: "note".into(), rect: [100.0, 100.0, 180.0, 130.0], ..Default::default() } }
+        Edit::AddText { page: 0, text: rpdf_engine::AddedText { text: "note".into(), rect: [100.0, 100.0, 180.0, 130.0], ..Default::default() } }
     ));
     assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().added().len(), 1);
     h.state_mut().views[0].session.content.selected = Some((0, 0));
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+    h.state_mut().quick_tool = rpdf_ui_egui::QuickTool::Select;
     h.key_press(Key::Delete);
     h.run_steps(3);
     let saved = reopened(h.state_mut());
@@ -294,7 +294,7 @@ fn leaving_image_controller_cannot_leave_hidden_image_owning_delete() {
     assert!(h.state().views[0].session.image_selection.is_some());
     h.key_press(Key::V);
     h.run_steps(2);
-    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
+    assert_eq!(h.state().quick_tool, rpdf_ui_egui::QuickTool::Select);
     assert!(h.state().views[0].session.image_selection.is_none());
     h.key_press(Key::Delete);
     h.run_steps(3);

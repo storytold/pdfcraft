@@ -15,10 +15,10 @@ use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge, TileGrid, TileGroup};
 use egui::Color32;
-use pdfcraft_engine::catalog::{self, Availability, TOOL_CATEGORIES, ToolGroup};
+use rpdf_engine::catalog::{self, Availability, TOOL_CATEGORIES, ToolGroup};
 
 use super::tools::Rows;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Item names a tile lists when the search found the tool by them.
 const MATCHES_SHOWN: usize = 2;
@@ -33,7 +33,7 @@ fn matches(matcher: &Matcher, group: &ToolGroup) -> Option<Vec<&'static str>> {
         return Some(Vec::new());
     }
     let action_hit = |id: &&str| {
-        pdfcraft_engine::commands::command(id)
+        rpdf_engine::commands::command(id)
             .is_some_and(|spec| matcher.score(spec.label).is_some() || matcher.score(&crate::i18n::menu_label(spec.id, spec.label)).is_some())
     };
     let items: Vec<_> =
@@ -80,7 +80,7 @@ fn tile(g: &'static ToolGroup, items: &[&'static str]) -> Tile<'static> {
 
 /// Draw the view over the workspace: the title with Collapse, the search field, and each
 /// category's tiles that match the search. Choosing a tile opens that tool's panel.
-pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn show(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let mut chosen = None;
     let mut escape = false;
     Panel::new(tl!("All tools").to_owned())

@@ -8,7 +8,7 @@ use craft_ui::patterns::form_dialogs::{PagerUnit, PanePager};
 use craft_ui::primitives::{Priority, TextureState, ThumbRequest, ThumbSource, Thumbnails};
 use craft_ui::runtime::env::Label;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use pdfcraft_engine::print::{self, Sheet};
+use rpdf_engine::print::{self, Sheet};
 
 use super::draft::{Handling, PrintDraft};
 use super::preview_rasters;

@@ -2,7 +2,7 @@
 //! width; Type 3 glyphs and pattern strokes on request; the pages. Fix says how many strokes
 //! changed, and refuses nothing: a document with no hairlines is told so.
 
-use pdfcraft_engine::{Edit, Hairlines};
+use rpdf_engine::{Edit, Hairlines};
 
 use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
@@ -11,7 +11,7 @@ use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::pageboxes::unit_kind;
 use crate::units::Unit;
 
@@ -71,7 +71,7 @@ fn params(count: usize, current: usize, unit: Unit) -> Vec<Param> {
     ]
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Fix Hairlines over the active document.
     pub(crate) fn open_fix_hairlines(&mut self, ctx: &egui::Context) {
         let Some((i, id)) = self.active_ids() else { return };

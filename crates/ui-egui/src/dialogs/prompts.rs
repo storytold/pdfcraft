@@ -1,9 +1,9 @@
 use craft::behavior::IconId;
 use craft::theme::variant::Tone;
 use craft::ui::dialog::{DialogId, DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
-use pdfcraft_engine::DocId;
+use rpdf_engine::DocId;
 
-use super::PdfCraftApp;
+use super::RpdfApp;
 
 /// The host dialogs of the document prompts that are open, with what each one needs to be answered. A prompt is
 /// opened from its own pending state and taken by its id, so several can be open at once.
@@ -46,7 +46,7 @@ fn proceeded(answer: Option<DialogResult<PromptAnswer>>) -> Option<bool> {
     answer.map(|result| matches!(result, DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed))
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// A document that asks to open in Full Screen mode (`/PageMode /FullScreen`) is asked about
     /// first, as Acrobat does: full screen hides every control, so it is the person's choice.
     pub(crate) fn ask_full_screen(&mut self, id: DocId) {
@@ -100,7 +100,7 @@ impl PdfCraftApp {
         // The host as the browser will connect to it, in punycode when it is international, so a
         // lookalike such as `pаypal.com` (Cyrillic `а`) reads as `xn--pypal-4ve.com`. Its Unicode
         // form isn't repeated here: a whole-script lookalike would read as the real site.
-        if let Some(host) = pdfcraft_engine::links::display_host(&pending.url) {
+        if let Some(host) = rpdf_engine::links::display_host(&pending.url) {
             prompt = prompt.paragraph(host.ascii.clone());
             if host.mixed_scripts {
                 prompt = prompt

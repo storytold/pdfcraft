@@ -5,7 +5,7 @@
 //!
 //! Pictures are [`Thumbnails`](craft::ui::primitives::textures::Thumbnails) over `source::CombineThumbs`:
 //! the framework keeps the textures, the lanes and the budgets, and the source renders a page through
-//! [`pdfcraft_render::RenderPool`].
+//! [`rpdf_render::RenderPool`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -15,9 +15,9 @@ use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, ReorderMove,
 use craft::ui::menu::Menu;
 use craft::ui::primitives::textures::{TextureState, ThumbRequest};
 use craft::ui::tile_grid::{GridEvent, GridZoom, Tile, TileActionPlace, TileGrid, TileGroup, TilePartEvent, TileZoom};
-use pdfcraft_render::RenderConfig;
+use rpdf_render::RenderConfig;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::combine_ui::{CombineFile, CombineKey, CombineTab, RowAction};
 
 mod card;
@@ -217,7 +217,7 @@ fn delete_action(selection: &Selection<CombineKey>) -> Option<RowAction> {
 /// `twice` whether its file is in the list again, both in list order. Returns what the user did, in order.
 // PLAN: the signature is `(app, ui, checks, twice) -> Vec<RowAction>`: the table's colours and selection
 // flags are gone, and one pass can report several actions (owner of the caller: pdf-workflows-w6).
-pub(crate) fn grid(app: &mut PdfCraftApp, ui: &mut egui::Ui, checks: &[Result<usize, String>], twice: &[bool]) -> Vec<RowAction> {
+pub(crate) fn grid(app: &mut RpdfApp, ui: &mut egui::Ui, checks: &[Result<usize, String>], twice: &[bool]) -> Vec<RowAction> {
     let ctx = ui.ctx().clone();
     let lists = app.combine_page_lists();
     let rows = rows_of(&app.combine_draft, &lists);
@@ -312,7 +312,7 @@ pub(crate) fn grid(app: &mut PdfCraftApp, ui: &mut egui::Ui, checks: &[Result<us
     actions
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// The pages of each file shown as its pages in the grid, by entry id.
     fn combine_page_lists(&self) -> HashMap<u64, PageList> {
         let expanded = &self.combine_tab.expanded;

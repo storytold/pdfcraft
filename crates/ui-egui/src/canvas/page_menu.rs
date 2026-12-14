@@ -6,7 +6,7 @@ use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuIcon, MenuIconRow, MenuItem};
-use pdfcraft_engine::Edit;
+use rpdf_engine::Edit;
 
 use super::page_parts::Owner;
 use super::{DocInfo, DocView};
@@ -94,14 +94,14 @@ pub(crate) struct PageMenuPick {
 
 /// What the page menu reads from the document and the app.
 pub(crate) struct PageMenuCx<'a> {
-    pub doc: &'a pdfcraft_engine::Document,
+    pub doc: &'a rpdf_engine::Document,
     pub info: &'a DocInfo,
     pub prefs: &'a comments::CommentPrefs,
     pub rights: comments::MenuRights,
     pub recent: &'a comments::RecentColours,
     pub tool: QuickTool,
     pub preparing: bool,
-    pub form: &'a std::sync::Arc<Vec<pdfcraft_engine::FormField>>,
+    pub form: &'a std::sync::Arc<Vec<rpdf_engine::FormField>>,
     pub can_copy: bool,
     pub can_paste_image: bool,
     /// Comments were copied (in this document or another), so Paste has something to place.
@@ -213,7 +213,7 @@ fn show_rows(ui: &mut egui::Ui, rows: Vec<PageMenuRow>, pick: &mut PageMenuPick)
 fn arrange_row(
     ui: &mut egui::Ui,
     view: &mut DocView,
-    form: &std::sync::Arc<Vec<pdfcraft_engine::FormField>>,
+    form: &std::sync::Arc<Vec<rpdf_engine::FormField>>,
     anchor: &(String, usize),
     others: &[(String, usize)],
     op: crate::prepare::Arrange,
@@ -229,7 +229,7 @@ fn arrange_row(
 fn field_rows(
     ui: &mut egui::Ui,
     view: &mut DocView,
-    form: &std::sync::Arc<Vec<pdfcraft_engine::FormField>>,
+    form: &std::sync::Arc<Vec<rpdf_engine::FormField>>,
     can_modify: bool,
     name: String,
     widget: usize,
@@ -270,7 +270,7 @@ fn field_rows(
     // One field at a time, of a kind a grid can copy; a disabled row says which it is not.
     let why_not = if !view.session.prepare.also.is_empty() {
         Some(tl!("Select one field to copy it into a grid"))
-    } else if !form.iter().find(|f| f.name == name).is_some_and(|f| pdfcraft_engine::field_table::copyable(f, widget)) {
+    } else if !form.iter().find(|f| f.name == name).is_some_and(|f| rpdf_engine::field_table::copyable(f, widget)) {
         Some(tl!("Only text fields and check boxes with one export value can be copied into a grid"))
     } else {
         None
@@ -367,11 +367,7 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
     let (page, at) = view.session.comments.context_at.unwrap_or((view.view.current, [0.0, 0.0]));
     // On a page still being read, the picture rows appear when the answer comes.
     let picture_under = view.session.comments.context_at.and_then(|(page, at)| {
-        view.session
-            .pictures
-            .get(cx.jobs, cx.wake, cx.doc, page)
-            .and_then(|pictures| pdfcraft_engine::picture_at(pictures, at))
-            .map(|(index, _)| *index)
+        view.session.pictures.get(cx.jobs, cx.wake, cx.doc, page).and_then(|pictures| rpdf_engine::picture_at(pictures, at)).map(|(index, _)| *index)
     });
     // A text selection whose pages are still being read copies once they are.
     let has_text = view.selected_text().is_some() || view.selection_waits_for_text().is_some();

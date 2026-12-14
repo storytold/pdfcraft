@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cpui::{App, Appearance, Frame, Options, Rect, Ui, Waker, Window};
-use pdfcraft_engine::{DocId, Document, Session};
-use pdfcraft_render::PageInfo;
+use rpdf_engine::{DocId, Document, Session};
+use rpdf_render::PageInfo;
 
 use crate::canvas::{CANVAS_TAG, Canvas, CanvasState, Tool};
 use crate::chrome;

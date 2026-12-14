@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, Stream, write_full};
-use pdfcraft_engine::{Edit, Session};
-use pdfcraft_organize::FieldConflicts;
+use rpdf_cos::{Dict, Document, Object, PdfString, SaveOptions, Stream, write_full};
+use rpdf_engine::{Edit, Session};
+use rpdf_organize::FieldConflicts;
 
 fn dict<const N: usize>(entries: [(&str, Object); N]) -> Dict {
     let mut out = Dict::new();

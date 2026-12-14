@@ -14,7 +14,7 @@ pub(crate) struct ShownBoxes {
 }
 
 impl ShownBoxes {
-    pub(crate) fn get(&mut self, doc: &pdfcraft_engine::Document) -> std::sync::Arc<Vec<[Option<[f64; 4]>; 3]>> {
+    pub(crate) fn get(&mut self, doc: &rpdf_engine::Document) -> std::sync::Arc<Vec<[Option<[f64; 4]>; 3]>> {
         let generation = doc.edit_generation();
         if self.read_at != Some(generation) {
             self.boxes = std::sync::Arc::new(doc.defined_page_boxes());
@@ -29,7 +29,7 @@ impl ShownBoxes {
 pub(crate) fn paint_shown(
     painter: &egui::Painter,
     xf: &crate::canvas::PageXform,
-    info: &pdfcraft_render::DocInfo,
+    info: &rpdf_render::DocInfo,
     page: usize,
     boxes: &[[Option<[f64; 4]>; 3]],
 ) {

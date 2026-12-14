@@ -1,6 +1,6 @@
 # Contributors in the About window
 
-**About ▸ Contributors** credits everyone who contributed to PdfCraft, and **About ▸ Models** credits
+**About ▸ Contributors** credits everyone who contributed to rpdf, and **About ▸ Models** credits
 the AI models named in `Co-Authored-By` trailers.
 
 ## Decision
@@ -20,7 +20,7 @@ the AI models named in `Co-Authored-By` trailers.
   first or last commit date. The name toggle cycles **Username → Display name → Real name**; a
   missing name falls back to `@username`. Alphabetical sorting is case-insensitive and ignores the `@`.
 
-## In PdfCraft
+## In rpdf
 
 - The About window is the hosted About opened by `open_about` in `crates/ui-egui/src/dialogs/about.rs` (Help ▸ About, `help.about`).
 

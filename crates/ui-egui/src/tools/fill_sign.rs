@@ -1,6 +1,6 @@
 //! Fill & Sign (Acrobat's Fill & Sign tool, execution plan M5.7): type text onto the page, place
 //! ✓ ✕ ● ─ marks and today's date (in Preferences ▸ Date format), and sign with a drawn
-//! signature. Everything is an annotation (typewriter text, PdfCraft-drawn stamps, ink), so it
+//! signature. Everything is an annotation (typewriter text, rpdf-drawn stamps, ink), so it
 //! can be moved, deleted and undone like any comment.
 
 use base64::Engine as _;
@@ -16,8 +16,8 @@ use craft::ui::primitives::Draw;
 use craft::ui::style::DataColor;
 use craft::ui::tile_grid::{Tile, TileActionPlace, TileGrid, TilePartEvent};
 use egui::Pos2;
-use pdfcraft_engine::{BorderShape, Edit, FillMark, NewAnnotation, Rgb, Shape, Style};
-use pdfcraft_render::{DocInfo, PageInfo};
+use rpdf_engine::{BorderShape, Edit, FillMark, NewAnnotation, Rgb, Shape, Style};
+use rpdf_render::{DocInfo, PageInfo};
 
 use crate::canvas::PageXform;
 use crate::canvas::page_tools::PageToolCx;
@@ -50,19 +50,19 @@ fn pdf_stroke_point([x, y]: [f32; 2]) -> [f64; 2] {
 
 /// A saved signature as the graphic of a visible digital signature. `None` for typed text the
 /// signature face has nothing to draw for, or an image the engine refuses.
-pub fn graphic(sig: &SavedSignature) -> Option<pdfcraft_engine::sign::Graphic> {
+pub fn graphic(sig: &SavedSignature) -> Option<rpdf_engine::sign::Graphic> {
     match sig {
         SavedSignature::Drawn(strokes) => {
-            Some(pdfcraft_engine::sign::Graphic::Strokes(strokes.iter().map(|s| s.iter().copied().map(pdf_stroke_point).collect()).collect()))
+            Some(rpdf_engine::sign::Graphic::Strokes(strokes.iter().map(|s| s.iter().copied().map(pdf_stroke_point).collect()).collect()))
         }
-        SavedSignature::Typed(text) => pdfcraft_engine::typed_signature_graphic(text),
+        SavedSignature::Typed(text) => rpdf_engine::typed_signature_graphic(text),
         SavedSignature::Image(image) => engine_image(image).map(|i| i.graphic()),
     }
 }
 
 /// The engine's copy of a saved image, `None` when its size or buffer is refused.
-fn engine_image(image: &SavedImage) -> Option<pdfcraft_engine::SignatureImage> {
-    pdfcraft_engine::SignatureImage::from_rgba(image.width(), image.height(), image.rgba().to_vec()).ok()
+fn engine_image(image: &SavedImage) -> Option<rpdf_engine::SignatureImage> {
+    rpdf_engine::SignatureImage::from_rgba(image.width(), image.height(), image.rgba().to_vec()).ok()
 }
 
 impl FillTool {
@@ -221,7 +221,7 @@ pub fn signature_at(page: usize, at: [f64; 2], strokes: &[Vec<[f32; 2]>], rotati
     let (min_y, max_y) = points.fold((first_y, first_y), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
     let center_y = (min_y + max_y) / 2.0;
     // Displayed right and up as user-space unit vectors (the identity on an unturned page).
-    let [a, b, c, d, ..] = pdfcraft_model::view_matrix_for(rotation, [0.0; 4]);
+    let [a, b, c, d, ..] = rpdf_model::view_matrix_for(rotation, [0.0; 4]);
     let strokes: Vec<Vec<[f64; 2]>> = strokes
         .iter()
         .filter(|s| !s.is_empty())
@@ -241,7 +241,7 @@ pub fn signature_at(page: usize, at: [f64; 2], strokes: &[Vec<[f32; 2]>], rotati
 /// Place typed text in the script font with its left edge at `at`, `height` points tall, upright
 /// as displayed on a page turned by `rotation`.
 pub fn typed_signature_at(page: usize, at: [f64; 2], text: &str, height: f64, rotation: i64, author: &str) -> Option<Edit> {
-    pdfcraft_engine::typed_signature_shape(at, text, height, rotation).map(|shape| new(page, shape, String::new(), author))
+    rpdf_engine::typed_signature_shape(at, text, height, rotation).map(|shape| new(page, shape, String::new(), author))
 }
 
 /// Place a saved signature or initials, upright as `info`'s page is displayed.
@@ -251,7 +251,7 @@ pub fn place(page: usize, info: &PageInfo, at: [f64; 2], sig: &SavedSignature, i
         SavedSignature::Drawn(strokes) => signature_at(page, at, strokes, rotation, author),
         SavedSignature::Image(image) => engine_image(image)?.edit(page, info, at, initials, author),
         SavedSignature::Typed(text) => {
-            let [left, bottom, right, top] = pdfcraft_engine::script_outline(text).bounds();
+            let [left, bottom, right, top] = rpdf_engine::script_outline(text).bounds();
             let height = if initials { 24.0_f64 } else { 32.0_f64 };
             // Keep long names within the same placement width as drawn signatures.
             let height = height.min(150.0 * (top - bottom).max(0.1) / (right - left).max(0.01));
@@ -340,11 +340,11 @@ fn repair_only_matches_unchanged_0230_legacy_ink() {
 /// An image stored as a bare base64 PNG string (the older settings form), within the 4 MiB cap.
 pub fn legacy_image(v: &serde_json::Value) -> Option<SavedImage> {
     let encoded = v.as_str()?;
-    if encoded.len() > pdfcraft_engine::signature_image::MAX_SIGNATURE_IMAGE_BYTES.div_ceil(3) * 4 {
+    if encoded.len() > rpdf_engine::signature_image::MAX_SIGNATURE_IMAGE_BYTES.div_ceil(3) * 4 {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
-    let image = pdfcraft_engine::SignatureImage::from_bytes(&bytes).ok()?;
+    let image = rpdf_engine::SignatureImage::from_bytes(&bytes).ok()?;
     let [w, h] = image.size();
     Some(SavedImage::new(u32::try_from(w).ok()?, u32::try_from(h).ok()?, image.rgba().to_vec()))
 }
@@ -422,7 +422,7 @@ impl<'a> FillSignTool<'a> {
         let p = info.pages.get(page)?;
         let at = to_user(&xf, info, page, pos);
         let size = [image.width() as usize, image.height() as usize];
-        let rect = pdfcraft_engine::signature_image::image_signature_box(size, p, at, self.input.tool == FillTool::Initials)?;
+        let rect = rpdf_engine::signature_image::image_signature_box(size, p, at, self.input.tool == FillTool::Initials)?;
         Some((image, xf, p, rect))
     }
 
@@ -434,7 +434,7 @@ impl<'a> FillSignTool<'a> {
         let (tool, text_size, text_color, text_border) = (self.input.tool, self.input.text_size, self.input.text_color, self.input.text_border);
         let (signature, initials, author, date_text) = (self.input.signature, self.input.initials, self.input.author, self.input.date_text);
         let rotation = i64::from(p.rotation);
-        let top = pdfcraft_engine::displayed_offset(rotation, at, 0.0, text_size * 0.6);
+        let top = rpdf_engine::displayed_offset(rotation, at, 0.0, text_size * 0.6);
         let look = TypedLook { color: text_color, border: text_border };
         match tool {
             FillTool::Text => {
@@ -558,7 +558,7 @@ struct Slot<'a> {
 
 /// Saved previews and add/remove controls, shared by the left panel and quick-tool picker. Returns
 /// the command the user chose.
-pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp) -> Option<&'static str> {
+pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::RpdfApp) -> Option<&'static str> {
     let label = |template: &str, what: &str| crate::i18n::fmt(tl!(template), &[("what", tl!(what))]);
     let slots = [
         (app.signature.as_ref(), "signature", "sign.fill.signature", "sign.fill.signature.change", "sign.fill.signature.remove", FillTool::Signature),

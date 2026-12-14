@@ -13,9 +13,9 @@ use craft::ui::list::{List, ListRow};
 use craft::ui::notices::Notice;
 use craft::ui::text::TextField;
 use egui::Ui;
-use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::a11y::{TagContentItem, TagInfo, TagPlacement, TagProperty};
-use pdfcraft_engine::{DocId, Edit};
+use rpdf_cos::ObjRef;
+use rpdf_engine::a11y::{TagContentItem, TagInfo, TagPlacement, TagProperty};
+use rpdf_engine::{DocId, Edit};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
@@ -75,7 +75,7 @@ impl Draft {
 
 impl State {
     /// The selected tag's marked content, read again only after an edit or a new selection.
-    pub(crate) fn content(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagContentItem>> {
+    pub(crate) fn content(&mut self, doc: &rpdf_engine::Document) -> Arc<Vec<TagContentItem>> {
         let Some(object) = self.selected else { return Arc::default() };
         let generation = doc.edit_generation();
         if let Some((id, g, o, content)) = &self.content_cache
@@ -90,7 +90,7 @@ impl State {
         content
     }
     /// The document's tags, walked again only after an edit.
-    pub(crate) fn tags(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagInfo>> {
+    pub(crate) fn tags(&mut self, doc: &rpdf_engine::Document) -> Arc<Vec<TagInfo>> {
         let generation = doc.edit_generation();
         if let Some((id, g, tags)) = &self.cache
             && *id == doc.id

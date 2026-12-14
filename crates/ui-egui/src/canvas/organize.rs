@@ -17,7 +17,7 @@ use craft::ui::tile_grid::ThumbnailSlider;
 // `app.invert_middle_drag` because `view` is borrowed out of `app.views`.
 pub(super) struct GridCx<'a> {
     pub ui: &'a mut egui::Ui,
-    pub session: &'a pdfcraft_engine::Session,
+    pub session: &'a rpdf_engine::Session,
     pub zoom: &'a mut f64,
     pub invert_middle: bool,
 }
@@ -147,7 +147,7 @@ fn page_menu(ui: &mut egui::Ui, view: &mut DocView, editable: bool) {
 
 /// Organize pages: the page operations bar over a thumbnail grid (Acrobat's Organize Pages view). Click picks,
 /// ⌘-click toggles, ⇧-click extends; double-click opens the page.
-pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document, cx: &mut GridCx<'_>) {
+pub(super) fn organize_grid(view: &mut DocView, doc: &rpdf_engine::Document, cx: &mut GridCx<'_>) {
     let info = &doc.info;
     let editable = doc.allows_assembly();
     let dirty = doc.dirty;

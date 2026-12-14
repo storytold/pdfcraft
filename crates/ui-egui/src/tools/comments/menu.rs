@@ -26,7 +26,7 @@ pub(crate) struct AttachmentRow {
 /// Save attachment… and, for a PDF, Open in a new tab. Reading the file changes nothing, so a read-only document
 /// offers them too.
 pub(crate) fn attachment_rows(info: &DocInfo, a: &Annotation) -> Vec<AttachmentRow> {
-    let source = pdfcraft_render::AttachmentSource::Annotation { page: a.page, index: a.index };
+    let source = rpdf_render::AttachmentSource::Annotation { page: a.page, index: a.index };
     let Some(file) = info.attachments.iter().find(|f| f.source == source) else { return Vec::new() };
     let mut rows = vec![AttachmentRow { label: tl!("Save attachment…"), open_in_tab: false }];
     if file.name.to_lowercase().ends_with(".pdf") {
@@ -185,7 +185,7 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
             });
             // The checkmark of the reviewer using this copy: checkmarks are each reviewer's own
             // (ISO 32000-2 Table 174: "The annotation has been marked by the user").
-            let marked = pdfcraft_render::ReviewStates::new(&info.annotations).marked_by(a, &prefs.author);
+            let marked = rpdf_render::ReviewStates::new(&info.annotations).marked_by(a, &prefs.author);
             if row(ui, tl!(if marked { "Remove checkmark" } else { "Mark with checkmark" }), allowed) {
                 action = Some(CanvasAction::Edit(Box::new(Edit::MarkAnnotation { page, index, marked: !marked, author: prefs.author.clone() })));
             }

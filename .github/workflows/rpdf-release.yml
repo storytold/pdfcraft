@@ -37,7 +37,7 @@ jobs:
           restore-keys: ${{ runner.os }}-rpdf-
 
       - name: Tests
-        run: cargo test --locked -p pdfcraft-ui-cpui
+        run: cargo test --locked -p rpdf-ui-cpui
 
       - name: Build
         run: cargo build --release --locked -p rpdf

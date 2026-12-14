@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderedPage};
+use rpdf_render::{PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderedPage};
 
 use crate::{Document, guard};
 
@@ -99,8 +99,8 @@ impl Document {
             }
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            pdfcraft_edit::delete_content(&mut cos, page, index).map_err(|e| e.to_string())?;
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            rpdf_edit::delete_content(&mut cos, page, index).map_err(|e| e.to_string())?;
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(TextEditPreview { page, bytes, config: self.config.clone() })
         })?
     }
@@ -111,18 +111,18 @@ impl Document {
         page: usize,
         block: usize,
         text: &str,
-        style: &pdfcraft_edit::BlockStyle,
-    ) -> Result<pdfcraft_edit::text::TextEditLayout, String> {
+        style: &rpdf_edit::BlockStyle,
+    ) -> Result<rpdf_edit::text::TextEditLayout, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-            pdfcraft_edit::text::text_edit_layout(&editor.cos, page, block, text, style).map_err(|e| e.to_string())
+            rpdf_edit::text::text_edit_layout(&editor.cos, page, block, text, style).map_err(|e| e.to_string())
         })?
     }
 
     /// Embedded source faces for a text editor, bounded and validated as sfnt programs.
     /// This is read-only; no source font is installed or exported.
-    pub fn text_editor_fonts(&self, page: usize) -> Vec<pdfcraft_edit::text::TextEditorFont> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::text::text_editor_fonts(&e.cos, page).ok()).unwrap_or_default()
+    pub fn text_editor_fonts(&self, page: usize) -> Vec<rpdf_edit::text::TextEditorFont> {
+        self.editor.as_ref().and_then(|e| rpdf_edit::text::text_editor_fonts(&e.cos, page).ok()).unwrap_or_default()
     }
 
     /// Preparing the background never changes working bytes, dirty state or undo history.
@@ -130,8 +130,8 @@ impl Document {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            pdfcraft_edit::clear_block(&mut cos, page, block).map_err(|e| e.to_string())?;
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            rpdf_edit::clear_block(&mut cos, page, block).map_err(|e| e.to_string())?;
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(TextEditPreview { page, bytes, config: self.config.clone() })
         })?
     }
@@ -142,8 +142,8 @@ impl Document {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            pdfcraft_edit::delete_content(&mut cos, page, index).map_err(|e| e.to_string())?;
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            rpdf_edit::delete_content(&mut cos, page, index).map_err(|e| e.to_string())?;
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(TextEditPreview { page, bytes, config: self.config.clone() })
         })?
     }
@@ -158,8 +158,8 @@ impl Document {
             return Ok(None);
         }
         self.unmarked_by(false, |cos| {
-            let n = pdfcraft_model::pages(cos).len();
-            pdfcraft_edit::remove_marks(cos, &(0..n).collect::<Vec<_>>(), kind)
+            let n = rpdf_model::pages(cos).len();
+            rpdf_edit::remove_marks(cos, &(0..n).collect::<Vec<_>>(), kind)
         })
     }
 
@@ -168,22 +168,22 @@ impl Document {
     /// footer puts the new one in its place (#5785), so its preview draws the draft on these and
     /// [`Self::over_header_footer`] over the draft. `None` when nothing records `old`. Read-only,
     /// like [`Self::without_marks`].
-    pub fn without_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
+    pub fn without_header_footer(&self, old: &rpdf_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
         if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
             return Ok(None);
         }
         // A header and footer gone since the dialog read it removes nothing here: the thumbnail is the page.
-        self.unmarked_by(false, |cos| pdfcraft_edit::under_header_footer(cos, old).or(Ok(0)))
+        self.unmarked_by(false, |cos| rpdf_edit::under_header_footer(cos, old).or(Ok(0)))
     }
 
     /// What is drawn after the header and footer recorded with `old` on its pages, alone on
     /// transparent pages: what Update keeps over the one replacing it. `None` when nothing is.
     /// Read-only, like [`Self::without_marks`].
-    pub fn over_header_footer(&self, old: &pdfcraft_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
+    pub fn over_header_footer(&self, old: &rpdf_edit::HeaderFooter) -> Result<Option<UnmarkedPages>, String> {
         if !self.marks().contains(&crate::MarkKind::HeaderFooter) {
             return Ok(None);
         }
-        self.unmarked_by(true, |cos| pdfcraft_edit::over_header_footer(cos, old))
+        self.unmarked_by(true, |cos| rpdf_edit::over_header_footer(cos, old))
     }
 
     /// A copy of the document with `remove` applied, for the preview, on `transparent` pages:
@@ -191,7 +191,7 @@ impl Document {
     fn unmarked_by(
         &self,
         transparent: bool,
-        remove: impl FnOnce(&mut pdfcraft_cos::Document) -> Result<usize, pdfcraft_edit::EditError>,
+        remove: impl FnOnce(&mut rpdf_cos::Document) -> Result<usize, rpdf_edit::EditError>,
     ) -> Result<Option<UnmarkedPages>, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
@@ -199,7 +199,7 @@ impl Document {
             if remove(&mut cos).map_err(|e| e.to_string())? == 0 {
                 return Ok(None);
             }
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(Some(UnmarkedPages {
                 bytes,
                 config: RenderConfig { transparent, ..self.config.clone() },
@@ -219,16 +219,16 @@ impl Document {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            let all: Vec<usize> = (0..pdfcraft_model::pages(&cos).len()).collect();
+            let all: Vec<usize> = (0..rpdf_model::pages(&cos).len()).collect();
             if let Some(kind) = without {
-                pdfcraft_edit::remove_marks(&mut cos, &all, kind).map_err(|e| e.to_string())?;
+                rpdf_edit::remove_marks(&mut cos, &all, kind).map_err(|e| e.to_string())?;
             }
             if replace_backdrops {
                 // A background that paints nothing, added as OK adds one: the backdrops go the same way.
-                let clear = pdfcraft_edit::Background { opacity: 0.0, replace_backdrop: true, ..Default::default() };
-                pdfcraft_edit::add_background(&mut cos, &all, &clear, false).map_err(|e| e.to_string())?;
+                let clear = rpdf_edit::Background { opacity: 0.0, replace_backdrop: true, ..Default::default() };
+                rpdf_edit::add_background(&mut cos, &all, &clear, false).map_err(|e| e.to_string())?;
             }
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(UnmarkedPages {
                 bytes,
                 config: RenderConfig { transparent: true, ..self.config.clone() },
@@ -246,8 +246,8 @@ impl Document {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
             let mut cos = editor.cos.clone();
-            pdfcraft_edit::isolate_content(&mut cos, page, index).map_err(|e| e.to_string())?;
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            rpdf_edit::isolate_content(&mut cos, page, index).map_err(|e| e.to_string())?;
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(TextEditPreview { page, bytes, config: RenderConfig { transparent: true, ..self.config.clone() } })
         })?
     }

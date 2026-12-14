@@ -12,7 +12,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::sections::{HeaderAction, Panel, Section};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
 
-use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
+use super::{Availability, RpdfApp, ToolGroup, ToolItem, catalog};
 
 /// The page operations Edit shows as a row of icon buttons, as Acrobat's Edit panel does.
 const EDIT_PAGE_BUTTONS: [&str; 4] = ["page.rotate", "page.insert", "page.delete", "page.extract"];
@@ -28,7 +28,7 @@ const EDIT_OTHER_TOOLS: [&str; 3] = ["combine", "redact", "form"];
 /// Add content with the rarer items under More; and Other options, the neighbouring tools.
 /// Edit text & images itself is on the floating toolbar, and on from the moment Edit opens.
 /// Every item comes from the catalogue, so its label, icon and availability have one source.
-pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
+pub(super) fn edit_panel(app: &mut RpdfApp, ui: &mut egui::Ui, g: &'static ToolGroup) {
     let items = || g.sections.iter().flat_map(|s| s.items.iter());
     let item = |command: &str| items().find(|i| i.command == command);
     let mut run = None;
@@ -113,20 +113,20 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
 
 /// A tool entry with further commands (Add / Update / Remove): pressing the row `opener` opens a
 /// menu (a click or the activation key), and each command is enabled by its own needs. Returns the command chosen.
-pub(super) fn actions_menu(app: &PdfCraftApp, ui: &mut egui::Ui, opener: &egui::Response, item: &ToolItem) -> Option<&'static str> {
+pub(super) fn actions_menu(app: &RpdfApp, ui: &mut egui::Ui, opener: &egui::Response, item: &ToolItem) -> Option<&'static str> {
     let entries: Vec<Entry<usize>> = item
         .actions
         .iter()
         .enumerate()
         .filter_map(|(n, id)| {
-            let spec = pdfcraft_engine::commands::command(id)?;
+            let spec = rpdf_engine::commands::command(id)?;
             // Add stays usable with no document open: it asks for a file first.
             let enabled = (n == 0 && app.active.is_none()) || app.command_enabled(spec);
             Some(Entry::new(n, Label::from(crate::i18n::menu_label(spec.id, spec.label))).enabled(enabled))
         })
         .collect();
     let picked = Menu::new(tl!(item.label).to_string()).opened_by(opener, Trigger::Click).pick(ui, &entries).picked?;
-    item.actions.get(picked).and_then(|id| pdfcraft_engine::commands::command(id)).map(|spec| spec.id)
+    item.actions.get(picked).and_then(|id| rpdf_engine::commands::command(id)).map(|spec| spec.id)
 }
 
 /// One row of the Edit panel: a monochrome icon and the label, as Acrobat draws them. A planned
@@ -172,8 +172,8 @@ impl craft::behavior::ItemSource<usize> for Stamps {
 
 /// Add a stamp: Dynamic, Sign Here and Standard Business stamps; click one, then click on the
 /// page to place it.
-pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    use pdfcraft_engine::{StampGroup, StampKind};
+pub(super) fn stamp_palette(app: &mut RpdfApp, ui: &mut egui::Ui) {
+    use rpdf_engine::{StampGroup, StampKind};
     // The dock's group header already names the tool and closes it; a second title here showed "Add a stamp" twice.
     let shown = Panel::new(tl!("Add a stamp").to_string()).show(ui, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -231,7 +231,7 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 fn paint_chip(
     cx: &craft::ui::primitives::ContentPainterCx<'_>,
     chip: egui::Rect,
-    group: pdfcraft_engine::StampGroup,
+    group: rpdf_engine::StampGroup,
     label: &str,
     by: &str,
     col: egui::Color32,
@@ -239,7 +239,7 @@ fn paint_chip(
     use craft::ui::primitives::{PaintShape, StrokeWidth};
     use craft::ui::style::DataColor;
     use egui::vec2;
-    use pdfcraft_engine::StampGroup;
+    use rpdf_engine::StampGroup;
     // Sizes follow the chip's height, so the chip scales with its tile.
     let height = chip.height();
     let line = cx.stroke_width(StrokeWidth::Thin);
@@ -278,9 +278,9 @@ fn centred_text(cx: &craft::ui::primitives::ContentPainterCx<'_>, at: egui::Pos2
 /// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
 /// new text gets.
 /// Whether it showed anything.
-fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
+fn format_section(app: &mut RpdfApp, ui: &mut egui::Ui) -> bool {
     use crate::format_text_ui::{Target, panel};
-    let page_fonts = |app: &PdfCraftApp, view: usize, page: usize, include_choice_only: bool| -> Vec<(String, String)> {
+    let page_fonts = |app: &RpdfApp, view: usize, page: usize, include_choice_only: bool| -> Vec<(String, String)> {
         app.views
             .get(view)
             .and_then(|v| app.session.get(v.id))
@@ -317,14 +317,14 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let (page, index) = app.views.get(i)?.session.content.selected?;
         let doc = app.session.get(id)?;
         match &doc.added().iter().filter(|a| a.page == page).nth(index)?.content {
-            pdfcraft_engine::AddedContent::Image(img) => Some((page, index, img.clone())),
+            rpdf_engine::AddedContent::Image(img) => Some((page, index, img.clone())),
             _ => None,
         }
     });
     if let Some((page, index, img)) = image {
         match crate::content_ui::image_panel(ui, &img) {
             Some(crate::content_ui::ImageAction::Update(content)) => {
-                app.apply_edit(ui.ctx(), pdfcraft_engine::Edit::UpdateContent { page, index, content });
+                app.apply_edit(ui.ctx(), rpdf_engine::Edit::UpdateContent { page, index, content });
             }
             Some(crate::content_ui::ImageAction::Replace) => app.replace_image_dialog(page, index),
             None => {}
@@ -336,7 +336,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let doc = app.session.get(id)?;
         let a = doc.added().iter().filter(|a| a.page == page).nth(index)?;
         match &a.content {
-            pdfcraft_engine::AddedContent::Text(text) => Some((i, page, index, text.clone())),
+            rpdf_engine::AddedContent::Text(text) => Some((i, page, index, text.clone())),
             _ => None,
         }
     });
@@ -364,12 +364,12 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Format text changed while added text is being typed in view `index`: the box takes the new
     /// style at once and stays open. Text already on the page is updated with what has been typed,
     /// as one undoable change; new text waits until it is finished. Text typed after this styling
     /// starts from it too.
-    pub(crate) fn restyle_draft(&mut self, ctx: &egui::Context, index: usize, mut style: pdfcraft_engine::AddedText) {
+    pub(crate) fn restyle_draft(&mut self, ctx: &egui::Context, index: usize, mut style: rpdf_engine::AddedText) {
         // A gray or CMYK ink the colour no longer shows goes now (#6440): kept, the draft would
         // differ from the item the page reads back without it, and a later pick of the ink's
         // look would bring it back.
@@ -378,27 +378,25 @@ impl PdfCraftApp {
         let Some(d) = view.session.content.draft.as_mut() else { return };
         let committed = d.style.clone();
         // `text` and `rect` stay what the page has; the rest is the new style.
-        d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
+        d.style = rpdf_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
         d.focus = true;
         self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
-        self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
+        self.text_style = rpdf_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
         let blocked = view.session.content.blocked().is_some();
         let text = raw_text.trim_end().to_string();
         let Some(item) = item.filter(|_| !text.trim().is_empty() && !blocked) else { return };
-        let aligns = pdfcraft_engine::paragraph_align::remap(&raw_text, &text, &next_style.aligns);
-        let updated = pdfcraft_engine::AddedText { text, rect, aligns, ..next_style };
+        let aligns = rpdf_engine::paragraph_align::remap(&raw_text, &text, &next_style.aligns);
+        let updated = rpdf_engine::AddedText { text, rect, aligns, ..next_style };
         if updated == committed {
             return;
         }
-        if self.apply_edit(
-            ctx,
-            pdfcraft_engine::Edit::UpdateContent { page, index: item, content: pdfcraft_engine::AddedContent::Text(updated.clone()) },
-        ) && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
+        if self.apply_edit(ctx, rpdf_engine::Edit::UpdateContent { page, index: item, content: rpdf_engine::AddedContent::Text(updated.clone()) })
+            && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
         {
             // What the page has now. The aligns stay those of the text in the box.
-            d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..updated };
+            d.style = rpdf_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..updated };
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
@@ -408,7 +406,7 @@ impl PdfCraftApp {
 
     /// Apply the open paragraph's formatting as one change; the paragraph stays open.
     pub(crate) fn apply_line_format(&mut self, ctx: &egui::Context, index: usize, mut ed: crate::edit_text_ui::LineEditor) {
-        let edit = pdfcraft_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
+        let edit = rpdf_engine::Edit::EditTextBlock { page: ed.page, block: ed.block, text: ed.text.clone(), style: ed.style() };
         if self.apply_edit(ctx, edit) {
             ed.applied();
             if let Some(doc) = self.session.get(self.views[index].id)

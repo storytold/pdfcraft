@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use craft::host::queue::{Cancel, JobQueue, QueueOptions, QueueOrder};
 use craft::host::{Host, Wake};
-use pdfcraft_engine::{OpenContext, PreparedDocument, SourceKind};
-use pdfcraft_render::OpenError;
+use rpdf_engine::{OpenContext, PreparedDocument, SourceKind};
+use rpdf_render::OpenError;
 
 /// Where an open reads its bytes from.
 pub(crate) enum Input {
@@ -26,7 +26,7 @@ pub(crate) enum ResultKind {
         result: Box<Result<PreparedDocument, OpenError>>,
         /// The named destination the open was asked to show and what the document's name tree says of it, looked
         /// up here with the document so the tab opens at it (#3425).
-        named: Option<(String, Option<(usize, pdfcraft_render::DestView)>)>,
+        named: Option<(String, Option<(usize, rpdf_render::DestView)>)>,
     },
     ReadFailed(String),
     RemoteFailed(String),
@@ -48,13 +48,13 @@ pub(crate) struct Job {
 /// The queue that prepares opens: one lane, oldest first, so files open in the order they were
 /// asked for.
 pub(crate) fn queue(host: &Host, wake: Wake) -> JobQueue<u64, ResultKind> {
-    JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { lanes: 1, name: "pdfcraft-open", order: QueueOrder::OldestFirst })
+    JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { lanes: 1, name: "rpdf-open", order: QueueOrder::OldestFirst })
 }
 
 /// Prepares `job`; a panic inside the engine becomes a failed open, since the queue delivers
 /// nothing for a panicked job.
 pub(crate) fn run(job: Job, cancel: &Cancel) -> ResultKind {
-    pdfcraft_engine::guard(|| prepare(job, cancel)).unwrap_or_else(|_| ResultKind::Failed("opening failed unexpectedly in the background".into()))
+    rpdf_engine::guard(|| prepare(job, cancel)).unwrap_or_else(|_| ResultKind::Failed("opening failed unexpectedly in the background".into()))
 }
 
 /// The bytes of a recovery copy. Only a regular file is read: a FIFO planted in the recovery
@@ -72,7 +72,7 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
             Ok(bytes) => Arc::new(bytes),
             Err(error) => return ResultKind::ReadFailed(error.to_string()),
         },
-        Input::RemotePath(path) => match pdfcraft_engine::read_remote_document(path) {
+        Input::RemotePath(path) => match rpdf_engine::read_remote_document(path) {
             Ok(bytes) => Arc::new(bytes),
             Err(error) => return ResultKind::RemoteFailed(error.to_string()),
         },
@@ -85,10 +85,10 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
     if cancel.is_cancelled() {
         return ResultKind::Failed("the open was cancelled".into());
     }
-    match pdfcraft_engine::source_kind(&job.name, &bytes) {
+    match rpdf_engine::source_kind(&job.name, &bytes) {
         Some(SourceKind::Image | SourceKind::Text) => return ResultKind::Conversion(bytes),
         // LibreOffice takes seconds: it runs here, and the frame thread only opens the result.
-        Some(SourceKind::Office) => return ResultKind::Converted(pdfcraft_engine::office_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),
+        Some(SourceKind::Office) => return ResultKind::Converted(rpdf_engine::office_to_pdf(&job.name, &bytes).map_err(|e| e.to_string())),
         Some(SourceKind::Pdf) | None => {}
     }
     let password = job.password.as_deref().map(String::as_str);
@@ -96,7 +96,7 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
     let named = job
         .named
         .filter(|_| result.is_ok() && !cancel.is_cancelled())
-        .map(|name| (name.clone(), pdfcraft_render::named_destination(bytes.clone(), password, &name)));
+        .map(|name| (name.clone(), rpdf_render::named_destination(bytes.clone(), password, &name)));
     ResultKind::Prepared { bytes, result: Box::new(result), named }
 }
 

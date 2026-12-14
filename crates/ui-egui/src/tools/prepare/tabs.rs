@@ -196,7 +196,7 @@ pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
 }
 
 pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
-    use pdfcraft_engine::FieldTrigger as T;
+    use rpdf_engine::FieldTrigger as T;
     let editing = d.editing.is_some();
     Text::new(if editing { tl!("Edit Action") } else { tl!("Add an Action") }).show(ui);
     // Editing changes the script of one trigger's action: its trigger and kind stay.
@@ -264,7 +264,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
             let delete = Label::from(crate::i18n::fmt(tl!("Delete {o}"), &[("o", tl!(tr.label()))]));
             let mut item =
                 ListRow::new(format!("{}: {summary}", tl!(tr.label()))).trailing_part(DELETE, TrailingFace::Strong(tl!("Delete").into()), delete);
-            if !editing && matches!(act, pdfcraft_engine::FieldAction::JavaScript(_)) {
+            if !editing && matches!(act, rpdf_engine::FieldAction::JavaScript(_)) {
                 item = item.trailing_part(EDIT, TrailingFace::Strong(tl!("Edit").into()), tl!("Edit"));
             }
             item
@@ -281,7 +281,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
         }
     }
     if let Some((trigger, text)) = edit.and_then(|i| match d.actions.get(i) {
-        Some((tr, pdfcraft_engine::FieldAction::JavaScript(js))) if d.editing.is_none() => Some((*tr, js.clone())),
+        Some((tr, rpdf_engine::FieldAction::JavaScript(js))) if d.editing.is_none() => Some((*tr, js.clone())),
         _ => None,
     }) {
         d.new_action = ActionDraft { trigger, kind: 0, text };

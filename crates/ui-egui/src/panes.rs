@@ -1,15 +1,15 @@
 //! Split view (`view.split-window`): the main window's page area in two panes, and which pane
 //! shows each tab.
 //!
-//! Every tab is a [`DocView`](crate::DocView) in `PdfCraftApp::views`, and its [`Place`] says where
+//! Every tab is a [`DocView`](crate::DocView) in `RpdfApp::views`, and its [`Place`] says where
 //! it shows. The window's tab strip holds the [`Place::Main`] tabs; split view adds a second pane,
 //! to the right or below, with a small strip of its own ([`Place::Second`]). Each pane shows the
-//! tab of it that was active last, and `PdfCraftApp::active` is the tab of the pane last clicked:
+//! tab of it that was active last, and `RpdfApp::active` is the tab of the pane last clicked:
 //! menus, keyboard shortcuts and the side panels act on it.
 //!
 //! One document can show in both panes at once (page 2 beside page 40): two views with one
 //! `DocId`. The document, its edits and its undo history are the session's, so an edit made in one
-//! view is the other's too ([`PdfCraftApp::settle_panes`] refreshes the other view), while each view
+//! view is the other's too ([`RpdfApp::settle_panes`] refreshes the other view), while each view
 //! keeps its own scroll, zoom and selection. Closing one of them closes only that view.
 //!
 //! Nothing here is kept across restarts: the second pane's tabs are ordinary tabs, so the last
@@ -20,9 +20,9 @@ use std::collections::{HashMap, HashSet};
 use craft::quit::CloseScope;
 use craft::ui::canvas::{PanePress, SplitAt, SplitLayout, SplitViews, TabDropTarget};
 use craft::ui::contract::Bind; // PLAN: assumed path of `Bind` through the facade
-use pdfcraft_engine::DocId;
+use rpdf_engine::DocId;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 // PLAN: chrome.rs (pdf-chrome-w10) declares `pub(crate) mod doc_tabs;` for this path.
 use crate::chrome::doc_tabs::{StripTab, strip};
 
@@ -91,7 +91,7 @@ pub struct Panes {
 
 impl Panes {}
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// The tabs shown in `place`, in their strip's order (indexes into `views`).
     pub fn tabs_in(&self, place: Place) -> Vec<usize> {
         self.views.iter().enumerate().filter(|(_, v)| v.pane.place == place).map(|(i, _)| i).collect()
@@ -429,7 +429,7 @@ impl PdfCraftApp {
 
 /// Once a frame, before anything is drawn: the panes settle (and a quit asks about each document
 /// once).
-pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
+pub(crate) fn frame(app: &mut RpdfApp, ctx: &egui::Context) {
     if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
         app.one_tab_per_document();
     }
@@ -446,7 +446,7 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 /// The page area: the main pane's tab (Home or Combine files while it has none, a comparison's
 /// two halves), or split view's two panes.
-pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn page_area(app: &mut RpdfApp, ui: &mut egui::Ui) {
     app.panes.drawing = Place::Main;
     let main = app.pane_front(Place::Main);
     let split = app.panes.split.and_then(|s| Some((s, app.pane_front(Place::Second)?)));
@@ -524,7 +524,7 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// What the main pane shows: tab `main`, or Home or Combine files while it has none.
-fn main_pane(app: &mut PdfCraftApp, main: Option<usize>, ui: &mut egui::Ui) {
+fn main_pane(app: &mut RpdfApp, main: Option<usize>, ui: &mut egui::Ui) {
     match main {
         None if app.combine_showing() => crate::combine_ui::page(app, ui),
         None => crate::home::show(app, ui),

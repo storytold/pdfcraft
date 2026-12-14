@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::Priority;
-use pdfcraft_engine::DocId;
+use rpdf_engine::DocId;
 
 pub(crate) enum Action {
     /// Close a tab, by its view key (`DocView::view_key`: split view can show one document in two
@@ -42,21 +42,21 @@ pub(crate) enum Action {
 
 /// Reveal a local file without opening it or changing document/Recent state. The file manager call
 /// blocks (a disconnected network mount, a slow `dbus-send` or `explorer.exe`), so it runs as a
-/// job on the host's queue; a failure is shown by [`PdfCraftApp::drain_reveals`] on the pass that
+/// job on the host's queue; a failure is shown by [`RpdfApp::drain_reveals`] on the pass that
 /// receives the result.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn reveal_on_jobs(app: &mut crate::PdfCraftApp, path: PathBuf) {
+pub(crate) fn reveal_on_jobs(app: &mut crate::RpdfApp, path: PathBuf) {
     let target = path.clone();
     app.reveal_jobs.submit(path, Priority::VISIBLE, move |_| craft::platform::open::reveal(&target));
 }
 
 /// The browser has no file manager to show a file in: the web says so instead.
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn reveal_on_jobs(app: &mut crate::PdfCraftApp, _path: PathBuf) {
+pub(crate) fn reveal_on_jobs(app: &mut crate::RpdfApp, _path: PathBuf) {
     app.notify_error("The browser can't show files in a folder.".to_string());
 }
 
-impl crate::PdfCraftApp {
+impl crate::RpdfApp {
     /// Shows the failures of finished reveal jobs; once a frame, whatever the window shows.
     pub(crate) fn drain_reveals(&mut self) {
         while let Some(done) = self.reveal_jobs.try_recv() {
@@ -160,7 +160,7 @@ impl crate::PdfCraftApp {
 #[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
-    use crate::PdfCraftApp;
+    use crate::RpdfApp;
     use egui::accesskit::Role;
     use egui_kittest::{
         Harness,
@@ -171,27 +171,27 @@ mod tests {
     const PDF: &[u8] = include_bytes!("../../tests/data/form.pdf");
 
     /// An English app on a host whose jobs run when the test says.
-    fn app_on(jobs: Arc<craft::host::ManualJobs>) -> PdfCraftApp {
-        let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+    fn app_on(jobs: Arc<craft::host::ManualJobs>) -> RpdfApp {
+        let info = craft::host::AppInfo { id: "rpdf", name: "rpdf", version: "0" };
         let host = craft::host::Host::builder(info).jobs(jobs).build();
         let wake = craft::host::Wake::none();
         let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
         let watch = craft::platform::watch::FileWatch::new(wake.clone());
         let services = crate::AppServices::new(wake, clipboard, None, None, intake, watch);
-        let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        let mut app = RpdfApp::with_host(Arc::new(host), services);
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
     }
 
     /// Runs the queued opens and takes their results, as the next frame would.
-    fn settle(app: &mut PdfCraftApp, jobs: &craft::host::ManualJobs) {
+    fn settle(app: &mut RpdfApp, jobs: &craft::host::ManualJobs) {
         jobs.run_all();
         app.poll_pending_opens(&egui::Context::default());
     }
 
     /// An English app whose jobs never run.
-    fn app() -> PdfCraftApp {
+    fn app() -> RpdfApp {
         app_on(Arc::new(craft::host::ManualJobs::new()))
     }
 
@@ -212,7 +212,7 @@ mod tests {
     fn confirmed_close_uses_id_and_cancel_keeps_history_empty() {
         let ctx = &egui::Context::default();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
                 let mut app = app();
                 app.open_bytes(ctx, "first.pdf", Some("/tmp/first.pdf".into()), PDF.to_vec()).unwrap();
@@ -222,7 +222,7 @@ mod tests {
         });
         h.run_steps(4);
         let (first, first_tab) = (h.state().views[0].id, h.state().views[0].view_key());
-        h.state_mut().session.apply(first, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }).unwrap();
+        h.state_mut().session.apply(first, rpdf_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 }).unwrap();
         h.state_mut().tab_action(&egui::Context::default(), Action::Close(first_tab));
         h.run_steps(3);
         let (dont_save, cancel) = answers();
@@ -247,7 +247,7 @@ mod tests {
     fn reopen_reads_saved_file_and_history_is_bounded() {
         use std::io::Write as _;
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("pdfcraft-tab-{}-{nonce}-年度 report.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rpdf-tab-{}-{nonce}-年度 report.pdf", std::process::id()));
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
         file.write_all(PDF).unwrap();
         drop(file);
@@ -275,7 +275,7 @@ mod tests {
     fn failed_reopen_keeps_history_and_retry_does_not_duplicate_tabs() {
         use std::io::Write as _;
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("pdfcraft-retry-{}-{nonce}.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rpdf-retry-{}-{nonce}.pdf", std::process::id()));
         let text = path.to_str().unwrap();
         let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).unwrap();
         file.write_all(PDF).unwrap();
@@ -307,14 +307,14 @@ mod tests {
         let jobs = Arc::new(craft::host::ManualJobs::new());
         let held = jobs.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             app_on(held)
         });
         h.run_steps(2);
-        reveal_on_jobs(h.state_mut(), PathBuf::from("/pdfcraft-no-such-dir/missing.pdf"));
+        reveal_on_jobs(h.state_mut(), PathBuf::from("/rpdf-no-such-dir/missing.pdf"));
         assert_eq!(jobs.waiting(), 1, "the reveal is a job on the host");
         h.run_steps(2);
-        let posted = |h: &Harness<'_, PdfCraftApp>| crate::notices::posted(&h.ctx).len();
+        let posted = |h: &Harness<'_, RpdfApp>| crate::notices::posted(&h.ctx).len();
         assert_eq!(posted(&h), 0, "nothing is shown until the job ends");
         jobs.run_all();
         h.run_steps(2);
@@ -325,7 +325,7 @@ mod tests {
     fn inactive_tab_menu_closes_target_and_disables_unavailable_actions() {
         let ctx = &egui::Context::default();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
                 let mut app = app();
                 for name in ["first.pdf", "second.pdf"] {

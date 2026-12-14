@@ -4,8 +4,8 @@ use crate::support::AppHarness as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::{Edit, PageBox};
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
+use rpdf_engine::{Edit, PageBox};
+use rpdf_ui_egui::{QuickTool, RpdfApp};
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -15,7 +15,7 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -31,19 +31,19 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn size(h: &Harness<'static, PdfCraftApp>, page: usize) -> (f32, f32) {
+fn size(h: &Harness<'static, RpdfApp>, page: usize) -> (f32, f32) {
     let s = h.state();
     let p = &s.session.get(s.views[0].id).unwrap().info.pages[page];
     (p.width, p.height)
 }
 
 /// Whether Set Page Boxes is open.
-fn boxes_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn boxes_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.query_by_role_and_label(Role::Dialog, "Set Page Boxes").is_some()
 }
 
 /// Drags from `a` to `b` with the primary button, in steps.
-fn drag(h: &mut Harness<'static, PdfCraftApp>, a: egui::Pos2, b: egui::Pos2) {
+fn drag(h: &mut Harness<'static, RpdfApp>, a: egui::Pos2, b: egui::Pos2) {
     h.hover_at(a);
     h.run_steps(1);
     h.drag_at(a);
@@ -57,7 +57,7 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, a: egui::Pos2, b: egui::Pos2) {
 }
 
 /// Types `value` into the margin row labelled `side`.
-fn type_margin(h: &mut Harness<'static, PdfCraftApp>, side: &str, value: &str) {
+fn type_margin(h: &mut Harness<'static, RpdfApp>, side: &str, value: &str) {
     h.get_by_label(side).click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -90,7 +90,7 @@ fn quick_toolbar_crop_is_hidden_on_home_and_in_read_mode() {
 }
 
 /// Draws a rectangle over the middle half of page 0 and confirms Set Page Boxes with OK.
-fn crop_middle_half(h: &mut Harness<'static, PdfCraftApp>) {
+fn crop_middle_half(h: &mut Harness<'static, RpdfApp>) {
     drag_middle_half(h);
     h.get_by_label("OK").click();
     h.run_steps(4);
@@ -104,7 +104,7 @@ fn crop_middle_half(h: &mut Harness<'static, PdfCraftApp>) {
 
 /// Drags a crop rectangle over the middle half of page 0 and checks that Set Page Boxes opens with its margins, for
 /// that page alone, and that nothing is cropped yet (#5695).
-fn drag_middle_half(h: &mut Harness<'static, PdfCraftApp>) {
+fn drag_middle_half(h: &mut Harness<'static, RpdfApp>) {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     // The middle half of the page in both directions.
     let (a, b) = (r.min + r.size() * 0.25, r.min + r.size() * 0.75);
@@ -129,7 +129,7 @@ const FOOTER_GAP: f32 = 16.0;
 const FULL_HD: egui::Vec2 = egui::vec2(1920.0, 1080.0);
 
 /// Opens Set Page Boxes in a `window` (points), at the interface size `scale` when one is given.
-fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, RpdfApp> {
     let mut h = page_boxes_ready(window, scale);
     assert!(h.execute("page.boxes"));
     h.run_steps(4);
@@ -137,7 +137,7 @@ fn open_page_boxes(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'
 }
 
 /// The app in a `window` with the fixture loaded, before Set Page Boxes opens.
-fn page_boxes_ready(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+fn page_boxes_ready(window: egui::Vec2, scale: Option<&'static str>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(window).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -154,7 +154,7 @@ fn page_boxes_ready(window: egui::Vec2, scale: Option<&'static str>) -> Harness<
 }
 
 /// The dialog, its preview's slot and its OK button.
-fn preview_rects(h: &Harness<'static, PdfCraftApp>) -> (egui::Rect, egui::Rect, egui::Rect) {
+fn preview_rects(h: &Harness<'static, RpdfApp>) -> (egui::Rect, egui::Rect, egui::Rect) {
     let dialog = h.get_by_role_and_label(Role::Dialog, "Set Page Boxes").rect();
     let preview = h.get_by_role_and_label(Role::Image, "Page 1").rect();
     let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
@@ -162,7 +162,7 @@ fn preview_rects(h: &Harness<'static, PdfCraftApp>) -> (egui::Rect, egui::Rect, 
 }
 
 /// Drags the dialog's edge grip at `edge` by `by`, in steps, as a pointer moves.
-fn drag_edge(h: &mut Harness<'static, PdfCraftApp>, edge: egui::Pos2, by: egui::Vec2) {
+fn drag_edge(h: &mut Harness<'static, RpdfApp>, edge: egui::Pos2, by: egui::Vec2) {
     h.hover_at(edge);
     h.run_steps(1);
     h.drag_at(edge);
@@ -179,7 +179,7 @@ fn drag_edge(h: &mut Harness<'static, PdfCraftApp>, edge: egui::Pos2, by: egui::
 /// button, so the whole page shows. The rect is the preview's own, not clipped by the body, so a body that overflows
 /// and would scroll fails the first bound.
 #[track_caller]
-fn assert_preview_fills_the_room(h: &mut Harness<'static, PdfCraftApp>) {
+fn assert_preview_fills_the_room(h: &mut Harness<'static, RpdfApp>) {
     let (dialog, preview, ok) = preview_rects(h);
     assert!(preview.width() > dialog.width() * 0.8, "the preview fills the dialog's width: {preview:?} in {dialog:?}");
     assert!(dialog.contains_rect(preview), "the preview is inside the dialog: {preview:?} in {dialog:?}");
@@ -441,7 +441,7 @@ fn a_crop_rectangle_draft_closes_when_its_page_moves() {
 /// same number in the other document.
 #[test]
 fn a_crop_rectangle_draft_closes_when_another_document_comes_forward() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-pageboxes-tabs-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-pageboxes-tabs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (first, second) = (dir.join("first.pdf"), dir.join("second.pdf"));
     for path in [&first, &second] {
@@ -461,10 +461,10 @@ fn a_crop_rectangle_draft_closes_when_another_document_comes_forward() {
         app
     });
     h.run_steps(6);
-    let view_of = |h: &Harness<'static, PdfCraftApp>, name: &str| {
+    let view_of = |h: &Harness<'static, RpdfApp>, name: &str| {
         h.state().views.iter().position(|v| h.state().session.get(v.id).is_some_and(|d| d.name == name)).unwrap()
     };
-    let size_in = |h: &Harness<'static, PdfCraftApp>, name: &str| {
+    let size_in = |h: &Harness<'static, RpdfApp>, name: &str| {
         let s = h.state();
         let p = &s.session.get(s.views[view_of(h, name)].id).unwrap().info.pages[0];
         (p.width, p.height)
@@ -479,7 +479,7 @@ fn a_crop_rectangle_draft_closes_when_another_document_comes_forward() {
     assert!(boxes_open(&h), "the rectangle opens Set Page Boxes");
 
     // The other file, opened again from the system, comes forward with the dialog still open.
-    assert_eq!(h.state_mut().open_path(&second_path), pdfcraft_ui_egui::OpenOutcome::Focused);
+    assert_eq!(h.state_mut().open_path(&second_path), rpdf_ui_egui::OpenOutcome::Focused);
     h.run_steps(4);
     assert_eq!(h.state().active, Some(view_of(&h, "second.pdf")));
     assert!(!boxes_open(&h), "the first document's draft closes");

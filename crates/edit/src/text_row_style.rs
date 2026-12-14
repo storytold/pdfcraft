@@ -21,7 +21,7 @@ fn family(line: &TextLine) -> String {
         "ps",
         "it",
     ];
-    let mut key = pdfcraft_fonts::embedding::face_key(&line.base_font);
+    let mut key = rpdf_fonts::embedding::face_key(&line.base_font);
     // Weight and style suffixes stack (TimesNewRomanPS-BoldMT), so strip until none is left.
     while let Some(base) = SUFFIXES.iter().find_map(|suffix| key.strip_suffix(suffix)).filter(|base| !base.is_empty()) {
         key = base.to_owned();

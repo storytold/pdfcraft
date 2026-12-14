@@ -7,17 +7,17 @@ use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
-use pdfcraft_engine::{AddedText, Edit, Session, export};
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
+use rpdf_engine::{AddedText, Edit, Session, export};
+use rpdf_ui_egui::RpdfApp;
 
 /// The app on a host whose jobs run at once and whose pickers answer from `files`.
-fn app_on(files: Arc<ScriptedFiles>) -> PdfCraftApp {
+fn app_on(files: Arc<ScriptedFiles>) -> RpdfApp {
     crate::support::test_app(crate::support::host_with(Arc::new(InlineJobs), files))
 }
 
 /// Sets a field of the open dialog as the user editing that control would.
-fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::Value) {
+fn set_field(h: &mut Harness<'_, RpdfApp>, field: &str, value: serde_json::Value) {
     let ctx = h.ctx.clone();
     // PLAN: assumed `OpenDialog::id` and `DialogHost::open_dialogs`/`set_json_field` as listed in the framework's `DialogHost`.
     let id = h.state().dialogs.open_dialogs().first().expect("the dialog is open").id;
@@ -26,14 +26,14 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
 }
 
 /// Presses OK of the open Recognize Text dialog.
-fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
+fn confirm_recognize(h: &mut Harness<'_, RpdfApp>) {
     let ctx = h.ctx.clone();
     assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
     h.run_steps(3);
 }
 
 /// The text of the notice on screen.
-fn notice(h: &Harness<'_, PdfCraftApp>) -> String {
+fn notice(h: &Harness<'_, RpdfApp>) -> String {
     // PLAN: assumed `support::shown_notice(&Harness) -> Option<String>` (pdf-chrome-w9).
     crate::support::shown_notice(h).unwrap_or_default()
 }
@@ -63,7 +63,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(2);
     h.get_by_label("Document language");
     h.get_by_label("Output");
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -79,11 +79,11 @@ fn recognize_text_dialog_adds_searchable_text() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-ocr-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The folder pick is answered by the script; the copies are written through the host's files.
@@ -99,7 +99,7 @@ fn recognize_text_in_multiple_files_writes_searchable_copies() {
     });
     h.run_steps(2);
     let ctx_h = h.ctx.clone();
-    h.state_mut().use_files(&ctx_h, pdfcraft_ui_egui::FilePurpose::Ocr, vec![("one.pdf".into(), scan()), ("two.pdf".into(), scan())]);
+    h.state_mut().use_files(&ctx_h, rpdf_ui_egui::FilePurpose::Ocr, vec![("one.pdf".into(), scan()), ("two.pdf".into(), scan())]);
     h.run_steps(4);
     assert!(h.state().ocr_batch.is_none(), "finished");
     let toast = notice(&h);
@@ -141,7 +141,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     assert!(h.state().ocr_draft.settings().skip_text_pages, "pages with text are skipped by default");
     // The draft takes the dialog's values when it is confirmed.
     set_field(&mut h, "skip_text_pages", serde_json::json!(false));
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -155,8 +155,8 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     let id = app.active_ids().unwrap().1;
     let doc = app.session.get(id).unwrap();
     assert_eq!(doc.can_undo(), Some("Recognize text"));
-    let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), Default::default());
-    let text = r.render(pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
+    let mut r = rpdf_render::PageRenderer::new(doc.bytes.clone(), Default::default());
+    let text = r.render(rpdf_render::RenderRequest { page: 0, kind: rpdf_render::RequestKind::Text, scale: 1.0, ..Default::default() });
     let text = text.text.unwrap().plain_text().to_lowercase();
     assert_eq!((text.matches("invoice").count(), text.matches("scanned").count()), (1, 1), "{text}");
 }
@@ -166,7 +166,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
 /// word instead of showing it through.
 #[test]
 fn an_ocr_word_opens_for_editing_and_stays_open() {
-    use pdfcraft_engine::ocr::PlacedWord;
+    use rpdf_engine::ocr::PlacedWord;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -205,7 +205,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
         h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
     }
     h.run_steps(4);
-    let opened = |h: &Harness<'_, PdfCraftApp>| h.state().views[0].session.line_editor.as_ref().map(|e| e.text.clone());
+    let opened = |h: &Harness<'_, RpdfApp>| h.state().views[0].session.line_editor.as_ref().map(|e| e.text.clone());
     assert_eq!(opened(&h).as_deref(), Some("Recognize"));
     assert!(h.state().views[0].session.image_selection.is_none(), "the scan under the word isn't selected");
     h.hover_at(r.min + egui::vec2(300.0, 400.0) * k);
@@ -213,7 +213,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
     assert_eq!(opened(&h).as_deref(), Some("Recognize"), "moving the pointer away keeps the word open");
 }
 
-fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn edit_harness(pdf: Vec<u8>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -232,7 +232,7 @@ fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 /// is not undone again by the next frame.
 #[test]
 fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -256,7 +256,7 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 /// conversion happens there too.
 #[test]
 fn the_edit_panel_recognizes_a_scanned_page_too() {
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -273,7 +273,7 @@ fn the_edit_panel_recognizes_a_scanned_page_too() {
 /// comment's own words are not read into the layer, and it counts as no page text.
 #[test]
 fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -284,9 +284,9 @@ fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
             let p = &s.get(id).unwrap().info.pages[0];
             (p.width as f64, p.height as f64)
         };
-        let shape = pdfcraft_engine::Shape::TextBox { rect: [w * 0.1, h * 0.75, w * 0.9, h * 0.85], font_size: 18.0 };
-        let style = pdfcraft_engine::Style::default_for(&shape);
-        let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: "Invoice reference 4711".into(), author: "Test".into() };
+        let shape = rpdf_engine::Shape::TextBox { rect: [w * 0.1, h * 0.75, w * 0.9, h * 0.85], font_size: 18.0 };
+        let style = rpdf_engine::Style::default_for(&shape);
+        let note = rpdf_engine::NewAnnotation { page: 0, shape, style, contents: "Invoice reference 4711".into(), author: "Test".into() };
         s.apply(id, Edit::AddAnnotation(note)).unwrap();
         s.save_bytes(id).unwrap().to_vec()
     };
@@ -330,7 +330,7 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
 /// so once).
 #[test]
 fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -360,13 +360,13 @@ fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
 /// tool picked), and not beneath a dialog. The page is recognized once those are gone.
 #[test]
 fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
-    if !pdfcraft_engine::ocr::available() {
+    if !rpdf_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
     let mut h = edit_harness(scan());
     let id = h.state().active_ids().unwrap().1;
-    let undo = |h: &Harness<'static, PdfCraftApp>| -> Option<String> { h.state().session.get(id).unwrap().can_undo().map(String::from) };
+    let undo = |h: &Harness<'static, RpdfApp>| -> Option<String> { h.state().session.get(id).unwrap().can_undo().map(String::from) };
     // Read mode with the Edit tool still picked.
     assert!(h.execute("edit.edit_text"));
     h.set_option("mode", "read").unwrap();
@@ -412,7 +412,7 @@ fn ocr_verify_screen_controls_keyboard_and_accept() {
     h.get_by_label("Previous uncertain");
     h.get_by_label("Page verified");
     h.get_by_label("Exit");
-    use pdfcraft_ui_egui::Phase;
+    use rpdf_ui_egui::Phase;
     assert_eq!(h.state().ocr_verify.phase, Phase::Idle);
     // The guards hold in the real UI: Reject outside ReviewReady is ignored, not acted on.
     h.get_by_label("Reject").click();

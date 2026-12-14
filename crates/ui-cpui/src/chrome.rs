@@ -2,8 +2,8 @@
 //! pages, the status bar and the empty state.
 
 use cpui::{Color, IconName, Style, Ui};
-use pdfcraft_engine::catalog::{self, Availability, TOOL_CATEGORIES};
-use pdfcraft_engine::commands;
+use rpdf_engine::catalog::{self, Availability, TOOL_CATEGORIES};
+use rpdf_engine::commands;
 
 use crate::app::Shell;
 use crate::files;
@@ -243,7 +243,7 @@ pub fn tools_pane(shell: &mut Shell, ui: &mut Ui<'_>) {
 }
 
 /// The categories the pane lists: the chosen one, or all of them.
-fn shown_categories(shell: &Shell) -> Vec<&'static pdfcraft_engine::catalog::ToolCategory> {
+fn shown_categories(shell: &Shell) -> Vec<&'static rpdf_engine::catalog::ToolCategory> {
     match shell.tool_tab {
         Some(index) => TOOL_CATEGORIES.get(index).into_iter().collect(),
         None => TOOL_CATEGORIES.iter().collect(),

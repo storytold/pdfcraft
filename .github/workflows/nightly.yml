@@ -1,4 +1,4 @@
-name: PdfCraft unsigned nightly
+name: rpdf unsigned nightly
 
 # Scheduled nightly at 08:00 UTC, plus supervised manual runs by the reviewed manual actors.
 # Completed scheduled runs are transported to the protected signer branch by nightly-dispatch.yml.
@@ -27,7 +27,7 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/nightly-unsigned.yml@main
     with:
       tooling-revision: main
-      app-name: pdfcraft
+      app-name: rpdf
       manual-actors: '["bflatastic","dylanmtaylor","echelon","FredApps","skylartaylor"]'
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       # One producer run builds every listed platform for one all-or-nothing release.

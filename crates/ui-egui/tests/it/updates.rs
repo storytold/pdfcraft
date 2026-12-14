@@ -11,9 +11,9 @@ use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptD
 use craft::update::updater::CheckSource;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::{Edit, FieldValue};
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::import_json;
+use rpdf_engine::{Edit, FieldValue};
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::settings::import_json;
 
 use crate::control::{info, services_asking};
 use crate::support::AppHarness as _;
@@ -43,14 +43,14 @@ fn counting_source(calls: &Arc<AtomicUsize>) -> CheckSource {
 }
 
 /// An app on the default host whose update check asks `source`.
-fn app_asking(source: CheckSource) -> PdfCraftApp {
+fn app_asking(source: CheckSource) -> RpdfApp {
     let host = Arc::new(Host::builder(info()).build());
-    let mut app = PdfCraftApp::with_host(host, services_asking(Some(source)));
+    let mut app = RpdfApp::with_host(host, services_asking(Some(source)));
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     app
 }
 
-fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, PdfCraftApp> {
+fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, RpdfApp> {
     let source = source(answer);
     Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -61,7 +61,7 @@ fn harness(answer: Result<Option<&str>, &str>) -> Harness<'static, PdfCraftApp> 
 /// Run frames until the background check has reported. By what the dialog shows, with the
 /// same 30-second deadline as `support::wait_until`, not for a fixed second: under load the
 /// check's thread can take longer (#1277).
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, RpdfApp>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         h.run_steps(2);
@@ -75,7 +75,7 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>) {
 }
 
 /// Whether an update dialog is on the host: the check's result or the prompt of a found release.
-fn update_dialog_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn update_dialog_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.state().dialogs.is_open::<UpdateCheckDialog>() || h.state().dialogs.is_open::<UpdatePromptDialog>()
 }
 
@@ -83,8 +83,8 @@ fn update_dialog_open(h: &Harness<'static, PdfCraftApp>) -> bool {
 fn a_newer_release_is_offered_for_download() {
     #[cfg(target_os = "linux")]
     {
-        const FIXTURE: &str = "PDFCRAFT_TEST_UPDATE_DOWNLOAD_FIXTURE";
-        if craft::update::self_update::is_self_updating(&pdfcraft_ui_egui::UPDATE_APP) {
+        const FIXTURE: &str = "RPDF_TEST_UPDATE_DOWNLOAD_FIXTURE";
+        if craft::update::self_update::is_self_updating(&rpdf_ui_egui::UPDATE_APP) {
             assert!(std::env::var_os(FIXTURE).is_none(), "the fixture must be detected as a Cargo build");
             // nextest's extracted archive can omit Cargo's metadata. Give the child a
             // private build directory with the marker the updater uses to identify it.
@@ -116,7 +116,7 @@ fn a_newer_release_is_offered_for_download() {
 }
 
 /// The desktop app's start, with `settings` applied, and the count of what the source was asked.
-fn started_with(settings: &'static str) -> (Harness<'static, PdfCraftApp>, Arc<AtomicUsize>) {
+fn started_with(settings: &'static str) -> (Harness<'static, RpdfApp>, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let source = counting_source(&calls);
     let h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
@@ -133,7 +133,7 @@ fn started_with(settings: &'static str) -> (Harness<'static, PdfCraftApp>, Arc<A
 
 /// Run frames for `time`, or until the source has been asked. The check at start shows nothing
 /// while it runs, so `settle` can't wait for it.
-fn run_until_asked(h: &mut Harness<'static, PdfCraftApp>, calls: &AtomicUsize, time: std::time::Duration) {
+fn run_until_asked(h: &mut Harness<'static, RpdfApp>, calls: &AtomicUsize, time: std::time::Duration) {
     let deadline = std::time::Instant::now() + time;
     while calls.load(SeqCst) == 0 && std::time::Instant::now() < deadline {
         h.run_steps(2);
@@ -143,7 +143,7 @@ fn run_until_asked(h: &mut Harness<'static, PdfCraftApp>, calls: &AtomicUsize, t
 
 /// Whether the settings the app would save have the check at start on; an app that saved no value
 /// has the default, which is on.
-fn check_at_start_saved(app: &PdfCraftApp) -> bool {
+fn check_at_start_saved(app: &RpdfApp) -> bool {
     app.settings_snapshot().layout.update_check_at_start.unwrap_or(true)
 }
 
@@ -184,8 +184,8 @@ fn settings_from_the_old_opt_in_leave_the_check_at_start_on() {
 /// An app with an unsaved change to a form in a new temporary folder, which Save writes without
 /// asking where; its update has installed and the check dialog says so. Returns the document's
 /// path too.
-fn app_with_unsaved_file(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-updates-{test}-{}", std::process::id()));
+fn app_with_unsaved_file(test: &str) -> (Harness<'static, RpdfApp>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rpdf-ui-updates-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("source.pdf");
@@ -193,9 +193,9 @@ fn app_with_unsaved_file(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf)
     std::fs::write(&path, &bytes).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
-        let updater = craft::update::updater::Updater::ready_for_tests(&pdfcraft_ui_egui::UPDATE_APP, "0.1.0", release("v99.0.0"), || Ok(()));
+        let updater = craft::update::updater::Updater::ready_for_tests(&rpdf_ui_egui::UPDATE_APP, "0.1.0", release("v99.0.0"), || Ok(()));
         let host = Arc::new(Host::builder(info()).build());
-        let mut app = PdfCraftApp::with_host(host, services_asking(None).with_updater(updater));
+        let mut app = RpdfApp::with_host(host, services_asking(None).with_updater(updater));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
     });
@@ -210,7 +210,7 @@ fn app_with_unsaved_file(test: &str) -> (Harness<'static, PdfCraftApp>, PathBuf)
 }
 
 /// Answers the open check dialog with Restart to Update, as its button does.
-fn restart_to_update(h: &mut Harness<'static, PdfCraftApp>) {
+fn restart_to_update(h: &mut Harness<'static, RpdfApp>) {
     let dialog = h.state_mut().dialogs.get_mut::<UpdateCheckDialog>().expect("the check dialog is open");
     dialog.set_choice(CheckChoice::RestartToUpdate);
     let id = dialog.id();
@@ -221,12 +221,12 @@ fn restart_to_update(h: &mut Harness<'static, PdfCraftApp>) {
 
 /// Presses the button `label` of the question on screen: the last match, since the question draws
 /// over the toolbar's own buttons.
-fn press_in_the_question(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn press_in_the_question(h: &mut Harness<'static, RpdfApp>, label: &str) {
     h.query_all_by_label(label).last().unwrap_or_else(|| panic!("the question has a {label} button")).click();
     h.run_steps(3);
 }
 
-fn close_requested(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn close_requested(h: &Harness<'static, RpdfApp>) -> bool {
     h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close)))
 }
 

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use pdfcraft_engine::{RenameError, new_file_name};
+use rpdf_engine::{RenameError, new_file_name};
 
 fn name(typed: &str) -> Result<String, RenameError> {
     // Keep the component-length boundary separate from the platform's full-path limit.

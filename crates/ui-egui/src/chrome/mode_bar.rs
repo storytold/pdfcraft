@@ -12,9 +12,9 @@ use craft::ui::menu::HelpEntry;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
-use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
+use rpdf_engine::catalog::{Availability, TOOL_GROUPS};
 
-use crate::{Mode, PdfCraftApp};
+use crate::{Mode, RpdfApp};
 
 /// The modes the strip offers. Read is a View command, not a tab.
 const MODES: [(Mode, &str); 4] = [(Mode::AllTools, "All tools"), (Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
@@ -43,7 +43,7 @@ impl DisplayOrder<usize> for ModeTabs {
 impl ItemSource<usize> for ModeTabs {}
 
 /// Draw the menus, the mode strip and the buttons after it, then the command palette over them.
-pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(super) fn show(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
     Row::new().show(ui, |ui, _| {
@@ -106,7 +106,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// What the palette searches: the menus' commands, each ready tool group, and the catalogue items
 /// that are not commands of their own.
-fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
+fn palette_entries(app: &RpdfApp, ctx: &egui::Context) -> Vec<HelpEntry> {
     let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
     for group in TOOL_GROUPS {
         if group.availability == Availability::Ready {
@@ -115,7 +115,7 @@ fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
         }
         for section in group.sections {
             for item in section.items {
-                if item.availability == Availability::Ready && pdfcraft_engine::commands::command(item.command).is_none() {
+                if item.availability == Availability::Ready && rpdf_engine::commands::command(item.command).is_none() {
                     entries.push(HelpEntry::new(item.command, tl!(item.label)).with_path([tl!(group.label)]));
                 }
             }

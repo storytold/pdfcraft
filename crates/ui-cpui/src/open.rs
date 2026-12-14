@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use cpui::Waker;
-use pdfcraft_engine::{OpenContext, PreparedDocument, Session};
-use pdfcraft_render::OpenError;
+use rpdf_engine::{OpenContext, PreparedDocument, Session};
+use rpdf_render::OpenError;
 
 /// What the worker made of a file.
 pub enum Opened {
@@ -58,7 +58,7 @@ pub fn prepare(context: &OpenContext, name: String, path: Option<String>, bytes:
 /// a Word, Excel, PowerPoint, OpenDocument or RTF file) is converted. Converting an Office
 /// document runs an installed LibreOffice for seconds, so this only belongs on a worker.
 pub fn as_pdf(name: &str, bytes: Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, String> {
-    if pdfcraft_render::looks_like_pdf(&bytes) {
+    if rpdf_render::looks_like_pdf(&bytes) {
         return Ok(bytes);
     }
     let session = Session::new();

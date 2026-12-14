@@ -20,11 +20,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use pdfcraft_content::{Matrix, Op, Pieces, contains, num, overlaps, serialize_ops, string};
-use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ImageBudget, MAX_PAGE_FORMS, ObjRef, Object, Stream};
+use rpdf_content::{Matrix, Op, Pieces, contains, num, overlaps, serialize_ops, string};
+use rpdf_cos::{CosError, DecodeBudget, Dict, Document, ImageBudget, MAX_PAGE_FORMS, ObjRef, Object, Stream};
 
 use crate::{RedactError, Report, image, page_streams, tags};
-use pdfcraft_fonts::pdf::Metrics;
+use rpdf_fonts::pdf::Metrics;
 
 mod layers;
 mod prune;
@@ -45,7 +45,7 @@ pub(crate) const MAX_DEPTH: usize = 50;
 
 // A form a reader still shows must be walkable here, or a redaction removes content that is
 // visible; the build says so rather than a test, so the two limits cannot drift apart.
-const _: () = assert!(MAX_DEPTH >= pdfcraft_edit::text::MAX_FORM_DEPTH);
+const _: () = assert!(MAX_DEPTH >= rpdf_edit::text::MAX_FORM_DEPTH);
 /// Bounds on the removed text collected for the metadata check (#2448).
 const MAX_RUNS: usize = 100_000;
 const MAX_RUN_BYTES: usize = 64 * 1024;
@@ -149,10 +149,10 @@ pub(crate) struct Output {
     /// was in force: which text its strings hold is a guess, so the operation must fail closed.
     pub dropped_codes: bool,
     /// The content holds an inline image the renderer reads no image for
-    /// ([`pdfcraft_content::Parsed::ambiguous_images`]): what this scope placed after it may not
+    /// ([`rpdf_content::Parsed::ambiguous_images`]): what this scope placed after it may not
     /// be what the page shows, so a redaction must not trust it.
     pub ambiguous: bool,
-    /// The content holds bytes the parser can't read ([`pdfcraft_content::Parsed::skipped`]), in
+    /// The content holds bytes the parser can't read ([`rpdf_content::Parsed::skipped`]), in
     /// this scope or a nested form: the walk reads past them, so text they hide (a stray `)` in a
     /// `TJ` array, say), which other readers may still draw, is neither found nor removed, and a
     /// rewrite would drop the bytes but keep the strings. A redaction must not trust it.

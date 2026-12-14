@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-ui-cpui = { workspace = true }
+rpdf-ui-cpui = { workspace = true }
 log = { workspace = true }
 # The native dialog that reports a startup failure: a window application has no console to print
 # it to. The same crate the egui front end reports its own launch errors with.

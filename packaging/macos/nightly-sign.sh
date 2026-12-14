@@ -2,8 +2,8 @@
 # Trusted signing step for the Apple-silicon Nightly, the stable release's macOS signing route
 # (import-cert.sh, then package.sh's codesign, notarytool and stapler steps):
 #
-#   nightly-sign.sh --arch aarch64 --input /abs/pdfcraft-<version>-macos-aarch64-nightly.zip \
-#                   --output /abs/<dir>/pdfcraft-<version>-macos-aarch64-nightly.zip
+#   nightly-sign.sh --arch aarch64 --input /abs/rpdf-<version>-macos-aarch64-nightly.zip \
+#                   --output /abs/<dir>/rpdf-<version>-macos-aarch64-nightly.zip
 #
 # Input: the unsigned archive nightly.sh made. Output: the same bundle signed with the Developer ID and
 # hardened runtime, notarized, with the ticket stapled into the bundle, zipped without extended
@@ -46,7 +46,7 @@ mac_nightly_require_secrets
 [[ "$(uname -s)" == Darwin ]] || mac_nightly_die 'signing needs macOS (codesign, notarytool, stapler)'
 
 BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-WORK="$(mktemp -d "${BASE%/}/pdfcraft-nightly-sign.XXXXXX")"
+WORK="$(mktemp -d "${BASE%/}/rpdf-nightly-sign.XXXXXX")"
 KEYCHAIN=""
 cleanup() {
   if [[ -n "$KEYCHAIN" && -e "$KEYCHAIN" ]]; then security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || rm -f -- "$KEYCHAIN"; fi
@@ -59,11 +59,11 @@ trap cleanup EXIT
 imported="$(GITHUB_ENV='' RUNNER_TEMP="$WORK" DIST="$WORK/dist" bash "$HERE/import-cert.sh")"
 IDENTITY="$(sed -n 's/^MACOS_SIGN_IDENTITY=//p' <<<"$imported")"
 KEYCHAIN="$(sed -n 's/^MACOS_KEYCHAIN=//p' <<<"$imported")"
-[[ "$IDENTITY" =~ ^[0-9A-F]{40}$ && "$KEYCHAIN" == "$WORK"/pdfcraft-signing.*/pdfcraft-signing.keychain-db && "$KEYCHAIN" != *'/../'* ]] \
+[[ "$IDENTITY" =~ ^[0-9A-F]{40}$ && "$KEYCHAIN" == "$WORK"/rpdf-signing.*/rpdf-signing.keychain-db && "$KEYCHAIN" != *'/../'* ]] \
   || mac_nightly_die 'import-cert.sh did not import a signing identity'
 mac_nightly_identity_is_team "$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -F " $IDENTITY " || true)" "$IDENTITY" "$APPLE_TEAM_ID" \
   || mac_nightly_die "the imported identity is not a Developer ID Application of team $APPLE_TEAM_ID"
-echo "==> PdfCraft Nightly $VERSION for macOS (aarch64), identity: $IDENTITY"
+echo "==> rpdf Nightly $VERSION for macOS (aarch64), identity: $IDENTITY"
 
 # ---- the unsigned bundle ---------------------------------------------------------------------------
 mac_nightly_check_zip_entries "$INPUT"
@@ -112,7 +112,7 @@ staple() {
 }
 
 # Inside-out: the executable, then the bundle (no --deep on the final signature).
-sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/PdfCraft"
+sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/rpdf"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
 ditto -c -k --keepParent "$APP" "$WORK/notarize.zip"

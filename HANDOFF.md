@@ -1,11 +1,11 @@
 # Passation — rpdf (anciennement rpdf) : interface cpui
 
 Écrit le 13 décembre 2026 pour reprendre le travail. Tout ce qui suit a été vérifié dans le dépôt
-`C:\Users\Romain\Documents\MiniMax\PDFCraft-CPU` (Windows, PowerShell, Rust edition 2024).
+`C:\Users\Romain\Documents\MiniMax\rpdf-CPU` (Windows, PowerShell, Rust edition 2024).
 
 ## 1. Ce qu'est le projet
 
-Fork de PdfCraft (amont `https://github.com/r0mish/pdfcraft`, commit de base `deb20c3`) dont
+Fork de rpdf (amont `https://github.com/r0mish/rpdf`, commit de base `deb20c3`) dont
 l'interface egui/wgpu est remplacée par une interface écrite avec **cpui 0.3**, rendue sur le CPU.
 Le moteur (`crates/engine`) et le rendu (`crates/render`) ne sont pas modifiés : ce sont le point
 fixe. Windows uniquement.
@@ -21,10 +21,10 @@ fixe. Windows uniquement.
 
 ### Vérifié (session du 13 décembre 2026, après les corrections de §3)
 
-- `cargo check -p pdfcraft-ui-cpui` : sans erreur, sans avertissement.
-- `cargo test -p pdfcraft-ui-cpui` : **79 tests, 79 passent** ; `cargo test -p xtask` : 79 aussi, dont
+- `cargo check -p rpdf-ui-cpui` : sans erreur, sans avertissement.
+- `cargo test -p rpdf-ui-cpui` : **79 tests, 79 passent** ; `cargo test -p xtask` : 79 aussi, dont
   les quatre de `french.rs`.
-- `cargo clippy -p pdfcraft-ui-cpui --all-targets -- -D warnings` : propre.
+- `cargo clippy -p rpdf-ui-cpui --all-targets -- -D warnings` : propre.
 - `cargo fmt --all --check` : propre.
 - `CRAFT_I18N_DIR=… cargo xtask french` : « 634 sentence(s), all translated ». La table
   `crates/ui-cpui/src/text/fr.rs` (634 phrases, 244 reprises du catalogue amont) est écrite par cette
@@ -63,7 +63,7 @@ fixe. Windows uniquement.
 
 ### 3.1 Fait dans la session du 13 décembre 2026
 
-- Compilation, tests (76) et `clippy -D warnings` de `pdfcraft-ui-cpui`, plus `cargo fmt --all`.
+- Compilation, tests (76) et `clippy -D warnings` de `rpdf-ui-cpui`, plus `cargo fmt --all`.
 - `cargo build -p rpdf`.
 - `README.md` réécrit (§3.4 d'alors).
 - Défauts 1 à 4 d'alors corrigés et vérifiés par capture :
@@ -89,7 +89,7 @@ fixe. Windows uniquement.
    des modules : un article de menu peut être proposé alors que le moteur refusera l'édition. Les
    modules laissent le moteur refuser et le disent dans la barre d'état.
 4. Marque : le code ne porte plus la marque amont, mais `docs/`, `packaging/`, `ROADMAP.md` et les
-   chemins internes (`apps/pdfcraft/src/profile_root.rs`, `crates/ui-egui/src/agents.rs`,
+   chemins internes (`apps/rpdf-egui/src/profile_root.rs`, `crates/ui-egui/src/agents.rs`,
    `agent_settings.rs`) la nomment encore ; `docs/images/` contient 14 captures de l'interface egui
    dont l'une montre le logo amont. À traiter si le fork doit être publié. Les crédits d'auteur des
    `ATTRIBUTION.*` sont légitimes et restent.
@@ -110,7 +110,7 @@ fixe. Windows uniquement.
 ### 3.3 Commandes encore sans implémentation
 
 Elles répondent « … is not part of this build yet ». Pour la liste exacte, comparer
-`pdfcraft_engine::commands::COMMANDS` avec les identifiants traités dans `commands.rs` et dans les
+`rpdf_engine::commands::COMMANDS` avec les identifiants traités dans `commands.rs` et dans les
 modules. Les principales :
 
 - signatures numériques : `sign.digital`, `sign.certify`, `sign.certify_invisible` ;
@@ -119,7 +119,7 @@ modules. Les principales :
   `comment.callout`, `comment.caret`, `comment.stamp`, `comment.eraser`,
   `comment.freehand_highlight` ;
 - `ocr.*`, `a11y.*`, `measure.*`, `doc.compare`, `tools.js_console`, `tools.document_js` ;
-- `export.all_images` (le type du moteur n'est pas réexporté par `pdfcraft_engine`) ;
+- `export.all_images` (le type du moteur n'est pas réexporté par `rpdf_engine`) ;
 - `edit.edit_text`, `create.clipboard`, `form.merge_data`, `actions.*`, `app.preferences`,
   `view.palette`.
 
@@ -132,7 +132,7 @@ L'anglais reste la clé : le code n'écrit jamais de français.
   l'exécution.
 - `cargo xtask french` (`xtask/src/french.rs`) relit les `tr("…")`/`fill("…")` des sources, et les
   libellés des tables `const` (voir plus bas), prend le français dans le catalogue amont
-  (`CRAFT_I18N_DIR`, par défaut `target/craft-i18n`, fichiers `locales/fr/{common,pdfcraft}.tsv`),
+  (`CRAFT_I18N_DIR`, par défaut `target/craft-i18n`, fichiers `locales/fr/{common,rpdf}.tsv`),
   puis dans `crates/ui-cpui/fr-extra.tsv` (393 lignes écrites à la main), et écrit
   `crates/ui-cpui/src/text/fr.rs` trié : **817 phrases** (dont les noms des familles d'outils et de
   leurs commandes, lus dans `crates/engine/src/catalog.rs` : `label:`, `title:`, `item("…")` et
@@ -159,7 +159,7 @@ L'anglais reste la clé : le code n'écrit jamais de français.
 
 ### 3.5 L'interface alignée sur la capture de référence
 
-`docs/images/pdfcraft-forms.png` (capture de l'interface egui amont) sert de modèle visuel. La
+`docs/images/rpdf-forms.png` (capture de l'interface egui amont) sert de modèle visuel. La
 fenêtre a maintenant :
 
 - **deux rangées d'en-tête** (`chrome.rs`) : les onglets des documents avec un bouton « Ouvrir », et
@@ -289,9 +289,9 @@ Le shell traite lui-même : `file.*`, `create.blank`, `edit.undo`, `edit.redo`, 
 ## 6. Commandes utiles
 
 ~~~
-cargo check -p pdfcraft-ui-cpui --message-format short
-cargo test -p pdfcraft-ui-cpui
-cargo clippy -p pdfcraft-ui-cpui --all-targets --message-format short
+cargo check -p rpdf-ui-cpui --message-format short
+cargo test -p rpdf-ui-cpui
+cargo clippy -p rpdf-ui-cpui --all-targets --message-format short
 cargo build -p rpdf
 cargo run -p rpdf -- crates/ui-egui/tests/data/form.pdf
 ~~~
@@ -300,7 +300,7 @@ Table française. Sans `CRAFT_I18N_DIR`, la commande cherche `target/craft-i18n`
 traductions) ; `--check` vérifie sans écrire et échoue s'il manque une phrase.
 
 ~~~
-$env:CRAFT_I18N_DIR='C:/Users/Romain/Documents/MiniMax/PDFCraft-CPU/target/craft-i18n'
+$env:CRAFT_I18N_DIR='C:/Users/Romain/Documents/MiniMax/rpdf-CPU/target/craft-i18n'
 cargo xtask french
 cargo xtask french --check
 ~~~
@@ -309,15 +309,15 @@ Quand une phrase anglaise change ou apparaît : lancer `cargo xtask french --che
 phrases manquantes, ajouter leur français dans `crates/ui-cpui/fr-extra.tsv`
 (`contexte<TAB>anglais<TAB>français`, le contexte étant le nom du fichier), puis régénérer.
 
-Captures hors fenêtre. `PDFCRAFT_CPU_NO_SETTINGS` est obligatoire : sans cette variable, l'exemple
+Captures hors fenêtre. `RPDF_CPU_NO_SETTINGS` est obligatoire : sans cette variable, l'exemple
 refuse de démarrer, pour ne jamais toucher aux réglages de l'utilisateur.
 
 ~~~
-$env:PDFCRAFT_CPU_NO_SETTINGS='1'
-cargo run -q -p pdfcraft-ui-cpui --example capture -- --sample target/captures/sample.png
-cargo run -q -p pdfcraft-ui-cpui --example capture -- crates/ui-egui/tests/data/form.pdf target/captures/form.png
-cargo run -q -p pdfcraft-ui-cpui --example capture -- --sample target/captures/annotate.png --tool square --drag 0.2,0.2,0.6,0.35 --panel comments
-cargo run -q -p pdfcraft-ui-cpui --example capture -- --sample target/captures/rotate.png --command page.rotate
+$env:RPDF_CPU_NO_SETTINGS='1'
+cargo run -q -p rpdf-ui-cpui --example capture -- --sample target/captures/sample.png
+cargo run -q -p rpdf-ui-cpui --example capture -- crates/ui-egui/tests/data/form.pdf target/captures/form.png
+cargo run -q -p rpdf-ui-cpui --example capture -- --sample target/captures/annotate.png --tool square --drag 0.2,0.2,0.6,0.35 --panel comments
+cargo run -q -p rpdf-ui-cpui --example capture -- --sample target/captures/rotate.png --command page.rotate
 ~~~
 
 Options de l'exemple : `--width`, `--height`, `--scale`, `--page`, `--panel`, `--group` (ouvre une

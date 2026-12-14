@@ -3,11 +3,11 @@
 # package never reads or writes stable's settings, window state or recovery files.
 set -eu
 
-real_bin="$(dirname "$0")/.pdfcraft-nightly/pdfcraft"
+real_bin="$(dirname "$0")/.rpdf-nightly/rpdf"
 case "${1-}" in
   # The Launcher already named the profile (its version query does too); never pass it twice. A
   # plain version query answers without touching any profile.
   --launch-profile | --profile-root | --version | -V) exec "$real_bin" "$@" ;;
 esac
 profile_base="${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}"
-exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_base/pdfcraft-nightly" -- "$@"
+exec "$real_bin" --launch-profile nightly-v1 --profile-root "$profile_base/rpdf-nightly" -- "$@"

@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-prc-render"
+name = "rpdf-prc-render"
 description = "Headless CPU renderer for PRC 3D models: camera, depth-buffered triangle fill, headlight shading"
 version.workspace = true
 edition.workspace = true

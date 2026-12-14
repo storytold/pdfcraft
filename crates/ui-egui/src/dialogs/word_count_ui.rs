@@ -20,13 +20,13 @@ use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
 use egui::Ui;
-use pdfcraft_engine::{
+use rpdf_engine::{
     DocId,
     export::ExportSource,
     word_count::{self, Options, Report},
 };
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// What the dialog counted for: a change in any part starts a new count.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,7 +171,7 @@ impl StackDialog for WordCountDialog {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Word count on the options the last one left, with its own one-lane queue on the host's jobs.
     pub(crate) fn open_word_count(&mut self) {
         // PLAN: assumed `self.wake: Wake` (pdf-hub-w1, `AppServices::wake`)
@@ -212,28 +212,28 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
 
     /// An app whose background jobs wait on `jobs` until the test runs them.
-    fn app_on(jobs: Arc<ManualJobs>) -> PdfCraftApp {
-        let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
+    fn app_on(jobs: Arc<ManualJobs>) -> RpdfApp {
+        let info = craft::host::AppInfo { id: "rpdf", name: "rpdf", version: env!("CARGO_PKG_VERSION") };
         let host = craft::host::Host::builder(info).jobs(jobs).build();
         let (intake, _) = craft::platform::open::FileIntake::new(Wake::none());
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
         let watch = craft::platform::watch::FileWatch::new(Wake::none());
         let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, watch);
-        PdfCraftApp::with_host(Arc::new(host), services)
+        RpdfApp::with_host(Arc::new(host), services)
     }
 
     /// The figure in the Words row of the open dialog: the value its readout field reports.
-    fn words_shown(h: &Harness<'_, PdfCraftApp>) -> String {
+    fn words_shown(h: &Harness<'_, RpdfApp>) -> String {
         h.get_by_role_and_label(egui::accesskit::Role::Group, "Words").value().expect("the Words row reports a figure")
     }
 
     #[test]
     fn word_count_dialog_counts_changes_pages_and_closes() {
         let jobs = Arc::new(ManualJobs::new());
-        let bytes = pdfcraft_engine::Session::new().create_from_text("Words", "Hello world\u{c}Another three words").unwrap();
+        let bytes = rpdf_engine::Session::new().create_from_text("Words", "Hello world\u{c}Another three words").unwrap();
         let build_jobs = jobs.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
                 let mut app = app_on(build_jobs);
                 app.set_option(&cc.egui_ctx, "language", "en").unwrap();
@@ -243,7 +243,7 @@ mod tests {
             }
         });
         // One frame submits the count, the job runs, the next frames take its result.
-        let settle = |h: &mut Harness<'_, PdfCraftApp>| {
+        let settle = |h: &mut Harness<'_, RpdfApp>| {
             h.run_steps(1);
             jobs.run_all();
             h.run_steps(2);
@@ -255,7 +255,7 @@ mod tests {
         settle(&mut h);
         assert_eq!(words_shown(&h), "2");
         let ctx_h = h.ctx.clone();
-        h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
+        h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::DeletePages { pages: vec![0] });
         settle(&mut h);
         assert_eq!(words_shown(&h), "3");
         h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close").last().expect("the dialog's Close").click();

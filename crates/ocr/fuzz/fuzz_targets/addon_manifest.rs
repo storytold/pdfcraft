@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use libfuzzer_sys::fuzz_target;
-use pdfcraft_ocr::addon_manifest::{MAX_MANIFEST_BYTES, checked_name, parse_manifest_bytes};
+use rpdf_ocr::addon_manifest::{MAX_MANIFEST_BYTES, checked_name, parse_manifest_bytes};
 
 fn relative(path: &str) -> bool {
     !path.starts_with('/') && !path.contains(['\\', ':']) && path.split('/').all(|c| !c.is_empty() && !c.ends_with(['.', ' ']))

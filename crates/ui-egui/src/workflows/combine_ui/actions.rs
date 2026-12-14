@@ -2,10 +2,10 @@ use super::BTreeSet;
 use super::files::{CombineKey, Preview, RowAction};
 use super::parts::{moved_pages, removed_pages};
 use super::view::expandable;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use craft::behavior::selection::Selection;
 
-impl PdfCraftApp {
+impl RpdfApp {
     pub(crate) fn combine_apply(&mut self, action: RowAction) {
         self.combine_apply_once(action);
         // One kind of selection at a time: the latest pick's kind wins, so the trash never takes

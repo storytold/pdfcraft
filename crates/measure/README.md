@@ -1,4 +1,4 @@
-# pdfcraft-measure
+# rpdf-measure
 
 Layer L4 implements distance, connected-line perimeter, simple polygon area, and radius and diameter measurements in PDF user space. A radius or diameter fits a circle to three or more picked points (Taubin's algebraic fit, refined by Gauss-Newton on the geometric distances; `circle::fit` reports the RMS residual) and is saved as a line dimension along a radius or a diameter, so a viewer that reads only the line's `/Measure` shows the same value; the picked points are kept in `/PCMeasurePoints`, and a line moved off them reads back as a plain distance. It uses the public measurement model in ISO 32000-2 §12.9 (measurement properties: viewports, rectilinear measure and number format dictionaries) and the measurement intents of line, polyline and polygon annotations (§12.5.6).
 

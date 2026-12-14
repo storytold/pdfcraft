@@ -10,7 +10,7 @@ use crate::panels::Panel;
 use crate::text::{fill, tr};
 use crate::tools::{apply, author, parse_pages, range_text, target_pages, user_rect};
 use cpui::{Color, FileDialog, Ui};
-use pdfcraft_engine::{
+use rpdf_engine::{
     Background, ColourTarget, ConvertColours, Edit, FontFamily, Hairlines, HeaderFooter, HeaderFooterMark, MarkFile, MarkKind, NewAnnotation,
     OverlayFont, OverlayLook, PrinterMarks, Rgb, Shape, Style, Watermark, rect_quad,
 };

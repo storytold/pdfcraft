@@ -21,14 +21,14 @@ pub(super) fn background_store(ctx: &egui::Context) -> TextureStore<BackgroundKe
 #[derive(Default)]
 pub(crate) struct TextBackground {
     key: Option<BackgroundKey>,
-    renderer: Option<pdfcraft_render::RenderPool>,
+    renderer: Option<rpdf_render::RenderPool>,
     /// The scale (in thousandths) the raster in flight was asked for; the raster's revision.
     pub(super) tag: Option<u64>,
     received: Option<u64>,
     /// The raster as the store holds it, kept so `ready` and `paint` need no context. Its id stays
     /// valid while the key is in the store; every `prepare` marks the entry seen so it is not evicted.
     shown: Option<CachedTexture>,
-    draft_key: Option<(String, pdfcraft_engine::BlockStyle)>,
+    draft_key: Option<(String, rpdf_engine::BlockStyle)>,
     draft_rect: Option<[f64; 4]>,
     /// How the open paragraph looked in its editor last frame.
     look: Option<EditorLook>,
@@ -85,7 +85,7 @@ impl TextBackground {
     pub fn prepare(
         &mut self,
         ctx: &egui::Context,
-        doc: &pdfcraft_engine::Document,
+        doc: &rpdf_engine::Document,
         editor: Option<&LineEditor>,
         draft: Option<&crate::content_ui::TextDraft>,
         scale: f32,
@@ -129,7 +129,7 @@ impl TextBackground {
         let scale = scale.min(crate::canvas::TILE_THRESHOLD.min(max_side) / p.width.max(p.height).max(1.0));
         let tag = (scale * 1000.0) as u64;
         if self.tag != Some(tag) {
-            renderer.set_queue(vec![pdfcraft_render::RenderRequest { page, scale, tag, ..Default::default() }]);
+            renderer.set_queue(vec![rpdf_render::RenderRequest { page, scale, tag, ..Default::default() }]);
             self.tag = Some(tag);
         }
         if let Some(out) = renderer.try_recv() {

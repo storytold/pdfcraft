@@ -12,7 +12,7 @@ use craft::ui::runtime::env::WindowKey;
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 
 use crate::panes::Place;
-use crate::{PdfCraftApp, side_panels};
+use crate::{RpdfApp, side_panels};
 
 pub(crate) mod doc_tabs;
 mod mode_bar;
@@ -25,7 +25,7 @@ pub(crate) const HOME_ICON: &str = "home";
 ///
 /// The shell carries out every screen-mode change; the mode it ends the pass with goes back to the
 /// app, which does the presentation work in one place.
-pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn shell(app: &mut RpdfApp, ui: &mut egui::Ui) {
     // Production's dialogs end with their buttons: no close x in the title row.
     craft::ui::dialog::set_close_button(ui.ctx(), false);
     let hidden = app.hidden_interface();
@@ -42,9 +42,9 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // macOS with a right-to-left system language puts the traffic lights at the right: the title bar mirrors
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
-        .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
-        .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
-        .top(Slot::new("view-rail-top").visible(controls_bar), |ui, _, app: &mut PdfCraftApp| {
+        .title_bar(|ui, _, app: &mut RpdfApp| title_bar(app, ui))
+        .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut RpdfApp| mode_bar::show(app, ui))
+        .top(Slot::new("view-rail-top").visible(controls_bar), |ui, _, app: &mut RpdfApp| {
             // A narrow window scrolls the row sideways, so every control stays reachable.
             egui::ScrollArea::horizontal().id_salt("view-rail-top").auto_shrink([false, true]).show(ui, |ui| {
                 ui.horizontal(|ui| view_rail::show_top(app, ui));
@@ -52,12 +52,12 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |ui, _, app: &mut RpdfApp| view_rail::show(app, ui),
         )
-        .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut PdfCraftApp| {
+        .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut RpdfApp| {
             view_rail::show(app, ui)
         })
-        .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
+        .body(|ui, _, app: &mut RpdfApp| window_body(app, ui))
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
     app.set_screen_mode(out.screen_mode);
@@ -65,7 +65,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// The dock, under the veil that shows files held over the window. Files dropped on the window open as
 /// documents; the Combine files tab takes its own through its veil.
-fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn window_body(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let mut dropped = None;
     let pages = app.dock.layout().panel_state(&side_panels::PanelId::Pages) == craft::behavior::dock::PanelState::Front
         && !app.modal_open()
@@ -105,7 +105,7 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// The title bar: Home, the document tabs and Open, then the shortcuts, theme and Preferences
 /// buttons. The window's caption buttons are the bar's own.
-fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn title_bar(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let (theme_icon, theme_label) = match app.theme_preference {
         ModeChoice::System => ("monitor", tl!("Use system setting")),

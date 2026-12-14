@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-organize"
+name = "rpdf-organize"
 description = "Page and document-structure edits: rotate, delete, move, insert pages; document info"
 version.workspace = true
 edition.workspace = true
@@ -9,11 +9,11 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-pdfcraft-content = { workspace = true }
-pdfcraft-cos = { workspace = true }
-pdfcraft-model = { workspace = true }
+rpdf-content = { workspace = true }
+rpdf-cos = { workspace = true }
+rpdf-model = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-pdfcraft-oracle = { workspace = true }
+rpdf-oracle = { workspace = true }
 hayro-syntax = { workspace = true }

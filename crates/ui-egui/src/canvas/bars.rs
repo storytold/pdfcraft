@@ -14,7 +14,7 @@ pub(super) fn in_size_hint_zone(area: Rect, p: Pos2) -> bool {
 /// The current page's size, floating at the bottom-left of the document area while the pointer is
 /// in that quadrant, as Acrobat does. Same formatter and unit as Document Properties. The pointer
 /// counts only when it is over the body in the body's own layer, so a dialog or popup above hides the hint.
-pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfcraft_render::PageInfo, units: crate::units::Unit) {
+pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &rpdf_render::PageInfo, units: crate::units::Unit) {
     let probe = ui.interact(body.rect, ui.scope_id().with("page-size-hint-zone"), egui::Sense::hover());
     let inside = probe.hover_pos().is_some_and(|p| in_size_hint_zone(body.rect, p));
     if !inside {
@@ -81,7 +81,7 @@ pub(super) struct NoticeFlags {
 #[allow(clippy::cognitive_complexity)]
 pub(super) fn notices(
     view: &mut DocView,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     flags: NoticeFlags,
     signed: Option<(&'static str, Tone, &str, String, String)>,
     ui: &mut egui::Ui,
@@ -181,7 +181,7 @@ pub(super) fn notices(
     // A form whose scripts were turned off no longer calculates or answers its buttons: that
     // comes before what else there is to say about the document.
     let scripts_off = doc.xfa_scripts_off();
-    let fillable_form = info.fields.iter().any(|f| f.kind != pdfcraft_render::FieldKind::PushButton);
+    let fillable_form = info.fields.iter().any(|f| f.kind != rpdf_render::FieldKind::PushButton);
     let ordinary = show_form_field_reminder && fillable_form && !scripts_off && !secured && xfa.is_none() && info.xfa.is_none();
     if view.notice_dismissed && !ordinary {
         return None;
@@ -203,14 +203,14 @@ pub(super) fn notices(
             text.push('.');
         }
         Some((IconId::new("text-cursor-input"), Tone::Info, text, true))
-    } else if info.xfa == Some(pdfcraft_render::Xfa::Dynamic) {
+    } else if info.xfa == Some(rpdf_render::Xfa::Dynamic) {
         Some((
             IconId::new("triangle-alert"),
             Tone::Warn,
-            tl!("This is a dynamic XFA form, which PdfCraft can't display yet. What you see is the file's placeholder page.").to_string(),
+            tl!("This is a dynamic XFA form, which rpdf can't display yet. What you see is the file's placeholder page.").to_string(),
             false,
         ))
-    } else if info.xfa == Some(pdfcraft_render::Xfa::Static) {
+    } else if info.xfa == Some(rpdf_render::Xfa::Static) {
         Some((
             IconId::new("text-cursor-input"),
             Tone::Info,
@@ -306,13 +306,13 @@ fn cut_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
     let n = cut.len();
     let text = if n == 1 {
         crate::i18n::fmt(
-            tl!("Page {page} holds more content than PdfCraft can read: part of it isn't drawn, and only part of its text can be found or copied."),
+            tl!("Page {page} holds more content than rpdf can read: part of it isn't drawn, and only part of its text can be found or copied."),
             &[("page", &page)],
         )
     } else {
         crate::i18n::fmt(
             tl!(
-                "{n} pages hold more content than PdfCraft can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied."
+                "{n} pages hold more content than rpdf can read, page {page} first: parts of them aren't drawn, and only part of their text can be found or copied."
             ),
             &[("n", &n.to_string()), ("page", &page)],
         )
@@ -332,17 +332,17 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
     let what = kinds
         .iter()
         .map(|kind| match kind {
-            pdfcraft_render::RenderWarning::ColourFallback => {
+            rpdf_render::RenderWarning::ColourFallback => {
                 tl!("a colour couldn't be computed, so part of the page is painted in a fallback colour")
             }
-            pdfcraft_render::RenderWarning::MalformedIndexedImage => {
+            rpdf_render::RenderWarning::MalformedIndexedImage => {
                 tl!("an image's colour table is malformed, so it may be drawn wrongly or not at all")
             }
-            pdfcraft_render::RenderWarning::Type3WidthsMissing => {
+            rpdf_render::RenderWarning::Type3WidthsMissing => {
                 tl!("a Type 3 font has no widths, so its glyphs are spaced by their procedures")
             }
             // Content truncation has its own bar above, which also covers search and copy.
-            pdfcraft_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
+            rpdf_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
         })
         .collect::<Vec<_>>()
         .join("; ");

@@ -4,7 +4,7 @@ use craft::behavior::{CancelReason, Cursor};
 use craft::pages::ui::{PageTexts, PlacedPage, TextSelectState, TextSelectTool, TextSelection};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
-use pdfcraft_render::DocInfo;
+use rpdf_render::DocInfo;
 
 use crate::canvas::PageXform;
 use crate::canvas::image_pick::PickedImage;

@@ -12,7 +12,7 @@ pub(super) fn resolve_field_conflicts(dst: &mut Document, fields: &[ObjRef]) -> 
     let planned = plan_renames(dst, fields, &mut taken);
     let mut renamed = Vec::new();
     for (node, new_t, old, new) in planned {
-        dst.update_dict(node, |d| d.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::text(&new_t))))?;
+        dst.update_dict(node, |d| d.set(b"T".to_vec(), Object::String(rpdf_cos::PdfString::text(&new_t))))?;
         renamed.push((old, new));
     }
     Ok(renamed)
@@ -244,7 +244,7 @@ fn remove_kid(dst: &mut Document, field: ObjRef, kid: ObjRef) -> Result<(), Orga
     Ok(())
 }
 
-/// PdfCraft patch (#1810): split a widget that doubles as its own field into a parent field
+/// rpdf patch (#1810): split a widget that doubles as its own field into a parent field
 /// holding the field keys (name, value, flags…) and a widget child holding the annotation keys
 /// (rectangle, appearance, page). The parent takes the widget's place among the top-level fields;
 /// later copies of the page add widget children of it, so every page has its own widget and the

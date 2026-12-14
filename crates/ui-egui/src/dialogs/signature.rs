@@ -4,7 +4,7 @@ use craft::review::ui::signature::{SignaturePadDialog, SignaturePadResult};
 use craft::review::{SavedSignature, SignatureDraft, SignatureTab};
 use craft::ui::dialog::{DialogResult, PromptAnswer, PromptChoice, StandardPrompt};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::editing::PendingLock;
 use crate::fill_sign::FillTool;
 // PLAN: `fill_sign::scan` must be `pub(crate) mod scan` (pdf-forms-w5 owns `fill_sign.rs`).
@@ -12,7 +12,7 @@ use crate::fill_sign::scan;
 
 /// Opens the signature pad (initials, else the signature), filled from the saved slot when there is one. The draft
 /// holds a copy, so Cancel leaves the slot alone. `editing` makes the title say Change.
-pub(crate) fn open(app: &mut PdfCraftApp, initials: bool, editing: bool) {
+pub(crate) fn open(app: &mut RpdfApp, initials: bool, editing: bool) {
     let mut draft = SignatureDraft::new(initials, &app.comment_prefs.author);
     let saved = if initials { app.initials.as_ref() } else { app.signature.as_ref() };
     match saved {
@@ -32,12 +32,12 @@ pub(crate) fn open(app: &mut PdfCraftApp, initials: bool, editing: bool) {
     }
     draft.editing = editing;
     let tab = scan::tab(app.host.clone(), app.wake.clone());
-    // PLAN: assumed `dialogs::host::open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D) -> DialogId` (pdf-hub-w2).
+    // PLAN: assumed `dialogs::host::open<D: StackDialog>(app: &mut RpdfApp, dialog: D) -> DialogId` (pdf-hub-w2).
     crate::dialogs::host::open(app, SignaturePadDialog::new(draft).scan(tab));
 }
 
 /// The pad's answer: Apply stores the slot and selects its Fill & Sign tool; Cancel changes nothing.
-pub(crate) fn finish(app: &mut PdfCraftApp, result: DialogResult<SignaturePadResult>) {
+pub(crate) fn finish(app: &mut RpdfApp, result: DialogResult<SignaturePadResult>) {
     let DialogResult::Ok(done) = result else { return };
     let tool = if done.initials {
         app.initials = Some(done.signature);
@@ -52,7 +52,7 @@ pub(crate) fn finish(app: &mut PdfCraftApp, result: DialogResult<SignaturePadRes
 
 /// Asks whether to lock the placed signatures into the page before the save `pending` holds. The save waits in
 /// `pending_lock` until [`finish_lock`] answers.
-pub(crate) fn ask_lock(app: &mut PdfCraftApp, pending: PendingLock) {
+pub(crate) fn ask_lock(app: &mut RpdfApp, pending: PendingLock) {
     let id = pending.id;
     app.pending_lock = Some(pending);
     let prompt = StandardPrompt::custom(
@@ -74,7 +74,7 @@ pub(crate) fn ask_lock(app: &mut PdfCraftApp, pending: PendingLock) {
 
 /// The lock question's answer. Lock and Keep editable save as asked, and the box remembers the choice; Cancel drops
 /// the save.
-pub(crate) fn finish_lock(ctx: &egui::Context, app: &mut PdfCraftApp, answer: PromptAnswer) {
+pub(crate) fn finish_lock(ctx: &egui::Context, app: &mut RpdfApp, answer: PromptAnswer) {
     match answer.choice {
         PromptChoice::Proceed => app.answer_lock_signatures(ctx, true, answer.skip),
         PromptChoice::Alternate => app.answer_lock_signatures(ctx, false, answer.skip),

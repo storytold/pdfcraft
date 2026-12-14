@@ -5,8 +5,8 @@
 use craft::ui::runtime::{env::WindowKey, toast};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-// PLAN: assumed `pdfcraft_ui_egui::JsDialog` with `Console` (pdf-forms-w17)
-use pdfcraft_ui_egui::{JsDialog, PdfCraftApp};
+// PLAN: assumed `rpdf_ui_egui::JsDialog` with `Console` (pdf-forms-w17)
+use rpdf_ui_egui::{JsDialog, RpdfApp};
 
 /// A one-page PDF with a proper xref; `acroform` is the catalog's /AcroForm (or empty), `extra`
 /// more catalog entries, `objects` extra objects numbered from 5.
@@ -35,7 +35,7 @@ fn pdf(acroform: &str, extra: &str, objects: &[&str]) -> Vec<u8> {
 
 const XFA_PACKET: &str = "<< /Length 52 >>\nstream\n<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"></xdp:xdp>\nendstream";
 
-fn open(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn open(bytes: Vec<u8>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -49,15 +49,15 @@ fn open(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn xfa(h: &Harness<'static, PdfCraftApp>) -> Option<pdfcraft_render::Xfa> {
+fn xfa(h: &Harness<'static, RpdfApp>) -> Option<rpdf_render::Xfa> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().info.xfa
 }
 
 #[test]
 fn a_dynamic_xfa_form_is_laid_out_and_filled() {
-    let h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(2)));
-    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Dynamic));
+    let h = open(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::template(2)));
+    assert_eq!(xfa(&h), Some(rpdf_render::Xfa::Dynamic));
     h.get_by_label_contains("laid out from its template: 2 pages, 11 fields");
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
@@ -69,8 +69,8 @@ fn a_dynamic_xfa_form_is_laid_out_and_filled() {
 
 #[test]
 fn a_dynamic_xfa_form_says_when_laying_it_out_took_its_usage_rights_off() {
-    let xdp = pdfcraft_xfa::fixtures::template(2);
-    let h = open(pdfcraft_xfa::fixtures::usage_rights_shell(&xdp, "", false));
+    let xdp = rpdf_xfa::fixtures::template(2);
+    let h = open(rpdf_xfa::fixtures::usage_rights_shell(&xdp, "", false));
     // The note starts its own sentence after the layout's.
     h.get_by_label_contains("laid out from its template: 2 pages, 11 fields. The form's usage rights were removed");
 }
@@ -80,21 +80,21 @@ fn a_dynamic_xfa_form_says_its_page_is_a_placeholder() {
     // No fields, the form lives in the XFA packets (an array of name/stream pairs here), but
     // the packets hold no template: the placeholder page stays, with a notice.
     let h = open(pdf("/AcroForm << /Fields [] /XFA [(template) 5 0 R] >>", "/NeedsRendering true", &[XFA_PACKET]));
-    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Dynamic));
+    assert_eq!(xfa(&h), Some(rpdf_render::Xfa::Dynamic));
     h.get_by_label_contains("dynamic XFA form");
     // Without /NeedsRendering, no fields still means nothing to fill but the placeholder.
     let h = open(pdf("/AcroForm << /Fields [] /XFA 5 0 R >>", "", &[XFA_PACKET]));
-    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Dynamic));
+    assert_eq!(xfa(&h), Some(rpdf_render::Xfa::Dynamic));
 }
 
 #[test]
 fn a_static_xfa_form_is_filled_from_its_data_and_says_so() {
     let field = "<< /FT /Tx /T (name) /Rect [20 20 200 40] /Type /Annot /Subtype /Widget /P 3 0 R >>";
     let h = open(pdf("/AcroForm << /Fields [6 0 R] /XFA 5 0 R >>", "", &[XFA_PACKET, field]));
-    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Static));
+    assert_eq!(xfa(&h), Some(rpdf_render::Xfa::Static));
     h.get_by_label_contains("XFA data are kept in step");
     // Values saved in the datasets by another viewer show up in the fields.
-    let h = open(pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"));
+    let h = open(rpdf_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>1</agree></page1></form1>"));
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     assert_eq!(doc.form.iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap().value, vec!["Ada".to_string()]);
@@ -113,16 +113,16 @@ fn ordinary_forms_and_documents_have_no_xfa_notice() {
     h.get_by_label_contains("interactive form fields");
     // A malformed /XFA (a number) still counts as XFA; it never crashes the open.
     let h = open(pdf("/AcroForm << /Fields [] /XFA 42 >>", "", &[]));
-    assert_eq!(xfa(&h), Some(pdfcraft_render::Xfa::Dynamic));
+    assert_eq!(xfa(&h), Some(rpdf_render::Xfa::Dynamic));
 }
 
 /// Click the centre of a field's widget.
-fn click_field(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn click_field(h: &mut Harness<'static, RpdfApp>, name: &str) {
     let p = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let f = doc.form.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no field {name}"));
-        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center()
+        rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center()
     };
     h.hover_at(p);
     h.run_steps(1);
@@ -136,10 +136,10 @@ fn click_field(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
 /// script; the script's message shows.
 #[test]
 fn xfa_check_box_and_radio_clicks_run_their_click_scripts_in_the_app() {
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::toggle_template()));
+    let mut h = open(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::toggle_template()));
     crate::support::settle(&mut h);
     // What the scripts have written to the form's log field so far.
-    let log = |h: &Harness<'static, PdfCraftApp>| {
+    let log = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "log").and_then(|f| f.value.first().cloned()).unwrap_or_default()
     };
@@ -151,7 +151,7 @@ fn xfa_check_box_and_radio_clicks_run_their_click_scripts_in_the_app() {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let f = doc.form.iter().find(|f| f.name == "answer").expect("the radio group");
-        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 1).expect("on screen").center()
+        rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 1).expect("on screen").center()
     };
     h.hover_at(p);
     h.run_steps(1);
@@ -166,9 +166,9 @@ fn xfa_check_box_and_radio_clicks_run_their_click_scripts_in_the_app() {
 /// message as a notice.
 #[test]
 fn xfa_buttons_run_their_scripts_in_the_app() {
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+    let mut h = open(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::scripted_template()));
     crate::support::settle(&mut h);
-    let names = |h: &Harness<'static, PdfCraftApp>| {
+    let names = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().map(|f| f.name.clone()).collect::<Vec<_>>()
     };
@@ -183,7 +183,7 @@ fn xfa_buttons_run_their_scripts_in_the_app() {
 }
 
 /// Run frames until `done`, for a script running on its worker (the app goes on drawing).
-fn until(h: &mut Harness<'static, PdfCraftApp>, what: &str, done: impl Fn(&Harness<'static, PdfCraftApp>) -> bool) {
+fn until(h: &mut Harness<'static, RpdfApp>, what: &str, done: impl Fn(&Harness<'static, RpdfApp>) -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
     while std::time::Instant::now() < deadline {
         h.run_steps(1);
@@ -200,13 +200,13 @@ fn until(h: &mut Harness<'static, PdfCraftApp>, what: &str, done: impl Fn(&Harne
 /// answers No.
 #[test]
 fn an_xfa_buttons_question_is_asked_and_its_answer_used() {
-    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+    let tpl = rpdf_xfa::fixtures::scripted_template().replace(
         r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
         r#"qty.rawValue = xfa.host.messageBox("Clear the order?", "Order form", 2, 2) == 4 ? 0 : 7;"#,
     );
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&tpl));
+    let mut h = open(rpdf_xfa::fixtures::shell(&tpl));
     crate::support::settle(&mut h);
-    let qty = |h: &Harness<'static, PdfCraftApp>| {
+    let qty = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         doc.form.iter().find(|f| f.name == "qty").and_then(|f| f.value.first().cloned()).unwrap_or_default()
@@ -224,7 +224,7 @@ fn an_xfa_buttons_question_is_asked_and_its_answer_used() {
     let id = h.state().views[0].id;
     h.state_mut()
         .session
-        .apply(id, pdfcraft_engine::Edit::SetFieldValue { name: "qty".into(), value: pdfcraft_engine::FieldValue::Text("5".into()) })
+        .apply(id, rpdf_engine::Edit::SetFieldValue { name: "qty".into(), value: rpdf_engine::FieldValue::Text("5".into()) })
         .unwrap();
     h.run_steps(2);
     click_field(&mut h, "hello");
@@ -238,13 +238,13 @@ fn an_xfa_buttons_question_is_asked_and_its_answer_used() {
 /// drop it, as it drops an AcroForm script that read them.
 #[test]
 fn an_xfa_click_is_kept_when_the_view_changes_while_it_asks() {
-    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+    let tpl = rpdf_xfa::fixtures::scripted_template().replace(
         r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
         r#"qty.rawValue = xfa.host.messageBox("Clear the order?", "Order form", 2, 2) == 4 ? 0 : 7;"#,
     );
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&tpl));
+    let mut h = open(rpdf_xfa::fixtures::shell(&tpl));
     crate::support::settle(&mut h);
-    let qty = |h: &Harness<'static, PdfCraftApp>| {
+    let qty = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         doc.form.iter().find(|f| f.name == "qty").and_then(|f| f.value.first().cloned()).unwrap_or_default()
@@ -264,16 +264,16 @@ fn an_xfa_click_is_kept_when_the_view_changes_while_it_asks() {
 #[test]
 fn xfa_enter_and_exit_scripts_run_whenever_the_focus_moves() {
     use egui::{Key, Modifiers};
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::focus_template()));
+    let mut h = open(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::focus_template()));
     crate::support::settle(&mut h);
-    let counts = |h: &Harness<'static, PdfCraftApp>| {
+    let counts = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let v = |n: &str| doc.form.iter().find(|f| f.name == n).and_then(|f| f.value.first().cloned()).unwrap_or_default();
         (v("enters"), v("exits"))
     };
-    let focus = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.forms.focus.as_ref().map(|f| f.name.clone());
-    let press = |h: &mut Harness<'static, PdfCraftApp>, modifiers, key| {
+    let focus = |h: &Harness<'static, RpdfApp>| h.state().views[0].session.forms.focus.as_ref().map(|f| f.name.clone());
+    let press = |h: &mut Harness<'static, RpdfApp>, modifiers, key| {
         h.key_press_modifiers(modifiers, key);
         h.run_steps(4);
     };
@@ -307,9 +307,9 @@ fn xfa_enter_and_exit_scripts_run_whenever_the_focus_moves() {
 #[test]
 fn an_enter_script_that_changes_its_field_shows_in_the_editor() {
     use egui::{Key, Modifiers};
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::focus_template()));
+    let mut h = open(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::focus_template()));
     crate::support::settle(&mut h);
-    let value = |h: &Harness<'static, PdfCraftApp>| {
+    let value = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "hint").and_then(|f| f.value.first().cloned()).unwrap_or_default()
     };
@@ -347,9 +347,9 @@ fn an_enter_script_that_changes_its_field_shows_in_the_editor() {
 /// is refused (only a click may print).
 #[test]
 fn messages_from_scripts_run_on_open_show_right_away() {
-    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+    let tpl = rpdf_xfa::fixtures::scripted_template()
         .replace("if (qty.rawValue === null) qty.rawValue = 2;", r#"xfa.host.messageBox("Welcome to the form"); xfa.host.print();"#);
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&tpl));
+    let mut h = open(rpdf_xfa::fixtures::shell(&tpl));
     h.run_steps(2);
     assert!(h.query_by_label_contains("Welcome to the form").is_some(), "script console: {:?}", h.state().js_console.log);
     assert!(!crate::support::dialog_open(&h), "an initialize script can't open the Print dialog");
@@ -363,7 +363,7 @@ const RUNAWAY: &str = "function f() { for (var j = 0; j &lt; 99999; j++) {} } fo
 const SCRIPTS_OFF: &str = "This form's scripts are turned off because one ran too long";
 
 /// The text of every notice card on screen: its title and its message.
-fn shown_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+fn shown_notices(h: &Harness<'static, RpdfApp>) -> Vec<String> {
     toast::cards(&h.ctx, &WindowKey::main())
         .into_iter()
         .flat_map(|card| {
@@ -374,12 +374,12 @@ fn shown_notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 }
 
 /// Whether a notice card says the form's scripts are off.
-fn says_scripts_are_off(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn says_scripts_are_off(h: &Harness<'static, RpdfApp>) -> bool {
     shown_notices(h).iter().any(|text| text.contains(SCRIPTS_OFF))
 }
 
 /// The user's close action on every notice card, then the passes that act on it.
-fn dismiss_notices(h: &mut Harness<'static, PdfCraftApp>) {
+fn dismiss_notices(h: &mut Harness<'static, RpdfApp>) {
     for card in toast::cards(&h.ctx, &WindowKey::main()) {
         toast::dismiss(&h.ctx, card.id);
     }
@@ -388,8 +388,8 @@ fn dismiss_notices(h: &mut Harness<'static, PdfCraftApp>) {
 
 #[test]
 fn a_form_whose_scripts_were_turned_off_at_open_says_so() {
-    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace("if (qty.rawValue === null) qty.rawValue = 2;", RUNAWAY);
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&tpl));
+    let tpl = rpdf_xfa::fixtures::scripted_template().replace("if (qty.rawValue === null) qty.rawValue = 2;", RUNAWAY);
+    let mut h = open(rpdf_xfa::fixtures::shell(&tpl));
     let id = h.state().views[0].id;
     assert!(h.state().session.get(id).unwrap().xfa_scripts_off(), "script console: {:?}", h.state().js_console.log);
     // A toast says so as it happens; the notice bar keeps saying so after the toast is gone.
@@ -405,8 +405,8 @@ fn a_form_whose_scripts_were_turned_off_at_open_says_so() {
 
 #[test]
 fn scripts_turned_off_by_a_click_bring_a_closed_notice_bar_back() {
-    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, RUNAWAY);
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&tpl));
+    let tpl = rpdf_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, RUNAWAY);
+    let mut h = open(rpdf_xfa::fixtures::shell(&tpl));
     crate::support::settle(&mut h);
     // The form opens with its scripts on, and the user closes the notice bar.
     let id = h.state().views[0].id;
@@ -436,9 +436,9 @@ fn scripts_turned_off_by_a_click_bring_a_closed_notice_bar_back() {
 #[test]
 fn a_secured_dynamic_xfa_form_shows_its_layout_and_its_security() {
     // Changing and assembling withheld, filling allowed.
-    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(2)))).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
-        algorithm: pdfcraft_cos::Algorithm::Aes256,
+    let mut doc = rpdf_cos::Document::open(std::sync::Arc::new(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::template(2)))).unwrap();
+    doc.set_encryption(&rpdf_cos::NewEncryption {
+        algorithm: rpdf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         permissions: -1036,
@@ -446,7 +446,7 @@ fn a_secured_dynamic_xfa_form_shows_its_layout_and_its_security() {
         seed: [4; 32],
     })
     .unwrap();
-    let h = open(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let h = open(rpdf_cos::write_full(&doc, &Default::default()).unwrap());
     h.get_by_label_contains("laid out from its template: 2 pages, 11 fields. This document is secured.");
     h.get_by_label("Hide field highlights");
     h.get_by_label("Security settings");
@@ -473,17 +473,17 @@ fn opening_another_document_keeps_the_highlight_the_one_in_front_reads() {
 "##,
         look = script("xfa.form.form.seen.rawValue = String(app.runtimeHighlight);"),
     );
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&xdp));
+    let mut h = open(rpdf_xfa::fixtures::shell(&xdp));
     let app = h.state_mut();
     // The document in front has Highlight fields on; the remembered setting is off.
-    app.apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"highlight_fields": false}"#).0);
+    app.apply_settings(&rpdf_ui_egui::settings::import_json(r#"{"highlight_fields": false}"#).0);
     app.views[0].session.highlight_fields = true;
     h.run_steps(2);
     let app = h.state_mut();
     let first = app.views[0].id;
-    app.open_bytes(&egui::Context::default(), "next.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1))).unwrap();
+    app.open_bytes(&egui::Context::default(), "next.pdf", None, rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::template(1))).unwrap();
     // Before the next frame, the first document's script reads its own setting.
-    app.session.apply(first, pdfcraft_engine::Edit::XfaEvent { som: "form[0].look[0]".into(), activity: "click".into() }).unwrap();
+    app.session.apply(first, rpdf_engine::Edit::XfaEvent { som: "form[0].look[0]".into(), activity: "click".into() }).unwrap();
     let seen = app.session.get(first).unwrap().form.iter().find(|f| f.name == "seen").map(|f| f.value.clone()).unwrap_or_default();
     assert_eq!(seen, vec!["true".to_string()], "the first document's script reads its own Highlight fields");
 }
@@ -492,11 +492,11 @@ fn opening_another_document_keeps_the_highlight_the_one_in_front_reads() {
 /// script) gets it, and so does the next document, as with the Highlight fields button.
 #[test]
 fn a_form_that_turns_field_highlighting_on_gets_it() {
-    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::layout_ready_template()));
+    let mut h = open(rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::layout_ready_template()));
     h.run_steps(4);
     assert!(h.state().views[0].session.highlight_fields, "the form's fields are highlighted");
     let ctx_h = h.ctx.clone();
-    h.state_mut().open_bytes(&ctx_h, "next.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1))).unwrap();
+    h.state_mut().open_bytes(&ctx_h, "next.pdf", None, rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::template(1))).unwrap();
     h.run_steps(4);
     assert!(h.state().views[1].session.highlight_fields, "the next document opens highlighted");
 }

@@ -1,5 +1,5 @@
 //! The agent settings of Preferences › AI Integrations, in `agents.json` in the settings folder.
-//! The desktop app writes them when the person changes them (`crate::agents::write_settings`); `pdfcraft-cli`
+//! The desktop app writes them when the person changes them (`crate::agents::write_settings`); `rpdf-cli`
 //! (which includes this file) reads them on every tool call of plain `mcp`, for the closed-app
 //! choice and the agent folders. No egui here: the CLI builds it too.
 
@@ -16,16 +16,16 @@ pub const SETTINGS_FILE: &str = "agents.json";
 /// The largest settings file read; the settings are a few short strings.
 const MAX_SETTINGS_FILE: u64 = 64 * 1024;
 
-/// The key of PdfCraft's own consent in [`SETTINGS_FILE`] ([`AgentPrefs::connect_agents`]), the
+/// The key of rpdf's own consent in [`SETTINGS_FILE`] ([`AgentPrefs::connect_agents`]), the
 /// name PhotoCraft saves its own under.
 pub const CONNECT_AGENTS: &str = "connectAgents";
 
-/// The agent settings as saved: the framework's, and PdfCraft's own consent.
+/// The agent settings as saved: the framework's, and rpdf's own consent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentPrefs {
     pub settings: AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may use the open window: it serves its control
-    /// channel on loopback and `pdfcraft-cli mcp` finds it (off by default; Allow Agent Control off
+    /// channel on loopback and `rpdf-cli mcp` finds it (off by default; Allow Agent Control off
     /// still refuses them). With the flag the ArtCraft Launcher's switch decides instead. Only a
     /// saved `connectAgents` of `true` turns it on: a file without it reads as off, whatever
     /// Control Port it saved.
@@ -84,7 +84,7 @@ mod tests {
     // Settings the app saves read back in the CLI, and a damaged file or value never fails it.
     #[test]
     fn saved_settings_read_back_and_bad_values_reset_alone() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-agent-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-agent-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(read_settings(&dir), AgentSettings::default());
         let mut settings = AgentSettings::default();
@@ -102,7 +102,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // PdfCraft's own consent is off unless `connectAgents: true` is saved: a saved Control Port is
+    // rpdf's own consent is off unless `connectAgents: true` is saved: a saved Control Port is
     // no consent.
     #[test]
     fn connect_agents_is_on_only_when_saved_on() {

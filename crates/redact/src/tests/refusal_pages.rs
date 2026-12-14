@@ -63,11 +63,11 @@ fn the_type3_cleanup_names_the_page_it_refuses() {
 /// Remove Hidden Information: here it draws a form more often than the page may enter forms.
 #[test]
 fn a_page_past_what_it_may_read_is_named() {
-    let many = [b"BT /F1 10 Tf 20 260 Td (SECRET) Tj ET ".as_slice(), &b"/Fm Do ".repeat(pdfcraft_cos::MAX_PAGE_FORMS + 1)].concat();
+    let many = [b"BT /F1 10 Tf 20 260 Td (SECRET) Tj ET ".as_slice(), &b"/Fm Do ".repeat(rpdf_cos::MAX_PAGE_FORMS + 1)].concat();
     let page = || one_page(&many, "/XObject << /Fm 7 0 R >>", vec![stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"0 0 m")]);
     let past = |error: &RedactError| {
         matches!(error, RedactError::PageRefused { page: 1, reason }
-            if reason == &format!("content and forms go past what one page may read (the page draws more than {} form XObjects)", pdfcraft_cos::MAX_PAGE_FORMS))
+            if reason == &format!("content and forms go past what one page may read (the page draws more than {} form XObjects)", rpdf_cos::MAX_PAGE_FORMS))
     };
     let mut doc = page();
     mark(&mut doc, 0, &[[0.0, 250.0, 300.0, 280.0]], "");
@@ -108,11 +108,11 @@ fn a_page_sharing_resources_whose_forms_can_t_be_read_is_named() {
 /// annotation appearance, for Apply Redactions and Remove Hidden Information.
 #[test]
 fn a_form_that_doesn_t_decode_at_the_page_s_last_entry_says_why() {
-    const MAX: usize = pdfcraft_cos::MAX_PAGE_FORMS;
+    const MAX: usize = rpdf_cos::MAX_PAGE_FORMS;
     const SECRET: &[u8] = b"BT /F1 10 Tf 20 260 Td (SECRET) Tj ET ";
     const BAD: &str = "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Filter /UnsupportedForTheTest";
     let says_why = |result: Result<(), RedactError>| {
-        assert!(matches!(&result, Err(RedactError::Cos(pdfcraft_cos::CosError::Filter(why))) if why.contains("UnsupportedForTheTest")), "{result:?}");
+        assert!(matches!(&result, Err(RedactError::Cos(rpdf_cos::CosError::Filter(why))) if why.contains("UnsupportedForTheTest")), "{result:?}");
     };
     let form = || stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"0 0 m");
     let marked = |mut doc: Document| {

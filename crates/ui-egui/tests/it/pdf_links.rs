@@ -5,10 +5,10 @@ use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::LinkAction;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::LinkAction;
+use rpdf_ui_egui::RpdfApp;
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     // 60 fps steps, so two clicks fall inside egui's double-click window.
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -24,13 +24,13 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, RpdfApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
-fn drag(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
+fn drag(h: &mut Harness<'static, RpdfApp>, a: Pos2, b: Pos2) {
     h.hover_at(a);
     h.run_steps(1);
     h.drag_at(a);
@@ -43,7 +43,7 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
     h.run_steps(3);
 }
 
-fn double_click(h: &mut Harness<'static, PdfCraftApp>, c: Pos2) {
+fn double_click(h: &mut Harness<'static, RpdfApp>, c: Pos2) {
     h.hover_at(c);
     h.run_steps(1);
     for _ in 0..2 {
@@ -55,13 +55,13 @@ fn double_click(h: &mut Harness<'static, PdfCraftApp>, c: Pos2) {
     h.run_steps(2);
 }
 
-fn links(h: &Harness<'static, PdfCraftApp>) -> Vec<pdfcraft_engine::LinkItem> {
+fn links(h: &Harness<'static, RpdfApp>) -> Vec<rpdf_engine::LinkItem> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().links().to_vec()
 }
 
 /// Types the address over Link Properties' URL field, which starts with the scheme.
-fn type_url(h: &mut Harness<'static, PdfCraftApp>) {
+fn type_url(h: &mut Harness<'static, RpdfApp>) {
     h.get_by_role_and_label(Role::TextInput, "Link URL").click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -71,7 +71,7 @@ fn type_url(h: &mut Harness<'static, PdfCraftApp>) {
 }
 
 /// Draws a link over `a`..`b` with the Link tool and confirms the dialog with a web address.
-fn draw_web_link(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
+fn draw_web_link(h: &mut Harness<'static, RpdfApp>, a: Pos2, b: Pos2) {
     assert!(h.execute("edit.link"));
     drag(h, a, b);
     h.get_by_role_and_label(Role::Dialog, "Create Link");
@@ -96,7 +96,7 @@ fn drawing_editing_and_deleting_links() {
     h.run_steps(3);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    assert_eq!(links(&h)[0].action, LinkAction::Page { page: 0, zoom: pdfcraft_engine::LinkZoom::FitPage });
+    assert_eq!(links(&h)[0].action, LinkAction::Page { page: 0, zoom: rpdf_engine::LinkZoom::FitPage });
     // Delete the selected link.
     h.key_press(egui::Key::Delete);
     h.run_steps(3);
@@ -105,7 +105,7 @@ fn drawing_editing_and_deleting_links() {
 
 #[test]
 fn link_properties_sets_the_page_view_zoom() {
-    use pdfcraft_engine::LinkZoom;
+    use rpdf_engine::LinkZoom;
     let mut h = harness();
     assert!(h.execute("edit.link"));
     let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
@@ -136,7 +136,7 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn an_appearance_edit_keeps_the_destination_as_written() {
-    use pdfcraft_render::{DestView, LinkTarget};
+    use rpdf_render::{DestView, LinkTarget};
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -149,7 +149,7 @@ fn an_appearance_edit_keeps_the_destination_as_written() {
     });
     h.run_steps(6);
     let positioned = LinkTarget::Page(0, DestView::Xyz { left: Some(100.0), top: Some(300.0), zoom: Some(2.0) });
-    let target = |h: &Harness<'static, PdfCraftApp>| {
+    let target = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().info.links[0].target.clone()
     };
@@ -195,7 +195,7 @@ fn removing_all_links_and_undo() {
     assert_eq!(links(&h).len(), 1);
 }
 
-fn right_click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
+fn right_click(h: &mut Harness<'static, RpdfApp>, p: Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
@@ -222,7 +222,7 @@ fn the_link_context_menu_shows_only_for_a_right_click_on_a_link() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     // A right-click on the link gets it, with the Select tool too.
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+    h.state_mut().quick_tool = rpdf_ui_egui::QuickTool::Select;
     h.run_steps(2);
     right_click(&mut h, on_link);
     h.get_by_label("Remove all links").click();

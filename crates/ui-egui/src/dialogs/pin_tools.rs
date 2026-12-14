@@ -16,7 +16,7 @@ use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
 use egui::{Color32, Ui};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// One tool group as the dialog lists it.
 struct Row {
@@ -52,7 +52,7 @@ impl DisplayOrder<usize> for Listed<'_> {
 impl ItemSource<usize> for Listed<'_> {}
 
 /// The Pin tools dialog on the dialog host. It cannot see the app: a press on Pin or Pinned is left in `toggled`
-/// for [`PdfCraftApp::pin_tools_pass`], which applies it and writes the app's answer back into `pinned`.
+/// for [`RpdfApp::pin_tools_pass`], which applies it and writes the app's answer back into `pinned`.
 pub(crate) struct PinTools {
     id: DialogId,
     rows: Vec<Row>,
@@ -65,7 +65,7 @@ pub(crate) struct PinTools {
 
 impl PinTools {
     fn new(pinned: Vec<String>) -> Self {
-        let rows = pdfcraft_engine::catalog::TOOL_GROUPS
+        let rows = rpdf_engine::catalog::TOOL_GROUPS
             .iter()
             .map(|g| Row {
                 id: g.id,
@@ -133,10 +133,10 @@ impl StackDialog for PinTools {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens the Pin tools dialog (Home ▸ Pin a tool…).
     pub(crate) fn open_pin_tools(&mut self) {
-        let pinned = pdfcraft_engine::catalog::TOOL_GROUPS.iter().filter(|g| self.is_tool_pinned(g.id)).map(|g| g.id.to_owned()).collect();
+        let pinned = rpdf_engine::catalog::TOOL_GROUPS.iter().filter(|g| self.is_tool_pinned(g.id)).map(|g| g.id.to_owned()).collect();
         crate::dialogs::host::open(self, PinTools::new(pinned));
     }
 
@@ -145,11 +145,10 @@ impl PdfCraftApp {
         let Some(id) = self.dialogs.get_mut::<PinTools>().and_then(|d| d.toggled.take()) else {
             return;
         };
-        if let Some(group) = pdfcraft_engine::catalog::TOOL_GROUPS.iter().find(|g| g.id == id) {
+        if let Some(group) = rpdf_engine::catalog::TOOL_GROUPS.iter().find(|g| g.id == id) {
             self.toggle_pin_tool(group.id);
         }
-        let pinned: Vec<String> =
-            pdfcraft_engine::catalog::TOOL_GROUPS.iter().filter(|g| self.is_tool_pinned(g.id)).map(|g| g.id.to_owned()).collect();
+        let pinned: Vec<String> = rpdf_engine::catalog::TOOL_GROUPS.iter().filter(|g| self.is_tool_pinned(g.id)).map(|g| g.id.to_owned()).collect();
         if let Some(dialog) = self.dialogs.get_mut::<PinTools>() {
             dialog.pinned = pinned;
         }

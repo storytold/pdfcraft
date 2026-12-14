@@ -3,7 +3,7 @@
 use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 use crate::support::AppHarness as _;
 
@@ -33,7 +33,7 @@ fn fixture() -> Vec<u8> {
 }
 
 /// The document open in Edit text with its paragraph in the editor.
-fn editing() -> Harness<'static, PdfCraftApp> {
+fn editing() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -56,7 +56,7 @@ fn editing() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn paragraph_spacing(h: &Harness<'static, PdfCraftApp>) -> Option<f64> {
+fn paragraph_spacing(h: &Harness<'static, RpdfApp>) -> Option<f64> {
     h.state().views[0].session.line_editor.as_ref().map(|e| e.extras.paragraph_spacing)
 }
 

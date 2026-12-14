@@ -14,10 +14,10 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use pdfcraft_content::{Matrix, Op, Pieces, parse, serialize_ops};
-use pdfcraft_cos::{DecodeBudget, Dict, Document, Object, PdfString, Stream};
-use pdfcraft_fonts::pdf::Metrics;
-use pdfcraft_fonts::{EmbeddedFace, GlyphError, japanese_glyph_from};
+use rpdf_content::{Matrix, Op, Pieces, parse, serialize_ops};
+use rpdf_cos::{DecodeBudget, Dict, Document, Object, PdfString, Stream};
+use rpdf_fonts::pdf::Metrics;
+use rpdf_fonts::{EmbeddedFace, GlyphError, japanese_glyph_from};
 
 use crate::EditError;
 

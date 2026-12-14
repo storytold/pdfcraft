@@ -7,7 +7,7 @@ use craft::pages::ui::PlacedPage;
 use craft::ui::canvas::{CanvasTool, CropShield, ToolAction, ToolContext, ToolPath, ToolPointer, paint_outside};
 use craft::ui::primitives::Draw;
 use craft::ui::style::DataColor;
-use pdfcraft_render::DocInfo;
+use rpdf_render::DocInfo;
 
 use super::page_box_drag::{PageBoxDrag, page_under};
 use crate::canvas::PageXform;
@@ -31,7 +31,7 @@ pub(crate) fn crop_rect(info: &DocInfo, done: &CropResult) -> Option<(usize, [f6
     Some((done.page, [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]))
 }
 
-fn to_user(page: &pdfcraft_render::PageInfo, vx: f32, vy: f32) -> [f64; 2] {
+fn to_user(page: &rpdf_render::PageInfo, vx: f32, vy: f32) -> [f64; 2] {
     let u = page.view_to_user(vx, vy);
     [f64::from(u[0]), f64::from(u[1])]
 }

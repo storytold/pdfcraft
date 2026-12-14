@@ -2,7 +2,7 @@
 //! the id the engine's registry gives it.
 
 use cpui::Ui;
-use pdfcraft_engine::commands as registry;
+use rpdf_engine::commands as registry;
 
 use crate::app::Shell;
 use crate::canvas::Tool;
@@ -52,12 +52,12 @@ fn disabled_reason(spec: &registry::CommandSpec, shell: &Shell) -> String {
 }
 
 /// What a kind of page mark is called in the interface.
-fn mark_name(kind: pdfcraft_engine::MarkKind) -> &'static str {
+fn mark_name(kind: rpdf_engine::MarkKind) -> &'static str {
     match kind {
-        pdfcraft_engine::MarkKind::HeaderFooter => tr("header or footer"),
-        pdfcraft_engine::MarkKind::Watermark => tr("watermark"),
-        pdfcraft_engine::MarkKind::Background => tr("background"),
-        pdfcraft_engine::MarkKind::PrinterMarks => tr("printer marks"),
+        rpdf_engine::MarkKind::HeaderFooter => tr("header or footer"),
+        rpdf_engine::MarkKind::Watermark => tr("watermark"),
+        rpdf_engine::MarkKind::Background => tr("background"),
+        rpdf_engine::MarkKind::PrinterMarks => tr("printer marks"),
     }
 }
 

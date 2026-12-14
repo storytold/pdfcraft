@@ -30,8 +30,8 @@ use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::sections::Section;
 use craft::ui::text::NumberField;
 use egui::{Color32, CornerRadius, Pos2, Rect};
-use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::{Added, AddedContent, AddedText, Document, Edit};
+use rpdf_render::DocInfo;
 
 use crate::canvas::PageSession;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
@@ -47,7 +47,7 @@ pub(crate) fn undrawable(d: &TextDraft, memo: &UndrawableMemo) -> Option<char> {
     {
         return *c;
     }
-    let c = pdfcraft_engine::first_undrawable(&t);
+    let c = rpdf_engine::first_undrawable(&t);
     *memo.borrow_mut() = Some((t, c));
     c
 }
@@ -65,15 +65,15 @@ pub(crate) fn undrawable_message(c: char) -> String {
     )
 }
 
-/// The warning after an edit that saved text its font can't draw: PdfCraft drew `?` for it (a form
+/// The warning after an edit that saved text its font can't draw: rpdf drew `?` for it (a form
 /// field, which other viewers redraw from its value, or a comment, where the `?` shows everywhere).
-pub(crate) fn undrawn_message(n: &pdfcraft_engine::TextNotice) -> String {
+pub(crate) fn undrawn_message(n: &rpdf_engine::TextNotice) -> String {
     let template = if n.redrawn_elsewhere {
         tl!(
-            "This field's font can't draw “{c}” ({code}), so PdfCraft shows ? in its place. The value is saved, and other PDF viewers redraw the field from it."
+            "This field's font can't draw “{c}” ({code}), so rpdf shows ? in its place. The value is saved, and other PDF viewers redraw the field from it."
         )
     } else {
-        tl!("The fonts PdfCraft writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.")
+        tl!("The fonts rpdf writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.")
     };
     crate::i18n::fmt(template, &[("c", &n.ch.to_string()), ("code", &format!("U+{:04X}", u32::from(n.ch)))])
 }
@@ -266,13 +266,13 @@ impl ContentView {
 #[derive(Default)]
 pub(crate) struct MoveBackground {
     key: Option<(u64, usize, usize)>,
-    renderer: Option<pdfcraft_render::RenderPool>,
+    renderer: Option<rpdf_render::RenderPool>,
     /// The two rasters live in this store, which keeps what the painter shows from being evicted.
     store: Option<TextureStore<Raster>>,
     texture: Option<CachedTexture>,
     /// The item alone on a transparent page: the pixels that follow the pointer. The page's own
     /// raster has whatever the item covers in its box too, which must stay where it is (#4464).
-    item_renderer: Option<pdfcraft_render::RenderPool>,
+    item_renderer: Option<rpdf_render::RenderPool>,
     item: Option<CachedTexture>,
     tag: Option<u64>,
     /// The item's display-space box when the gesture started.
@@ -294,7 +294,7 @@ impl MoveBackground {
         self.texture.is_some() && self.item.is_some()
     }
 
-    pub fn prepare(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, cv: &ContentView, scale: f32) {
+    pub fn prepare(&mut self, ctx: &egui::Context, doc: &rpdf_engine::Document, cv: &ContentView, scale: f32) {
         let picture = |page, index| on_page(doc.added(), page).into_iter().any(|(i, a)| i == index && matches!(a.content, AddedContent::Image(_)));
         // Text resized by a corner rewraps, so only a picture's pixels can follow the corner.
         let key = cv.preview.filter(|p| !p.resizing || picture(p.page, p.index)).map(|p| (doc.edit_generation(), p.page, p.index));
@@ -319,7 +319,7 @@ impl MoveBackground {
         let tag = (scale * 1000.0) as u64;
         if self.tag != Some(tag) {
             for r in [renderer, item_renderer] {
-                r.set_queue(vec![pdfcraft_render::RenderRequest { page, scale, tag, ..Default::default() }]);
+                r.set_queue(vec![rpdf_render::RenderRequest { page, scale, tag, ..Default::default() }]);
             }
             self.tag = Some(tag);
         }
@@ -534,7 +534,7 @@ pub(crate) struct AddTextTool<'a> {
     doc: &'a Document,
     pages: &'a [PlacedPage],
     style: &'a AddedText,
-    font_page: Option<(pdfcraft_engine::DocId, usize)>,
+    font_page: Option<(rpdf_engine::DocId, usize)>,
 }
 
 impl<'a> AddTextTool<'a> {
@@ -545,7 +545,7 @@ impl<'a> AddTextTool<'a> {
         doc: &'a Document,
         pages: &'a [PlacedPage],
         style: &'a AddedText,
-        font_page: Option<(pdfcraft_engine::DocId, usize)>,
+        font_page: Option<(rpdf_engine::DocId, usize)>,
     ) -> Self {
         AddTextTool { session, doc, pages, style, font_page }
     }
@@ -632,7 +632,7 @@ pub(crate) fn deselect(session: &mut PageSession) -> bool {
 }
 
 /// The image controller owns image selection; the added-content panel follows the same XObject.
-pub(crate) fn sync_image_selection(session: &mut PageSession, page: usize, images: &[pdfcraft_engine::PageImage], added: &[Added]) {
+pub(crate) fn sync_image_selection(session: &mut PageSession, page: usize, images: &[rpdf_engine::PageImage], added: &[Added]) {
     let Some(selection) = session.image_selection.as_ref().filter(|selection| selection.page == page) else { return };
     if session.content.draft.is_some() {
         return;
@@ -828,7 +828,7 @@ struct AddedTextHost<'a> {
     ctx: egui::Context,
     view: craft::behavior::CanvasView,
     layout: BoxLayout,
-    laid_out: Option<(String, Vec<Option<pdfcraft_engine::TextAlign>>, Arc<egui::Galley>)>,
+    laid_out: Option<(String, Vec<Option<rpdf_engine::TextAlign>>, Arc<egui::Galley>)>,
 }
 
 impl AddedTextHost<'_> {
@@ -881,7 +881,7 @@ impl TextEditorHost for AddedTextHost<'_> {
         // Each paragraph keeps its own alignment through the typing, the edit's place telling which of
         // two equal paragraphs changed.
         let caret = start + text.len();
-        self.draft.style.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.draft.text, &self.draft.style.aligns, Some(caret));
+        self.draft.style.aligns = rpdf_engine::paragraph_align::remap_at(&before, &self.draft.text, &self.draft.style.aligns, Some(caret));
         self.draft.selection = Some(TextSelection::caret_at(range.start + text.chars().count()));
         let now = self.draft.typed();
         self.draft.history.record(kind, now);
@@ -1016,10 +1016,10 @@ fn draft_session(
     let width = r.width().max(LEAST_WIDTH);
     // The alignment every line shares, its own or the box's.
     let first = draft.style.paragraph_align(0);
-    let shared = (1..pdfcraft_engine::paragraph_align::count(&draft.text)).all(|i| draft.style.paragraph_align(i) == first).then_some(first);
+    let shared = (1..rpdf_engine::paragraph_align::count(&draft.text)).all(|i| draft.style.paragraph_align(i) == first).then_some(first);
     let anchor = match shared {
-        Some(pdfcraft_engine::TextAlign::Center) => 0.5,
-        Some(pdfcraft_engine::TextAlign::Right) => 1.0,
+        Some(rpdf_engine::TextAlign::Center) => 0.5,
+        Some(rpdf_engine::TextAlign::Right) => 1.0,
         _ => 0.0,
     };
     let at = r.min - egui::vec2((width - r.width()) * anchor, 0.0);
@@ -1112,11 +1112,11 @@ fn grow(
         draft.rect = source;
     } else {
         let natural = ctx.fonts_mut(|f| f.layout_no_wrap(draft.text.clone(), font.clone(), Color32::BLACK).size().x) as f64 / zoom as f64;
-        let width = natural.max(pdfcraft_engine::added_text_width(&text)) + 2.0;
+        let width = natural.max(rpdf_engine::added_text_width(&text)) + 2.0;
         let available = page_width - source[0];
         let width = width.max(source[2] - source[0]).min(available.max(1.0));
         draft.rect = [source[0], source[1], source[0] + width, source[3]];
-        draft.rect = pdfcraft_engine::added_text_rect(&AddedText { rect: draft.rect, ..text.clone() });
+        draft.rect = rpdf_engine::added_text_rect(&AddedText { rect: draft.rect, ..text.clone() });
     }
     *cache = Some((text, zoom, page_width, draft.rect));
 }
@@ -1133,7 +1133,7 @@ fn finish(cv: &mut ContentView, d: TextDraft, added: &[Added]) -> Option<Edit> {
         return None;
     }
     let text = d.text.trim_end().to_string();
-    let aligns = pdfcraft_engine::paragraph_align::remap(&d.text, &text, &d.style.aligns);
+    let aligns = rpdf_engine::paragraph_align::remap(&d.text, &text, &d.style.aligns);
     let d = TextDraft { style: AddedText { aligns, ..d.style }, ..d };
     match d.index {
         None if text.trim().is_empty() => None,
@@ -1167,7 +1167,7 @@ fn aligned_galley(
     letter_spacing: f32,
     wrap: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    use pdfcraft_engine::TextAlign;
+    use rpdf_engine::TextAlign;
     let job = |text: &str, align: TextAlign| {
         let mut job = spaced_job(text, font, color, letter_spacing, wrap, egui::Align::Min);
         job.justify = align == TextAlign::Justify;
@@ -1216,7 +1216,7 @@ pub(crate) fn hint(ui: &mut egui::Ui) {
     .show(ui);
 }
 
-impl crate::PdfCraftApp {
+impl crate::RpdfApp {
     /// Pick an image file for the active document, read it, and call `then` with its name and
     /// bytes on the frame the answer arrives, and only if that document is still the active one.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1248,7 +1248,7 @@ impl crate::PdfCraftApp {
         self.pick_image(tl!("Replace image"), move |app, ctx, name, bytes| {
             app.apply_edit(
                 ctx,
-                Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Replace { name, bytes: std::sync::Arc::new(bytes) } },
+                Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::Replace { name, bytes: std::sync::Arc::new(bytes) } },
             );
         });
         #[cfg(target_arch = "wasm32")]
@@ -1316,9 +1316,7 @@ impl crate::PdfCraftApp {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;
         }
-        if !self.copy_page_image(page, index)
-            || !self.apply_edit(ctx, Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Delete })
-        {
+        if !self.copy_page_image(page, index) || !self.apply_edit(ctx, Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::Delete }) {
             return false;
         }
         if let Some(view) = self.views.get_mut(view) {
@@ -1332,7 +1330,7 @@ impl crate::PdfCraftApp {
     pub(crate) fn redact_page_image(&mut self, ctx: &egui::Context, page: usize, index: usize) {
         let Some(rect) = self.page_image_box(page, index) else { return };
         let author = self.comment_prefs.author.clone();
-        let mark = self.redact_prefs.mark(page, vec![pdfcraft_engine::rect_quad(rect)], &author);
+        let mark = self.redact_prefs.mark(page, vec![rpdf_engine::rect_quad(rect)], &author);
         if self.apply_edit(ctx, mark) {
             self.notify_tr("The image is marked for redaction. Apply it with Redact a PDF");
         }
@@ -1360,7 +1358,7 @@ impl crate::PdfCraftApp {
         self.choose_field_image_target(id, name, None);
     }
     /// Keep the clicked document and field identity through the asynchronous image picker.
-    pub fn choose_field_image_target(&mut self, id: pdfcraft_engine::DocId, name: &str, identity: Option<u64>) {
+    pub fn choose_field_image_target(&mut self, id: rpdf_engine::DocId, name: &str, identity: Option<u64>) {
         if identity.is_some_and(|key| key >= 1u64 << 48) {
             self.notify("The selected image field identity is invalid");
             return;
@@ -1377,7 +1375,7 @@ impl crate::PdfCraftApp {
                 let image = std::sync::Arc::new(bytes);
                 let edit = match identity {
                     Some(key) => {
-                        Edit::SetFieldImageTarget { name, object: pdfcraft_cos::ObjRef { num: (key >> 16) as u32, generation: key as u16 }, image }
+                        Edit::SetFieldImageTarget { name, object: rpdf_cos::ObjRef { num: (key >> 16) as u32, generation: key as u16 }, image }
                     }
                     None => Edit::SetFieldImage { name, image },
                 };
@@ -1579,7 +1577,7 @@ impl crate::PdfCraftApp {
                 .as_ref()
                 .map(|(w, h, _)| (*w as f64, *h as f64))
                 .or_else(|| {
-                    (bytes.len() <= 64_000_000 * 4).then(|| pdfcraft_engine::image_dimensions(&bytes)).flatten().map(|(w, h)| (w as f64, h as f64))
+                    (bytes.len() <= 64_000_000 * 4).then(|| rpdf_engine::image_dimensions(&bytes)).flatten().map(|(w, h)| (w as f64, h as f64))
                 })
                 .unwrap_or((100.0, 100.0));
             let (pw, ph) =
@@ -1597,7 +1595,7 @@ impl crate::PdfCraftApp {
 
         let added_before: std::collections::HashSet<_> =
             self.session.get(id).into_iter().flat_map(|doc| doc.added()).filter(|item| item.page == page).map(|item| item.obj).collect();
-        if self.apply_edit(ctx, pdfcraft_engine::Edit::AddImage { page, rect: target_rect, name, bytes: std::sync::Arc::new(bytes) }) {
+        if self.apply_edit(ctx, rpdf_engine::Edit::AddImage { page, rect: target_rect, name, bytes: std::sync::Arc::new(bytes) }) {
             let selection = self.session.get(id).and_then(|doc| {
                 let mut inserted =
                     doc.added().iter().filter(|item| item.page == page).enumerate().filter(|(_, item)| !added_before.contains(&item.obj));
@@ -1626,7 +1624,7 @@ impl crate::PdfCraftApp {
 
 /// What the image tools ask for.
 pub(crate) enum ImageAction {
-    Update(pdfcraft_engine::AddedContent),
+    Update(rpdf_engine::AddedContent),
     Replace,
 }
 
@@ -1636,13 +1634,13 @@ const FLIP_HORIZONTAL_ICON: &str = "flip-vertical-2";
 const FLIP_VERTICAL_ICON: &str = "flip-horizontal-2";
 
 /// Edit image: rotate, flip, crop, replace (shown while an added image is selected).
-pub(crate) fn image_panel(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) -> Option<ImageAction> {
+pub(crate) fn image_panel(ui: &mut egui::Ui, img: &rpdf_engine::AddedImage) -> Option<ImageAction> {
     let mut out = None;
     let _ = Section::fixed(tl!("Edit image")).show(ui, |ui, _| {
         let _ = Row::new().show(ui, |ui, _| {
             let mut i = img.clone();
             let r = i.rect;
-            let turn = |i: &mut pdfcraft_engine::AddedImage, k: u8| {
+            let turn = |i: &mut rpdf_engine::AddedImage, k: u8| {
                 i.rotation = (i.rotation + k) % 4;
                 // The box turns with the picture, around its centre.
                 let (cx, cy, w, h) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, r[2] - r[0], r[3] - r[1]);
@@ -1670,7 +1668,7 @@ pub(crate) fn image_panel(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) 
             }
         });
         let _ = Text::new(tl!("Crop (% trimmed from each side)")).shade(Shade::Muted).show(ui);
-        let most = (1.0 - pdfcraft_engine::AddedImage::MIN_CROP_KEEP) * 100.0;
+        let most = (1.0 - rpdf_engine::AddedImage::MIN_CROP_KEEP) * 100.0;
         // Unrounded: a side the user doesn't touch keeps its stored value, also one read from a file.
         let shown = img.crop.map(|v| v * 100.0);
         let mut changed = None;
@@ -1718,11 +1716,11 @@ mod tests {
 
     use super::*;
 
-    // PLAN: these fixtures still build `PdfCraftApp::for_unit_tests()`; moving them onto `with_host` with an
+    // PLAN: these fixtures still build `RpdfApp::for_unit_tests()`; moving them onto `with_host` with an
     // `EventClipboard` needs the test host recipe (`AppServices::new` arguments), which no owner set provides yet (pdf-hub-w1).
     #[test]
     fn delivered_pixels_are_bounded_before_cache_or_document_changes() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.create_blank();
         app.last_copied_image = Some((1, 1, vec![0, 255, 0, 255]));
         let before = app.last_copied_image.clone();
@@ -1737,7 +1735,7 @@ mod tests {
 
     #[test]
     fn delivered_pixels_keep_unpremultiplied_alpha() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.create_blank();
         let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 128]);
         assert!(app.paste_received_image(&egui::Context::default(), 0, &image));
@@ -1746,7 +1744,7 @@ mod tests {
 
     #[test]
     fn review_web_can_paste_an_internal_image_without_a_native_clipboard() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.create_blank();
         app.last_copied_image = Some((1, 1, vec![255, 0, 0, 255]));
         assert!(app.paste_image_with_system(&egui::Context::default(), 0, None, None, None, false, None));
@@ -1756,7 +1754,7 @@ mod tests {
 
     #[test]
     fn review_system_without_supported_formats_does_not_paste_a_cached_image() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.create_blank();
         app.last_copied_image = Some((1, 1, vec![255, 0, 0, 255]));
         assert!(!app.paste_image_with_system(&egui::Context::default(), 0, None, None, None, true, None));
@@ -1764,22 +1762,22 @@ mod tests {
 
     #[test]
     fn review_cut_checks_modify_permission_before_writing_the_clipboard() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.create_blank();
         let png = crate::create_ui::png_from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
         app.add_image(&egui::Context::default(), "test.png".into(), png);
         app.apply_edit(
             &egui::Context::default(),
-            Edit::Protect(pdfcraft_engine::Protection {
+            Edit::Protect(rpdf_engine::Protection {
                 permissions_password: Some("owner".into()),
-                changes: pdfcraft_engine::Changes::None,
+                changes: rpdf_engine::Changes::None,
                 copy: true,
                 ..Default::default()
             }),
         );
         let id = app.active_ids().unwrap().1;
         let bytes = app.session.save_bytes(id).unwrap();
-        let mut locked = crate::PdfCraftApp::for_unit_tests();
+        let mut locked = crate::RpdfApp::for_unit_tests();
         locked.open_bytes(&egui::Context::default(), "locked.pdf", None, bytes.as_ref().clone()).unwrap();
         assert!(!locked.session.get(locked.active_ids().unwrap().1).unwrap().allows_modification());
         locked.last_copied_image = Some((1, 1, vec![0, 255, 0, 255]));
@@ -1790,7 +1788,7 @@ mod tests {
 
     #[test]
     fn system_text_prevents_context_menu_paste_of_a_cached_image() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.create_blank();
         let id = app.active_ids().unwrap().1;
         app.last_copied_image = Some((1, 1, vec![255, 0, 0, 255]));
@@ -1810,10 +1808,10 @@ mod tests {
     }
 
     /// The image a flip button leaves behind, as the panel returns it.
-    fn flipped(tooltip: &str) -> pdfcraft_engine::AddedImage {
+    fn flipped(tooltip: &str) -> rpdf_engine::AddedImage {
         struct PanelApp {
-            img: pdfcraft_engine::AddedImage,
-            out: Option<pdfcraft_engine::AddedImage>,
+            img: rpdf_engine::AddedImage,
+            out: Option<rpdf_engine::AddedImage>,
         }
         impl eframe::App for PanelApp {
             fn raw_input_hook(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
@@ -1833,9 +1831,9 @@ mod tests {
                 });
             }
         }
-        let img = pdfcraft_engine::AddedImage::new([0.0, 0.0, 100.0, 50.0], pdfcraft_cos::ObjRef::new(7, 0));
+        let img = rpdf_engine::AddedImage::new([0.0, 0.0, 100.0, 50.0], rpdf_cos::ObjRef::new(7, 0));
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 400.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             PanelApp { img, out: None }
         });
         h.run_steps(3);
@@ -1849,7 +1847,7 @@ mod tests {
         // #1834: Acrobat's Flip horizontal swaps left and right across a vertical axis. Lucide names
         // its flip icons after the axis drawn, so that is its flip-vertical-2.
         let svg = |name: &str| {
-            let (_, bytes) = crate::icons::PDFCRAFT.icons.iter().find(|(n, _)| *n == name).expect("bundled icon");
+            let (_, bytes) = crate::icons::RPDF.icons.iter().find(|(n, _)| *n == name).expect("bundled icon");
             String::from_utf8_lossy(bytes).into_owned()
         };
         let (h, v) = (svg(FLIP_HORIZONTAL_ICON), svg(FLIP_VERTICAL_ICON));
@@ -1872,8 +1870,8 @@ mod tests {
         let texture = |raster| Some(store.put(&ctx, raster, Revision::new(2000), egui::ColorImage::filled([1, 1], Color32::WHITE)));
         // Bytes no parser accepts: every render answers with an error.
         let pool = || {
-            let pool = pdfcraft_render::RenderPool::new_inline(std::sync::Arc::new(b"not a pdf".to_vec()), Default::default());
-            pool.set_queue(vec![pdfcraft_render::RenderRequest { page: 0, scale: 2.0, tag: 2000, ..Default::default() }]);
+            let pool = rpdf_render::RenderPool::new_inline(std::sync::Arc::new(b"not a pdf".to_vec()), Default::default());
+            pool.set_queue(vec![rpdf_render::RenderRequest { page: 0, scale: 2.0, tag: 2000, ..Default::default() }]);
             pool
         };
         let mut mb = MoveBackground {

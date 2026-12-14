@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use cpui::Ui;
-use pdfcraft_engine::compare::OfficeFormat;
-use pdfcraft_engine::export::{ExportSource, Exporter, ImageFormat};
-use pdfcraft_engine::optimize;
-use pdfcraft_engine::print;
-use pdfcraft_engine::word_count;
-use pdfcraft_engine::{DocId, OptimizeReport};
+use rpdf_engine::compare::OfficeFormat;
+use rpdf_engine::export::{ExportSource, Exporter, ImageFormat};
+use rpdf_engine::optimize;
+use rpdf_engine::print;
+use rpdf_engine::word_count;
+use rpdf_engine::{DocId, OptimizeReport};
 
 use crate::app::Shell;
 use crate::dialogs::Dialog;

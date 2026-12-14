@@ -1,8 +1,8 @@
 //! What the tools share: applying an edit to the active document, the pages a command works on,
 //! page ranges, and the conversions between the page view's points and PDF user space.
 
-use pdfcraft_engine::Edit;
-use pdfcraft_render::PageInfo;
+use rpdf_engine::Edit;
+use rpdf_render::PageInfo;
 
 use crate::app::Shell;
 use crate::tab::Tab;

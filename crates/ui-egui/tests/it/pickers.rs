@@ -16,8 +16,8 @@ use craft::platform::open::{FileIntake, IntakeSender};
 use craft::platform::watch::FileWatch;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
-use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
+use rpdf_render::{PageRenderer, RenderRequest, RequestKind};
+use rpdf_ui_egui::{AppServices, RpdfApp};
 
 /// An `n`-page document with a proper xref table.
 fn fixture(n: usize) -> Vec<u8> {
@@ -45,7 +45,7 @@ fn fixture(n: usize) -> Vec<u8> {
     out
 }
 
-fn pages(app: &PdfCraftApp, view: usize) -> usize {
+fn pages(app: &RpdfApp, view: usize) -> usize {
     let doc = app.session.get(app.views[view].id).unwrap();
     PageRenderer::new(doc.bytes.clone(), Default::default()).page_count()
 }
@@ -53,14 +53,14 @@ fn pages(app: &PdfCraftApp, view: usize) -> usize {
 /// The app on a host whose files are scripted and whose jobs wait for the test, with the sender
 /// of its file intake (what the OS and the browser deliver opens through).
 struct Rig {
-    h: Harness<'static, PdfCraftApp>,
+    h: Harness<'static, RpdfApp>,
     files: Arc<ScriptedFiles>,
     jobs: Arc<ManualJobs>,
     intake: IntakeSender,
 }
 
 impl Deref for Rig {
-    type Target = Harness<'static, PdfCraftApp>;
+    type Target = Harness<'static, RpdfApp>;
     fn deref(&self) -> &Self::Target {
         &self.h
     }
@@ -106,7 +106,7 @@ fn rig(docs: &[usize], files: ScriptedFiles) -> Rig {
 
 fn rig_with_file_service(docs: &[usize], files: Arc<ScriptedFiles>, file_service: Arc<dyn craft::host::Files>) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
-    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).files(file_service).build());
+    let host = Arc::new(Host::builder(AppInfo { id: "rpdf", name: "rpdf", version: "0" }).jobs(jobs.clone()).files(file_service).build());
 
     let (intake, sender) = FileIntake::new(Wake::none());
     let services = AppServices::new(
@@ -123,7 +123,7 @@ fn rig_with_file_service(docs: &[usize], files: Arc<ScriptedFiles>, file_service
     let h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = PdfCraftApp::with_host(host, services);
+            let mut app = RpdfApp::with_host(host, services);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             for (i, n) in docs.iter().enumerate() {
                 app.open_bytes(&egui::Context::default(), &format!("doc{i}.pdf"), None, fixture(*n)).unwrap();
@@ -138,7 +138,7 @@ fn rig_with_file_service(docs: &[usize], files: Arc<ScriptedFiles>, file_service
 }
 
 /// Runs frames, and the jobs between them, until `ready` holds.
-fn settle(r: &mut Rig, what: &str, ready: impl Fn(&PdfCraftApp) -> bool) {
+fn settle(r: &mut Rig, what: &str, ready: impl Fn(&RpdfApp) -> bool) {
     for _ in 0..500 {
         r.steps(1);
         if ready(r.state()) {
@@ -224,7 +224,7 @@ fn a_pick_for_a_document_that_is_no_longer_active_is_dropped() {
 fn scratch(name: &str) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("pdfcraft-pickers-{name}-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-pickers-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -234,12 +234,12 @@ fn page_count(bytes: Vec<u8>) -> usize {
     PageRenderer::new(std::sync::Arc::new(bytes), Default::default()).page_count()
 }
 
-fn dirty(app: &PdfCraftApp, view: usize) -> bool {
+fn dirty(app: &RpdfApp, view: usize) -> bool {
     app.session.get(app.views[view].id).is_some_and(|d| d.dirty)
 }
 
-fn rotate_first_page(app: &mut PdfCraftApp) {
-    app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+fn rotate_first_page(app: &mut RpdfApp) {
+    app.apply_edit(&egui::Context::default(), rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn save_as_writes_on_a_later_frame_including_edits_made_meanwhile() {
     assert_eq!(h.files.open(), 1, "the Save picker is open");
     // The user keeps working while the panel is open.
     let ctx_h = h.ctx.clone();
-    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::DeletePages { pages: vec![0] });
     h.answer(Picked::Paths(vec![out.clone()]));
     assert_eq!(page_count(h.files.file(&out).unwrap()), 2, "the edit made while choosing is saved too");
     assert!(!dirty(h.state(), 0));
@@ -362,7 +362,7 @@ fn confirm_extract(r: &mut Rig) {
 }
 
 /// The tab name of the active document.
-fn active_name(app: &PdfCraftApp) -> Option<String> {
+fn active_name(app: &RpdfApp) -> Option<String> {
     app.active.and_then(|i| app.views.get(i)).and_then(|v| app.session.get(v.id)).map(|d| d.name.clone())
 }
 
@@ -430,7 +430,7 @@ fn extract_pages_saves_under_the_file_name_typed_in_the_dialog() {
 }
 
 /// The text of each page of document `view`.
-fn texts_of(app: &PdfCraftApp, view: usize) -> Vec<String> {
+fn texts_of(app: &RpdfApp, view: usize) -> Vec<String> {
     let doc = app.session.get(app.views[view].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
     (0..r.page_count())
@@ -508,7 +508,7 @@ fn import_comments_takes_the_comments_of_another_pdf() {
     assert!(h.execute("comment.import"));
     h.steps(2);
     h.answer(Picked::Paths(vec![path]));
-    let comments = |app: &PdfCraftApp| -> Vec<Option<String>> {
+    let comments = |app: &RpdfApp| -> Vec<Option<String>> {
         app.session.get(app.views[0].id).unwrap().info.annotations.iter().map(|a| a.contents.clone()).collect()
     };
     assert_eq!(comments(h.state()), [Some("from the review".to_string())], "the review's comment is imported once");
@@ -527,7 +527,7 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
     // While the folder picker is open the user deletes page 1 themselves: the page that would
     // now be deleted is the original page 2, which was never written out.
     let ctx_h = h.ctx.clone();
-    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::DeletePages { pages: vec![0] });
     h.answer(Picked::Paths(vec![dir.clone()]));
     assert!(h.files.file(&dir.join("doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
     assert_eq!(pages(h.state(), 0), 2, "nothing more is deleted");
@@ -663,8 +663,8 @@ fn a_startup_url_opens_in_front_when_the_user_has_not_started_working() {
 
 #[test]
 fn a_late_startup_url_preserves_the_current_edit_workspace_and_save_target() {
-    use pdfcraft_engine::{Edit, InitialView, Magnification, Navigation, Session};
-    use pdfcraft_ui_egui::{LeftPanel, Mode, QuickTool, RightPanel};
+    use rpdf_engine::{Edit, InitialView, Magnification, Navigation, Session};
+    use rpdf_ui_egui::{LeftPanel, Mode, QuickTool, RightPanel};
 
     // A downloaded PDF can ask to show a different panel and magnification. Its own view
     // should honour those settings without taking the user's workspace away.
@@ -728,7 +728,7 @@ fn a_late_startup_url_preserves_home_even_after_all_other_tabs_are_closed() {
         h.deliver("late.pdf", fixture(1));
         h.steps(2);
         assert_eq!(h.state().active, None, "Home stays selected (closed tabs: {close})");
-        h.get_by_label_contains("Welcome to PdfCraft");
+        h.get_by_label_contains("Welcome to rpdf");
         h.get_by_label("late.pdf").click();
         h.steps(2);
         assert!(h.state().active.is_some());
@@ -773,7 +773,7 @@ fn a_broken_late_startup_file_reports_its_error_without_changing_the_active_docu
 }
 
 fn encrypted_fixture() -> Vec<u8> {
-    use pdfcraft_engine::{Edit, Protection, Session};
+    use rpdf_engine::{Edit, Protection, Session};
     let mut s = Session::new();
     let id = s.open("encrypted.pdf", None, std::sync::Arc::new(fixture(1)), None).unwrap();
     s.apply(id, Edit::Protect(Protection { open_password: Some("test-password".into()), ..Default::default() })).unwrap();
@@ -888,10 +888,10 @@ fn a_late_startup_text_file_is_still_converted_without_stealing_focus() {
 
 #[test]
 fn a_background_startup_forms_script_notice_waits_until_its_tab_is_selected() {
-    let template = pdfcraft_xfa::fixtures::scripted_template()
+    let template = rpdf_xfa::fixtures::scripted_template()
         .replace("if (qty.rawValue === null) qty.rawValue = 2;", r#"xfa.host.messageBox("Late form opened");"#);
     let mut h = harness(&[3]);
-    h.deliver("late-form.pdf", pdfcraft_xfa::fixtures::shell(&template));
+    h.deliver("late-form.pdf", rpdf_xfa::fixtures::shell(&template));
     h.steps(2);
     assert_eq!(h.state().active, Some(0));
     assert!(support::shown_notice(&h).is_none(), "the background form must not interrupt the current document");
@@ -908,10 +908,10 @@ fn a_background_startup_forms_script_notice_waits_until_its_tab_is_selected() {
 fn a_background_forms_highlight_request_applies_at_once() {
     let mut h = harness(&[3]);
     // Highlighting is on by default: start from a user who turned it off.
-    h.state_mut().apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"highlight_fields": false}"#).0);
+    h.state_mut().apply_settings(&rpdf_ui_egui::settings::import_json(r#"{"highlight_fields": false}"#).0);
     h.state_mut().views[0].session.highlight_fields = false;
     h.steps(1);
-    h.deliver("late-form.pdf", pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::layout_ready_template()));
+    h.deliver("late-form.pdf", rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::layout_ready_template()));
     h.steps(2);
     assert_eq!(h.state().active, Some(0), "it opened behind the current document");
     assert!(h.state().views[1].session.highlight_fields, "the background form is highlighted");
@@ -964,7 +964,7 @@ impl AttachmentDir {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..128 {
-            let path = std::env::temp_dir().join(format!("pdfcraft-attachment-save-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = std::env::temp_dir().join(format!("rpdf-attachment-save-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1083,7 +1083,7 @@ fn a_saved_attachment_carries_the_documents_zone() {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
     let ctx = h.ctx.clone();
-    let opened = [(Some(&mail), zone), (Some(&local), pdfcraft_platform::zone::INTERNET_ZONE), (None, pdfcraft_platform::zone::INTERNET_ZONE)];
+    let opened = [(Some(&mail), zone), (Some(&local), rpdf_platform::zone::INTERNET_ZONE), (None, rpdf_platform::zone::INTERNET_ZONE)];
     for (i, (path, expected)) in opened.into_iter().enumerate() {
         h.state_mut().open_bytes(&ctx, &format!("doc{i}.pdf"), path.map(|p| p.to_string_lossy().into_owned()), attachment_fixture()).unwrap();
         h.steps(2);
@@ -1119,7 +1119,7 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
     let files = Arc::new(ScriptedFiles::held());
     let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
     let parents =
-        [(&mail, &outer, zone, false), (&local, &outer, pdfcraft_platform::zone::INTERNET_ZONE, false), (&mailed_portfolio, &portfolio, zone, true)];
+        [(&mail, &outer, zone, false), (&local, &outer, rpdf_platform::zone::INTERNET_ZONE, false), (&mailed_portfolio, &portfolio, zone, true)];
     for (i, (parent, bytes, expected, presents)) in parents.into_iter().enumerate() {
         let ctx = h.ctx.clone();
         let tabs = h.state().views.len();
@@ -1136,7 +1136,7 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
 
         let split = dir.0.join(format!("split{i}"));
         std::fs::create_dir(&split).unwrap();
-        h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+        h.state_mut().split_active(&ctx, &rpdf_ui_egui::SplitPlan::By(rpdf_engine::SplitBy::PageCount(1)));
         h.answer(Picked::Paths(vec![split.clone()]));
         let parts = written_into(&split);
         assert_eq!(parts.len(), 2, "parent {i}: two split parts, got {parts:?}");
@@ -1157,7 +1157,7 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
 
         // The tab has no file of its own, so its first save asks where.
         let saved = dir.0.join(format!("inner-saved{i}.pdf"));
-        assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "parent {i}: Save As awaits the picker");
+        assert!(!h.state_mut().save_active(&ctx, rpdf_ui_egui::SaveTarget::As), "parent {i}: Save As awaits the picker");
         h.answer(Picked::Paths(vec![saved.clone()]));
         assert!(saved.is_file(), "parent {i}: Save As wrote the tab");
         assert_eq!(zone_of(&saved).as_deref(), Some(expected.as_bytes()), "parent {i}: Save As");
@@ -1210,7 +1210,7 @@ fn files_written_after_an_attachments_tab_closes_carry_its_zone() {
         let tab = h.state().active.unwrap();
         assert_ne!(h.state().views[tab].id, parent, "{writer}: the attachment's tab is in front");
         if writer == "split" {
-            h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+            h.state_mut().split_active(&ctx, &rpdf_ui_egui::SplitPlan::By(rpdf_engine::SplitBy::PageCount(1)));
         } else {
             open_extract(&mut h, Extract { separate: true, ..Default::default() });
             confirm_extract(&mut h);
@@ -1255,7 +1255,7 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         h.steps(2);
         assert_eq!(h.state().views.len(), 2, "{name}: the attachment opens as a tab");
         let ctx_h = h.ctx.clone();
-        h.state_mut().split_active(&ctx_h, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+        h.state_mut().split_active(&ctx_h, &rpdf_ui_egui::SplitPlan::By(rpdf_engine::SplitBy::PageCount(1)));
         h.answer(Picked::Paths(vec![out.clone()]));
         let written = files_written(&h);
         assert_eq!(written.len(), 2, "{name}: two split parts, got {written:?}");

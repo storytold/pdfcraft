@@ -4,8 +4,8 @@ use crate::edit::EditCtx;
 use crate::{Document, EditError, FieldValue, XfaLayout, guard, xfa};
 
 /// Lay a dynamic XFA form out (pages and fields) and give its widgets appearances.
-pub(crate) fn xfa_layout(doc: &mut pdfcraft_cos::Document) -> Result<XfaLayout, String> {
-    let mut report = pdfcraft_xfa::render_into(doc).map_err(|e| e.to_string())?;
+pub(crate) fn xfa_layout(doc: &mut rpdf_cos::Document) -> Result<XfaLayout, String> {
+    let mut report = rpdf_xfa::render_into(doc).map_err(|e| e.to_string())?;
     xfa_redraw(doc)?;
     // The form's own values: one its field's font can't draw is drawn with `?` and reported.
     report.warnings.extend(undrawn_field_warnings(doc));
@@ -14,17 +14,17 @@ pub(crate) fn xfa_layout(doc: &mut pdfcraft_cos::Document) -> Result<XfaLayout, 
 
 /// Give the fields of a laid-out XFA form their appearances. A signed signature box keeps the
 /// picture its signer's application drew.
-pub(crate) fn xfa_redraw(doc: &mut pdfcraft_cos::Document) -> Result<(), String> {
-    let signed = |doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field| {
-        f.kind == pdfcraft_forms::FieldKind::Signature && doc.get(f.obj).as_dict().is_some_and(|d| d.contains(b"V"))
+pub(crate) fn xfa_redraw(doc: &mut rpdf_cos::Document) -> Result<(), String> {
+    let signed = |doc: &rpdf_cos::Document, f: &rpdf_forms::Field| {
+        f.kind == rpdf_forms::FieldKind::Signature && doc.get(f.obj).as_dict().is_some_and(|d| d.contains(b"V"))
     };
-    pdfcraft_forms::redraw_fields(doc, |doc, f| !signed(doc, f)).map_err(|e| e.to_string())
+    rpdf_forms::redraw_fields(doc, |doc, f| !signed(doc, f)).map_err(|e| e.to_string())
 }
 
-/// A warning for each field whose appearance PdfCraft drew with `?` for a character its font
+/// A warning for each field whose appearance rpdf drew with `?` for a character its font
 /// can't draw (laying out an XFA form's own values).
-pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String> {
-    pdfcraft_forms::undrawn_fields(doc)
+pub(crate) fn undrawn_field_warnings(doc: &rpdf_cos::Document) -> Vec<String> {
+    rpdf_forms::undrawn_fields(doc)
         .into_iter()
         .map(|(name, c)| {
             format!("form field {name:?} holds \"{}\" (U+{:04X}), which its font can't draw: it shows ? in its place", c.escape_debug(), u32::from(c))
@@ -33,18 +33,18 @@ pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String
 }
 
 /// The form's fields as the XFA data layer wants them.
-fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
-    use pdfcraft_forms::FieldKind as K;
-    pdfcraft_forms::fields(doc)
+fn xfa_field_data(doc: &rpdf_cos::Document) -> Vec<rpdf_xfa::FieldDatum> {
+    use rpdf_forms::FieldKind as K;
+    rpdf_forms::fields(doc)
         .into_iter()
         .map(|f| {
             let data = match f.kind {
-                K::Text | K::Combo | K::List => pdfcraft_xfa::FieldData::Text(f.value.join("\n")),
-                K::CheckBox => pdfcraft_xfa::FieldData::Check(!f.value.is_empty()),
-                K::Radio => pdfcraft_xfa::FieldData::Radio(f.value.first().cloned()),
-                K::PushButton | K::Signature => pdfcraft_xfa::FieldData::None,
+                K::Text | K::Combo | K::List => rpdf_xfa::FieldData::Text(f.value.join("\n")),
+                K::CheckBox => rpdf_xfa::FieldData::Check(!f.value.is_empty()),
+                K::Radio => rpdf_xfa::FieldData::Radio(f.value.first().cloned()),
+                K::PushButton | K::Signature => rpdf_xfa::FieldData::None,
             };
-            pdfcraft_xfa::FieldDatum { obj: f.obj, name: f.name, data }
+            rpdf_xfa::FieldDatum { obj: f.obj, name: f.name, data }
         })
         .collect()
 }
@@ -55,12 +55,12 @@ fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum>
 /// (and set to the one written).
 /// `tpl`: the form's parsed template when the document has one cached (else it is parsed).
 pub(crate) fn xfa_sync_datasets(
-    doc: &mut pdfcraft_cos::Document,
-    tpl: Option<&pdfcraft_xfa::model::Template>,
-    datasets: &mut Option<pdfcraft_cos::ObjRef>,
+    doc: &mut rpdf_cos::Document,
+    tpl: Option<&rpdf_xfa::model::Template>,
+    datasets: &mut Option<rpdf_cos::ObjRef>,
 ) -> Result<Vec<String>, String> {
     let data = xfa_field_data(doc);
-    let r = pdfcraft_xfa::write_datasets_with(doc, tpl, &data, *datasets).map_err(|e| e.to_string())?;
+    let r = rpdf_xfa::write_datasets_with(doc, tpl, &data, *datasets).map_err(|e| e.to_string())?;
     if r.stream.is_some() {
         *datasets = r.stream;
     }
@@ -98,7 +98,7 @@ pub(crate) fn decode_data_file(bytes: &[u8]) -> Option<Result<String, String>> {
         let quote = enc.chars().next()?;
         Some(enc.get(1..)?.split(quote).next()?.trim().to_ascii_lowercase())
     };
-    if let Some((text, _)) = pdfcraft_xfa::packets::decode(bytes) {
+    if let Some((text, _)) = rpdf_xfa::packets::decode(bytes) {
         match declared(&text).as_deref() {
             None | Some("utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" | "us-ascii" | "ascii") => return Some(Ok(text)),
             Some("iso-8859-1" | "latin1" | "latin-1" | "windows-1252" | "cp1252") if !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) => {
@@ -118,49 +118,49 @@ pub(crate) fn decode_data_file(bytes: &[u8]) -> Option<Result<String, String>> {
 }
 
 /// The on state a radio group's XFA data `item` selects: the button saving writes `item` for
-/// (`/PCOn`, else its `/Opt` entry, else its state; `pdfcraft_xfa::radio_state_for_item`), so a
+/// (`/PCOn`, else its `/Opt` entry, else its state; `rpdf_xfa::radio_state_for_item`), so a
 /// saved selection reopens on the same button; else `item` read as an export value, then as an
-/// on-state name ([`pdfcraft_forms::Field::state_for_export`]), as data from elsewhere is; else
+/// on-state name ([`rpdf_forms::Field::state_for_export`]), as data from elsewhere is; else
 /// `item` itself.
-fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: Option<&pdfcraft_xfa::FieldDatum>, item: &str) -> String {
+fn radio_button(doc: &rpdf_cos::Document, f: &rpdf_forms::Field, datum: Option<&rpdf_xfa::FieldDatum>, item: &str) -> String {
     datum
-        .and_then(|d| pdfcraft_xfa::radio_state_for_item(doc, d, item))
+        .and_then(|d| rpdf_xfa::radio_state_for_item(doc, d, item))
         .or_else(|| f.state_for_export(item).map(str::to_owned))
         .unwrap_or_else(|| item.to_owned())
 }
 
 /// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,
 /// buttons that did nothing but run scripts, and fields whose value differs from the form's
-/// data (data PdfCraft could not read into them, now lost).
-pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
-    let fields = pdfcraft_forms::fields(doc);
+/// data (data rpdf could not read into them, now lost).
+pub(crate) fn strip_xfa(doc: &mut rpdf_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+    let fields = rpdf_forms::fields(doc);
     let data = xfa_field_data(doc);
-    let differ = pdfcraft_xfa::read_values(doc, &data)
+    let differ = rpdf_xfa::read_values(doc, &data)
         .into_iter()
         .filter(|(name, value)| {
             let Some(f) = fields.iter().find(|f| f.name == *name) else { return false };
             match value {
-                pdfcraft_xfa::FieldData::Text(t) => f.value.join("\n") != *t && !t.trim().is_empty(),
-                pdfcraft_xfa::FieldData::Check(on) => f.value.is_empty() == *on,
+                rpdf_xfa::FieldData::Text(t) => f.value.join("\n") != *t && !t.trim().is_empty(),
+                rpdf_xfa::FieldData::Check(on) => f.value.is_empty() == *on,
                 // The field holds an on-state name; the data names a button by its item. They agree
                 // when the data holds what saving writes (`/PCOn`, the `/Opt` entry or the state
                 // name), or names the same button as opening reads it ([`radio_button`]).
-                pdfcraft_xfa::FieldData::Radio(sel) => {
+                rpdf_xfa::FieldData::Radio(sel) => {
                     let state = f.value.first().map(String::as_str);
                     let datum = data.iter().find(|d| d.name == *name);
                     let same_button = sel.as_deref().map(|s| radio_button(doc, f, datum, s)).as_deref() == state;
-                    let written = datum.map(|d| pdfcraft_xfa::radio_dataset_value(doc, d, &f.value.first().cloned()));
+                    let written = datum.map(|d| rpdf_xfa::radio_dataset_value(doc, d, &f.value.first().cloned()));
                     !same_button && written.as_deref() != Some(sel.as_deref().unwrap_or_default())
                 }
-                pdfcraft_xfa::FieldData::None => false,
+                rpdf_xfa::FieldData::None => false,
             }
         })
         .count();
-    let r = pdfcraft_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
+    let r = rpdf_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
     cx.xfa_removed.extend(r.notes());
     if differ > 0 {
         cx.xfa_removed.push(format!(
-            "{differ} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone"
+            "{differ} field(s) held a value other than the form's XFA data (data rpdf could not read into them); the data's version is gone"
         ));
     }
     Ok(())
@@ -171,7 +171,7 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
 /// (flattened, or made static), or an undo put it back.
 pub(crate) fn sync_xfa_state(doc: &mut Document) {
     let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return };
-    match pdfcraft_xfa::existing_layout(cos) {
+    match rpdf_xfa::existing_layout(cos) {
         Some(report) => {
             if doc.xfa.is_none() {
                 // Back after an undo: the XFA's own warnings apply again, the strip's don't.
@@ -221,19 +221,19 @@ pub(crate) fn is_xfa_data_file(text: &str) -> bool {
 
 /// The content type a picture is saved under, from its bytes: the kinds a laid-out form shows.
 pub(crate) fn image_content_type(bytes: &[u8]) -> Option<&'static str> {
-    match pdfcraft_xfa::image::kind(bytes)? {
-        pdfcraft_xfa::image::Kind::Jpeg => Some("image/jpeg"),
-        pdfcraft_xfa::image::Kind::Png => Some("image/png"),
-        pdfcraft_xfa::image::Kind::Gif => Some("image/gif"),
-        pdfcraft_xfa::image::Kind::Bmp => Some("image/bmp"),
-        pdfcraft_xfa::image::Kind::Tiff => Some("image/tiff"),
+    match rpdf_xfa::image::kind(bytes)? {
+        rpdf_xfa::image::Kind::Jpeg => Some("image/jpeg"),
+        rpdf_xfa::image::Kind::Png => Some("image/png"),
+        rpdf_xfa::image::Kind::Gif => Some("image/gif"),
+        rpdf_xfa::image::Kind::Bmp => Some("image/bmp"),
+        rpdf_xfa::image::Kind::Tiff => Some("image/tiff"),
     }
 }
 
 /// After the XFA data changed outside the fields (an import, a picture): a laid-out form is
 /// laid out again from the data (then, when `calculate`, its calculations run), and the
 /// fields take the data's values.
-pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
+pub(crate) fn xfa_after_data_change(doc: &mut rpdf_cos::Document, cx: &mut EditCtx, calculate: bool) -> Result<(), EditError> {
     if let Some(tpl) = cx.xfa.clone() {
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
@@ -268,12 +268,12 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
     // emptied, so the data replaced is the data shown.
     if cx.xfa.is_none() && calculate {
         let data = xfa_field_data(doc);
-        let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
-        for f in pdfcraft_forms::fields(doc) {
+        let present: std::collections::HashSet<String> = rpdf_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
+        for f in rpdf_forms::fields(doc) {
             if present.contains(&f.name) || f.value.is_empty() {
                 continue;
             }
-            use pdfcraft_forms::FieldKind as K;
+            use rpdf_forms::FieldKind as K;
             let empty = match f.kind {
                 K::Text => FieldValue::Text(String::new()),
                 K::CheckBox => FieldValue::Check(false),
@@ -281,7 +281,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
                 K::Combo | K::List => FieldValue::Choice(Vec::new()),
                 K::PushButton | K::Signature => continue,
             };
-            if let Err(e) = pdfcraft_forms::set_value(doc, &f.name, &empty) {
+            if let Err(e) = rpdf_forms::set_value(doc, &f.name, &empty) {
                 cx.xfa_out.errors.push(format!("{}: not emptied by the import: {e}", f.name));
             }
         }
@@ -291,39 +291,39 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
 
 /// Give the fields the values the XFA datasets hold (a form filled in another viewer). Returns
 /// the names of the fields that changed.
-pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Result<Vec<String>, String> {
+pub(crate) fn xfa_values_from_datasets(doc: &mut rpdf_cos::Document) -> Result<Vec<String>, String> {
     let data = xfa_field_data(doc);
-    let fields = pdfcraft_forms::fields(doc);
+    let fields = rpdf_forms::fields(doc);
     // The first field of each name, as a lookup by name would find it.
     let mut by_name = std::collections::HashMap::new();
     for f in &fields {
         by_name.entry(f.name.as_str()).or_insert(f);
     }
     let mut updates = Vec::new();
-    for (name, value) in pdfcraft_xfa::read_values(doc, &data) {
+    for (name, value) in rpdf_xfa::read_values(doc, &data) {
         let Some(f) = by_name.get(name.as_str()) else { continue };
         let new = match value {
-            pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List) => {
+            rpdf_xfa::FieldData::Text(t) if matches!(f.kind, rpdf_forms::FieldKind::Combo | rpdf_forms::FieldKind::List) => {
                 // Saved values, one per line for a multi-select list; shown text stands for
                 // its saved value (an older viewer may have written it).
                 let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
-                let picked: Vec<String> = if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
+                let picked: Vec<String> = if f.has(rpdf_forms::flags::MULTI_SELECT) {
                     t.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
                 } else {
                     vec![saved(t.trim())]
                 };
                 (f.value != picked).then_some(FieldValue::Choice(picked))
             }
-            pdfcraft_xfa::FieldData::Text(t) => (f.value.join("\n") != t).then_some(FieldValue::Text(t)),
-            pdfcraft_xfa::FieldData::Check(on) => (f.value.is_empty() == on).then_some(FieldValue::Check(on)),
+            rpdf_xfa::FieldData::Text(t) => (f.value.join("\n") != t).then_some(FieldValue::Text(t)),
+            rpdf_xfa::FieldData::Check(on) => (f.value.is_empty() == on).then_some(FieldValue::Check(on)),
             // The data holds the item; the field takes the on state of the button saving writes it
             // for ([`radio_button`]), which with `/Opt` may be a position (`1` is the state `/0`).
-            pdfcraft_xfa::FieldData::Radio(sel) => {
+            rpdf_xfa::FieldData::Radio(sel) => {
                 let datum = data.iter().find(|d| d.name == name);
                 let state = sel.map(|v| radio_button(doc, f, datum, &v));
                 (f.value.first() != state.as_ref()).then_some(FieldValue::Radio(state))
             }
-            pdfcraft_xfa::FieldData::None => None,
+            rpdf_xfa::FieldData::None => None,
         };
         if let Some(v) = new {
             updates.push((name, v));
@@ -331,6 +331,6 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
     }
     // All at once: one by one, each value would read the whole form again, which took minutes
     // on a form with thousands of fields.
-    let Ok(results) = pdfcraft_forms::set_values(doc, &updates) else { return Ok(Vec::new()) };
+    let Ok(results) = rpdf_forms::set_values(doc, &updates) else { return Ok(Vec::new()) };
     Ok(updates.into_iter().zip(results).filter(|(_, r)| r.is_ok()).map(|((name, _), _)| name).collect())
 }

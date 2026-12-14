@@ -10,8 +10,8 @@ use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use craft::ui::shell::PINNED_FILES_SHOWN;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::folders_ui::{MAX_PINNED, folder_name, location};
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::folders_ui::{MAX_PINNED, folder_name, location};
 
 /// A one-page PDF.
 const FIXTURE: &[u8] = b"%PDF-1.7
@@ -26,7 +26,7 @@ struct TempFolder(PathBuf);
 
 impl TempFolder {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-pinned-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-pinned-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -54,7 +54,7 @@ impl Drop for TempFolder {
 
 /// An app on a host whose jobs wait in `jobs` until a test runs them, and whose pickers answer from `files`.
 struct Session {
-    h: Harness<'static, PdfCraftApp>,
+    h: Harness<'static, RpdfApp>,
     jobs: Arc<ManualJobs>,
 }
 
@@ -67,7 +67,7 @@ impl Session {
     }
 }
 
-fn session(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Session {
+fn session(files: ScriptedFiles, setup: impl FnOnce(&mut RpdfApp) + 'static) -> Session {
     let jobs = Arc::new(ManualJobs::new());
     let host_jobs = jobs.clone();
     let files = Arc::new(files);
@@ -87,7 +87,7 @@ fn session(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) + 'static)
     s
 }
 
-fn plain(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Session {
+fn plain(setup: impl FnOnce(&mut RpdfApp) + 'static) -> Session {
     session(ScriptedFiles::new(), setup)
 }
 
@@ -207,7 +207,7 @@ fn a_pinned_folder_collapses_to_its_heading_and_stays_collapsed_after_a_restart(
 
     // Settings are untrusted: only pinned folders, each once.
     let settings = serde_json::json!({ "pinned_folders": [a, b], "pinned_folders_collapsed": [b, b, "/not/pinned", 5] });
-    restarted.apply_settings(&pdfcraft_ui_egui::settings::import_json(&settings.to_string()).0);
+    restarted.apply_settings(&rpdf_ui_egui::settings::import_json(&settings.to_string()).0);
     assert_eq!(restarted.pinned.collapsed, std::slice::from_ref(&b));
     restarted.unpin_folder(&b);
     assert!(restarted.pinned.collapsed.is_empty(), "unpinning forgets the folded state");
@@ -253,14 +253,14 @@ fn pinned_folders_survive_a_restart() {
     b.apply_settings(&a.settings_snapshot());
     assert_eq!(b.pinned.folders, [folder]);
     for hostile in ["{\"pinned_folders\": [5, \"relative/path\"]}", "{not json"] {
-        b.apply_settings(&pdfcraft_ui_egui::settings::import_json(hostile).0);
+        b.apply_settings(&rpdf_ui_egui::settings::import_json(hostile).0);
         assert!(b.pinned.folders.is_empty(), "only absolute folder paths are restored: {hostile}");
     }
 }
 
 #[test]
 fn an_unavailable_folder_says_so_and_stays_pinned() {
-    let missing = std::env::temp_dir().join(format!("pdfcraft-pinned-gone-{}", std::process::id()));
+    let missing = std::env::temp_dir().join(format!("rpdf-pinned-gone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&missing);
     let folder = missing.to_string_lossy().into_owned();
     let pin = folder.clone();
@@ -313,6 +313,6 @@ fn pinning_is_limited_and_never_duplicates() {
     assert_eq!(app.pinned.folders.len(), MAX_PINNED, "and adds nothing");
     assert!(!app.pin_folder(&Path::new(root).join("one-too-many").to_string_lossy()));
     s.h.run_steps(2);
-    // PLAN: assumed `support::shown_notice(&Harness<PdfCraftApp>) -> Option<String>` (pdf-chrome-w9).
+    // PLAN: assumed `support::shown_notice(&Harness<RpdfApp>) -> Option<String>` (pdf-chrome-w9).
     assert!(crate::support::shown_notice(&s.h).is_some_and(|m| m.contains("Unpin one first")), "the user is told");
 }

@@ -92,18 +92,18 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
                 let spacing = target.origin.state.char_spacing;
                 for run in runs {
-                    replacement.push(Op::new("Tf", vec![Object::name(&run.name), pdfcraft_content::num(size)]));
+                    replacement.push(Op::new("Tf", vec![Object::name(&run.name), rpdf_content::num(size)]));
                     if let Some(tc) = run.spacing {
                         // A variation selector's empty glyph: shown at spacing zero, then the
                         // line's own spacing back, so it adds no advance.
-                        replacement.push(Op::new("Tc", vec![pdfcraft_content::num(tc)]));
+                        replacement.push(Op::new("Tc", vec![rpdf_content::num(tc)]));
                         replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(run.bytes))]));
-                        replacement.push(Op::new("Tc", vec![pdfcraft_content::num(spacing)]));
+                        replacement.push(Op::new("Tc", vec![rpdf_content::num(spacing)]));
                     } else {
                         replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(run.bytes))]));
                     }
                 }
-                replacement.push(Op::new("Tf", vec![Object::name(&target.font), pdfcraft_content::num(size)]));
+                replacement.push(Op::new("Tf", vec![Object::name(&target.font), rpdf_content::num(size)]));
                 substituted = Some(format!("{} Type3", fallback.family));
             } else {
                 // The words the line's font can show keep it; only the others are set in the
@@ -119,9 +119,9 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                     Some(runs) => runs.iter().filter(|(own, _)| !*own).map(|(_, run)| run.as_str()).collect(),
                     None => fallback_shown.clone(),
                 };
-                let win = pdfcraft_fonts::win_ansi(&fallback_shown);
+                let win = rpdf_fonts::win_ansi(&fallback_shown);
                 // WinAnsi turns what it can't show into '?'; refuse rather than print the wrong thing.
-                let checked = pdfcraft_fonts::win_ansi(&for_substitute);
+                let checked = rpdf_fonts::win_ansi(&for_substitute);
                 let back: String = checked.iter().map(|b| char::from_u32(u32::from(*b)).unwrap_or('?')).collect();
                 if for_substitute.chars().zip(back.chars()).any(|(a, b)| b == '?' && a != '?') {
                     return Err(EditError::Invalid(format!("\"{text}\" has characters neither {} nor Helvetica can show", target.base_font)));
@@ -138,7 +138,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                         replacement.push(Op::new("BMC", vec![Object::name("PCEdLine")]));
                         for (own, run) in runs {
                             if own {
-                                replacement.push(Op::new("Tf", vec![Object::name(&target.font), pdfcraft_content::num(size)]));
+                                replacement.push(Op::new("Tf", vec![Object::name(&target.font), rpdf_content::num(size)]));
                                 if let Some(m) = font.as_ref() {
                                     replacement.extend(source_show(
                                         m,
@@ -150,18 +150,18 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                                     )?);
                                 }
                             } else {
-                                replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), pdfcraft_content::num(size)]));
-                                replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(pdfcraft_fonts::win_ansi(&run)))]));
+                                replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), rpdf_content::num(size)]));
+                                replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(rpdf_fonts::win_ansi(&run)))]));
                             }
                         }
                         replacement.push(Op::new("EMC", Vec::new()));
                     }
                     None => {
-                        replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), pdfcraft_content::num(size)]));
+                        replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), rpdf_content::num(size)]));
                         replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(win))]));
                     }
                 }
-                replacement.push(Op::new("Tf", vec![Object::name(&target.font), pdfcraft_content::num(size)]));
+                replacement.push(Op::new("Tf", vec![Object::name(&target.font), rpdf_content::num(size)]));
                 substituted = Some(base.to_string());
                 let mut f = Dict::new();
                 f.set(b"Type".to_vec(), Object::name("Font"));
@@ -186,7 +186,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         // in effect at the line's first operator can be the substitute's, which a replacement
         // the line's font shows by itself would otherwise inherit (review on #2955).
         let size = font_size_before(&ops, first).unwrap_or(target.size);
-        replacement.insert(0, Op::new("Tf", vec![Object::name(&target.font), pdfcraft_content::num(size)]));
+        replacement.insert(0, Op::new("Tf", vec![Object::name(&target.font), rpdf_content::num(size)]));
         if !others_inside {
             // What goes is what the replacement stands in for: the marked-content delimiters
             // (nested ones too, which come in pairs), the fonts and the text-showing operators
@@ -358,8 +358,8 @@ fn choose_rewrite_path(
     let visual_indic = members.iter().any(|line| line.visual_order);
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
-            || pdfcraft_fonts::source_shaping::required(draft)
-            || !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty()
+            || rpdf_fonts::source_shaping::required(draft)
+            || !rpdf_fonts::embedding::matching_faces(&block.base_font).is_empty()
     });
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
@@ -605,7 +605,7 @@ fn choose_font(inputs: &FontInputs<'_>, fonts_res: &mut Dict) -> Result<FontChoi
         return Ok(FontChoice { show_font: first, encode: Box::new(move |s: &str| type3_encode(&fallback, s)), substituted });
     }
     let flat = inputs.flat;
-    let win = pdfcraft_fonts::win_ansi(flat);
+    let win = rpdf_fonts::win_ansi(flat);
     let back: String = win.iter().map(|c| char::from_u32(u32::from(*c)).unwrap_or('?')).collect();
     let base = inputs.family.base_font(inputs.bold, inputs.italic);
     if flat.chars().zip(back.chars()).any(|(a, c)| c == '?' && a != '?') {
@@ -624,7 +624,7 @@ fn choose_font(inputs: &FontInputs<'_>, fonts_res: &mut Dict) -> Result<FontChoi
     let shown = name.clone();
     Ok(FontChoice {
         show_font: name,
-        encode: Box::new(move |s: &str| Some(vec![Type3Run { name: shown.clone(), bytes: pdfcraft_fonts::win_ansi(s), spacing: None }])),
+        encode: Box::new(move |s: &str| Some(vec![Type3Run { name: shown.clone(), bytes: rpdf_fonts::win_ansi(s), spacing: None }])),
         substituted,
     })
 }
@@ -686,7 +686,7 @@ fn stroke_twin(fill: &Op) -> Op {
 
 /// Underlines in text space (the paragraph's text matrix), in its fill colour.
 fn underline_ops(fill: &[Op], tm: &[f64; 6], size: f64, underlines: &[(f64, f64, f64)]) -> Vec<Op> {
-    let n = pdfcraft_content::num;
+    let n = rpdf_content::num;
     let mut ops = vec![Op::new("q", vec![]), Op::new("cm", tm.iter().map(|v| n(*v)).collect())];
     ops.extend(fill.iter().map(stroke_twin));
     ops.push(Op::new("w", vec![n(size * 0.06)]));
@@ -811,7 +811,7 @@ impl LineWriter<'_> {
         cursor: &mut LineCursor,
         ops: &mut Vec<Op>,
     ) -> Result<(f64, f64, f64), EditError> {
-        let n = pdfcraft_content::num;
+        let n = rpdf_content::num;
         let (row, soft, gap) = wrap;
         let line_align = self.align_of(row);
         let body = line.trim_matches(' ');
@@ -874,7 +874,7 @@ impl LineWriter<'_> {
 
     /// Emits text-showing operators for each source or fallback run and tracks the selected font across pieces.
     fn show_piece(&self, piece: &str, line: &str, tw: f64, cursor: &mut LineCursor, ops: &mut Vec<Op>) -> Result<(), EditError> {
-        let n = pdfcraft_content::num;
+        let n = rpdf_content::num;
         for (source, run) in source_fallback_runs(piece, self.partial_chars) {
             if let Some(metrics) = self.source.filter(|_| self.partial_chars.is_none() || source) {
                 if cursor.shown_font != self.source_name {
@@ -952,7 +952,7 @@ fn block_ops(
     gaps: &[f64],
     show_font: String,
 ) -> Result<Vec<Op>, EditError> {
-    let n = pdfcraft_content::num;
+    let n = rpdf_content::num;
     let mut ops = vec![Op::new("q", vec![])];
     ops.extend(reveal_ops(plan.block, plan.lines, plan.style, plan.emit.ctm)?);
     // Moved: a translation inside that state.
@@ -1299,7 +1299,7 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
     if !block.invisible {
         return Ok(Vec::new());
     }
-    let n = pdfcraft_content::num;
+    let n = rpdf_content::num;
     let mut ops = Vec::new();
     if let Some(colour) = style.cover {
         if colour.iter().any(|c| !c.is_finite() || !(0.0..=1.0).contains(c)) {
@@ -1330,7 +1330,7 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
 pub(crate) fn selectable_blocks(
     doc: &Document,
     page: usize,
-    excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
+    excluded: &std::collections::BTreeSet<rpdf_cos::ObjRef>,
 ) -> Result<Vec<(usize, TextBlock)>, EditError> {
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;

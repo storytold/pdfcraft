@@ -20,7 +20,7 @@ use craft::ui::text::TextField;
 use craft::window::policy::TitleBarPref;
 use egui::Ui;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
 use crate::i18n::{self, Lang};
@@ -29,7 +29,7 @@ use crate::state::Mode;
 use crate::ui_scale;
 use crate::units::Unit;
 
-/// What the open Preferences window keeps between passes; `PdfCraftApp::preferences` holds it while
+/// What the open Preferences window keeps between passes; `RpdfApp::preferences` holds it while
 /// the window is open.
 pub struct PreferencesSession {
     state: PreferencesState,
@@ -45,7 +45,7 @@ pub struct PreferencesSession {
 }
 
 /// Preferences › AI Integrations: the agent settings, saved apart from the preferences where
-/// `pdfcraft-cli mcp` reads them ([`crate::agents`]), and the link's state the page shows.
+/// `rpdf-cli mcp` reads them ([`crate::agents`]), and the link's state the page shows.
 #[cfg(not(target_arch = "wasm32"))]
 struct AgentsPart {
     /// The settings as the page edits them, under [`crate::agents::PAGE`].
@@ -69,7 +69,7 @@ impl AgentsPart {
         self.draft.set(crate::agents::PAGE, &crate::agents::prefs_json(&self.saved));
     }
 
-    /// The draft key of PdfCraft's own consent.
+    /// The draft key of rpdf's own consent.
     fn connect_key() -> String {
         format!("{}.{}", crate::agents::PAGE, crate::agents::CONNECT_AGENTS)
     }
@@ -83,7 +83,7 @@ impl AgentsPart {
     }
 
     /// Follows the settings and the link as the window has them now.
-    fn refresh(&mut self, app: &PdfCraftApp) {
+    fn refresh(&mut self, app: &RpdfApp) {
         let Some((saved, status, mcp_flag)) = app.agents_page_state() else { return };
         if saved != self.saved {
             self.saved = saved;
@@ -95,7 +95,7 @@ impl AgentsPart {
 
     /// The page: the framework's Agents page over the draft. With the suite's `AI-MCP` flag the
     /// ArtCraft Launcher's switch decides and the page has none of its own; without it, *Let AI
-    /// agents use this window* is PdfCraft's own consent
+    /// agents use this window* is rpdf's own consent
     /// ([`crate::agents::AgentPrefs::connect_agents`], off by default, as in PhotoCraft) above
     /// Allow Agent Control and Control Port, then the agent folders and the closed-app choice
     /// ([`Self::folder_rows`]). A tick an agent's input or a `--control` run sends is
@@ -116,7 +116,7 @@ impl AgentsPart {
                 self.draft.set(&key, &next);
                 changed = true;
             }
-            let hint = tl!("Agents reach the open window through pdfcraft-cli mcp, on the Control Port (0: any free port).");
+            let hint = tl!("Agents reach the open window through rpdf-cli mcp, on the Control Port (0: any free port).");
             craft::ui::display::Text::new(hint).shade(craft::ui::display::Shade::Muted).show(ui);
         }
         let page = craft::automation::ui::agents::AgentsPage::new(crate::agents::PAGE, &mut self.draft, &self.status);
@@ -128,7 +128,7 @@ impl AgentsPart {
     }
 
     /// The agent folders and the closed-app choice, which the framework's page shows only with the
-    /// suite's `AI-MCP` flag: without it PdfCraft's own consent lets agents into the window, and
+    /// suite's `AI-MCP` flag: without it rpdf's own consent lets agents into the window, and
     /// they use the same folders. Returns whether the draft changed.
     fn folder_rows(&mut self, ui: &mut Ui) -> bool {
         use craft::control::agents::WhenAppClosed;
@@ -191,7 +191,7 @@ mod agents_tests {
             },
             part,
         );
-        PdfCraftApp::install_runtime(&h.ctx);
+        RpdfApp::install_runtime(&h.ctx);
         h.run();
         h.get_by_label("Let AI agents use this window").click();
         h.run();
@@ -210,7 +210,7 @@ mod agents_tests {
 type Answers = Arc<Mutex<Vec<(String, Srgba)>>>;
 
 impl PreferencesSession {
-    fn new(app: &PdfCraftApp) -> Self {
+    fn new(app: &RpdfApp) -> Self {
         Self {
             state: PreferencesState::default(),
             draft: PrefsDraft::from_app(app),
@@ -241,7 +241,7 @@ struct PrefsDraft {
     recent_limit: usize,
     system_title_bar: bool,
     show_page_edge_shadows: bool,
-    reading_colors: pdfcraft_render::ReadingColors,
+    reading_colors: rpdf_render::ReadingColors,
     // The picker stays editable even when the custom palette currently equals a preset.
     custom_reading_colors: bool,
     default_mode: Mode,
@@ -266,7 +266,7 @@ struct PrefsDraft {
 }
 
 impl PrefsDraft {
-    fn from_app(app: &PdfCraftApp) -> Self {
+    fn from_app(app: &RpdfApp) -> Self {
         Self {
             language: app.language.clone(),
             ui_scale: app.ui_scale,
@@ -306,11 +306,11 @@ impl PrefsDraft {
         }
     }
 
-    /// The draft a fresh install starts with: the values `PdfCraftApp::with_host` starts the app with, and the
+    /// The draft a fresh install starts with: the values `RpdfApp::with_host` starts the app with, and the
     /// engine session's own for the date format, date language and JavaScript.
-    // PLAN: the app's starting values are literals in `PdfCraftApp::with_host`, not a shared item; this list repeats them.
+    // PLAN: the app's starting values are literals in `RpdfApp::with_host`, not a shared item; this list repeats them.
     fn defaults() -> Self {
-        let engine = pdfcraft_engine::Session::new();
+        let engine = rpdf_engine::Session::new();
         let prefs = crate::comments::CommentPrefs::default();
         Self {
             language: i18n::AUTO.to_string(),
@@ -352,7 +352,7 @@ impl PrefsDraft {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Preferences, or leaves the open window as it is.
     pub fn open_preferences(&mut self) {
         if self.preferences.is_none() {
@@ -423,7 +423,7 @@ impl PdfCraftApp {
                 .layout(PreferencesLayout::Cards)
                 // Production applies each row as it changes, and Escape closes the window with the typing kept.
                 .escape_keeps_typing()
-                .remember(SaveKey::new("pdfcraft.preferences"))
+                .remember(SaveKey::new("rpdf.preferences"))
                 .show(ui, &mut prefs)
         };
         if let Some(request) = output.pick_color {
@@ -454,14 +454,14 @@ struct Texts {
 }
 
 impl Texts {
-    fn new(app: &PdfCraftApp, draft: &PrefsDraft, ctx: &egui::Context) -> Self {
-        use pdfcraft_engine::dates::DATE_FORMATS;
+    fn new(app: &RpdfApp, draft: &PrefsDraft, ctx: &egui::Context) -> Self {
+        use rpdf_engine::dates::DATE_FORMATS;
         let native_pixels = ctx.native_pixels_per_point().unwrap_or(1.0);
         let system_text_scale = craft::ui::runtime::env::system_text_scale(ctx).unwrap_or(1.0);
         let auto_percent = ui_scale::percent(ui_scale::drawn(None, system_text_scale, native_pixels));
         let sample = |f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
         let interface = i18n::current().picker_name(|text| picker_text_is_drawable(ctx, text));
-        let bad = app.date_text(None).map(|today| pdfcraft_engine::dates::unwritable(&today)).unwrap_or_default();
+        let bad = app.date_text(None).map(|today| rpdf_engine::dates::unwritable(&today)).unwrap_or_default();
         let unwritable = if bad.is_empty() {
             String::new()
         } else {
@@ -497,7 +497,7 @@ const FOLLOW_ID: &str = "";
 
 /// The app's side of the window: maps rows to the draft and the draft to the app.
 struct Prefs<'a> {
-    app: &'a mut PdfCraftApp,
+    app: &'a mut RpdfApp,
     draft: &'a mut PrefsDraft,
     selection: &'a mut SelectionChange,
     host: &'a mut DialogHost,
@@ -511,7 +511,7 @@ struct Prefs<'a> {
 
 impl<'a> Prefs<'a> {
     fn new(
-        app: &'a mut PdfCraftApp,
+        app: &'a mut RpdfApp,
         draft: &'a mut PrefsDraft,
         selection: &'a mut SelectionChange,
         host: &'a mut DialogHost,
@@ -600,13 +600,13 @@ fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
 }
 
 /// The reading-colour presets by the id `ReadingColors::mode_name` gives them.
-fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingColors); 5] {
+fn reading_presets() -> [(&'static str, &'static str, rpdf_render::ReadingColors); 5] {
     [
-        ("off", tl!("Off"), pdfcraft_render::ReadingColors::default()),
-        ("black-on-white", tl!("Black on white"), pdfcraft_render::ReadingColors::BLACK_ON_WHITE),
-        ("white-on-black", tl!("White on black"), pdfcraft_render::ReadingColors::WHITE_ON_BLACK),
-        ("yellow-on-black", tl!("Yellow on black"), pdfcraft_render::ReadingColors::YELLOW_ON_BLACK),
-        ("green-on-black", tl!("Green on black"), pdfcraft_render::ReadingColors::GREEN_ON_BLACK),
+        ("off", tl!("Off"), rpdf_render::ReadingColors::default()),
+        ("black-on-white", tl!("Black on white"), rpdf_render::ReadingColors::BLACK_ON_WHITE),
+        ("white-on-black", tl!("White on black"), rpdf_render::ReadingColors::WHITE_ON_BLACK),
+        ("yellow-on-black", tl!("Yellow on black"), rpdf_render::ReadingColors::YELLOW_ON_BLACK),
+        ("green-on-black", tl!("Green on black"), rpdf_render::ReadingColors::GREEN_ON_BLACK),
     ]
 }
 
@@ -631,7 +631,7 @@ fn picker_text_is_drawable(ctx: &egui::Context, text: &str) -> bool {
 }
 
 /// The name a date-language option shows: the language's own name when the fonts can draw it, else English.
-fn date_language_picker_name(ctx: &egui::Context, l: &pdfcraft_engine::dates::DateLanguage) -> &'static str {
+fn date_language_picker_name(ctx: &egui::Context, l: &rpdf_engine::dates::DateLanguage) -> &'static str {
     if picker_text_is_drawable(ctx, l.name) { l.name } else { i18n::english_name_for_code(l.code) }
 }
 
@@ -681,7 +681,7 @@ impl PreferencesModel for Prefs<'_> {
                 if id == "custom" {
                     d.custom_reading_colors = true;
                     if d.reading_colors.params.is_none() {
-                        d.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
+                        d.reading_colors = rpdf_render::ReadingColors::BLACK_ON_WHITE;
                     }
                 } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
                     d.custom_reading_colors = false;
@@ -746,7 +746,7 @@ impl PreferencesModel for Prefs<'_> {
         }
         let before = self.draft.date_format.clone();
         let mut text = self.draft.date_format.clone();
-        TextField::new(tl!("Pattern"), Bind::bound(&mut text)).limit(pdfcraft_engine::dates::MAX_DATE_FORMAT_CHARS).show(ui);
+        TextField::new(tl!("Pattern"), Bind::bound(&mut text)).limit(rpdf_engine::dates::MAX_DATE_FORMAT_CHARS).show(ui);
         self.draft.date_format = text;
         match &self.texts.today {
             Ok(today) => {
@@ -774,7 +774,7 @@ impl PreferencesModel for Prefs<'_> {
             return false;
         }
         let before = self.selection.clone();
-        // PdfCraft keeps its own appearance and no favourite themes (L-224).
+        // rpdf keeps its own appearance and no favourite themes (L-224).
         let suite = self.app.suite_view();
         let system_dark = craft::ui::runtime::env::system_appearance(self.ctx).appearance.mode == Some(craft::theme::Mode::Dark);
         AppearancePage::new(&suite, Bind::bound(&mut *self.selection))
@@ -998,7 +998,7 @@ impl Prefs<'_> {
         {
             rows.push(RowSpec::new(
                 "general.reopen",
-                tl!("Reopen the files that were open when PdfCraft last closed"),
+                tl!("Reopen the files that were open when rpdf last closed"),
                 RowKind::Bool(d.reopen_last_session),
             ));
             rows.push(RowSpec::new(
@@ -1007,7 +1007,7 @@ impl Prefs<'_> {
                 RowKind::Bool(d.restore_last_view),
             ));
             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
-            rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
+            rows.push(RowSpec::new("general.updates", tl!("Check for updates when rpdf starts"), RowKind::Bool(d.update_check_at_start)));
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1073,7 +1073,7 @@ impl Prefs<'_> {
             RowSpec::new("view.zoom", tl!("Custom zoom (%)"), RowKind::int((v.zoom * 100.0).round() as i64, 8..=6400)),
             RowSpec::new("view.always", tl!("Always use my default zoom and page layout"), RowKind::Bool(d.always_default_view)),
             RowSpec::new("view.text_links", tl!("Open web and email addresses written in the page text"), RowKind::Bool(d.text_links))
-                .help(tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links.")),
+                .help(tl!("Only web (http, https) and email addresses open, and rpdf asks first, as for other links.")),
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
@@ -1098,7 +1098,7 @@ impl Prefs<'_> {
     }
 
     fn fill_sign_page(&self) -> PageSpec<'_> {
-        use pdfcraft_engine::dates::{DATE_FORMATS, DATE_LANGUAGES};
+        use rpdf_engine::dates::{DATE_FORMATS, DATE_LANGUAGES};
         let d = &*self.draft;
         let t = &self.texts;
         let preset = DATE_FORMATS.iter().position(|f| *f == d.date_format).and_then(|i| DATE_FORMATS.get(i).copied()).unwrap_or(t.date_custom_id);

@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_content::Matrix;
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
-use pdfcraft_fonts::pdf::Metrics;
-use pdfcraft_model::Page;
+use rpdf_content::Matrix;
+use rpdf_cos::{Dict, Document, ObjRef, Object};
+use rpdf_fonts::pdf::Metrics;
+use rpdf_model::Page;
 
 use crate::alt::{page_content, standard, tree_root};
 
@@ -64,7 +64,7 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
 /// only title source was past the title allowance.
 pub fn headings_with_truncation(doc: &Document) -> (Vec<Heading>, bool) {
     let Some(root) = tree_root(doc) else { return (Vec::new(), false) };
-    let pages = pdfcraft_model::pages(doc);
+    let pages = rpdf_model::pages(doc);
     let mut w = Walker {
         doc,
         role_map: root.get(b"RoleMap").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default(),
@@ -254,7 +254,7 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     let mut saved: Vec<(TextState, Matrix, Matrix)> = Vec::new();
     let mut unsaved = 0usize;
     let (mut tm, mut tlm) = (Matrix::IDENTITY, Matrix::IDENTITY);
-    for op in pdfcraft_content::parse(&page_content(doc, page)).ops {
+    for op in rpdf_content::parse(&page_content(doc, page)).ops {
         crate::count_mark_reads(1);
         let id = stack.last().copied().flatten();
         match op.op.as_slice() {

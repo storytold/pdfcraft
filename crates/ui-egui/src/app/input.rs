@@ -1,6 +1,6 @@
 use craft::ui::runtime::drag::OsFile; // PLAN: assumed path of `OsFile` in the facade (ui-contract `runtime/drag.rs`)
 
-use super::PdfCraftApp;
+use super::RpdfApp;
 use craft::platform::open::Intake;
 
 /// The name a dropped file is opened under when the OS gave none.
@@ -16,7 +16,7 @@ fn bring_to_front(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens what the file intake holds, batch by batch in arrival order: another launch's paths
     /// like File ▸ Open, its `combine` files in the Combine files tab, bytes as a new tab (see
     /// [`Self::open_startup_files`]), drops as [`Self::open_dropped`]. A batch from the OS brings

@@ -1,4 +1,4 @@
-//! The JavaScript console and Document JavaScripts dialogs: one open at a time, held in `PdfCraftApp::js_dialog`.
+//! The JavaScript console and Document JavaScripts dialogs: one open at a time, held in `RpdfApp::js_dialog`.
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::ui::contract::{Bind, CollectionEvent, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
@@ -8,9 +8,9 @@ use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::{SelectableText, TextField};
-use pdfcraft_engine::Edit;
+use rpdf_engine::Edit;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Document JavaScripts: the script being edited.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,24 +22,24 @@ pub struct DocJsDraft {
 /// Which JavaScript dialog is open.
 #[derive(Clone, Debug, PartialEq)]
 pub enum JsDialog {
-    /// The console, over `PdfCraftApp::js_console`.
+    /// The console, over `RpdfApp::js_console`.
     Console,
     /// Document JavaScripts with the script being edited.
     DocumentScripts(DocJsDraft),
 }
 
 /// Opens the JavaScript console.
-pub(crate) fn open_console(app: &mut PdfCraftApp) {
+pub(crate) fn open_console(app: &mut RpdfApp) {
     app.js_dialog = Some(JsDialog::Console);
 }
 
 /// Opens Document JavaScripts with an empty draft.
-pub(crate) fn open_document_scripts(app: &mut PdfCraftApp) {
+pub(crate) fn open_document_scripts(app: &mut RpdfApp) {
     app.js_dialog = Some(JsDialog::DocumentScripts(DocJsDraft::default()));
 }
 
 /// Shows the open JavaScript dialog, if any, and carries out the button it was closed or answered with.
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn show(app: &mut RpdfApp, ui: &mut egui::Ui) {
     // Taken out so the body may borrow the app; put back below unless the dialog closed.
     let Some(dialog) = app.js_dialog.take() else { return };
     let mut open = true;
@@ -68,7 +68,7 @@ enum Action {
     Close,
 }
 
-fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool) {
+fn console(app: &mut RpdfApp, ui: &mut egui::Ui, open: &mut bool) {
     let actions = [
         (Action::Run, FooterButton::new(tl!("Run"), DialogRole::Accept).stays_open(true)),
         (Action::Clear, FooterButton::new(tl!("Clear"), DialogRole::Other).stays_open(true)),
@@ -123,7 +123,7 @@ impl DisplayOrder<usize> for ScriptRows {
 
 impl ItemSource<usize> for ScriptRows {}
 
-fn document_scripts(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool, draft: &mut DocJsDraft) {
+fn document_scripts(app: &mut RpdfApp, ui: &mut egui::Ui, open: &mut bool, draft: &mut DocJsDraft) {
     let scripts = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|d| d.document_scripts()).unwrap_or_default();
     let actions = [
         (Action::Save, FooterButton::new(tl!("Save"), DialogRole::Accept).stays_open(true)),

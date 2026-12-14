@@ -13,18 +13,18 @@ done
 # shellcheck source=../nightly-common.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../nightly-common.sh"
 nightly_init linux "$ARCH" x86_64-unknown-linux-gnu
-OUTPUT="$DIST/pdfcraft-$VERSION-linux-x86_64-nightly.tar.gz"
+OUTPUT="$DIST/rpdf-$VERSION-linux-x86_64-nightly.tar.gz"
 [[ ! -e "$OUTPUT" && ! -L "$OUTPUT" ]] || nightly_die 'refusing to replace an existing nightly archive'
 nightly_build_gui
 STAGE="$NIGHTLY_WORK/stage"
 mkdir -p "$STAGE"
-# The kit's flat tar layout: `pdfcraft` is the launcher people run and `pdfcraft-bin` the GUI it
+# The kit's flat tar layout: `rpdf` is the launcher people run and `rpdf-bin` the GUI it
 # starts with this channel's own profile, so an unpacked copy never writes stable's settings.
-cp "$NIGHTLY_GUI" "$STAGE/pdfcraft-bin"
-chmod 755 "$STAGE/pdfcraft-bin"
-cp "$ROOT/packaging/linux/nightly-launch.sh" "$STAGE/pdfcraft"
-chmod 755 "$STAGE/pdfcraft"
-cp "$ROOT/assets/app-icon/pdfcraft-nightly.png" "$STAGE/pdfcraft-nightly.png"
+cp "$NIGHTLY_GUI" "$STAGE/rpdf-bin"
+chmod 755 "$STAGE/rpdf-bin"
+cp "$ROOT/packaging/linux/nightly-launch.sh" "$STAGE/rpdf"
+chmod 755 "$STAGE/rpdf"
+cp "$ROOT/assets/app-icon/rpdf-nightly.png" "$STAGE/rpdf-nightly.png"
 nightly_copy_notices "$STAGE"
 # The private mktemp cwd is the helper authority root, not a CLI path parent.
 (cd "$NIGHTLY_WORK" && python3 "$ROOT/packaging/nightly-archive.py" linux stage archive.tar.gz)

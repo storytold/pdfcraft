@@ -1,7 +1,7 @@
 //! Print production ▸ Convert colours (Acrobat's Convert Colors): the target
 //! space, what to convert, the pages. Convert counts first and says what changed.
 
-use pdfcraft_engine::{ColourTarget, ConvertColours, DocId, Edit};
+use rpdf_engine::{ColourTarget, ConvertColours, DocId, Edit};
 
 use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
@@ -10,7 +10,7 @@ use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The dialog's key.
 const KEY: &str = "prepress.convert_colors";
@@ -87,7 +87,7 @@ fn params(count: usize, current: usize) -> Vec<Param> {
     ]
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Convert Colours over the active document.
     pub(crate) fn open_convert_colours(&mut self, ctx: &egui::Context) {
         let Some((i, id)) = self.active_ids() else { return };

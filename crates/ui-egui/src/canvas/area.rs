@@ -1,8 +1,8 @@
-use super::{DocInfo, HashSet, LayerOp, PageXform, PdfCraftApp, Pos2, Rect, Vec2, pos2, vec2};
+use super::{DocInfo, HashSet, LayerOp, PageXform, Pos2, Rect, RpdfApp, Vec2, pos2, vec2};
 
 /// Whether what the pages show of the signatures differs between `before` and `after`: a verdict,
 /// or whether a signature's appearance draws it.
-pub(crate) fn signature_states_changed(before: &[pdfcraft_engine::SignatureInfo], after: &[pdfcraft_engine::SignatureInfo]) -> bool {
+pub(crate) fn signature_states_changed(before: &[rpdf_engine::SignatureInfo], after: &[rpdf_engine::SignatureInfo]) -> bool {
     before.len() != after.len()
         || before.iter().zip(after).any(|(b, a)| b.field != a.field || b.status != a.status || b.verdict_shown != a.verdict_shown)
 }
@@ -60,14 +60,14 @@ pub(super) fn verdict_mark_rect(widget: Rect, page: Rect, anchor: Pos2) -> Optio
 /// A validation badge drawn over a signature widget: the widget rectangle (user space), the verdict it shows, and its hover text.
 pub(crate) struct SignatureBadge {
     pub rect: [f64; 4],
-    pub status: pdfcraft_engine::SignatureStatus,
+    pub status: rpdf_engine::SignatureStatus,
     pub summary: &'static str,
 }
 
 /// The validation badges drawn over one page's signature widgets: signed, visible widgets
 /// on this page with coordinates that survive the cast to screen space. Hostile files can
 /// carry NaN, infinite or gigantic rectangles, which must never reach the painter.
-pub(crate) fn signature_badges(signatures: &[pdfcraft_engine::SignatureInfo], page: usize) -> Vec<SignatureBadge> {
+pub(crate) fn signature_badges(signatures: &[rpdf_engine::SignatureInfo], page: usize) -> Vec<SignatureBadge> {
     signatures
         .iter()
         // A signature whose appearance draws its state keeps the badge too: the document controls
@@ -91,8 +91,8 @@ pub(crate) fn signature_badges(signatures: &[pdfcraft_engine::SignatureInfo], pa
 /// of that name is a signature field that isn't read-only, with a shown widget at that place
 /// that isn't read-only on its own.
 pub(crate) fn sign_tabs<'a>(
-    signatures: &'a [pdfcraft_engine::SignatureInfo],
-    form: &[pdfcraft_engine::FormField],
+    signatures: &'a [rpdf_engine::SignatureInfo],
+    form: &[rpdf_engine::FormField],
     page: usize,
     can_fill: bool,
 ) -> Vec<(&'a str, [f64; 4])> {
@@ -108,7 +108,7 @@ pub(crate) fn sign_tabs<'a>(
     // a file with thousands of fields costs no more per frame than the field hit test does.
     let signable: HashSet<(&str, [u64; 4])> = form
         .iter()
-        .filter(|f| f.kind == pdfcraft_engine::FormFieldKind::Signature && !f.read_only())
+        .filter(|f| f.kind == rpdf_engine::FormFieldKind::Signature && !f.read_only())
         .flat_map(|f| {
             f.widgets.iter().filter(|w| w.page == Some(page) && !w.hidden && !w.read_only).map(move |w| (f.name.as_str(), w.rect.map(f64::to_bits)))
         })
@@ -175,14 +175,14 @@ pub(crate) fn sign_tab_on_page(field: Rect, page: Rect, label_width: f32) -> Opt
 
 /// Run a push button's action (the ones that need no JavaScript engine).
 pub(super) fn run_button(
-    app: &mut PdfCraftApp,
+    app: &mut RpdfApp,
     ctx: &egui::Context,
     index: usize,
     name: &str,
     identity: u64,
-    action: pdfcraft_engine::form_scripts::ButtonAction,
+    action: rpdf_engine::form_scripts::ButtonAction,
 ) {
-    use pdfcraft_engine::form_scripts::ButtonAction as B;
+    use rpdf_engine::form_scripts::ButtonAction as B;
     let pages = app.session.get(app.views[index].id).map_or(0, |d| d.info.pages.len());
     match action {
         B::Reset { fields, exclude } => {
@@ -194,11 +194,11 @@ pub(super) fn run_button(
                 (false, true) => Some(all.iter().filter(|n| !listed(n)).cloned().collect()),
             };
             app.views[index].session.forms.focus = None;
-            app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::ResetForm { names });
+            app.views[index].session.pending_edit = Some(rpdf_engine::Edit::ResetForm { names });
         }
         B::Named(n) => match n.as_str() {
             "Print" => app.open_print(),
-            // What PdfCraft's XFA buttons use, and what a script's `execMenuItem("Save")`
+            // What rpdf's XFA buttons use, and what a script's `execMenuItem("Save")`
             // does too: the Save As dialog, so a click never overwrites the file unasked.
             "SaveAs" => app.run_command(ctx, "file.save_as"),
             "NextPage" => app.views[index].step_page(true),
@@ -212,13 +212,13 @@ pub(super) fn run_button(
         B::ShowHide { fields, hide } => {
             let listed = |n: &String| fields.iter().any(|f| n == f || n.starts_with(&format!("{f}.")));
             // `display.hidden` 1, `display.visible` 0, as a script setting `field.display` would.
-            let changes: Vec<pdfcraft_engine::FieldChange> = app
+            let changes: Vec<rpdf_engine::FieldChange> = app
                 .session
                 .get(app.views[index].id)
                 .map(|d| d.form.iter().filter(|f| listed(&f.name)).map(|f| f.name.clone()).collect::<Vec<_>>())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|name| pdfcraft_engine::FieldChange {
+                .map(|name| rpdf_engine::FieldChange {
                     name,
                     value: None,
                     formatted: false,
@@ -234,11 +234,11 @@ pub(super) fn run_button(
             if !changes.is_empty() {
                 let label = if hide { "Hide a field" } else { "Show a field" };
                 app.views[index].session.pending_edit =
-                    Some(pdfcraft_engine::Edit::Batch { label: label.into(), edits: vec![pdfcraft_engine::Edit::ApplyScriptChanges { changes }] });
+                    Some(rpdf_engine::Edit::Batch { label: label.into(), edits: vec![rpdf_engine::Edit::ApplyScriptChanges { changes }] });
             }
         }
         B::SetLayers { changes, preserve_rb } => {
-            use pdfcraft_engine::form_scripts::LayerOp as Op;
+            use rpdf_engine::form_scripts::LayerOp as Op;
             let changes: Vec<(LayerOp, (u32, u16))> = changes
                 .into_iter()
                 .map(|(op, ocg)| {
@@ -254,7 +254,7 @@ pub(super) fn run_button(
         }
         B::Alert(m) => app.notify(m),
         B::Submit(url) => app.notify_fmt(
-            "{name} submits the form to {url}; PdfCraft doesn't send form data. Save the document to keep your entries.",
+            "{name} submits the form to {url}; rpdf doesn't send form data. Save the document to keep your entries.",
             &[("name", name), ("url", &url)],
         ),
         B::ImportIcon => app.choose_field_image_target(app.views[index].id, name, Some(identity)),
@@ -267,7 +267,7 @@ pub(super) fn run_button(
 
 /// Run a set-layer-visibility action from a button or link. It changes what is shown, as the
 /// Layers panel does (which follows), not the document.
-pub(super) fn set_layers(app: &mut PdfCraftApp, index: usize, changes: &[(LayerOp, (u32, u16))], preserve_rb: bool) {
+pub(super) fn set_layers(app: &mut RpdfApp, index: usize, changes: &[(LayerOp, (u32, u16))], preserve_rb: bool) {
     let id = app.views[index].id;
     if app.session.set_layer_state(id, changes, preserve_rb) {
         app.views[index].invalidate_content();

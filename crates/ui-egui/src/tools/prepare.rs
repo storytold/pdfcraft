@@ -9,9 +9,9 @@
 use craft::behavior::geometry::MoveGesture;
 use craft::behavior::item_marquee::MarqueeSelect;
 use egui::{Pos2, Rect, vec2};
-use pdfcraft_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
-use pdfcraft_engine::{BorderStyle, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
+use rpdf_engine::{BorderStyle, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
+use rpdf_render::DocInfo;
 
 use crate::canvas::{DocView, PageBoxDrag, PageSession, PageXform};
 
@@ -173,7 +173,7 @@ pub struct PrepareView {
     select_pasted: Option<usize>,
     /// The widgets Copy took, as they were selected: field name and widget object, so a paste
     /// after the field's widgets change still finds the same one.
-    copied: Vec<(String, Option<pdfcraft_cos::ObjRef>)>,
+    copied: Vec<(String, Option<rpdf_cos::ObjRef>)>,
     /// The text Copy put on the clipboard.
     clip: String,
     /// Paste count per destination page: each paste there lands one step further.

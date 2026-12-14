@@ -92,7 +92,7 @@ pub(super) const MAX_ANNOTATION_NAME_INDEX_BYTES: usize = 16 << 20;
 /// A longer `/NM` is not indexed: it is scanned for. Real names are short identifiers.
 const MAX_INDEXED_ANNOTATION_NAME_BYTES: usize = 1024;
 
-/// A colour array as RGB, read as pdfcraft-annot's appearance builder reads it (`appearance::color`
+/// A colour array as RGB, read as rpdf-annot's appearance builder reads it (`appearance::color`
 /// and `drawn_color`): one entry is grey, three RGB, four CMYK; among four entries a non-number is
 /// 0 but a reference is unreadable, otherwise every entry must be a number. `None` for anything
 /// else, an empty array or a value out of range; each component is clamped to 0..=1.
@@ -113,7 +113,7 @@ fn drawn_color(c: &[Object]) -> Option<[f32; 3]> {
         [c, m, y, k] => [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)],
         _ => return None,
     };
-    // pdfcraft-annot's `finite`: finite and below 1e7 in magnitude.
+    // rpdf-annot's `finite`: finite and below 1e7 in magnitude.
     rgb.iter().all(|x| x.is_finite() && x.abs() < 1e7).then(|| rgb.map(|x| x.clamp(0.0, 1.0)))
 }
 
@@ -133,7 +133,7 @@ pub(super) fn retained(a: &Annotation) -> usize {
 
 impl<'a> Inspector<'a> {
     /// Whether an annotation is a Fill & Sign mark. Keep in step with
-    /// `pdfcraft_annot::is_fill_sign`, which the engine's comment list uses.
+    /// `rpdf_annot::is_fill_sign`, which the engine's comment list uses.
     fn is_fill_sign(&self, d: &Dictionary, subtype: &str) -> bool {
         let yes = |key: &[u8]| matches!(d.get(key).map(|o| self.resolve(o)), Ok(Object::Boolean(true)));
         if yes(b"PCFillSign") {
@@ -216,7 +216,7 @@ impl<'a> Inspector<'a> {
             }
             // Not comments: form widgets, pop-ups and non-markup annotations such as the
             // Screen annotation that drives a LaTeX `animate` player (keep in step with
-            // `pdfcraft_annot::is_comment_subtype`).
+            // `rpdf_annot::is_comment_subtype`).
             if matches!(subtype.as_str(), "Widget" | "Popup" | "Screen" | "Movie" | "RichMedia" | "3D" | "PrinterMark" | "TrapNet" | "Watermark") {
                 continue;
             }
@@ -247,7 +247,7 @@ impl<'a> Inspector<'a> {
                 let f = |i: usize| c.get(i).map_or(0.0, |o| self.resolve(o).as_float().unwrap_or(0.0));
                 [f(0), f(1), f(2)]
             });
-            // Other comments list the stroke colour as pdfcraft-annot draws it and lists it
+            // Other comments list the stroke colour as rpdf-annot draws it and lists it
             // (`summaries`): grey, CMYK, a non-number among four entries read as 0.
             let mut color = if subtype == "FreeText" { rgb } else { c.and_then(|c| drawn_color(c)).or(rgb) };
             // A text box's /C is its background; its text colour is in /DA.
@@ -263,18 +263,18 @@ impl<'a> Inspector<'a> {
                 }
             }
             // Only usable quads, by the rule redaction apply reads them with (keep in step with
-            // `pdfcraft_annot::summaries`): a malformed one is not drawn as zeros.
+            // `rpdf_annot::summaries`): a malformed one is not drawn as zeros.
             let quads = match d.get(b"QuadPoints").map(|o| self.resolve(o)) {
                 Ok(Object::Array(q)) => {
                     let entries = q.iter().map(|o| self.resolve(o).as_float().ok().map(f64::from));
-                    pdfcraft_geom::quad_points::usable_quads(entries).into_iter().map(|quad| quad.map(|v| v as f32)).collect()
+                    rpdf_geom::quad_points::usable_quads(entries).into_iter().map(|quad| quad.map(|v| v as f32)).collect()
                 }
                 _ => Vec::new(),
             };
             let in_reply_to = d.get(b"IRT").ok().and_then(|o| self.dict(o)).and_then(|p| self.text(p, b"NM"));
             let parent = d.get(b"IRT").ok().and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
             let fill_sign = self.is_fill_sign(d, &subtype);
-            // Keep in step with `pdfcraft_annot::summaries`.
+            // Keep in step with `rpdf_annot::summaries`.
             let key: &[u8] = if subtype == "Line" { b"L" } else { b"Vertices" };
             let points = match d.get(key).map(|o| self.resolve(o)) {
                 Ok(Object::Array(v)) if matches!(subtype.as_str(), "Line" | "PolyLine" | "Polygon") => {
@@ -285,13 +285,13 @@ impl<'a> Inspector<'a> {
                 _ => Vec::new(),
             };
             // A callout: its arrow point and knee, and its text box (keep in step with
-            // `pdfcraft_annot::summaries`).
+            // `rpdf_annot::summaries`).
             let (points, text_box) = match self.callout(d, rect) {
                 Some((lead, text_box)) if subtype == "FreeText" => (lead, Some(text_box)),
                 _ => (points, None),
             };
             // Only the comment's own pop-up: a pop-up annotation whose /Parent, if any, is a
-            // reference to this comment (keep in step with `pdfcraft_annot::summaries`).
+            // reference to this comment (keep in step with `rpdf_annot::summaries`).
             let own = self.resolved_id(a);
             let is_own = |p: &&Dictionary| {
                 self.name(p, b"Subtype").as_deref() == Some("Popup")
@@ -299,7 +299,7 @@ impl<'a> Inspector<'a> {
                         .map_or(true, |parent| parent.as_reference().is_ok() && self.resolved_id(parent).is_some_and(|id| Some(id) == own))
             };
             // A pop-up without a `/Rect` of four numbers finite as `f32` is none, as
-            // `pdfcraft_annot::summaries` reads it: both lists of the comments agree. Its corners
+            // `rpdf_annot::summaries` reads it: both lists of the comments agree. Its corners
             // may come in any order.
             let popup = d.get(b"Popup").ok().and_then(|o| self.dict(o)).filter(is_own).and_then(|p| {
                 let rect = self.resolve(p.get(b"Rect").ok()?).as_array().ok()?;
@@ -319,7 +319,7 @@ impl<'a> Inspector<'a> {
                 subtype,
                 author: self.text(d, b"T"),
                 // Acrobat ends lines with CR, which the interface would draw as nothing (keep
-                // in step with `pdfcraft_annot::summaries`).
+                // in step with `rpdf_annot::summaries`).
                 contents: self.text(d, b"Contents").map(|s| s.replace("\r\n", "\n").replace('\r', "\n")),
                 modified: modified_pdf.as_deref().map(pretty_date),
                 modified_pdf,
@@ -478,7 +478,7 @@ impl<'a> Inspector<'a> {
             return None;
         }
         let source = match self.resolve(a.get(b"JS").ok()?) {
-            Object::String(bytes, _) if bytes.len() <= MAX_LINK_SCRIPT => pdfcraft_cos::PdfString::literal(bytes.clone()).to_text(),
+            Object::String(bytes, _) if bytes.len() <= MAX_LINK_SCRIPT => rpdf_cos::PdfString::literal(bytes.clone()).to_text(),
             Object::Stream(stream) => {
                 // The structure's objects stay put for the whole inspection, so the resolved
                 // stream's address identifies it, aliases included.
@@ -494,7 +494,7 @@ impl<'a> Inspector<'a> {
                     // An empty `/Filter []` is no filter: the stream is the source.
                     match stream.get_plain_content_with_limit(MAX_LINK_SCRIPT) {
                         Ok(bytes) => {
-                            let source = pdfcraft_cos::PdfString::literal(bytes).to_text();
+                            let source = rpdf_cos::PdfString::literal(bytes).to_text();
                             scripts.decoded.insert(identity, source.clone());
                             source
                         }

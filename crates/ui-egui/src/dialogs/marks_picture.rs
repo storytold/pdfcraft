@@ -1,5 +1,5 @@
 //! Source ▸ File's picture in the watermark and background preview: rendered off the UI thread
-//! the way OK brings the file in ([`pdfcraft_engine::mark_picture`]), laid out where OK puts it,
+//! the way OK brings the file in ([`rpdf_engine::mark_picture`]), laid out where OK puts it,
 //! and drawn on top of the page or behind it.
 
 use std::sync::{Arc, Mutex};
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use craft::host::queue::{JobQueue, Priority};
 use egui::emath::Rot2;
 use egui::{Color32, Rect, pos2, vec2};
-use pdfcraft_engine::{DocId, MarkKind, UnmarkedPages};
+use rpdf_engine::{DocId, MarkKind, UnmarkedPages};
 
 /// Pixels along the longer side of the picture as rendered for the preview, whose page is at
 /// most 190 points across: sharp on a screen of more than twice that density.
@@ -15,13 +15,13 @@ pub(super) const PICTURE_SIDE: u32 = 512;
 
 /// The picture as the engine rendered it, checked: made on a job, uploaded on the UI thread.
 pub(super) struct Rendered {
-    picture: pdfcraft_engine::MarkPicture,
+    picture: rpdf_engine::MarkPicture,
     pixels: [usize; 2],
 }
 
 impl Rendered {
     /// A raster that doesn't add up, or is larger than asked for, is refused, never uploaded.
-    pub(super) fn new(picture: pdfcraft_engine::MarkPicture) -> Result<Self, String> {
+    pub(super) fn new(picture: rpdf_engine::MarkPicture) -> Result<Self, String> {
         let [w, h] = [picture.width, picture.height].map(|v| v as usize);
         // A pixel over for rounding.
         let side = PICTURE_SIDE as usize + 1;
@@ -96,7 +96,7 @@ pub(super) struct PictureMark<'a> {
 
 impl<'a> PictureMark<'a> {
     /// Laid out on the page drawn as `page`, at `s` pixels a point, where `picture` in
-    /// `pdfcraft-edit` puts it: fitted to the page at its scale, centred plus its offset, turned.
+    /// `rpdf-edit` puts it: fitted to the page at its scale, centred plus its offset, turned.
     fn place(self, page: Rect, s: f32) -> Placed<'a> {
         let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
         let (w, h) = (f64::from(page.width() / s), f64::from(page.height() / s));
@@ -160,7 +160,7 @@ type GlassKey = (DocId, u64, bool, bool, usize, u32);
 /// The pages a sheet is made from: a [`GlassKey`] without its page and scale.
 type GlassVersion = (DocId, u64, bool, bool);
 
-/// The page shown on a transparent sheet ([`pdfcraft_engine::Document::pages_on_glass`]), drawn
+/// The page shown on a transparent sheet ([`rpdf_engine::Document::pages_on_glass`]), drawn
 /// over a picture behind the page so the picture shows only where the page paints nothing. The
 /// pages are made once per document version and Update choice; only the page shown is kept.
 pub(super) struct Glass {
@@ -181,7 +181,7 @@ impl Glass {
     pub(super) fn texture(
         &mut self,
         ctx: &egui::Context,
-        doc: &pdfcraft_engine::Document,
+        doc: &rpdf_engine::Document,
         without: Option<MarkKind>,
         replace_backdrops: bool,
         page: usize,

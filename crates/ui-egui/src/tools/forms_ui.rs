@@ -18,9 +18,9 @@ use craft::text::ui::editor::TextSelection;
 use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use craft::ui::style::{Corners, DataColor, SurfaceKind};
 use egui::{Color32, CornerRadius, Pos2, Rect, vec2};
-use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::{Edit, FieldValue, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
-use pdfcraft_render::DocInfo;
+use rpdf_cos::ObjRef;
+use rpdf_engine::{Edit, FieldValue, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
+use rpdf_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
@@ -78,10 +78,10 @@ pub struct FormView {
     /// A message for the app to show (e.g. "buttons run JavaScript").
     pub notice: Option<FormNotice>,
     /// A push button was clicked: (its field name, exact PDF identity, what it does).
-    pub button: Option<(String, u64, pdfcraft_engine::form_scripts::ButtonAction)>,
+    pub button: Option<(String, u64, rpdf_engine::form_scripts::ButtonAction)>,
     /// The field and widget that had focus when it was last looked at: when the focus moves, the
     /// one it left runs its XFA exit scripts and the one it reached its enter scripts
-    /// (`PdfCraftApp::run_focus_scripts`).
+    /// (`RpdfApp::run_focus_scripts`).
     pub(crate) focused: Option<(String, Option<ObjRef>, usize)>,
     /// The list box row clicked last, without Shift: (its field name, the row). A Shift-click picks
     /// the rows from it to the one clicked; the field's value can't say which row came last when
@@ -91,9 +91,9 @@ pub struct FormView {
     /// one left runs its Mouse Exit JavaScript and the one reached its Mouse Enter (#269).
     pub(crate) hovered: Option<WidgetRef>,
     /// Pointer triggers waiting to run their widget's JavaScript, in order (field name, widget,
-    /// trigger): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
+    /// trigger): `RpdfApp::run_field_triggers` runs them after the frame's edit, so a check
     /// box's Mouse Up sees the value its click just stored (#247).
-    pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
+    pub(crate) triggers: Vec<(WidgetRef, rpdf_engine::FieldTrigger)>,
 }
 
 /// A form message for the app to show, with document data kept separate so the visible
@@ -278,7 +278,7 @@ pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
         picked: f.value.clone(),
         selection: TextSelection::caret_at(0),
         list_open: f.kind == FormFieldKind::Combo,
-        calendar_open: matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_)),
+        calendar_open: matches!(f.actions.format, rpdf_engine::form_scripts::Format::Date(_)),
     }
 }
 
@@ -345,7 +345,7 @@ pub(crate) type WidgetRef = (String, u64, usize);
 
 /// `f`'s widget `widget` as a trigger names it.
 fn widget_ref(f: &FormField, widget: usize) -> WidgetRef {
-    (f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), widget)
+    (f.name.clone(), rpdf_engine::js::field_object_id(f.obj), widget)
 }
 
 /// The field and widget under the pointer on a page, when a press there would take it (`hover`, the page parts'
@@ -365,15 +365,15 @@ pub(crate) fn hover_moved(session: &mut PageSession, now: Option<WidgetRef>) {
     }
     let left = std::mem::replace(&mut session.forms.hovered, now.clone());
     if let Some(w) = left {
-        session.forms.triggers.push((w, pdfcraft_engine::FieldTrigger::MouseExit));
+        session.forms.triggers.push((w, rpdf_engine::FieldTrigger::MouseExit));
     }
     if let Some(w) = now {
-        session.forms.triggers.push((w, pdfcraft_engine::FieldTrigger::MouseEnter));
+        session.forms.triggers.push((w, rpdf_engine::FieldTrigger::MouseEnter));
     }
 }
 
 /// The parts of the form widgets on `page`, one per shown widget (as the document's page actions and timers show
-/// them, [`pdfcraft_engine::Document::shown_by_scripts`]), hit over its turned rectangle. Each has the cursor a press
+/// them, [`rpdf_engine::Document::shown_by_scripts`]), hit over its turned rectangle. Each has the cursor a press
 /// would earn, its tooltip (`/TU`, the name the user interface identifies the field by, ISO 32000-2 Table 226, as
 /// Acrobat shows it on hover, #3854) and, when it can be filled, a focus stop. The stops come first in the document's
 /// tab order (each page's `/Tabs`), so the framework's Tab and Shift+Tab follow it. Over the page's text too: a check
@@ -381,7 +381,7 @@ pub(crate) fn hover_moved(session: &mut PageSession, now: Option<WidgetRef>) {
 pub(crate) fn field_parts(
     session: &PageSession,
     info: &DocInfo,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     page: usize,
     can_fill: bool,
     badge_tips: bool,
@@ -443,7 +443,7 @@ pub(crate) fn field_parts(
 pub(crate) fn field_press(
     ctx: &egui::Context,
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     info: &DocInfo,
     allowed: bool,
     press: &PagePress,
@@ -457,7 +457,7 @@ pub(crate) fn field_press(
         PressPhase::Down { start, .. } => {
             // The press runs the widget's Mouse Down JavaScript, as in Acrobat (#269).
             if usable {
-                session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseDown));
+                session.forms.triggers.push((widget_ref(f, wi), rpdf_engine::FieldTrigger::MouseDown));
             }
             if f.kind == FormFieldKind::Text && usable {
                 if session.forms.focus.as_ref().is_none_or(|x| !x.is_on(f, wi)) {
@@ -486,7 +486,7 @@ pub(crate) fn field_press(
 /// Presses the push button `f` (its widget `w`): queues its action, or says it has none.
 fn press_button(session: &mut PageSession, f: &FormField, w: &FormWidget) {
     match &f.button {
-        Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone())),
+        Some(a) => session.forms.button = Some((f.name.clone(), rpdf_engine::js::field_object_id(f.obj), a.clone())),
         // Its press already ran its mouse-down action.
         None if w.mouse_down => {}
         None => session.forms.notice = Some(FormNotice::NoAction(f.name.clone())),
@@ -496,7 +496,7 @@ fn press_button(session: &mut PageSession, f: &FormField, w: &FormWidget) {
 /// What a click at `at` on widget `wi` of `f` (field index `field`, widget `w`) does, with `mods` held.
 fn clicked(
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     info: &DocInfo,
     allowed: bool,
     (f, w, wi): (&FormField, &FormWidget, usize),
@@ -523,11 +523,8 @@ fn clicked(
         FormFieldKind::Text if let Some(script) = &w.mouse_up_script => {
             // Close the editor so the script can replace its value without a stale draft.
             commit(session, form);
-            session.forms.button = Some((
-                f.name.clone(),
-                pdfcraft_engine::js::field_object_id(f.obj),
-                pdfcraft_engine::form_scripts::ButtonAction::Script(script.clone()),
-            ));
+            session.forms.button =
+                Some((f.name.clone(), rpdf_engine::js::field_object_id(f.obj), rpdf_engine::form_scripts::ButtonAction::Script(script.clone())));
         }
         FormFieldKind::Signature => session.sign.field = Some(f.name.clone()),
         FormFieldKind::CheckBox | FormFieldKind::Radio => {
@@ -545,7 +542,7 @@ fn clicked(
                 (first, toggle) => first.or(toggle),
             };
             // The click's Mouse Up JavaScript runs once the toggle is stored, so it reads the new value (#247).
-            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            session.forms.triggers.push((widget_ref(f, wi), rpdf_engine::FieldTrigger::MouseUp));
         }
         // The press already committed the previous field and opened this one.
         FormFieldKind::Text => {}
@@ -556,7 +553,7 @@ fn clicked(
                 session.forms.refocus = true;
             }
             // A combo box's click runs its Mouse Up JavaScript (#269).
-            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            session.forms.triggers.push((widget_ref(f, wi), rpdf_engine::FieldTrigger::MouseUp));
         }
         FormFieldKind::List => {
             let Some(xf) = session.page_xform(page, geo) else { return };
@@ -613,7 +610,7 @@ fn clicked(
                 }
             }
             // A list box's click runs its Mouse Up JavaScript after the pick is stored (#269).
-            session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            session.forms.triggers.push((widget_ref(f, wi), rpdf_engine::FieldTrigger::MouseUp));
         }
     }
 }
@@ -788,7 +785,7 @@ pub fn field_text_size(painter: &egui::Painter, f: &FormField, w: &FormWidget, t
         let (width, height) = (across - 2.0 * pad, up - 2.0 * pad);
         // Comb cells hold one character each, so only the height limits them, as on the page.
         if f.is_comb() {
-            return pdfcraft_engine::field_comb_auto_text_size(height);
+            return rpdf_engine::field_comb_auto_text_size(height);
         }
         let font = |size: f64| egui::FontId::proportional(size as f32);
         let line_width = |size: f64| {
@@ -797,7 +794,7 @@ pub fn field_text_size(painter: &egui::Painter, f: &FormField, w: &FormWidget, t
         // Wrapped as the editor and the page preview wrap it.
         let wrap = width.max(1.0) as f32;
         let wrapped_height = |size: f64| f64::from(painter.layout(text.to_string(), font(size), Color32::BLACK, wrap).size().y);
-        pdfcraft_engine::field_auto_text_size_by(width, height, f.has(field_flags::MULTILINE), line_width, wrapped_height)
+        rpdf_engine::field_auto_text_size_by(width, height, f.has(field_flags::MULTILINE), line_width, wrapped_height)
     });
     size as f32
 }

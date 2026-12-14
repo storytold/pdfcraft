@@ -18,10 +18,10 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, 
 use craft::ui::primitives::IconSpec;
 use craft::ui::style::DataColor;
 use egui::Color32;
-use pdfcraft_engine::DocId;
-use pdfcraft_engine::compare::{Comparison, Kind};
+use rpdf_engine::DocId;
+use rpdf_engine::compare::{Comparison, Kind};
 
-use crate::{PdfCraftApp, RightPanel};
+use crate::{RightPanel, RpdfApp};
 
 /// The key the Compare Files dialog files its answer under.
 const DIALOG_KEY: &str = "compare";
@@ -61,7 +61,7 @@ pub enum PanelAction {
 }
 
 pub fn colour(kind: Kind) -> Color32 {
-    let [r, g, b] = pdfcraft_engine::compare::colour(kind);
+    let [r, g, b] = rpdf_engine::compare::colour(kind);
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
@@ -72,7 +72,7 @@ fn option_key(id: DocId) -> String {
 
 /// Opens the Compare Files dialog: the older version among the other open documents, the active file
 /// as the new one, and the pages to compare.
-pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
+pub(crate) fn open_compare_dialog(app: &mut RpdfApp, ctx: &egui::Context) {
     let Some((active_i, new)) = app.active_ids() else { return };
     let others: Vec<(String, String)> =
         app.views.iter().filter(|v| v.id != new).filter_map(|v| app.session.get(v.id).map(|d| (option_key(d.id), d.name.clone()))).collect();
@@ -114,7 +114,7 @@ pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
 }
 
 /// Once per frame: when the Compare Files dialog answered OK, runs the comparison it asked for.
-pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
+pub(crate) fn pass(app: &mut RpdfApp, ctx: &egui::Context) {
     let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(DIALOG_KEY)) else { return };
     let chosen = result.fields.text("old").unwrap_or_default();
     let Some(old) = app.views.iter().map(|v| v.id).find(|id| option_key(*id) == chosen) else { return };
@@ -124,7 +124,7 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
 }
 
 /// The text a change shows in the list.
-fn change_text(ch: &pdfcraft_engine::compare::Change) -> String {
+fn change_text(ch: &rpdf_engine::compare::Change) -> String {
     match ch.kind {
         Kind::Replaced => format!("\"{}\" → \"{}\"", ch.old.text, ch.new.text),
         Kind::Inserted => format!("+ \"{}\"", ch.new.text),
@@ -213,7 +213,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
     action
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Set gaps for the active document and both visible comparison panes, leaving other tabs alone.
     pub(crate) fn set_active_page_gaps(&mut self, show: bool) {
         let Some((index, id)) = self.active_ids() else { return };
@@ -330,7 +330,7 @@ impl PdfCraftApp {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Shade the comparison on the new file's pages (view `index`) and, when it is open, the old
     /// file's, with the kinds of change the filter shows.
     fn shade_compare(&mut self, index: usize) {
@@ -376,7 +376,7 @@ fn shading(s: &CompareState, old: bool) -> Vec<(usize, [f32; 4], Color32)> {
 
 /// The two halves of a side-by-side comparison, as view indexes (old, new), when the active
 /// document is the new file of a comparison shown side by side and the old file is open too.
-pub(crate) fn side_by_side(app: &PdfCraftApp, index: usize) -> Option<(usize, usize)> {
+pub(crate) fn side_by_side(app: &RpdfApp, index: usize) -> Option<(usize, usize)> {
     let c = app.compare.as_ref().filter(|c| c.side_by_side)?;
     let new = app.views.get(index).filter(|v| v.id == c.new)?;
     let old = app.views.iter().position(|v| v.id == c.old)?;
@@ -385,7 +385,7 @@ pub(crate) fn side_by_side(app: &PdfCraftApp, index: usize) -> Option<(usize, us
 
 /// Side by side: the old file on the left, the new on the right, each a page view of its own
 /// with its shading. The pair keeps them scrolled and zoomed together, the half last pressed leading.
-pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &mut egui::Ui) {
+pub(crate) fn compare_area(app: &mut RpdfApp, old: usize, new: usize, ui: &mut egui::Ui) {
     let (Some(old_view), Some(new_view)) = (app.views.get(old), app.views.get(new)) else { return };
     let ids = [old_view.id, new_view.id];
     let mut states = (old_view.view.clone(), new_view.view.clone());

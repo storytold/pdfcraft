@@ -13,22 +13,22 @@ use craft::ui::runtime::{env::Env, focus};
 use craft::ui::text::{TextField, ZoomField, ZoomScale};
 use egui::Ui;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Shows the rail's view cluster in its column; nothing without an active document or a current page to view, and
 /// nothing while the controls sit in the bar above the document (#5240).
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub(crate) fn show(app: &mut RpdfApp, ui: &mut Ui) {
     if !app.rail_controls_top {
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui, false));
     }
 }
 
 /// Shows the same controls in a row, for the bar above the document.
-pub(crate) fn show_top(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub(crate) fn show_top(app: &mut RpdfApp, ui: &mut Ui) {
     controls(app, ui, true);
 }
 
-fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
+fn controls(app: &mut RpdfApp, ui: &mut Ui, top: bool) {
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let page_count = doc.info.pages.len();

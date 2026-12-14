@@ -4,9 +4,9 @@ use crate::support::AppHarness as _;
 use egui::{Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::{AddedText, Edit, Session};
-use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::{AddedText, Edit, Session};
+use rpdf_render::{PageRenderer, RenderRequest, RequestKind};
+use rpdf_ui_egui::RpdfApp;
 
 fn document(prefix: &str) -> std::sync::Arc<Vec<u8>> {
     // Use the engine's synthetic document builder rather than another PDF serializer.
@@ -27,7 +27,7 @@ fn document(prefix: &str) -> std::sync::Arc<Vec<u8>> {
     session.save_bytes(id).unwrap()
 }
 
-fn organize() -> Harness<'static, PdfCraftApp> {
+fn organize() -> Harness<'static, RpdfApp> {
     let bytes = document("Page");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -70,7 +70,7 @@ fn organize_header_paints_a_close_label() {
     );
 }
 
-fn page_texts(app: &PdfCraftApp) -> Vec<String> {
+fn page_texts(app: &RpdfApp) -> Vec<String> {
     let doc = app.session.get(app.views[0].id).unwrap();
     let mut renderer = PageRenderer::new(doc.bytes.clone(), Default::default());
     (0..renderer.page_count())
@@ -87,7 +87,7 @@ fn page_texts(app: &PdfCraftApp) -> Vec<String> {
 }
 
 /// Organize copies pages as a file manager copies files: Option on macOS, Ctrl elsewhere.
-fn copy_modifier(h: &Harness<'static, PdfCraftApp>, copying: bool) -> Modifiers {
+fn copy_modifier(h: &Harness<'static, RpdfApp>, copying: bool) -> Modifiers {
     match (copying, h.ctx.os() == egui::os::OperatingSystem::Mac) {
         (false, _) => Modifiers::NONE,
         (true, true) => Modifiers::ALT,
@@ -96,7 +96,7 @@ fn copy_modifier(h: &Harness<'static, PdfCraftApp>, copying: bool) -> Modifiers 
     }
 }
 
-fn start_drag(h: &mut Harness<'static, PdfCraftApp>, copying: bool) -> (Pos2, Modifiers) {
+fn start_drag(h: &mut Harness<'static, RpdfApp>, copying: bool) -> (Pos2, Modifiers) {
     let from = h.get_by_label("Page 1").rect().center();
     let to = h.get_by_label("Page 3").rect().right_center() - egui::vec2(10.0, 0.0);
     let modifiers = copy_modifier(h, copying);
@@ -112,14 +112,14 @@ fn start_drag(h: &mut Harness<'static, PdfCraftApp>, copying: bool) -> (Pos2, Mo
     (to, modifiers)
 }
 
-fn release(h: &mut Harness<'static, PdfCraftApp>, to: Pos2, modifiers: Modifiers) {
+fn release(h: &mut Harness<'static, RpdfApp>, to: Pos2, modifiers: Modifiers) {
     h.event(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
     h.run_steps(4);
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(1);
 }
 
-fn assert_saved_order(h: &Harness<'static, PdfCraftApp>, expected: &[&str]) {
+fn assert_saved_order(h: &Harness<'static, RpdfApp>, expected: &[&str]) {
     let app = h.state();
     let bytes = app.session.save_bytes(app.views[0].id).unwrap();
     let mut reopened = crate::control::new_app();

@@ -1,6 +1,6 @@
-use super::{PdfCraftApp, QuickTool, RightPanel, object_ui, prepare};
+use super::{QuickTool, RightPanel, RpdfApp, object_ui, prepare};
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// The keys the app reads itself, after the runtime has fired the catalog's commands (V and H
     /// are the chords of `view.select_tool` and `view.hand_tool`; the held Space is the tool host's
     /// momentary Hand) and the tool host has taken its tools' keys.
@@ -35,7 +35,7 @@ impl PdfCraftApp {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Select all (`edit.select_all`): the page grid's pages while the Pages panel has the
     /// keyboard, else the document's objects, fields or text for the tool in use. The runtime fires
     /// the command only when no modal or text field has the key.

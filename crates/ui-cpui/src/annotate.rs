@@ -2,7 +2,7 @@
 //! redaction marks, which are comments of their own.
 
 use cpui::Ui;
-use pdfcraft_engine::{Edit, LineEnding, Markup, NewAnnotation, NoteIcon, OverlayLook, Shape, Style, rect_quad};
+use rpdf_engine::{Edit, LineEnding, Markup, NewAnnotation, NoteIcon, OverlayLook, Shape, Style, rect_quad};
 
 use crate::app::Shell;
 use crate::canvas::Tool;

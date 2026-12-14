@@ -5,14 +5,14 @@ use std::sync::Arc;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::{AddedContent, AddedText, Edit, Session};
-use pdfcraft_ui_egui::{FilePurpose, PdfCraftApp, QuickTool};
+use rpdf_engine::{AddedContent, AddedText, Edit, Session};
+use rpdf_ui_egui::{FilePurpose, QuickTool, RpdfApp};
 
 use crate::gpu;
 use crate::support::AppHarness as _;
 
 /// Builds a test harness loaded with the standard single-page form fixture.
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let bytes = include_bytes!("../data/form.pdf").to_vec();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -26,9 +26,9 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 /// Registers the bundled Inter-Regular face on page 0 and returns its `(resource, face)` pair.
-fn register_inter(h: &mut Harness<'static, PdfCraftApp>) -> (String, String) {
+fn register_inter(h: &mut Harness<'static, RpdfApp>) -> (String, String) {
     let id = h.state().views[0].id;
-    let font_bytes = pdfcraft_fonts::INTER_REGULAR.to_vec();
+    let font_bytes = rpdf_fonts::INTER_REGULAR.to_vec();
     assert!(h.state_mut().session.apply(id, Edit::RegisterTextFont { page: 0, bytes: Arc::new(font_bytes) }).is_ok());
     let doc = h.state().session.get(id).unwrap();
     let font_entry = doc
@@ -51,12 +51,12 @@ fn add_text_with_custom_unicode_font_succeeds_and_roundtrips() {
 
     // The default path draws Greek with bundled Inter (#9016); an explicit custom font still keeps its resource.
     let standard_attempt = AddedText { rect: [40.0, 195.0, 240.0, 220.0], text: greek_text.to_string(), ..Default::default() };
-    assert_eq!(pdfcraft_engine::first_undrawable(&standard_attempt), None, "the default font draws Greek with bundled Inter");
+    assert_eq!(rpdf_engine::first_undrawable(&standard_attempt), None, "the default font draws Greek with bundled Inter");
 
     // With custom font_resource, first_undrawable returns None.
     let custom_added =
         AddedText { rect: [40.0, 195.0, 240.0, 220.0], text: greek_text.to_string(), font_resource: Some(resource.clone()), ..Default::default() };
-    assert_eq!(pdfcraft_engine::first_undrawable(&custom_added), None, "custom font resource permits Greek text");
+    assert_eq!(rpdf_engine::first_undrawable(&custom_added), None, "custom font resource permits Greek text");
 
     // Apply AddText edit to the page.
     let ctx = h.ctx.clone();
@@ -84,13 +84,13 @@ fn add_text_with_custom_unicode_font_succeeds_and_roundtrips() {
 #[test]
 fn selected_font_shapes_added_text_and_preserves_its_logical_order() {
     let _gpu = gpu();
-    let mut examples = vec![(pdfcraft_fonts::INTER_REGULAR.to_vec(), "a\u{0301}")];
-    if let Some(path) = std::env::var_os("PDFCRAFT_TEST_BENGALI_FONT") {
+    let mut examples = vec![(rpdf_fonts::INTER_REGULAR.to_vec(), "a\u{0301}")];
+    if let Some(path) = std::env::var_os("RPDF_TEST_BENGALI_FONT") {
         let font = std::fs::read(path).expect("read the explicitly supplied static Bengali font");
         examples.push((font, "বাংলা ক্ষি"));
     }
     for (bytes, text) in examples {
-        let expected = pdfcraft_fonts::source_shaping::shape(&bytes, text).unwrap();
+        let expected = rpdf_fonts::source_shaping::shape(&bytes, text).unwrap();
         let mut h = harness();
         let id = h.state().views[0].id;
         h.state_mut().session.apply(id, Edit::RegisterTextFont { page: 0, bytes: Arc::new(bytes) }).unwrap();
@@ -98,11 +98,11 @@ fn selected_font_shapes_added_text_and_preserves_its_logical_order() {
         let item = AddedText { rect: [20.0, 100.0, 260.0, 130.0], text: text.into(), font_resource: Some(source), ..Default::default() };
         h.state_mut().session.apply(id, Edit::AddText { page: 0, text: item }).unwrap();
         let bytes = h.state().session.save_bytes(id).unwrap();
-        let pdf = pdfcraft_cos::Document::open(bytes).unwrap();
+        let pdf = rpdf_cos::Document::open(bytes).unwrap();
         let content = pdf
             .scan_objects()
             .find_map(|(_, o)| {
-                let pdfcraft_cos::Object::Stream(st) = &*o else { return None };
+                let rpdf_cos::Object::Stream(st) = &*o else { return None };
                 let stream = st.decoded().ok()?;
                 let text = String::from_utf8(stream).ok()?;
                 text.contains("/PCArSource").then_some(text)
@@ -115,14 +115,14 @@ fn selected_font_shapes_added_text_and_preserves_its_logical_order() {
 }
 
 /// Converts normalized page coordinates into screen position for page 0.
-fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> egui::Pos2 {
+fn at(h: &Harness<'static, RpdfApp>, x: f32, y: f32) -> egui::Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
 /// Simulates a pointer click at screen position `p`.
-fn click(h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2) {
+fn click(h: &mut Harness<'static, RpdfApp>, p: egui::Pos2) {
     h.hover_at(p);
     h.run_steps(1);
     h.drag_at(p);
@@ -142,7 +142,7 @@ fn add_text_ui_draft_with_custom_font_is_not_blocked() {
     assert!(h.execute("edit.text"));
     h.run_steps(2);
     let ctx = h.ctx.clone();
-    h.state_mut().use_files(&ctx, FilePurpose::TextFont { page: 0 }, vec![("Inter-Regular.ttf".into(), pdfcraft_fonts::INTER_REGULAR.to_vec())]);
+    h.state_mut().use_files(&ctx, FilePurpose::TextFont { page: 0 }, vec![("Inter-Regular.ttf".into(), rpdf_fonts::INTER_REGULAR.to_vec())]);
     h.run_steps(2);
 
     let resource = h.state().text_style.font_resource.clone().expect("loaded font applies to armed text style");
@@ -160,7 +160,7 @@ fn add_text_ui_draft_with_custom_font_is_not_blocked() {
 
     // Blocked check must be None because custom font resource is present.
     let updated_style = h.state().views[0].session.content.draft.as_ref().expect("draft stays open").style.clone();
-    assert_eq!(pdfcraft_engine::first_undrawable(&updated_style), None, "Greek text must not be blocked when custom font is set");
+    assert_eq!(rpdf_engine::first_undrawable(&updated_style), None, "Greek text must not be blocked when custom font is set");
 
     h.get_by_label("Done adding text").click();
     h.run_steps(3);
@@ -223,8 +223,8 @@ fn add_text_with_custom_font_and_paragraph_alignment() {
         rect: [40.0, 150.0, 240.0, 220.0],
         text: text.to_string(),
         font_resource: Some(resource.clone()),
-        align: pdfcraft_engine::TextAlign::Left,
-        aligns: vec![Some(pdfcraft_engine::TextAlign::Right)],
+        align: rpdf_engine::TextAlign::Left,
+        aligns: vec![Some(rpdf_engine::TextAlign::Right)],
         ..Default::default()
     };
 
@@ -244,6 +244,6 @@ fn add_text_with_custom_font_and_paragraph_alignment() {
     };
     assert_eq!(saved_text.text, text);
     assert_eq!(saved_text.font_resource.as_deref(), Some(resource.as_str()));
-    assert_eq!(saved_text.align, pdfcraft_engine::TextAlign::Left);
-    assert_eq!(saved_text.aligns, vec![Some(pdfcraft_engine::TextAlign::Right)]);
+    assert_eq!(saved_text.align, rpdf_engine::TextAlign::Left);
+    assert_eq!(saved_text.aligns, vec![Some(rpdf_engine::TextAlign::Right)]);
 }

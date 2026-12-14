@@ -1,86 +1,86 @@
 [
   {
-    "crate": "pdfcraft-cli",
+    "crate": "rpdf-cli",
     "name": "hyper",
     "reachable": true,
-    "path": "pdfcraft-cli -> craft -> craft-print -> winprint -> reqwest -> hyper"
+    "path": "rpdf-cli -> craft -> craft-print -> winprint -> reqwest -> hyper"
   },
   {
-    "crate": "pdfcraft-cli",
+    "crate": "rpdf-cli",
     "name": "reqwest",
     "reachable": true,
-    "path": "pdfcraft-cli -> craft -> craft-print -> winprint -> reqwest"
+    "path": "rpdf-cli -> craft -> craft-print -> winprint -> reqwest"
   },
   {
-    "crate": "pdfcraft-cli",
+    "crate": "rpdf-cli",
     "name": "socket2",
     "reachable": true,
-    "path": "pdfcraft-cli -> craft -> craft-platform -> wasm-bindgen-futures -> tokio -> socket2"
+    "path": "rpdf-cli -> craft -> craft-platform -> wasm-bindgen-futures -> tokio -> socket2"
   },
   {
-    "crate": "pdfcraft-cli",
+    "crate": "rpdf-cli",
     "name": "tokio",
     "reachable": true,
-    "path": "pdfcraft-cli -> craft -> craft-platform -> wasm-bindgen-futures -> tokio"
+    "path": "rpdf-cli -> craft -> craft-platform -> wasm-bindgen-futures -> tokio"
   },
   {
-    "crate": "pdfcraft-cli",
+    "crate": "rpdf-cli",
     "name": "ureq",
     "reachable": true,
-    "path": "pdfcraft-cli -> craft -> craft-update -> ureq"
+    "path": "rpdf-cli -> craft -> craft-update -> ureq"
   },
   {
-    "crate": "pdfcraft-automation",
+    "crate": "rpdf-automation",
     "name": "hyper",
     "reachable": true,
-    "path": "pdfcraft-automation -> craft -> craft-print -> winprint -> reqwest -> hyper"
+    "path": "rpdf-automation -> craft -> craft-print -> winprint -> reqwest -> hyper"
   },
   {
-    "crate": "pdfcraft-automation",
+    "crate": "rpdf-automation",
     "name": "reqwest",
     "reachable": true,
-    "path": "pdfcraft-automation -> craft -> craft-print -> winprint -> reqwest"
+    "path": "rpdf-automation -> craft -> craft-print -> winprint -> reqwest"
   },
   {
-    "crate": "pdfcraft-automation",
+    "crate": "rpdf-automation",
     "name": "socket2",
     "reachable": true,
-    "path": "pdfcraft-automation -> craft -> craft-platform -> wasm-bindgen-futures -> tokio -> socket2"
+    "path": "rpdf-automation -> craft -> craft-platform -> wasm-bindgen-futures -> tokio -> socket2"
   },
   {
-    "crate": "pdfcraft-automation",
+    "crate": "rpdf-automation",
     "name": "tokio",
     "reachable": true,
-    "path": "pdfcraft-automation -> craft -> craft-platform -> wasm-bindgen-futures -> tokio"
+    "path": "rpdf-automation -> craft -> craft-platform -> wasm-bindgen-futures -> tokio"
   },
   {
-    "crate": "pdfcraft-automation",
+    "crate": "rpdf-automation",
     "name": "ureq",
     "reachable": true,
-    "path": "pdfcraft-automation -> craft -> craft-update -> ureq"
+    "path": "rpdf-automation -> craft -> craft-update -> ureq"
   },
   {
-    "crate": "pdfcraft-engine",
+    "crate": "rpdf-engine",
     "name": "hyper",
     "reachable": true,
-    "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest -> hyper"
+    "path": "rpdf-engine -> rpdf-print -> winprint -> reqwest -> hyper"
   },
   {
-    "crate": "pdfcraft-engine",
+    "crate": "rpdf-engine",
     "name": "reqwest",
     "reachable": true,
-    "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest"
+    "path": "rpdf-engine -> rpdf-print -> winprint -> reqwest"
   },
   {
-    "crate": "pdfcraft-engine",
+    "crate": "rpdf-engine",
     "name": "socket2",
     "reachable": true,
-    "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest -> hyper-util -> socket2"
+    "path": "rpdf-engine -> rpdf-print -> winprint -> reqwest -> hyper-util -> socket2"
   },
   {
-    "crate": "pdfcraft-engine",
+    "crate": "rpdf-engine",
     "name": "tokio",
     "reachable": true,
-    "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest -> tokio"
+    "path": "rpdf-engine -> rpdf-print -> winprint -> reqwest -> tokio"
   }
 ]

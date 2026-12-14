@@ -4,9 +4,9 @@
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::Edit;
-use pdfcraft_render::DestView;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::Edit;
+use rpdf_render::DestView;
+use rpdf_ui_egui::RpdfApp;
 
 /// Three 300×400 pages, each with a line of Helvetica text at (40, 150), the first optionally
 /// turned by `rotate` (the others upright).
@@ -45,7 +45,7 @@ fn fixture_of(sizes: &[(u32, u32)], rotate: u16) -> Vec<u8> {
     out
 }
 
-fn harness(rotate: u16) -> Harness<'static, PdfCraftApp> {
+fn harness(rotate: u16) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -63,7 +63,7 @@ fn harness(rotate: u16) -> Harness<'static, PdfCraftApp> {
 }
 
 /// Make a bookmark with ⌘B, as the Bookmarks button does, and say what it goes to.
-fn new_bookmark(h: &mut Harness<'static, PdfCraftApp>) -> (Option<usize>, DestView) {
+fn new_bookmark(h: &mut Harness<'static, RpdfApp>) -> (Option<usize>, DestView) {
     h.key_press_modifiers(Modifiers::COMMAND, Key::B);
     h.run_steps(3);
     let id = h.state().views[0].id;
@@ -116,7 +116,7 @@ fn a_bookmark_made_on_a_turned_page_pins_the_axis_the_window_scrolls_along() {
 }
 
 /// Turn the view a quarter at a time (View ▸ Rotate View, clockwise) and let the layout settle.
-fn rotate_view(h: &mut Harness<'static, PdfCraftApp>, degrees: u16) {
+fn rotate_view(h: &mut Harness<'static, RpdfApp>, degrees: u16) {
     for _ in 0..degrees / 90 {
         crate::support::fire_menu(h, "view.rotate.cw");
         h.run_steps(3);

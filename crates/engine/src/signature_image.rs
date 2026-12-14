@@ -4,7 +4,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use image::DynamicImage;
-use pdfcraft_render::PageInfo;
+use rpdf_render::PageInfo;
 
 use crate::{Document, Edit, MarkFile, guard};
 
@@ -13,27 +13,27 @@ use crate::{Document, Edit, MarkFile, guard};
 pub struct ImageSignaturePreview {
     pub image: SignatureImage,
     pub opacity: f32,
-    /// The page `/Rotate` the picture is drawn turned back by (see [`pdfcraft_annot::picture_rotation`]).
+    /// The page `/Rotate` the picture is drawn turned back by (see [`rpdf_annot::picture_rotation`]).
     pub turn: i64,
     page: usize,
     bytes: Arc<Vec<u8>>,
-    config: pdfcraft_render::RenderConfig,
+    config: rpdf_render::RenderConfig,
 }
 
 impl ImageSignaturePreview {
     /// One background worker; the UI reuses its page texture throughout a gesture.
-    pub fn renderer(&self) -> pdfcraft_render::RenderPool {
-        pdfcraft_render::RenderPool::new(self.bytes.clone(), 1, self.config.clone())
+    pub fn renderer(&self) -> rpdf_render::RenderPool {
+        rpdf_render::RenderPool::new(self.bytes.clone(), 1, self.config.clone())
     }
 
     /// Synchronous counterpart for automation, with the renderer's normal pixel limits.
-    pub fn render_background(&self, scale: f32) -> Result<pdfcraft_render::RenderedPage, String> {
+    pub fn render_background(&self, scale: f32) -> Result<rpdf_render::RenderedPage, String> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err("preview scale must be finite and positive".into());
         }
         guard(|| {
-            let mut renderer = pdfcraft_render::PageRenderer::new(self.bytes.clone(), self.config.clone());
-            let out = renderer.render(pdfcraft_render::RenderRequest { page: self.page, scale, ..Default::default() });
+            let mut renderer = rpdf_render::PageRenderer::new(self.bytes.clone(), self.config.clone());
+            let out = renderer.render(rpdf_render::RenderRequest { page: self.page, scale, ..Default::default() });
             if let Some(e) = &out.error {
                 return Err(e.clone());
             }
@@ -48,24 +48,23 @@ impl Document {
     pub fn image_signature_preview(&self, page: usize, index: usize) -> Result<Option<ImageSignaturePreview>, String> {
         guard(|| {
             let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-            let Some(picture) = pdfcraft_annot::signature_image(&editor.cos, page, index).map_err(|e| e.to_string())? else { return Ok(None) };
+            let Some(picture) = rpdf_annot::signature_image(&editor.cos, page, index).map_err(|e| e.to_string())? else { return Ok(None) };
             let obj = editor.cos.get(picture);
-            let pdfcraft_cos::Object::Stream(s) = &*obj else { return Err("the signature image is damaged".into()) };
+            let rpdf_cos::Object::Stream(s) = &*obj else { return Err("the signature image is damaged".into()) };
             let (w, h) = (s.dict.int(b"Width").unwrap_or(0), s.dict.int(b"Height").unwrap_or(0));
             if w <= 0 || h <= 0 || w > i64::from(MAX_SIDE) || h > i64::from(MAX_SIDE) || w.saturating_mul(h) > MAX_PIXELS as i64 {
                 return Err(SignatureImageError::PlacedSize.to_string());
             }
             // Decoded within an allowance sized for the small picture a signature is, not the
             // document's: a stream that inflates past it is refused before it is held whole.
-            let (_, bytes) =
-                pdfcraft_create::image_file_within(&editor.cos, picture, &mut pdfcraft_cos::ImageBudget::with_work(SIGNATURE_IMAGE_WORK))?;
+            let (_, bytes) = rpdf_create::image_file_within(&editor.cos, picture, &mut rpdf_cos::ImageBudget::with_work(SIGNATURE_IMAGE_WORK))?;
             let image = SignatureImage::from_bytes(&bytes).map_err(|e| e.to_string())?;
             let opacity =
-                pdfcraft_annot::props(&editor.cos, page, index).map(|p| p.opacity).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
-            let turn = pdfcraft_annot::picture_rotation(&editor.cos, page, index).map_err(|e| e.to_string())?;
+                rpdf_annot::props(&editor.cos, page, index).map(|p| p.opacity).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+            let turn = rpdf_annot::picture_rotation(&editor.cos, page, index).map_err(|e| e.to_string())?;
             let mut cos = editor.cos.clone();
-            pdfcraft_annot::lift_annotation(&mut cos, page, index).map_err(|e| e.to_string())?;
-            let bytes = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
+            rpdf_annot::lift_annotation(&mut cos, page, index).map_err(|e| e.to_string())?;
+            let bytes = Arc::new(rpdf_cos::write_incremental(&cos, &rpdf_cos::SaveOptions::default()).map_err(|e| e.to_string())?);
             Ok(Some(ImageSignaturePreview { image, opacity, turn, page, bytes, config: self.config.clone() }))
         })?
     }
@@ -80,7 +79,7 @@ pub fn upright_box(rotation: i64, at: [f64; 2], width: f64, height: f64) -> Opti
         return None;
     }
     // Right and up as displayed, as user-space vectors: the page's view matrix without its offset.
-    let [a, b, c, d, ..] = pdfcraft_model::view_matrix_for(rotation, [0.0; 4]);
+    let [a, b, c, d, ..] = rpdf_model::view_matrix_for(rotation, [0.0; 4]);
     let (right, up) = ([a * width, b * width], [c * height / 2.0, d * height / 2.0]);
     Some([
         at[0] + right[0].min(0.0) - up[0].abs(),
@@ -214,10 +213,10 @@ impl SignatureImage {
     }
 
     /// This image as the graphic of a visible digital signature.
-    pub fn graphic(&self) -> pdfcraft_sign::Graphic {
+    pub fn graphic(&self) -> rpdf_sign::Graphic {
         // Sides are at most 4096 pixels; 0 would be refused by the signer, never drawn.
         let side = |v: usize| u32::try_from(v).unwrap_or(0);
-        pdfcraft_sign::Graphic::Image { width: side(self.size[0]), height: side(self.size[1]), rgba: self.rgba.clone() }
+        rpdf_sign::Graphic::Image { width: side(self.size[0]), height: side(self.size[1]), rgba: self.rgba.clone() }
     }
 
     /// The user-space box for the image with its left edge at `at` (a user-space point on `page`),
@@ -375,10 +374,10 @@ mod tests {
         session.apply(id, image.edit(0, &page(0), [20.0, 100.0], false, "Ada").unwrap()).unwrap();
         let doc = session.doc_mut(id).unwrap();
         let cos = &mut doc.editor.as_mut().unwrap().cos;
-        let picture = pdfcraft_annot::signature_image(cos, 0, 0).unwrap().unwrap();
-        let pdfcraft_cos::Object::Stream(mut stream) = (*cos.get(picture)).clone() else { panic!() };
-        stream.dict.set(b"Width".to_vec(), pdfcraft_cos::Object::Int(i64::MAX));
-        cos.set(picture, pdfcraft_cos::Object::Stream(stream));
+        let picture = rpdf_annot::signature_image(cos, 0, 0).unwrap().unwrap();
+        let rpdf_cos::Object::Stream(mut stream) = (*cos.get(picture)).clone() else { panic!() };
+        stream.dict.set(b"Width".to_vec(), rpdf_cos::Object::Int(i64::MAX));
+        cos.set(picture, rpdf_cos::Object::Stream(stream));
         let error = doc.image_signature_preview(0, 0).err().unwrap();
         assert_eq!(error, SignatureImageError::PlacedSize.to_string());
     }

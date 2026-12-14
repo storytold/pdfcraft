@@ -7,15 +7,15 @@ impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
     /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
     /// is the size of its own image, which is what a phone photo's pixels give.
-    fn image_page(a: &Args) -> Result<pdfcraft_engine::ImagePage> {
+    fn image_page(a: &Args) -> Result<rpdf_engine::ImagePage> {
         let turn = a.opt_bool("page_turn")?.unwrap_or(true);
         let bad = || ToolError::InvalidArgs("page_size must be a paper name or [width, height] in points".into());
         let page = match a.get("page_size") {
-            None | Some(Value::Null) => pdfcraft_engine::ImagePage::Image,
-            Some(Value::String(s)) => pdfcraft_engine::ImagePage::fixed(super::printing::paper_named(Some(s))?.1, turn),
+            None | Some(Value::Null) => rpdf_engine::ImagePage::Image,
+            Some(Value::String(s)) => rpdf_engine::ImagePage::fixed(super::printing::paper_named(Some(s))?.1, turn),
             Some(Value::Array(v)) if v.len() == 2 => {
                 let side = |i: usize| v.get(i).and_then(Value::as_f64).ok_or_else(bad);
-                pdfcraft_engine::ImagePage::fixed((side(0)?, side(1)?), turn)
+                rpdf_engine::ImagePage::fixed((side(0)?, side(1)?), turn)
             }
             Some(_) => return Err(bad()),
         };
@@ -33,7 +33,7 @@ impl Automation {
                 ("Untitled.pdf".to_string(), self.session.create_blank(w, h, n).map_err(failed)?)
             }
             "images" => {
-                let resolution = a.opt_num("dpi")?.map_or(pdfcraft_engine::ImageResolution::Embedded, pdfcraft_engine::ImageResolution::Dpi);
+                let resolution = a.opt_num("dpi")?.map_or(rpdf_engine::ImageResolution::Embedded, rpdf_engine::ImageResolution::Dpi);
                 let mut images = Vec::new();
                 for p in a.strs("paths")? {
                     let path = self.resolve(p, false)?;
@@ -53,15 +53,15 @@ impl Automation {
                     (None, Some(p)) => {
                         let path = self.resolve(p, false)?;
                         let t = read_input(&path)?;
-                        (path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), pdfcraft_engine::decode_text(&t))
+                        (path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), rpdf_engine::decode_text(&t))
                     }
                     (None, None) => return Err(ToolError::InvalidArgs("text needs `text` or `path`".into())),
                 };
                 // The page font is Helvetica/WinAnsi, or the bundled Inter face for Latin, Greek and
                 // Cyrillic letters WinAnsi lacks: text neither can draw is refused (with its line)
-                // by `pdfcraft_create::from_text`, as for every other caller.
+                // by `rpdf_create::from_text`, as for every other caller.
                 let bytes = self.session.create_from_text(&title, &text).map_err(|e| match e {
-                    pdfcraft_engine::EditError::Create(pdfcraft_engine::CreateError::Invalid(m)) => ToolError::InvalidArgs(m),
+                    rpdf_engine::EditError::Create(rpdf_engine::CreateError::Invalid(m)) => ToolError::InvalidArgs(m),
                     e => failed(e),
                 })?;
                 (format!("{title}.pdf"), bytes)
@@ -74,7 +74,7 @@ impl Automation {
     }
 
     pub(crate) fn page_transition_set(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::{Transition, TransitionSpec};
+        use rpdf_engine::{Transition, TransitionSpec};
         let n = self.doc(a)?.info.pages.len();
         let pages = match a.opt_ints("pages")? {
             Some(_) => self.pages(a, "pages")?,
@@ -126,7 +126,7 @@ impl Automation {
     }
 
     pub(crate) fn page_set_box(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::{BoxSpec, PageBox};
+        use rpdf_engine::{BoxSpec, PageBox};
         let doc = self.doc(a)?;
         let n = doc.info.pages.len();
         let pages = match a.opt_ints("pages")? {
@@ -184,7 +184,7 @@ impl Automation {
         let bytes = read_input(&path)?;
         let pages = a.opt_ints("pages")?.map(|p| one_based(&p)).transpose()?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: pdfcraft_organize::FieldConflicts::Rename })
+        self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: rpdf_organize::FieldConflicts::Rename })
     }
 
     /// Write freshly created bytes to `out` and/or open them as a new document.
@@ -223,7 +223,7 @@ impl Automation {
         };
         // Each file is read, converted and copied in turn, so a long list holds one file at a time.
         let page = Self::image_page(a)?;
-        let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<pdfcraft_engine::CombineSource, ToolError> {
+        let sources = paths.into_iter().zip(ranges).map(|(p, range)| -> std::result::Result<rpdf_engine::CombineSource, ToolError> {
             let path = self.resolve(p, false)?;
             let bytes = read_input(&path)?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -251,7 +251,7 @@ impl Automation {
                 Ok((kind, stem, pdf))
             });
             out.push(match converted {
-                Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
+                Ok((rpdf_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
                 // every numbered name taken is this file's failure, not the whole call's
                 Ok((_, stem, pdf)) => match unused(&dir, &stem) {
                     Ok(target) => {
@@ -293,7 +293,7 @@ impl Automation {
     /// resolved and made, so a refusal (the permissions refuse every page alike, #5081) leaves nothing
     /// behind; if a later page fails, the files this call created, and the directory if it made it,
     /// are removed.
-    fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str) -> Result<Vec<String>> {
+    fn extract_separate(&self, id: rpdf_engine::DocId, pages: &[usize], out_dir: &str, stem: &str) -> Result<Vec<String>> {
         let Some(&first) = pages.first() else { return Ok(Vec::new()) };
         let mut first_bytes = Some(self.session.extract(id, &[first]).map_err(failed)?);
         let dir = self.resolve(out_dir, true)?;
@@ -361,8 +361,8 @@ impl Automation {
             Some(_) => return Err(ToolError::InvalidArgs("groups must list a number (or null) for each path".into())),
         };
         let field_conflicts = match a.opt_str("field_conflicts")? {
-            None | Some("rename") => pdfcraft_organize::FieldConflicts::Rename,
-            Some("merge") => pdfcraft_organize::FieldConflicts::Merge,
+            None | Some("rename") => rpdf_organize::FieldConflicts::Rename,
+            Some("merge") => rpdf_organize::FieldConflicts::Merge,
             Some(other) => {
                 return Err(ToolError::InvalidArgs(format!("field_conflicts must be \"rename\" or \"merge\", not {other:?}")));
             }
@@ -441,14 +441,14 @@ impl Automation {
             self.session.split_by_size(id, (mb * 1_048_576.0) as usize).map_err(failed)?
         } else {
             let by = match (a.opt_int("every")?, a.opt_ints("before")?) {
-                (Some(n), None) if n > 0 => pdfcraft_organize::SplitBy::PageCount(n as usize),
-                (None, Some(b)) => pdfcraft_organize::SplitBy::Before(one_based(&b)?),
+                (Some(n), None) if n > 0 => rpdf_organize::SplitBy::PageCount(n as usize),
+                (None, Some(b)) => rpdf_organize::SplitBy::Before(one_based(&b)?),
                 _ if bookmarks => {
                     titles = self.session.bookmark_splits(id);
                     if titles.is_empty() {
                         return Err(failed("the document has no top-level bookmarks"));
                     }
-                    pdfcraft_organize::SplitBy::Before(titles.iter().map(|t| t.0).collect())
+                    rpdf_organize::SplitBy::Before(titles.iter().map(|t| t.0).collect())
                 }
                 _ => return Err(ToolError::InvalidArgs("every must be a positive page count".into())),
             };

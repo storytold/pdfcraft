@@ -368,10 +368,10 @@ fn xfa_time_appearance_and_saved_data_share_the_same_parse_boundary() {
     let fmt = "h:MM tt";
     let actions = Actions { format: Format::Time(fmt.into()), xfa_date: true, ..Actions::default() };
     for text in ["2:30p", "12:30 AM", "12:30 PM", "13:30 PM", "2:30", "2.30 pm", "after 2 hours"] {
-        let canonical = pdfcraft_model::time_picture::pattern_to_canonical(text, fmt);
+        let canonical = rpdf_model::time_picture::pattern_to_canonical(text, fmt);
         let shown = actions.format_value(text);
         match canonical {
-            Some(expected) => assert_eq!(pdfcraft_model::time_picture::pattern_to_canonical(&shown, fmt), Some(expected), "{text}"),
+            Some(expected) => assert_eq!(rpdf_model::time_picture::pattern_to_canonical(&shown, fmt), Some(expected), "{text}"),
             None => assert_eq!(shown, text, "unrecognized input stays visible: {text}"),
         }
     }

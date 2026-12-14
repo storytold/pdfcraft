@@ -4,8 +4,8 @@
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::Session;
-use pdfcraft_ui_egui::{PdfCraftApp, RightPanel};
+use rpdf_engine::Session;
+use rpdf_ui_egui::{RightPanel, RpdfApp};
 
 #[test]
 fn compare_two_versions() {
@@ -64,7 +64,7 @@ fn compare_two_versions() {
 }
 
 /// Two versions compared side by side (old `v1.pdf` left, new `v2.pdf` right).
-fn side_by_side() -> Harness<'static, PdfCraftApp> {
+fn side_by_side() -> Harness<'static, RpdfApp> {
     let s = Session::new();
     let v1 = s.create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
     let v2 = s.create_from_text("t", "Delivery within three days. Returns accepted for a week.").unwrap().to_vec();
@@ -111,10 +111,10 @@ fn text_and_visual_versions() -> (Vec<u8>, Vec<u8>) {
     let v1 = s.create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
     let text = s.create_from_text("t", "Delivery within three days. Returns accepted.").unwrap();
     let id = s.open("v2.pdf", None, text, None).unwrap();
-    let square = pdfcraft_engine::Shape::Rectangle { rect: [100.0, 80.0, 300.0, 200.0] };
-    let style = pdfcraft_engine::Style::default_for(&square);
-    let new = pdfcraft_engine::NewAnnotation { page: 0, shape: square, style, contents: String::new(), author: "Ada".into() };
-    s.apply(id, pdfcraft_engine::Edit::AddAnnotation(new)).unwrap();
+    let square = rpdf_engine::Shape::Rectangle { rect: [100.0, 80.0, 300.0, 200.0] };
+    let style = rpdf_engine::Style::default_for(&square);
+    let new = rpdf_engine::NewAnnotation { page: 0, shape: square, style, contents: String::new(), author: "Ada".into() };
+    s.apply(id, rpdf_engine::Edit::AddAnnotation(new)).unwrap();
     (v1, s.save_bytes(id).unwrap().to_vec())
 }
 
@@ -143,7 +143,7 @@ fn compare_filters_hide_text_or_visual_changes() {
     let old_i = h.state().views.iter().position(|v| v.id == h.state().compare.as_ref().unwrap().old).unwrap();
     // Visual differences are shaded orange (compare_ui::VISUAL), text changes in their kind's colour.
     let visual = egui::Color32::from_rgb(0xF0, 0x8C, 0x1A);
-    let kinds = |h: &Harness<'_, PdfCraftApp>, i: usize| {
+    let kinds = |h: &Harness<'_, RpdfApp>, i: usize| {
         let marks = &h.state().views[i].session.compare_marks;
         (marks.iter().filter(|m| m.2 != visual).count(), marks.iter().filter(|m| m.2 == visual).count())
     };

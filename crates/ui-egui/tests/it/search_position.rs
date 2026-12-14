@@ -5,8 +5,8 @@
 
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::canvas::{Fit, PageDisplay};
 
 /// The word searched for, placed (x, y in PDF user space) on each page.
 const NEEDLE: &str = "needle";
@@ -71,12 +71,12 @@ fn needles() -> usize {
 }
 
 /// The app with the fixture open and a search for the needle that has found every match.
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     harness_dt(1.0 / 4.0)
 }
 
 /// [`harness`] with frames `dt` seconds apart.
-fn harness_dt(dt: f32) -> Harness<'static, PdfCraftApp> {
+fn harness_dt(dt: f32) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).with_step_dt(dt).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -104,14 +104,14 @@ fn harness_dt(dt: f32) -> Harness<'static, PdfCraftApp> {
 }
 
 /// Zoom the first view to `zoom`, off any fit.
-fn set_zoom(h: &mut Harness<'static, PdfCraftApp>, zoom: f64) {
+fn set_zoom(h: &mut Harness<'static, RpdfApp>, zoom: f64) {
     let v = &mut h.state_mut().views[0].view;
     v.zoom = zoom;
     v.fit = Fit::None;
 }
 
 /// Run frames until rendering has finished and the layout holds still.
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, RpdfApp>) {
     for _ in 0..200 {
         h.run_steps(2);
         if !h.state().render_pending() {
@@ -123,7 +123,7 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>) {
 
 /// Fail unless the current match is drawn inside the window, and, where the page lets the view
 /// scroll that far, near its middle (#3530 asks for the middle, as Acrobat does).
-fn assert_match_shown(h: &Harness<'static, PdfCraftApp>, what: &str) {
+fn assert_match_shown(h: &Harness<'static, RpdfApp>, what: &str) {
     let v = &h.state().views[0];
     let f = v.find.as_ref().unwrap();
     let i = f.matches.current().unwrap_or_else(|| panic!("{what}: no current match"));

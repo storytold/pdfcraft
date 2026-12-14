@@ -10,9 +10,9 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
-use pdfcraft_ui_egui::settings::import_json;
-use pdfcraft_ui_egui::{CombineView, FilePurpose, PdfCraftApp};
+use rpdf_render::{PageRenderer, RenderRequest, RequestKind};
+use rpdf_ui_egui::settings::import_json;
+use rpdf_ui_egui::{CombineView, FilePurpose, RpdfApp};
 
 /// An `n`-page document with a proper xref table; page `i` shows "Page i+1".
 fn fixture(n: usize) -> Vec<u8> {
@@ -56,12 +56,12 @@ fn fixture_pages(sizes: &[(f32, f32)]) -> Vec<u8> {
 
 /// A two-page fixture that opens with `user` and allows everything with `owner`.
 fn protected(user: &str, owner: &str) -> Vec<u8> {
-    protected_with(pdfcraft_cos::Algorithm::Aes256, user, owner)
+    protected_with(rpdf_cos::Algorithm::Aes256, user, owner)
 }
 
-fn protected_with(algorithm: pdfcraft_cos::Algorithm, user: &str, owner: &str) -> Vec<u8> {
-    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(2))).unwrap();
-    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+fn protected_with(algorithm: rpdf_cos::Algorithm, user: &str, owner: &str) -> Vec<u8> {
+    let mut doc = rpdf_cos::Document::open(std::sync::Arc::new(fixture(2))).unwrap();
+    doc.set_encryption_legacy(&rpdf_cos::NewEncryption {
         algorithm,
         user_password: user,
         owner_password: owner,
@@ -70,16 +70,16 @@ fn protected_with(algorithm: pdfcraft_cos::Algorithm, user: &str, owner: &str) -
         seed: [4; 32],
     })
     .unwrap();
-    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+    rpdf_cos::write_full(&doc, &Default::default()).unwrap()
 }
 
 /// The Combine tab with these files (name, bytes), in its default (grid) view.
-fn grid_of(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'static, PdfCraftApp> {
+fn grid_of(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2) -> Harness<'static, RpdfApp> {
     grid_after(files, size, 4)
 }
 
 /// The same, after only `steps` frames.
-fn grid_after(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2, steps: usize) -> Harness<'static, PdfCraftApp> {
+fn grid_after(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2, steps: usize) -> Harness<'static, RpdfApp> {
     let files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, b)| (n.to_string(), b)).collect();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -94,12 +94,12 @@ fn grid_after(files: Vec<(&str, Vec<u8>)>, size: egui::Vec2, steps: usize) -> Ha
     h
 }
 
-fn grid_of_pages(names: &[(&str, usize)]) -> Harness<'static, PdfCraftApp> {
+fn grid_of_pages(names: &[(&str, usize)]) -> Harness<'static, RpdfApp> {
     grid_of(names.iter().map(|(n, p)| (*n, fixture(*p))).collect(), vec2(1400.0, 900.0))
 }
 
 /// A ⌘-click on the node named `label`, with ⌘ held first, as a platform reports it.
-fn command_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn command_click(h: &mut Harness<'static, RpdfApp>, label: &str) {
     let at = h.get_by_label(label).rect().center();
     h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
     h.hover_at(at);
@@ -111,7 +111,7 @@ fn command_click(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
 }
 
-fn names(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+fn names(h: &Harness<'static, RpdfApp>) -> Vec<String> {
     h.state().combine_draft.iter().map(|f| f.name.clone()).collect()
 }
 
@@ -124,7 +124,7 @@ fn check_duplicate_warnings(view: &str) {
     let mut h = grid_of(vec![("report.pdf", first.clone()), ("report.pdf", other)], vec2(1400.0, 900.0));
     h.set_option("combine-view", view).unwrap();
     h.run_steps(2);
-    let warnings = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_label_contains("Added more than once").count();
+    let warnings = |h: &Harness<'static, RpdfApp>| h.query_all_by_label_contains("Added more than once").count();
     assert_eq!(warnings(&h), 0, "different equal-sized PDFs are not duplicates in {view}");
     let ctx_h = h.ctx.clone();
     h.state_mut().use_files(&ctx_h, FilePurpose::Combine, vec![("report.pdf".into(), first)]);
@@ -145,7 +145,7 @@ fn list_duplicate_warnings_compare_contents_and_follow_undo() {
 }
 
 /// Run frames until `done`, giving render threads time; whether it happened.
-fn settle(h: &mut Harness<'static, PdfCraftApp>, done: impl Fn(&PdfCraftApp) -> bool) -> bool {
+fn settle(h: &mut Harness<'static, RpdfApp>, done: impl Fn(&RpdfApp) -> bool) -> bool {
     for _ in 0..400 {
         h.run_steps(1);
         if done(h.state()) {
@@ -157,7 +157,7 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>, done: impl Fn(&PdfCraftApp) -> 
 }
 
 /// What the grid's thumbnails are read at.
-fn request(h: &Harness<'static, PdfCraftApp>, name: &str, stacked: bool) -> ThumbRequest {
+fn request(h: &Harness<'static, RpdfApp>, name: &str, stacked: bool) -> ThumbRequest {
     let env = craft::ui::runtime::env::Env::of_root(&h.ctx);
     let tokens = &env.tokens;
     let side = card(h, name).width() - 2.0 * tokens.size.icon.md - if stacked { 2.0 * tokens.space.gap.tight } else { 0.0 };
@@ -165,7 +165,7 @@ fn request(h: &Harness<'static, PdfCraftApp>, name: &str, stacked: bool) -> Thum
 }
 
 /// Each file's grid thumbnail, as the harness's frames have stored them.
-fn thumbnails(h: &Harness<'static, PdfCraftApp>, request: &ThumbRequest) -> Vec<TextureState> {
+fn thumbnails(h: &Harness<'static, RpdfApp>, request: &ThumbRequest) -> Vec<TextureState> {
     h.state().combine_thumbnails(&h.ctx, request)
 }
 
@@ -195,7 +195,7 @@ fn portrait(t: &TextureState) -> bool {
 }
 
 /// Press, move in steps and release, as a user drags.
-fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
+fn drag(h: &mut Harness<'static, RpdfApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
     h.drag_at(from);
@@ -209,15 +209,15 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
 }
 
 /// Where a file's tile is.
-fn card(h: &Harness<'static, PdfCraftApp>, name: &str) -> egui::Rect {
+fn card(h: &Harness<'static, RpdfApp>, name: &str) -> egui::Rect {
     h.get_by_label(name).rect()
 }
 
-fn disabled(h: &Harness<'static, PdfCraftApp>, label: &str) -> bool {
+fn disabled(h: &Harness<'static, RpdfApp>, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().is_disabled()
 }
 
-fn texts_of(app: &PdfCraftApp, tab: usize) -> Vec<String> {
+fn texts_of(app: &RpdfApp, tab: usize) -> Vec<String> {
     let doc = app.session.get(app.views[tab].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
     (0..r.page_count())
@@ -262,7 +262,7 @@ fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
 fn dragging_a_card_moves_it_and_undo_puts_it_back() {
     let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 1), ("c.pdf", 1), ("d.pdf", 1)]);
     // Sorted first: a move by hand ends the sort, as in the list.
-    h.state_mut().combine_tab.sort = Some((pdfcraft_ui_egui::SortKey::Name, true));
+    h.state_mut().combine_tab.sort = Some((rpdf_ui_egui::SortKey::Name, true));
     let (a, c) = (card(&h, "a.pdf"), card(&h, "c.pdf"));
     drag(&mut h, a.center(), c.center() + vec2(c.width() * 0.3, 0.0));
     assert_eq!(names(&h), ["b.pdf", "c.pdf", "a.pdf", "d.pdf"]);
@@ -367,14 +367,14 @@ fn a_bad_page_range_on_a_card_says_where_to_fix_it() {
 }
 
 /// The pointer over a tile (its centre), which shows the tile's own actions.
-fn hover_card(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn hover_card(h: &mut Harness<'static, RpdfApp>, name: &str) {
     let at = card(h, name).center();
     h.hover_at(at);
     h.run_steps(2);
 }
 
 /// Click an action inside the named tile, even when other tiles expose the same action.
-fn tile_action(h: &mut Harness<'static, PdfCraftApp>, name: &str, action: &str) {
+fn tile_action(h: &mut Harness<'static, RpdfApp>, name: &str, action: &str) {
     hover_card(h, name);
     let rect = card(h, name);
     h.query_all_by_label(action).find(|n| rect.contains(n.rect().center())).expect("the tile offers the action").click();
@@ -387,7 +387,7 @@ fn page_card(page: usize, name: &str) -> String {
 }
 
 /// Expand a file from its tile's own action.
-fn expand(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn expand(h: &mut Harness<'static, RpdfApp>, name: &str) {
     tile_action(h, name, "Expand");
 }
 
@@ -701,8 +701,7 @@ fn dragging_a_page_moves_that_page_even_between_another_files_pages() {
     // b's page 2 dragged after c: that page alone moves; b is now in two parts.
     let (p2, c) = (card(&h, &page_card(2, "b.pdf")), card(&h, "c.pdf"));
     drag(&mut h, p2.center(), c.center() + vec2(c.width() * 0.3, 0.0));
-    let parts =
-        |h: &Harness<'static, PdfCraftApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+    let parts = |h: &Harness<'static, RpdfApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     assert_eq!(parts(&h), ["a.pdf:[0]", "b.pdf:[0, 2, 3]", "c.pdf:[0]", "b.pdf:[1]"]);
     // One undo step puts it back, as one file again.
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -745,8 +744,7 @@ fn removing_pages_from_the_tile_the_toolbar_and_delete_never_touches_the_file() 
     let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 4)]);
     let original = h.state().combine_draft[1].bytes.clone();
     expand(&mut h, "b.pdf");
-    let parts =
-        |h: &Harness<'static, PdfCraftApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+    let parts = |h: &Harness<'static, RpdfApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     // A page tile's trash: that page.
     tile_action(&mut h, &page_card(2, "b.pdf"), "Remove");
     assert_eq!(parts(&h), ["a.pdf:[0]", "b.pdf:[0, 2, 3]"]);
@@ -780,7 +778,7 @@ fn a_split_file_counts_once_and_combines_with_one_bookmark() {
     let mut h = grid_of_pages(&[("one.pdf", 2), ("two.pdf", 3)]);
     expand(&mut h, "one.pdf");
     expand(&mut h, "two.pdf");
-    let totals = |h: &Harness<'static, PdfCraftApp>| {
+    let totals = |h: &Harness<'static, RpdfApp>| {
         let n = h.get_by_label_contains(" pages · ");
         let a = n.accesskit_node();
         a.label().or(a.value()).unwrap_or_default().to_string()
@@ -811,8 +809,7 @@ fn pages_picked_out_of_sight_or_before_an_undo_are_let_go_of() {
     // Regression: a page picked, then hidden (its file collapsed, or the list shown) or undone,
     // stayed picked, and the trash or Delete took it.
     let mut h = grid_of(vec![("a.pdf", fixture(1)), ("b.pdf", fixture(4)), ("c.pdf", fixture(1))], vec2(2000.0, 1200.0));
-    let parts =
-        |h: &Harness<'static, PdfCraftApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+    let parts = |h: &Harness<'static, RpdfApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     expand(&mut h, "b.pdf");
     // Collapsed from a page tile's action: nothing picked, Delete takes nothing.
     h.get_by_label(&page_card(2, "b.pdf")).click();
@@ -862,8 +859,7 @@ fn pages_picked_out_of_sight_or_before_an_undo_are_let_go_of() {
 #[test]
 fn a_files_parts_join_when_what_was_between_them_goes_and_one_file_cannot_be_combined() {
     let mut h = grid_of_pages(&[("one.pdf", 2), ("two.pdf", 1)]);
-    let parts =
-        |h: &Harness<'static, PdfCraftApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
+    let parts = |h: &Harness<'static, RpdfApp>| h.state().combine_parts_shown().into_iter().map(|(n, p)| format!("{n}:{p:?}")).collect::<Vec<_>>();
     expand(&mut h, "one.pdf");
     // one's page 2 after two: one is in two parts.
     let (p2, two) = (card(&h, &page_card(2, "one.pdf")), card(&h, "two.pdf"));
@@ -914,7 +910,7 @@ fn open_documents_already_in_the_list_are_not_added_again() {
     h.run_steps(4);
     h.execute("page.combine");
     h.run_steps(3);
-    let add_all = |h: &mut Harness<'static, PdfCraftApp>| {
+    let add_all = |h: &mut Harness<'static, RpdfApp>| {
         h.get_by_label("Add open documents").click();
         h.run_steps(2);
         h.get_by_label("All open documents").click();
@@ -941,7 +937,7 @@ fn open_documents_already_in_the_list_are_not_added_again() {
 }
 
 /// Passes egui ran in the frames a harness has run so far.
-fn passes(h: &Harness<'static, PdfCraftApp>) -> u64 {
+fn passes(h: &Harness<'static, RpdfApp>) -> u64 {
     h.ctx.cumulative_pass_nr()
 }
 

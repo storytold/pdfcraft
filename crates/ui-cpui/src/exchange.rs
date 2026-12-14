@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cpui::{FileDialog, Ui};
-use pdfcraft_engine::find_replace::{Replace, Replacement, Which};
-use pdfcraft_engine::{AttachIcon, Document, Edit, NewAnnotation, Shape, Style, comment_count, is_xfdf_comments};
-use pdfcraft_render::Annotation;
+use rpdf_engine::find_replace::{Replace, Replacement, Which};
+use rpdf_engine::{AttachIcon, Document, Edit, NewAnnotation, Shape, Style, comment_count, is_xfdf_comments};
+use rpdf_render::Annotation;
 
 use crate::app::Shell;
 use crate::files;
@@ -618,7 +618,7 @@ fn current_page(shell: &Shell) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfcraft_engine::find_replace::Skip;
+    use rpdf_engine::find_replace::Skip;
 
     #[test]
     fn a_page_number_is_read_as_the_page_it_names() {

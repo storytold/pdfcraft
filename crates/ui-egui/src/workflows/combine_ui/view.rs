@@ -17,7 +17,7 @@ use craft::ui::tile_grid::{ThumbnailSlider, TileZoom};
 
 use super::files::{CombineFile, CombineKey, CombineView, Lock, RowAction};
 use super::table::table;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// How the Add files split button adds.
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,7 +29,7 @@ enum AddHow {
 }
 
 /// The Combine files page.
-pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn page(app: &mut RpdfApp, ui: &mut egui::Ui) {
     // Ranges are checked before anything below reads them.
     let checks: Vec<Result<usize, String>> = app.combine_draft.iter_mut().map(CombineFile::selection).collect();
     // Same-named form fields across the files are renamed when combining: preview it once per
@@ -221,7 +221,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// "Add files…" with a menu of the other ways to add: folders (desktop).
 #[cfg(not(target_arch = "wasm32"))]
-fn add_files(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn add_files(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let entries = [
         Entry::new(AddHow::Files, tl!("Add files…")).icon(IconId::new("new_file")),
         Entry::new(AddHow::Folder, tl!("Add folder…")).icon(IconId::new("folder")),
@@ -241,14 +241,14 @@ fn add_files(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// "Add files…" alone: a browser has no folders to add.
 #[cfg(target_arch = "wasm32")]
-fn add_files(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn add_files(app: &mut RpdfApp, ui: &mut egui::Ui) {
     if Button::new(tl!("Add files…")).icon(IconId::new("plus")).show(ui).clicked() {
         app.combine_dialog();
     }
 }
 
 /// The open documents as files to combine: the main part adds every one, the menu one document.
-fn add_open_documents(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn add_open_documents(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let open: Vec<(usize, String)> =
         app.views.iter().enumerate().filter_map(|(i, _)| crate::canvas::tab_label(app, i).map(|name| (i, name))).collect();
     // `None` is every open document.
@@ -267,7 +267,7 @@ fn add_open_documents(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 const SKIP_PROMPT_NAMES: usize = 8;
 
 /// "Leave out files that can't be read?": names them and why, then combines the others, or not.
-fn skip_prompt(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn skip_prompt(app: &mut RpdfApp, ui: &mut egui::Ui) {
     if !app.combine_tab.confirm_skip {
         return;
     }
@@ -295,7 +295,7 @@ fn skip_prompt(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// Unlock…'s password dialog, shown while `unlock` holds the rows it asks about. A wrong password keeps it open.
-fn unlock_dialog(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn unlock_dialog(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let Some(ask) = &app.combine_tab.unlock else { return };
     let rows = ask.rows.clone();
     let error = ask.error.clone();

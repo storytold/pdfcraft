@@ -6,9 +6,9 @@
 //! profile. A screen profile such as sRGB is reported as a screen profile, not accepted as a
 //! press condition.
 
-use pdfcraft_cos::Document;
-use pdfcraft_edit::PageImage;
-use pdfcraft_preflight::{Issue, Level};
+use rpdf_cos::Document;
+use rpdf_edit::PageImage;
+use rpdf_preflight::{Issue, Level};
 
 use crate::Document as OpenDocument;
 
@@ -155,14 +155,14 @@ impl OpenDocument {
 }
 
 fn inspect(doc: &Document) -> PrintReadiness {
-    let declared = pdfcraft_preflight::declared(doc);
-    let pdfa_issues = pdfcraft_preflight::verify(doc, Level::A2b);
+    let declared = rpdf_preflight::declared(doc);
+    let pdfa_issues = rpdf_preflight::verify(doc, Level::A2b);
     let fonts_not_embedded = pdfa_issues
         .iter()
         .filter(|issue| issue.pattern.contains("isn't embedded") || issue.pattern == "A font isn't embedded")
         .map(|issue| issue.value.clone().unwrap_or_else(|| "unnamed font".into()))
         .collect();
-    let model_pages = pdfcraft_model::pages(doc);
+    let model_pages = rpdf_model::pages(doc);
     let pages = page_reports(doc, &model_pages);
     let (images, resolution_unknown) = image_reports(doc, &model_pages);
     let mut findings = Vec::new();
@@ -247,8 +247,8 @@ fn inspect(doc: &Document) -> PrintReadiness {
     PrintReadiness { pages, images, output_intents: declared.output_intents, fonts_not_embedded, pdfa_issues, findings, resolution_unknown }
 }
 
-fn page_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> Vec<PageBoxes> {
-    let boxes = pdfcraft_organize::page_boxes(doc).unwrap_or_default();
+fn page_reports(doc: &Document, pages: &[rpdf_model::Page]) -> Vec<PageBoxes> {
+    let boxes = rpdf_organize::page_boxes(doc).unwrap_or_default();
     pages
         .iter()
         .enumerate()
@@ -274,13 +274,13 @@ fn page_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> Vec<PageBoxes
 }
 
 /// The images drawn on each page, and how many placements had no measurable resolution.
-fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnImage>, usize) {
+fn image_reports(doc: &Document, pages: &[rpdf_model::Page]) -> (Vec<DrawnImage>, usize) {
     let mut out = Vec::new();
     let mut unknown = 0usize;
     let mut seen = std::collections::HashSet::new();
     for (i, page) in pages.iter().enumerate() {
         let page_no = (i + 1) as u32;
-        if let Ok(placed) = pdfcraft_edit::page_images(doc, i) {
+        if let Ok(placed) = rpdf_edit::page_images(doc, i) {
             for mut image in placed {
                 // Both resolution and dimensions are measured in physical page units.
                 image.matrix = image.matrix.map(|v| v * page.user_unit(doc));
@@ -301,7 +301,7 @@ fn image_reports(doc: &Document, pages: &[pdfcraft_model::Page]) -> (Vec<DrawnIm
         }
         // Images drawn inside a form XObject are not listed above. Their resolution is the
         // lowest-ppi use on this page, which is what the optimizer already measures.
-        for (object, image) in pdfcraft_optimize::image_measurements(doc, &[page.obj]) {
+        for (object, image) in rpdf_optimize::image_measurements(doc, &[page.obj]) {
             unknown = unknown.saturating_add(image.unmeasurable);
             // Every measurable direct use is already listed. Deduplicate by its origin,
             // not PPI: the two walkers can round composed transforms differently. A selected
@@ -380,11 +380,11 @@ fn min_mm(sides: [f64; 4]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    use rpdf_cos::{Dict, Document, Object, Stream};
 
     use super::*;
 
-    fn image(doc: &mut Document, w: u32, h: u32) -> pdfcraft_cos::ObjRef {
+    fn image(doc: &mut Document, w: u32, h: u32) -> rpdf_cos::ObjRef {
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), Object::name("XObject"));
         d.set(b"Subtype".to_vec(), Object::name("Image"));
@@ -395,7 +395,7 @@ mod tests {
         doc.add(Object::Stream(Stream::flate(d, &vec![0; (w as usize) * (h as usize)])))
     }
 
-    fn page(doc: &mut Document, name: &str, object: pdfcraft_cos::ObjRef, content: &str) -> pdfcraft_cos::ObjRef {
+    fn page(doc: &mut Document, name: &str, object: rpdf_cos::ObjRef, content: &str) -> rpdf_cos::ObjRef {
         let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
         let mut x = Dict::new();
         x.set(name.as_bytes().to_vec(), Object::Ref(object));
@@ -419,7 +419,7 @@ mod tests {
         r
     }
 
-    fn image_form(doc: &mut Document, img: pdfcraft_cos::ObjRef, content: &str) -> pdfcraft_cos::ObjRef {
+    fn image_form(doc: &mut Document, img: rpdf_cos::ObjRef, content: &str) -> rpdf_cos::ObjRef {
         let mut resources = Dict::new();
         let mut xobjects = Dict::new();
         xobjects.set(b"Im".to_vec(), Object::Ref(img));
@@ -540,7 +540,7 @@ mod tests {
             assert_eq!(report.images.len(), 1);
             assert!((report.images[0].ppi - 0.8).abs() < 1e-9);
             assert_eq!(report.resolution_unknown, 1);
-            assert_eq!(pdfcraft_optimize::effective_resolutions(&doc, &[p])[&img], 0.0);
+            assert_eq!(rpdf_optimize::effective_resolutions(&doc, &[p])[&img], 0.0);
         }
     }
 

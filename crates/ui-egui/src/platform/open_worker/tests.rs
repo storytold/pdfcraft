@@ -19,7 +19,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use crate::canvas::PageDisplay;
-use crate::{AppServices, PdfCraftApp};
+use crate::{AppServices, RpdfApp};
 
 fn fixture(pages: usize) -> Vec<u8> {
     let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
@@ -47,10 +47,10 @@ fn fixture(pages: usize) -> Vec<u8> {
 }
 
 fn encrypted_fixture() -> Vec<u8> {
-    let mut session = pdfcraft_engine::Session::new();
+    let mut session = rpdf_engine::Session::new();
     let id = session.open("secret.pdf", None, Arc::new(fixture(2)), None).expect("open the synthetic PDF");
     session
-        .apply(id, pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection { open_password: Some("tool-password".into()), ..Default::default() }))
+        .apply(id, rpdf_engine::Edit::Protect(rpdf_engine::Protection { open_password: Some("tool-password".into()), ..Default::default() }))
         .expect("encrypt the synthetic PDF");
     session.save_bytes(id).expect("write the encrypted synthetic PDF").as_ref().clone()
 }
@@ -60,7 +60,7 @@ struct TempFile(std::path::PathBuf);
 
 impl TempFile {
     fn new(case: &str, extension: &str, bytes: &[u8]) -> Self {
-        let path = std::env::temp_dir().join(format!("pdfcraft-open-tool-{}-{case}.{extension}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rpdf-open-tool-{}-{case}.{extension}", std::process::id()));
         std::fs::write(&path, bytes).expect("write the synthetic input");
         Self(path)
     }
@@ -82,7 +82,7 @@ impl Drop for TempFile {
 
 /// The app in a window, with its held jobs and picks, the OS intake and the control channel.
 struct Rig {
-    h: Harness<'static, PdfCraftApp>,
+    h: Harness<'static, RpdfApp>,
     jobs: Arc<ManualJobs>,
     files: Arc<ScriptedFiles>,
     intake: IntakeSender,
@@ -99,16 +99,14 @@ impl Rig {
         let parts = Mutex::new(Some((rx, intake)));
         let (host_jobs, host_files) = (jobs.clone(), files.clone());
         let mut h = Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
                 let (rx, intake) = parts.lock().expect("setup slot").take().expect("built once");
-                let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" })
-                    .jobs(host_jobs.clone())
-                    .files(host_files.clone())
-                    .build();
+                let host =
+                    Host::builder(AppInfo { id: "rpdf", name: "rpdf", version: "0" }).jobs(host_jobs.clone()).files(host_files.clone()).build();
                 let clipboard = Clipboard::new(SystemClipboard::new());
                 let services = AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
-                let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+                let mut app = RpdfApp::with_host(Arc::new(host), services);
                 app.set_option(&cc.egui_ctx, "language", "en").expect("language preference");
                 app.attach_control(ControlChannel::new(rx), None);
                 app.open_bytes(&egui::Context::default(), "existing.pdf", None, fixture(3)).expect("existing document");
@@ -615,7 +613,7 @@ fn launch_layout_failed_or_cancelled_opens_do_not_target_existing_documents() {
     let restored = rig.layout_of("existing.pdf").expect("the restored tab");
     rig.h.state_mut().set_launch_layout("two-up").expect("a layout");
     // A read that fails.
-    let missing = std::env::temp_dir().join(format!("pdfcraft-missing-{}.pdf", std::process::id()));
+    let missing = std::env::temp_dir().join(format!("rpdf-missing-{}.pdf", std::process::id()));
     rig.h.state_mut().open_path_with_display(&missing.to_string_lossy(), PageDisplay::Single, false);
     rig.release();
     assert_eq!(rig.layout_of("existing.pdf"), Some(restored));
@@ -704,7 +702,7 @@ fn file_open_converts_an_office_document_on_the_worker() {
     if let Some(view) = app.views.first() {
         let doc = app.session.get(view.id).expect("the converted document");
         // Named after the Word file: `<stem>.docx` opens as `<stem>.pdf`.
-        assert_eq!(doc.name, format!("pdfcraft-open-tool-{}-office.pdf", std::process::id()));
+        assert_eq!(doc.name, format!("rpdf-open-tool-{}-office.pdf", std::process::id()));
         assert!(doc.path.is_none(), "the converted PDF is new and unsaved, not the .docx on disk");
     } else {
         assert!(rig.notice_says("LibreOffice, which isn't installed"), "the failure names the missing dependency");

@@ -1,19 +1,19 @@
-//! An `OPENSSL_ia32cap` left in the environment must not stop PdfCraft (#2916).
+//! An `OPENSSL_ia32cap` left in the environment must not stop rpdf (#2916).
 //!
 //! aws-lc, the cryptography library behind digital signatures (through `aws-lc-rs`) and TLS,
 //! reads `OPENSSL_ia32cap` when it detects the CPU's features on x86 and x86-64. A value that
 //! asks for a feature the processor doesn't have makes it print "Fatal Error: HW capability
 //! found: …, but HW capability requested: …" and call `abort()`. On Windows that is exit code
 //! 0xC0000409 with no window, no message and nothing in the log. Tuning guides and other
-//! programs leave the variable set for every program, so PdfCraft never started on those PCs
+//! programs leave the variable set for every program, so rpdf never started on those PCs
 //! while other apps did.
 //!
-//! Two parts keep PdfCraft running:
+//! Two parts keep rpdf running:
 //! - `.cargo/config.toml` builds aws-lc with `BORINGSSL_NO_STATIC_INITIALIZER`, so it detects
 //!   the CPU when `CRYPTO_library_init` is called instead of in a static initializer before
 //!   `main`.
 //! - [`run_without_cpu_override`], the first thing each executable's `main` does, runs the
-//!   program again without the variable. Then `main` calls `pdfcraft_sign::init_crypto`, so the
+//!   program again without the variable. Then `main` calls `rpdf_sign::init_crypto`, so the
 //!   CPU is detected at start as before, and every operation gets its fast code.
 //!
 //! Removing the variable from this process instead wouldn't work: aws-lc reads it through the C
@@ -27,7 +27,7 @@ use std::io::Write as _;
 pub const IA32CAP: &str = "OPENSSL_ia32cap";
 
 /// Set in the program started again to the value it was started without, for its log.
-pub const DROPPED: &str = "PDFCRAFT_DROPPED_OPENSSL_IA32CAP";
+pub const DROPPED: &str = "RPDF_DROPPED_OPENSSL_IA32CAP";
 
 /// When `OPENSSL_ia32cap` is set: run this executable again, with the same arguments and
 /// standard streams but without the variable, and return its exit code once it ends.

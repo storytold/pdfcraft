@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::draft::{FieldDraft, FieldTab};
 use super::properties::{Shared, body, check};
 use super::{Edit, FieldProps};
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::comments::colours::RecentColours;
 use crate::dialogs::host;
 
@@ -55,7 +55,7 @@ impl FieldPropsDialog {
 
 /// Open Field Properties for a field of the active document, on `tab`. When several fields are selected and
 /// this one is among them, the dialog edits them together.
-pub(crate) fn open(app: &mut PdfCraftApp, name: &str, widget: usize, tab: FieldTab) {
+pub(crate) fn open(app: &mut RpdfApp, name: &str, widget: usize, tab: FieldTab) {
     let Some((index, id)) = app.active_ids() else { return };
     let names = app.views.get(index).map(|view| view.session.prepare.names()).unwrap_or_default();
     if names.len() > 1 && names.iter().any(|n| n == name) {
@@ -93,7 +93,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, name: &str, widget: usize, tab: FieldT
 
 /// Runs once per pass for the open Field Properties dialog: opens the colour picker a colour row asked for,
 /// applies the properties OK filed, and answers the held OK with what the app did.
-pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
+pub(crate) fn finish(ctx: &egui::Context, app: &mut RpdfApp) {
     let recent = app.recent_colours.clone();
     let Some(dialog) = app.dialogs.get_mut::<FieldPropsDialog>() else { return };
     dialog.recent = recent;
@@ -110,7 +110,7 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
     }
     let Some(props) = filed else { return };
 
-    let form = |app: &PdfCraftApp| app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| doc.form.clone());
+    let form = |app: &RpdfApp| app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| doc.form.clone());
     // A rename also renames the field in the formulas that read it.
     let before = props.name.as_ref().and_then(|_| form(app));
     // The widget being edited, by object: a radio button that joins a group by its new name
@@ -129,7 +129,7 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
         let index =
             object.and_then(|obj| after.as_ref()?.iter().find(|f| f.name == name)?.widgets.iter().position(|w| w.obj == obj)).unwrap_or(widget);
         if let (Some(before), Some(after)) = (before, after) {
-            let n = pdfcraft_engine::form_calculations_changed(&before, &after).iter().filter(|f| **f != name).count();
+            let n = rpdf_engine::form_calculations_changed(&before, &after).iter().filter(|f| **f != name).count();
             if n > 0 {
                 app.notify(crate::i18n::trn(
                     crate::i18n::current(),

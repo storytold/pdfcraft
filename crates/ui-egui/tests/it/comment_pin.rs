@@ -5,8 +5,8 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use pdfcraft_ui_egui::settings::PdfCraftSettings;
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool, comments::CommentTool};
+use rpdf_ui_egui::settings::RpdfSettings;
+use rpdf_ui_egui::{QuickTool, RpdfApp, comments::CommentTool};
 
 // Contributor-original blank page: no document assets or fonts are needed.
 const PDF: &[u8] = b"%PDF-1.7
@@ -25,7 +25,7 @@ startxref
 %%EOF";
 
 /// Start a fresh shell with the settings a previous process saved.
-fn harness(saved: Option<PdfCraftSettings>) -> Harness<'static, PdfCraftApp> {
+fn harness(saved: Option<RpdfSettings>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -46,7 +46,7 @@ fn harness(saved: Option<PdfCraftSettings>) -> Harness<'static, PdfCraftApp> {
 }
 
 /// Place and post a callout at known PDF coordinates, independently of panel and zoom changes.
-fn callout(h: &mut Harness<'static, PdfCraftApp>, y: f32) {
+fn callout(h: &mut Harness<'static, RpdfApp>, y: f32) {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     let at = |x: f32| -> Pos2 { pos2(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height()) };
     h.hover_at(at(40.0));
@@ -64,8 +64,8 @@ fn callout(h: &mut Harness<'static, PdfCraftApp>, y: f32) {
 }
 
 /// Optional private visual evidence, kept outside the repository by the test runner.
-fn shot(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
-    if let Ok(dir) = std::env::var("PDFCRAFT_PIN_SHOTS") {
+fn shot(h: &mut Harness<'static, RpdfApp>, name: &str) {
+    if let Ok(dir) = std::env::var("RPDF_PIN_SHOTS") {
         h.render().unwrap().save(std::path::Path::new(&dir).join(name)).unwrap();
     }
 }

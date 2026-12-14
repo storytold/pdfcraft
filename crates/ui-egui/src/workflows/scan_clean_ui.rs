@@ -1,6 +1,6 @@
 //! Scan & OCR ▸ Enhance scanned file: the dialog (pages, background removal level, edge
 //! shadows, despeckle) and the background run with its progress card. The scans are cleaned
-//! on the host's job queue ([`pdfcraft_engine::scan_clean`]); the result is applied as one undoable
+//! on the host's job queue ([`rpdf_engine::scan_clean`]); the result is applied as one undoable
 //! step when it is done, unless the document changed meanwhile.
 
 use std::sync::Arc;
@@ -10,11 +10,11 @@ use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::value_drag::SliderScale;
-use pdfcraft_engine::scan_clean::{ScanCleanReport, ScanCleanSettings, ScanCleaned};
-use pdfcraft_engine::{DocId, EditError};
+use rpdf_engine::scan_clean::{ScanCleanReport, ScanCleanSettings, ScanCleaned};
+use rpdf_engine::{DocId, EditError};
 
 use super::job_count::JobCount;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::notices::ProgressNotice;
 use crate::notices::{self, ProgressKey};
 
@@ -36,7 +36,7 @@ pub struct ScanCleanRun {
 
 /// The settings the dialog's fields hold; a field that is absent keeps `base`'s value.
 fn settings_from(fields: &DialogFields, base: ScanCleanSettings) -> ScanCleanSettings {
-    let max = f64::from(pdfcraft_engine::camera_clean::MAX_LEVEL);
+    let max = f64::from(rpdf_engine::camera_clean::MAX_LEVEL);
     ScanCleanSettings {
         level: fields.number("level").map_or(base.level, |n| n.round().clamp(0.0, max) as _),
         edge_shadows: fields.bool("edge_shadows").unwrap_or(base.edge_shadows),
@@ -46,7 +46,7 @@ fn settings_from(fields: &DialogFields, base: ScanCleanSettings) -> ScanCleanSet
 
 /// The dialog over `fields`: OK is on only while a filter would change something.
 fn build_dialog(fields: &mut DialogFields, base: ScanCleanSettings, count: usize, current: usize) -> ParamDialog<'_> {
-    let max = f64::from(pdfcraft_engine::camera_clean::MAX_LEVEL);
+    let max = f64::from(rpdf_engine::camera_clean::MAX_LEVEL);
     let params = vec![
         Param::read_only_text(
             "note",
@@ -98,7 +98,7 @@ fn summary(r: &ScanCleanReport) -> String {
     out
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens the Enhance Scanned File dialog over the remembered choices.
     pub fn open_enhance_scan(&mut self, ctx: &egui::Context) {
         let Some((vi, id)) = self.active_ids() else { return };
@@ -160,7 +160,7 @@ impl PdfCraftApp {
         progress.set(0, job.total());
         let (count, wake) = (progress.clone(), self.wake.clone());
         self.scan_cleans.submit(id, Default::default(), move |_| {
-            pdfcraft_engine::guard(|| {
+            rpdf_engine::guard(|| {
                 job.run(|done, total| {
                     count.set(done, total);
                     wake.wake();
@@ -232,7 +232,7 @@ impl PdfCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfcraft_engine::scan_clean::SkippedImage;
+    use rpdf_engine::scan_clean::SkippedImage;
 
     #[test]
     fn the_summary_says_what_was_done_and_what_was_left() {

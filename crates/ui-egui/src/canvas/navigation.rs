@@ -17,7 +17,7 @@ fn point_of([fx, fy]: [Option<f32>; 2], (dw, dh): (f32, f32)) -> Point {
 }
 
 /// The page's size in points as the view shows it: the view's quarter turns swap its sides.
-fn displayed(p: &pdfcraft_render::PageInfo, rotation: u16) -> (f32, f32) {
+fn displayed(p: &rpdf_render::PageInfo, rotation: u16) -> (f32, f32) {
     if rotation % 180 == 90 { (p.height, p.width) } else { (p.width, p.height) }
 }
 
@@ -258,7 +258,7 @@ impl DocView {
         let page = labels
             .iter()
             .position(|l| !l.is_empty() && l.eq_ignore_ascii_case(t))
-            .or_else(|| pdfcraft_engine::print::position(t).or_else(|| t.parse::<usize>().ok()).filter(|n| *n >= 1).map(|n| n - 1));
+            .or_else(|| rpdf_engine::print::position(t).or_else(|| t.parse::<usize>().ok()).filter(|n| *n >= 1).map(|n| n - 1));
         match page {
             Some(p) if p < self.page_count => {
                 self.go_to_page(p);

@@ -1,9 +1,9 @@
-use super::PdfCraftApp;
+use super::RpdfApp;
 
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::embed;
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// The app's part of [`eframe::App::raw_input_hook`], before egui reads the frame's input:
     /// the runtime hands over what it gathered since the last frame (the commands fired) and takes this frame's root values,
     /// command states and host. eframe calls the hook once per frame, before the first pass, so

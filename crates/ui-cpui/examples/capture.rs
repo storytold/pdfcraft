@@ -1,7 +1,7 @@
 //! Draws the shell without a window and writes what it sees as a PNG.
 //!
 //! ```text
-//! cargo run -p pdfcraft-ui-cpui --example capture -- <pdf|--sample> <out.png> [options]
+//! cargo run -p rpdf-ui-cpui --example capture -- <pdf|--sample> <out.png> [options]
 //! ```
 //!
 //! Options:
@@ -25,7 +25,7 @@
 //!   --type TEXT                       type TEXT into the focused input
 //!   --enter                           press Enter after typing
 //!
-//! The capture never touches the user's settings: it needs `PDFCRAFT_CPU_NO_SETTINGS` in the
+//! The capture never touches the user's settings: it needs `RPDF_CPU_NO_SETTINGS` in the
 //! environment.
 
 use std::path::PathBuf;
@@ -33,8 +33,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::{Context, Key, Offscreen, Rect, Theme};
-use pdfcraft_engine::Session;
-use pdfcraft_ui_cpui::{Layout, Panel, Shell, Tool, ZoomMode};
+use rpdf_engine::Session;
+use rpdf_ui_cpui::{Layout, Panel, Shell, Tool, ZoomMode};
 
 /// How long a step waits for the pages to be drawn.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -295,7 +295,7 @@ impl Driver {
             shell.go_to_page(page.saturating_sub(1));
         }
         if let Some(group) = options.group.as_deref() {
-            match pdfcraft_engine::catalog::TOOL_GROUPS.iter().find(|known| known.id == group) {
+            match rpdf_engine::catalog::TOOL_GROUPS.iter().find(|known| known.id == group) {
                 Some(known) => shell.open_tool_group(known.id),
                 None => eprintln!("no such group: {group}"),
             }
@@ -329,8 +329,8 @@ impl Driver {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::var_os("PDFCRAFT_CPU_NO_SETTINGS").is_none() {
-        return Err("set PDFCRAFT_CPU_NO_SETTINGS so the capture leaves the settings alone".into());
+    if std::env::var_os("RPDF_CPU_NO_SETTINGS").is_none() {
+        return Err("set RPDF_CPU_NO_SETTINGS so the capture leaves the settings alone".into());
     }
     let options = Options::parse(std::env::args().skip(1))?;
     let mut shell = Shell::new();

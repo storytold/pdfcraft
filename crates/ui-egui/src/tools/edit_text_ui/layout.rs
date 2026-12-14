@@ -6,8 +6,8 @@ use egui::{Color32, FontFamily, FontId};
 use super::{Arc, BTreeMap, LineEditor, Rect};
 
 /// The look shown for a paragraph: the family and weight guessed from its PDF font name.
-pub(super) fn source_look(base_font: &str, size: f64, color: [f64; 3], detected_bold: bool, detected_italic: bool) -> pdfcraft_engine::AddedText {
-    use pdfcraft_engine::FontFamily as F;
+pub(super) fn source_look(base_font: &str, size: f64, color: [f64; 3], detected_bold: bool, detected_italic: bool) -> rpdf_engine::AddedText {
+    use rpdf_engine::FontFamily as F;
     let name = base_font.to_ascii_lowercase();
     let family = if ["courier", "mono", "consolas", "menlo", "monaco", "lucida console"].iter().any(|s| name.contains(s)) {
         F::Courier
@@ -16,7 +16,7 @@ pub(super) fn source_look(base_font: &str, size: f64, color: [f64; 3], detected_
     } else {
         F::Helvetica
     };
-    pdfcraft_engine::AddedText {
+    rpdf_engine::AddedText {
         family,
         bold: detected_bold || ["bold", "black", "heavy", "semibold", "demi"].iter().any(|s| name.contains(s)),
         italic: detected_italic || ["italic", "oblique", "slanted"].iter().any(|s| name.contains(s)),
@@ -26,13 +26,13 @@ pub(super) fn source_look(base_font: &str, size: f64, color: [f64; 3], detected_
     }
 }
 
-pub(super) fn look_of(b: &pdfcraft_engine::TextBlock) -> pdfcraft_engine::AddedText {
+pub(super) fn look_of(b: &rpdf_engine::TextBlock) -> rpdf_engine::AddedText {
     source_look(&b.base_font, b.size, b.color, b.bold, b.italic)
 }
 
-pub(crate) fn editor_font(look: &pdfcraft_engine::AddedText, size: f32) -> FontId {
+pub(crate) fn editor_font(look: &rpdf_engine::AddedText, size: f32) -> FontId {
     let family = match (look.family, look.bold) {
-        (pdfcraft_engine::FontFamily::Courier, _) => FontFamily::Monospace,
+        (rpdf_engine::FontFamily::Courier, _) => FontFamily::Monospace,
         (_, true) => FontFamily::Name("semibold".into()),
         (_, false) => FontFamily::Proportional,
     };
@@ -81,12 +81,12 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
 /// Word-created PDFs often split one face into several subsets: each face chains the page's other
 /// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
 /// interface family's.
-pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
+pub(crate) fn source_faces(cx: &impl FacesCx, doc: &rpdf_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     // Each program's face key, its resource and its document-face key.
     let keys: Vec<(String, &str, String)> = programs
         .iter()
-        .map(|p| (pdfcraft_fonts::embedding::face_key(&p.face), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
+        .map(|p| (rpdf_fonts::embedding::face_key(&p.face), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
         .collect();
     let mut faces = BTreeMap::new();
     for (program, (face, resource, key)) in programs.iter().zip(&keys) {
@@ -254,9 +254,9 @@ pub(super) fn editor_galley(
         placed.pos.y = base_y - ascent;
         let free = (width - row.size.x).max(0.0);
         placed.pos.x = match own {
-            Some(pdfcraft_engine::TextAlign::Center) => free / 2.0,
-            Some(pdfcraft_engine::TextAlign::Right) => free,
-            Some(pdfcraft_engine::TextAlign::Left | pdfcraft_engine::TextAlign::Justify) => 0.0,
+            Some(rpdf_engine::TextAlign::Center) => free / 2.0,
+            Some(rpdf_engine::TextAlign::Right) => free,
+            Some(rpdf_engine::TextAlign::Left | rpdf_engine::TextAlign::Justify) => 0.0,
             None if centered => (width - row.size.x) / 2.0,
             None => (source_rect[0] - block.rect[0]) as f32 * scale,
         };
@@ -301,7 +301,7 @@ pub(super) fn editor_galley(
 /// its words. Within a word the stand-in's proportions are kept; spaces fill the gaps between
 /// words. A row with a character this can't place, or with boxes out of reading order, is left as
 /// laid out.
-fn place_on_source_words(g: &mut egui::Galley, block: &pdfcraft_engine::TextBlock, lines: &[pdfcraft_engine::TextLine], text: &str, scale: f32) {
+fn place_on_source_words(g: &mut egui::Galley, block: &rpdf_engine::TextBlock, lines: &[rpdf_engine::TextLine], text: &str, scale: f32) {
     let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
     let chars: Vec<char> = text.chars().collect();
     let x = |user: f64| ((user - block.rect[0]) * f64::from(scale)) as f32;

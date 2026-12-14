@@ -17,17 +17,17 @@ use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamTab, SharedRows};
 use craft::ui::table::Table;
-use pdfcraft_engine::optimize::{
+use rpdf_engine::optimize::{
     Compatibility, Compression, ImageSettings, MonoCompression, MonoSettings, Preset, QUALITIES, Settings, SpaceCategory, SpaceUse,
 };
-use pdfcraft_engine::optimizer::{OptimizeStage, Optimized};
-use pdfcraft_engine::{DocId, EditError, Hidden, OptimizeReport};
+use rpdf_engine::optimizer::{OptimizeStage, Optimized};
+use rpdf_engine::{DocId, EditError, Hidden, OptimizeReport};
 
 // PLAN: assumed `crate::JobCount` (pdf-print-ocr-w6), `crate::notices::{ProgressKey, ProgressNotice, set_progress, end_progress}` (pdf-chrome-w19),
 // `crate::dialogs::host::{open, open_over}(app, dialog[, parent])` (pdf-hub-w2) and the facade paths above (`craft::ui::patterns::form_dialogs`, `craft::ui::table`,
 // `craft::ui::display::Text::show`, `Table::show_items(..).response`).
 use super::job_count::JobCount;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
 /// The dialog's key; its answer is read back by [`pass`].
@@ -433,7 +433,7 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
 }
 
 /// Opens PDF Optimizer over the defaults.
-pub(crate) fn open_optimizer(app: &mut PdfCraftApp, ctx: &egui::Context) {
+pub(crate) fn open_optimizer(app: &mut RpdfApp, ctx: &egui::Context) {
     let dialog = HostedParamDialog::new(ctx, OPTIMIZE_KEY, OptimizeDraft::default().to_fields(), build_optimizer);
     crate::dialogs::host::open(app, dialog);
 }
@@ -530,12 +530,12 @@ fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>, pending: Arc<AtomicBool>) -> Para
 /// The Space Audit row, for a dialog that shows the audit among other rows (Properties ▸ Space Audit): reads the app's shared
 /// result each pass. It starts no measure, so a dialog may build it every pass; `properties.rs` runs `measure_space_audit`
 /// when Properties ▸ Space Audit opens and again after an edit.
-pub(crate) fn space_audit_param(app: &PdfCraftApp) -> Param {
+pub(crate) fn space_audit_param(app: &RpdfApp) -> Param {
     audit_row(app.space_audit.clone(), app.space_audit_pending.clone())
 }
 
 /// Opens the audit dialog: over the Optimizer when `from_optimizer`, so its values survive, else alone.
-pub(crate) fn open_space_audit(app: &mut PdfCraftApp, ctx: &egui::Context, from_optimizer: bool) {
+pub(crate) fn open_space_audit(app: &mut RpdfApp, ctx: &egui::Context, from_optimizer: bool) {
     app.measure_space_audit();
     let key = if from_optimizer { OPTIMIZER_AUDIT_KEY } else { SPACE_AUDIT_KEY };
     let (rows, pending) = (app.space_audit.clone(), app.space_audit_pending.clone());
@@ -551,7 +551,7 @@ pub(crate) fn open_space_audit(app: &mut PdfCraftApp, ctx: &egui::Context, from_
 
 /// The dialogs' side of a frame: applies the Optimizer's rules to its edits, opens the audit it asks for, runs the optimization it
 /// answers with, and takes in the measure's result.
-pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
+pub(crate) fn pass(app: &mut RpdfApp, ctx: &egui::Context) {
     let optimizer = dialog_id(OPTIMIZE_KEY);
     let mut audit = false;
     if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(optimizer) {
@@ -629,7 +629,7 @@ pub struct OptimizeRun {
 pub(crate) type OptimizeJobs = JobQueue<DocId, Result<Optimized, EditError>>;
 
 /// The queue of space audits, keyed by document and edit generation (a newer edit supersedes an older audit).
-pub(crate) type SpaceAuditJobs = JobQueue<(DocId, u64), Vec<pdfcraft_engine::optimize::SpaceUse>>;
+pub(crate) type SpaceAuditJobs = JobQueue<(DocId, u64), Vec<rpdf_engine::optimize::SpaceUse>>;
 
 /// The notice's text for a stage.
 fn stage_label(stage: OptimizeStage) -> String {
@@ -675,7 +675,7 @@ fn summary(r: &OptimizeReport) -> String {
     if parts.is_empty() { String::new() } else { format!("; {}", parts.join(", ")) }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Measure the active document's space use in the background. With no document the audit is empty.
     pub(crate) fn measure_space_audit(&mut self) {
         let Some((_, id)) = self.active_ids() else {
@@ -740,7 +740,7 @@ impl PdfCraftApp {
         let (count, shown) = (progress.clone(), stage.clone());
         self.optimize_jobs.submit(id, Priority::BACKGROUND, move |cancel| {
             #[cfg(not(target_arch = "wasm32"))]
-            pdfcraft_engine::optimize::give_way_to_other_programs();
+            rpdf_engine::optimize::give_way_to_other_programs();
             job.run(|now| {
                 *shown.lock().unwrap_or_else(PoisonError::into_inner) = now;
                 let (done, total) = stage_counts(now);
@@ -812,8 +812,8 @@ mod tests {
     #[test]
     fn cancelling_a_queued_optimization_stops_the_worker() {
         let jobs = Arc::new(craft::host::ManualJobs::new());
-        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
-        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "rpdf", name: "rpdf", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = RpdfApp::for_unit_tests_on(Arc::new(host));
         let ctx = egui::Context::default();
         app.open_bytes(&ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
         let (_, id) = app.active_ids().unwrap();
@@ -833,12 +833,11 @@ mod tests {
         let jobs = Arc::new(craft::host::ManualJobs::new());
         let host_jobs = jobs.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
-                let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" })
-                    .jobs(host_jobs.clone())
-                    .build();
-                let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+                let host =
+                    craft::host::Host::builder(craft::host::AppInfo { id: "rpdf", name: "rpdf", version: "0" }).jobs(host_jobs.clone()).build();
+                let mut app = RpdfApp::for_unit_tests_on(Arc::new(host));
                 app.set_option(&cc.egui_ctx, "language", "en").unwrap();
                 app.open_bytes(&egui::Context::default(), "notes.txt", None, b"hello".to_vec()).unwrap();
                 let (_, doc) = app.active_ids().unwrap();
@@ -849,7 +848,7 @@ mod tests {
         });
         // 1.5 s (kittest steps a quarter second): the bar has eased in.
         h.run_steps(6);
-        if let Ok(path) = std::env::var("PDFCRAFT_OPTIMIZE_PROGRESS_SHOT") {
+        if let Ok(path) = std::env::var("RPDF_OPTIMIZE_PROGRESS_SHOT") {
             h.render().unwrap().save(path).unwrap();
         }
         h.get_by_label_contains("Optimizing… image 4 of 10");

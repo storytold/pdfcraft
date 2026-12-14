@@ -1,8 +1,8 @@
 //! Decorative page shadows are app preferences, never PDF edits.
 
 use egui_kittest::{Harness, kittest::Queryable};
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::{PdfCraftSettings, import_json};
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::settings::{RpdfSettings, import_json};
 
 /// Whether some pixel of the viewport outside every page rectangle differs between the two frames:
 /// the shadow band round the pages.
@@ -46,7 +46,7 @@ fn checkbox_and_multiple_documents_do_not_edit_pdf_state() {
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "second.pdf", None, pdf()).unwrap();
     let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
-    h.state_mut().session.apply(ids[0], pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Keep existing edits".into() }).unwrap();
+    h.state_mut().session.apply(ids[0], rpdf_engine::Edit::SetInfo { key: "Title".into(), value: "Keep existing edits".into() }).unwrap();
     assert!(h.state().session.get(ids[0]).unwrap().dirty);
     assert!(h.state().session.get(ids[0]).unwrap().can_undo().is_some());
     let saved: Vec<_> = ids.iter().map(|id| h.state_mut().session.save_bytes(*id).unwrap()).collect();
@@ -140,7 +140,7 @@ fn rendered_page_content_is_identical_with_and_without_decoration() {
         }
     }
     assert_ne!(enabled.as_raw(), disabled.as_raw(), "the decoration really changes the image");
-    if let Ok(directory) = std::env::var("PDFCRAFT_SHADOW_SCREENSHOTS") {
+    if let Ok(directory) = std::env::var("RPDF_SHADOW_SCREENSHOTS") {
         enabled.save(format!("{directory}/page-shadows-enabled.png")).unwrap();
         disabled.save(format!("{directory}/page-shadows-disabled.png")).unwrap();
     }
@@ -149,8 +149,8 @@ fn rendered_page_content_is_identical_with_and_without_decoration() {
 /// Step until the pixels outside the viewport (the Pages sidebar) have not changed for a while. The
 /// sidebar fills its thumbnails in on its own schedule and `render_pending` does not cover them: a
 /// thumbnail that arrived between the two renders made them differ outside the pages.
-fn settle_sidebar(h: &mut Harness<'static, PdfCraftApp>) {
-    let outside = |h: &mut Harness<'static, PdfCraftApp>| {
+fn settle_sidebar(h: &mut Harness<'static, RpdfApp>) {
+    let outside = |h: &mut Harness<'static, RpdfApp>| {
         let viewport = h.state().views[0].viewport_rect();
         let image = h.render().unwrap();
         let (left, right) = (viewport.left().floor() as u32, viewport.right().ceil() as u32);
@@ -175,7 +175,7 @@ fn settle_sidebar(h: &mut Harness<'static, PdfCraftApp>) {
     }
 }
 
-fn harness(theme: &str) -> Harness<'static, PdfCraftApp> {
+fn harness(theme: &str) -> Harness<'static, RpdfApp> {
     let theme = theme.to_string();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         install_runtime(&cc.egui_ctx);
@@ -227,10 +227,10 @@ fn pdf() -> Vec<u8> {
 #[test]
 fn page_shadow_preference_round_trips_and_ignores_invalid_settings() {
     let mut app = new_app();
-    let enabled = |app: &PdfCraftApp| app.settings_snapshot().behavior.show_page_edge_shadows;
-    let restore_json = |app: &mut PdfCraftApp, json: &str| app.apply_settings(&import_json(json).0);
+    let enabled = |app: &RpdfApp| app.settings_snapshot().behavior.show_page_edge_shadows;
+    let restore_json = |app: &mut RpdfApp, json: &str| app.apply_settings(&import_json(json).0);
     assert_eq!(enabled(&app), Some(true));
-    app.apply_settings(&PdfCraftSettings::default());
+    app.apply_settings(&RpdfSettings::default());
     assert_eq!(enabled(&app), Some(true));
     for value in [false, true] {
         app.set_option(&egui::Context::default(), "show_page_edge_shadows", if value { "true" } else { "false" }).unwrap();
@@ -256,7 +256,7 @@ trait AppHarness {
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String>;
 }
 
-impl AppHarness for egui_kittest::Harness<'_, pdfcraft_ui_egui::PdfCraftApp> {
+impl AppHarness for egui_kittest::Harness<'_, rpdf_ui_egui::RpdfApp> {
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), String> {
         let ctx = self.ctx.clone();
         self.state_mut().set_option(&ctx, key, value)
@@ -266,6 +266,6 @@ impl AppHarness for egui_kittest::Harness<'_, pdfcraft_ui_egui::PdfCraftApp> {
 /// Installs the framework runtime on a harness context, as `tests/it/support`'s `install_runtime` (L-227).
 fn install_runtime(ctx: &egui::Context) {
     let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), std::sync::Arc::new(craft::window::system::NoWindows));
-    craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN))
+    craft::ui::shell::embed::install(ctx, spec, &rpdf_ui_egui::fonts::ui_fonts(rpdf_ui_egui::i18n::Lang::EN))
         .expect("the runtime installs on a fresh context");
 }

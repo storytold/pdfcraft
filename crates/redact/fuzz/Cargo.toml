@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-redact-fuzz"
+name = "rpdf-redact-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -8,14 +8,14 @@ license = "MIT OR Apache-2.0"
 [package.metadata]
 cargo-fuzz = true
 
-# Detached from the PdfCraft workspace: run with `cargo +nightly fuzz run apply`
+# Detached from the rpdf workspace: run with `cargo +nightly fuzz run apply`
 # from crates/redact/.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-pdfcraft-cos = { path = "../../cos" }
-pdfcraft-redact = { path = ".." }
+rpdf-cos = { path = "../../cos" }
+rpdf-redact = { path = ".." }
 
 [[bin]]
 name = "apply"

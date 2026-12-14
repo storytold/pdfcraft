@@ -1,6 +1,6 @@
 //! `ocr_models`: list the OCR model add-ons found under a folder or the default roots.
 
-use pdfcraft_engine::ocr::addons::{DiscoveryNote, OcrModel, VerifyBudget, default_roots, discover_ocr_models_within};
+use rpdf_engine::ocr::addons::{DiscoveryNote, OcrModel, VerifyBudget, default_roots, discover_ocr_models_within};
 
 use std::path::PathBuf;
 
@@ -47,7 +47,7 @@ impl Automation {
         }))
     }
 
-    /// Each root resolved as a `folder` argument is, so a relative one (from `PDFCRAFT_MODELS`)
+    /// Each root resolved as a `folder` argument is, so a relative one (from `RPDF_MODELS`)
     /// is read inside the automation root rather than the working folder; refused ones are
     /// counted, not named.
     fn resolve_roots(&self, roots: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
@@ -102,12 +102,12 @@ mod tests {
     /// default root outside it is counted, not named.
     #[test]
     fn relative_default_roots_are_read_inside_the_automation_root() {
-        let base = std::env::temp_dir().join(format!("pdfcraft-ocr-models-roots-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("rpdf-ocr-models-roots-{}", std::process::id()));
         let (dir, outside) = (base.join("in"), base.join("out"));
         let addon = dir.join("rel-addons-root").join("one");
         std::fs::create_dir_all(&addon).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(addon.join("pdfcraft-ocr-model.txt"), "name = one\nengine = ocrs\n").unwrap();
+        std::fs::write(addon.join("rpdf-ocr-model.txt"), "name = one\nengine = ocrs\n").unwrap();
         let a = Automation::new().with_root(&dir).unwrap();
         let defaults = vec![PathBuf::from("rel-addons-root"), outside.clone(), PathBuf::from("no-such-root")];
         let out = a.ocr_models_with(&Args(&json!({})), defaults).unwrap();

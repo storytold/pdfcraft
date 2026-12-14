@@ -4,9 +4,9 @@
 set -eu
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 readonly dir
-target="$dir/pdfcraft-bin"
+target="$dir/rpdf-bin"
 readonly target
-profile_root="${XDG_DATA_HOME:-$HOME/.local/share}/ai.storyteller.pdfcraft.nightly"
+profile_root="${XDG_DATA_HOME:-$HOME/.local/share}/ai.storyteller.rpdf.nightly"
 readonly profile_root
 case "${1-}" in
   # The ArtCraft Launcher passes its own profile and per-install root; the app validates the pair.

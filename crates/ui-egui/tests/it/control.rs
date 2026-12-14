@@ -11,9 +11,9 @@ use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
-use pdfcraft_ui_egui::settings::import_json;
-use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
+use rpdf_render::{PageRenderer, RenderRequest, RequestKind};
+use rpdf_ui_egui::settings::import_json;
+use rpdf_ui_egui::{AppServices, RpdfApp};
 use serde_json::{Value, json};
 
 /// Where a test sends its requests: the other end is attached to the app with `attach_control`.
@@ -24,7 +24,7 @@ pub(crate) type Reply = Result<Value, String>;
 
 /// The app's identity for a test host.
 pub(crate) fn info() -> AppInfo {
-    AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }
+    AppInfo { id: "rpdf", name: "rpdf", version: "test" }
 }
 
 /// The services a test gives the app: no wake-ups, no autosave folder, the real GitHub check source,
@@ -46,23 +46,23 @@ pub(crate) fn services_asking(update_source: Option<craft::update::updater::Chec
 }
 
 /// An app on `host`.
-pub(crate) fn app_on(host: Host) -> PdfCraftApp {
-    PdfCraftApp::with_host(Arc::new(host), services())
+pub(crate) fn app_on(host: Host) -> RpdfApp {
+    RpdfApp::with_host(Arc::new(host), services())
 }
 
 /// An app on the default host: threads run its jobs and every picker answers Cancelled.
-pub(crate) fn new_app() -> PdfCraftApp {
-    app_on(Host::builder(info()).i18n(pdfcraft_ui_egui::i18n::host_catalogs()).build())
+pub(crate) fn new_app() -> RpdfApp {
+    app_on(Host::builder(info()).i18n(rpdf_ui_egui::i18n::host_catalogs()).build())
 }
 
 /// An app whose pickers answer from `files`.
-pub(crate) fn app_with_files(files: Arc<ScriptedFiles>) -> PdfCraftApp {
+pub(crate) fn app_with_files(files: Arc<ScriptedFiles>) -> RpdfApp {
     app_on(Host::builder(info()).files(files).build())
 }
 
 /// An app whose background jobs wait until the test runs them (`jobs.run_all()`), so a request that
 /// starts one is answered `pending` until then.
-pub(crate) fn app_with_manual_jobs() -> (PdfCraftApp, Arc<ManualJobs>) {
+pub(crate) fn app_with_manual_jobs() -> (RpdfApp, Arc<ManualJobs>) {
     let jobs = Arc::new(ManualJobs::new());
     (app_on(Host::builder(info()).jobs(jobs.clone()).build()), jobs)
 }
@@ -81,7 +81,7 @@ pub(crate) fn answer(rx: &Receiver<ControlResponse>) -> Reply {
 }
 
 /// The text each page shows, in order, as the app's session holds it.
-fn page_texts(app: &PdfCraftApp) -> Vec<String> {
+fn page_texts(app: &RpdfApp) -> Vec<String> {
     let doc = app.session.get(app.views[0].id).unwrap();
     let mut r = PageRenderer::new(doc.bytes.clone(), Default::default());
     (0..r.page_count())
@@ -117,26 +117,26 @@ fn fixture(n: usize) -> Vec<u8> {
     out
 }
 
-fn harness() -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness() -> (Harness<'static, RpdfApp>, ControlClient) {
     harness_pages(5)
 }
 
-fn harness_pages(pages: usize) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_pages(pages: usize) -> (Harness<'static, RpdfApp>, ControlClient) {
     harness_pages_at(pages, 1400.0, 1.0)
 }
 
-fn harness_pages_at(pages: usize, width: f32, scale: f32) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_pages_at(pages: usize, width: f32, scale: f32) -> (Harness<'static, RpdfApp>, ControlClient) {
     harness_on(new_app(), pages, width, scale)
 }
 
 /// `harness_pages` on a file service that answers from `files`.
-fn harness_with_files(pages: usize, files: Arc<ScriptedFiles>) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_with_files(pages: usize, files: Arc<ScriptedFiles>) -> (Harness<'static, RpdfApp>, ControlClient) {
     harness_on(app_with_files(files), pages, 1400.0, 1.0)
 }
 
 /// `app` with a `pages`-page document open, in a window `width` wide at `scale`, and the control
 /// channel attached.
-fn harness_on(app: PdfCraftApp, pages: usize, width: f32, scale: f32) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_on(app: RpdfApp, pages: usize, width: f32, scale: f32) -> (Harness<'static, RpdfApp>, ControlClient) {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).with_pixels_per_point(scale).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -156,7 +156,7 @@ fn harness_on(app: PdfCraftApp, pages: usize, width: f32, scale: f32) -> (Harnes
 }
 
 /// Send a request and run frames until it is answered.
-pub(crate) fn call(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, params: Value) -> Reply {
+pub(crate) fn call(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, method: &str, params: Value) -> Reply {
     let rx = send(c, method, params);
     let mut response = None;
     let answered = crate::support::step_until(h, |_| {
@@ -174,14 +174,14 @@ fn reply(response: &ControlResponse) -> Reply {
     if response["ok"] == true { Ok(response["result"].clone()) } else { Err(response["error"].as_str().unwrap_or_default().to_owned()) }
 }
 
-pub(crate) fn ok(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, method: &str, params: Value) -> Value {
+pub(crate) fn ok(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, method: &str, params: Value) -> Value {
     call(h, c, method, params).unwrap_or_else(|e| panic!("{method}: {e}"))
 }
 
 /// A pointer click at the centre of a widget `ui.inspect` returned, as a user clicks it. The mode
 /// tabs and combo boxes react to a pointer press, not to the accessibility click that `ui.click`
 /// sends for a `label` or `id`.
-fn click_center(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, widget: &Value) {
+fn click_center(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, widget: &Value) {
     let rect = &widget["rect"];
     let x = (rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap()) / 2.0;
     let y = (rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap()) / 2.0;
@@ -190,14 +190,14 @@ fn click_center(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, widget
 }
 
 /// Clicks the mode tab labelled `label` with the pointer.
-fn click_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &str) {
+fn click_tab(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, label: &str) {
     let tab = ok(h, c, "ui.inspect", json!({ "query": label, "role": "Tab" }));
     click_center(h, c, &tab["widgets"][0]);
 }
 
 /// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a
 /// user does: the list lays out only the rows in view, so an option further down has no widget yet.
-fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn scroll_list_to(h: &mut Harness<'static, RpdfApp>, label: &str) {
     use egui::accesskit::Role;
     for _ in 0..40 {
         let shown = h.query_all_by_role_and_label(Role::ListBoxOption, label).next().map(|option| option.scroll_to_me()).is_some();
@@ -220,7 +220,7 @@ fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
 }
 
 /// One wheel step of `dy` points over the middle of `area`.
-fn wheel_over(h: &mut Harness<'static, PdfCraftApp>, area: egui::Rect, dy: f32) {
+fn wheel_over(h: &mut Harness<'static, RpdfApp>, area: egui::Rect, dy: f32) {
     h.event(egui::Event::PointerMoved(area.center()));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -235,9 +235,9 @@ fn wheel_over(h: &mut Harness<'static, PdfCraftApp>, area: egui::Rect, dy: f32) 
 /// Scrolls the open window's table from its top with the mouse wheel until a widget reads `label`,
 /// as a user does: the table lays out only the rows in view, so a row further down has no widget
 /// yet. Text outside the table (the title, the buttons) is found without scrolling.
-fn scroll_table_to(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &str) {
+fn scroll_table_to(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, label: &str) {
     use egui::accesskit::Role;
-    let shown = |h: &mut Harness<'static, PdfCraftApp>| ok(h, c, "ui.inspect", json!({ "query": label }))["count"].as_u64().unwrap_or(0) > 0;
+    let shown = |h: &mut Harness<'static, RpdfApp>| ok(h, c, "ui.inspect", json!({ "query": label }))["count"].as_u64().unwrap_or(0) > 0;
     if shown(h) {
         return;
     }
@@ -256,7 +256,7 @@ fn scroll_table_to(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, lab
 /// Presses `from`, moves through `steps` points to `to` and releases, the way `ui.drag` did: a
 /// click that holds, moves, then releases. `modifiers` are held for the whole gesture and `button`
 /// is `"left"`, `"secondary"` or `"middle"`.
-fn drag(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, from: Value, to: Value, steps: usize, modifiers: &[&str], button: &str) {
+fn drag(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, from: Value, to: Value, steps: usize, modifiers: &[&str], button: &str) {
     let modifiers_held = |names: &[&str]| -> Value { Value::Object(names.iter().map(|name| ((*name).to_owned(), Value::Bool(true))).collect()) };
     let held = modifiers_held(modifiers);
     ok(h, c, "ui.click", json!({"x": from[0], "y": from[1], "hold": true, "button": button, "modifiers": held}));
@@ -278,13 +278,13 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, from: Value, t
 /// opens a modal. `ui.set` answers in the input pass, and a font change discards the pass that
 /// applies it, so the modal's labels are not in the accessibility tree until those frames have
 /// been laid out.
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, RpdfApp>) {
     h.run_steps(3);
 }
 
 /// Sends a request and runs the host's held-back jobs with each frame until it is answered, for a
 /// request whose answer waits on a job.
-fn call_running(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, jobs: &ManualJobs, method: &str, params: Value) -> Reply {
+fn call_running(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, jobs: &ManualJobs, method: &str, params: Value) -> Reply {
     let rx = send(c, method, params);
     for _ in 0..30 {
         jobs.run_all();
@@ -298,7 +298,7 @@ fn call_running(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, jobs: 
 
 /// Runs the jobs the host holds back (`ManualJobs`) and the frames that apply their results; a job
 /// that starts another is run by the next round.
-fn run_jobs(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
+fn run_jobs(h: &mut Harness<'static, RpdfApp>, jobs: &ManualJobs) {
     for _ in 0..4 {
         jobs.run_all();
         h.step();
@@ -327,7 +327,7 @@ fn comment_pin_is_reported_and_persistent() {
 }
 
 /// What `ui.state` reports at `path`.
-fn reported(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, path: &[&str]) -> Value {
+fn reported(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, path: &[&str]) -> Value {
     path.iter().fold(ok(h, c, "ui.state", json!({})), |value, key| value[*key].clone())
 }
 
@@ -406,7 +406,7 @@ fn control_text_focus_retains_text_undo_ownership() {
     let (mut h, c) = harness_pages(2);
     let ctx_h = h.ctx.clone();
     h.state_mut()
-        .apply_edit(&ctx_h, pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Target".into(), page: 0, left: None, top: None });
+        .apply_edit(&ctx_h, rpdf_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Target".into(), page: 0, left: None, top: None });
     ok(&mut h, &c, "ui.command", json!({"id": "page.insert_blank"}));
     ok(&mut h, &c, "ui.set", json!({"key": "panel", "value": "bookmarks"}));
     let widgets = ok(&mut h, &c, "ui.inspect", json!({"query": "Search", "role": "TextInput"}));
@@ -420,16 +420,16 @@ fn control_text_focus_retains_text_undo_ownership() {
 }
 
 /// What the Bookmarks panel's Search field holds, as the access tree reports it.
-fn search_text(h: &Harness<'static, PdfCraftApp>) -> String {
+fn search_text(h: &Harness<'static, RpdfApp>) -> String {
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search").value().unwrap_or_default()
 }
 
 /// Whether the command palette is on screen: its command rows are list-box options in the access tree.
-fn palette_on_screen(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn palette_on_screen(h: &Harness<'static, RpdfApp>) -> bool {
     h.query_all_by_role(egui::accesskit::Role::ListBoxOption).next().is_some()
 }
 
-fn close_requested(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn close_requested(h: &Harness<'static, RpdfApp>) -> bool {
     h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close)))
 }
 
@@ -463,8 +463,7 @@ fn bookmark_titles_can_be_searched_over_control() {
     let (mut h, c) = harness();
     for (index, title, page) in [(0, "Background", 0), (1, "Target chapter", 3)] {
         let ctx_h = h.ctx.clone();
-        h.state_mut()
-            .apply_edit(&ctx_h, pdfcraft_engine::Edit::AddBookmark { parent: vec![], index, title: title.into(), page, left: None, top: None });
+        h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::AddBookmark { parent: vec![], index, title: title.into(), page, left: None, top: None });
     }
     ok(&mut h, &c, "ui.set", json!({ "key": "panel", "value": "bookmarks" }));
     h.run_steps(3);
@@ -479,7 +478,7 @@ fn bookmark_titles_can_be_searched_over_control() {
     assert!(h.query_by_label("Background").is_none());
     ok(&mut h, &c, "ui.click", json!({ "label": "Target chapter" }));
     assert_eq!(h.state().views[0].current(), 3);
-    if let Ok(dir) = std::env::var("PDFCRAFT_BOOKMARK_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_BOOKMARK_SHOTS") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/control-filtered-bookmarks.png")).unwrap();
     }
@@ -487,7 +486,7 @@ fn bookmark_titles_can_be_searched_over_control() {
     assert_eq!(search_text(&h), "", "Clear empties the Search field");
     h.get_by_label("Background");
     h.get_by_label("Target chapter");
-    if let Ok(dir) = std::env::var("PDFCRAFT_BOOKMARK_SHOTS") {
+    if let Ok(dir) = std::env::var("RPDF_BOOKMARK_SHOTS") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/control-cleared-bookmarks.png")).unwrap();
     }
@@ -497,7 +496,7 @@ fn bookmark_titles_can_be_searched_over_control() {
 fn theme_commands_and_options_report_preference_and_effective_colours() {
     let (mut h, c) = harness();
     // The desktop reports its scheme as the windowing integration does: the raw field and an event.
-    let desktop = |h: &mut Harness<'static, PdfCraftApp>, theme: egui::Theme| {
+    let desktop = |h: &mut Harness<'static, RpdfApp>, theme: egui::Theme| {
         h.input_mut().system_theme = Some(theme);
         h.input_mut().events.push(egui::Event::SystemTheme(theme));
     };
@@ -548,10 +547,10 @@ fn language_switch_preserves_document_and_command_ids() {
     if crate::support::skip_without_catalogs("language_switch_preserves_document_and_command_ids") {
         return;
     }
-    use pdfcraft_ui_egui::i18n;
+    use rpdf_ui_egui::i18n;
     let (mut h, c) = harness();
     let doc = h.state().views[0].id;
-    h.state_mut().session.apply(doc, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    h.state_mut().session.apply(doc, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     let documents = ok(&mut h, &c, "ui.state", json!({}))["documents"].clone();
     assert_eq!(documents[0]["dirty"], true);
     let commands = ok(&mut h, &c, "ui.commands", json!({}));
@@ -587,7 +586,7 @@ fn language_switch_preserves_document_and_command_ids() {
 }
 
 #[cfg(target_os = "linux")]
-fn start_autoscroll(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> egui::Pos2 {
+fn start_autoscroll(h: &mut Harness<'static, RpdfApp>, c: &ControlClient) -> egui::Pos2 {
     let p = h.state().views[0].viewport_rect().center();
     ok(h, c, "ui.click", json!({ "x": p.x, "y": p.y, "button": "middle" }));
     assert!(h.state().views[0].auto_scrolling());
@@ -605,7 +604,7 @@ struct CanvasPosition {
 
 #[cfg(target_os = "linux")]
 impl CanvasPosition {
-    fn new(h: &Harness<'static, PdfCraftApp>) -> Self {
+    fn new(h: &Harness<'static, RpdfApp>) -> Self {
         let grid = h.state().views[0].organize.then(|| {
             let first = h.get_by_label("Page 1").rect().top();
             let (page, next_row) = Self::grid_cells(h).into_iter().find(|(_, top)| *top > first + 1.0).expect("a second grid row");
@@ -614,7 +613,7 @@ impl CanvasPosition {
         Self { grid }
     }
 
-    fn grid_cells(h: &Harness<'static, PdfCraftApp>) -> Vec<(usize, f32)> {
+    fn grid_cells(h: &Harness<'static, RpdfApp>) -> Vec<(usize, f32)> {
         use egui_kittest::kittest::NodeT;
         let mut cells: Vec<_> = h
             .query_all_by_label_contains("Page ")
@@ -627,7 +626,7 @@ impl CanvasPosition {
         cells
     }
 
-    fn top(&self, h: &Harness<'static, PdfCraftApp>) -> f32 {
+    fn top(&self, h: &Harness<'static, RpdfApp>) -> f32 {
         match self.grid {
             Some((columns, row_pitch)) => {
                 let (page, top) = Self::grid_cells(h).into_iter().next().expect("a rendered grid cell");
@@ -683,7 +682,7 @@ fn moving_before_middle_button_release_keeps_scrolling_without_starting_page_too
     h.state_mut().views[0].go_to_page(0);
     h.run_steps(2);
     // A middle drag must not also draw with a selected tool (egui accepts any drag button).
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Crop;
+    h.state_mut().quick_tool = rpdf_ui_egui::QuickTool::Crop;
     let p = h.state().views[0].viewport_rect().center();
     let top = h.state().views[0].page_screen_rect(0).unwrap().top();
     drag(&mut h, &c, json!([p.x, p.y]), json!([p.x, p.y + 60.0]), 12, &[], "middle");
@@ -741,8 +740,8 @@ fn autoscroll_uses_elapsed_frame_time_and_preserves_fractional_motion_in_both_vi
             h.run_steps(3);
             assert_eq!(h.ctx.pixels_per_point(), scale);
             let position = CanvasPosition::new(&h);
-            let top = |h: &Harness<'static, PdfCraftApp>| position.top(h);
-            let step = |h: &mut Harness<'static, PdfCraftApp>| {
+            let top = |h: &Harness<'static, RpdfApp>| position.top(h);
+            let step = |h: &mut Harness<'static, RpdfApp>| {
                 // Deliberately differ from the harness's predicted frame interval: scrolling
                 // must follow the elapsed time rather than the display's predicted rate.
                 h.input_mut().time = Some(h.ctx.input(|i| i.time) + 1.0 / f64::from(frames));
@@ -896,7 +895,7 @@ fn middle_button_pans_while_held_outside_linux() {
     h.run_steps(3);
     h.state_mut().views[0].go_to_page(1);
     h.run_steps(2);
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Crop;
+    h.state_mut().quick_tool = rpdf_ui_egui::QuickTool::Crop;
     let p = h.state().views[0].viewport_rect().center();
     let top = h.state().views[0].page_screen_rect(1).unwrap().top();
     // Both axes span a real crop, so misrouting cannot pass as an undersized selection.
@@ -1045,7 +1044,7 @@ fn ukrainian_preferences_and_search_keep_command_ids() {
     }
     ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "none" }));
     let ctx_h = h.ctx.clone();
-    assert!(!h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    assert!(!h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
     // Direct test-side edits queue a notice; let the UI publish it before querying ui.state.
     settle(&mut h);
     let state = ok(&mut h, &c, "ui.state", json!({}));
@@ -1073,8 +1072,8 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     // Titles and rows carry their mnemonic ("編集(E)", "環境設定(P)…"), so match by the start of
     // the label.
     let (menu, preferences) = if h.ctx.os() == egui::os::OperatingSystem::Mac {
-        let ja = pdfcraft_ui_egui::i18n::Lang::from_code("ja").unwrap();
-        ("PdfCraft", pdfcraft_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
+        let ja = rpdf_ui_egui::i18n::Lang::from_code("ja").unwrap();
+        ("rpdf", rpdf_ui_egui::i18n::tr(ja, "Settings…").trim_end_matches('…'))
     } else {
         ("編集", "環境設定")
     };
@@ -1087,9 +1086,9 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     h.run_steps(2);
     h.get_by(menu_row(preferences)).click();
     h.run_steps(2);
-    let chinese: Vec<_> = pdfcraft_fonts::ui_chinese_fonts().iter().map(|face| face.name()).collect();
+    let chinese: Vec<_> = rpdf_fonts::ui_chinese_fonts().iter().map(|face| face.name()).collect();
     let mut switches = vec![("日本語", "English", "en"), ("English", "Українська", "uk")];
-    if !chinese.is_empty() && pdfcraft_ui_egui::i18n::Lang::from_code("zh-hans").is_some() {
+    if !chinese.is_empty() && rpdf_ui_egui::i18n::Lang::from_code("zh-hans").is_some() {
         switches.extend([("Українська", "简体中文", "zh-hans"), ("简体中文", "日本語", "ja")]);
     } else {
         switches.push(("Українська", "日本語", "ja"));
@@ -1118,7 +1117,7 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
 
     ok(&mut h, &c, "ui.command", json!({ "id": "help.shortcuts" }));
-    let expect_shown = |h: &mut Harness<'static, PdfCraftApp>, label: &str| {
+    let expect_shown = |h: &mut Harness<'static, RpdfApp>, label: &str| {
         scroll_table_to(h, &c, label);
         let found = ok(h, &c, "ui.inspect", json!({ "query": label }));
         assert!(found["count"].as_u64().unwrap() > 0, "{label}: {found}");
@@ -1182,7 +1181,7 @@ fn japanese_dialogs_errors_and_custom_action_names() {
     }
     ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "none"}));
     let ctx_h = h.ctx.clone();
-    assert!(!h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    assert!(!h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
     // Direct test-side edits queue a notice; let the UI publish it before querying ui.state.
     settle(&mut h);
     let state = ok(&mut h, &c, "ui.state", json!({}));
@@ -1190,7 +1189,7 @@ fn japanese_dialogs_errors_and_custom_action_names() {
     assert_eq!(state["notice"], "操作「ページを削除」に失敗しました: a document must keep at least one page");
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["name"], "doc.pdf");
 
-    h.state_mut().custom_actions.push(pdfcraft_engine::actions::Action {
+    h.state_mut().custom_actions.push(rpdf_engine::actions::Action {
         name: "Save".to_string(),
         description: "Print".to_string(),
         steps: Vec::new(),
@@ -1238,7 +1237,7 @@ fn simplified_chinese_signature_prompts_and_errors_keep_document_state() {
     assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "输入文本").is_none(), "Draw replaces the translated type field");
     ok(&mut h, &c, "ui.click", json!({"label": "取消"}));
     let ctx_h = h.ctx.clone();
-    assert!(!h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    assert!(!h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
     // Direct test-side edits queue a notice; let the UI publish it before querying ui.state.
     settle(&mut h);
     let state = ok(&mut h, &c, "ui.state", json!({}));
@@ -1299,7 +1298,7 @@ fn ctrl_dragging_a_thumbnail_through_the_control_channel_copies_the_page() {
     ok(&mut h, &c, "ui.set", json!({ "key": "tool", "value": "organize" }));
     h.run_steps(3);
     // The grid cell of a page: the node labelled exactly "Page N" (the checkbox says "Select page N").
-    let cell = |h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, page: usize| -> [f64; 4] {
+    let cell = |h: &mut Harness<'static, RpdfApp>, c: &ControlClient, page: usize| -> [f64; 4] {
         let nodes = ok(h, c, "ui.inspect", json!({ "query": &format!("page {page}") }));
         let want = format!("Page {page}");
         let r = nodes["widgets"]
@@ -1430,7 +1429,7 @@ fn control_default_workspace_and_session_override() {
 
 #[test]
 fn measurement_tools_draw_live_calibrate_save_and_export() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-measure-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-measure-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let csv = dir.join("measurements.csv");
     // The CSV's Save pick is the only picker the test meets; the script answers it.
@@ -1441,14 +1440,14 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
     h.run_steps(3);
     h.state_mut().views[0].session.measure.drawing_points = 10.0;
-    h.state_mut().views[0].session.measure.page_unit = Some(pdfcraft_engine::measure::PageUnit::Pt);
+    h.state_mut().views[0].session.measure.page_unit = Some(rpdf_engine::measure::PageUnit::Pt);
     h.state_mut().views[0].session.measure.real_distance = 1.0;
     h.state_mut().views[0].session.measure.unit = "m".into();
     h.get_by_label("Apply scale").click_accesskit();
     h.run_steps(3);
     let scale = h.state().session.get(doc).unwrap().measurement_scale(0, [20.0, 20.0]).unwrap();
     assert!((scale.x - 0.1).abs() < 1e-10);
-    let click = |h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, x: f32, y: f32| {
+    let click = |h: &mut Harness<'static, RpdfApp>, c: &ControlClient, x: f32, y: f32| {
         let r = h.state().views[0].page_screen_rect(0).unwrap();
         ok(h, c, "ui.click", json!({"x":r.left()+x*r.width()/200.0,"y":r.top()+y*r.height()/300.0}));
         h.run_steps(2);
@@ -1495,7 +1494,7 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
 fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     // #2752: a plan drawn at 1:50 is "1 mm = 50 mm". The page side of the scale was fixed in
     // points, so this stored 1 pt = 50 mm, 72 / 25.4 = 2.835 times too big.
-    use pdfcraft_engine::measure::{self, Kind};
+    use rpdf_engine::measure::{self, Kind};
     let (mut h, c) = harness_pages(1);
     let doc = h.state().views[0].id;
     h.set_option("zoom", "100").unwrap();
@@ -1507,7 +1506,7 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     h.run_steps(3);
     let mm = 72.0 / 25.4;
     let line = [[20.0, 30.0], [20.0 + 10.0 * mm, 30.0]];
-    let stored = |h: &Harness<'static, PdfCraftApp>| {
+    let stored = |h: &Harness<'static, RpdfApp>| {
         let scale = h.state().session.get(doc).unwrap().measurement_scale(0, line[0]).unwrap();
         (measure::reading(Kind::Distance, &line, &scale).unwrap().value, scale.ratio)
     };
@@ -1536,7 +1535,7 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
 
 #[test]
 fn a_plan_scale_picked_or_typed_applies_at_once() {
-    use pdfcraft_engine::measure::{self, Kind};
+    use rpdf_engine::measure::{self, Kind};
     let (mut h, c) = harness_pages(1);
     let doc = h.state().views[0].id;
     ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
@@ -1545,7 +1544,7 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     h.run_steps(2);
     // 60 mm of paper.
     let line = [[20.0, 20.0], [20.0 + 60.0 / 25.4 * 72.0, 20.0]];
-    let read = |h: &Harness<'static, PdfCraftApp>| {
+    let read = |h: &Harness<'static, RpdfApp>| {
         let scale = h.state().session.get(doc).unwrap().measurement_scale(0, line[0]).unwrap();
         (measure::reading(Kind::Distance, &line, &scale).unwrap().label, scale.ratio)
     };
@@ -1556,7 +1555,7 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     h.run_steps(3);
     assert_eq!(read(&h), ("12.00 m".to_string(), "1 mm = 0.2 m".to_string()));
     // Typed, in the other notations; leaving the field applies.
-    fn field<'a>(h: &'a Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'a> {
+    fn field<'a>(h: &'a Harness<'static, RpdfApp>) -> egui_kittest::Node<'a> {
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale")
     }
     for (typed, label) in [("1/50", "3.00 m"), ("1:100", "6.00 m")] {
@@ -1587,7 +1586,7 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
 }
 
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
-fn dock(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> Value {
+fn dock(h: &mut Harness<'static, RpdfApp>, c: &ControlClient) -> Value {
     ok(h, c, "ui.panel", json!({"panel": "side"}))["side_panels"].clone()
 }
 
@@ -1725,7 +1724,7 @@ fn malformed_panel_settings_preserve_other_preferences() {
         h.run_steps(3);
         assert_eq!(dock(&mut h, &c), default_dock, "{json}");
         let saved = h.state().settings_snapshot();
-        assert_eq!(saved.layout.default_mode, Some(pdfcraft_ui_egui::Mode::Edit), "{json}");
+        assert_eq!(saved.layout.default_mode, Some(rpdf_ui_egui::Mode::Edit), "{json}");
         assert_eq!(saved.behavior.flatten_fill_sign, Some(true), "{json}");
     }
 }
@@ -1747,13 +1746,13 @@ fn rail_opens_a_panel_then_closes_the_open_one() {
 #[test]
 fn control_quit_retains_inactive_fill_sign_typing_after_cancel() {
     let (mut h, c) = harness();
-    h.state_mut().views[0].session.fill_text = Some(pdfcraft_ui_egui::fill_sign::TypeBox {
+    h.state_mut().views[0].session.fill_text = Some(rpdf_ui_egui::fill_sign::TypeBox {
         page: 0,
         at: [40.0, 200.0],
         text: "Unsaved signature note".into(),
         size: 10.0,
         color: [0.0; 3],
-        border: pdfcraft_ui_egui::fill_sign::TextBorder::NONE,
+        border: rpdf_ui_egui::fill_sign::TextBorder::NONE,
         focus: false,
     });
     h.state_mut().active = None;
@@ -1800,12 +1799,12 @@ fn read_mode_retains_existing_rail_click_to_close_policy() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Bookmarks").click();
     h.run_steps(3);
     assert_eq!(dock(&mut h, &c)["side_open"], false);
-    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Read);
+    assert_eq!(h.state().mode, rpdf_ui_egui::Mode::Read);
 }
 
 #[test]
 fn control_open_of_an_already_open_file_replies_ok_and_focuses_its_tab() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-open-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-ui-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("a.pdf").to_string_lossy().into_owned();
     let b = dir.join("b.pdf").to_string_lossy().into_owned();
@@ -1847,7 +1846,7 @@ fn control_open_of_an_already_open_file_replies_ok_and_focuses_its_tab() {
 /// the open completes, and opening the file again then focuses that tab.
 #[test]
 fn control_open_replies_pending_while_the_worker_opens_and_focuses_once_it_has() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-open-pending-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-ui-open-pending-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("pending.pdf").to_string_lossy().into_owned();
     std::fs::write(&a, fixture(2)).unwrap();
@@ -1868,7 +1867,7 @@ fn control_open_replies_pending_while_the_worker_opens_and_focuses_once_it_has()
     let first = ok(&mut h, &c, "ui.open", json!({ "path": a }));
     assert_eq!(first["accepted"], json!(a), "{first}");
     assert_eq!(first["pending"], true, "{first}");
-    let tabs = |h: &mut Harness<'static, PdfCraftApp>| ok(h, &c, "ui.state", json!({}))["documents"].as_array().map(|d| d.len()).unwrap_or_default();
+    let tabs = |h: &mut Harness<'static, RpdfApp>| ok(h, &c, "ui.state", json!({}))["documents"].as_array().map(|d| d.len()).unwrap_or_default();
     assert_eq!(tabs(&mut h), 0, "nothing opens until the job runs");
 
     // The job completes the open on later frames; the tab shows, and only then does a repeated
@@ -1884,12 +1883,12 @@ fn control_open_replies_pending_while_the_worker_opens_and_focuses_once_it_has()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn navigation_frame(h: &mut Harness<'static, PdfCraftApp>, events: Vec<egui::Event>) {
+fn navigation_frame(h: &mut Harness<'static, RpdfApp>, events: Vec<egui::Event>) {
     h.input_mut().events.extend(events);
     h.step();
 }
 
-fn navigation_wheel(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2, delta: f32, ctrl: bool) {
+fn navigation_wheel(h: &mut Harness<'static, RpdfApp>, pos: egui::Pos2, delta: f32, ctrl: bool) {
     let modifiers = egui::Modifiers { ctrl, command: ctrl, ..egui::Modifiers::NONE };
     navigation_frame(
         h,
@@ -1978,7 +1977,7 @@ fn initial_zoom_option_is_applied_before_the_first_viewport_layout() {
 fn page_size_shows_while_the_pointer_is_in_the_bottom_left_quadrant() {
     let (mut h, _c) = harness();
     let area = h.state().views[0].viewport_rect();
-    let shown = |h: &Harness<'static, PdfCraftApp>| {
+    let shown = |h: &Harness<'static, RpdfApp>| {
         let size = {
             let s = h.state();
             let p = &s.session.get(s.views[0].id).unwrap().info.pages[0];
@@ -1993,7 +1992,7 @@ fn page_size_shows_while_the_pointer_is_in_the_bottom_left_quadrant() {
     h.event(egui::Event::PointerMoved(area.left_bottom() + egui::vec2(80.0, -80.0)));
     h.run_steps(3);
     assert!(shown(&h), "bottom-left: shown");
-    if let Ok(dir) = std::env::var("PDFCRAFT_SHOT_DIR") {
+    if let Ok(dir) = std::env::var("RPDF_SHOT_DIR") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(format!("{dir}/page-size-hint.png")).unwrap();
     }
@@ -2082,7 +2081,7 @@ fn routine_continuous_scrolling_does_not_add_navigation_history() {
 /// aren't pinned, and states other than on and off, are refused with the reason.
 #[test]
 fn control_collapses_and_expands_a_pinned_folder() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-fold-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-ui-fold-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("inside.pdf"), fixture(1)).unwrap();
@@ -2102,7 +2101,7 @@ fn control_collapses_and_expands_a_pinned_folder() {
     let c = tx;
     // The listing of the pinned folder is a job; the test runs it between frames.
     run_jobs(&mut h, &jobs);
-    let folded = |h: &mut Harness<'static, PdfCraftApp>| ok(h, &c, "ui.state", json!({}))["pinned_folders"].clone();
+    let folded = |h: &mut Harness<'static, RpdfApp>| ok(h, &c, "ui.state", json!({}))["pinned_folders"].clone();
     assert_eq!(folded(&mut h), json!([{ "folder": folder, "collapsed": false }]));
     // A file's row is named by the file, then when it changed and its size.
     h.get_by_label_contains("inside.pdf");

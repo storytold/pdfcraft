@@ -5,7 +5,7 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 const PDF: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -51,7 +51,7 @@ fn the_identity_name_signs_new_comments_and_is_remembered() {
     h.state_mut().views[0].select_text(0, 4, 8);
     assert!(h.execute("comment.highlight"));
     // Wait for the edit to land in the document (it applies on a later frame).
-    let author = |h: &Harness<'static, PdfCraftApp>| {
+    let author = |h: &Harness<'static, RpdfApp>| {
         let doc = h.state().session.get(h.state().views[0].id).unwrap();
         doc.info.annotations.first().and_then(|a| a.author.clone())
     };
@@ -60,11 +60,11 @@ fn the_identity_name_signs_new_comments_and_is_remembered() {
     // It survives a restart; an empty or missing name keeps the default, and a huge one is cut.
     let mut restored = crate::control::new_app();
     restored.set_option(&egui::Context::default(), "language", "en").unwrap();
-    // PLAN: assumed `PdfCraftApp::settings_snapshot(&self) -> PdfCraftSettings` and `apply_settings(&mut self, &PdfCraftSettings)` (pdf-shell-w9); neither exists in this tree until that set lands.
+    // PLAN: assumed `RpdfApp::settings_snapshot(&self) -> RpdfSettings` and `apply_settings(&mut self, &RpdfSettings)` (pdf-shell-w9); neither exists in this tree until that set lands.
     restored.apply_settings(&h.state().settings_snapshot());
     assert_eq!(restored.comment_prefs.author, "Grace Hopper");
-    restored.apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"author": "  "}"#).0);
+    restored.apply_settings(&rpdf_ui_egui::settings::import_json(r#"{"author": "  "}"#).0);
     assert_eq!(restored.comment_prefs.author, "Grace Hopper");
-    restored.apply_settings(&pdfcraft_ui_egui::settings::import_json(&format!(r#"{{"author": "{}"}}"#, "x".repeat(10_000))).0);
+    restored.apply_settings(&rpdf_ui_egui::settings::import_json(&format!(r#"{{"author": "{}"}}"#, "x".repeat(10_000))).0);
     assert_eq!(restored.comment_prefs.author.chars().count(), 200);
 }

@@ -1,4 +1,4 @@
-# pdfcraft-audit
+# rpdf-audit
 
 Layer L4 (may use `edit`): verification tooling, the faux-redaction audit.
 
@@ -43,6 +43,6 @@ an error, never "no findings".
 A document whose permissions withhold copying (Table 22, bit 5) still gets every finding, with
 an empty `covered_text`: the audit hands out no text that copying would refuse.
 
-Surfaces: the `doc_audit_redactions` automation tool and `pdfcraft-cli audit`. Both report each
+Surfaces: the `doc_audit_redactions` automation tool and `rpdf-cli audit`. Both report each
 rectangle in points from the top-left of the page as displayed (y down, after `/Rotate`), like
 the other tools; `AuditFinding::rect` itself stays in PDF user space.

@@ -5,15 +5,15 @@
 use craft::theme::ModeChoice;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::import_json;
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::settings::import_json;
 use serde_json::json;
 
 use crate::control::{ControlClient, answer, call, new_app, ok, send};
 
 /// An app whose first frame has not run, restored from `settings` when given, on a desktop that
 /// says `system`; the control channel is attached.
-fn harness_with(settings: Option<&'static str>, system: Option<egui::Theme>, run: bool) -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_with(settings: Option<&'static str>, system: Option<egui::Theme>, run: bool) -> (Harness<'static, RpdfApp>, ControlClient) {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -36,7 +36,7 @@ fn harness_with(settings: Option<&'static str>, system: Option<egui::Theme>, run
 
 /// The desktop reports `theme` as the windowing integration does: the raw input's field, and an
 /// `Event::SystemTheme` for a scheme it knows. An integration never reports a known scheme as gone.
-fn os_theme(h: &mut Harness<'static, PdfCraftApp>, theme: Option<egui::Theme>) {
+fn os_theme(h: &mut Harness<'static, RpdfApp>, theme: Option<egui::Theme>) {
     let input = h.input_mut();
     input.system_theme = theme;
     if let Some(theme) = theme {
@@ -44,18 +44,18 @@ fn os_theme(h: &mut Harness<'static, PdfCraftApp>, theme: Option<egui::Theme>) {
     }
 }
 
-fn harness() -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness() -> (Harness<'static, RpdfApp>, ControlClient) {
     harness_with(None, Some(egui::Theme::Dark), true)
 }
 
 /// The choice the app would save now; a fresh install saves none, which is System.
-fn saved_choice(h: &Harness<'static, PdfCraftApp>) -> ModeChoice {
+fn saved_choice(h: &Harness<'static, RpdfApp>) -> ModeChoice {
     h.state().settings_snapshot().layout.theme.unwrap_or(ModeChoice::System)
 }
 
 /// The preference the app holds (`System`, `Light` or `Dark`) and the mode its last frame resolved
 /// (`Light` or `Dark`), as `ui.state` reports them, and the choice the saved settings hold.
-fn assert_theme(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, preference: &str, mode: &str) {
+fn assert_theme(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, preference: &str, mode: &str) {
     let state = ok(h, c, "ui.state", json!({}));
     assert_eq!(state["theme_preference"], preference);
     assert_eq!(state["theme"], mode);
@@ -68,13 +68,13 @@ fn assert_theme(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, prefer
 }
 
 /// A click on the title bar's theme button cycles Light, Dark, System.
-fn click_toolbar(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn click_toolbar(h: &mut Harness<'static, RpdfApp>, label: &str) {
     // The button, not the tip that shows while the pointer is still over it from the last click.
     h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Display theme: {label}")).click();
     h.run_steps(3);
 }
 
-fn open_view_menu(h: &mut Harness<'static, PdfCraftApp>) {
+fn open_view_menu(h: &mut Harness<'static, RpdfApp>) {
     crate::support::open_menu(h, "View");
     assert!(h.query_by_label("Switch light / dark theme").is_none());
     crate::support::menu_row(h, "Display theme").hover();
@@ -217,10 +217,10 @@ fn restored_system_tracks_native_input_without_rewriting_saved_preference() {
 #[test]
 fn preferences_theme_cards_and_use_system_setting_stay_in_sync() {
     use egui::accesskit::Role;
-    fn mode_shown(h: &Harness<'static, PdfCraftApp>) -> String {
+    fn mode_shown(h: &Harness<'static, RpdfApp>) -> String {
         h.get_by_role_and_label(Role::ComboBox, "Appearance Mode").value().unwrap_or_default()
     }
-    fn pick_mode(h: &mut Harness<'static, PdfCraftApp>, choice: &str) {
+    fn pick_mode(h: &mut Harness<'static, RpdfApp>, choice: &str) {
         h.get_by_role_and_label(Role::ComboBox, "Appearance Mode").scroll_to_me();
         h.run_steps(2);
         h.get_by_role_and_label(Role::ComboBox, "Appearance Mode").click();

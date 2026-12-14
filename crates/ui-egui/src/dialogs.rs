@@ -1,7 +1,7 @@
 //! The app's dialogs: every dialog is a framework dialog on the app's `DialogHost` or one of the windows `host::run`
 //! draws beside it; each area's module opens its dialogs and reads their results in its own pass.
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 mod about;
 pub(crate) mod attachment_description;
@@ -36,14 +36,14 @@ pub(crate) use prompts::shorten_middle;
 /// dialog host, so any dialog open on the host ends it. `host::open` and `host::open_over` call this after opening,
 /// and commands and control requests after they run, since a close and a reopen can happen between frames; a command
 /// that starts signing opens no dialog, so its draft stays.
-pub(crate) fn discard_inactive_password_drafts(app: &mut PdfCraftApp) {
+pub(crate) fn discard_inactive_password_drafts(app: &mut RpdfApp) {
     if app.dialogs.stack().top().is_some() {
         app.sign_draft = None;
     }
 }
 
 /// Draws the dialogs over the window and acts on the answers they gave this pass.
-pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub fn show(app: &mut RpdfApp, ui: &mut egui::Ui) {
     // The page sets hover cursors from the raw pointer position (form fields, links, comments)
     // before any dialog is drawn, and nothing under a modal's backdrop takes clicks. Start from
     // the arrow; the modal's own widgets set theirs as they are drawn.
@@ -57,7 +57,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 mod password_draft_tests {
     use super::*;
 
-    fn seed_password_drafts(app: &mut PdfCraftApp) {
+    fn seed_password_drafts(app: &mut RpdfApp) {
         app.start_signing(&egui::Context::default(), 0, None, None, None);
         let sign = app.sign_draft.as_mut().unwrap();
         sign.step = crate::sign_ui::SignStep::Choose;
@@ -69,7 +69,7 @@ mod password_draft_tests {
 
     #[test]
     fn inactive_password_drafts_are_cleared_before_early_returns() {
-        let mut app = PdfCraftApp::for_unit_tests();
+        let mut app = RpdfApp::for_unit_tests();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         seed_password_drafts(&mut app);
         app.set_option(&egui::Context::default(), "dialog", "about").unwrap();
@@ -78,7 +78,7 @@ mod password_draft_tests {
 
     #[test]
     fn control_close_and_reopen_clears_passwords_without_a_render_between_requests() {
-        let mut app = PdfCraftApp::for_unit_tests();
+        let mut app = RpdfApp::for_unit_tests();
         // The control queue can handle several ui.set requests before the next rendered frame.
         // Repeat the flows so a stale draft cannot return on a later open.
         for _ in 0..2 {
@@ -96,7 +96,7 @@ mod password_draft_tests {
 
     #[test]
     fn commands_discard_replaced_password_drafts_before_the_next_control_request() {
-        let mut app = PdfCraftApp::for_unit_tests();
+        let mut app = RpdfApp::for_unit_tests();
         for _ in 0..2 {
             seed_password_drafts(&mut app);
             assert!(app.execute(&egui::Context::default(), "help.about"));

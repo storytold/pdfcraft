@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cpui::{FileDialog, Ui};
-use pdfcraft_engine::{DocId, Session};
+use rpdf_engine::{DocId, Session};
 
 use crate::text::{fill, tr};
 

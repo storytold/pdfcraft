@@ -10,10 +10,10 @@ use craft::ui::runtime::commands::{
     AppCatalog, Binding, CommandDef, CommandDefError, CommandGate, CommandInput, CommandKind, CommandRef, CommandState, CommandStates, ModalRule,
     Scope,
 };
-use pdfcraft_engine::commands::{self as engine, CommandSpec};
+use rpdf_engine::commands::{self as engine, CommandSpec};
 
 use crate::menus::{self, CUT, DELETE, DOCUMENT, EXTRA, NO_RECENT, PANEL, PANELS, PASTE, QUIT, SELECT_ALL};
-use crate::{Mode, PdfCraftApp, QuickTool};
+use crate::{Mode, QuickTool, RpdfApp};
 use craft::pages::PageDisplay;
 use craft::theme::ModeChoice;
 
@@ -131,8 +131,8 @@ pub(crate) fn shared_catalog(mac: bool) -> Option<AppCatalog> {
 }
 
 /// The command state for this frame: the gate, the catalog and a state row for every command. The rows go into the
-/// app's tracked states (`PdfCraftApp::command_states`) only when one changed, so the runtime reads them again only then.
-pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> CommandInput {
+/// app's tracked states (`RpdfApp::command_states`) only when one changed, so the runtime reads them again only then.
+pub(crate) fn command_input(app: &mut RpdfApp, ctx: &egui::Context) -> CommandInput {
     // The dialogs and prompts `modal_open` counts gate every command. The palette doesn't: it lists and runs the
     // commands as the window under it has them, closing before the pick runs, and its modal layer keeps the keys from
     // them while it is open.
@@ -162,7 +162,7 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     input.states(&app.command_states)
 }
 
-fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated: bool) -> CommandState {
+fn state_of(app: &RpdfApp, ctx: &egui::Context, command: &CommandRef, gated: bool) -> CommandState {
     let enabled = enabled(app, ctx, command);
     // L-72: on a control whose label shows whole, the tooltip is the hint alone (with the chord), as production's.
     let mut state = CommandState::new().enabled(enabled).hint_alone(true);
@@ -182,7 +182,7 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
 }
 
 /// Whether a side panel has something to show in the active document.
-fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
+fn has_content(app: &RpdfApp, panel: crate::RightPanel) -> bool {
     let Some((_, id)) = app.active_ids() else { return false };
     let Some(doc) = app.session.get(id) else { return false };
     match panel {
@@ -193,7 +193,7 @@ fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
 }
 
 /// Whether a command can run now.
-fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+fn enabled(app: &RpdfApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     let view = app.active.and_then(|i| app.views.get(i));
     let organize = view.is_some_and(|v| v.organize);
     let has_doc = view.is_some();
@@ -229,7 +229,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         "edit.copy" | CUT if edit_objects && view.is_some_and(|v| v.session.objects.count() > 0) => {
             doc.is_some_and(|d| d.allows_copying() && (command.id != CUT || d.allows_modification()))
         }
-        PASTE if edit_objects && app.object_clipboard.is_some() => doc.is_some_and(pdfcraft_engine::Document::allows_modification),
+        PASTE if edit_objects && app.object_clipboard.is_some() => doc.is_some_and(rpdf_engine::Document::allows_modification),
         CUT => organize && enabled_id("page.cut"),
         PASTE if organize => app.page_clipboard.is_some() && enabled_id("page.paste"),
         // On the pages Paste takes what the clipboard holds (a picture, comments), which only the paste itself reads:
@@ -243,7 +243,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
 }
 
 /// The checked or selected state of a toggle or radio command; `None` for any other.
-fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
+fn checked(app: &RpdfApp, command: &CommandRef) -> Option<bool> {
     let view = app.active.and_then(|i| app.views.get(i)).map(|v| &v.view);
     Some(match command.id.as_str() {
         "view.layout.single" => view.is_some_and(|v| v.display == PageDisplay::Single),

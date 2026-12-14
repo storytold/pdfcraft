@@ -671,8 +671,8 @@ pub(crate) const TABLE: &[(&str, &str)] = &[
     ("The form actions", "Les actions de formulaire"),
     ("The hidden information is removed; save to write it", "Les informations masquées sont supprimées ; enregistrez pour les écrire"),
     (
-        "The interface uses cpui; pages are rasterized on the CPU by the PdfCraft engine.",
-        "L’interface utilise cpui ; les pages sont rastérisées sur le processeur par le moteur PdfCraft.",
+        "The interface uses cpui; pages are rasterized on the CPU by the rpdf engine.",
+        "L’interface utilise cpui ; les pages sont rastérisées sur le processeur par le moteur rpdf.",
     ),
     ("The media box cannot be removed", "La MediaBox ne peut pas être supprimée"),
     ("The new redaction marks will look like this", "Les nouvelles marques de biffure auront cet aspect"),

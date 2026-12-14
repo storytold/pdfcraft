@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use pdfcraft_cos::Document;
-use pdfcraft_sign::der::{self, Time, tag};
-use pdfcraft_sign::pkcs12::DigitalId;
-use pdfcraft_sign::x509::{Certificate, Name, build_chain, build_chain_noted};
-use pdfcraft_sign::{PrivateKey, SignOptions, Status, TrustStore, signatures};
+use rpdf_cos::Document;
+use rpdf_sign::der::{self, Time, tag};
+use rpdf_sign::pkcs12::DigitalId;
+use rpdf_sign::x509::{Certificate, Name, build_chain, build_chain_noted};
+use rpdf_sign::{PrivateKey, SignOptions, Status, TrustStore, signatures};
 
 fn time(year: u32) -> Time {
     Time { year, month: 6, day: 1, hour: 12, minute: 0, second: 0 }
@@ -188,7 +188,7 @@ fn verdict(leaf: Party, embedded: Vec<Certificate>, anchor: &Certificate) -> (St
     let id = DigitalId { key: leaf.key, certificate: leaf.cert, chain: embedded, friendly_name: None };
     let doc = Document::open(Arc::new(fixture())).unwrap();
     let opts = SignOptions { page: 0, rect: None, date: "D:20260601120000Z".into(), ..SignOptions::default() };
-    let signed = pdfcraft_sign::sign(&doc, &id, &opts).unwrap();
+    let signed = rpdf_sign::sign(&doc, &id, &opts).unwrap();
     let trust = TrustStore { certs: vec![anchor.clone()], ..TrustStore::default() };
     let s = signatures(&Document::open(Arc::new(signed.clone())).unwrap(), &signed, &trust).into_iter().rfind(|s| s.signed).unwrap();
     // The details as they read in English; what an interface says in another language is checked in
@@ -258,9 +258,9 @@ fn the_signer_certificate_must_allow_document_signing() {
     let unknown = "1.2.3.4.5.6";
     assert!(problem(&[ext(unknown, &der::octets(&[0]))]).is_some_and(|w| w.message.contains(unknown)));
     assert!(problem(&[der::seq(&[&der::oid(unknown), &der::octets(&der::octets(&[0]))])]).is_none());
-    // Critical extensions PdfCraft knows, or may accept as they are, don't refuse.
+    // Critical extensions rpdf knows, or may accept as they are, don't refuse.
     assert!(problem(&[ext("2.5.29.32", &der::seq(&[]))]).is_none());
-    // No extensions at all, and the digital IDs PdfCraft creates, may sign.
+    // No extensions at all, and the digital IDs rpdf creates, may sign.
     assert!(issue("Plain", Some(&r), FOREVER, &[]).cert.signing_problem().is_none());
     let key = PrivateKey::generate_p256().unwrap();
     let name = Name::build("Own ID", "", "", "", "US");
@@ -341,7 +341,7 @@ fn an_unreadable_extended_key_usage_allows_no_purpose() {
     assert_eq!(status, Status::Valid, "{details:?}");
 }
 
-/// A CA certificate with a critical extension PdfCraft does not enforce (here name constraints)
+/// A CA certificate with a critical extension rpdf does not enforce (here name constraints)
 /// vouches for nothing: what that extension limits would go unchecked. A self-signed root's
 /// extensions are the trust store's business, so such a root still anchors.
 #[test]
@@ -368,14 +368,14 @@ fn verdict_with(leaf: Party, embedded: Vec<Certificate>, trust: &TrustStore) -> 
     let id = DigitalId { key: leaf.key, certificate: leaf.cert, chain: embedded, friendly_name: None };
     let doc = Document::open(Arc::new(fixture())).unwrap();
     let opts = SignOptions { page: 0, rect: None, date: "D:20260601120000Z".into(), ..SignOptions::default() };
-    let signed = pdfcraft_sign::sign(&doc, &id, &opts).unwrap();
+    let signed = rpdf_sign::sign(&doc, &id, &opts).unwrap();
     let s = signatures(&Document::open(Arc::new(signed.clone())).unwrap(), &signed, trust).into_iter().rfind(|s| s.signed).unwrap();
     (s.status, s.details.iter().map(|d| d.message.clone()).collect())
 }
 
 #[test]
 fn a_trust_list_is_off_by_default_and_named_when_it_vouches() {
-    use pdfcraft_sign::trust::TrustList;
+    use rpdf_sign::trust::TrustList;
     let r = root();
     let i = ca("Issuing CA", &r, None);
     let leaf = |cn: &str| end_entity(cn, &i);
@@ -395,8 +395,8 @@ fn a_trust_list_is_off_by_default_and_named_when_it_vouches() {
 
     // The user's own list wins over a loaded one that holds the same certificate.
     let both = TrustStore { certs: vec![r.cert.clone()], lists: vec![list.clone()] };
-    assert_eq!(both.source_of(&r.cert), Some(pdfcraft_sign::TrustSource::User));
-    assert_eq!(with_list.source_of(&r.cert), Some(pdfcraft_sign::TrustSource::List("Test List".into())));
+    assert_eq!(both.source_of(&r.cert), Some(rpdf_sign::TrustSource::User));
+    assert_eq!(with_list.source_of(&r.cert), Some(rpdf_sign::TrustSource::List("Test List".into())));
     assert_eq!(none.source_of(&r.cert), None);
 
     // A list does not make a subscriber a CA: the forged identity stays unknown.
@@ -413,24 +413,19 @@ struct Stamper {
     time: Time,
 }
 
-impl pdfcraft_sign::TimestampAuthority for Stamper {
-    fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, pdfcraft_sign::SignError> {
-        let q = pdfcraft_sign::timestamp::parse_request(request)?;
-        pdfcraft_sign::timestamp::respond(
-            pdfcraft_sign::timestamp::TimestampSigner {
-                key: &self.key,
-                certificate: &self.cert,
-                chain: &[],
-                digest: pdfcraft_sign::DigestAlg::Sha256,
-            },
-            pdfcraft_sign::timestamp::TimestampIssuance { query: &q, policy: "1.2.3.4", generation_time: self.time, serial: 7 },
+impl rpdf_sign::TimestampAuthority for Stamper {
+    fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, rpdf_sign::SignError> {
+        let q = rpdf_sign::timestamp::parse_request(request)?;
+        rpdf_sign::timestamp::respond(
+            rpdf_sign::timestamp::TimestampSigner { key: &self.key, certificate: &self.cert, chain: &[], digest: rpdf_sign::DigestAlg::Sha256 },
+            rpdf_sign::timestamp::TimestampIssuance { query: &q, policy: "1.2.3.4", generation_time: self.time, serial: 7 },
         )
     }
 }
 
 #[test]
 fn a_list_vouches_for_a_signer_whose_file_carries_only_its_leaf_and_never_for_a_time_stamp_authority() {
-    use pdfcraft_sign::trust::TrustList;
+    use rpdf_sign::trust::TrustList;
     // The shape of a CAdES signature under a qualified service (#775): the list holds the issuing
     // CA (not a root), the CMS embeds only the leaf, and the time-stamp authority is not the user's.
     let r = root();
@@ -448,10 +443,10 @@ fn a_list_vouches_for_a_signer_whose_file_carries_only_its_leaf_and_never_for_a_
     let id = DigitalId { key: leaf.key, certificate: leaf.cert, chain: Vec::new(), friendly_name: None };
     let doc = Document::open(Arc::new(fixture())).unwrap();
     let opts = SignOptions { page: 0, rect: None, date: "D:20260601120000Z".into(), ..SignOptions::default() };
-    let signed = pdfcraft_sign::sign_with_timestamp(&doc, &id, &opts, &stamper).unwrap();
+    let signed = rpdf_sign::sign_with_timestamp(&doc, &id, &opts, &stamper).unwrap();
     let check =
         |trust: &TrustStore| signatures(&Document::open(Arc::new(signed.clone())).unwrap(), &signed, trust).into_iter().rfind(|s| s.signed).unwrap();
-    let said = |s: &pdfcraft_sign::SignatureInfo, what: &str| s.details.iter().any(|d| d.message.contains(what));
+    let said = |s: &rpdf_sign::SignatureInfo, what: &str| s.details.iter().any(|d| d.message.contains(what));
 
     // Nothing loaded: unknown.
     let s = check(&TrustStore::default());

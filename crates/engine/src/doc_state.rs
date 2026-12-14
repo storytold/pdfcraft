@@ -39,9 +39,8 @@ pub fn merge_data_files(files: &[(String, Vec<u8>)]) -> Result<String, String> {
 
 /// Merge the files to CSV and report the distinct field count.
 pub fn merge_data_files_with_columns(files: &[(String, Vec<u8>)]) -> Result<(String, usize), String> {
-    let rows =
-        files.iter().map(|(name, bytes)| pdfcraft_xfdf::data_values(bytes).map_err(|e| format!("{name}: {e}"))).collect::<Result<Vec<_>, _>>()?;
-    Ok(pdfcraft_xfdf::merge_csv_with_columns(&rows))
+    let rows = files.iter().map(|(name, bytes)| rpdf_xfdf::data_values(bytes).map_err(|e| format!("{name}: {e}"))).collect::<Result<Vec<_>, _>>()?;
+    Ok(rpdf_xfdf::merge_csv_with_columns(&rows))
 }
 
 /// One file produced by a split: (1-based first page, last page, PDF bytes).
@@ -77,7 +76,7 @@ pub struct RecoverySnapshot {
 pub(crate) fn renderer_password(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
-        Err(_) => bytes.iter().map(|b| pdfcraft_cos::pdfdoc_char(*b)).collect(),
+        Err(_) => bytes.iter().map(|b| rpdf_cos::pdfdoc_char(*b)).collect(),
     }
 }
 
@@ -86,18 +85,18 @@ pub(crate) fn renderer_password(bytes: &[u8]) -> String {
 /// itself when it holds none. ISO 32000-2 §12.7.5.3, Table 231 (a note to the Password flag):
 /// "it is imperative that PDF processors never store the value of the text field in the PDF file
 /// if this flag is set". The open document keeps them in memory.
-pub(crate) fn writable(cos: &pdfcraft_cos::Document) -> Result<std::borrow::Cow<'_, pdfcraft_cos::Document>, EditError> {
-    let has_form_pw = pdfcraft_forms::has_password_values(cos);
-    let has_xfa_pw = pdfcraft_xfa::has_password_values(cos);
+pub(crate) fn writable(cos: &rpdf_cos::Document) -> Result<std::borrow::Cow<'_, rpdf_cos::Document>, EditError> {
+    let has_form_pw = rpdf_forms::has_password_values(cos);
+    let has_xfa_pw = rpdf_xfa::has_password_values(cos);
     if !has_form_pw && !has_xfa_pw {
         return Ok(std::borrow::Cow::Borrowed(cos));
     }
     let mut copy = cos.clone();
     if has_form_pw {
-        pdfcraft_forms::clear_password_values(&mut copy).map_err(|e| EditError::Write(e.to_string()))?;
+        rpdf_forms::clear_password_values(&mut copy).map_err(|e| EditError::Write(e.to_string()))?;
     }
     if has_xfa_pw {
-        pdfcraft_xfa::clear_password_values(&mut copy).map_err(|e| EditError::Write(e.to_string()))?;
+        rpdf_xfa::clear_password_values(&mut copy).map_err(|e| EditError::Write(e.to_string()))?;
     }
     Ok(std::borrow::Cow::Owned(copy))
 }
@@ -112,23 +111,18 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 /// Validate the signature fields of `cos` (written as `bytes`).
-pub(crate) fn signatures_of(
-    cos: &pdfcraft_cos::Document,
-    bytes: &[u8],
-    trust: &TrustStore,
-    cache: &pdfcraft_sign::DigestCache,
-) -> Vec<SignatureInfo> {
-    pdfcraft_sign::pdf::list_cached(cos, bytes, trust, cache)
+pub(crate) fn signatures_of(cos: &rpdf_cos::Document, bytes: &[u8], trust: &TrustStore, cache: &rpdf_sign::DigestCache) -> Vec<SignatureInfo> {
+    rpdf_sign::pdf::list_cached(cos, bytes, trust, cache)
 }
 
 /// Validate the signature fields of `editor`'s working state (written as `bytes`). While that
 /// state is still the file as opened plus only what opening appended, the file as read is
-/// validated instead: PdfCraft's own open-time revisions are not changes made since signing.
+/// validated instead: rpdf's own open-time revisions are not changes made since signing.
 pub(crate) fn editor_signatures(
     editor: &crate::history::Editor,
     bytes: &[u8],
     trust: &TrustStore,
-    cache: &pdfcraft_sign::DigestCache,
+    cache: &rpdf_sign::DigestCache,
 ) -> Vec<SignatureInfo> {
     match &editor.as_opened {
         Some(o) if !editor.cos.is_modified() && Arc::ptr_eq(editor.cos.bytes(), &editor.saved) => signatures_of(&o.cos, &o.bytes, trust, cache),

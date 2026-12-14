@@ -23,8 +23,8 @@ use craft::ui::fonts::FontRef;
 use craft::ui::runtime::focus::FocusRequest;
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use pdfcraft_engine::{Edit, ObjectKind, ObjectTarget};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::{Edit, ObjectKind, ObjectTarget};
+use rpdf_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePartsOutput, PagePress};
 use crate::canvas::{PageGeometry, PageSession, PageXform};
@@ -76,14 +76,14 @@ pub(crate) fn selected_bytes(text: &str, selection: &TextSelection) -> Range<usi
 }
 
 /// Format text ▸ Superscript or Subscript on `text`: on the `selection`, or all of it without one
-/// ([`pdfcraft_engine::text_script::toggle`]). A selection follows the converted characters and keeps
+/// ([`rpdf_engine::text_script::toggle`]). A selection follows the converted characters and keeps
 /// which end is the caret. Whether the text changed.
-pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelection>, script: pdfcraft_engine::text_script::Script) -> bool {
+pub(crate) fn toggle_script(text: &mut String, selection: &mut Option<TextSelection>, script: rpdf_engine::text_script::Script) -> bool {
     if selection.is_some_and(|s| s.is_empty()) {
         *selection = None;
     }
     let bytes = selection.as_ref().map(|s| selected_bytes(text, s));
-    let Some((toggled, range)) = pdfcraft_engine::text_script::toggle(text, bytes.as_ref(), script) else { return false };
+    let Some((toggled, range)) = rpdf_engine::text_script::toggle(text, bytes.as_ref(), script) else { return false };
     if let Some(old) = *selection {
         let (start, end) = (char_of(&toggled, range.start), char_of(&toggled, range.end));
         *selection = Some(if old.caret >= old.anchor { TextSelection::new(start, end) } else { TextSelection::new(end, start) });
@@ -100,12 +100,12 @@ pub(crate) struct Typed {
     /// The selection, in chars of `text`.
     pub selection: Option<TextSelection>,
     /// The rows' own alignments, one for each line of `text`.
-    pub aligns: Vec<Option<pdfcraft_engine::TextAlign>>,
+    pub aligns: Vec<Option<rpdf_engine::TextAlign>>,
 }
 
 impl Typed {
     /// `text` with `selection` and the rows' `aligns`: the one way a box builds its value.
-    pub(crate) fn of(text: String, selection: Option<TextSelection>, aligns: Vec<Option<pdfcraft_engine::TextAlign>>) -> Self {
+    pub(crate) fn of(text: String, selection: Option<TextSelection>, aligns: Vec<Option<rpdf_engine::TextAlign>>) -> Self {
         Typed { text, selection, aligns }
     }
 }
@@ -137,7 +137,7 @@ pub(crate) struct TypingHistory {
     next_gesture: GestureId,
     /// Each text the box has shown through its own typing, with its rows' alignments then, oldest
     /// first. A picked alignment makes them stale ([`Self::pick_align`]).
-    seen: Vec<(String, Vec<Option<pdfcraft_engine::TextAlign>>)>,
+    seen: Vec<(String, Vec<Option<rpdf_engine::TextAlign>>)>,
 }
 
 impl TypingHistory {
@@ -154,7 +154,7 @@ impl TypingHistory {
     }
 
     /// The box went to `now` through an edit of `kind`. Its aligns are already followed to the new
-    /// text ([`pdfcraft_engine::paragraph_align::remap_at`]).
+    /// text ([`rpdf_engine::paragraph_align::remap_at`]).
     pub(crate) fn record(&mut self, kind: EditKind, now: Typed) {
         let before = std::mem::replace(&mut self.current, now.clone());
         self.remember(&before.text, &before.aligns);
@@ -240,7 +240,7 @@ impl TypingHistory {
         }
     }
 
-    fn remember(&mut self, text: &str, aligns: &[Option<pdfcraft_engine::TextAlign>]) {
+    fn remember(&mut self, text: &str, aligns: &[Option<rpdf_engine::TextAlign>]) {
         self.seen.retain(|(seen, _)| seen != text);
         self.seen.push((text.to_owned(), aligns.to_vec()));
         if self.seen.len() > ALIGN_MEMORY {
@@ -256,7 +256,7 @@ impl TypingHistory {
         let restored = self.seen.iter().rev().find(|(text, _)| *text == now.text);
         now.aligns = match restored {
             Some((_, was)) => was.clone(),
-            None => pdfcraft_engine::paragraph_align::remap_at(&before.text, &now.text, &before.aligns, caret),
+            None => rpdf_engine::paragraph_align::remap_at(&before.text, &now.text, &before.aligns, caret),
         };
         let aligns = now.aligns.clone();
         self.remember(&now.text, &aligns);
@@ -278,7 +278,7 @@ pub struct LineEditor {
     /// stays attached while the page is zoomed, scrolled, or rotated.
     source_rect: [f32; 4],
     multiline: bool,
-    source: Option<(pdfcraft_engine::TextBlock, Vec<pdfcraft_engine::TextLine>)>,
+    source: Option<(rpdf_engine::TextBlock, Vec<rpdf_engine::TextLine>)>,
     /// The draft extends outside the source container; its frame follows the live draft bounds.
     pub overflow: bool,
     /// The initial source container width in screen pixels.
@@ -288,8 +288,8 @@ pub struct LineEditor {
     /// Take the keyboard focus on the next frame.
     pub focus: bool,
     /// The Format text panel's values, and what the paragraph had (to send only changes).
-    pub look: pdfcraft_engine::AddedText,
-    look0: pdfcraft_engine::AddedText,
+    pub look: rpdf_engine::AddedText,
+    look0: rpdf_engine::AddedText,
     /// A standard family was picked from the font list. The family guessed from a PDF font name
     /// (Calibri reads as Helvetica) can be the one picked, so comparing `look` with `look0` alone
     /// would miss the choice.
@@ -359,7 +359,7 @@ impl LineEditor {
         }
         let base = self.source.as_ref().map(|(block, _)| block.base_font.as_str()).unwrap_or_default();
         // "ABCDEF+Calibri" is a subset of Calibri.
-        let name = pdfcraft_engine::strip_subset_tag(base);
+        let name = rpdf_engine::strip_subset_tag(base);
         if name.is_empty() { tl!("Keep source fonts").to_string() } else { name.to_string() }
     }
 
@@ -372,7 +372,7 @@ impl LineEditor {
 
     /// A standard family picked from the font list, replacing the paragraph's font even when it
     /// is the family the paragraph's font name reads as.
-    pub(crate) fn choose_family(&mut self, family: pdfcraft_engine::FontFamily) {
+    pub(crate) fn choose_family(&mut self, family: rpdf_engine::FontFamily) {
         self.font_resource = None;
         self.look.family = family;
         self.family_chosen = true;
@@ -403,9 +403,9 @@ impl LineEditor {
     }
 
     /// The formatting the panel changed.
-    pub fn style(&self) -> pdfcraft_engine::BlockStyle {
+    pub fn style(&self) -> rpdf_engine::BlockStyle {
         let (l, o) = (&self.look, &self.look0);
-        let mut style = pdfcraft_engine::BlockStyle {
+        let mut style = rpdf_engine::BlockStyle {
             resource: self.font_resource.clone(),
             family: (l.family != o.family || self.family_chosen || l.bold != o.bold || l.italic != o.italic).then_some((l.family, l.bold, l.italic)),
             size: (self.size_chosen || l.size != o.size).then_some(l.size),
@@ -424,7 +424,7 @@ impl LineEditor {
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
         // (a colour or size change too): nothing in the page records them, so a rewrite without
         // them would undo them. Alone, they are sent only when they changed.
-        if l.aligns != o.aligns || self.text != self.original || style != pdfcraft_engine::BlockStyle::default() {
+        if l.aligns != o.aligns || self.text != self.original || style != rpdf_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
         if let Some(selection) = self.selection.filter(|s| !s.is_empty())
@@ -436,7 +436,7 @@ impl LineEditor {
                 || style.char_spacing.is_some()
                 || style.scale.is_some())
         {
-            style.ranges.push(pdfcraft_engine::RangeStyle {
+            style.ranges.push(rpdf_engine::RangeStyle {
                 range: selected_bytes(&self.text, &selection),
                 family: style.family.take(),
                 resource: style.resource.take(),
@@ -473,7 +473,7 @@ impl LineEditor {
     }
 
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
-    pub(crate) fn refresh_source(&mut self, block: &pdfcraft_engine::TextBlock, lines: Vec<pdfcraft_engine::TextLine>) {
+    pub(crate) fn refresh_source(&mut self, block: &rpdf_engine::TextBlock, lines: Vec<rpdf_engine::TextLine>) {
         self.source_rect = block.rect.map(|v| v as f32);
         self.multiline = block.rows.len() > 1;
         self.source = Some((block.clone(), lines));
@@ -483,7 +483,7 @@ impl LineEditor {
             self.selection = None;
         }
         for look in [&mut self.look, &mut self.look0] {
-            look.aligns = pdfcraft_engine::paragraph_align::remap(&before, &self.text, &look.aligns);
+            look.aligns = rpdf_engine::paragraph_align::remap(&before, &self.text, &look.aligns);
         }
         self.original = self.text.clone();
         self.history.restart(self.typed());
@@ -506,7 +506,7 @@ impl LineEditor {
         };
 
         let spans = block.edited_spans(&self.text);
-        let matching_lines: Vec<&pdfcraft_engine::TextLine> = match self.selection.filter(|s| !s.is_empty()) {
+        let matching_lines: Vec<&rpdf_engine::TextLine> = match self.selection.filter(|s| !s.is_empty()) {
             Some(selection) => {
                 let range = selected_bytes(&self.text, &selection);
                 spans.iter().filter(|(span, _)| span.start < range.end && span.end > range.start).filter_map(|(_, idx)| lines.get(*idx)).collect()
@@ -518,12 +518,12 @@ impl LineEditor {
             return self.current_formatting(sources);
         };
 
-        let line_font = |l: &pdfcraft_engine::TextLine| -> String {
+        let line_font = |l: &rpdf_engine::TextLine| -> String {
             if let Some((_, face)) = sources.iter().find(|(res, _)| res == &l.font) {
                 return face.clone();
             }
             let base = l.base_font.as_str();
-            let name = pdfcraft_engine::strip_subset_tag(base);
+            let name = rpdf_engine::strip_subset_tag(base);
             if let Some((_, face)) = sources.iter().find(|(_, face)| face.as_str() == name) {
                 return face.clone();
             }
@@ -609,13 +609,13 @@ impl LineEditor {
 pub struct SelectionFormatting {
     pub font_shown: String,
     pub size: Option<f64>,
-    pub family: Option<pdfcraft_engine::FontFamily>,
+    pub family: Option<rpdf_engine::FontFamily>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub color: Option<[f64; 3]>,
 }
 
-fn look_of_line(l: &pdfcraft_engine::TextLine) -> pdfcraft_engine::AddedText {
+fn look_of_line(l: &rpdf_engine::TextLine) -> rpdf_engine::AddedText {
     source_look(&l.base_font, l.size, l.color, l.bold, l.italic)
 }
 
@@ -647,7 +647,7 @@ pub(crate) fn user_box(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> 
 }
 
 /// The paragraphs of `page` as the document has them now.
-fn blocks_of(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
+fn blocks_of(session: &PageSession, doc: &rpdf_engine::Document, page: usize) -> Vec<rpdf_engine::TextBlock> {
     match session.edit_lines.get(&page) {
         Some((generation, blocks)) if *generation == doc.edit_generation() => blocks.clone(),
         _ => doc.text_blocks(page),
@@ -655,7 +655,7 @@ fn blocks_of(session: &PageSession, doc: &pdfcraft_engine::Document, page: usize
 }
 
 /// [`blocks_of`], kept for the next call while the document is unchanged.
-fn page_blocks(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize) -> Vec<pdfcraft_engine::TextBlock> {
+fn page_blocks(session: &mut PageSession, doc: &rpdf_engine::Document, page: usize) -> Vec<rpdf_engine::TextBlock> {
     let blocks = blocks_of(session, doc, page);
     session.edit_lines.insert(page, (doc.edit_generation(), blocks.clone()));
     blocks
@@ -700,7 +700,7 @@ fn reach_of(boxes: &[Rect], i: usize, upright: bool) -> Rect {
 // `picture_parts` (pdf-canvas-w9 passes it).
 pub(crate) fn page_parts(
     session: &PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     page: usize,
     placed: &PlacedPage,
     geo: PageGeometry<'_>,
@@ -759,7 +759,7 @@ fn movable(session: &PageSession, page: usize) -> bool {
 /// that one and opens this next frame); a drag of the body moves it on release, and nothing moves
 /// when the pointer is released where it began. The drag is the press's own phases: nothing is held
 /// between passes, and [`paragraph_controls`] draws the preview from the same press.
-pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::Document, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
+pub(crate) fn paragraph_press(session: &mut PageSession, doc: &rpdf_engine::Document, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
     let Owner::Paragraph { block } = press.owner else { return None };
     let page = press.page;
     if session.objects.input_blocked() {
@@ -793,7 +793,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
 }
 
 /// A click on paragraph `block` of `page`.
-fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) -> Option<Edit> {
+fn open_by_click(session: &mut PageSession, doc: &rpdf_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) -> Option<Edit> {
     let blocks = page_blocks(session, doc, page);
     session.image_selection = None;
     // Text being typed is finished first; text that can't be drawn stays where it is being typed (#125).
@@ -814,7 +814,7 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
         }
         let applied = take_paragraph_edit(session);
         // The clicked box opens next frame, from the document with that edit applied.
-        session.pending_text_open = blocks.get(block).map(|l| (page, pdfcraft_engine::BlockKey::of(l)));
+        session.pending_text_open = blocks.get(block).map(|l| (page, rpdf_engine::BlockKey::of(l)));
         return applied.or(finished);
     }
     open_editor(session, doc, page, block, geo);
@@ -823,7 +823,7 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
 
 /// Open `block` on `page` in the inline editor. The box's geometry and source are read from the
 /// document's current inventory.
-fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) {
+fn open_editor(session: &mut PageSession, doc: &rpdf_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) {
     session.pending_text_open = None;
     let blocks = page_blocks(session, doc, page);
     let (Some(l), Some(xf)) = (blocks.get(block), session.page_xform(page, geo)) else { return };
@@ -887,7 +887,7 @@ pub(crate) fn paragraph_controls(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     parts: &PagePartsOutput,
     geo: PageGeometry<'_>,
     adding_text: bool,
@@ -931,9 +931,9 @@ fn width_frame_id(ui: &egui::Ui, page: usize, block: usize) -> egui::Id {
 /// ready for it.
 fn open_waiting(
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     page: usize,
-    blocks: &[pdfcraft_engine::TextBlock],
+    blocks: &[rpdf_engine::TextBlock],
     boxes: &[Rect],
     geo: PageGeometry<'_>,
 ) {
@@ -1007,9 +1007,9 @@ fn width_frame(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
     session: &PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     page: usize,
-    framed: Option<(usize, &pdfcraft_engine::TextBlock, Rect)>,
+    framed: Option<(usize, &rpdf_engine::TextBlock, Rect)>,
     geo: PageGeometry<'_>,
     clicked: &mut Option<usize>,
 ) -> Option<Edit> {
@@ -1053,7 +1053,7 @@ fn width_frame(
     // (in user space; on an upside-down page that's the screen's right edge) moves the paragraph with it.
     let width = (l.rect[2] - l.rect[0]) + (to[2] - to[0]) - (from[2] - from[0]);
     let shift = to[0] - from[0];
-    let style = pdfcraft_engine::BlockStyle { width: Some(width), offset: (shift != 0.0).then_some([shift, 0.0]), ..Default::default() };
+    let style = rpdf_engine::BlockStyle { width: Some(width), offset: (shift != 0.0).then_some([shift, 0.0]), ..Default::default() };
     // `editor_text` has a newline for every visual row, so a wrap would come back as a hard break and
     // a wider box would not reflow it. `reflow_text` rejoins a wrap and keeps a newline that was typed.
     Some(Edit::EditTextBlock { page, block, text: l.reflow_text.clone(), style })
@@ -1165,7 +1165,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         // two same rows changed.
         let caret_byte = byte_of(&self.ed.text, caret);
         for look in [&mut self.ed.look, &mut self.ed.look0] {
-            look.aligns = pdfcraft_engine::paragraph_align::remap_at(&before, &self.ed.text, &look.aligns, Some(caret_byte));
+            look.aligns = rpdf_engine::paragraph_align::remap_at(&before, &self.ed.text, &look.aligns, Some(caret_byte));
         }
         self.ed.selection = Some(TextSelection::caret_at(caret));
         let now = self.ed.typed();
@@ -1244,7 +1244,7 @@ fn editor_session(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     geo: PageGeometry<'_>,
 ) -> Option<Edit> {
     let info = &doc.info;
@@ -1334,7 +1334,7 @@ pub(super) fn take_paragraph_edit(session: &mut PageSession) -> Option<Edit> {
 /// The edit a closed paragraph editor applies, or `None` when nothing in it changed.
 pub(crate) fn finished_edit(ed: LineEditor) -> Option<Edit> {
     let style = ed.style();
-    (ed.text != ed.original || style != pdfcraft_engine::BlockStyle::default()).then_some(Edit::EditTextBlock {
+    (ed.text != ed.original || style != rpdf_engine::BlockStyle::default()).then_some(Edit::EditTextBlock {
         page: ed.page,
         block: ed.block,
         text: ed.text,
@@ -1347,17 +1347,17 @@ mod tests {
     use super::*;
     use craft::ui::primitives::textures::{Revision, TextureState};
     use egui::Color32;
-    use pdfcraft_engine::TextAlign::{Center, Right};
+    use rpdf_engine::TextAlign::{Center, Right};
 
     /// A box's text and its rows' alignments, as its history holds them.
-    fn typed(text: &str, aligns: &[Option<pdfcraft_engine::TextAlign>]) -> Typed {
+    fn typed(text: &str, aligns: &[Option<rpdf_engine::TextAlign>]) -> Typed {
         Typed::of(text.into(), None, aligns.to_vec())
     }
 
     /// The box `from` went to `after` through a deletion or typing as the host does: the rows'
     /// alignments follow the text, and the edit is recorded.
     fn edit(history: &mut TypingHistory, now: &mut Typed, kind: EditKind, after: &str) {
-        let aligns = pdfcraft_engine::paragraph_align::remap(&now.text, after, &now.aligns);
+        let aligns = rpdf_engine::paragraph_align::remap(&now.text, after, &now.aligns);
         *now = Typed::of(after.into(), None, aligns);
         history.record(kind, now.clone());
     }
@@ -1399,21 +1399,21 @@ mod tests {
     /// side edge level with one paragraph rewraps that paragraph and no other.
     #[test]
     fn an_edge_goes_to_the_box_the_pointer_is_level_with() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let mut app = crate::RpdfApp::for_unit_tests();
         app.open_bytes(&egui::Context::default(), "two.pdf", None, two_paragraphs()).unwrap();
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             app
         });
         h.run_steps(4);
         let ctx = h.ctx.clone();
         assert!(h.state_mut().execute(&ctx, "edit.edit_text"));
         h.run_steps(2);
-        let blocks = |h: &egui_kittest::Harness<'static, crate::PdfCraftApp>| {
+        let blocks = |h: &egui_kittest::Harness<'static, crate::RpdfApp>| {
             let s = h.state();
             s.session.get(s.views[0].id).unwrap().text_blocks(0)
         };
-        let rows_of = |h: &egui_kittest::Harness<'static, crate::PdfCraftApp>, start: &str| {
+        let rows_of = |h: &egui_kittest::Harness<'static, crate::RpdfApp>, start: &str| {
             blocks(h).into_iter().find(|b| b.text.starts_with(start)).map(|b| b.rows.len())
         };
         let before = blocks(&h);
@@ -1422,7 +1422,7 @@ mod tests {
         let r = h.state().views[0].page_screen_rect(0).expect("on screen");
         let k = r.width() / 400.0;
         let screen = |x: f64, y: f64| pos2(r.left() + x as f32 * k, r.top() + (300.0 - y as f32) * k);
-        let drag = |h: &mut egui_kittest::Harness<'static, crate::PdfCraftApp>, from: Pos2, to: Pos2| {
+        let drag = |h: &mut egui_kittest::Harness<'static, crate::RpdfApp>, from: Pos2, to: Pos2| {
             h.hover_at(from);
             h.run_steps(1);
             h.drag_at(from);
@@ -1490,7 +1490,7 @@ mod tests {
         let picked = now.aligns.clone();
         assert!(history.step(&mut now, Step::Undo));
         assert_eq!(now.text, "A\nB\nC");
-        assert_eq!(now.aligns, pdfcraft_engine::paragraph_align::remap("A\nC", "A\nB\nC", &picked), "the pick stays");
+        assert_eq!(now.aligns, rpdf_engine::paragraph_align::remap("A\nC", "A\nB\nC", &picked), "the pick stays");
     }
 
     /// A run of typing is one step, a run of deleting another, and a paste (or a composition's
@@ -1519,8 +1519,8 @@ mod tests {
     }
 
     /// An app with one text document open, and an editor on its first paragraph.
-    fn preview_app() -> (crate::PdfCraftApp, LineEditor) {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
+    fn preview_app() -> (crate::RpdfApp, LineEditor) {
+        let mut app = crate::RpdfApp::for_unit_tests();
         let bytes = app.session.create_from_text("Preview", "Preview text").unwrap();
         app.open_bytes(&egui::Context::default(), "preview.pdf", None, bytes.as_ref().clone()).unwrap();
         let doc = app.session.get(app.views[0].id).unwrap();
@@ -1570,7 +1570,7 @@ mod tests {
     fn review_a_caret_only_script_formats_the_whole_draft() {
         let mut text = "x2".to_string();
         let mut caret = Some(TextSelection::caret_at(1));
-        assert!(toggle_script(&mut text, &mut caret, pdfcraft_engine::text_script::Script::Super));
+        assert!(toggle_script(&mut text, &mut caret, rpdf_engine::text_script::Script::Super));
         assert_eq!(text, "ˣ²");
         assert_eq!(caret, None);
     }
@@ -1641,7 +1641,7 @@ mod tests {
     /// at the phrase's one size, as the engine redraws it (#3313); each word used its own.
     #[test]
     fn typing_in_an_ocr_phrase_lays_every_word_out_at_one_size() {
-        use pdfcraft_engine::ocr::PlacedWord;
+        use rpdf_engine::ocr::PlacedWord;
         // A word box as OCR draws it around capitals: the cap height of a `size` pt word.
         let word = |text: &str, x0: f64, x1: f64, size: f64| PlacedWord {
             text: text.into(),
@@ -1651,8 +1651,8 @@ mod tests {
             confidence: None,
             source: "ocrs".into(),
         };
-        let mut app = crate::PdfCraftApp::for_unit_tests();
-        let png = pdfcraft_engine::export::encode_png(200, 100, &[235u8; 200 * 100 * 4]).unwrap();
+        let mut app = crate::RpdfApp::for_unit_tests();
+        let png = rpdf_engine::export::encode_png(200, 100, &[235u8; 200 * 100 * 4]).unwrap();
         let bytes = app.session.create_from_images(&[("scan.png".into(), png)]).unwrap();
         app.open_bytes(&egui::Context::default(), "scan.pdf", None, bytes.as_ref().clone()).unwrap();
         let id = app.views[0].id;
@@ -1764,7 +1764,7 @@ mod tests {
 
     #[test]
     fn superscript_and_subscript_conversion() {
-        use pdfcraft_engine::text_script::Script;
+        use rpdf_engine::text_script::Script;
         let (mut text, mut selection) = ("E = mc2".to_string(), Some(TextSelection::new(6, 7)));
         assert!(toggle_script(&mut text, &mut selection, Script::Super));
         assert_eq!((text.as_str(), selection), ("E = mc²", Some(TextSelection::new(6, 7))), "the selection follows the converted character");
@@ -1802,8 +1802,8 @@ mod tests {
             family_chosen: false,
             size_chosen: false,
             focus: true,
-            look: pdfcraft_engine::AddedText::default(),
-            look0: pdfcraft_engine::AddedText::default(),
+            look: rpdf_engine::AddedText::default(),
+            look0: rpdf_engine::AddedText::default(),
             extras: Extras { line_spacing: 1.33, underline: true, ..Default::default() },
             extras0: Extras::default(),
             history: TypingHistory::new(Typed::of("Paragraph text".into(), None, Vec::new())),

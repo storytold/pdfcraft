@@ -5,7 +5,7 @@ use craft::pages::ui::PlacedPage;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
 use egui::Pos2;
-use pdfcraft_render::DocInfo;
+use rpdf_render::DocInfo;
 
 use crate::canvas::{PageBoxDrag, PageXform};
 

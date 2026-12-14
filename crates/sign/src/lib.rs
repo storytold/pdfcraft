@@ -39,7 +39,7 @@ pub use timestamp::{TimestampAuthority, TimestampQuery, TimestampToken};
 pub use x509::{Certificate, Name};
 
 /// Detect the CPU's features for aws-lc now. This build has it do so on first use rather than in
-/// a static initializer before `main` (`.cargo/config.toml`, `pdfcraft_platform::crypto_env`), and
+/// a static initializer before `main` (`.cargo/config.toml`, `rpdf_platform::crypto_env`), and
 /// aws-lc-rs asks for it before most operations but not all: an RSA key generation went without,
 /// and ran on aws-lc's portable code. So each executable calls this once at start, after
 /// `crypto_env` has run it again without an `OPENSSL_ia32cap` that would stop it here.
@@ -61,5 +61,5 @@ pub enum SignError {
     #[error("{0}")]
     Pdf(String),
     #[error(transparent)]
-    Cos(#[from] pdfcraft_cos::CosError),
+    Cos(#[from] rpdf_cos::CosError),
 }

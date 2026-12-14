@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pdfcraft_content::{Matrix, Op};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
-use pdfcraft_fonts::pdf::Metrics;
+use rpdf_content::{Matrix, Op};
+use rpdf_cos::{Dict, Document, ObjRef, Object};
+use rpdf_fonts::pdf::Metrics;
 
 /// A line this much larger than body text reads as a heading.
 pub(crate) const HEADING_SIZE_RATIO: f64 = 1.15;
@@ -518,7 +518,7 @@ mod tests {
             }
             resources.set(name.as_bytes().to_vec(), Object::Dict(font));
         }
-        let ops = pdfcraft_content::parse(content).ops;
+        let ops = rpdf_content::parse(content).ops;
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
         evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)
@@ -614,7 +614,7 @@ mod tests {
         for (name, n) in [("H", 4), ("V", 5), ("U", 6), ("F1", 7)] {
             resources.set(name.as_bytes().to_vec(), Object::Ref(ObjRef::new(n, 0)));
         }
-        let ops = pdfcraft_content::parse(content).ops;
+        let ops = rpdf_content::parse(content).ops;
         let at = |name: &[u8]| -> Vec<usize> { ops.iter().enumerate().filter(|(_, o)| o.op == name).map(|(i, _)| i).collect() };
         let spans: Vec<(usize, usize)> = at(b"BT").into_iter().zip(at(b"ET")).collect();
         evidence(&doc, &mut Fonts::default(), &resources, &ops, &spans)

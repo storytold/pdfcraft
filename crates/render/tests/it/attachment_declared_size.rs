@@ -5,8 +5,8 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use pdfcraft_render::{Attachment, AttachmentSource, inspect};
-use pdfcraft_testkit::{Pdf, stream_obj};
+use rpdf_render::{Attachment, AttachmentSource, inspect};
+use rpdf_testkit::{Pdf, stream_obj};
 
 const FILE: &[u8] = b"ten bytes!";
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local contract tests for PdfCraft's nightly producer, signer, and policy."""
+"""Local contract tests for rpdf's nightly producer, signer, and policy."""
 import copy
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ INSTALLED_POLICY = ROOT / ".github/nightly-signing-policy.json"
 SIGNER_BRANCH = "nightly-signer"
 
 NIGHTLY_PLATFORMS = ("windows-x86_64", "linux-x86_64", "macos-aarch64")
-# The pinned shared registry enables Windows, Linux and macOS for PdfCraft.
+# The pinned shared registry enables Windows, Linux and macOS for rpdf.
 SIGNER_SECRETS = {
     "AZURE_CERT_PROFILE", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_SIGNING_ACCOUNT",
     "AZURE_SIGNING_ENDPOINT", "AZURE_TENANT_ID", "LINUX_SIGNING_KEY", "APPLE_CERTIFICATE",
@@ -48,7 +48,7 @@ def assert_nightly_serialization(source):
         if row is None or row[1] in values:
             raise ValueError("malformed or duplicate nightly concurrency entry")
         values[row[1]] = row[2].rstrip()
-    if values != {"group": "pdfcraft-nightly-release", "cancel-in-progress": "false"}:
+    if values != {"group": "rpdf-nightly-release", "cancel-in-progress": "false"}:
         raise ValueError("nightly serialization must use its stable group and no cancellation")
 
 
@@ -224,7 +224,7 @@ class TrustedSourcePreparation(unittest.TestCase):
         self.assertNotIn("secrets", keys, "dispatch must not reference secrets")
         self.assertNotRegex(source, r"\bsecrets\b", "dispatch must not reference secrets")
         events = source.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("    workflows: [PdfCraft unsigned nightly]\n", events)
+        self.assertIn("    workflows: [rpdf unsigned nightly]\n", events)
         self.assertIn("    types: [completed]\n", events)
         self.assertIn("    branches: [main]\n", events)
         self.assertIn("\npermissions: {}\n", source)
@@ -257,8 +257,8 @@ class TrustedSourcePreparation(unittest.TestCase):
             ("cancel-in-progress: false", "cancel-in-progress: ${{ github.event_name == 'push' }}"),
             ("cancel-in-progress: false\n", ""),
             ("cancel-in-progress: false", "cancel-in-progress: false\n  queue: max"),
-            ("group: pdfcraft-nightly-release", "group: ${{ github.run_id }}"),
-            ("group: pdfcraft-nightly-release", "group: release-${{ github.ref }}"),
+            ("group: rpdf-nightly-release", "group: ${{ github.run_id }}"),
+            ("group: rpdf-nightly-release", "group: release-${{ github.ref }}"),
             ("concurrency:\n", "concurrency: ${{ github.run_id }}\n"),
             ("concurrency:\n", "  concurrency:\n"),
         ):

@@ -15,10 +15,10 @@ use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use craft::ui::value_drag::SliderScale;
-use pdfcraft_engine::export::{ExportSource, Exporter, ImageFormat};
+use rpdf_engine::export::{ExportSource, Exporter, ImageFormat};
 
 use super::job_count::JobCount;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
 /// The queue of exports, keyed by document, each answering with its summary line.
@@ -126,7 +126,7 @@ fn fields_of(d: &ExportDraft) -> DialogFields {
 }
 
 /// Opens the Export dialog for `kind` over the active document.
-pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind) {
+pub(crate) fn open(app: &mut RpdfApp, ctx: &egui::Context, kind: ExportKind) {
     let (count, current) = match app.active_ids() {
         Some((i, id)) => (app.session.get(id).map_or(0, |d| d.info.pages.len()), app.views[i].current()),
         None => (0, 0),
@@ -160,12 +160,12 @@ pub(crate) fn open(app: &mut PdfCraftApp, ctx: &egui::Context, kind: ExportKind)
 
 /// The kind of Export dialog on the host, if one is open.
 #[cfg(test)]
-pub(crate) fn open_kind(app: &PdfCraftApp) -> Option<ExportKind> {
+pub(crate) fn open_kind(app: &RpdfApp) -> Option<ExportKind> {
     ExportKind::ALL.into_iter().find(|k| app.dialogs.get_by_id::<HostedParamDialog>(dialog_id(k.key())).is_some())
 }
 
 /// Takes what the Export dialogs answered this pass: OK stores the values and starts the export.
-pub(crate) fn pass(ctx: &egui::Context, app: &mut PdfCraftApp) {
+pub(crate) fn pass(ctx: &egui::Context, app: &mut RpdfApp) {
     for kind in ExportKind::ALL {
         let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(kind.key())) else { continue };
         let f = &result.fields;
@@ -213,12 +213,12 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
     let set = |done: usize| status.set(done, total);
     if kind == ExportKind::AllImages {
         set(0);
-        let out = match pdfcraft_engine::export::extract_images(&src, &pages, min_side) {
+        let out = match rpdf_engine::export::extract_images(&src, &pages, min_side) {
             Ok(o) => o,
             Err(e) => return crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]),
         };
         for (k, img) in out.images.iter().enumerate() {
-            if let Err(e) = sink(&pdfcraft_engine::export::image_file_name(&stem, img, k + 1, src.pages), img.data.clone()) {
+            if let Err(e) = sink(&rpdf_engine::export::image_file_name(&stem, img, k + 1, src.pages), img.data.clone()) {
                 return crate::i18n::fmt(tl!("Export stopped: {e}"), &[("e", &e.to_string())]);
             }
         }
@@ -286,7 +286,7 @@ fn run(task: ExportTask<'_>, mut sink: impl FnMut(&str, Vec<u8>) -> Result<(), S
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Start exporting the active document with the dialog's settings.
     pub(crate) fn start_export(&mut self, ctx: &egui::Context, kind: ExportKind) {
         // What's typed in a form field is part of the document (#166).
@@ -320,7 +320,7 @@ impl PdfCraftApp {
         let ExportTask_ { src, kind, dpi, format, min_side, pages, stem } = task;
         let count = Arc::new(JobCount::default());
         let job_count = count.clone();
-        let host = self.host.clone(); // PLAN: assumed `PdfCraftApp::host: Arc<Host>` (pdf-hub-w1)
+        let host = self.host.clone(); // PLAN: assumed `RpdfApp::host: Arc<Host>` (pdf-hub-w1)
 
         let lang = crate::i18n::current();
         let shown = dir.display().to_string();

@@ -20,10 +20,10 @@ use craft::ui::primitives::Draw;
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Pos2, Rect};
-use pdfcraft_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom};
-use pdfcraft_render::{DocInfo, LinkTarget};
+use rpdf_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom};
+use rpdf_render::{DocInfo, LinkTarget};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::canvas::PageSession;
 use crate::canvas::page_overlays::LinkEvent;
 use crate::colour_picker::PickerHost;
@@ -478,7 +478,7 @@ impl StackDialog for LinkPropsDialog {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Open Link Properties for a new link area or an existing link.
     pub(crate) fn open_link_props(&mut self, page: usize, rect: Option<[f64; 4]>, index: Option<usize>) {
         let Some((_, id)) = self.active_ids() else { return };
@@ -516,7 +516,7 @@ impl PdfCraftApp {
     // PLAN: pdf-hub-w2's `dialogs/host.rs::results` calls `app.link_props_pass(ctx)`; the pass needs no context, so it calls it without.
     pub(crate) fn link_props_pass(&mut self, ctx: &egui::Context) {
         if let Some(request) = self.dialogs.get_mut::<LinkPropsDialog>().and_then(|d| d.take_colour_request()) {
-            self.open_colour_picker(PickerHost::App, request, |app: &mut PdfCraftApp, _: &egui::Context, picked: Srgba| {
+            self.open_colour_picker(PickerHost::App, request, |app: &mut RpdfApp, _: &egui::Context, picked: Srgba| {
                 if let Some(d) = app.dialogs.get_mut::<LinkPropsDialog>() {
                     d.set_colour(to_rgb(picked));
                 }
@@ -585,7 +585,7 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
 #[cfg(test)]
 mod tests {
     use super::{LinkDraft, edit_for, zoom_label};
-    use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
+    use rpdf_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
 
     fn draft(current: LinkAction) -> LinkDraft {
         LinkDraft {
@@ -625,7 +625,7 @@ mod tests {
     #[test]
     fn a_zoom_label_stays_short_for_any_factor() {
         assert_eq!(zoom_label(LinkZoom::Percent(200.0)), "200%");
-        // The destination's own zoom, past what PdfCraft writes, is shown as it is.
+        // The destination's own zoom, past what rpdf writes, is shown as it is.
         assert_eq!(zoom_label(LinkZoom::Percent(10000.0)), "10000%");
         assert_eq!(zoom_label(LinkZoom::Percent(f64::MAX)), "1.8e308%");
         // A fractional zoom keeps its places instead of rounding to 0%.

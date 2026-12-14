@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-ui-cpui"
+name = "rpdf-ui-cpui"
 description = "The cpui shell of rpdf: the interface drawn on the CPU"
 version.workspace = true
 edition.workspace = true
@@ -13,10 +13,10 @@ workspace = true
 # The CPU-rendered, immediate-mode toolkit this shell is drawn with.
 cpui = { workspace = true }
 # The façade every frontend talks to: open documents, edit history, commands.
-pdfcraft-engine = { workspace = true }
+rpdf-engine = { workspace = true }
 # Page rasterization (CPU) and document inspection.
-pdfcraft-render = { workspace = true }
-pdfcraft-platform = { workspace = true }
+rpdf-render = { workspace = true }
+rpdf-platform = { workspace = true }
 log = { workspace = true }
 # The settings file (theme, panel layout, recent files).
 serde = { workspace = true }

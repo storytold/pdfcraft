@@ -5,8 +5,8 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::import_json;
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::settings::import_json;
 
 const PDF: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -16,23 +16,23 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 /// Some widget shows `text`, as its label or its value (a combo box shows its choice as a value).
-fn shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
+fn shows(h: &Harness<'static, RpdfApp>, text: &str) -> bool {
     h.query_all_by(|n| n.label().is_some_and(|l| l.contains(text)) || n.value().is_some_and(|v| v.contains(text))).next().is_some()
 }
 
 /// What the Pattern box holds, valid or not.
-fn pattern(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+fn pattern(h: &Harness<'static, RpdfApp>) -> Option<String> {
     h.get_by_role_and_label(Role::TextInput, "Pattern").value()
 }
 
 /// Opens the Preferences page `page`: its entry in the dialog's list, the first thing the dialog names so (the
 /// window's own "Fill & Sign" names another thing, and the open page its heading).
-fn preferences_page(h: &mut Harness<'static, PdfCraftApp>, page: &str) {
+fn preferences_page(h: &mut Harness<'static, RpdfApp>, page: &str) {
     h.get_by_role(Role::Dialog).query_all_by_label(page).next().expect("the page's entry").click();
     h.run_steps(3);
 }
 
-fn retype(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+fn retype(h: &mut Harness<'static, RpdfApp>, text: &str) {
     // The preferences scroll; bring the field into view before clicking it.
     h.get_by_role_and_label(Role::TextInput, "Pattern").scroll_to_me();
     h.run_steps(4);
@@ -59,12 +59,12 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
     h.run_steps(4);
     assert_eq!(h.state().session.date_format(), "m/d/yyyy");
     // The window applies valid changes live and opens again for the next step.
-    fn reopen(h: &mut Harness<'static, PdfCraftApp>) {
+    fn reopen(h: &mut Harness<'static, RpdfApp>) {
         h.state_mut().open_preferences();
         h.run_steps(4);
         preferences_page(h, "Fill & Sign");
     }
-    fn ok(h: &mut Harness<'static, PdfCraftApp>) {
+    fn ok(h: &mut Harness<'static, RpdfApp>) {
         h.get_by_label("OK").click();
         h.run_steps(3);
     }
@@ -155,7 +155,7 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
         }
     });
     h.run_steps(3);
-    let text = |h: &Harness<'static, PdfCraftApp>| h.state().date_text(None).unwrap();
+    let text = |h: &Harness<'static, RpdfApp>| h.state().date_text(None).unwrap();
     assert_eq!(text(&h), h.state().session.today_text(None, Some("cs")).unwrap(), "follows the interface (Czech)");
     // The picker offers following the interface first, then the interface languages.
     assert!(shows(&h, "Stejný jako rozhraní (Čeština)"));

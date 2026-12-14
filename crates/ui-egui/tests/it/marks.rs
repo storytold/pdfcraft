@@ -9,8 +9,8 @@ use craft::ui::dialog::{DialogId, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_engine::MarkKind;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::MarkKind;
+use rpdf_ui_egui::RpdfApp;
 use serde_json::json;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -53,13 +53,13 @@ impl egui_kittest::TestRenderer for Uploads {
 
 /// The app in a harness whose background jobs wait until the test releases them.
 struct Rig {
-    h: Harness<'static, PdfCraftApp>,
+    h: Harness<'static, RpdfApp>,
     jobs: Arc<ManualJobs>,
     uploads: Uploads,
 }
 
 impl Deref for Rig {
-    type Target = Harness<'static, PdfCraftApp>;
+    type Target = Harness<'static, RpdfApp>;
     fn deref(&self) -> &Self::Target {
         &self.h
     }
@@ -185,14 +185,14 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
 }
 
 /// Adds the header and footer `settings` to `pages`, as an earlier session would have.
-fn add_header(h: &mut Rig, pages: Vec<usize>, settings: pdfcraft_engine::HeaderFooter) {
+fn add_header(h: &mut Rig, pages: Vec<usize>, settings: rpdf_engine::HeaderFooter) {
     let ctx = h.ctx.clone();
-    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddHeaderFooter { pages, settings, replace: false }));
+    assert!(h.state_mut().apply_edit(&ctx, rpdf_engine::Edit::AddHeaderFooter { pages, settings, replace: false }));
     h.steps(2);
 }
 
-fn centre_header(text: &str) -> pdfcraft_engine::HeaderFooter {
-    let mut settings = pdfcraft_engine::HeaderFooter::default();
+fn centre_header(text: &str) -> rpdf_engine::HeaderFooter {
+    let mut settings = rpdf_engine::HeaderFooter::default();
     settings.text[1] = text.into();
     settings
 }
@@ -241,7 +241,7 @@ fn update_can_change_an_earlier_header_and_footer() {
 #[test]
 fn update_keeps_a_size_and_start_number_the_controls_do_not_reach() {
     let mut h = harness();
-    add_header(&mut h, vec![0], pdfcraft_engine::HeaderFooter { font_size: 100.0, start_number: 1_000_000, ..centre_header("Big") });
+    add_header(&mut h, vec![0], rpdf_engine::HeaderFooter { font_size: 100.0, start_number: 1_000_000, ..centre_header("Big") });
     assert!(h.execute("edit.header_footer.update"));
     h.steps(3);
     set_field(&mut h, MarkKind::HeaderFooter, "hf.text.1", json!("Bigger"));
@@ -264,7 +264,7 @@ fn update_previews_the_other_header_and_footer_on_the_page() {
     let blue = |c: egui::Color32| c.b() > 150 && c.r() < 100 && c.g() < 100;
     let mut header = centre_header("RED HEADER");
     (header.color, header.font_size) = ([1.0, 0.0, 0.0], 40.0);
-    let mut footer = pdfcraft_engine::HeaderFooter { color: [0.0, 0.0, 1.0], font_size: 40.0, ..Default::default() };
+    let mut footer = rpdf_engine::HeaderFooter { color: [0.0, 0.0, 1.0], font_size: 40.0, ..Default::default() };
     footer.text[4] = "BLUE FOOTER".into();
     add_header(&mut h, vec![0], header);
     add_header(&mut h, vec![0], footer);
@@ -318,8 +318,8 @@ fn header_and_footer_dialog_draws_in_the_chosen_face() {
     h.steps(4);
     assert_eq!(marks(&h), [MarkKind::HeaderFooter]);
     let s = h.state();
-    let doc = pdfcraft_cos::Document::open(s.session.get(s.views[0].id).unwrap().bytes.clone()).unwrap();
-    let page = &pdfcraft_model::pages(&doc)[0];
+    let doc = rpdf_cos::Document::open(s.session.get(s.views[0].id).unwrap().bytes.clone()).unwrap();
+    let page = &rpdf_model::pages(&doc)[0];
     let res = doc.resolve(page.dict.get(b"Resources").unwrap());
     let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().cloned().unwrap();
     let face = doc.resolve(fonts.get(b"PCTimes").expect("Times is added")).as_dict().cloned().unwrap();
@@ -410,7 +410,7 @@ fn the_background_dialog_offers_to_replace_a_white_backdrop_and_warns_about_scan
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().page_backdrop(page)
     };
-    assert_eq!(backdrop(&h, 0), Some(pdfcraft_engine::Backdrop::Fill));
+    assert_eq!(backdrop(&h, 0), Some(rpdf_engine::Backdrop::Fill));
     h.execute("edit.background");
     h.steps(3);
     h.get_by_label("A picture covers page 2 (a scan?), so the background won't show there.");
@@ -421,7 +421,7 @@ fn the_background_dialog_offers_to_replace_a_white_backdrop_and_warns_about_scan
     assert_eq!(fields(&h, MarkKind::Background).bool("replace_backdrop"), Some(false));
     h.get_by_label("OK").click();
     h.steps(3);
-    assert_eq!(backdrop(&h, 0), Some(pdfcraft_engine::Backdrop::Fill));
+    assert_eq!(backdrop(&h, 0), Some(rpdf_engine::Backdrop::Fill));
     assert!(h.execute("edit.undo"));
     h.steps(2);
     // Reopened, the choice starts on again; ticked, the backdrop is replaced and the scan is
@@ -433,7 +433,7 @@ fn the_background_dialog_offers_to_replace_a_white_backdrop_and_warns_about_scan
     h.get_by_label("OK").click();
     h.steps(3);
     assert_eq!(backdrop(&h, 0), None);
-    assert_eq!(backdrop(&h, 1), Some(pdfcraft_engine::Backdrop::Image));
+    assert_eq!(backdrop(&h, 1), Some(rpdf_engine::Backdrop::Image));
     // Nothing left to replace: the offer is gone, and Update keeps the backdrop replaced.
     h.execute("edit.background.update");
     h.steps(3);

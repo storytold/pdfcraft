@@ -4,13 +4,13 @@
 //! up to a minute of unsaved edits. Now it is reported, the app is put back in a state the next
 //! frame can draw, and unsaved documents are written to the recovery folder at once.
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Frames in a row that may panic before the guard lets the panic end the app, as it did before.
 /// By then every unsaved document has been snapshotted, so the next start offers to recover it.
 const MAX_PANICKING_FRAMES: u32 = 3;
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Before `logic`. While the window is hidden eframe runs `logic` without `ui`, so a
     /// `logic` that ran cleanly with no `ui` after it ends the run of panicking frames here.
     pub(crate) fn begin_logic(&mut self) {
@@ -34,8 +34,8 @@ impl PdfCraftApp {
     }
 
     /// Run one part of the frame (`logic` or `ui`) under the guard.
-    pub(crate) fn guarded_frame(&mut self, ctx: &egui::Context, part: impl FnOnce(&mut PdfCraftApp)) {
-        if let Err(message) = pdfcraft_engine::guard(|| part(self)) {
+    pub(crate) fn guarded_frame(&mut self, ctx: &egui::Context, part: impl FnOnce(&mut RpdfApp)) {
+        if let Err(message) = rpdf_engine::guard(|| part(self)) {
             self.after_frame_panic(ctx, &message);
         }
     }
@@ -49,7 +49,7 @@ impl PdfCraftApp {
             self.panicking_frames = self.panicking_frames.saturating_add(1);
         }
         // Now, not at the next autosave tick. Guarded too: the session may be what panicked.
-        if let Err(e) = pdfcraft_engine::guard(|| self.autosave_now()) {
+        if let Err(e) = rpdf_engine::guard(|| self.autosave_now()) {
             log::error!("snapshotting unsaved documents after a frame panic failed: {e}");
         }
         if self.panicking_frames >= MAX_PANICKING_FRAMES {
@@ -83,7 +83,7 @@ impl PdfCraftApp {
     /// (a text being typed) is lost. If even that panics, the close is cancelled; the user can
     /// close again. It runs `embed::logic` once, which also runs the windows' own logic.
     pub(crate) fn run_close_path(&mut self, ctx: &egui::Context) {
-        if pdfcraft_engine::guard(|| craft::ui::shell::embed::logic(ctx, || self.close_requested(ctx))).is_err() {
+        if rpdf_engine::guard(|| craft::ui::shell::embed::logic(ctx, || self.close_requested(ctx))).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
@@ -106,7 +106,7 @@ pub(crate) enum FramePart {
 }
 
 #[cfg(test)]
-impl PdfCraftApp {
+impl RpdfApp {
     pub(crate) fn injected_panic(&mut self, part: FramePart) {
         if self.panic_next == Some(part) {
             panic!("injected {part:?} panic");
@@ -120,14 +120,14 @@ mod tests {
     use craft::ui::dialog::UnsavedChangesDialog;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use pdfcraft_engine::{Edit, Session};
+    use rpdf_engine::{Edit, Session};
 
     /// A recovery folder of its own, removed on drop. The app opens the store in it.
     struct Store(std::path::PathBuf);
 
     impl Store {
         fn new(tag: &str) -> Store {
-            let dir = std::env::temp_dir().join(format!("pdfcraft-frame-guard-{tag}-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("rpdf-frame-guard-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             Store(dir)
         }
@@ -149,21 +149,21 @@ mod tests {
     }
 
     /// An app built through `with_host`, with recovery in `dir` when given.
-    fn app(dir: Option<&std::path::Path>) -> PdfCraftApp {
+    fn app(dir: Option<&std::path::Path>) -> RpdfApp {
         let wake = craft::host::Wake::none();
         let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
         let watch = craft::platform::watch::FileWatch::new(wake.clone());
         let services = crate::AppServices::new(wake, clipboard, dir.map(std::path::Path::to_path_buf), None, intake, watch);
-        let info = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
-        PdfCraftApp::with_host(std::sync::Arc::new(craft::host::Host::builder(info).build()), services)
+        let info = craft::host::AppInfo { id: "rpdf", name: "rpdf", version: "0" };
+        RpdfApp::with_host(std::sync::Arc::new(craft::host::Host::builder(info).build()), services)
     }
 
     /// Two tabs, the second with an unsaved edit, and the About dialog open when `about`.
-    fn harness(store: &Store, about: bool) -> Harness<'static, PdfCraftApp> {
+    fn harness(store: &Store, about: bool) -> Harness<'static, RpdfApp> {
         let dir = store.0.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
                 let mut app = app(Some(&dir));
                 app.set_option(&cc.egui_ctx, "language", "en").unwrap();

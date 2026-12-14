@@ -4,7 +4,7 @@
 use egui::{Color32, Rect};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 const ART: Color32 = Color32::from_rgb(0xE0, 0x00, 0x00);
 const TRIM: Color32 = Color32::from_rgb(0x00, 0xA0, 0x00);
@@ -34,7 +34,7 @@ const ROTATED: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness(pdf: &'static [u8], show: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+fn harness(pdf: &'static [u8], show: Option<&'static str>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
@@ -53,7 +53,7 @@ fn harness(pdf: &'static [u8], show: Option<&'static str>) -> Harness<'static, P
 }
 
 /// The outlines drawn in `color` this frame.
-fn outlines(h: &Harness<'static, PdfCraftApp>, color: Color32) -> Vec<Rect> {
+fn outlines(h: &Harness<'static, RpdfApp>, color: Color32) -> Vec<Rect> {
     h.output()
         .shapes
         .iter()

@@ -5,18 +5,18 @@ use craft::ui::dialog::dialog_id;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::Edit;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::Edit;
+use rpdf_ui_egui::RpdfApp;
 use serde_json::{Value, json};
 
 /// Set one row of the open Properties dialog, as automation does.
-fn set_field(h: &mut Harness<'static, PdfCraftApp>, field: &str, value: Value) {
+fn set_field(h: &mut Harness<'static, RpdfApp>, field: &str, value: Value) {
     let ctx = h.ctx.clone();
     h.state_mut().dialogs.set_json_field(&ctx, dialog_id("file.properties"), field, value).unwrap();
 }
 
 /// Type into the labelled field of the shown tab.
-fn type_into(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
+fn type_into(h: &mut Harness<'static, RpdfApp>, label: &str, text: &str) {
     let field = h.get_by_role_and_label(Role::TextInput, label);
     field.focus();
     field.type_text(text);
@@ -24,7 +24,7 @@ fn type_into(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
 }
 
 /// Open the real Properties dialog and type a title that has not entered document history.
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -44,7 +44,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 /// Reproduce the baseline stale commit; a guarded dialog has already dismissed itself.
-fn confirm_if_still_open(h: &mut Harness<'static, PdfCraftApp>) {
+fn confirm_if_still_open(h: &mut Harness<'static, RpdfApp>) {
     // On the baseline this commits the stale text. A guarded dialog has already closed.
     if !h.state().dialogs.is_empty() {
         h.get_by_label("OK").click();

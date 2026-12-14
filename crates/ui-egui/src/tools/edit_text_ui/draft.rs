@@ -59,7 +59,7 @@ impl Outcome for ParagraphCoverOutput {
 pub(super) struct ParagraphCover<'a> {
     #[common]
     common: Common,
-    doc: &'a pdfcraft_engine::Document,
+    doc: &'a rpdf_engine::Document,
     ed: &'a LineEditor,
     /// Screen pixels per page point.
     scale: f32,
@@ -72,7 +72,7 @@ pub(super) struct ParagraphCover<'a> {
 }
 
 impl<'a> ParagraphCover<'a> {
-    pub(super) fn new(doc: &'a pdfcraft_engine::Document, ed: &'a LineEditor, scale: f32, room: f32, draft_rect: Option<Rect>, cover: bool) -> Self {
+    pub(super) fn new(doc: &'a rpdf_engine::Document, ed: &'a LineEditor, scale: f32, room: f32, draft_rect: Option<Rect>, cover: bool) -> Self {
         ParagraphCover { common: Common::new(), doc, ed, scale, room, draft_rect, cover, laid: None }
     }
 

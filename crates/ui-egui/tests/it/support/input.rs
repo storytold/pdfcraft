@@ -17,7 +17,7 @@ pub fn one_frame<S>(h: &mut Harness<'_, S>, events: impl IntoIterator<Item = Eve
 }
 
 /// Deliver input through the desktop application's raw input hook before running the frame.
-pub fn native_input(h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, events: impl IntoIterator<Item = egui::Event>) {
+pub fn native_input(h: &mut Harness<'static, rpdf_ui_egui::RpdfApp>, events: impl IntoIterator<Item = egui::Event>) {
     h.input_mut().events.extend(events);
     let ctx = h.ctx.clone();
     let mut raw = std::mem::take(h.input_mut());

@@ -12,23 +12,23 @@ use craft_ui::dialog::{DialogId, HeldOk};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_engine::print::spool;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::print::spool;
+use rpdf_ui_egui::RpdfApp;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-// PLAN: assumed `Host::builder(AppInfo).jobs(..).files(..).build()`, `PdfCraftApp::with_host(Arc<Host>, AppServices)`,
+// PLAN: assumed `Host::builder(AppInfo).jobs(..).files(..).build()`, `RpdfApp::with_host(Arc<Host>, AppServices)`,
 // `AppServices::new(wake, intake, watch)` (q171, q184, q187), `FileIntake::new(Wake)`, `FileWatch::inline()`, the dialog's
 // listed `notes` (the note rows' keys) and `sheet`/`sheets` (the pager), `ScriptedFiles::failing_writes(path)` (F-4),
-// `PdfCraftApp::{apply_settings, settings_snapshot}` over `pdfcraft_ui_egui::settings`
+// `RpdfApp::{apply_settings, settings_snapshot}` over `rpdf_ui_egui::settings`
 // (`import_json(&str) -> (Settings, _)`, `Settings: Serialize`, `Settings::print.{paper, paper_overridden}`),
-// `PdfCraftApp::dialogs` public, and `read_options_in_background` callable from tests (S-3). w4 note 12
+// `RpdfApp::dialogs` public, and `read_options_in_background` callable from tests (S-3). w4 note 12
 // names the `range` field and the action ids; the `printer` and `paper` field keys are assumed.
 
 /// The app on a host the test drives: the harness, the jobs it runs by hand and the scripted files.
 pub(crate) struct Rig {
-    h: Harness<'static, PdfCraftApp>,
+    h: Harness<'static, RpdfApp>,
     /// The host's jobs: nothing runs until the test runs it.
     pub(crate) jobs: Arc<ManualJobs>,
     /// The host's files: Save picks are answered from the script.
@@ -36,7 +36,7 @@ pub(crate) struct Rig {
 }
 
 impl std::ops::Deref for Rig {
-    type Target = Harness<'static, PdfCraftApp>;
+    type Target = Harness<'static, RpdfApp>;
     fn deref(&self) -> &Self::Target {
         &self.h
     }
@@ -49,15 +49,11 @@ impl std::ops::DerefMut for Rig {
 }
 
 /// An app on a scripted host, prepared by `setup`.
-pub(crate) fn rig_on(files: ScriptedFiles, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Rig {
+pub(crate) fn rig_on(files: ScriptedFiles, setup: impl FnOnce(&mut RpdfApp) + 'static) -> Rig {
     rig_on_desktop(files, Arc::new(craft::window::system::NoWindows), setup)
 }
 
-fn rig_on_desktop(
-    files: ScriptedFiles,
-    windows: Arc<dyn craft::window::system::WindowSystem>,
-    setup: impl FnOnce(&mut PdfCraftApp) + 'static,
-) -> Rig {
+fn rig_on_desktop(files: ScriptedFiles, windows: Arc<dyn craft::window::system::WindowSystem>, setup: impl FnOnce(&mut RpdfApp) + 'static) -> Rig {
     let jobs = Arc::new(ManualJobs::new());
     let files = Arc::new(files);
     let (host_jobs, host_files) = (jobs.clone(), files.clone());
@@ -75,12 +71,12 @@ fn rig_on_desktop(
 }
 
 /// Restores saved settings given as JSON, as a start of the app reads them.
-pub(crate) fn restore(app: &mut PdfCraftApp, json: &str) {
-    app.apply_settings(&pdfcraft_ui_egui::settings::import_json(json).0);
+pub(crate) fn restore(app: &mut RpdfApp, json: &str) {
+    app.apply_settings(&rpdf_ui_egui::settings::import_json(json).0);
 }
 
 /// The settings the app would save now, as JSON.
-fn saved_json(app: &PdfCraftApp) -> String {
+fn saved_json(app: &RpdfApp) -> String {
     serde_json::to_string(&app.settings_snapshot()).unwrap()
 }
 
@@ -103,7 +99,7 @@ pub(crate) fn harness_with_settings(settings: Option<String>) -> Rig {
 }
 
 /// The app started again on the preferences `saved` left, as the settings store hands them back, with the form open.
-fn harness_restarted(saved: pdfcraft_ui_egui::settings::PdfCraftSettings) -> Rig {
+fn harness_restarted(saved: rpdf_ui_egui::settings::RpdfSettings) -> Rig {
     rig_on(saves(1), move |app| {
         app.apply_settings(&saved);
         app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
@@ -325,7 +321,7 @@ fn current_print_page_saves_the_viewed_page_when_labels_restart() {
         h.set_option("page", &(current + 1).to_string()).unwrap();
         h.run_steps(3);
         h.open();
-        h.state_mut().print_draft.which = pdfcraft_ui_egui::PrintWhich::Current;
+        h.state_mut().print_draft.which = rpdf_ui_egui::PrintWhich::Current;
         h.run_steps(3);
         assert_eq!(h.state().print_draft.current_page, current);
         assert_eq!(h.pager(), (1, 1));
@@ -333,10 +329,10 @@ fn current_print_page_saves_the_viewed_page_when_labels_restart() {
         h.ok();
         assert!(!h.is_open());
         let saved = h.saved(current);
-        let doc = pdfcraft_cos::Document::open(saved.clone()).unwrap();
-        assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
-        let mut renderer = pdfcraft_render::PageRenderer::new(saved, Default::default());
-        let shot = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        let doc = rpdf_cos::Document::open(saved.clone()).unwrap();
+        assert_eq!(rpdf_model::pages(&doc).len(), 1);
+        let mut renderer = rpdf_render::PageRenderer::new(saved, Default::default());
+        let shot = renderer.render(rpdf_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
         assert!(shot.error.is_none(), "{:?}", shot.error);
         let center = ((shot.height / 2 * shot.width + shot.width / 2) * 4) as usize;
         assert_eq!(&shot.rgba[center..center + 3], &expected, "saved the wrong physical page for {current}");
@@ -365,10 +361,10 @@ fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
 
     h.get_by_role_and_label(Role::Button, "Hand").click();
     h.run_steps(2);
-    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Hand);
+    assert_eq!(h.state().quick_tool, rpdf_ui_egui::QuickTool::Hand);
     h.get_by_role_and_label(Role::Button, "Select").click();
     h.run_steps(2);
-    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
+    assert_eq!(h.state().quick_tool, rpdf_ui_egui::QuickTool::Select);
 
     let file = crate::support::menu_row(&h, "File").rect();
     crate::support::open_menu(&mut h, "File");
@@ -384,8 +380,8 @@ fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
     h.run_steps(2);
     h.settle();
     assert!(!h.is_open());
-    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
-    assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
+    let doc = rpdf_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(rpdf_model::pages(&doc).len(), 1);
 }
 
 #[test]
@@ -395,21 +391,21 @@ fn print_dialog_lays_out_sheets_and_saves_a_pdf() {
     assert!(h.is_open());
     assert_eq!(h.pager(), (1, 1));
     // Two copies of the one page, as a 2-up poster-free layout: Multiple.
-    h.state_mut().print_draft.handling = pdfcraft_ui_egui::PrintHandling::Multiple;
+    h.state_mut().print_draft.handling = rpdf_ui_egui::PrintHandling::Multiple;
     h.run_steps(2);
     assert_eq!(h.pager(), (1, 1));
     // No printer on a test machine: Save as PDF.
     h.pick(None);
     h.ok();
     assert!(!h.is_open());
-    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
-    assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
+    let doc = rpdf_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(rpdf_model::pages(&doc).len(), 1);
 }
 
 /// Pages picked beforehand are what the dialog offers to print (Acrobat's "Selected pages").
 #[test]
 fn print_dialog_prints_the_selected_pages() {
-    use pdfcraft_ui_egui::PrintWhich;
+    use rpdf_ui_egui::PrintWhich;
     let mut h = harness();
     let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();
     let ctx_h = h.ctx.clone();
@@ -431,8 +427,8 @@ fn print_dialog_prints_the_selected_pages() {
     h.pick(None);
     h.ok();
     assert!(!h.is_open());
-    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
-    assert_eq!(pdfcraft_model::pages(&doc).len(), 2);
+    let doc = rpdf_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(rpdf_model::pages(&doc).len(), 2);
     // The selection gone, the remembered choice falls back to the whole document.
     h.state_mut().views[tab].select_pages(&[]);
     h.open();
@@ -472,7 +468,7 @@ fn print_is_disabled_while_the_page_range_is_invalid() {
 
 #[test]
 fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
-    use pdfcraft_engine::print::{PageOrder, spool::Duplex};
+    use rpdf_engine::print::{PageOrder, spool::Duplex};
     let mut h = harness();
     // Ten source pages, generated using the headless engine.
     let bytes = h.state().session.create_blank(200.0, 300.0, 10).unwrap();
@@ -481,7 +477,7 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     h.open();
     {
         let d = &mut h.state_mut().print_draft;
-        d.handling = pdfcraft_ui_egui::PrintHandling::Multiple;
+        d.handling = rpdf_ui_egui::PrintHandling::Multiple;
         d.order = PageOrder::CutStack;
         d.per_sheet = 4;
     }
@@ -500,13 +496,13 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     h.pick(None);
     h.ok();
     assert!(!h.is_open());
-    let printed = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
-    assert_eq!(pdfcraft_model::pages(&printed).len(), 3);
+    let printed = rpdf_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(rpdf_model::pages(&printed).len(), 3);
 }
 
 #[test]
 fn custom_pages_per_sheet_takes_columns_by_rows() {
-    use pdfcraft_engine::print::{Layout, PageOrder};
+    use rpdf_engine::print::{Layout, PageOrder};
     let mut h = harness();
     let bytes = h.state().session.create_blank(200.0, 300.0, 4).unwrap();
     let ctx_h = h.ctx.clone();
@@ -514,7 +510,7 @@ fn custom_pages_per_sheet_takes_columns_by_rows() {
     h.open();
     {
         let d = &mut h.state_mut().print_draft;
-        d.handling = pdfcraft_ui_egui::PrintHandling::Multiple;
+        d.handling = rpdf_ui_egui::PrintHandling::Multiple;
         // Two by one to start.
         d.custom_grid = true;
         d.cols = 2;
@@ -569,7 +565,7 @@ fn a_save_pick_that_gives_no_file_keeps_the_dialog_open() {
 /// driver choice for the orientation stands and isn't sent twice.
 #[test]
 fn printing_landscape_sheets_tells_cups_to_turn_them() {
-    let s = pdfcraft_engine::Session::new();
+    let s = rpdf_engine::Session::new();
     let bytes = s.create_blank(842.0, 595.0, 2).unwrap();
     let mut h = rig_on(ScriptedFiles::new(), move |app| {
         app.open_bytes(&egui::Context::default(), "landscape.pdf", None, bytes.to_vec()).unwrap();
@@ -577,7 +573,7 @@ fn printing_landscape_sheets_tells_cups_to_turn_them() {
     let jobs = record_spooler(&mut h);
     list_printers(&mut h, &["Test_Queue"]);
     // Print to the queue; `choose` sets the driver's choices once the dialog has its printer.
-    let print = |h: &mut Rig, choose: &dyn Fn(&mut pdfcraft_ui_egui::PrintDraft)| -> spool::Job {
+    let print = |h: &mut Rig, choose: &dyn Fn(&mut rpdf_ui_egui::PrintDraft)| -> spool::Job {
         let before = jobs.lock().unwrap().len();
         h.open();
         h.settle();
@@ -695,7 +691,7 @@ fn architectural_page_can_be_matched_at_100_percent() {
     assert_eq!(h.state().print_draft.paper_name(), "ARCH D (24 x 36 in)");
     let settings = h.state().print_draft.settings(1, &[]).unwrap();
     assert_eq!(settings.paper, (1728.0, 2592.0));
-    assert_eq!(settings.layout, pdfcraft_engine::print::Layout::Size(pdfcraft_engine::print::SizeMode::Actual));
+    assert_eq!(settings.layout, rpdf_engine::print::Layout::Size(rpdf_engine::print::SizeMode::Actual));
 }
 
 #[test]
@@ -703,7 +699,7 @@ fn custom_page_cannot_silently_match_a_standard_paper() {
     let mut h = harness();
     h.open();
     // The 300 x 400 pt fixture is not a standard sheet.
-    assert!(pdfcraft_engine::print::matching_paper((300.0, 400.0)).is_none());
+    assert!(rpdf_engine::print::matching_paper((300.0, 400.0)).is_none());
     let before = h.state().print_draft.clone();
     h.action("paper.match");
     h.run_steps(1);
@@ -835,10 +831,10 @@ fn print_as_image_is_an_advanced_choice_that_saves_pictures() {
     h.pick(None);
     h.ok();
     assert!(!h.is_open());
-    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
-    assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
+    let doc = rpdf_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(rpdf_model::pages(&doc).len(), 1);
     let pictures =
-        doc.scan_objects().filter(|(_, o)| matches!(&**o, pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image"))).count();
+        doc.scan_objects().filter(|(_, o)| matches!(&**o, rpdf_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image"))).count();
     assert_eq!(pictures, 1, "the page is one picture");
 }
 
@@ -859,14 +855,14 @@ fn an_empty_printer_list_says_none_were_found() {
 
 /// `PAPERS` index of the named sheet.
 fn paper(name: &str) -> usize {
-    pdfcraft_engine::print::PAPERS.iter().position(|p| p.0 == name).unwrap()
+    rpdf_engine::print::PAPERS.iter().position(|p| p.0 == name).unwrap()
 }
 
 /// Label loads label stock; leaving it gives the paper the person had back (#3564).
 #[test]
 fn leaving_label_gives_back_the_paper_it_replaced() {
-    use pdfcraft_engine::print::LABEL_PAPER;
-    use pdfcraft_ui_egui::PrintHandling;
+    use rpdf_engine::print::LABEL_PAPER;
+    use rpdf_ui_egui::PrintHandling;
     let a4 = paper("A4");
     let mut h = harness();
     h.open();
@@ -890,8 +886,8 @@ fn leaving_label_gives_back_the_paper_it_replaced() {
 /// A paper picked while in Label is the person's choice, and leaving Label keeps it.
 #[test]
 fn a_paper_picked_while_in_label_is_kept_when_leaving_it() {
-    use pdfcraft_engine::print::LABEL_PAPER;
-    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    use rpdf_engine::print::LABEL_PAPER;
+    use rpdf_ui_egui::{PrintDraft, PrintHandling};
     let (a4, letter) = (paper("A4"), paper("US Letter"));
     let mut d = PrintDraft { paper: a4, ..Default::default() };
     d.set_handling(PrintHandling::Label);
@@ -914,8 +910,8 @@ fn a_paper_picked_while_in_label_is_kept_when_leaving_it() {
 /// Label afterwards gives back the paper picked before it.
 #[test]
 fn label_stock_picked_from_the_paper_menu_is_undone_by_leaving_label() {
-    use pdfcraft_engine::print::{LABEL_PAPER, PAPERS};
-    use pdfcraft_ui_egui::PrintHandling;
+    use rpdf_engine::print::{LABEL_PAPER, PAPERS};
+    use rpdf_ui_egui::PrintHandling;
     let a4 = paper("A4");
     let mut h = harness();
     h.open();
@@ -933,8 +929,8 @@ fn label_stock_picked_from_the_paper_menu_is_undone_by_leaving_label() {
 /// rather than the A4 Label replaced coming back.
 #[test]
 fn a_paper_picked_from_the_menu_while_in_label_is_kept() {
-    use pdfcraft_engine::print::{LABEL_PAPER, PAPERS};
-    use pdfcraft_ui_egui::PrintHandling;
+    use rpdf_engine::print::{LABEL_PAPER, PAPERS};
+    use rpdf_ui_egui::PrintHandling;
     let (a4, letter) = (paper("A4"), paper("US Letter"));
     let mut h = harness();
     h.open();
@@ -959,7 +955,7 @@ fn a_paper_picked_from_the_menu_while_in_label_is_kept() {
 #[cfg(not(any(target_arch = "wasm32", windows)))]
 #[test]
 fn printer_options_are_read_off_the_gui_thread_and_a_dead_read_offers_nothing() {
-    use pdfcraft_engine::print::spool::PrinterOption;
+    use rpdf_engine::print::spool::PrinterOption;
     let mut h = harness();
     list_printers(&mut h, &["Office", "Dead"]);
     h.state_mut().options_source = Some(Arc::new(move |printer: &str| {
@@ -1004,9 +1000,9 @@ fn printer_options_are_read_off_the_gui_thread_and_a_dead_read_offers_nothing() 
 /// top bar's Print button is disabled, instead of the dialog refusing on confirm.
 #[test]
 fn print_restricted_documents_say_so_before_the_dialog() {
-    let mut doc = pdfcraft_cos::Document::open(Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
-    doc.set_encryption(&pdfcraft_cos::NewEncryption {
-        algorithm: pdfcraft_cos::Algorithm::Aes256,
+    let mut doc = rpdf_cos::Document::open(Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
+    doc.set_encryption(&rpdf_cos::NewEncryption {
+        algorithm: rpdf_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
         permissions: -1 ^ 0b100,
@@ -1014,7 +1010,7 @@ fn print_restricted_documents_say_so_before_the_dialog() {
         seed: [3; 32],
     })
     .unwrap();
-    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let bytes = rpdf_cos::write_full(&doc, &Default::default()).unwrap();
     let mut h = rig_on(ScriptedFiles::new(), move |app| {
         app.open_bytes(&egui::Context::default(), "restricted.pdf", None, bytes).unwrap();
     });
@@ -1046,7 +1042,7 @@ fn print_without_a_document_does_not_blame_security() {
 
 #[test]
 fn paper_choice_survives_cancel_and_settings_restore() {
-    use pdfcraft_engine::print::{Orientation, PAPERS};
+    use rpdf_engine::print::{Orientation, PAPERS};
     let a4 = paper("A4");
     let letter = paper("US Letter");
     let mut h = harness();
@@ -1057,7 +1053,7 @@ fn paper_choice_survives_cancel_and_settings_restore() {
     // Paper persists; copies, pages and orientation belong to this job (grayscale is remembered, #2001).
     let draft = &mut h.state_mut().print_draft;
     draft.copies = 5;
-    draft.which = pdfcraft_ui_egui::PrintWhich::Range;
+    draft.which = rpdf_ui_egui::PrintWhich::Range;
     draft.range = "1".into();
     draft.orientation = Orientation::Landscape;
     draft.grayscale = true;
@@ -1073,7 +1069,7 @@ fn paper_choice_survives_cancel_and_settings_restore() {
     restore(&mut app, &saved);
     // Grayscale is one of the preferences remembered across restarts (#2001); copies, pages and
     // orientation are this job's and are not saved.
-    let expected = pdfcraft_ui_egui::PrintDraft { paper: a4, grayscale: true, paper_overridden: true, ..Default::default() };
+    let expected = rpdf_ui_egui::PrintDraft { paper: a4, grayscale: true, paper_overridden: true, ..Default::default() };
     assert_eq!(app.print_draft, expected, "only the paper and the remembered preferences persist");
 
     // Default draft without override round-trips with paper_overridden remaining false.
@@ -1106,7 +1102,7 @@ fn paper_choice_survives_cancel_and_settings_restore() {
 
 #[test]
 fn paper_restore_accepts_canonical_names_and_ignores_invalid_settings() {
-    use pdfcraft_engine::print::PAPERS;
+    use rpdf_engine::print::PAPERS;
     for (index, (name, _)) in PAPERS.iter().enumerate() {
         let mut app = crate::control::new_app();
         restore(&mut app, &json!({"print_paper": name}).to_string());
@@ -1164,29 +1160,29 @@ fn legacy_settings_restore_unsets_override_and_open_selects_printer_default() {
 
 #[test]
 fn auto_select_default_paper_leaves_label_stock_unchanged() {
-    let mut draft = pdfcraft_ui_egui::PrintDraft {
+    let mut draft = rpdf_ui_egui::PrintDraft {
         printer: Some("Office Printer".into()),
-        handling: pdfcraft_ui_egui::PrintHandling::Label,
-        paper: pdfcraft_engine::print::LABEL_PAPER,
+        handling: rpdf_ui_egui::PrintHandling::Label,
+        paper: rpdf_engine::print::LABEL_PAPER,
         ..Default::default()
     };
     let a4 = paper("A4");
-    let source: pdfcraft_ui_egui::DefaultPaperSource = Arc::new(move |_| Some(("A4".into(), (595.28, 841.89))));
+    let source: rpdf_ui_egui::DefaultPaperSource = Arc::new(move |_| Some(("A4".into(), (595.28, 841.89))));
     draft.auto_select_default_paper_with(Some(&source));
-    assert_eq!(draft.paper, pdfcraft_engine::print::LABEL_PAPER);
+    assert_eq!(draft.paper, rpdf_engine::print::LABEL_PAPER);
     assert_eq!(draft.paper_before_label, Some(a4));
 }
 
 #[test]
 fn auto_select_default_paper_preserves_user_orientation() {
-    let mut draft = pdfcraft_ui_egui::PrintDraft {
+    let mut draft = rpdf_ui_egui::PrintDraft {
         printer: Some("Office Printer".into()),
-        orientation: pdfcraft_engine::print::Orientation::Landscape,
+        orientation: rpdf_engine::print::Orientation::Landscape,
         ..Default::default()
     };
-    let source: pdfcraft_ui_egui::DefaultPaperSource = Arc::new(move |_| Some(("A4".into(), (595.28, 841.89))));
+    let source: rpdf_ui_egui::DefaultPaperSource = Arc::new(move |_| Some(("A4".into(), (595.28, 841.89))));
     draft.auto_select_default_paper_with(Some(&source));
-    assert_eq!(draft.orientation, pdfcraft_engine::print::Orientation::Landscape);
+    assert_eq!(draft.orientation, rpdf_engine::print::Orientation::Landscape);
 }
 
 #[test]
@@ -1219,8 +1215,8 @@ fn cached_papers_apply_immediately_and_refresh_in_background() {
 /// the remembered paper each time the dialog opened.
 #[test]
 fn a_printers_remembered_paper_wins_over_its_drivers_default() {
-    use pdfcraft_engine::print::SizeMode;
-    use pdfcraft_ui_egui::PrinterSetup;
+    use rpdf_engine::print::SizeMode;
+    use rpdf_ui_egui::PrinterSetup;
     let mut h = harness();
     h.state_mut().printer_source = Some(Arc::new(|| vec![printer("Office", true)]));
     h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A4".into(), (595.28, 841.89)), ("A3".into(), (841.89, 1190.55))]));
@@ -1393,7 +1389,7 @@ fn gated_paper_detection_blocks_print_on_printer_switch_reuse_until_resolved() {
 
 #[test]
 fn restored_paper_keeps_preview_and_saved_sheet_dimensions() {
-    use pdfcraft_engine::print::{self, PAPERS};
+    use rpdf_engine::print::{self, PAPERS};
     let a4 = PAPERS.iter().find(|(name, _)| *name == "A4").unwrap().1;
     let mut h = harness_with_settings(Some(r#"{"print_paper":"A4","print_paper_overridden":true}"#.into()));
     h.open();
@@ -1410,8 +1406,8 @@ fn restored_paper_keeps_preview_and_saved_sheet_dimensions() {
     h.pick(None);
     h.ok();
     assert!(!h.is_open());
-    let printed = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
-    let pages = pdfcraft_model::pages(&printed);
+    let printed = rpdf_cos::Document::open(h.saved(0)).unwrap();
+    let pages = rpdf_model::pages(&printed);
     assert_eq!(pages.len(), sheets.len());
     let size = pages[0].display_size(&printed);
     assert!((size.0 - a4.0).abs() < 0.01 && (size.1 - a4.1).abs() < 0.01, "saved sheet: {size:?}");
@@ -1445,7 +1441,7 @@ fn adding_custom_paper_overrides_pending_driver_default() {
 /// A name entered by the user is not a keyword from the printer's media catalog.
 #[test]
 fn a_named_custom_paper_requests_its_dimensions_from_the_spooler() {
-    let mut d = pdfcraft_ui_egui::PrintDraft::default();
+    let mut d = rpdf_ui_egui::PrintDraft::default();
     d.add_custom_paper(serde_json::from_value(json!({"name": "Card", "width": 300.0, "height": 500.0})).unwrap());
     assert_eq!(d.job("card.pdf").options, [("media".to_string(), "Custom.300x500".to_string())]);
 }
@@ -1480,7 +1476,7 @@ fn a_custom_paper_prints_at_its_size_and_its_printer_keeps_it() {
     // After a restart the list has it, and the printer starts on it.
     let mut h = harness_restarted(h.state().settings_snapshot());
     list_printers(&mut h, &["Labeller"]);
-    assert_eq!(h.state().print_draft.paper_count(), pdfcraft_engine::print::PAPERS.len() + 1);
+    assert_eq!(h.state().print_draft.paper_count(), rpdf_engine::print::PAPERS.len() + 1);
     h.state_mut().print_draft.paper = 0;
     h.open();
     h.settle();
@@ -1489,7 +1485,7 @@ fn a_custom_paper_prints_at_its_size_and_its_printer_keeps_it() {
     // Remove takes it off the list; the printer's setup, still naming it, then changes nothing.
     h.action("paper.remove");
     let d = &mut h.state_mut().print_draft;
-    assert_eq!((d.paper_count(), d.paper), (pdfcraft_engine::print::PAPERS.len(), 0));
+    assert_eq!((d.paper_count(), d.paper), (rpdf_engine::print::PAPERS.len(), 0));
     d.paper = 3;
     d.apply_setup();
     assert_eq!(d.paper, 3);
@@ -1502,8 +1498,8 @@ fn a_custom_paper_prints_at_its_size_and_its_printer_keeps_it() {
 /// driver's own setting, and the dialog says so.
 #[test]
 fn a_booklet_decides_two_sided_itself() {
-    use pdfcraft_engine::print::{BookletSubset, spool::Duplex};
-    use pdfcraft_ui_egui::PrintHandling;
+    use rpdf_engine::print::{BookletSubset, spool::Duplex};
+    use rpdf_ui_egui::PrintHandling;
     let mut h = harness();
     // Printers of its own, listed as the dialog lists them (drivers unasked, #3554), with what each
     // driver said about two-sided: the machine's would decide what a booklet asks for, and on a
@@ -1524,7 +1520,7 @@ fn a_booklet_decides_two_sided_itself() {
     assert!(h.query_all_by_label("Creep").next().is_some(), "a Creep field beside Binding");
     h.state_mut().print_draft.creep = 1.5;
     let layout = h.state().print_draft.settings(4, &[]).map(|s| s.layout);
-    assert!(matches!(layout, Ok(pdfcraft_engine::print::Layout::Booklet { creep, .. }) if creep == 1.5), "the creep reaches the booklet (#6777)");
+    assert!(matches!(layout, Ok(rpdf_engine::print::Layout::Booklet { creep, .. }) if creep == 1.5), "the creep reaches the booklet (#6777)");
     for subset in [BookletSubset::FrontOnly, BookletSubset::BackOnly] {
         h.state_mut().print_draft.booklet_subset = subset;
         assert_eq!(h.state().print_draft.job("x").duplex, Some(Duplex::Off), "{subset:?} is one pass of a manual duplex");
@@ -1572,12 +1568,12 @@ fn printer_papers_and_properties_selection() {
 
     // Applying driver paper adapts paper selection and orientation
     h.state_mut().print_draft.apply_driver_paper("4 x 6 in label (101.6 x 152.4 mm)".into(), (288.0, 432.0));
-    assert_eq!(h.state().print_draft.paper, pdfcraft_engine::print::LABEL_PAPER);
-    assert_eq!(h.state().print_draft.orientation, pdfcraft_engine::print::Orientation::Portrait);
+    assert_eq!(h.state().print_draft.paper, rpdf_engine::print::LABEL_PAPER);
+    assert_eq!(h.state().print_draft.orientation, rpdf_engine::print::Orientation::Portrait);
 
     // Landscape driver media adapts orientation to Landscape
     h.state_mut().print_draft.apply_driver_paper("Landscape Custom".into(), (500.0, 300.0));
-    assert_eq!(h.state().print_draft.orientation, pdfcraft_engine::print::Orientation::Landscape);
+    assert_eq!(h.state().print_draft.orientation, rpdf_engine::print::Orientation::Landscape);
     assert_eq!(h.state().print_draft.paper_name(), "Landscape Custom");
 }
 
@@ -1589,7 +1585,7 @@ fn too_much_creep_for_a_thick_booklet_is_explained_in_the_preview() {
         app.open_bytes(&egui::Context::default(), "thick.pdf", None, crate::support::fixtures::pdf_pages(400)).unwrap();
     });
     h.open();
-    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Booklet);
+    h.state_mut().print_draft.set_handling(rpdf_ui_egui::PrintHandling::Booklet);
     h.run_steps(2);
     h.state_mut().print_draft.creep = 5.0;
     h.run_steps(2);
@@ -1600,7 +1596,7 @@ fn too_much_creep_for_a_thick_booklet_is_explained_in_the_preview() {
 }
 
 /// An app restored from `saved` settings (if any), with a form open and its Print dialog shown.
-fn print_opened_with(saved: Option<&str>) -> PdfCraftApp {
+fn print_opened_with(saved: Option<&str>) -> RpdfApp {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     if let Some(saved) = saved {
@@ -1618,8 +1614,8 @@ fn print_opened_with(saved: Option<&str>) -> PdfCraftApp {
 /// per document) (#2001, #6392).
 #[test]
 fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
-    use pdfcraft_engine::print::{Binding, BookletSubset, Content, LABEL_PAPER, Orientation, PageOrder, SizeMode, Subset, spool::Duplex};
-    use pdfcraft_ui_egui::{PrintHandling, PrintWhich};
+    use rpdf_engine::print::{Binding, BookletSubset, Content, LABEL_PAPER, Orientation, PageOrder, SizeMode, Subset, spool::Duplex};
+    use rpdf_ui_egui::{PrintHandling, PrintWhich};
     let open = print_opened_with;
     let mut app = open(None);
     let d = &mut app.print_draft;
@@ -1652,7 +1648,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     assert_eq!((d.copies, d.which, d.range.as_str(), d.subset, d.reverse), (1, PrintWhich::All, "", Subset::All, false));
     assert_eq!((d.handling, d.orientation), (PrintHandling::Size, Orientation::Auto));
     assert_eq!((d.booklet_subset, d.per_sheet, d.order), (BookletSubset::BothSides, 2, PageOrder::Horizontal));
-    let fresh = pdfcraft_ui_egui::PrintDraft::default();
+    let fresh = rpdf_ui_egui::PrintDraft::default();
     assert_eq!((d.custom_grid, d.cols, d.rows), (false, fresh.cols, fresh.rows));
     assert_eq!((d.duplex, d.grayscale, d.collate, d.size, d.binding), (Some(Duplex::LongEdge), true, false, SizeMode::Custom(62.5), Binding::Right));
 
@@ -1684,7 +1680,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
 /// doesn't offer keeps the default (#2001, #6392).
 #[test]
 fn print_preferences_that_dont_parse_keep_the_defaults() {
-    use pdfcraft_engine::print::{Binding, Content, SizeMode, spool::Duplex};
+    use rpdf_engine::print::{Binding, Content, SizeMode, spool::Duplex};
     let open = print_opened_with;
     let garbage = r#"{"print": {"duplex": "sideways", "grayscale": "yes", "collate": null, "size": "custom", "custom_scale": 1e9, "comments_forms": 7, "binding": "up", "as_image": 1, "dpi": 72}}"#;
     let d = open(Some(garbage)).print_draft;
@@ -1711,8 +1707,8 @@ fn print_preferences_that_dont_parse_keep_the_defaults() {
 /// at Actual size, single-sided, while the office printer keeps A4 at Fit, two-sided.
 #[test]
 fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
-    use pdfcraft_engine::print::spool::{Duplex, Job};
-    use pdfcraft_engine::print::{LABEL_PAPER, SizeMode};
+    use rpdf_engine::print::spool::{Duplex, Job};
+    use rpdf_engine::print::{LABEL_PAPER, SizeMode};
     let a4 = paper("A4");
     let listed = Arc::new(Mutex::new(vec!["Office", "D520BT_Z"]));
     // The printers and the spooler of a rig; the jobs sent are shared across the restarts.
@@ -1806,7 +1802,7 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
 /// never printed to and Save as PDF stay in order.
 #[test]
 fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
-    use pdfcraft_engine::print::spool::Job;
+    use rpdf_engine::print::spool::Job;
     let listed = ["Office", "Stacker", "Spare"];
     let sent: Arc<Mutex<Vec<Job>>> = Arc::default();
     let attach = |h: &mut Rig| {

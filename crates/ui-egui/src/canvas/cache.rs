@@ -101,7 +101,7 @@ impl DocView {
             return;
         }
         if let Some(text) = self.session.texts.get(&page).cloned() {
-            let found: Arc<[TextLink]> = pdfcraft_engine::text_links::find_text_links(&text).into();
+            let found: Arc<[TextLink]> = rpdf_engine::text_links::find_text_links(&text).into();
             self.session.text_links.insert(page, (text, found));
         }
     }
@@ -117,7 +117,7 @@ impl DocView {
     /// pass needs: the `visible` pages first, then `rest` in the order given (the selection's pages, and while a search
     /// runs every page from the current one on). Pages whose layer is held, failed or already on its way are not asked
     /// again, so calling it every pass submits nothing new. The queue's own wake asks for the pass a result needs.
-    pub(crate) fn want_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], rest: &[usize]) {
+    pub(crate) fn want_text(&mut self, session: &rpdf_engine::Session, visible: &[usize], rest: &[usize]) {
         while let Some(done) = self.session.text_queue.as_ref().and_then(|queue| queue.try_recv()) {
             let page = done.key;
             let outcome = done.result;
@@ -154,9 +154,9 @@ impl DocView {
                 if cancel.is_cancelled() {
                     return TextOutcome::default();
                 }
-                let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
+                let mut renderer = rpdf_render::PageRenderer::new(bytes, config);
                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
-                TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
+                TextOutcome { cut: out.warnings.contains(&rpdf_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
         }
     }
@@ -197,7 +197,7 @@ impl DocView {
 
 /// A rendered raster as texture data. Its words are premultiplied RGBA bytes, exactly
 /// `Color32`s, so the renderer's buffer becomes the image without a copy on the UI thread.
-pub(crate) fn texture_image(size: [usize; 2], pixels: pdfcraft_render::Pixels) -> egui::ColorImage {
+pub(crate) fn texture_image(size: [usize; 2], pixels: rpdf_render::Pixels) -> egui::ColorImage {
     match bytemuck::allocation::try_cast_vec::<u32, Color32>(pixels.into_words()) {
         Ok(px) if px.len() == size[0].saturating_mul(size[1]) => egui::ColorImage::new(size, px),
         Ok(px) => egui::ColorImage::from_rgba_premultiplied(size, bytemuck::cast_slice(&px)),

@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, Queryable};
-use pdfcraft_ui_egui::{PdfCraftApp, SaveTarget};
+use rpdf_ui_egui::{RpdfApp, SaveTarget};
 
 /// An `n`-page document with a proper xref table; page `i` shows "Page i+1", and with `notes`
 /// each page has a sticky note.
@@ -57,7 +57,7 @@ struct TempPdf {
 
 impl TempPdf {
     fn new(test: &str, bytes: &[u8]) -> Self {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-reload-{test}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-reload-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("thesis.pdf").to_string_lossy().into_owned();
@@ -82,25 +82,25 @@ impl Drop for TempPdf {
 
 /// An app on a host whose jobs wait for the test (`ManualJobs`) and whose watcher looks inline
 /// on each pass.
-fn app_with(jobs: Arc<craft::host::ManualJobs>) -> PdfCraftApp {
+fn app_with(jobs: Arc<craft::host::ManualJobs>) -> RpdfApp {
     use craft::host::{AppInfo, Host, Wake};
     use craft::platform::clipboard::{Clipboard, SystemClipboard};
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
-    use pdfcraft_ui_egui::AppServices;
-    let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
+    use rpdf_ui_egui::AppServices;
+    let info = AppInfo { id: "rpdf", name: "rpdf", version: "0" };
     let host = Host::builder(info).jobs(jobs).files(Arc::new(craft::host::NoPickFiles::default())).build();
     let (intake, _sender) = FileIntake::new(Wake::none());
     let watch = FileWatch::new(Wake::none()).inline();
     let services = AppServices::new(Wake::none(), Clipboard::new(SystemClipboard::new()), None, None, intake, watch);
-    let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+    let mut app = RpdfApp::with_host(Arc::new(host), services);
     // The labels looked for are English, whatever the machine's language.
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     app
 }
 
 /// A window over `app_with` whose open job has run.
-fn harness_with(path: &str, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+fn harness_with(path: &str, setup: impl FnOnce(&mut RpdfApp) + 'static) -> Harness<'static, RpdfApp> {
     let path = path.to_owned();
     let jobs = Arc::new(craft::host::ManualJobs::new());
     let queue = jobs.clone();
@@ -118,24 +118,24 @@ fn harness_with(path: &str, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> H
     h
 }
 
-fn harness(path: &str) -> Harness<'static, PdfCraftApp> {
+fn harness(path: &str) -> Harness<'static, RpdfApp> {
     harness_with(path, |_| {})
 }
 
-fn pages(h: &Harness<'static, PdfCraftApp>) -> usize {
+fn pages(h: &Harness<'static, RpdfApp>) -> usize {
     let app = h.state();
     app.session.get(app.views[0].id).unwrap().info.pages.len()
 }
 
-fn dirty(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn dirty(h: &Harness<'static, RpdfApp>) -> bool {
     let app = h.state();
     app.session.get(app.views[0].id).unwrap().dirty
 }
 
-fn rotate_first_page(h: &mut Harness<'static, PdfCraftApp>) {
+fn rotate_first_page(h: &mut Harness<'static, RpdfApp>) {
     h.state_mut().views[0].select_pages(&[0]);
     let ctx_h = h.ctx.clone();
-    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn a_rebuilt_file_reloads_in_place_keeping_the_page_and_zoom() {
 #[test]
 fn a_watched_label_replacement_keeps_the_display_mode_and_focused_page() {
     use craft::pages::display_token;
-    use pdfcraft_engine::{Edit, LabelStyle, Session};
+    use rpdf_engine::{Edit, LabelStyle, Session};
 
     let labelled = |ranges: &[(usize, usize, LabelStyle)]| {
         let mut source = Session::new().with_clock(|| 1_700_000_000);
@@ -455,7 +455,7 @@ fn a_newer_version_found_as_the_dialog_closes_replaces_the_held_one() {
     // frame that closes the dialog reads it, together with the held version.
     file.rebuild(&fixture(5));
     h.step();
-    let generation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().edit_generation();
+    let generation = |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().edit_generation();
     let before = generation(&h);
     h.get_by_label("Cancel").click();
     h.run_steps(2);

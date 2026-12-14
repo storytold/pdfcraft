@@ -15,7 +15,7 @@ use craft::ui::menu::{Menu, MenuIcon, MenuIconRow, MenuItem};
 use craft::ui::primitives::Serials;
 use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
 
-pub(crate) use pdfcraft_content::Matrix;
+pub(crate) use rpdf_content::Matrix;
 
 /// A change smaller than this, in document units, is no change.
 const EPS: f64 = 1e-6;
@@ -40,7 +40,7 @@ pub struct ImageSelection {
     /// The frame the moving picture left on its page, in page units, rewritten every pass while the
     /// preview shows: the page's content painter fills it with paper so the picture's old pixels do
     /// not show beside the preview. Not cloned or compared.
-    // PLAN: the page's content painter (pdfcraft-canvas-w8) reads this and fills the quad with paper.
+    // PLAN: the page's content painter (rpdf-canvas-w8) reads this and fills the quad with paper.
     pub(crate) paper: Option<[Point; 4]>,
 }
 
@@ -122,7 +122,7 @@ fn same_rect(a: [f64; 4], b: [f64; 4]) -> bool {
 /// The four corners of the picture's frame on screen, top left, top right, bottom right and bottom
 /// left of the picture as the box takes them: the selectable bounds when the picture is upright,
 /// else the matrix's unit square.
-fn picture_quad(xf: &PageXform, info: &DocInfo, page: usize, image: &pdfcraft_engine::PageImage) -> [Pos2; 4] {
+fn picture_quad(xf: &PageXform, info: &DocInfo, page: usize, image: &rpdf_engine::PageImage) -> [Pos2; 4] {
     let [a, b, c, d, ..] = image.matrix;
     let turned = b.abs() > 1e-4 || c.abs() > 1e-4 || a < 0.0 || d < 0.0;
     let bounds = crate::canvas::image_selectable_bounds(image);
@@ -151,7 +151,7 @@ struct PagePicture<'a> {
     xf: &'a PageXform,
     info: &'a DocInfo,
     index: usize,
-    image: &'a pdfcraft_engine::PageImage,
+    image: &'a rpdf_engine::PageImage,
 }
 
 /// The least side a resize or crop leaves, in document units: one device pixel, so a side never
@@ -193,7 +193,7 @@ fn affine_between(from: [Point; 4], to: [Point; 4]) -> impl Fn(Point) -> Point {
 
 /// The picture's own decoded pixels, as the preview's texture: they cover the picture's whole
 /// frame, so the preview follows the box whatever else the page shows there.
-fn cut_preview(serials: &mut Serials, doc: &pdfcraft_engine::Document, placed: &PlacedPage, index: usize) -> Option<PreviewTextures> {
+fn cut_preview(serials: &mut Serials, doc: &rpdf_engine::Document, placed: &PlacedPage, index: usize) -> Option<PreviewTextures> {
     let (w, h, rgba) = doc.page_image_rgba(placed.page, index).ok()?;
     let size = [usize::try_from(w).ok()?, usize::try_from(h).ok()?];
     if size[0] == 0 || size[1] == 0 || rgba.len() != size[0].checked_mul(size[1])?.checked_mul(4)? {
@@ -234,7 +234,7 @@ pub(crate) fn picture_controls(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     info: &DocInfo,
     geo: PageGeometry<'_>,
 ) -> Option<Edit> {
@@ -270,7 +270,7 @@ fn box_controls(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
     session: &mut PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     pic: &PagePicture<'_>,
 ) -> Option<Edit> {
     let PagePicture { placed, xf, info, index, image } = *pic;
@@ -448,7 +448,7 @@ fn crop_controls(
     body: &PageBody<'_>,
     session: &mut PageSession,
     pic: &PagePicture<'_>,
-    images: &[pdfcraft_engine::PageImage],
+    images: &[rpdf_engine::PageImage],
 ) -> Option<Edit> {
     let PagePicture { placed, xf, info, image, .. } = *pic;
     let page = placed.page;
@@ -470,7 +470,7 @@ fn crop_controls(
     // mode stays and the page's menu stays shut. Anywhere else it goes to what lies there, as without crop mode
     // (#5835).
     if let Some((at, _)) = shown.context {
-        let hits = |image: &pdfcraft_engine::PageImage| HitShape::Polygon(picture_quad(xf, info, page, image).to_vec()).hit(at);
+        let hits = |image: &rpdf_engine::PageImage| HitShape::Polygon(picture_quad(xf, info, page, image).to_vec()).hit(at);
         if hits(image) || !matches!(shown.hovered, None | Some(BoxPart::Outside)) {
             session.context_held = true;
         } else {
@@ -529,16 +529,16 @@ fn crop_controls(
 
 /// Done in crop mode: it ends, and the picture `image` of the selection keeps the box kept (or
 /// all of itself again).
-fn apply_crop_mode(session: &mut PageSession, image: &pdfcraft_engine::PageImage) {
+fn apply_crop_mode(session: &mut PageSession, image: &rpdf_engine::PageImage) {
     let Some(s) = session.image_selection.as_mut() else { return };
     let Some(keep) = s.crop.take().map(|mode| mode.keep) else { return };
     let (page, index) = (s.page, s.index);
     if same_rect(keep, image.rect) {
         if image.has_editor_crop() {
-            session.pending_edit = Some(Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::RemoveCrop });
+            session.pending_edit = Some(Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::RemoveCrop });
         }
     } else if image.visible_rect != Some(keep) {
-        session.pending_edit = Some(Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Crop(keep) });
+        session.pending_edit = Some(Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::Crop(keep) });
     }
 }
 
@@ -565,8 +565,8 @@ fn picture_change(
     start: [Point; 4],
     end: [Point; 4],
     to_user: &dyn Fn(Point) -> (f64, f64),
-) -> Option<pdfcraft_engine::ImageEdit> {
-    use pdfcraft_engine::ImageEdit as E;
+) -> Option<rpdf_engine::ImageEdit> {
+    use rpdf_engine::ImageEdit as E;
     let (s, e) = (start.map(to_user), end.map(to_user));
     if s.iter().chain(&e).any(|p| !p.0.is_finite() || !p.1.is_finite()) {
         return None;
@@ -617,7 +617,7 @@ fn picture_change(
 /// one of its see-through parts, it has no part this pass, so the press goes to what lies below.
 pub(crate) fn picture_parts(
     session: &PageSession,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     page: usize,
     placed: &PlacedPage,
     geo: PageGeometry<'_>,
@@ -653,7 +653,7 @@ pub(crate) fn picture_parts(
 
 /// A press that went to a picture: a click selects it, or on grouped artwork with text prepares
 /// the page so the paragraph clicked opens (a drag still moves the group selected).
-pub(crate) fn picture_press(session: &mut PageSession, doc: &pdfcraft_engine::Document, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
+pub(crate) fn picture_press(session: &mut PageSession, doc: &rpdf_engine::Document, press: &PagePress, geo: PageGeometry<'_>) -> Option<Edit> {
     let Owner::Picture { index } = press.owner else { return None };
     let start = press.phase.start().filter(|s| s.button == PointerButton::Primary)?;
     if !press.phase.is_click() {
@@ -685,7 +685,7 @@ pub(crate) fn delete_picture(session: &mut PageSession, placed: &[PlacedPage], v
     session.image_selection = None;
     // Added content's selection follows the picture's, and goes with it.
     session.content.selected = None;
-    Some(Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Delete })
+    Some(Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::Delete })
 }
 
 /// What a right-click on a selected image asks for.
@@ -730,7 +730,7 @@ fn item(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
 /// `hit`, whether a picture can be pasted, where a paste would go and the page's rotation.
 #[derive(Clone, Copy)]
 pub(crate) struct PictureMenu<'a> {
-    pub(crate) images: &'a [pdfcraft_engine::PageImage],
+    pub(crate) images: &'a [rpdf_engine::PageImage],
     pub(crate) page: usize,
     pub(crate) hit: usize,
     pub(crate) can_paste: bool,
@@ -743,7 +743,7 @@ pub(crate) struct PictureMenu<'a> {
 pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &PictureMenu<'_>) -> Option<ImageAction> {
     let PictureMenu { images, page, hit, can_paste, at, rotation } = *menu;
     let img = images.get(hit)?;
-    use pdfcraft_engine::ImageEdit as E;
+    use rpdf_engine::ImageEdit as E;
     let raster = !img.is_form;
     let mut action = None;
     let edit = |change| Some(Edit::EditPageImage { page, index: hit, change });
@@ -796,7 +796,7 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         session.pending_edit = edit(E::Flip { horizontal: flip_user_axis(false, rotation) });
     }
     let _ = Menu::submenu_row(ui, tl!("Arrange image"), |ui, _| {
-        use pdfcraft_engine::ArrangeOrder as A;
+        use rpdf_engine::ArrangeOrder as A;
         for (order, label) in [
             (A::BringToFront, tl!("Bring to front")),
             (A::SendToBack, tl!("Send to back")),
@@ -849,7 +849,7 @@ fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
 #[cfg(test)]
 mod screen_orientation_tests {
     use super::*;
-    use pdfcraft_engine::ImageEdit as E;
+    use rpdf_engine::ImageEdit as E;
 
     #[test]
     fn flip_labels_follow_the_screen_axis() {

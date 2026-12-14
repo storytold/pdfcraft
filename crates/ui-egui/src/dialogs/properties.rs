@@ -13,10 +13,10 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, 
 use craft::ui::runtime::env::Label;
 use craft::ui::text::TextField;
 use edit_session::EditSession;
-use pdfcraft_engine::Document;
+use rpdf_engine::Document;
 use serde_json::Value;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::properties_session::{
     Context, LAYOUTS, MAGNIFICATIONS, NAVIGATIONS, PERCENTS, Values, custom_json, custom_pairs, description_key, percent_id,
 };
@@ -159,7 +159,7 @@ fn custom_row(file_listed: usize, editable: bool, listed: Vec<(String, String)>)
             // Untrimmed: a file's `/Project#20` is not `/Project`, and a typed space is refused.
             let value = text.trim().to_owned();
             let at = props.iter().position(|(key, _)| *key == name);
-            let refused = !name.is_empty() && pdfcraft_engine::check_custom_key(&name).is_err();
+            let refused = !name.is_empty() && rpdf_engine::check_custom_key(&name).is_err();
             // A name that isn't UTF-8 is listed with U+FFFD and can't be written back as it is.
             let open = editable && !refused && !name.contains(char::REPLACEMENT_CHARACTER);
             // A new name goes after the file's entries, so Add is off once the draft or the file's own list holds the most.
@@ -222,7 +222,7 @@ fn custom_row(file_listed: usize, editable: bool, listed: Vec<(String, String)>)
     PropertyRow::field(row)
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Document Properties on `tab`, or shows `tab` when it is already open.
     pub(crate) fn open_properties(&mut self, ctx: &egui::Context, tab: PropsTab) {
         match self.dialogs.get_mut_by_id::<HostedParamDialog>(properties_id()) {
@@ -254,7 +254,7 @@ impl PdfCraftApp {
         })
         .tab(tab.index())
         .held_ok();
-        // PLAN: assumed `dialogs::host::open(app: &mut PdfCraftApp, dialog: impl StackDialog) -> DialogId` (pdf-hub-w2)
+        // PLAN: assumed `dialogs::host::open(app: &mut RpdfApp, dialog: impl StackDialog) -> DialogId` (pdf-hub-w2)
         crate::dialogs::host::open(self, dialog);
     }
 
@@ -424,7 +424,7 @@ fn initial_view_rows(doc: &Document) -> Vec<PropertyRow> {
     // 100% is saved as Actual Size is (/XYZ zoom 1), so it reads back as Actual Size.
     let current = doc.initial_view().magnification;
     let mut percents = PERCENTS.to_vec();
-    if let pdfcraft_engine::Magnification::Percent(p) = current
+    if let rpdf_engine::Magnification::Percent(p) = current
         && !percents.contains(&p)
     {
         percents.push(p);

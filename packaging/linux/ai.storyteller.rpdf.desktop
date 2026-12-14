@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=rpdf
+GenericName=PDF Editor
+Comment=Read, organize, combine, split and secure PDFs
+Exec=rpdf %U
+TryExec=rpdf
+Icon=ai.storyteller.rpdf
+Terminal=false
+StartupNotify=true
+StartupWMClass=ai.storyteller.rpdf
+Categories=Office;Viewer;
+Keywords=pdf;viewer;editor;annotate;sign;forms;merge;split;
+MimeType=application/pdf;

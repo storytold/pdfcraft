@@ -2,7 +2,7 @@ use super::*;
 
 fn page(content: &str, second_face: &str) -> Document {
     let mut doc = text_page(content);
-    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |font| {
+    doc.update_dict(rpdf_cos::ObjRef::new(6, 0), |font| {
         *font = Dict::new();
         font.set(b"Type".to_vec(), Object::name("Font"));
         font.set(b"Subtype".to_vec(), Object::name("Type1"));
@@ -27,7 +27,7 @@ fn panel_form(doc: &mut Document, content: &str, matrix: [i64; 6]) {
     dict.set(b"BBox".to_vec(), Object::Array([0, 0, 600, 800].map(Object::Int).to_vec()));
     dict.set(b"Matrix".to_vec(), Object::Array(matrix.map(Object::Int).to_vec()));
     let form = doc.add(Object::Stream(Stream::from_raw(dict, content.as_bytes().to_vec())));
-    let page = pdfcraft_model::pages(doc)[0].obj;
+    let page = rpdf_model::pages(doc)[0].obj;
     doc.update_dict(page, |page| {
         let mut resources = page.get(b"Resources").and_then(Object::as_dict).cloned().unwrap();
         let mut xobjects = Dict::new();
@@ -210,7 +210,7 @@ fn joins_inline_styles_when_family_and_size_change() {
 #[test]
 fn joins_rows_when_subset_and_weight_names_differ() {
     let mut doc = page("BT /F1 12 Tf 72 700 Td (First) Tj /F2 12 Tf 0 -18 Td (Second) Tj ET", "GHIJKL+Helvetica-Bold");
-    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |font| font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+Helvetica"))).unwrap();
+    doc.update_dict(rpdf_cos::ObjRef::new(5, 0), |font| font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+Helvetica"))).unwrap();
 
     let blocks = text::text_blocks(&doc, 0).unwrap();
 
@@ -221,7 +221,7 @@ fn joins_rows_when_subset_and_weight_names_differ() {
 fn joins_rows_when_stacked_weight_suffixes_differ() {
     for (regular, bold) in [("TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT"), ("MinionPro-Regular", "MinionPro-BoldIt")] {
         let mut doc = page("BT /F1 12 Tf 72 700 Td (First) Tj /F2 12 Tf 0 -18 Td (Second) Tj ET", bold);
-        doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |font| font.set(b"BaseFont".to_vec(), Object::name(regular))).unwrap();
+        doc.update_dict(rpdf_cos::ObjRef::new(5, 0), |font| font.set(b"BaseFont".to_vec(), Object::name(regular))).unwrap();
 
         let blocks = text::text_blocks(&doc, 0).unwrap();
 

@@ -14,8 +14,8 @@ use egui::os::OperatingSystem;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::commands::COMMANDS;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::commands::COMMANDS;
+use rpdf_ui_egui::RpdfApp;
 use serde_json::json;
 
 fn fixture(n: usize) -> Vec<u8> {
@@ -44,7 +44,7 @@ fn fixture(n: usize) -> Vec<u8> {
 }
 
 /// An app with three pages open, and the control channel attached for what only `ui.state` reports.
-fn harness_controlled() -> (Harness<'static, PdfCraftApp>, ControlClient) {
+fn harness_controlled() -> (Harness<'static, RpdfApp>, ControlClient) {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -60,34 +60,34 @@ fn harness_controlled() -> (Harness<'static, PdfCraftApp>, ControlClient) {
     (h, tx)
 }
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     harness_controlled().0
 }
 
 /// Whether the palette is on screen: its command rows are list-box options in the access tree.
-fn palette_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn palette_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.query_all_by_role(egui::accesskit::Role::ListBoxOption).next().is_some()
 }
 
 /// Whether the comments panel is open, as the dock layout `ui.state` reports it says.
 // PLAN: assumed `ui.state["side_panels"]` (pdf-hub-w3, from `side_panels::state`) names the open
 // panel; the panel is found by its name, not by the report's shape.
-fn comments_panel_open(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) -> bool {
+fn comments_panel_open(h: &mut Harness<'static, RpdfApp>, c: &ControlClient) -> bool {
     ok(h, c, "ui.state", json!({}))["side_panels"].to_string().to_lowercase().contains("comment")
 }
 
 /// Whether the last frame asked the window to close.
-fn close_requested(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn close_requested(h: &Harness<'static, RpdfApp>) -> bool {
     h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close)))
 }
 
 /// Whether the export dialog a tool opens is on screen: the only dialog these tests open.
-fn export_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn export_open(h: &Harness<'static, RpdfApp>) -> bool {
     support::dialog_open(h)
 }
 
 /// Runs the registry command `id` as the menu does, with the harness's own context.
-fn run_command(h: &mut Harness<'static, PdfCraftApp>, id: &str) {
+fn run_command(h: &mut Harness<'static, RpdfApp>, id: &str) {
     let ctx = h.ctx.clone();
     h.state_mut().run_command(&ctx, id);
 }
@@ -130,9 +130,9 @@ fn every_registered_command_is_implemented() {
             app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         } else if spec.id == "protect.unlock" {
             // Only a permissions password: opens restricted, and can be unlocked.
-            let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(3))).unwrap();
-            doc.set_encryption(&pdfcraft_cos::NewEncryption {
-                algorithm: pdfcraft_cos::Algorithm::Aes256,
+            let mut doc = rpdf_cos::Document::open(std::sync::Arc::new(fixture(3))).unwrap();
+            doc.set_encryption(&rpdf_cos::NewEncryption {
+                algorithm: rpdf_cos::Algorithm::Aes256,
                 user_password: "",
                 owner_password: "owner",
                 permissions: 0b0100,
@@ -140,26 +140,26 @@ fn every_registered_command_is_implemented() {
                 seed: [5; 32],
             })
             .unwrap();
-            app.open_bytes(&egui::Context::default(), "restricted.pdf", None, pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
+            app.open_bytes(&egui::Context::default(), "restricted.pdf", None, rpdf_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
         } else {
             app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(3)).unwrap();
         }
         // Give undo/redo something to do.
-        app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        app.apply_edit(&egui::Context::default(), rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
         if spec.id == "edit.redo" {
             app.undo(&egui::Context::default());
         }
         if spec.id == "prepress.marks.remove" {
-            use pdfcraft_engine::{Edit, PrinterMarks};
+            use rpdf_engine::{Edit, PrinterMarks};
             app.apply_edit(&egui::Context::default(), Edit::AddPrinterMarks { pages: vec![0], settings: PrinterMarks::default(), replace: false });
         }
         // Copying comments needs a selected comment; pasting needs copied ones.
         if matches!(spec.id, "comment.copy" | "comment.paste") {
-            let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
-            let style = pdfcraft_engine::Style::default_for(&shape);
+            let shape = rpdf_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+            let style = rpdf_engine::Style::default_for(&shape);
             assert!(app.apply_edit(
                 &egui::Context::default(),
-                pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+                rpdf_engine::Edit::AddAnnotation(rpdf_engine::NewAnnotation {
                     page: 0,
                     shape,
                     style,
@@ -173,7 +173,7 @@ fn every_registered_command_is_implemented() {
             }
         }
         if spec.id.starts_with("edit.") && (spec.id.ends_with(".update") || spec.id.ends_with(".remove")) {
-            use pdfcraft_engine::{Background, Edit, HeaderFooter, Watermark};
+            use rpdf_engine::{Background, Edit, HeaderFooter, Watermark};
             let mut hf = HeaderFooter::default();
             hf.text[1] = "x".into();
             app.apply_edit(&egui::Context::default(), Edit::AddHeaderFooter { pages: vec![0], settings: hf, replace: false });
@@ -192,7 +192,7 @@ fn every_registered_command_is_implemented() {
             );
         }
         if matches!(spec.id, "comment.flatten" | "comment.export" | "comment.summarize") {
-            use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+            use rpdf_engine::{Edit, NewAnnotation, Shape, Style};
             let shape = Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
             app.apply_edit(
                 &egui::Context::default(),
@@ -206,9 +206,9 @@ fn every_registered_command_is_implemented() {
             );
         }
         if spec.id.starts_with("redact.") {
-            use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+            use rpdf_engine::{Edit, NewAnnotation, Shape, Style};
             let shape =
-                Shape::Redact { quads: vec![pdfcraft_engine::rect_quad([10.0, 10.0, 50.0, 50.0])], overlay: String::new(), look: Default::default() };
+                Shape::Redact { quads: vec![rpdf_engine::rect_quad([10.0, 10.0, 50.0, 50.0])], overlay: String::new(), look: Default::default() };
             app.apply_edit(
                 &egui::Context::default(),
                 Edit::AddAnnotation(NewAnnotation {
@@ -221,8 +221,8 @@ fn every_registered_command_is_implemented() {
             );
         }
         if spec.id == "protect.remove" {
-            let p = pdfcraft_engine::Protection { open_password: Some("pw".into()), ..Default::default() };
-            app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::Protect(p));
+            let p = rpdf_engine::Protection { open_password: Some("pw".into()), ..Default::default() };
+            app.apply_edit(&egui::Context::default(), rpdf_engine::Edit::Protect(p));
         }
         // The cover toggle needs two-page view first (it is disabled elsewhere).
         if spec.id == "view.layout.cover" {
@@ -269,7 +269,7 @@ fn disabled_commands_explain_themselves() {
 }
 
 /// An app on a file service that answers the first pick with `picked`, none queued when `None`.
-fn harness_picking(picked: Option<&std::path::Path>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+fn harness_picking(picked: Option<&std::path::Path>, setup: impl FnOnce(&mut RpdfApp) + 'static) -> Harness<'static, RpdfApp> {
     let files = match picked {
         Some(path) => ScriptedFiles::answering([Picked::Paths(vec![path.to_path_buf()])]).with_file(path, fixture(2)),
         None => ScriptedFiles::new(),
@@ -290,7 +290,7 @@ fn harness_picking(picked: Option<&std::path::Path>, setup: impl FnOnce(&mut Pdf
 
 #[test]
 fn a_tool_chosen_with_no_document_asks_for_one_and_runs_on_it() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-open-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-tool-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("picked.pdf");
     std::fs::write(&path, fixture(2)).unwrap();
@@ -316,7 +316,7 @@ fn a_tool_chosen_with_no_document_asks_for_one_and_runs_on_it() {
 
 #[test]
 fn a_tool_chosen_with_an_already_open_file_focuses_its_tab_and_still_runs() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-tool-focus-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-tool-focus-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("picked.pdf");
     std::fs::write(&path, fixture(2)).unwrap();
@@ -337,7 +337,7 @@ fn a_tool_chosen_with_an_already_open_file_focuses_its_tab_and_still_runs() {
 
 /// One row of the chord table: what the user does and what the app must do, on a harness with
 /// three pages open.
-type ChordRow = (&'static str, fn(&mut Harness<'static, PdfCraftApp>, &ControlClient));
+type ChordRow = (&'static str, fn(&mut Harness<'static, RpdfApp>, &ControlClient));
 
 /// The app's platform split of chords (the runtime fires catalog chords; these are the ones whose
 /// meaning differs by platform or that leave a state the next frame could undo).
@@ -359,15 +359,15 @@ fn platform_split_chords_fire_their_commands() {
     }
 }
 
-fn ctrl_m_opens_comments_on_windows(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
+fn ctrl_m_opens_comments_on_windows(h: &mut Harness<'static, RpdfApp>, c: &ControlClient) {
     ctrl_m_opens_comments(h, c, OperatingSystem::Windows);
 }
 
-fn ctrl_m_opens_comments_on_linux(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
+fn ctrl_m_opens_comments_on_linux(h: &mut Harness<'static, RpdfApp>, c: &ControlClient) {
     ctrl_m_opens_comments(h, c, OperatingSystem::Nix);
 }
 
-fn ctrl_m_opens_comments(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, os: OperatingSystem) {
+fn ctrl_m_opens_comments(h: &mut Harness<'static, RpdfApp>, c: &ControlClient, os: OperatingSystem) {
     h.ctx.set_os(os);
     h.run_steps(2);
     assert!(!comments_panel_open(h, c), "{os:?}: starts without the comments panel");
@@ -379,7 +379,7 @@ fn ctrl_m_opens_comments(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClien
     }
 }
 
-fn mac_cmd_m_is_left_to_the_os(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
+fn mac_cmd_m_is_left_to_the_os(h: &mut Harness<'static, RpdfApp>, c: &ControlClient) {
     h.ctx.set_os(OperatingSystem::Mac);
     h.run_steps(2);
     let command_m = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
@@ -391,7 +391,7 @@ fn mac_cmd_m_is_left_to_the_os(h: &mut Harness<'static, PdfCraftApp>, c: &Contro
     assert!(!comments_panel_open(h, c), "no app command ran");
 }
 
-fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, RpdfApp>, _c: &ControlClient) {
     h.ctx.set_os(OperatingSystem::Mac);
     h.run_steps(2);
     h.key_press_modifiers(Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }, Key::W);
@@ -402,14 +402,14 @@ fn mac_cmd_w_closes_the_tab(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
 /// Ctrl+Tab and Ctrl+Shift+Tab step through the tabs in the strip's order, wrap around at either
 /// end and include the Combine files tab after the documents (#1542). A Windows or Linux Ctrl
 /// press is both `ctrl` and `command`.
-fn ctrl_tab_steps_and_wraps(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+fn ctrl_tab_steps_and_wraps(h: &mut Harness<'static, RpdfApp>, _c: &ControlClient) {
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "second.pdf", None, fixture(1)).unwrap();
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "third.pdf", None, fixture(1)).unwrap();
     h.run_steps(3);
     let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
-    let press = |h: &mut Harness<'static, PdfCraftApp>, modifiers: Modifiers| {
+    let press = |h: &mut Harness<'static, RpdfApp>, modifiers: Modifiers| {
         h.key_press_modifiers(modifiers, Key::Tab);
         h.run_steps(2);
         h.state().active
@@ -441,7 +441,7 @@ fn ctrl_tab_steps_and_wraps(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlC
     }
 }
 
-fn escape_leaves_full_screen(h: &mut Harness<'static, PdfCraftApp>, _c: &ControlClient) {
+fn escape_leaves_full_screen(h: &mut Harness<'static, RpdfApp>, _c: &ControlClient) {
     assert!(!h.state().full_screen());
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
     h.run_steps(2);
@@ -507,7 +507,7 @@ fn the_pages_menu_comes_from_the_registry() {
 fn the_palette_runs_what_is_picked_in_it() {
     use egui_kittest::kittest::NodeT;
     // Ctrl+K, type `query`, then Enter or a click on the row labelled `label`, which must be enabled.
-    fn pick(h: &mut Harness<'static, PdfCraftApp>, query: &str, label: &str, click: bool) {
+    fn pick(h: &mut Harness<'static, RpdfApp>, query: &str, label: &str, click: bool) {
         h.key_press_modifiers(Modifiers::COMMAND, Key::K);
         h.run_steps(3);
         assert!(palette_open(h), "Ctrl+K opens the palette");
@@ -527,13 +527,13 @@ fn the_palette_runs_what_is_picked_in_it() {
     }
     let mut h = harness();
     let id = h.state().views[0].id;
-    let rotation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.pages[0].rotation;
+    let rotation = |h: &Harness<'static, RpdfApp>| h.state().session.get(id).unwrap().info.pages[0].rotation;
     pick(&mut h, "rotate pages clockwise", "Rotate pages clockwise", false);
     assert_eq!(rotation(&h), 90, "Enter ran the command");
     pick(&mut h, "rotate pages clockwise", "Rotate pages clockwise", true);
     assert_eq!(rotation(&h), 180, "a click on the row ran it");
     pick(&mut h, "redact a pdf", "Redact a PDF", false);
-    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("redact"), "the tool's row opened the tool");
+    assert_eq!(h.state().left, rpdf_ui_egui::LeftPanel::Tool("redact"), "the tool's row opened the tool");
 }
 
 /// While the palette is open it holds the window: a shortcut runs no command under it, Ctrl+Z with nothing to undo in
@@ -543,9 +543,9 @@ fn the_open_palette_holds_the_window() {
     use egui_kittest::kittest::NodeT;
     let mut h = harness();
     let id = h.state().views[0].id;
-    let rotation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.pages[0].rotation;
+    let rotation = |h: &Harness<'static, RpdfApp>| h.state().session.get(id).unwrap().info.pages[0].rotation;
     let print_disabled =
-        |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Print…").accesskit_node().is_disabled();
+        |h: &Harness<'static, RpdfApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Print…").accesskit_node().is_disabled();
     assert!(h.execute("page.rotate"));
     h.run_steps(3);
     assert_eq!(rotation(&h), 90);
@@ -570,7 +570,7 @@ fn the_open_palette_holds_the_window() {
 fn a_dialog_over_the_open_palette_disables_its_rows() {
     use egui_kittest::kittest::NodeT;
     let mut h = harness();
-    let row_disabled = |h: &Harness<'static, PdfCraftApp>| {
+    let row_disabled = |h: &Harness<'static, RpdfApp>| {
         let row =
             h.get_by(|n| n.role() == egui::accesskit::Role::ListBoxOption && n.label().is_some_and(|l| l.starts_with("Rotate pages clockwise")));
         row.accesskit_node().is_disabled()
@@ -589,7 +589,7 @@ fn a_dialog_over_the_open_palette_disables_its_rows() {
 /// original.
 #[test]
 fn the_open_recent_menu_lists_files_and_opens_one() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-recent-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-recent-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("recent.pdf");
     std::fs::write(&path, fixture(2)).unwrap();
@@ -601,7 +601,7 @@ fn the_open_recent_menu_lists_files_and_opens_one() {
             let mut app = new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(3)).unwrap();
-            app.recent.push(pdfcraft_ui_egui::RecentFile { name: "recent.pdf".into(), path, pages: 2, size: 0 });
+            app.recent.push(rpdf_ui_egui::RecentFile { name: "recent.pdf".into(), path, pages: 2, size: 0 });
             app
         }
     });
@@ -620,8 +620,8 @@ fn the_open_recent_menu_lists_files_and_opens_one() {
     assert_eq!(app.session.get(original).unwrap().bytes.as_slice(), fixture(3).as_slice());
 }
 
-fn recent_file(name: &str) -> pdfcraft_ui_egui::RecentFile {
-    pdfcraft_ui_egui::RecentFile { name: name.into(), path: format!("/nowhere/{name}"), pages: 1, size: 0 }
+fn recent_file(name: &str) -> rpdf_ui_egui::RecentFile {
+    rpdf_ui_egui::RecentFile { name: name.into(), path: format!("/nowhere/{name}"), pages: 1, size: 0 }
 }
 
 /// Firing Clear Recent Files empties the list, saves the empty list, and says so when there was
@@ -682,7 +682,7 @@ fn palette_search_by_command_id_runs_the_command_in_a_translated_interface() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Read);
+    assert_eq!(h.state().mode, rpdf_ui_egui::Mode::Read);
     assert!(!palette_open(&h));
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert!(!doc.dirty);

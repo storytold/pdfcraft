@@ -8,9 +8,9 @@ use std::sync::Arc;
 use craft::docpath::names::{is_plain_file_name, safe_file_stem};
 use craft::host::{PickRequest, Picked, WriteIntent};
 use craft::ui::contract::OsFile;
-use pdfcraft_engine::{DocId, Edit, SplitBy};
+use rpdf_engine::{DocId, Edit, SplitBy};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Why files were picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +65,7 @@ impl FilePurpose {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct InstalledFonts {
     /// The scanned font files.
-    pub files: Vec<pdfcraft_engine::text_fonts::FontFile>,
+    pub files: Vec<rpdf_engine::text_fonts::FontFile>,
     /// A catalogue of exactly those files, built once when the scan arrives.
     pub catalog: Arc<craft::font_catalog::Catalog>,
 }
@@ -77,7 +77,7 @@ fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
         FilePurpose::TextFont { .. } => request.filter("TrueType / OpenType font", &["ttf", "otf"]),
         FilePurpose::RedactWords => request.filter(tl!("Text"), &["txt"]),
         FilePurpose::CreateMultiple | FilePurpose::CreateMultipleSeparate | FilePurpose::InsertPages | FilePurpose::Combine => {
-            let all: Vec<&str> = std::iter::once("pdf").chain(pdfcraft_engine::CONVERTIBLE).collect();
+            let all: Vec<&str> = std::iter::once("pdf").chain(rpdf_engine::CONVERTIBLE).collect();
             request.filter(tl!("PDF, images and text"), &all).filter("PDF", &["pdf"])
         }
         _ => request.filter("PDF", &["pdf"]),
@@ -87,7 +87,7 @@ fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
 /// The document a pick edits, as it was when the picker opened. Page positions captured then
 /// are only valid while it is unchanged, and the pick acts on the active document; so a pick
 /// that arrives after the document was edited, or stopped being the active one, is refused
-/// (see [`PdfCraftApp::still_pick_target`]).
+/// (see [`RpdfApp::still_pick_target`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PickTarget {
     doc: DocId,
@@ -125,7 +125,7 @@ pub(crate) fn pages_to_extract(text: &str, selected: Vec<usize>, count: usize) -
     if text.trim().is_empty() {
         return Ok(selected);
     }
-    match pdfcraft_engine::print::select_pages(count, Some(text), &[], pdfcraft_engine::print::Subset::All, false) {
+    match rpdf_engine::print::select_pages(count, Some(text), &[], rpdf_engine::print::Subset::All, false) {
         Ok(p) if p.is_empty() => Err(tl!("No pages selected").to_string()),
         Ok(p) => {
             let mut seen = std::collections::HashSet::new();
@@ -156,7 +156,7 @@ pub(crate) fn dropped_name(f: &OsFile) -> String {
     if f.name.is_empty() { "dropped.pdf".into() } else { f.name.clone() }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Ask for files to add to the Combine files list (its Add files… button).
     pub fn combine_dialog(&mut self) {
         self.pick_files(FilePurpose::Combine, true);
@@ -380,7 +380,7 @@ impl PdfCraftApp {
                         && sel_page == page
                         && let Some(doc) = self.session.get(id)
                         && let Some(a) = doc.added().iter().filter(|a| a.page == sel_page).nth(sel_idx)
-                        && let pdfcraft_engine::AddedContent::Text(text) = &a.content
+                        && let rpdf_engine::AddedContent::Text(text) = &a.content
                     {
                         let mut style = text.clone();
                         style.font_resource = Some(resource);
@@ -388,14 +388,14 @@ impl PdfCraftApp {
                         style.italic = false;
                         if self.apply_edit(
                             ctx,
-                            pdfcraft_engine::Edit::UpdateContent {
+                            rpdf_engine::Edit::UpdateContent {
                                 page: sel_page,
                                 index: sel_idx,
-                                content: pdfcraft_engine::AddedContent::Text(style.clone()),
+                                content: rpdf_engine::AddedContent::Text(style.clone()),
                             },
                         ) {
                             self.text_font_page = Some((id, page));
-                            self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
+                            self.text_style = rpdf_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..style };
                         }
                     } else {
                         self.text_font_page = Some((id, page));
@@ -421,7 +421,7 @@ impl PdfCraftApp {
                     self.notify_fmt("{name} is too large for a word list (at most 1 MB).", &[("name", &name)]);
                     return;
                 }
-                self.redact_search.words = pdfcraft_engine::redact_word_list(&pdfcraft_engine::decode_text(&bytes)).join("\n");
+                self.redact_search.words = rpdf_engine::redact_word_list(&rpdf_engine::decode_text(&bytes)).join("\n");
                 self.redact_search.mode = crate::redact_ui::SearchMode::Words;
             }
             // Picked by the signing tools with their own requests.
@@ -465,10 +465,9 @@ impl PdfCraftApp {
             };
             match self.session.insert_source_inline(id, &name, &Arc::new(bytes)) {
                 Ok((pages, bytes)) => {
-                    if self.apply_edit(
-                        ctx,
-                        Edit::InsertPagesFrom { name, bytes, pages: None, at, field_conflicts: pdfcraft_engine::FieldConflicts::Rename },
-                    ) {
+                    if self
+                        .apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: None, at, field_conflicts: rpdf_engine::FieldConflicts::Rename })
+                    {
                         at = at.saturating_add(pages);
                     }
                 }
@@ -530,7 +529,7 @@ impl PdfCraftApp {
                 }
                 let unchanged = app.session.get(id).map(|d| d.edit_generation()) == generation;
                 if unchanged && app.active_ids().map(|(_, active)| active) == Some(id) {
-                    app.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: doomed });
+                    app.apply_edit(ctx, rpdf_engine::Edit::DeletePages { pages: doomed });
                 } else {
                     app.notify_tr("The pages were extracted but not deleted, because the document changed while you were choosing a folder.");
                 }
@@ -571,7 +570,7 @@ impl PdfCraftApp {
         if opts.delete {
             // Back on the original document.
             self.active = Some(i);
-            self.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: doomed });
+            self.apply_edit(ctx, rpdf_engine::Edit::DeletePages { pages: doomed });
         }
     }
 
@@ -669,17 +668,17 @@ impl PdfCraftApp {
         ctx: &egui::Context,
         degrees: i64,
         base: Vec<usize>,
-        parity: pdfcraft_engine::PageParity,
-        orientation: pdfcraft_engine::PageOrientation,
+        parity: rpdf_engine::PageParity,
+        orientation: rpdf_engine::PageOrientation,
     ) {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
-        let pages = pdfcraft_engine::filter_pages(&doc.info, &base, parity, orientation);
+        let pages = rpdf_engine::filter_pages(&doc.info, &base, parity, orientation);
         if pages.is_empty() {
             self.notify_tr("No pages match those choices");
             return;
         }
-        self.apply_edit(ctx, pdfcraft_engine::Edit::RotatePages { pages, degrees });
+        self.apply_edit(ctx, rpdf_engine::Edit::RotatePages { pages, degrees });
     }
 
     /// Split the active document and write the parts: into a chosen folder (desktop, written on
@@ -756,7 +755,7 @@ impl PdfCraftApp {
     /// retry a failed scan.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn installed_document_fonts(&mut self, reload: bool) -> Option<&InstalledFonts> {
-        use pdfcraft_engine::text_fonts;
+        use rpdf_engine::text_fonts;
         if let Some(done) = self.font_scan.try_recv() {
             let catalog = Arc::new(craft::font_catalog::Catalog::of_files(done.result.iter().map(|f| f.path.clone()).collect()));
             self.document_fonts = Some(InstalledFonts { files: done.result, catalog });
@@ -773,9 +772,9 @@ impl PdfCraftApp {
     /// Run `scan` as the font scan job. A scan that panics ends as an empty list: the queue
     /// delivers nothing for a panicked job, which would leave the menu waiting for ever.
     #[cfg(not(target_arch = "wasm32"))]
-    fn submit_scan(&mut self, scan: impl FnOnce() -> Vec<pdfcraft_engine::text_fonts::FontFile> + Send + 'static) {
+    fn submit_scan(&mut self, scan: impl FnOnce() -> Vec<rpdf_engine::text_fonts::FontFile> + Send + 'static) {
         use craft::host::queue::Priority;
-        self.font_scan.submit((), Priority::BACKGROUND, move |_| pdfcraft_engine::guard(scan).unwrap_or_default());
+        self.font_scan.submit((), Priority::BACKGROUND, move |_| rpdf_engine::guard(scan).unwrap_or_default());
     }
 }
 
@@ -788,7 +787,7 @@ fn document_folder(path: Option<&str>) -> Option<std::path::PathBuf> {
     path.and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf)
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// The files a pick answered, read: paths through the host's file service, browser contents
     /// as they are. A file that can't be read gives its name and why.
     pub(crate) fn read_picked(&self, picked: Picked) -> Result<Vec<(String, Vec<u8>)>, Unread> {
@@ -826,7 +825,7 @@ impl PdfCraftApp {
         self.pick_file(request, target, |app, ctx, picked| match app.read_picked(picked) {
             Ok(files) => {
                 for (name, bytes) in files {
-                    app.apply_edit(ctx, pdfcraft_engine::Edit::ImportData { name, bytes: Arc::new(bytes) });
+                    app.apply_edit(ctx, rpdf_engine::Edit::ImportData { name, bytes: Arc::new(bytes) });
                 }
             }
             Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
@@ -834,7 +833,7 @@ impl PdfCraftApp {
     }
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
-    pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
+    pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: rpdf_engine::compare::OfficeFormat) {
         // What's typed in a form field is part of the document (#166).
         if !self.commit_form_typing(ctx) {
             return;
@@ -878,7 +877,7 @@ impl PdfCraftApp {
 
     /// Merge the given data files and save the spreadsheet (asks where).
     pub fn merge_data_files(&mut self, files: Vec<(String, Vec<u8>)>) {
-        let csv = match pdfcraft_engine::merge_data_files(&files) {
+        let csv = match rpdf_engine::merge_data_files(&files) {
             Ok(c) => c,
             Err(e) => return self.notify_error(e),
         };
@@ -932,7 +931,7 @@ impl PdfCraftApp {
                 return;
             }
             let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
-            let format = pdfcraft_engine::DataFormat::from_extension(&ext).unwrap_or(pdfcraft_engine::DataFormat::Xfdf);
+            let format = rpdf_engine::DataFormat::from_extension(&ext).unwrap_or(rpdf_engine::DataFormat::Xfdf);
             match app.session.export_data(id, format, comments, fields) {
                 Ok(bytes) => match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
                     Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
@@ -954,11 +953,11 @@ mod tests {
 
     use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles};
 
-    use crate::PdfCraftApp;
+    use crate::RpdfApp;
 
-    fn app_with(files: Arc<ScriptedFiles>, jobs: Arc<ManualJobs>) -> PdfCraftApp {
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).jobs(jobs).build();
-        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    fn app_with(files: Arc<ScriptedFiles>, jobs: Arc<ManualJobs>) -> RpdfApp {
+        let host = Host::builder(AppInfo { id: "rpdf", name: "rpdf", version: "0" }).files(files).jobs(jobs).build();
+        let mut app = RpdfApp::for_unit_tests_on(Arc::new(host));
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app
     }
@@ -985,8 +984,8 @@ mod tests {
         assert_eq!(files.file(&out.join("x.pdf")).as_deref(), Some(&b"%PDF"[..]));
     }
 
-    fn font(name: &str) -> pdfcraft_engine::text_fonts::FontFile {
-        pdfcraft_engine::text_fonts::FontFile { path: format!("{name}.ttf").into(), family: name.into(), face: name.into() }
+    fn font(name: &str) -> rpdf_engine::text_fonts::FontFile {
+        rpdf_engine::text_fonts::FontFile { path: format!("{name}.ttf").into(), family: name.into(), face: name.into() }
     }
 
     #[test]

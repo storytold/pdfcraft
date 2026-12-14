@@ -47,10 +47,10 @@ fn default_author() -> String {
 impl Settings {
     /// The file the settings are kept in: %APPDATA%\rpdf\settings.json on Windows.
     ///
-    /// `PDFCRAFT_CPU_NO_SETTINGS` in the environment turns the file off (a headless capture, a
+    /// `RPDF_CPU_NO_SETTINGS` in the environment turns the file off (a headless capture, a
     /// portable run): nothing is read and nothing is written.
     pub fn path() -> Option<PathBuf> {
-        if std::env::var_os("PDFCRAFT_CPU_NO_SETTINGS").is_some() {
+        if std::env::var_os("RPDF_CPU_NO_SETTINGS").is_some() {
             return None;
         }
         let base =

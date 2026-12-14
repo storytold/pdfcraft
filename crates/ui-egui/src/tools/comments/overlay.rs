@@ -10,7 +10,7 @@ use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Rol
 use craft::ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx};
 use egui::{Color32, Pos2, Rect, Response, Vec2, vec2};
-use pdfcraft_engine::CommentOutline as O;
+use rpdf_engine::CommentOutline as O;
 
 use super::bridge::{self, PageMap};
 use super::state::Settling;

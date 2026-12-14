@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use rpdf_cos::{Dict, Document, ObjRef, Object};
 use skrifa::{
     FontRef, MetadataProvider,
     instance::{LocationRef, Size},
@@ -328,7 +328,7 @@ fn same_resource(doc: &Document, fonts: &Dict, name: &str, programs: &mut Progra
 mod tests {
     use super::*;
     use crate::pdf::Metrics;
-    use pdfcraft_cos::Stream;
+    use rpdf_cos::Stream;
 
     /// Offset of a table in an sfnt, from its table directory.
     fn table(bytes: &[u8], tag: &[u8; 4]) -> usize {

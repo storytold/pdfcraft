@@ -3,32 +3,32 @@
 use craft::behavior::IconId;
 use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLink, AboutTab, HostedAbout};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The address of the About window's Copy button. The framework's link row reports an activated link's
 /// address and the app acts on it; this one is no web address, so it is never opened.
-const COPY_LINK: &str = "pdfcraft:copy-version-info";
+const COPY_LINK: &str = "rpdf:copy-version-info";
 
-/// What the About tab shows: PdfCraft's name, blurb and version, and the links with the Copy version info
+/// What the About tab shows: rpdf's name, blurb and version, and the links with the Copy version info
 /// action after them. `version` is the one the running app gives for itself, so
 /// the tab shows the version that Copy version info copies.
 fn info(version: Option<&str>) -> AboutInfo {
     let info = AboutInfo::new(
-        "PdfCraft",
+        "rpdf",
         tl!("A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0."),
-        pdfcraft_engine::build_info::version_reported(version),
+        rpdf_engine::build_info::version_reported(version),
     )
     .built_with("Rendering: hayro (bootstrap) · UI: egui · Icons: Lucide (ISC) · Fonts: Inter, JetBrains Mono, Dancing Script (OFL)");
     let copy = AboutLink::new(tl!("Copy version info").to_string(), COPY_LINK).icon(IconId::new("copy"));
     info.links(
-        pdfcraft_engine::links::LINKS
+        rpdf_engine::links::LINKS
             .iter()
             .map(|l| AboutLink::new(tl!(l.label).to_string(), l.url).icon(IconId::new(l.icon)))
             .chain(std::iter::once(copy)),
     )
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens the About window on `tab` (Help ▸ About, `help.about`).
     pub(crate) fn open_about(&mut self, tab: AboutTab) {
         crate::dialogs::host::open(self, HostedAbout::new(info(self.build_version.as_deref()), crate::credits_data::credits()).tab(tab));
@@ -48,7 +48,7 @@ impl PdfCraftApp {
 
     /// Puts the version, build, machine and renderer on the clipboard and says so.
     fn copy_about_text(&mut self) {
-        let text = pdfcraft_engine::build_info::about_text_here(
+        let text = rpdf_engine::build_info::about_text_here(
             self.build_version.as_deref(),
             self.build_commit.as_deref(),
             self.build_date.as_deref(),
@@ -69,13 +69,13 @@ mod tests {
     use craft::host::{ManualJobs, Wake};
     use craft::platform::clipboard::{Clipboard, EventClipboard};
 
-    use super::PdfCraftApp;
+    use super::RpdfApp;
 
     #[test]
     fn about_community_links_keep_their_icons_and_destinations() {
         let info = super::info(None);
-        assert_eq!(info.links.len(), pdfcraft_engine::links::LINKS.len() + 1);
-        for (shown, expected) in info.links.iter().zip(pdfcraft_engine::links::LINKS) {
+        assert_eq!(info.links.len(), rpdf_engine::links::LINKS.len() + 1);
+        for (shown, expected) in info.links.iter().zip(rpdf_engine::links::LINKS) {
             assert_eq!(shown.url, expected.url);
             assert_eq!(shown.icon, Some(craft::behavior::IconId::new(expected.icon)));
         }
@@ -86,7 +86,7 @@ mod tests {
         for finished in [false, true] {
             let recorded = Arc::new(Mutex::new(Vec::new()));
             let writes = recorded.clone();
-            let mut app = PdfCraftApp::for_unit_tests();
+            let mut app = RpdfApp::for_unit_tests();
             app.clipboard = Clipboard::new(EventClipboard::new(
                 || 0,
                 move |flavors| {
@@ -106,7 +106,7 @@ mod tests {
             app.drain_text_copies(&egui::Context::default());
             let writes = recorded.lock().unwrap();
             assert_eq!(writes.len(), 1);
-            assert!(std::str::from_utf8(&writes[0]).unwrap().starts_with("PdfCraft "));
+            assert!(std::str::from_utf8(&writes[0]).unwrap().starts_with("rpdf "));
         }
     }
 }

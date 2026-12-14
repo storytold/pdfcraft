@@ -150,14 +150,14 @@ mod native {
                 let (reply, from) = channel::<Reply>();
                 let doc = self.doc.clone();
                 let asking = self.prompts.is_some();
-                let spawned = std::thread::Builder::new().name("pdfcraft-xfa-session".into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
+                let spawned = std::thread::Builder::new().name("rpdf-xfa-session".into()).stack_size(crate::SCRIPT_STACK).spawn(move || {
                     // The scripts' questions reach the session (which passes them on and stops
                     // the clock while the user answers) through the reply channel. The host is
                     // set once for the thread, so the prompt limit holds for the whole event.
                     if asking {
                         let (questions, asked) = channel::<InteractiveEvent>();
                         let forward = reply.clone();
-                        let forwarder = std::thread::Builder::new().name("pdfcraft-xfa-prompts".into()).spawn(move || {
+                        let forwarder = std::thread::Builder::new().name("rpdf-xfa-prompts".into()).spawn(move || {
                             while let Ok(InteractiveEvent::Prompt(prompt, answer)) = asked.recv() {
                                 if forward.send(Reply::Prompt(prompt, answer)).is_err() {
                                     break;

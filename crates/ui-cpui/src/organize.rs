@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use cpui::{FileDialog, Ui};
-use pdfcraft_engine::{BoxSpec, Edit, FieldConflicts, LabelStyle, PageBox, SplitBy};
-use pdfcraft_render::PageInfo;
+use rpdf_engine::{BoxSpec, Edit, FieldConflicts, LabelStyle, PageBox, SplitBy};
+use rpdf_render::PageInfo;
 
 use crate::app::Shell;
 use crate::files;

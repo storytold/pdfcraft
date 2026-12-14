@@ -10,8 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_content::{Op, Pieces, serialize_ops};
-use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
+use rpdf_content::{Op, Pieces, serialize_ops};
+use rpdf_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use crate::autotag_roles::{self, Evidence};
 use crate::autotag_running::{self, Edge, Frame, PageText};
@@ -60,7 +60,7 @@ pub enum AutoTagError {
     #[error("the PDF has no document catalog")]
     NoCatalog,
     #[error(transparent)]
-    Cos(#[from] pdfcraft_cos::CosError),
+    Cos(#[from] rpdf_cos::CosError),
 }
 
 struct Plan {
@@ -83,7 +83,7 @@ fn unsupported(page: usize, reason: impl Into<String>) -> AutoTagError {
     AutoTagError::Unsupported { page: page + 1, reason: reason.into() }
 }
 
-fn content_pieces(doc: &Document, page: &pdfcraft_model::Page, index: usize) -> Result<Pieces, AutoTagError> {
+fn content_pieces(doc: &Document, page: &rpdf_model::Page, index: usize) -> Result<Pieces, AutoTagError> {
     let Some(contents) = page.dict.get(b"Contents") else { return Ok(Pieces::join::<&[u8]>(&[])) };
     let resolved = doc.resolve(contents);
     let items: Vec<Object> = match &*resolved {
@@ -110,7 +110,7 @@ fn content_pieces(doc: &Document, page: &pdfcraft_model::Page, index: usize) -> 
                 // The decoder's own reason: `CosError::Filter`'s text would say again that the data
                 // couldn't be decoded.
                 let why = match e {
-                    pdfcraft_cos::CosError::Filter(why) => why,
+                    rpdf_cos::CosError::Filter(why) => why,
                     other => other.to_string(),
                 };
                 unsupported(index, format!("content cannot be decoded strictly: {why}"))
@@ -252,7 +252,7 @@ fn harmless_inside(op: &[u8]) -> bool {
 /// `MAX_TOTAL_BYTES` and `MAX_TOTAL_OPERATORS`.
 fn plan_page(
     doc: &Document,
-    page: &pdfcraft_model::Page,
+    page: &rpdf_model::Page,
     index: usize,
     totals: &mut (usize, usize),
     fonts: &mut autotag_roles::Fonts,
@@ -355,7 +355,7 @@ fn plan(doc: &Document) -> Result<Vec<Plan>, AutoTagError> {
     if catalog.contains(b"AcroForm") {
         return Err(unsupported(0, "form fields need their own tags; this text-only action cannot tag them"));
     }
-    let pages = pdfcraft_model::pages(doc);
+    let pages = rpdf_model::pages(doc);
     if pages.len() > MAX_PAGES {
         return Err(AutoTagError::TooManyPages);
     }

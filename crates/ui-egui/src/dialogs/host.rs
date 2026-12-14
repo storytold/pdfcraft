@@ -5,12 +5,12 @@ use craft::review::ui::signature::SignaturePadDialog;
 use craft::ui::dialog::{DialogId, StackDialog, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Runs the dialogs for one pass: the stack dialogs, then the windows that are not stack dialogs, then the results.
 /// Each pass of a frame shows every dialog again and applies only its own input (`DialogHost::run`); a result is
 /// stored on the pass its dialog finished and taken once, so a second pass routes nothing twice.
-pub(crate) fn run(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn run(app: &mut RpdfApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     app.dialogs.run(ui);
     windows(app, ui);
@@ -18,14 +18,14 @@ pub(crate) fn run(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 }
 
 /// Opens `dialog` on the host. Opening a dialog ends the Sign window's password draft.
-pub(crate) fn open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D) -> DialogId {
+pub(crate) fn open<D: StackDialog>(app: &mut RpdfApp, dialog: D) -> DialogId {
     let id = app.dialogs.open(dialog);
     super::discard_inactive_password_drafts(app);
     id
 }
 
 /// Opens `dialog` above the dialog on top of the stack, which stays open under it; with none open, as [`open`].
-pub(crate) fn open_over<D: StackDialog>(app: &mut PdfCraftApp, dialog: D) -> DialogId {
+pub(crate) fn open_over<D: StackDialog>(app: &mut RpdfApp, dialog: D) -> DialogId {
     let id = match app.dialogs.stack().top() {
         Some(parent) => app.dialogs.open_child(dialog, parent),
         None => app.dialogs.open(dialog),
@@ -35,7 +35,7 @@ pub(crate) fn open_over<D: StackDialog>(app: &mut PdfCraftApp, dialog: D) -> Dia
 }
 
 /// The windows the app keeps beside the host: movable, so the page under them stays in view.
-fn windows(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn windows(app: &mut RpdfApp, ui: &mut egui::Ui) {
     app.show_preferences(ui);
     app.show_shortcuts(ui);
     app.password_pass(ui);
@@ -50,7 +50,7 @@ fn windows(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// Hands each area the answers its dialogs gave. `DialogHost::take` yields a result only once its dialog finished,
 /// so every pass runs whatever is open.
-fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
+fn results(app: &mut RpdfApp, ctx: &egui::Context) {
     // Dialogs.
     app.rename_pass(ctx);
     app.properties_pass(ctx);
@@ -111,7 +111,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 /// The confirmed values of the parameter dialog opened for `key`, once. A `HostedParamDialog`'s id is
 /// `dialog_id(key)` and it keeps its result apart by that id, so no other owner's take reaches it.
-fn param_ok(app: &mut PdfCraftApp, key: &str) -> Option<DialogFields> {
+fn param_ok(app: &mut RpdfApp, key: &str) -> Option<DialogFields> {
     let result = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(key))?;
     result.ok().map(|r| r.fields)
 }

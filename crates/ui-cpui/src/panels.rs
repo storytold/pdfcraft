@@ -2,7 +2,7 @@
 //! signatures and properties.
 
 use cpui::{Bitmap, Color, IconName, Ui};
-use pdfcraft_render::{LayerItem, OutlineItem};
+use rpdf_render::{LayerItem, OutlineItem};
 
 use crate::app::Shell;
 use crate::chrome::command_icon;
@@ -379,7 +379,7 @@ fn properties(shell: &mut Shell, ui: &mut Ui<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pdfcraft_render::DestView;
+    use rpdf_render::DestView;
 
     fn item(title: &str, children: Vec<OutlineItem>) -> OutlineItem {
         OutlineItem {

@@ -4,9 +4,9 @@
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
-use pdfcraft_engine::{Edit, TabOrder};
+use rpdf_engine::{Edit, TabOrder};
 
-use crate::{PagePropsDraft, PdfCraftApp};
+use crate::{PagePropsDraft, RpdfApp};
 
 /// The dialog's key: its remembered values and its result are found by it.
 const KEY: &str = "page-props";
@@ -28,7 +28,7 @@ fn order_of(id: &str) -> Option<TabOrder> {
     [TabOrder::Row, TabOrder::Column, TabOrder::Structure, TabOrder::Annotations].into_iter().find(|o| order_id(*o) == id)
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Page Properties for the pages and document `draft` names; a newer open replaces the old.
     pub(crate) fn open_page_props(&mut self, ctx: &egui::Context, draft: PagePropsDraft) {
         let options = vec![

@@ -3,7 +3,7 @@
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::QuickTool;
+use rpdf_ui_egui::QuickTool;
 
 #[test]
 fn choosing_and_placing_stamps() {
@@ -23,7 +23,7 @@ fn choosing_and_placing_stamps() {
     h.get_by_label("Stamps");
     h.get_all_by_label("APPROVED").next().expect("dynamic approved").click();
     h.run_steps(2);
-    assert_eq!(h.state().quick_tool, QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved));
+    assert_eq!(h.state().quick_tool, QuickTool::Stamp(rpdf_engine::StampKind::DynApproved));
     let p = {
         let r = h.state().views[0].page_screen_rect(0).unwrap();
         r.min + egui::vec2(r.width() * 0.5, r.height() * 0.85)
@@ -51,7 +51,7 @@ fn natural_image_stamps_keep_displayed_bounds_on_rotated_pages() {
                 app.set_option(&egui::Context::default(), "language", "en").unwrap();
                 app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
                 let id = app.views[0].id;
-                app.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+                app.session.apply(id, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
                 app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
                 app
             }
@@ -153,7 +153,7 @@ fn creating_placing_and_keeping_custom_stamps() {
 
 #[test]
 fn first_custom_stamp_uses_the_current_language_then_keeps_the_saved_category() {
-    use pdfcraft_ui_egui::i18n::{Lang, tr};
+    use rpdf_ui_egui::i18n::{Lang, tr};
     let romanian = Lang::from_code("ro").expect("Romanian is available");
     let expected = tr(romanian, "My stamps").to_owned();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
@@ -165,7 +165,7 @@ fn first_custom_stamp_uses_the_current_language_then_keeps_the_saved_category() 
     h.run_steps(4);
     let mut png = Vec::new();
     image::RgbImage::from_pixel(8, 8, image::Rgb([20, 120, 220])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-    let create = |h: &mut Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, category: Option<&str>| {
+    let create = |h: &mut Harness<'static, rpdf_ui_egui::RpdfApp>, category: Option<&str>| {
         let ctx = h.ctx.clone();
         h.state_mut().start_custom_stamp(&ctx, "sample.png".into(), png.clone());
         h.run_steps(2);
@@ -234,11 +234,11 @@ fn a_dynamic_custom_stamp_keeps_its_line_and_fills_it_in_when_placed() {
     h.run_steps(4);
     let s = h.state();
     let saved = s.session.save_bytes(s.views[0].id).unwrap();
-    let pdf = pdfcraft_cos::Document::open(saved).unwrap();
+    let pdf = rpdf_cos::Document::open(saved).unwrap();
     let line = pdf
         .scan_objects()
         .find_map(|(_, object)| match object.as_ref() {
-            pdfcraft_cos::Object::Dict(dict) => dict.get(b"PCByLine").and_then(pdfcraft_cos::Object::as_string).map(pdfcraft_cos::PdfString::to_text),
+            rpdf_cos::Object::Dict(dict) => dict.get(b"PCByLine").and_then(rpdf_cos::Object::as_string).map(rpdf_cos::PdfString::to_text),
             _ => None,
         })
         .expect("placed custom stamp stores PCByLine in the PDF");

@@ -4,7 +4,7 @@ use crate::support::AppHarness as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 /// A one-page file.
 fn fixture() -> Vec<u8> {
@@ -29,17 +29,17 @@ fn fixture() -> Vec<u8> {
 }
 
 /// The rectangle of the open dialog, from its accessibility node.
-fn dialog_rect(h: &Harness<'_, PdfCraftApp>) -> egui::Rect {
+fn dialog_rect(h: &Harness<'_, RpdfApp>) -> egui::Rect {
     h.get_by_role(Role::Dialog).rect()
 }
 
 /// A copy of the measured rows, read through the lock the app's job fills them under.
-fn audit(app: &PdfCraftApp) -> Vec<pdfcraft_engine::optimize::SpaceUse> {
+fn audit(app: &RpdfApp) -> Vec<rpdf_engine::optimize::SpaceUse> {
     app.space_audit.read().map(|rows| rows.clone()).unwrap_or_default()
 }
 
 /// An app with `doc.pdf` open and the Space Audit tab of Properties showing.
-fn space_audit_harness() -> Harness<'static, PdfCraftApp> {
+fn space_audit_harness() -> Harness<'static, RpdfApp> {
     Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -64,10 +64,10 @@ fn space_audit_tab_measures_the_file() {
 
 #[test]
 fn space_audit_tab_measures_again_after_an_edit() {
-    use pdfcraft_engine::optimize::SpaceCategory;
+    use rpdf_engine::optimize::SpaceCategory;
     let mut h = space_audit_harness();
     crate::support::wait_until(&mut h, "the first space audit", |app| !audit(app).is_empty());
-    let bookmarks = |app: &PdfCraftApp| audit(app).iter().filter(|r| r.category == SpaceCategory::Bookmarks).map(|r| r.bytes).sum::<u64>();
+    let bookmarks = |app: &RpdfApp| audit(app).iter().filter(|r| r.category == SpaceCategory::Bookmarks).map(|r| r.bytes).sum::<u64>();
     let before = audit(h.state());
     assert_eq!(bookmarks(h.state()), 0, "the fixture has no outline: {before:?}");
     // Further frames with the file unchanged keep the same measurement.
@@ -76,7 +76,7 @@ fn space_audit_tab_measures_again_after_an_edit() {
     // An edit while the tab is open is measured again.
     let ctx_h = h.ctx.clone();
     h.state_mut()
-        .apply_edit(&ctx_h, pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Chapter".into(), page: 0, left: None, top: None });
+        .apply_edit(&ctx_h, rpdf_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Chapter".into(), page: 0, left: None, top: None });
     crate::support::wait_until(&mut h, "the new outline to be counted", |app| bookmarks(app) > 0);
     h.run_steps(2);
     // The table shows the new row (the rail's Bookmarks button has the same label).

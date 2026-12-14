@@ -2,7 +2,7 @@
 //! closing it. The tab, the undo history and the view stay as they are; Recent files, Reopen Closed
 //! Tab and the file watcher follow the new name. A document with unsaved changes is saved first
 //! ("Save and Rename"), so the renamed file is always the version on screen (Acrobat on macOS asks
-//! the same). The name's rules are the engine's ([`pdfcraft_engine::new_file_name`]).
+//! the same). The name's rules are the engine's ([`rpdf_engine::new_file_name`]).
 
 use std::path::PathBuf;
 
@@ -11,9 +11,9 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::dialog_id;
 use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
-use pdfcraft_engine::DocId;
+use rpdf_engine::DocId;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::editing::SaveTarget;
 
 /// The dialog's key.
@@ -67,7 +67,7 @@ impl RenameFacts {
     /// can't be used, checked as it is typed. Rename waits for a usable name; Enter is Rename.
     fn dialog<'b>(&self, fields: &'b mut DialogFields) -> ParamDialog<'b> {
         let typed = fields.text("name").unwrap_or_default().to_owned();
-        let check = pdfcraft_engine::rename_target(&self.path, &typed);
+        let check = rpdf_engine::rename_target(&self.path, &typed);
         let ready = matches!(check, Ok(Some(_)));
         let (line, refused) = match &check {
             Err(e) => (Some(e.to_string()), true),
@@ -101,7 +101,7 @@ impl RenameFacts {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens Rename again with the name that was typed, once a save that was to precede the
     /// rename has come to nothing. Called every frame; waits while another dialog is open.
     pub(crate) fn reopen_returned_rename(&mut self, ctx: &egui::Context) {
@@ -206,7 +206,7 @@ impl PdfCraftApp {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::KEY;
-    use crate::PdfCraftApp;
+    use crate::RpdfApp;
     use craft::ui::dialog::dialog_id;
     use craft::ui::patterns::form_dialogs::HostedParamDialog;
     use egui::accesskit::Role;
@@ -218,14 +218,14 @@ mod tests {
     const PDF: &[u8] = include_bytes!("../../tests/data/form.pdf");
 
     /// An English app with one document named `name`, opened from `file` on disk (with no file when `None`).
-    fn harness(file: Option<&std::path::Path>, name: &'static str) -> Harness<'static, PdfCraftApp> {
+    fn harness(file: Option<&std::path::Path>, name: &'static str) -> Harness<'static, RpdfApp> {
         let path = file.map(|f| {
             std::fs::write(f, PDF).unwrap();
             f.to_string_lossy().into_owned()
         });
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-            PdfCraftApp::install_runtime(&cc.egui_ctx);
-            let mut app = PdfCraftApp::for_unit_tests();
+            RpdfApp::install_runtime(&cc.egui_ctx);
+            let mut app = RpdfApp::for_unit_tests();
             app.set_option(&cc.egui_ctx, "language", "en").unwrap();
             app.open_bytes(&cc.egui_ctx, name, path.clone(), PDF.to_vec()).unwrap();
             app
@@ -235,7 +235,7 @@ mod tests {
     }
 
     /// Rename… from the menu of the tab whose name starts with `tab` (an edited tab says so after its name).
-    fn open_rename(h: &mut Harness<'static, PdfCraftApp>, tab: &str) {
+    fn open_rename(h: &mut Harness<'static, RpdfApp>, tab: &str) {
         h.get_by(|n| n.role() == Role::Tab && n.label().is_some_and(|l| l.starts_with(tab))).click_secondary();
         h.run_steps(2);
         h.get_by_label("Rename…").click();
@@ -243,19 +243,19 @@ mod tests {
     }
 
     /// Types `name` into the dialog's field, as automation sets it.
-    fn type_name(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+    fn type_name(h: &mut Harness<'static, RpdfApp>, name: &str) {
         let ctx = h.ctx.clone();
         h.state_mut().dialogs.set_json_field(&ctx, dialog_id(KEY), "name", serde_json::json!(name)).unwrap();
         h.run_steps(3);
     }
 
     /// The name in the open Rename dialog's field; `None` while it is closed.
-    fn shown_name(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+    fn shown_name(h: &Harness<'static, RpdfApp>) -> Option<String> {
         h.state().dialogs.get_by_id::<HostedParamDialog>(dialog_id(KEY)).map(|d| d.fields().text("name").unwrap_or_default().to_owned())
     }
 
     fn scratch(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-rename-ui-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-rename-ui-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -296,7 +296,7 @@ mod tests {
         let mut h = harness(Some(&dir.join("first.pdf")), "first.pdf");
         let id = h.state().views[0].id;
         let ctx = h.ctx.clone();
-        h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Saved first".into() });
+        h.state_mut().apply_edit(&ctx, rpdf_engine::Edit::SetInfo { key: "Title".into(), value: "Saved first".into() });
         h.run_steps(3);
         assert!(h.state().session.get(id).unwrap().dirty);
         open_rename(&mut h, "first.pdf");
@@ -319,7 +319,7 @@ mod tests {
         let mut h = harness(Some(&dir.join("first.pdf")), "first.pdf");
         let id = h.state().views[0].id;
         let ctx = h.ctx.clone();
-        h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved".into() });
+        h.state_mut().apply_edit(&ctx, rpdf_engine::Edit::SetInfo { key: "Title".into(), value: "Unsaved".into() });
         h.run_steps(3);
         open_rename(&mut h, "first.pdf");
         type_name(&mut h, "second");

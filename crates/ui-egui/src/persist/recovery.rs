@@ -20,14 +20,14 @@ use std::time::SystemTime;
 use craft::platform::autosave::{AutosaveDoc, RecoveryEntry, SettingsMode, adopt_legacy_recovery, recovery_dir};
 use craft::ui::dialog::{DialogResult, RecoveredDocument, RecoveryAnswer, RecoveryDialog};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// How often unsaved changes are written to the recovery folder.
 pub const AUTOSAVE_SECS: f64 = 60.0;
 
-/// The folder an earlier PdfCraft kept its recovery entries in (the portable data folder's
-/// `Recovery`, else `~/Library/Application Support/PdfCraft/Recovery` on macOS,
-/// `%LOCALAPPDATA%\PdfCraft\Recovery` on Windows, `$XDG_DATA_HOME/pdfcraft/recovery` elsewhere).
+/// The folder an earlier rpdf kept its recovery entries in (the portable data folder's
+/// `Recovery`, else `~/Library/Application Support/rpdf/Recovery` on macOS,
+/// `%LOCALAPPDATA%\rpdf\Recovery` on Windows, `$XDG_DATA_HOME/rpdf/recovery` elsewhere).
 /// What a crash left there is adopted into the current folder.
 pub fn default_dir() -> Option<PathBuf> {
     if let Some(root) = crate::settings::nightly_profile_root() {
@@ -38,11 +38,11 @@ pub fn default_dir() -> Option<PathBuf> {
     }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Application Support/PdfCraft/Recovery"))
+        env("HOME").map(|h| h.join("Library/Application Support/rpdf/Recovery"))
     } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|d| d.join("PdfCraft").join("Recovery"))
+        env("LOCALAPPDATA").map(|d| d.join("rpdf").join("Recovery"))
     } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("pdfcraft/recovery"))
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("rpdf/recovery"))
     }
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn prepare_platform_recovery_dir() -> Option<PathBuf> {
     }
     let portable = crate::settings::portable_dir();
     let mode = if portable.is_some() { SettingsMode::SelfContained } else { SettingsMode::Platform };
-    let dir = recovery_dir("PdfCraft", "pdfcraft", portable.as_deref(), mode, |k| std::env::var_os(k))?;
+    let dir = recovery_dir("rpdf", "rpdf", portable.as_deref(), mode, |k| std::env::var_os(k))?;
     if let Some(legacy) = default_dir() {
         let _ = adopt_legacy_recovery(&legacy, &dir);
     }
@@ -64,7 +64,7 @@ pub(crate) fn prepare_platform_recovery_dir() -> Option<PathBuf> {
 
 /// The OCR Verify screen's per-language user dictionary folder, next to the recovery store:
 /// the portable data folder's `Dictionary` in portable mode, otherwise
-/// `…/PdfCraft/Dictionary` in the platform's per-user data folder. `None` where files are not
+/// `…/rpdf/Dictionary` in the platform's per-user data folder. `None` where files are not
 /// kept (the web build).
 pub fn default_dictionary_dir() -> Option<PathBuf> {
     if let Some(root) = crate::settings::nightly_profile_root() {
@@ -75,15 +75,15 @@ pub fn default_dictionary_dir() -> Option<PathBuf> {
     }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Application Support/PdfCraft/Dictionary"))
+        env("HOME").map(|h| h.join("Library/Application Support/rpdf/Dictionary"))
     } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|d| d.join("PdfCraft").join("Dictionary"))
+        env("LOCALAPPDATA").map(|d| d.join("rpdf").join("Dictionary"))
     } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("pdfcraft/dictionary"))
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join("rpdf/dictionary"))
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Write snapshots of every document with unsaved changes now (a frame panicked, or a
     /// snapshot must replace an older one).
     pub fn autosave_now(&mut self) {
@@ -107,7 +107,7 @@ impl PdfCraftApp {
             }
             for id in due.save {
                 let revision = docs.iter().find(|d| d.id == id).map_or(0, |d| d.revision);
-                let result = match self.session.recovery_snapshot(pdfcraft_engine::DocId(id)) {
+                let result = match self.session.recovery_snapshot(rpdf_engine::DocId(id)) {
                     Some(snap) => {
                         let meta = craft::platform::autosave::RecoveryMeta {
                             name: snap.name,
@@ -131,7 +131,7 @@ impl PdfCraftApp {
     }
 
     /// Drop a document's recovery entry (it was saved, discarded or closed).
-    pub(crate) fn forget_recovery(&mut self, doc: pdfcraft_engine::DocId) {
+    pub(crate) fn forget_recovery(&mut self, doc: rpdf_engine::DocId) {
         // Saved (to a destination the user chose), closed or reloaded from its file: the path is
         // no longer only what the sidecar said.
         self.recovered_paths.remove(&doc);
@@ -147,7 +147,7 @@ impl PdfCraftApp {
     /// Replace a document's recovery snapshot with its current state now. After an edit that takes
     /// content out (Apply Redactions, Sanitize, Remove Hidden Information), the last snapshot still
     /// holds what went, until the next autosave, and for good if the app is killed before then.
-    pub(crate) fn renew_recovery(&mut self, doc: pdfcraft_engine::DocId) {
+    pub(crate) fn renew_recovery(&mut self, doc: rpdf_engine::DocId) {
         self.forget_recovery(doc);
         self.autosave_now();
     }
@@ -328,7 +328,7 @@ mod idle_tests {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let path = std::env::temp_dir().join(format!("pdfcraft-idle-recovery-{}-{nonce}-{n}", std::process::id()));
+            let path = std::env::temp_dir().join(format!("rpdf-idle-recovery-{}-{nonce}-{n}", std::process::id()));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -348,17 +348,17 @@ mod idle_tests {
 
     /// An app whose services name `recovery` as the recovery folder (none: recovery is off), and
     /// the host's scripted files and manual jobs.
-    pub(super) fn app_in(recovery: Option<&Path>) -> (PdfCraftApp, Arc<ScriptedFiles>, Arc<ManualJobs>) {
+    pub(super) fn app_in(recovery: Option<&Path>) -> (RpdfApp, Arc<ScriptedFiles>, Arc<ManualJobs>) {
         let files = Arc::new(ScriptedFiles::new());
         let jobs = Arc::new(ManualJobs::new());
-        let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
+        let info = AppInfo { id: "rpdf", name: "rpdf", version: env!("CARGO_PKG_VERSION") };
         let host = Host::builder(info).jobs(jobs.clone()).files(files.clone()).build();
         let wake = craft::host::Wake::none();
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new());
         let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
         let watch = craft::platform::watch::FileWatch::new(wake.clone());
         let services = crate::AppServices::new(wake, clipboard, recovery.map(Path::to_path_buf), None, intake, watch);
-        (PdfCraftApp::with_host(Arc::new(host), services), files, jobs)
+        (RpdfApp::with_host(Arc::new(host), services), files, jobs)
     }
 
     /// The copies in `dir`.
@@ -367,7 +367,7 @@ mod idle_tests {
         read.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pdf")).collect()
     }
 
-    fn frame(app: &mut PdfCraftApp, ctx: &egui::Context, now: web_time::Instant) -> Duration {
+    fn frame(app: &mut RpdfApp, ctx: &egui::Context, now: web_time::Instant) -> Duration {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             app.autosave_tick(ui.ctx(), now);
         });
@@ -442,7 +442,7 @@ mod idle_tests {
         }
         assert_eq!(delay, Duration::MAX);
 
-        app.session.apply(id, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "Second edit".into() }).unwrap();
+        app.session.apply(id, rpdf_engine::Edit::SetInfo { key: "Title".into(), value: "Second edit".into() }).unwrap();
         for _ in 0..4 {
             delay = frame(&mut app, &ctx, base + Duration::from_secs(75));
         }
@@ -454,7 +454,7 @@ mod idle_tests {
         assert_eq!(copies(&folder), std::slice::from_ref(&copy), "the same document replaces its existing snapshot");
         let second = std::fs::read(&copy).unwrap();
         assert_ne!(second, first);
-        let mut recovered = pdfcraft_engine::Session::new();
+        let mut recovered = rpdf_engine::Session::new();
         let restored = recovered.open("Snapshot.pdf", None, second.into(), None).unwrap();
         assert_eq!(recovered.get(restored).unwrap().info_value("Title"), Some("Second edit".into()));
         assert!(app.session.get(id).unwrap().dirty);
@@ -512,7 +512,7 @@ mod sidecar_tests {
             let (mut crashed, ..) = app_in(Some(&folder));
             let bytes = crashed.session.create_blank(200.0, 300.0, 1).unwrap();
             crashed.open_bytes(ctx, "work.pdf", Some(named.to_string_lossy().into_owned()), bytes.to_vec()).unwrap();
-            assert!(crashed.apply_edit(ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+            assert!(crashed.apply_edit(ctx, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
             crashed.autosave_now();
         }
 
@@ -520,7 +520,7 @@ mod sidecar_tests {
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         assert_eq!(app.recovered.len(), 1);
         let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             app
         });
         h.run_steps(4);
@@ -548,7 +548,7 @@ mod sidecar_tests {
 
         // The chosen file is the document's file now: the next Save writes it without asking.
         let ctx_h = h.ctx.clone();
-        assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        assert!(h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
         assert!(h.state_mut().save_active(ctx, SaveTarget::InPlace));
     }
 }

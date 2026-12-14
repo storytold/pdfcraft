@@ -14,9 +14,9 @@ use craft::platform::clipboard::Flavor;
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::Show as _;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::canvas::{PageGeometry, PageSession, PageXform};
-use pdfcraft_render::DocInfo;
+use rpdf_render::DocInfo;
 
 /// The selected picture: page, index in `page_images` and its box in user space, and the
 /// document's edit generation when it was picked (any later edit may have removed or renumbered it).
@@ -33,7 +33,7 @@ pub struct PickedImage {
 pub(crate) fn resolve_pending(
     session: &mut PageSession,
     geo: PageGeometry<'_>,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     info: &DocInfo,
     jobs: &Arc<dyn Jobs>,
     wake: &Wake,
@@ -49,7 +49,7 @@ pub(crate) fn resolve_pending(
     let answer = session.pictures.get(jobs, wake, doc, page).map(|pictures| {
         // Where the click was on the page now: the view may have moved while the page was read.
         let point = xf.user_rect_f64(info, page, [at[0], at[1], at[0], at[1]]).center();
-        pdfcraft_engine::picture_at(pictures, at).and_then(|(index, i)| {
+        rpdf_engine::picture_at(pictures, at).and_then(|(index, i)| {
             let screen_rect = crate::canvas::image_screen_rect(i, &xf, info, page);
             (screen_rect.is_positive() && screen_rect.contains(point)).then(|| PickedImage {
                 page,
@@ -78,9 +78,9 @@ type PictureKey = (usize, u64);
 #[derive(Default)]
 pub(crate) struct PagePictures {
     /// Made on the first search, on the host's jobs.
-    queue: Option<JobQueue<PictureKey, Vec<pdfcraft_engine::PagePicture>>>,
+    queue: Option<JobQueue<PictureKey, Vec<rpdf_engine::PagePicture>>>,
     /// The pictures of the key's page.
-    ready: Option<(PictureKey, Vec<pdfcraft_engine::PagePicture>)>,
+    ready: Option<(PictureKey, Vec<rpdf_engine::PagePicture>)>,
 }
 
 impl PagePictures {
@@ -89,13 +89,7 @@ impl PagePictures {
 
     /// The pictures on `page`, or `None` while they are being found (the queue's `wake` repaints on the answer).
     // PLAN: the decisions give `get(ctx, host, wake, doc, page)`; the queue needs the host's jobs and the wake only.
-    pub(crate) fn get(
-        &mut self,
-        jobs: &Arc<dyn Jobs>,
-        wake: &Wake,
-        doc: &pdfcraft_engine::Document,
-        page: usize,
-    ) -> Option<&[pdfcraft_engine::PagePicture]> {
+    pub(crate) fn get(&mut self, jobs: &Arc<dyn Jobs>, wake: &Wake, doc: &rpdf_engine::Document, page: usize) -> Option<&[rpdf_engine::PagePicture]> {
         let key = (page, doc.edit_generation());
         self.poll();
         let known = self.ready.as_ref().is_some_and(|(k, _)| *k == key);
@@ -111,13 +105,7 @@ impl PagePictures {
         self.ready.as_ref().filter(|(k, _)| *k == key).map(|(_, pictures)| pictures.as_slice())
     }
 
-    fn start(
-        &mut self,
-        jobs: &Arc<dyn Jobs>,
-        wake: &Wake,
-        key: PictureKey,
-        work: impl FnOnce() -> Vec<pdfcraft_engine::PagePicture> + Send + 'static,
-    ) {
+    fn start(&mut self, jobs: &Arc<dyn Jobs>, wake: &Wake, key: PictureKey, work: impl FnOnce() -> Vec<rpdf_engine::PagePicture> + Send + 'static) {
         let queue = self.queue.get_or_insert_with(|| {
             // One search at a time: each is a full read of a page. The web has no lanes; `poll` runs the job.
             let options = QueueOptions { lanes: if cfg!(target_arch = "wasm32") { 0 } else { 1 }, name: "page-pictures", ..QueueOptions::default() };
@@ -173,13 +161,13 @@ mod picture_tests {
 
     /// The page open with the Select tool on an app whose jobs wait in `jobs`, once it is on screen, and where a point
     /// on it is. The jobs are run only while the page settles.
-    fn open_page(ctx: &egui::Context) -> (Harness<'static, PdfCraftApp>, Arc<ManualJobs>, impl Fn(f32, f32) -> egui::Pos2) {
+    fn open_page(ctx: &egui::Context) -> (Harness<'static, RpdfApp>, Arc<ManualJobs>, impl Fn(f32, f32) -> egui::Pos2) {
         let jobs = Arc::new(ManualJobs::new());
         let host_jobs = jobs.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
-                let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(host_jobs).build();
+                let host = Host::builder(AppInfo { id: "rpdf", name: "rpdf", version: "0" }).jobs(host_jobs).build();
                 let services = crate::AppServices::new(
                     Wake::none(),
                     craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),
@@ -188,7 +176,7 @@ mod picture_tests {
                     craft::platform::open::FileIntake::new(Wake::none()).0,
                     craft::platform::watch::FileWatch::new(Wake::none()).inline(),
                 );
-                let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+                let mut app = RpdfApp::with_host(Arc::new(host), services);
                 app.set_option(&cc.egui_ctx, "language", "en").unwrap();
                 app.open_bytes(ctx, "marks.pdf", None, page_with_a_comment_and_a_link()).unwrap();
                 app
@@ -208,7 +196,7 @@ mod picture_tests {
         (h, jobs, move |x, y| r.min + egui::vec2(x * k, (300.0 - y) * k))
     }
 
-    fn click(h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2) {
+    fn click(h: &mut Harness<'static, RpdfApp>, p: egui::Pos2) {
         h.hover_at(p);
         h.run_steps(1);
         h.drag_at(p);
@@ -219,7 +207,7 @@ mod picture_tests {
 
     /// A click on a blank part of the page whose pictures are still being found, as on a dense drawing: the search waits
     /// in the jobs, which the test does not run.
-    fn click_still_being_looked_into(h: &mut Harness<'static, PdfCraftApp>, at: &impl Fn(f32, f32) -> egui::Pos2) {
+    fn click_still_being_looked_into(h: &mut Harness<'static, RpdfApp>, at: &impl Fn(f32, f32) -> egui::Pos2) {
         click(h, at(100.0, 150.0));
         h.run_steps(2);
         let _test = std::thread::current().name().and_then(|n| n.rsplit("::").next()).unwrap_or_default().to_owned();
@@ -298,7 +286,7 @@ mod picture_tests {
 /// Forget the selected picture once the document has been edited since it was picked: Edit text &
 /// images (or Undo) may have deleted or moved it, and its highlight would stay behind on an empty
 /// spot of the page.
-pub(crate) fn drop_stale(doc: &pdfcraft_engine::Document, session: &mut PageSession) {
+pub(crate) fn drop_stale(doc: &rpdf_engine::Document, session: &mut PageSession) {
     if session.picked_image.is_some_and(|p| p.generation != doc.edit_generation()) {
         session.picked_image = None;
     }
@@ -330,14 +318,14 @@ pub(crate) fn show_picked(ui: &mut egui::Ui, body: &PageBody<'_>, session: &Page
 pub(crate) fn safe_name(s: &str) -> String {
     let cleaned: String = s.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).take(80).collect();
     let cleaned = cleaned.trim().trim_matches('.').to_string();
-    if cleaned.is_empty() { "PdfCraft".into() } else { cleaned }
+    if cleaned.is_empty() { "rpdf".into() } else { cleaned }
 }
 
 /// The per-user folder that holds the file of the last Copy Image in Original Format: `Clipboard`
 /// in the portable data folder in portable mode ([`crate::settings::portable_dir`]), otherwise the platform's
-/// per-user cache folder: `~/Library/Caches/PdfCraft/Clipboard` (macOS),
-/// `%LOCALAPPDATA%\PdfCraft\Clipboard` (Windows), or `$XDG_CACHE_HOME/pdfcraft/clipboard` /
-/// `~/.cache/pdfcraft/clipboard` (others). Never the shared temporary folder, where another user
+/// per-user cache folder: `~/Library/Caches/rpdf/Clipboard` (macOS),
+/// `%LOCALAPPDATA%\rpdf\Clipboard` (Windows), or `$XDG_CACHE_HOME/rpdf/clipboard` /
+/// `~/.cache/rpdf/clipboard` (others). Never the shared temporary folder, where another user
 /// could plant a link or a folder of their own.
 #[cfg(not(target_arch = "wasm32"))]
 fn clipboard_dir() -> Option<std::path::PathBuf> {
@@ -347,11 +335,11 @@ fn clipboard_dir() -> Option<std::path::PathBuf> {
     }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Caches/PdfCraft/Clipboard"))
+        env("HOME").map(|h| h.join("Library/Caches/rpdf/Clipboard"))
     } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|d| d.join("PdfCraft").join("Clipboard"))
+        env("LOCALAPPDATA").map(|d| d.join("rpdf").join("Clipboard"))
     } else {
-        env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|h| h.join(".cache"))).map(|d| d.join("pdfcraft/clipboard"))
+        env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|h| h.join(".cache"))).map(|d| d.join("rpdf/clipboard"))
     }
 }
 
@@ -370,7 +358,7 @@ fn is_copied_image_name(name: &str) -> bool {
 }
 
 /// Makes `dir` (a real folder, not a link, owned by us and private to us on Unix), removes the
-/// earlier copies PdfCraft wrote there, and writes `bytes` as a new file `name`. Links are never
+/// earlier copies rpdf wrote there, and writes `bytes` as a new file `name`. Links are never
 /// followed and nothing else in the folder is touched.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
@@ -411,7 +399,7 @@ fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
     Ok(path)
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// ⌘C / Ctrl+C with a picture picked and no text selected: copies the picture in its original format. The document
     /// may have changed since the click: the same picture must still be there, else it is let go. Returns whether
     /// there was a picked picture to copy.
@@ -454,13 +442,13 @@ impl PdfCraftApp {
         }
     }
 
-    /// Writes `bytes` to PdfCraft's private clipboard folder ([`clipboard_dir`]), replacing the
+    /// Writes `bytes` to rpdf's private clipboard folder ([`clipboard_dir`]), replacing the
     /// previous copy, and puts that file on the system clipboard.
     #[cfg(not(target_arch = "wasm32"))]
     fn put_file_on_clipboard(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         let dir = clipboard_dir().ok_or("there is no folder for the copied file")?;
         let path = write_clipboard_file(&dir, name, bytes)?;
-        // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
+        // PLAN: assumed `RpdfApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
         self.clipboard.write(&[Flavor::files(&[path])]).map(|_| ()).map_err(|e| e.to_string())
     }
 
@@ -479,7 +467,7 @@ mod tests {
     #[test]
     fn file_names_are_safe() {
         assert_eq!(safe_name("a/b:c"), "a_b_c");
-        assert_eq!(safe_name("  ..  "), "PdfCraft");
+        assert_eq!(safe_name("  ..  "), "rpdf");
         assert_eq!(safe_name("Relazione 2026"), "Relazione 2026");
     }
 
@@ -497,14 +485,14 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn clipboard_folder_only_replaces_our_own_copies() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-clipboard-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-clipboard-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), b"other").unwrap();
         std::fs::write(dir.join("Old p1 img1.png"), b"old").unwrap();
         let path = write_clipboard_file(&dir, "New p2 img1.jpg", b"new").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
-        assert!(dir.join("keep.txt").exists(), "files PdfCraft didn't write are kept");
+        assert!(dir.join("keep.txt").exists(), "files rpdf didn't write are kept");
         assert!(!dir.join("Old p1 img1.png").exists(), "the previous copy is removed");
         assert!(write_clipboard_file(&dir, "../escape p1 img1.png", b"x").is_err());
         #[cfg(unix)]
@@ -521,7 +509,7 @@ mod tests {
             assert!(write_clipboard_file(&dir, "Link p1 img1.png", b"x").is_err(), "writing never follows a link");
             assert_eq!(std::fs::read(&target).unwrap(), b"other");
             // A link in place of the folder is refused.
-            let linked = std::env::temp_dir().join(format!("pdfcraft-clipboard-test-link-{}", std::process::id()));
+            let linked = std::env::temp_dir().join(format!("rpdf-clipboard-test-link-{}", std::process::id()));
             let _ = std::fs::remove_file(&linked);
             std::os::unix::fs::symlink(&dir, &linked).unwrap();
             assert!(write_clipboard_file(&linked, "X p1 img1.png", b"x").is_err());

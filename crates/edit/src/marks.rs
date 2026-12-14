@@ -1,4 +1,4 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use rpdf_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
@@ -18,7 +18,7 @@ impl MarkText {
     /// face, or the face lacks a character) is refused, saying what to do.
     pub(crate) fn new<'a>(
         doc: &mut Document,
-        all: &[pdfcraft_model::Page],
+        all: &[rpdf_model::Page],
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, EditError> {
@@ -34,11 +34,10 @@ impl MarkText {
             }
         }
         let mut fonts = Dict::new();
-        let shaped =
-            ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
-                Object::Ref(doc.add(o))
-            })
-            .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
+        let shaped = ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), rpdf_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
+            Object::Ref(doc.add(o))
+        })
+        .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
         Ok(Self { shaped, fonts })
     }
 
@@ -59,11 +58,11 @@ impl MarkText {
         let plain = || vec![Piece::Latin(line.into())];
         // `new` shaped every line drawn, so this shapes.
         let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
-        self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
+        self.shaped.show_line(out, &pieces, x, y, size, latin, rpdf_fonts::win_ansi, width, current);
     }
 
     /// Add the fonts to `page`'s own resources.
-    pub(crate) fn add_to(&self, doc: &mut Document, page: &pdfcraft_model::Page) -> Result<(), EditError> {
+    pub(crate) fn add_to(&self, doc: &mut Document, page: &rpdf_model::Page) -> Result<(), EditError> {
         if self.fonts.is_empty() {
             return Ok(());
         }
@@ -170,7 +169,7 @@ pub struct HeaderFooterMark {
 
 /// The entry of a header and footer's content streams that keeps its settings, so Update can tell
 /// several apart and fill the dialog with the one chosen (#5785). Drawn text alone can't say
-/// which tokens made it. Private to PdfCraft (like `/PCMark`); other readers ignore it.
+/// which tokens made it. Private to rpdf (like `/PCMark`); other readers ignore it.
 pub(crate) const SETTINGS_KEY: &[u8] = b"PCHeaderFooter";
 
 /// The most bytes one recorded text box may take. A dialog box never needs more, and it bounds
@@ -204,7 +203,7 @@ impl HeaderFooter {
         }
         // Measured as recorded: a box the listing would refuse to decode must not be added, or it
         // could never be listed and updated, only replaced page-wide.
-        if self.text.iter().any(|t| pdfcraft_cos::PdfString::text(t).bytes.len() > MAX_RECORDED_TEXT) {
+        if self.text.iter().any(|t| rpdf_cos::PdfString::text(t).bytes.len() > MAX_RECORDED_TEXT) {
             return Err(EditError::Invalid(format!("a header or footer box can hold at most {} KB of text", MAX_RECORDED_TEXT / 1024)));
         }
         if let Some(c) = self.first_undrawable() {
@@ -223,7 +222,7 @@ impl HeaderFooter {
         let reals = |v: &[f64]| Object::Array(v.iter().copied().map(Object::Real).collect());
         let drawn = self.color.map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 });
         let mut d = Dict::new();
-        d.set(b"Text".to_vec(), Object::Array(self.text.iter().map(|t| Object::String(pdfcraft_cos::PdfString::text(t))).collect()));
+        d.set(b"Text".to_vec(), Object::Array(self.text.iter().map(|t| Object::String(rpdf_cos::PdfString::text(t))).collect()));
         d.set(
             b"Font".to_vec(),
             Object::name(match self.font {
@@ -341,7 +340,7 @@ pub(crate) fn shrink_matrix(hf: &HeaderFooter, size: (f64, f64), view: [f64; 6])
 /// the document, an image (drawn into a unit square) or a form (a page of a PDF).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MarkSource {
-    pub xobject: pdfcraft_cos::ObjRef,
+    pub xobject: rpdf_cos::ObjRef,
     /// Its natural size in points.
     pub size: (f64, f64),
     /// An image XObject (unit square); otherwise a form whose `/Matrix` maps it to `size`.
@@ -437,7 +436,7 @@ pub(crate) fn picture(src: &MarkSource, page: (f64, f64), scale: f64, rotation: 
 }
 
 /// Register a mark picture in the page's own resources (`/PCPic<num>`).
-pub(crate) fn add_picture_resource(doc: &mut Document, page: &pdfcraft_model::Page, src: &MarkSource) -> Result<(), EditError> {
+pub(crate) fn add_picture_resource(doc: &mut Document, page: &rpdf_model::Page, src: &MarkSource) -> Result<(), EditError> {
     let p = doc.get(page.obj).as_dict().cloned().unwrap_or_default();
     let mut res = p.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xo = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
@@ -457,7 +456,7 @@ pub struct Context {
 // Model-derived transforms can contain tiny scale factors; retain their PDF decimal precision.
 pub(crate) fn matrix_number(value: f64) -> String {
     let mut bytes = Vec::new();
-    pdfcraft_cos::serialize(&Object::Real(value), &mut bytes);
+    rpdf_cos::serialize(&Object::Real(value), &mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

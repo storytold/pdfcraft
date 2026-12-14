@@ -16,8 +16,8 @@ use craft::ui::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx
 use craft::ui::primitives::{Draw, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx, TypeRole};
 use egui::{Color32, CornerRadius, Rect, Response, Vec2, pos2};
-use pdfcraft_engine::{Document, FormFieldKind, LinkItem};
-use pdfcraft_render::{DocInfo, Link, LinkTarget};
+use rpdf_engine::{Document, FormFieldKind, LinkItem};
+use rpdf_render::{DocInfo, Link, LinkTarget};
 
 use super::area::{MARK_ICON_SHARE, SignTab, mark_anchor, sign_tab_on_page, sign_tabs, signature_badges, verdict_mark_rect};
 use super::page_parts::{Owner, PageLayer, PagePart, PagePress};
@@ -585,7 +585,7 @@ impl PageOverlays<'_> {
     /// push buttons), and a read-only widget is left as it is drawn.
     fn paint_field_highlights(&self, draw: &Draw<'_>, style: &PageOverlaysStyle) {
         for field in self.doc.form.iter().filter(|f| f.kind != FormFieldKind::PushButton) {
-            let required = field.has(pdfcraft_engine::field_flags::REQUIRED);
+            let required = field.has(rpdf_engine::field_flags::REQUIRED);
             let (width, line, edge) = if required {
                 (StrokeWidth::Thick, style.outline, style.required_edge)
             } else {
@@ -681,7 +681,7 @@ pub(crate) struct PageBackdrop<'a> {
     info: &'a DocInfo,
     session: &'a PageSession,
     /// The document's fields and the part under the pointer: the unbaked widgets, the hover frame and the drop-down arrows.
-    form: &'a [pdfcraft_engine::FormField],
+    form: &'a [rpdf_engine::FormField],
     hover: Option<&'a Owner>,
 }
 
@@ -692,7 +692,7 @@ impl<'a> PageBackdrop<'a> {
         rotation: u16,
         info: &'a DocInfo,
         session: &'a PageSession,
-        form: &'a [pdfcraft_engine::FormField],
+        form: &'a [rpdf_engine::FormField],
         hover: Option<&'a Owner>,
     ) -> Self {
         Self { common: Common::new(), pages, sizes, rotation, info, session, form, hover }

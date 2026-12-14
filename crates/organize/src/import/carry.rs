@@ -63,7 +63,7 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut names = Vec::new();
     for (k, v) in entries.iter() {
-        names.push(Object::String(pdfcraft_cos::PdfString::literal(k.clone())));
+        names.push(Object::String(rpdf_cos::PdfString::literal(k.clone())));
         names.push(v.clone());
     }
     let mut tree = Dict::new();
@@ -226,7 +226,7 @@ pub(super) fn add_outline(doc: &mut Document, marks: &[Mark]) -> Result<(), Orga
     let (Some(&first_item), Some(&last_item)) = (items.first(), items.last()) else { return Ok(()) };
     for (i, (mark, r)) in marks.iter().zip(&items).enumerate() {
         let mut d = Dict::new();
-        d.set(b"Title".to_vec(), Object::String(pdfcraft_cos::PdfString::text(&mark.title)));
+        d.set(b"Title".to_vec(), Object::String(rpdf_cos::PdfString::text(&mark.title)));
         d.set(b"Parent".to_vec(), Object::Ref(outlines));
         d.set(b"Dest".to_vec(), Object::Array(vec![Object::Ref(mark.page), Object::name("Fit")]));
         if i > 0 {
@@ -263,7 +263,7 @@ fn key_text(key: &[u8]) -> String {
             let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             String::from_utf16_lossy(&units)
         }
-        _ => pdfcraft_cos::PdfString::literal(key.to_vec()).to_text(),
+        _ => rpdf_cos::PdfString::literal(key.to_vec()).to_text(),
     }
 }
 

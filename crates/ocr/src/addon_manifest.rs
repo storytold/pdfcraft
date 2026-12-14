@@ -22,7 +22,7 @@
 use std::collections::HashSet;
 
 /// The manifest's file name inside an add-on folder.
-pub const MANIFEST_FILE: &str = "pdfcraft-ocr-model.txt";
+pub const MANIFEST_FILE: &str = "rpdf-ocr-model.txt";
 
 /// Largest manifest accepted, in bytes.
 pub const MAX_MANIFEST_BYTES: usize = 16 * 1024;
@@ -112,11 +112,11 @@ pub fn parse_manifest_bytes(bytes: &[u8]) -> Result<OcrModelManifest, ManifestEr
 /// # Examples
 ///
 /// ```
-/// use pdfcraft_ocr::addon_manifest::parse_manifest;
+/// use rpdf_ocr::addon_manifest::parse_manifest;
 /// let m = parse_manifest("name = demo-ja\nengine = tesseract\nlanguages = ja, en\n")?;
 /// assert_eq!(m.engine, "tesseract");
 /// assert_eq!(m.languages, ["ja", "en"]);
-/// # Ok::<(), pdfcraft_ocr::addon_manifest::ManifestError>(())
+/// # Ok::<(), rpdf_ocr::addon_manifest::ManifestError>(())
 /// ```
 pub fn parse_manifest(text: &str) -> Result<OcrModelManifest, ManifestError> {
     let mut b = Builder::default();

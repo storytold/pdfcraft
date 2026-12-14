@@ -3,12 +3,12 @@
 use egui::{Key, Modifiers, MouseWheelUnit, TouchPhase};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::settings::PdfCraftSettings;
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::settings::RpdfSettings;
 
 /// Saved settings that hold only the Default page display `token`.
-fn saved_default_layout(token: &str) -> PdfCraftSettings {
-    let mut saved = PdfCraftSettings::default();
+fn saved_default_layout(token: &str) -> RpdfSettings {
+    let mut saved = RpdfSettings::default();
     saved.layout.default_layout = Some(token.to_owned());
     saved
 }
@@ -27,12 +27,12 @@ trailer << /Root 1 0 R >>
 use crate::gpu;
 use crate::support::AppHarness as _;
 
-fn harness(options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
+fn harness(options: &'static [(&'static str, &'static str)]) -> Harness<'static, RpdfApp> {
     harness_stepping(1.0 / 4.0, options)
 }
 
 /// [`harness`] with frames `step_dt` seconds apart (a quarter second is kittest's default).
-fn harness_stepping(step_dt: f32, options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
+fn harness_stepping(step_dt: f32, options: &'static [(&'static str, &'static str)]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(step_dt).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -51,12 +51,12 @@ fn harness_stepping(step_dt: f32, options: &'static [(&'static str, &'static str
     h
 }
 
-fn rect(h: &Harness<'static, PdfCraftApp>, page: usize) -> Option<egui::Rect> {
+fn rect(h: &Harness<'static, RpdfApp>, page: usize) -> Option<egui::Rect> {
     h.state().views[0].page_screen_rect(page)
 }
 
 /// Turns on the Preferences row `label` in the Documents and view card and applies it with OK, as a user does.
-fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn choose_in_documents_preferences(h: &mut Harness<'static, RpdfApp>, label: &str) {
     h.get_by_label(label).scroll_to_me();
     h.run_steps(4);
     h.get_by_label(label).click();
@@ -67,7 +67,7 @@ fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label:
 
 /// Picks `option` in the Preferences choice row `row` on the Documents and view page and applies it with OK, as a
 /// user does: the row is a select, whose options show once it is opened.
-fn pick_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, row: &str, option: &str) {
+fn pick_in_documents_preferences(h: &mut Harness<'static, RpdfApp>, row: &str, option: &str) {
     let group = egui::accesskit::Role::RadioGroup;
     if h.query_by_role_and_label(group, row).is_some() {
         // A short choice is a row of segments.
@@ -87,7 +87,7 @@ fn pick_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, row: &st
     h.run_steps(3);
 }
 
-fn sidebar_key(h: &mut Harness<'static, PdfCraftApp>, key: Key, modifiers: Modifiers) {
+fn sidebar_key(h: &mut Harness<'static, RpdfApp>, key: Key, modifiers: Modifiers) {
     h.event(egui::Event::ModifiersChanged(modifiers));
     for pressed in [true, false] {
         h.event(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
@@ -150,7 +150,7 @@ const MIXED: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn mixed_harness(options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
+fn mixed_harness(options: &'static [(&'static str, &'static str)]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -226,7 +226,7 @@ fn page_gaps_in_organizer_do_not_move_the_document_scroll_position() {
 }
 
 /// A three-page comparison, with the old pane leading while the new document stays active.
-fn page_gaps_comparison_harness() -> Harness<'static, PdfCraftApp> {
+fn page_gaps_comparison_harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -375,7 +375,7 @@ fn two_up_layout_places_pages_side_by_side() {
 
 #[test]
 fn two_page_view_shows_one_spread_at_a_time_until_continuous() {
-    use pdfcraft_ui_egui::canvas::PageDisplay;
+    use rpdf_ui_egui::canvas::PageDisplay;
     // Two-page view without continuous scrolling shows just the current spread; the continuous
     // checkbox reveals the rest (#752).
     let mut h = harness(&[("layout", "two-page"), ("zoom", "50")]);
@@ -450,7 +450,7 @@ const EASED: [&str; 2] = ["system", "on"];
 fn a_wheel_notch_scrolls_at_once_with_animation_effects_off() {
     // Eased, the page view spreads a notch over several frames. At once, the page moves the notch's
     // whole distance in one frame.
-    let notch = pdfcraft_ui_egui::scroll_speed::ScrollSpeed::default().wheel_line();
+    let notch = rpdf_ui_egui::scroll_speed::ScrollSpeed::default().wheel_line();
     // The first frame the page stands the whole notch further on.
     let arrives = |moved: &[f32]| moved.iter().position(|y| (y - notch).abs() < 0.5).unwrap_or(moved.len());
     let mut at_once = 0;
@@ -471,13 +471,13 @@ fn a_wheel_notch_scrolls_at_once_with_animation_effects_off() {
 fn page_display_commands_switch_layouts() {
     let mut h = harness(&[]);
     h.execute("view.layout.single");
-    assert_eq!(h.state().views[0].view.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
+    assert_eq!(h.state().views[0].view.display, rpdf_ui_egui::canvas::PageDisplay::Single);
     // The cover toggle refuses outside two-page view instead of arming a hidden flag.
     assert!(!h.state().views[0].view.cover);
     assert!(!h.execute("view.layout.cover"));
     assert!(!h.state().views[0].view.cover);
     h.execute("view.layout.two_up");
-    assert_eq!(h.state().views[0].view.display, pdfcraft_ui_egui::canvas::PageDisplay::TwoUp);
+    assert_eq!(h.state().views[0].view.display, rpdf_ui_egui::canvas::PageDisplay::TwoUp);
     assert!(h.execute("view.layout.cover"));
     assert!(h.state().views[0].view.cover, "the cover toggle flips");
     assert!(h.execute("view.layout.cover"));
@@ -487,9 +487,9 @@ fn page_display_commands_switch_layouts() {
     h.execute("view.continuous");
     h.run_steps(3);
     assert!(!h.state().views[0].continuous(), "the checkbox turns continuous scrolling off");
-    assert_eq!(h.state().views[0].view.display, pdfcraft_ui_egui::canvas::PageDisplay::TwoUp, "toggling scrolling leaves the base layout");
+    assert_eq!(h.state().views[0].view.display, rpdf_ui_egui::canvas::PageDisplay::TwoUp, "toggling scrolling leaves the base layout");
     h.execute("view.layout.single");
-    assert_eq!(h.state().views[0].view.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
+    assert_eq!(h.state().views[0].view.display, rpdf_ui_egui::canvas::PageDisplay::Single);
     assert!(!h.state().views[0].continuous(), "switching the base layout leaves scrolling off");
 }
 
@@ -499,7 +499,7 @@ fn layout_option_rejects_typos() {
     assert!(h.set_option("layout", "singel").is_err());
     assert!(h.set_option("default-layout", "bogus").is_err());
     assert!(h.set_option("cover", "maybe").is_err());
-    assert_eq!(h.state().views[0].view.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
+    assert_eq!(h.state().views[0].view.display, rpdf_ui_egui::canvas::PageDisplay::Single);
     assert!(h.state().views[0].continuous(), "a rejected typo leaves the default display unchanged");
     assert!(h.set_option("cover", "on").is_err(), "cover needs two-page view first");
     h.set_option("layout", "two-up").unwrap();
@@ -514,14 +514,14 @@ fn view_options_without_a_document() {
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "language", "en").unwrap();
     assert!(app.set_option(&egui::Context::default(), "default-layout", "single").is_ok(), "the default needs no document");
-    assert_eq!(app.view_defaults.display, pdfcraft_ui_egui::canvas::PageDisplay::Single);
+    assert_eq!(app.view_defaults.display, rpdf_ui_egui::canvas::PageDisplay::Single);
     assert!(app.set_option(&egui::Context::default(), "cover", "on").is_err(), "cover needs an open document");
     assert!(app.set_option(&egui::Context::default(), "layout", "single").is_err(), "layout needs an open document");
 }
 
 #[test]
 fn default_page_display_is_used_for_new_documents() {
-    use pdfcraft_ui_egui::canvas::PageDisplay;
+    use rpdf_ui_egui::canvas::PageDisplay;
     // The factory default is single page, scrolling continuously, without snap jumps.
     assert_eq!(crate::control::new_app().view_defaults.display, PageDisplay::Single);
     assert!(crate::control::new_app().view_defaults.continuous);
@@ -546,15 +546,15 @@ fn default_page_display_is_used_for_new_documents() {
     assert_eq!(fresh.view_defaults.display, PageDisplay::TwoUp);
     let mut legacy = crate::control::new_app();
     legacy.set_option(&egui::Context::default(), "language", "en").unwrap();
-    legacy.apply_settings(&PdfCraftSettings::default());
+    legacy.apply_settings(&RpdfSettings::default());
     assert_eq!(legacy.view_defaults.display, PageDisplay::Single);
     assert!(legacy.view_defaults.continuous, "a legacy file without the key keeps the factory default");
 }
 
 #[test]
 fn default_zoom_is_used_for_new_documents() {
-    use pdfcraft_ui_egui::canvas::Fit;
-    let fit_zoom = |app: &PdfCraftApp, i: usize| (app.views[i].fit(), app.views[i].zoom());
+    use rpdf_ui_egui::canvas::Fit;
+    let fit_zoom = |app: &RpdfApp, i: usize| (app.views[i].fit(), app.views[i].zoom());
     let mut h = harness(&[]);
     // The factory default fits the width.
     assert_eq!(h.state().views[0].fit(), Fit::Width);
@@ -579,7 +579,7 @@ fn default_zoom_is_used_for_new_documents() {
     let mut fresh = crate::control::new_app();
     fresh.set_option(&egui::Context::default(), "language", "en").unwrap();
     fresh.apply_settings(&saved);
-    let mut garbage = PdfCraftSettings::default();
+    let mut garbage = RpdfSettings::default();
     garbage.behavior.default_zoom = Some("bogus".to_owned());
     fresh.apply_settings(&garbage);
     fresh.open_bytes(&egui::Context::default(), "again.pdf", None, PAGES.to_vec()).expect("opens");
@@ -590,9 +590,9 @@ fn default_zoom_is_used_for_new_documents() {
 fn the_rail_zoom_field_sets_a_typed_zoom() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
     let mut h = harness(&[]);
-    let type_zoom = |h: &mut Harness<'static, PdfCraftApp>, typed: &str, key: Key| {
+    let type_zoom = |h: &mut Harness<'static, RpdfApp>, typed: &str, key: Key| {
         h.get_by_role_and_label(Role::SpinButton, "Zoom").click();
         h.run_steps(2);
         h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -659,7 +659,7 @@ fn the_rail_page_box_and_position_fit_a_long_document() {
 
 #[test]
 fn always_use_my_default_zoom_and_page_layout_ignores_what_the_pdf_asks_for() {
-    use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+    use rpdf_ui_egui::canvas::{Fit, PageDisplay};
     // Opens on page 2 at fit page, two pages side by side.
     let asks = String::from_utf8_lossy(PAGES).replace("/Pages 2 0 R >>", "/Pages 2 0 R /OpenAction [4 0 R /Fit] /PageLayout /TwoPageLeft >>");
     let open = |always: Option<&str>| {
@@ -689,11 +689,11 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     restarted.apply_settings(&app.settings_snapshot());
     assert!(restarted.always_default_view, "the choice is kept");
     // A key that is not a boolean does not read as settings at all, so what is left of it is a file without the key.
-    assert!(serde_json::from_str::<PdfCraftSettings>(r#"{"behavior":{"always_default_view":"bogus"}}"#).is_err());
-    restarted.apply_settings(&PdfCraftSettings::default());
+    assert!(serde_json::from_str::<RpdfSettings>(r#"{"behavior":{"always_default_view":"bogus"}}"#).is_err());
+    restarted.apply_settings(&RpdfSettings::default());
     assert!(restarted.always_default_view, "settings without the key leave it alone");
     let mut legacy = crate::control::new_app();
-    legacy.apply_settings(&PdfCraftSettings::default());
+    legacy.apply_settings(&RpdfSettings::default());
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
@@ -713,20 +713,20 @@ fn preferences_turn_on_always_use_my_default_zoom_and_page_layout_updates_open_d
     h.state_mut().open_bytes(&ctx_h, "second.pdf", None, PAGES.to_vec()).expect("opens");
     h.state_mut().views[1].view.continuous = false;
     // A fixed zoom: no fit, at 75%.
-    h.state_mut().views[1].view.fit = pdfcraft_ui_egui::canvas::Fit::None;
+    h.state_mut().views[1].view.fit = rpdf_ui_egui::canvas::Fit::None;
     h.state_mut().views[1].view.zoom = 0.75;
     assert_eq!(h.state().views.len(), 2);
     assert!(!h.state().views[0].continuous());
-    assert_ne!(h.state().views[0].fit(), pdfcraft_ui_egui::canvas::Fit::Width);
+    assert_ne!(h.state().views[0].fit(), rpdf_ui_egui::canvas::Fit::Width);
     assert!(!h.state().views[1].continuous());
-    assert_ne!(h.state().views[1].fit(), pdfcraft_ui_egui::canvas::Fit::Width);
+    assert_ne!(h.state().views[1].fit(), rpdf_ui_egui::canvas::Fit::Width);
     assert!(h.execute("app.preferences"));
     h.run_steps(3);
     choose_in_documents_preferences(&mut h, "Always use my default zoom and page layout");
     assert!(h.state().always_default_view);
     for (i, view) in h.state().views.iter().enumerate() {
         assert!(view.continuous(), "continuous scrolling is applied to view {i}");
-        assert_eq!(view.fit(), pdfcraft_ui_egui::canvas::Fit::Width, "default fit width is applied to view {i}");
+        assert_eq!(view.fit(), rpdf_ui_egui::canvas::Fit::Width, "default fit width is applied to view {i}");
     }
 }
 
@@ -744,7 +744,7 @@ fn preferences_toggle_continuous_scrolling_updates_active_document() {
 
 #[test]
 fn preferences_during_full_screen_updates_saved_normal_display_and_restores_on_exit() {
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
 
     let mut h = harness(&[("continuous", "off"), ("zoom", "50")]);
     let v0 = &h.state().views[0];
@@ -785,7 +785,7 @@ fn preferences_during_full_screen_updates_saved_normal_display_and_restores_on_e
 
 #[test]
 fn preferences_toggle_continuous_during_full_screen_updates_saved_normal_display() {
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
 
     let mut h = harness(&[("default-continuous", "off"), ("continuous", "off")]);
     assert!(!h.state().views[0].continuous());
@@ -844,22 +844,22 @@ fn preferences_set_the_default_zoom() {
     h.run_steps(3);
     pick_in_documents_preferences(&mut h, "Default zoom", "Zoom to page level");
     assert!(h.execute("create.blank"));
-    assert_eq!(h.state().views[1].fit(), pdfcraft_ui_egui::canvas::Fit::Page);
+    assert_eq!(h.state().views[1].fit(), rpdf_ui_egui::canvas::Fit::Page);
 }
 
 #[test]
 fn rail_page_display_menu_offers_acrobats_view_choices() {
     use egui_kittest::kittest::Queryable;
-    use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+    use rpdf_ui_egui::canvas::{Fit, PageDisplay};
     let mut h = harness(&[]);
     h.run_steps(4);
-    let pick = |h: &mut Harness<'static, PdfCraftApp>, item: &str| {
+    let pick = |h: &mut Harness<'static, RpdfApp>, item: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Page display").click();
         h.run_steps(3);
         h.get_by_label(item).click();
         h.run_steps(4);
     };
-    let shown = |h: &Harness<'static, PdfCraftApp>| (h.state().views[0].view.display, h.state().views[0].continuous(), h.state().views[0].fit());
+    let shown = |h: &Harness<'static, RpdfApp>| (h.state().views[0].view.display, h.state().views[0].continuous(), h.state().views[0].fit());
     pick(&mut h, "Fit one full page");
     assert_eq!(shown(&h), (PageDisplay::Single, false, Fit::Page), "one full page at a time, not scrolling");
     // The whole page fits at once, so the wheel turns pages without zooming out first.
@@ -918,7 +918,7 @@ fn single_page_fit_page_fits_the_shown_page() {
 
 #[test]
 fn pages_shorter_than_the_window_sit_in_its_middle() {
-    let centred = |h: &Harness<'static, PdfCraftApp>, r: egui::Rect| {
+    let centred = |h: &Harness<'static, RpdfApp>, r: egui::Rect| {
         let vp = h.state().views[0].viewport_rect();
         assert!(r.height() < vp.height(), "{r:?} is shorter than {vp:?}");
         assert!((r.center().y - vp.center().y).abs() < 1.0, "{r:?} is in the middle of {vp:?}");
@@ -1012,12 +1012,12 @@ const DESTS: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn dests_harness() -> Harness<'static, PdfCraftApp> {
+fn dests_harness() -> Harness<'static, RpdfApp> {
     bookmarks_harness("dests.pdf", DESTS)
 }
 
 /// `pdf` open with the Bookmarks panel showing, once the window's layout holds still.
-fn bookmarks_harness(name: &'static str, pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
+fn bookmarks_harness(name: &'static str, pdf: &'static [u8]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -1045,20 +1045,20 @@ fn bookmarks_harness(name: &'static str, pdf: &'static [u8]) -> Harness<'static,
 
 /// Where the point a fraction (`fx`, `fy`) across and down `page` is on screen, relative to the
 /// viewport's top-left corner.
-fn from_viewport_corner(h: &Harness<'static, PdfCraftApp>, page: usize, fx: f32, fy: f32) -> egui::Vec2 {
+fn from_viewport_corner(h: &Harness<'static, RpdfApp>, page: usize, fx: f32, fy: f32) -> egui::Vec2 {
     let (r, vp) = (rect(h, page).expect("page on screen"), h.state().views[0].viewport_rect());
     egui::pos2(r.min.x + fx * r.width(), r.min.y + fy * r.height()) - vp.min
 }
 
 /// The side gutter the page view keeps clear (the spacing token); a destination's left lands past it (L-245).
-fn side_gutter(h: &Harness<'static, PdfCraftApp>) -> f32 {
+fn side_gutter(h: &Harness<'static, RpdfApp>) -> f32 {
     h.state().views[0].spacing.as_ref().expect("laid out").side as f32
 }
 
 #[test]
 fn bookmark_destinations_scroll_to_their_position() {
     use egui_kittest::kittest::Queryable;
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
     let mut h = dests_harness();
     // Leave enough room to scroll the destination to the start edge at 300%.
     h.set_size(egui::vec2(1300.0, 900.0));
@@ -1096,7 +1096,7 @@ fn bookmark_destinations_scroll_to_their_position() {
 
 #[test]
 fn link_destinations_scroll_to_their_position() {
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
     let mut h = dests_harness();
     h.set_option("zoom", "100%").unwrap();
     h.run_steps(4);
@@ -1166,7 +1166,7 @@ endstream endobj
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn form_harness() -> Harness<'static, PdfCraftApp> {
+fn form_harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -1205,7 +1205,7 @@ fn highlight_fields_tints_the_field_area() {
     let r = rect(&h, 0).expect("page 1");
     // The field spans x 50..250, y 300..330 (PDF space, y up) on a 300×400 page; sample inside it.
     let at = egui::pos2(r.min.x + r.width() * (60.0 / 300.0), r.min.y + r.height() * (1.0 - 305.0 / 400.0));
-    let pixel = |h: &mut Harness<'static, PdfCraftApp>| {
+    let pixel = |h: &mut Harness<'static, RpdfApp>| {
         let img = h.render().expect("renders");
         let ppp = h.ctx.pixels_per_point();
         *img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32)
@@ -1231,7 +1231,7 @@ trailer << /Root 1 0 R >>
 
 /// How many filled shapes of the frame cover the widget at `pdf` (user space, y up) on page 1 of
 /// 300×400: a rectangle over its box, or a circle round its centre.
-fn tints_over(h: &Harness<'static, PdfCraftApp>, pdf: [f32; 4]) -> usize {
+fn tints_over(h: &Harness<'static, RpdfApp>, pdf: [f32; 4]) -> usize {
     let r = rect(h, 0).expect("page 1 on screen");
     let to = |x: f32, y: f32| egui::pos2(r.min.x + r.width() * x / 300.0, r.min.y + r.height() * (1.0 - y / 400.0));
     let want = egui::Rect::from_two_pos(to(pdf[0], pdf[1]), to(pdf[2], pdf[3]));
@@ -1409,7 +1409,7 @@ fn timers_wait_for_the_page_a_page_action_goes_to() {
     h.run_steps(2);
     let id = h.state().views[0].id;
     assert!(h.state_mut().session.next_timer(id).is_some(), "the first page's open action set the interval");
-    let count = |h: &mut Harness<'static, PdfCraftApp>| h.state_mut().session.run_javascript(id, "n", None).expect("runs").result;
+    let count = |h: &mut Harness<'static, RpdfApp>| h.state_mut().session.run_javascript(id, "n", None).expect("runs").result;
     let before = count(&mut h);
     std::thread::sleep(std::time::Duration::from_millis(30));
     h.state_mut().views[0].go_to_page(1);
@@ -1430,12 +1430,12 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 /// Press field `name`'s first widget, wherever the document has it.
-fn press_field(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn press_field(h: &mut Harness<'static, RpdfApp>, name: &str) {
     let p = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let f = doc.form.iter().find(|f| f.name == name).unwrap();
-        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center()
+        rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center()
     };
     h.hover_at(p);
     h.run_steps(1);
@@ -1469,7 +1469,7 @@ fn a_timer_writing_the_focused_field_shows_in_its_editor() {
     let id = h.state().views[0].id;
     let set = h.state_mut().session.run_javascript(id, "app.setTimeOut('getField(\"clock\").value = \"tick\";', 50);", None).expect("runs");
     assert_eq!(set.error, None);
-    let value = |h: &Harness<'static, PdfCraftApp>| {
+    let value = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "clock").unwrap().value.clone()
     };
@@ -1513,7 +1513,7 @@ fn buttons_take_presses_as_the_scripts_show_them() {
     let id = h.state().views[0].id;
     // Native button actions run on a worker. Frames alone do not ensure it has finished;
     // wait for the UI to accept its completion before inspecting the retained realm.
-    let pressed = |h: &mut Harness<'static, PdfCraftApp>| {
+    let pressed = |h: &mut Harness<'static, RpdfApp>| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
         loop {
             h.run_steps(1);
@@ -1553,7 +1553,7 @@ fn a_groups_read_only_button_is_not_chosen_by_a_click() {
     let r = rect(&h, 0).expect("page 1");
     // The buttons' centers on the 300×400 pt page (y up).
     let at = |x: f32, y: f32| egui::pos2(r.min.x + r.width() * (x / 300.0), r.min.y + r.height() * (1.0 - y / 400.0));
-    let click = |h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2| {
+    let click = |h: &mut Harness<'static, RpdfApp>, pos: egui::Pos2| {
         h.event(egui::Event::PointerMoved(pos));
         h.run_steps(1);
         h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -1561,7 +1561,7 @@ fn a_groups_read_only_button_is_not_chosen_by_a_click() {
         h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
         h.run_steps(4);
     };
-    let value = |h: &Harness<'static, PdfCraftApp>| {
+    let value = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "choice").map(|f| f.value.clone()).unwrap_or_default()
     };
@@ -1709,7 +1709,7 @@ fn stored_field_highlight_choice_wins_over_the_default() {
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         // A value of the wrong type does not read as settings: the app keeps its default.
-        app.apply_settings(&serde_json::from_str::<PdfCraftSettings>(stored).unwrap_or_default());
+        app.apply_settings(&serde_json::from_str::<RpdfSettings>(stored).unwrap_or_default());
         app.open_bytes(&egui::Context::default(), "form.pdf", None, FORM.to_vec()).expect("opens");
         assert_eq!(app.views[0].session.highlight_fields, expected, "{stored}");
     }
@@ -1758,7 +1758,7 @@ fn the_hand_tool_moves_the_page_with_the_pointer() {
     let start = h.state().views[0].viewport_rect().center();
     h.hover_at(start);
     h.run_steps(2);
-    let page = |h: &Harness<'static, PdfCraftApp>| rect(h, 0).expect("page 1 on screen").min;
+    let page = |h: &Harness<'static, RpdfApp>| rect(h, 0).expect("page 1 on screen").min;
     let grabbed = page(&h);
     let click_dist = h.ctx.options(|o| o.input_options.max_click_dist);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
@@ -1795,9 +1795,9 @@ fn required_fields_get_a_red_border_when_highlighting() {
     h.state_mut().set_theme_preference(craft::theme::ModeChoice::Light);
     h.set_option("panel", "none").unwrap();
     h.set_option("fields", "on").unwrap();
-    let props = pdfcraft_engine::FieldProps { required: Some(true), ..Default::default() };
+    let props = rpdf_engine::FieldProps { required: Some(true), ..Default::default() };
     let ctx_h = h.ctx.clone();
-    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::SetFieldProps { name: "fullname".into(), props: Box::new(props) });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::SetFieldProps { name: "fullname".into(), props: Box::new(props) });
     crate::support::settle(&mut h);
     let r = rect(&h, 0).expect("page 1");
     // Just inside the left edge of the field (x 50, y 300..330 on a 300×400 page).
@@ -1865,21 +1865,15 @@ trailer << /Root 1 0 R >>
 
 /// Mean and largest difference between page 1 on screen and the page rendered directly at the
 /// view's exact device scale, over the lined area of `page_raster_maps_one_to_one_onto_screen_pixels`.
-fn compare_page_with_raster(h: &mut Harness<'static, PdfCraftApp>, pdf: &[u8], zoom: f32) -> (f64, u8) {
+fn compare_page_with_raster(h: &mut Harness<'static, RpdfApp>, pdf: &[u8], zoom: f32) -> (f64, u8) {
     crate::support::settle(h);
     let ppp = h.ctx.pixels_per_point();
     let r = rect(h, 0).expect("page 1");
     let img = h.render().expect("renders");
     let scale = zoom * 96.0 / 72.0 * ppp;
-    let mut renderer = pdfcraft_render::PageRenderer::new(std::sync::Arc::new(pdf.to_vec()), pdfcraft_render::RenderConfig::default());
-    let page = renderer.render(pdfcraft_render::RenderRequest {
-        page: 0,
-        kind: pdfcraft_render::RequestKind::Pixels,
-        tile: None,
-        scale,
-        tag: 0,
-        preview: false,
-    });
+    let mut renderer = rpdf_render::PageRenderer::new(std::sync::Arc::new(pdf.to_vec()), rpdf_render::RenderConfig::default());
+    let page =
+        renderer.render(rpdf_render::RenderRequest { page: 0, kind: rpdf_render::RequestKind::Pixels, tile: None, scale, tag: 0, preview: false });
     assert!(page.error.is_none(), "{:?}", page.error);
     // Compare the lined area (page x 40..270 pt, y 60..330 pt from the top), screen against raster.
     let (ox, oy) = ((r.min.x * ppp).round() as i64, (r.min.y * ppp).round() as i64);
@@ -1899,7 +1893,7 @@ fn compare_page_with_raster(h: &mut Harness<'static, PdfCraftApp>, pdf: &[u8], z
 
 #[test]
 fn sidebar_collapse_and_resize_preserves_scroll_position() {
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -2129,12 +2123,12 @@ fn long_view_menu_fits_a_short_window() {
     assert!(row.top() >= 0.0 && row.bottom() <= 400.0, "the Bookmarks submenu row is onscreen: {row:?}");
     bookmarks.click();
     h.run_steps(4);
-    assert!(h.state().dock.layout().contains(&pdfcraft_ui_egui::side_panels::PanelId::Bookmarks), "the Bookmarks panel is open in the dock");
+    assert!(h.state().dock.layout().contains(&rpdf_ui_egui::side_panels::PanelId::Bookmarks), "the Bookmarks panel is open in the dock");
 }
 
 /// A click at `pos` with `modifiers` held, reported as the platform does: the held keys first,
 /// then the press and release, then the keys let go.
-fn click_with(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2, modifiers: Modifiers) {
+fn click_with(h: &mut Harness<'static, RpdfApp>, pos: egui::Pos2, modifiers: Modifiers) {
     h.hover_at(pos);
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.run_steps(1);
@@ -2151,7 +2145,7 @@ fn click_with(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2, modifiers:
 /// or ← back; Esc brings the display from before it back, at the page reached.
 #[test]
 fn full_screen_shows_one_fitted_page_and_clicks_turn_it() {
-    use pdfcraft_ui_egui::canvas::Fit;
+    use rpdf_ui_egui::canvas::Fit;
     let mut h = harness(&[("layout", "continuous"), ("zoom", "50")]);
     h.run_steps(4);
     assert!(h.state().views[0].continuous(), "continuous before");
@@ -2198,7 +2192,7 @@ fn full_screen_shows_one_fitted_page_and_clicks_turn_it() {
 /// comes back to that and full screen stays one spread at a time.
 #[test]
 fn full_screen_survives_a_reload_and_keeps_a_new_documents_own_view() {
-    use pdfcraft_ui_egui::canvas::{Fit, PageDisplay};
+    use rpdf_ui_egui::canvas::{Fit, PageDisplay};
     let mut h = harness(&[("layout", "continuous"), ("zoom", "50")]);
     h.run_steps(4);
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
@@ -2234,7 +2228,7 @@ fn full_screen_survives_a_reload_and_keeps_a_new_documents_own_view() {
 /// entering it from another tool selects Select, and leaving gives the tool back.
 #[test]
 fn full_screen_clicks_turn_pages_whatever_tool_was_on() {
-    use pdfcraft_ui_egui::QuickTool;
+    use rpdf_ui_egui::QuickTool;
     let mut h = harness(&[]);
     h.run_steps(4);
     h.state_mut().quick_tool = QuickTool::Hand;
@@ -2259,12 +2253,12 @@ fn full_screen_clicks_turn_pages_whatever_tool_was_on() {
 fn the_pages_panel_tools_act_on_the_selected_pages() {
     let mut h = harness(&[("panel", "pages")]);
     let id = h.state().views[0].id;
-    let rotations = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>();
+    let rotations = |h: &Harness<'static, RpdfApp>| h.state().session.get(id).unwrap().info.pages.iter().map(|p| p.rotation).collect::<Vec<_>>();
     // The panel's Page tools menu, on the right-hand side of the window: its rows are the page commands.
-    let tool = |h: &mut Harness<'static, PdfCraftApp>, command: &str| {
+    let tool = |h: &mut Harness<'static, RpdfApp>, command: &str| {
         h.get_all_by_label("Panel Menu").find(|n| n.rect().left() > 1000.0).expect("Panel Menu in the Pages panel").click();
         h.run_steps(2);
-        h.get_by_label(pdfcraft_engine::commands::command(command).expect("a page command").label).click();
+        h.get_by_label(rpdf_engine::commands::command(command).expect("a page command").label).click();
         h.run_steps(3);
     };
     h.state_mut().views[0].select_pages(&[1, 2]);
@@ -2292,7 +2286,7 @@ fn the_pages_panel_tools_act_on_the_selected_pages() {
 /// opens Extract for the selection and writes it.
 #[test]
 fn the_pages_panel_tools_insert_from_a_file_and_extract() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-page-tools-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rpdf-page-tools-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let more = dir.join("more.pdf");
@@ -2318,11 +2312,11 @@ fn the_pages_panel_tools_insert_from_a_file_and_extract() {
     });
     h.run_steps(8);
     let id = h.state().views[0].id;
-    let count = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().info.pages.len();
-    let tool = |h: &mut Harness<'static, PdfCraftApp>, command: &str| {
+    let count = |h: &Harness<'static, RpdfApp>| h.state().session.get(id).unwrap().info.pages.len();
+    let tool = |h: &mut Harness<'static, RpdfApp>, command: &str| {
         h.get_all_by_label("Panel Menu").find(|n| n.rect().left() > 1000.0).expect("Panel Menu in the Pages panel").click();
         h.run_steps(2);
-        h.get_by_label(pdfcraft_engine::commands::command(command).expect("a page command").label).click();
+        h.get_by_label(rpdf_engine::commands::command(command).expect("a page command").label).click();
         h.run_steps(3);
     };
     assert_eq!(count(&h), 3);
@@ -2352,9 +2346,9 @@ fn the_pages_panel_tools_are_off_without_page_editing_permission() {
         let app = h.state_mut();
         app.apply_edit(
             &egui::Context::default(),
-            pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+            rpdf_engine::Edit::Protect(rpdf_engine::Protection {
                 permissions_password: Some("owner".into()),
-                changes: pdfcraft_engine::Changes::None,
+                changes: rpdf_engine::Changes::None,
                 ..Default::default()
             }),
         );
@@ -2368,7 +2362,7 @@ fn the_pages_panel_tools_are_off_without_page_editing_permission() {
     // The panel's menu also holds the dock's rows, so it opens; its page tools are greyed out.
     h.get_all_by_label("Panel Menu").find(|n| n.rect().left() > 1000.0).expect("Panel Menu in the Pages panel").click();
     h.run_steps(3);
-    let label = |command: &str| pdfcraft_engine::commands::command(command).expect("a page command").label;
+    let label = |command: &str| rpdf_engine::commands::command(command).expect("a page command").label;
     for command in ["page.insert_blank", "page.insert", "page.rotate_ccw", "page.rotate", "page.delete"] {
         assert!(h.get_by_label(label(command)).accesskit_node().is_disabled(), "{command} is greyed out");
     }
@@ -2438,7 +2432,7 @@ fn full_screen_esc_closes_the_find_bar_before_leaving() {
 }
 
 /// A search open in the Search panel, as the panel shows it.
-fn search_in_the_panel(options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
+fn search_in_the_panel(options: &'static [(&'static str, &'static str)]) -> Harness<'static, RpdfApp> {
     let mut h = harness(options);
     let ctx = h.ctx.clone();
     h.state_mut().set_option(&ctx, "panel", "search").unwrap();
@@ -2481,7 +2475,7 @@ fn full_screen_keeps_the_reading_position_when_fill_is_off() {
     h.state_mut().views[0].view.go_to_fraction(1, 0.5);
     h.run_steps(4);
     // How far page 2 starts above the top of the page view, as a share of its height.
-    let scrolled_past = |h: &Harness<'static, PdfCraftApp>| {
+    let scrolled_past = |h: &Harness<'static, RpdfApp>| {
         let page = rect(h, 1).expect("page 2 on screen");
         (h.state().views[0].viewport_rect().top() - page.top()) / page.height()
     };
@@ -2568,7 +2562,7 @@ fn full_screen_hides_the_notice_bar_and_the_page_fits_whole() {
         app
     });
     h.run_steps(8);
-    let notice = |h: &Harness<'static, PdfCraftApp>| h.query_by_label_contains("interactive form fields").is_some();
+    let notice = |h: &Harness<'static, RpdfApp>| h.query_by_label_contains("interactive form fields").is_some();
     assert!(notice(&h), "the form notice shows in the window");
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
     h.run_steps(6);
@@ -2602,7 +2596,7 @@ fn delete_with_a_menu_open_and_escape_closing_a_thumbnail_menu_leave_the_pages_p
     assert!(h.query_by_role(egui::accesskit::Role::Menu).is_some(), "the menu is open");
     h.key_press(Key::Delete);
     h.run_steps(3);
-    let pages = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages.len();
+    let pages = |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages.len();
     assert_eq!(pages(&h), 3, "Delete with a menu open deleted pages");
     assert_eq!(h.state().views[0].selected, selected, "Delete with a menu open dropped the page selection");
     h.key_press(Key::Escape);
@@ -2653,12 +2647,12 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 /// The presentation document in full screen, frames a tenth of a second apart, every raster in.
-fn presenting(options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
+fn presenting(options: &'static [(&'static str, &'static str)]) -> Harness<'static, RpdfApp> {
     presenting_pdf(PRESENTATION, options)
 }
 
 /// [`presenting`] with another document.
-fn presenting_pdf(pdf: &'static [u8], options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
+fn presenting_pdf(pdf: &'static [u8], options: &'static [(&'static str, &'static str)]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.1).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -2684,7 +2678,7 @@ fn presenting_pdf(pdf: &'static [u8], options: &'static [(&'static str, &'static
 
 /// Run frames until the renderer has nothing left to deliver (bounded, in real time: the
 /// renderer's threads do not follow the harness clock).
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, RpdfApp>) {
     for _ in 0..300 {
         h.run_steps(1);
         if !h.state().render_pending() {
@@ -2695,7 +2689,7 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>) {
 }
 
 /// Run frames until `done` holds (bounded), returning the number of frames it took.
-fn frames_until(h: &mut Harness<'static, PdfCraftApp>, done: impl Fn(&PdfCraftApp) -> bool) -> usize {
+fn frames_until(h: &mut Harness<'static, RpdfApp>, done: impl Fn(&RpdfApp) -> bool) -> usize {
     for n in 0..300 {
         if done(h.state()) {
             return n;
@@ -2719,7 +2713,7 @@ fn full_screen_plays_a_page_transition_and_honours_the_display_time() {
     assert!(h.state().views[0].presenting_a_transition(), "page 2 comes in with its Wipe");
     // The Wipe is painted, not only timed: once page 2 has rendered, a frame shows a strip of it as
     // tall as the page and only part of its width.
-    let wipe_strip = |h: &Harness<'static, PdfCraftApp>| {
+    let wipe_strip = |h: &Harness<'static, RpdfApp>| {
         h.state().views[0].page_screen_rect(1).is_some_and(|page| {
             h.output().shapes.iter().any(|clipped| {
                 let egui::Shape::Mesh(mesh) = &clipped.shape else { return false };
@@ -3123,7 +3117,7 @@ fn a_page_whose_content_was_cut_is_named_in_a_notice() {
     h.run_steps(2);
     assert_eq!(h.state().views[0].cut_pages(), [0]);
     assert!(h.state().views[0].page_errors().is_empty(), "a cut page still draws");
-    h.get_by_label_contains("Page 1 holds more content than PdfCraft can read");
+    h.get_by_label_contains("Page 1 holds more content than rpdf can read");
     // Automation counts pages from 1, as the notice does (review on #2113).
     let state = crate::control::ok(&mut h, &client, "ui.state", serde_json::json!({}));
     assert_eq!(state["active"]["cut_pages"], serde_json::json!([1]), "{state}");

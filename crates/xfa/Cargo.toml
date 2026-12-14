@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-xfa"
+name = "rpdf-xfa"
 description = "XFA forms: reads a dynamic form's XDP packets and lays its template out as PDF pages and AcroForm fields"
 version.workspace = true
 edition.workspace = true
@@ -12,9 +12,9 @@ workspace = true
 
 [dependencies]
 craft-xfa = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
-pdfcraft-cos = { workspace = true }
-pdfcraft-model = { workspace = true }
-pdfcraft-fonts = { workspace = true }
+rpdf-cos = { workspace = true }
+rpdf-model = { workspace = true }
+rpdf-fonts = { workspace = true }
 craft-xml = { workspace = true }
 base64 = "0.23"
 craft-image-codecs = { workspace = true }

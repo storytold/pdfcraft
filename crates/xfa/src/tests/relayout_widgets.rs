@@ -1,6 +1,6 @@
 //! Original synthetic COS objects and XFA templates for ordinary-widget relayout regressions.
 use super::*;
-use pdfcraft_cos::{ObjRef, PdfString, Stream};
+use rpdf_cos::{ObjRef, PdfString, Stream};
 
 fn pages(doc: &Document) -> Vec<ObjRef> {
     let catalog = doc.get(doc.root().unwrap());

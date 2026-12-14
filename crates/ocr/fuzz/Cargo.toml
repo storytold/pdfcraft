@@ -1,5 +1,5 @@
 [package]
-name = "pdfcraft-ocr-fuzz"
+name = "rpdf-ocr-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -8,13 +8,13 @@ license = "MIT OR Apache-2.0"
 [package.metadata]
 cargo-fuzz = true
 
-# Detached from the PdfCraft workspace: run with `cargo +nightly fuzz run addon_manifest`
+# Detached from the rpdf workspace: run with `cargo +nightly fuzz run addon_manifest`
 # from crates/ocr/.
 [workspace]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-pdfcraft-ocr = { path = ".." }
+rpdf-ocr = { path = ".." }
 
 [[bin]]
 name = "addon_manifest"

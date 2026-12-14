@@ -252,7 +252,7 @@ fn alignment(ui: &mut egui::Ui, quadding: &mut i64) {
 }
 
 fn options_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
-    use pdfcraft_engine::field_flags as ff;
+    use rpdf_engine::field_flags as ff;
     match d.kind {
         FormFieldKind::PushButton => text_row(ui, "caption", tl!("Label"), &mut d.caption),
         FormFieldKind::Text => {
@@ -278,7 +278,7 @@ fn options_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
                 d.default = if checked { on } else { String::new() };
             }
             if let Some(style) = d.check_style.as_mut() {
-                let styles = entries(&pdfcraft_engine::CheckStyle::ALL, |s| tl!(s.label()).to_string());
+                let styles = entries(&rpdf_engine::CheckStyle::ALL, |s| tl!(s.label()).to_string());
                 let label = if d.kind == FormFieldKind::CheckBox { tl!("Check Box Style:") } else { tl!("Button Style:") };
                 select_row(ui, "check-style", label, style, &styles);
             }
@@ -292,7 +292,7 @@ fn options_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
 
 /// The Options tab of a combo or list box: alignment, the items and what is chosen from them.
 fn choice_options(ui: &mut egui::Ui, d: &mut FieldDraft) {
-    use pdfcraft_engine::field_flags as ff;
+    use rpdf_engine::field_flags as ff;
     alignment(ui, &mut d.quadding);
     // PLAN: Enter in the Item field is the dialog's OK (`FormDialog` takes Enter), so an item is added by the Add button only.
     text_row(ui, "item", tl!("Item:"), &mut d.new_option);

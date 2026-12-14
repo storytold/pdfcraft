@@ -9,12 +9,12 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::panes::Place;
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::panes::Place;
 
 /// The size of view `i`'s first page picture once it is drawn; a stand-in for a page still loading
 /// is not a drawn page.
-fn page_size(s: &PdfCraftApp, i: usize) -> Option<egui::Vec2> {
+fn page_size(s: &RpdfApp, i: usize) -> Option<egui::Vec2> {
     match &s.views[i].session.placed.first()?.picture {
         TextureState::Ready(texture) => Some(texture.size_vec2()),
         _ => None,
@@ -53,7 +53,7 @@ fn fixture(pages: usize) -> Vec<u8> {
     out
 }
 
-fn harness(names: &'static [&'static str]) -> Harness<'static, PdfCraftApp> {
+fn harness(names: &'static [&'static str]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -69,17 +69,17 @@ fn harness(names: &'static [&'static str]) -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn index(h: &Harness<'static, PdfCraftApp>, name: &str) -> usize {
+fn index(h: &Harness<'static, RpdfApp>, name: &str) -> usize {
     let s = h.state();
     s.views.iter().position(|v| s.session.get(v.id).is_some_and(|d| d.name == name)).expect("tab open")
 }
 
-fn places(h: &Harness<'static, PdfCraftApp>) -> Vec<Place> {
+fn places(h: &Harness<'static, RpdfApp>) -> Vec<Place> {
     h.state().views.iter().map(|v| v.place()).collect()
 }
 
 /// Run frames until `ready`, rendering in between (renders arrive between frames).
-fn wait(h: &mut Harness<'static, PdfCraftApp>, what: &str, ready: impl Fn(&PdfCraftApp) -> bool) {
+fn wait(h: &mut Harness<'static, RpdfApp>, what: &str, ready: impl Fn(&RpdfApp) -> bool) {
     for _ in 0..600 {
         h.run_steps(1);
         if ready(h.state()) {
@@ -91,7 +91,7 @@ fn wait(h: &mut Harness<'static, PdfCraftApp>, what: &str, ready: impl Fn(&PdfCr
 }
 
 /// A press and release at `at` (a click on the page area).
-fn click_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
+fn click_at(h: &mut Harness<'static, RpdfApp>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
@@ -99,7 +99,7 @@ fn click_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
     h.run_steps(2);
 }
 
-fn drag_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str, to: egui::Pos2) {
+fn drag_tab(h: &mut Harness<'static, RpdfApp>, name: &str, to: egui::Pos2) {
     let from = h.get_by_role_and_label(Role::Tab, name).rect().center();
     h.event(egui::Event::PointerMoved(from));
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -160,8 +160,8 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     assert_eq!(h.state().views[first].id, h.state().views[second].id, "one document");
     assert_eq!(h.state().session.docs().len(), 1);
     // Both panes draw the portrait page.
-    let portrait = |s: &PdfCraftApp, i: usize| page_size(s, i).is_some_and(|size| size.y > size.x);
-    let landscape = |s: &PdfCraftApp, i: usize| page_size(s, i).is_some_and(|size| size.x > size.y);
+    let portrait = |s: &RpdfApp, i: usize| page_size(s, i).is_some_and(|size| size.y > size.x);
+    let landscape = |s: &RpdfApp, i: usize| page_size(s, i).is_some_and(|size| size.x > size.y);
     wait(&mut h, "both panes drawn", |s| portrait(s, first) && portrait(s, second));
     // Each pane scrolls on its own: the second goes to page 3.
     h.state_mut().views[second].go_to_page(2);
@@ -193,7 +193,7 @@ fn the_same_document_in_both_panes_is_one_document_with_one_undo() {
     click_at(&mut h, at);
     assert_eq!(h.state().active, Some(first));
     wait(&mut h, "both panes drawn", |s| portrait(s, first) && portrait(s, second));
-    use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+    use rpdf_engine::{Edit, NewAnnotation, Shape, Style};
     let shape = Shape::Rectangle { rect: [40.0, 40.0, 200.0, 200.0] };
     let comment = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
     let ctx_h = h.ctx.clone();
@@ -251,7 +251,7 @@ fn split_again_or_closing_a_panes_last_tab_ends_split_view() {
     h.run_steps(3);
     let second = h.state().views.iter().position(|v| v.place() == Place::Second).unwrap();
     let (first_key, id) = (h.state().views[0].view_key(), h.state().views[0].id);
-    let typed = pdfcraft_ui_egui::fill_sign::TypeBox {
+    let typed = rpdf_ui_egui::fill_sign::TypeBox {
         page: 0,
         at: [40.0, 40.0],
         text: "typed".into(),

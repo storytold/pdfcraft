@@ -3,7 +3,7 @@
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -12,7 +12,7 @@ const FIXTURE: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -27,7 +27,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 }
 
 /// Types into the masked field named `label` (its field row carries the same name).
-fn type_into(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
+fn type_into(h: &mut Harness<'static, RpdfApp>, label: &str, text: &str) {
     use egui::accesskit::Role;
     h.get_by(|n| n.label().as_deref() == Some(label) && matches!(n.role(), Role::PasswordInput | Role::TextInput)).click();
     h.run_steps(2);
@@ -36,7 +36,7 @@ fn type_into(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
 }
 
 /// Sets the password pair through the Protect dialog's Advanced Options.
-fn open_password_pair(h: &mut Harness<'static, PdfCraftApp>, password: &str) {
+fn open_password_pair(h: &mut Harness<'static, RpdfApp>, password: &str) {
     type_into(h, "Type Password", password);
     type_into(h, "Re-type Password", password);
 }
@@ -61,7 +61,7 @@ fn protecting_for_viewing_requires_matching_passwords_and_saves_encrypted() {
     assert!(doc.security_summary().unwrap().pending);
     // What Save writes needs the password.
     let bytes = h.state().session.save_bytes(id).unwrap();
-    let mut s = pdfcraft_engine::Session::new();
+    let mut s = rpdf_engine::Session::new();
     assert!(s.open("p.pdf", None, bytes.clone(), None).is_err());
     assert!(s.open("p.pdf", None, bytes, Some("Open-Sesame-42")).is_ok());
     // Remove security is now offered, and undo also takes the protection back.
@@ -121,11 +121,11 @@ fn an_open_password_and_a_permissions_password_together() {
     assert!(h.query_by_label("Apply").is_none());
     let id = h.state().views[0].id;
     let bytes = h.state().session.save_bytes(id).unwrap();
-    let auth = |pw: Option<&str>| pdfcraft_cos::Document::open_with_password(bytes.clone(), pw).ok().and_then(|d| d.security().map(|s| s.auth()));
+    let auth = |pw: Option<&str>| rpdf_cos::Document::open_with_password(bytes.clone(), pw).ok().and_then(|d| d.security().map(|s| s.auth()));
     assert_eq!(auth(None), None, "the open password is needed");
-    assert_eq!(auth(Some("Open-Sesame-42")), Some(pdfcraft_cos::Auth::User));
-    assert_eq!(auth(Some("Boss-Key-7")), Some(pdfcraft_cos::Auth::Owner));
-    let user = pdfcraft_cos::Document::open_with_password(bytes.clone(), Some("Open-Sesame-42")).unwrap();
+    assert_eq!(auth(Some("Open-Sesame-42")), Some(rpdf_cos::Auth::User));
+    assert_eq!(auth(Some("Boss-Key-7")), Some(rpdf_cos::Auth::Owner));
+    let user = rpdf_cos::Document::open_with_password(bytes.clone(), Some("Open-Sesame-42")).unwrap();
     let p = user.permissions().unwrap();
     assert!(p.print() && !p.modify() && !p.copy(), "the defaults restrict changes and copying: {:#x}", p.bits);
 }
@@ -156,10 +156,10 @@ fn editing_protection_can_require_an_open_password_too() {
     assert!(h.query_by_label("Apply").is_none());
     let id = h.state().views[0].id;
     let bytes = h.state().session.save_bytes(id).unwrap();
-    let auth = |pw: Option<&str>| pdfcraft_cos::Document::open_with_password(bytes.clone(), pw).ok().and_then(|d| d.security().map(|s| s.auth()));
+    let auth = |pw: Option<&str>| rpdf_cos::Document::open_with_password(bytes.clone(), pw).ok().and_then(|d| d.security().map(|s| s.auth()));
     assert_eq!(auth(None), None, "the open password is required and not blank");
-    assert_eq!(auth(Some("Open-Sesame-42")), Some(pdfcraft_cos::Auth::User));
-    assert_eq!(auth(Some("Boss-Key-7")), Some(pdfcraft_cos::Auth::Owner));
+    assert_eq!(auth(Some("Open-Sesame-42")), Some(rpdf_cos::Auth::User));
+    assert_eq!(auth(Some("Boss-Key-7")), Some(rpdf_cos::Auth::Owner));
 }
 
 /// A password that reduces to empty under SASLprep (e.g. soft hyphens U+00AD) is rejected by

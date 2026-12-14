@@ -1,6 +1,6 @@
 use craft::pages::ui::PlacedPage;
 use egui::{Color32, Pos2, Rect, pos2};
-use pdfcraft_render::DocInfo;
+use rpdf_render::DocInfo;
 
 use super::{DocView, PageSession};
 
@@ -117,10 +117,10 @@ impl PageXform {
 
     /// Where the top left, top right, bottom right and bottom left of an upright picture land on screen when it is
     /// drawn in the user-space `rect` turned back by `turn`, as [`paint_user_image`](Self::paint_user_image) draws it.
-    pub(crate) fn user_image_corners(&self, p: &pdfcraft_render::PageInfo, rect: [f64; 4], turn: i64) -> [Pos2; 4] {
+    pub(crate) fn user_image_corners(&self, p: &rpdf_render::PageInfo, rect: [f64; 4], turn: i64) -> [Pos2; 4] {
         let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
         let (shown_w, shown_h) = if turn % 180 == 0 { (w, h) } else { (h, w) };
-        let [a, b, c, d, e, f] = pdfcraft_model::view_matrix_for(turn, rect);
+        let [a, b, c, d, e, f] = rpdf_model::view_matrix_for(turn, rect);
         [(0.0_f64, 0.0_f64), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
             // The texture's (u, v), from its top-left, in the picture's upright frame, then in user space.
             let (dx, dy) = (u * shown_w, (1.0 - v) * shown_h);
@@ -180,7 +180,7 @@ impl PageXform {
 
     /// Whether the screen point `p` activates link `l` on `page`: inside one of its
     /// `/QuadPoints` quadrilaterals, or its rectangle when it has none (ISO 32000-2 Table 176).
-    pub fn link_contains(&self, info: &DocInfo, page: usize, l: &pdfcraft_render::Link, p: Pos2) -> bool {
+    pub fn link_contains(&self, info: &DocInfo, page: usize, l: &rpdf_render::Link, p: Pos2) -> bool {
         if l.quads.is_empty() {
             return self.user_rect(info, page, l.rect).contains(p);
         }

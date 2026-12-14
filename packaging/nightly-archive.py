@@ -33,8 +33,8 @@ def checked_entries(root, stage):
     total = 0
     for entry in entries:
         name = entry.name
-        # `pdfcraft` is the launcher and `pdfcraft-bin` the GUI it starts with the private profile.
-        if name not in {"pdfcraft", "pdfcraft-bin", "pdfcraft-nightly.png"} and not notice(name):
+        # `rpdf` is the launcher and `rpdf-bin` the GUI it starts with the private profile.
+        if name not in {"rpdf", "rpdf-bin", "rpdf-nightly.png"} and not notice(name):
             raise ValueError(f"unexpected nightly member: {name}")
         if len(name.encode("utf-8")) > 100:
             raise ValueError(f"nightly member must be a short regular file: {name}")
@@ -45,7 +45,7 @@ def checked_entries(root, stage):
         if name.casefold() in folded:
             raise ValueError(f"case-colliding nightly member: {name}")
         folded.add(name.casefold())
-    required = {"pdfcraft", "pdfcraft-bin", "pdfcraft-nightly.png", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"}
+    required = {"rpdf", "rpdf-bin", "rpdf-nightly.png", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"}
     if not required.issubset({item.name for item in entries}):
         raise ValueError("required GUI/icon/notices missing")
     return entries

@@ -19,7 +19,7 @@
   "max_age_seconds": 86400,
   "candidate_policy": {
     "schema": "craft-nightly-candidate-policy/v3",
-    "epoch": "pdfcraft-nightly-20261129-initial",
+    "epoch": "rpdf-nightly-20261129-initial",
     "repository": "storytold/pdfcraft",
     "branch": "main",
     "required_workflows": [
@@ -37,10 +37,10 @@
     ],
     "sonar": {
       "organization": "storytold",
-      "project": "storytold_pdfcraft",
+      "project": "storytold_rpdf",
       "app_id": 12526,
       "check_name": "SonarCloud Code Analysis",
-      "details_url": "https://sonarcloud.io/dashboard?id=storytold_pdfcraft&branch=main",
+      "details_url": "https://sonarcloud.io/dashboard?id=storytold_rpdf&branch=main",
       "issue_types": [
         "VULNERABILITY"
       ],

@@ -17,11 +17,11 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::text::{NumberField, TextField};
 use egui::Ui;
-use pdfcraft_engine::{Edit, OverlayFont, REDACT_PATTERNS, REDACTION_CODE_SETS, RedactPattern, Rgb};
+use rpdf_engine::{Edit, OverlayFont, REDACT_PATTERNS, REDACTION_CODE_SETS, RedactPattern, Rgb};
 
 use super::{HiddenDraft, RedactPrefs, SearchDraft, SearchMode};
 use crate::comments::colours::{self, RecentColours};
-use crate::{FilePurpose, PdfCraftApp};
+use crate::{FilePurpose, RpdfApp};
 
 const FILL_KEY: &str = "redact.fill";
 const FONT_KEY: &str = "redact.font";
@@ -143,7 +143,7 @@ fn props_rows(ui: &mut Ui, d: &mut RedactPrefs, recent: &RecentColours, request:
 
 /// Redaction Tool Properties while `app.redact_props` holds the draft: OK keeps it for this run
 /// (and as the saved defaults with "Make properties default"), Cancel and Escape drop it.
-pub(crate) fn show_props(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub(crate) fn show_props(app: &mut RpdfApp, ui: &mut Ui) {
     let Some(mut draft) = app.redact_props.take() else { return };
     let mut open = true;
     let recent = app.recent_colours.clone();
@@ -154,7 +154,7 @@ pub(crate) fn show_props(app: &mut PdfCraftApp, ui: &mut Ui) {
     });
     if let Some(request) = request {
         let key = request.key.clone();
-        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour: Srgba| {
+        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut RpdfApp, _: &egui::Context, colour: Srgba| {
             let Some(draft) = app.redact_props.as_mut() else { return };
             let colour = colours::to_rgb(colour);
             match key.as_str() {
@@ -179,7 +179,7 @@ pub(crate) fn show_props(app: &mut PdfCraftApp, ui: &mut Ui) {
 }
 
 /// Opens Mark Page Range over the current page.
-pub(crate) fn open_pages(app: &mut PdfCraftApp, ctx: &egui::Context) {
+pub(crate) fn open_pages(app: &mut RpdfApp, ctx: &egui::Context) {
     let Some((i, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let count = doc.info.pages.len();
@@ -195,7 +195,7 @@ pub(crate) fn open_pages(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 /// Mark Page Range was confirmed with `fields`: marks the pages the range names.
 // PLAN: pdf-hub-w2 routes the "redact.pages" result here.
-pub(crate) fn finish_pages(ctx: &egui::Context, app: &mut PdfCraftApp, fields: &DialogFields) {
+pub(crate) fn finish_pages(ctx: &egui::Context, app: &mut RpdfApp, fields: &DialogFields) {
     let Some(range) = PageRangeOptions::value(fields, "pages") else { return };
     let Some((i, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
@@ -222,7 +222,7 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
                 .enabled(mode == SearchMode::Words)
                 .show(ui);
             *import = Button::new(tl!("Import list…")).enabled(mode == SearchMode::Words).show(ui).clicked();
-            let n = pdfcraft_engine::redact_word_list(&d.words).len();
+            let n = rpdf_engine::redact_word_list(&d.words).len();
             Text::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).shade(Shade::Muted).show(ui);
             Radio::new(SearchMode::Patterns).label(tl!("Patterns")).show(ui);
             Field::new(tl!("Pattern")).enabled(mode == SearchMode::Patterns).show(ui, |ui, _| {
@@ -248,7 +248,7 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
 
 /// Find text and redact while `app.redact_search_open`: OK marks every match and stays open to
 /// show the count; Cancel and Escape close it.
-pub(crate) fn show_search(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub(crate) fn show_search(app: &mut RpdfApp, ui: &mut Ui) {
     if !app.redact_search_open {
         return;
     }
@@ -278,7 +278,7 @@ pub(crate) fn show_search(app: &mut PdfCraftApp, ui: &mut Ui) {
 }
 
 /// Opens the Apply redactions prompt; `prompts_pass` routes a Proceed to `finish_apply`.
-pub(crate) fn open_apply(app: &mut PdfCraftApp) {
+pub(crate) fn open_apply(app: &mut RpdfApp) {
     let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
     let message = if marks == 1 {
         tl!("You are about to apply 1 redaction mark. Text, images and drawings under the marks, and comments and form fields that overlap them, are removed permanently.").to_string()
@@ -300,7 +300,7 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
 }
 
 /// Opens the Sanitize prompt; `prompts_pass` routes a Proceed to `finish_sanitize`.
-pub(crate) fn open_sanitize(app: &mut PdfCraftApp) {
+pub(crate) fn open_sanitize(app: &mut RpdfApp) {
     let prompt = StandardPrompt::custom(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
         .title(tl!("Sanitize document"))
         .paragraph(tl!("Save the document afterwards; saving rewrites the whole file so nothing removed stays in it."))
@@ -311,7 +311,7 @@ pub(crate) fn open_sanitize(app: &mut PdfCraftApp) {
 }
 
 /// Remove hidden information while `app.hidden_draft` holds the categories found.
-pub(crate) fn show_hidden(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub(crate) fn show_hidden(app: &mut RpdfApp, ui: &mut Ui) {
     let Some(mut draft) = app.hidden_draft.take() else { return };
     let mut open = true;
     let removable = draft.found.iter().any(|f| f.2 && f.1 > 0);
@@ -334,7 +334,7 @@ pub(crate) fn show_hidden(app: &mut PdfCraftApp, ui: &mut Ui) {
         });
     match (shown.accepted, shown.closed) {
         (Some(d), _) => {
-            let which: Vec<pdfcraft_engine::Hidden> = d.found.iter().filter(|f| f.2 && f.1 > 0).map(|f| f.0).collect();
+            let which: Vec<rpdf_engine::Hidden> = d.found.iter().filter(|f| f.2 && f.1 > 0).map(|f| f.0).collect();
             let n: usize = d.found.iter().filter(|f| f.2).map(|f| f.1).sum();
             if app.apply_edit(ui.ctx(), Edit::RemoveHidden { which }) {
                 if let Some((_, id)) = app.active_ids() {

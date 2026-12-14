@@ -7,11 +7,11 @@ use craft::ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// Validate and dispatch one of the app's own control methods (and the dock, window and pick tables),
 /// rejecting unknown methods and malformed parameters with actionable errors.
-pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p: &Value) -> Reply {
+pub(super) fn handle(app: &mut RpdfApp, ctx: &egui::Context, method: &str, p: &Value) -> Reply {
     let host = WindowHost::of(ctx);
     if let Some(result) = crate::side_panels::dock_method(app, method, p) {
         return Reply::from_result(result);

@@ -2,21 +2,21 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-// PLAN: assumed public `pdfcraft_ui_egui::{Mode, units::Unit}` and `craft::theme::selection::MotionChoice` for tests
+// PLAN: assumed public `rpdf_ui_egui::{Mode, units::Unit}` and `craft::theme::selection::MotionChoice` for tests
 use craft::theme::selection::MotionChoice;
-use pdfcraft_ui_egui::units::Unit;
-use pdfcraft_ui_egui::{Mode, PdfCraftApp, side_panels};
+use rpdf_ui_egui::units::Unit;
+use rpdf_ui_egui::{Mode, RpdfApp, side_panels};
 
 const PDF: &[u8] = include_bytes!("../data/form.pdf");
 
-type H = Harness<'static, PdfCraftApp>;
+type H = Harness<'static, RpdfApp>;
 
 /// One row edit and the app state it must produce immediately.
 struct Case {
     name: &'static str,
     page: &'static str,
     edit: fn(&mut H),
-    applied: fn(&PdfCraftApp) -> bool,
+    applied: fn(&RpdfApp) -> bool,
 }
 
 fn harness() -> H {
@@ -26,7 +26,7 @@ fn harness() -> H {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "form.pdf", None, PDF.to_vec()).unwrap();
-            app.recent.extend((0..5).map(|n| pdfcraft_ui_egui::RecentFile {
+            app.recent.extend((0..5).map(|n| rpdf_ui_egui::RecentFile {
                 name: format!("{n}.pdf"),
                 path: format!("/nowhere/{n}.pdf"),
                 pages: 1,

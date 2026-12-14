@@ -1,7 +1,7 @@
 use craft::ui::contract::BodyCx;
 
 use super::bookmarks::BmAction;
-use super::{Nav, PdfCraftApp, RightPanel};
+use super::{Nav, RightPanel, RpdfApp};
 
 /// What a side panel's body asked for. The post-pass of [`panel_body`] applies it, so one pass makes one edit.
 #[derive(Default)]
@@ -9,7 +9,7 @@ pub(crate) struct PanelResult {
     /// Where the view goes.
     pub nav: Option<Nav>,
     /// One engine edit.
-    pub edit: Option<pdfcraft_engine::Edit>,
+    pub edit: Option<rpdf_engine::Edit>,
     /// A bookmark action.
     pub bookmark: Option<BmAction>,
     /// The form field and widget whose properties open.
@@ -24,7 +24,7 @@ pub(crate) struct PanelResult {
 
 /// Draw the body of side panel `panel` and apply its navigation, layer, bookmark or edit actions. The dock shows the
 /// panel's tab, header and menu.
-pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, panel: RightPanel) {
+pub fn panel_body(app: &mut RpdfApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, panel: RightPanel) {
     let ctx = ui.ctx().clone();
     let Some((index, id)) = app.active_ids() else { return };
     // PLAN: the replies line of Comments and the "{n} pages selected" note of Pages are the first line of those

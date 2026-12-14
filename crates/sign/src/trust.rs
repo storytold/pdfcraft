@@ -2,7 +2,7 @@
 //! certificates they trust themselves.
 //!
 //! Nothing here is trusted unless the user loads it (`TrustStore::lists`): which authorities a PDF
-//! reader vouches for is the user's decision, not ours, so no list is embedded in PdfCraft. The
+//! reader vouches for is the user's decision, not ours, so no list is embedded in rpdf. The
 //! first intended source is the EU Trusted Lists' qualified CA services. Chain building
 //! ([`crate::x509::build_chain`]) still applies to a list: a certificate in it only vouches for what
 //! a chain of CA certificates under it leads to.
@@ -25,7 +25,7 @@ use crate::SignError;
 use crate::der::Tlv;
 use crate::x509::Certificate;
 
-/// Certificates as DER one after the other. A certificate that doesn't parse (a key type PdfCraft
+/// Certificates as DER one after the other. A certificate that doesn't parse (a key type rpdf
 /// doesn't read, say) is skipped. Bytes that aren't a DER element at all, as in a file cut short,
 /// are an error, so a damaged list doesn't load as a smaller one without a word.
 fn parse_concatenated(mut rest: &[u8]) -> Result<Vec<Certificate>, SignError> {

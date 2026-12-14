@@ -1,7 +1,7 @@
 //! Bates numbering ▸ Add to files…: numbers several files as one run, in list order, each file
 //! starting after the last number of the one before. It writes numbered copies and never changes
 //! the originals. Nothing is written unless every file can be numbered, and no copy replaces a
-//! file. The numbering rules are the engine's ([`pdfcraft_engine::BatesFormat`]).
+//! file. The numbering rules are the engine's ([`rpdf_engine::BatesFormat`]).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -13,10 +13,10 @@ use craft::ui::contract::{Bind, Show as _};
 use craft::ui::dialog::dialog_id;
 use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
-use pdfcraft_engine::{BATES_MAX_BYTES, BATES_MAX_FILES, BatesError, BatesFormat, EditError, Session};
-use pdfcraft_render::OpenError;
+use rpdf_engine::{BATES_MAX_BYTES, BATES_MAX_FILES, BatesError, BatesFormat, EditError, Session};
+use rpdf_render::OpenError;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The dialog's key.
 const KEY: &str = "edit.bates_files";
@@ -101,7 +101,7 @@ fn dialog(fields: &mut DialogFields, open: Vec<PathBuf>) -> ParamDialog<'_> {
         Param::files("files", tl!("Files, numbered in this order")).open_files(open),
         Param::new("prefix", tl!("Prefix"), ParamKind::text("")),
         Param::new("start", tl!("Start number"), ParamKind::int(Some(1), None, 1)),
-        Param::new("digits", tl!("Digits"), ParamKind::int(Some(1), Some(i64::from(pdfcraft_engine::BATES_MAX_DIGITS)), 6)),
+        Param::new("digits", tl!("Digits"), ParamKind::int(Some(1), Some(i64::from(rpdf_engine::BATES_MAX_DIGITS)), 6)),
         Param::new("suffix", tl!("Suffix"), ParamKind::text("")),
         Param::new("position", tl!("Position"), ParamKind::choice(positions, Some("5".into()))),
         Param::new("ending", tl!("Copy name ending"), ParamKind::text("_Bates")),
@@ -163,7 +163,7 @@ fn same_key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Bates numbering ▸ Add to files…: the dialog, offering the open documents' files.
     pub(crate) fn open_bates_files(&mut self, ctx: &egui::Context) {
         let open: Vec<PathBuf> = self.session.docs().iter().filter_map(|d| d.path.as_ref().map(PathBuf::from)).collect();
@@ -271,7 +271,7 @@ impl PdfCraftApp {
     /// Opens `source` in `session`, refusing a file that can't be read, needs a password or is
     /// signed (numbering would break its signature), or that takes the run's bytes in `read` past
     /// `max_bytes`.
-    fn open_source(&self, session: &mut Session, source: &Path, read: &mut u64, max_bytes: u64) -> Result<pdfcraft_engine::DocId, String> {
+    fn open_source(&self, session: &mut Session, source: &Path, read: &mut u64, max_bytes: u64) -> Result<rpdf_engine::DocId, String> {
         let name = name_of(source);
         // The sources, their documents and the copies are all held until the copies are written.
         let too_big = || {
@@ -293,7 +293,7 @@ impl PdfCraftApp {
             OpenError::NeedsPassword | OpenError::WrongPassword => crate::i18n::fmt(tl!("{name} is password-protected"), &[("name", &name)]),
             other => crate::i18n::fmt(tl!("couldn't open {name}: {e}"), &[("name", &name), ("e", &other.to_string())]),
         })?;
-        if session.get(id).is_some_and(pdfcraft_engine::Document::is_signed) {
+        if session.get(id).is_some_and(rpdf_engine::Document::is_signed) {
             return Err(crate::i18n::fmt(tl!("{name} is signed, and numbering it would break the signature"), &[("name", &name)]));
         }
         Ok(id)
@@ -314,13 +314,13 @@ mod tests {
     }
 
     /// The app over a host holding only `files` in memory.
-    fn app(files: ScriptedFiles) -> PdfCraftApp {
-        PdfCraftApp::for_unit_tests_on(Arc::new(Host::builder(crate::APP_INFO).files(Arc::new(files)).build()))
+    fn app(files: ScriptedFiles) -> RpdfApp {
+        RpdfApp::for_unit_tests_on(Arc::new(Host::builder(crate::APP_INFO).files(Arc::new(files)).build()))
     }
 
     /// A file of `len` bytes named `name` in a folder of `test`'s own, with the folder.
     fn on_disk(test: &str, name: &str, len: usize) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-bates-{test}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-bates-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
         std::fs::write(&path, vec![0u8; len]).unwrap();
@@ -328,7 +328,7 @@ mod tests {
     }
 
     /// Numbers `source` alone, refusing past `max_bytes`, and gives why it stopped.
-    fn refusal_for(app: &PdfCraftApp, source: &Path, max_bytes: u64) -> String {
+    fn refusal_for(app: &RpdfApp, source: &Path, max_bytes: u64) -> String {
         let request = request(vec![source.to_path_buf()]);
         let targets = targets(&request.files, &request.ending, None);
         app.number_all(&request, targets, max_bytes).err().expect("the run is refused")

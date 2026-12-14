@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use pdfcraft_automation::{Automation, Content};
+use rpdf_automation::{Automation, Content};
 use serde_json::{Value, json};
 
 fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("pdfcraft-suggest-outline-{}-{name}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("rpdf-suggest-outline-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -152,6 +152,6 @@ fn a_suggestion_is_renested_through_children_not_levels() {
     let back = ok(&mut a, "bookmark_export", json!({ "doc": doc }));
     let top: Vec<String> = outline(&back["bookmarks"]).into_iter().map(|(t, _, _)| t).collect();
     assert_eq!(top, ["Getting started with the toolkit", "Reference", "Installing"]);
-    let tool = pdfcraft_automation::tools().into_iter().find(|t| t.name == "bookmark_suggest").unwrap();
+    let tool = rpdf_automation::tools().into_iter().find(|t| t.name == "bookmark_suggest").unwrap();
     assert!(tool.description.contains("children") && !tool.description.contains("levels or"), "{}", tool.description);
 }

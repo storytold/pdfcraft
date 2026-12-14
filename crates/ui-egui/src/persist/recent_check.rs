@@ -10,7 +10,7 @@
 
 use craft::host::queue::{JobQueue, Priority};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The recent files restored from settings that haven't been checked yet, and the checks under way.
 pub struct RecentCheck {
@@ -52,7 +52,7 @@ fn gone(path: &str) -> bool {
     matches!(std::fs::exists(path), Ok(false))
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Start checking the recent files restored from settings, and drop the ones found gone so
     /// far (called each frame).
     pub(crate) fn check_restored_recent(&mut self) {
@@ -89,7 +89,7 @@ mod tests {
     /// (CodeRabbit on #5692).
     #[test]
     fn a_file_opened_while_the_check_is_pending_stays() {
-        let mut app = PdfCraftApp::for_unit_tests();
+        let mut app = RpdfApp::for_unit_tests();
         // No lanes: a job runs only when the test runs it.
         let queue = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions { lanes: 0, ..QueueOptions::default() });
         app.recent_check = RecentCheck::new(queue);
@@ -111,7 +111,7 @@ mod tests {
 
     #[test]
     fn only_a_path_known_to_be_missing_is_gone() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-recent-check-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rpdf-recent-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let here = dir.join("here.pdf");
         std::fs::write(&here, b"%PDF-1.7").unwrap();

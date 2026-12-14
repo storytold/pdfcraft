@@ -10,8 +10,8 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use cpui::{Color, Font, Frame, Key, Rect, Sizing, Ui};
-use pdfcraft_engine::{Document, Session, rect_quad};
-use pdfcraft_render::{LinkTarget, PageInfo};
+use rpdf_engine::{Document, Session, rect_quad};
+use rpdf_render::{LinkTarget, PageInfo};
 
 use crate::annotate::Draft;
 use crate::files;
@@ -617,9 +617,10 @@ impl Canvas<'_> {
     fn link_at(&self, doc: &Document, page: usize, x: f32, y: f32) -> Option<usize> {
         let info = doc.info.pages.get(page)?;
         let [ux, uy] = info.view_to_user(x, y);
-        doc.info.links.iter().position(|link| {
-            link.page == page && (link.contains(ux, uy) || link.quads.iter().any(|quad| pdfcraft_render::quad_contains(quad, ux, uy)))
-        })
+        doc.info
+            .links
+            .iter()
+            .position(|link| link.page == page && (link.contains(ux, uy) || link.quads.iter().any(|quad| rpdf_render::quad_contains(quad, ux, uy))))
     }
 
     fn follow_link_at(&mut self, doc: &Document, pages: &[PageInfo], pointer: (f32, f32)) {
@@ -631,8 +632,8 @@ impl Canvas<'_> {
             LinkTarget::Page(target, _) => self.go_to_page(pages, *target),
             LinkTarget::Uri(raw) => {
                 let base = doc.info.uri_base.as_deref();
-                let resolved = pdfcraft_render::resolve_uri(base, raw).unwrap_or_else(|| raw.clone());
-                match pdfcraft_engine::links::document_url(&resolved) {
+                let resolved = rpdf_render::resolve_uri(base, raw).unwrap_or_else(|| raw.clone());
+                match rpdf_engine::links::document_url(&resolved) {
                     Ok(url) => {
                         if let Err(why) = files::open_url(&url) {
                             self.tab.notice = Some(fill("This link could not be opened: {}", &[&why]));

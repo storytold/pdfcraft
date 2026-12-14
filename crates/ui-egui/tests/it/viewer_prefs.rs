@@ -5,9 +5,9 @@
 use crate::support::AppHarness as _;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::canvas::Fit;
-use pdfcraft_ui_egui::viewer_prefs::HiddenInterface;
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::canvas::Fit;
+use rpdf_ui_egui::viewer_prefs::HiddenInterface;
 
 /// Two 200 × 300 pages; `catalog` is added to the catalog dictionary.
 fn fixture(catalog: &str) -> Vec<u8> {
@@ -35,7 +35,7 @@ fn fixture(catalog: &str) -> Vec<u8> {
 const HIDE_ALL: &str = "/ViewerPreferences << /HideToolbar true /HideMenubar true /HideWindowUI true >>";
 
 /// A plain document in the first tab and `files` after it, the last one active.
-fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static, files: &'static [&'static str]) -> Harness<'static, PdfCraftApp> {
+fn harness(setup: impl FnOnce(&mut RpdfApp) + 'static, files: &'static [&'static str]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -52,7 +52,7 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static, files: &'static [&'st
     h
 }
 
-fn settle(h: &mut Harness<'static, PdfCraftApp>) {
+fn settle(h: &mut Harness<'static, RpdfApp>) {
     for _ in 0..3000 {
         h.run_steps(2);
         if !h.state().render_pending() {
@@ -65,7 +65,7 @@ fn settle(h: &mut Harness<'static, PdfCraftApp>) {
 
 /// Which of the toolbar (the command search), the menu (the menu bar's File menu) and the window
 /// controls (the rail's fit button) are on screen.
-fn shown(h: &Harness<'static, PdfCraftApp>) -> (bool, bool, bool) {
+fn shown(h: &Harness<'static, RpdfApp>) -> (bool, bool, bool) {
     (
         h.query_by_label("Find tools and commands").is_some(),
         h.query_by(|n| n.role() == egui::accesskit::Role::MenuItem && n.label().as_deref() == Some("File")).is_some(),
@@ -110,7 +110,7 @@ fn a_document_that_hides_the_interface_opens_without_it_and_f8_brings_it_back() 
 #[test]
 fn a_reloaded_document_keeps_its_interface() {
     let mut h = harness(|_| {}, &["/ViewerPreferences << /HideToolbar true >>"]);
-    let reload = |h: &mut Harness<'static, PdfCraftApp>| {
+    let reload = |h: &mut Harness<'static, RpdfApp>| {
         let info = h.state().session.get(h.state().views[0].id).unwrap().info.clone();
         let ctx = h.ctx.clone();
         h.state_mut().views[0].document_replaced(&ctx, &info);
@@ -130,7 +130,7 @@ fn a_reloaded_document_keeps_its_interface() {
 
 #[test]
 fn each_preference_hides_its_own_part() {
-    let top = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].viewport_rect().top();
+    let top = |h: &Harness<'static, RpdfApp>| h.state().views[0].viewport_rect().top();
     let mut h = harness(|_| {}, &["/ViewerPreferences << /HideToolbar true >>"]);
     assert_eq!(shown(&h), (false, true, true), "HideToolbar");
     // Shown and hidden again, F8 hides only what the document asked for.
@@ -159,7 +159,7 @@ fn each_preference_hides_its_own_part() {
 fn hiding_the_window_controls_leaves_the_document_the_whole_width() {
     // The document also asks for the page thumbnails panel, which is hidden with the rest.
     let mut h = harness(|_| {}, &["/PageMode /UseThumbs /ViewerPreferences << /HideWindowUI true >>"]);
-    let width = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].viewport_rect().width();
+    let width = |h: &Harness<'static, RpdfApp>| h.state().views[0].viewport_rect().width();
     assert!(width(&h) > 1390.0, "{}", width(&h));
     h.key_press(egui::Key::F8);
     settle(&mut h);
@@ -243,11 +243,11 @@ fn one_page_at_a_time_opens_at_fit_page() {
 /// layout opens at.
 #[test]
 fn a_remembered_zoom_wins_over_the_layouts_fit_page() {
-    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let path = std::env::temp_dir().join(format!("rpdf-viewer-prefs-last-view-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let mut app = crate::control::new_app();
     let json_path = serde_json::to_string(&path).unwrap();
     app.apply_settings(
-        &pdfcraft_ui_egui::settings::import_json(&format!(
+        &rpdf_ui_egui::settings::import_json(&format!(
             r#"{{"last_views": [{{"path": {json_path}, "page": 1, "zoom": "62.5%", "display": "single"}}]}}"#
         ))
         .0,
@@ -260,11 +260,11 @@ fn a_remembered_zoom_wins_over_the_layouts_fit_page() {
 
 #[test]
 fn always_default_view_wins_over_a_remembered_view() {
-    let path = std::env::temp_dir().join(format!("pdfcraft-viewer-prefs-always-default-{}.pdf", std::process::id())).to_string_lossy().into_owned();
+    let path = std::env::temp_dir().join(format!("rpdf-viewer-prefs-always-default-{}.pdf", std::process::id())).to_string_lossy().into_owned();
     let mut app = crate::control::new_app();
     let json_path = serde_json::to_string(&path).unwrap();
     app.apply_settings(
-        &pdfcraft_ui_egui::settings::import_json(&format!(
+        &rpdf_ui_egui::settings::import_json(&format!(
             r#"{{"last_views": [{{"path": {json_path}, "page": 1, "zoom": "62.5%", "display": "single"}}], "always_default_view": true}}"#
         ))
         .0,
@@ -277,7 +277,7 @@ fn always_default_view_wins_over_a_remembered_view() {
 }
 
 /// The last `InnerSize` and `OuterPosition` asked for over `frames` frames.
-fn window_commands(h: &mut Harness<'static, PdfCraftApp>, frames: usize) -> (Option<egui::Vec2>, Option<egui::Pos2>) {
+fn window_commands(h: &mut Harness<'static, RpdfApp>, frames: usize) -> (Option<egui::Vec2>, Option<egui::Pos2>) {
     let (mut size, mut at) = (None, None);
     for _ in 0..frames {
         h.run_steps(1);
@@ -292,7 +292,7 @@ fn window_commands(h: &mut Harness<'static, PdfCraftApp>, frames: usize) -> (Opt
     (size, at)
 }
 
-fn on_monitor(h: &mut Harness<'static, PdfCraftApp>) {
+fn on_monitor(h: &mut Harness<'static, RpdfApp>) {
     let vp = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
     vp.monitor_size = Some(egui::vec2(1920.0, 1080.0));
     vp.inner_rect = Some(egui::Rect::from_min_size(egui::pos2(50.0, 70.0), egui::vec2(1400.0, 900.0)));
@@ -301,7 +301,7 @@ fn on_monitor(h: &mut Harness<'static, PdfCraftApp>) {
 
 /// A harness whose window is on a 1920 × 1080 monitor, with one document opened in the first
 /// frames.
-fn windowed(files: &'static [&'static str]) -> Harness<'static, PdfCraftApp> {
+fn windowed(files: &'static [&'static str]) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {

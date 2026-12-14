@@ -21,7 +21,7 @@ use craft::ui::runtime::windows::{self, WindowAction, WindowHost};
 use craft::ui::tabs::{Tab, TabStrip, TabStripOutput};
 use craft::window::policy::Frame;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::panes::Place;
 use crate::tab_context::Action;
 use crate::tab_group::TabGroupId;
@@ -47,7 +47,7 @@ struct StripEntry {
 }
 
 /// The strip of `place`: its tabs (with group pills) in pane order, then (main strip only) Combine files.
-pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
+pub(crate) fn strip(app: &mut RpdfApp, ui: &mut egui::Ui, place: Place) {
     let (entries, seen_groups, has_combine) = build_strip_entries(app, ui, place);
     let selected = if place == Place::Main && app.combine_showing() {
         Some(StripTab::Combine)
@@ -106,7 +106,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     show_tab_context_menu(app, ui, place, &response);
 }
 
-fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (Vec<StripEntry>, HashSet<TabGroupId>, bool) {
+fn build_strip_entries(app: &mut RpdfApp, ui: &egui::Ui, place: Place) -> (Vec<StripEntry>, HashSet<TabGroupId>, bool) {
     let mut entries: Vec<StripEntry> = Vec::new();
     let mut seen_groups: HashSet<TabGroupId> = HashSet::new();
 
@@ -271,7 +271,7 @@ fn window_drag_gap(ui: &mut egui::Ui, strip: egui::Rect, occupied: egui::Rect) {
     }
 }
 
-fn paint_group_overlays(app: &PdfCraftApp, ui: &egui::Ui, tab_rects: &[(StripTab, egui::Rect)]) -> Vec<(TabGroupId, egui::Rect)> {
+fn paint_group_overlays(app: &RpdfApp, ui: &egui::Ui, tab_rects: &[(StripTab, egui::Rect)]) -> Vec<(TabGroupId, egui::Rect)> {
     let mut group_rects: Vec<(TabGroupId, egui::Rect)> = Vec::new();
     let mut prev: Option<(egui::Rect, Option<TabGroupId>)> = None;
     for (item, rect) in tab_rects {
@@ -313,7 +313,7 @@ fn paint_group_overlays(app: &PdfCraftApp, ui: &egui::Ui, tab_rects: &[(StripTab
     group_rects
 }
 
-fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
+fn select_strip_tab(app: &mut RpdfApp, tab: StripTab) {
     match tab {
         StripTab::Group(gid) => app.toggle_group_collapsed(gid),
         StripTab::View(k) => {
@@ -329,7 +329,7 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
     }
 }
 
-fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
+fn handle_strip_output(app: &mut RpdfApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
     for event in output.response.events {
         match event {
             CollectionEvent::Selection(SelectionChange::Set(keys)) => {
@@ -421,7 +421,7 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
 }
 
 fn show_group_editor(
-    app: &mut PdfCraftApp,
+    app: &mut RpdfApp,
     ui: &mut egui::Ui,
     place: Place,
     seen_groups: &HashSet<TabGroupId>,
@@ -448,7 +448,7 @@ fn show_group_editor(
     }
 }
 
-fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place, response: &egui::Response) {
+fn show_tab_context_menu(app: &mut RpdfApp, ui: &mut egui::Ui, place: Place, response: &egui::Response) {
     // The menu acts on the tab it was asked for, not the active one.
     let Some(tab) = app.panes.tab_menu.filter(|(menu_place, _)| *menu_place == place).map(|(_, key)| key) else {
         return;

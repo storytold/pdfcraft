@@ -29,10 +29,10 @@ class ArchivePolicy(unittest.TestCase):
         self.stage = self.root / "stage"
         self.stage.mkdir()
         self.output = self.root / "nightly.tar.gz"
-        self.required = {"pdfcraft", "pdfcraft-bin", "pdfcraft-nightly.png", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"}
+        self.required = {"rpdf", "rpdf-bin", "rpdf-nightly.png", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"}
         for name in self.required:
             (self.stage / name).write_bytes(b"generated fixture: " + name.encode())
-        (self.stage / "pdfcraft").chmod(0o755)
+        (self.stage / "rpdf").chmod(0o755)
 
     def test_flat_regular_ustar_with_all_notices(self):
         (self.stage / "OFL-Font.txt").write_text("generated fixture license", encoding="utf-8")
@@ -40,7 +40,7 @@ class ArchivePolicy(unittest.TestCase):
         with tarfile.open(self.output) as archive:
             self.assertEqual({m.name for m in archive}, self.required | {"OFL-Font.txt"})
             self.assertTrue(all(m.isfile() and not m.pax_headers for m in archive))
-            self.assertEqual(archive.extractfile("pdfcraft").read(), (self.stage / "pdfcraft").read_bytes())
+            self.assertEqual(archive.extractfile("rpdf").read(), (self.stage / "rpdf").read_bytes())
         with gzip.open(self.output, "rb") as stream:
             while (header := stream.read(512)) != bytes(512):
                 self.assertEqual(len(header), 512)
@@ -60,7 +60,7 @@ class ArchivePolicy(unittest.TestCase):
                 (self.stage / name).write_bytes(content)
 
     def test_unexpected_cli_portable_or_installer_member_refuses(self):
-        for name in ["pdfcraft-cli", "portable.txt", "pdfcraft.desktop"]:
+        for name in ["rpdf-cli", "portable.txt", "rpdf.desktop"]:
             with self.subTest(name=name):
                 bad = self.stage / name
                 bad.write_bytes(b"generated fixture")
@@ -70,7 +70,7 @@ class ArchivePolicy(unittest.TestCase):
                 bad.unlink()
 
     def test_symlink_refuses_before_output(self):
-        icon = self.stage / "pdfcraft-nightly.png"
+        icon = self.stage / "rpdf-nightly.png"
         icon.unlink()
         icon.symlink_to(self.stage / "README.md")
         with self.assertRaisesRegex(ValueError, "regular file|symlinks or aliases"):
@@ -78,7 +78,7 @@ class ArchivePolicy(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_directory_refuses_before_output(self):
-        icon = self.stage / "pdfcraft-nightly.png"
+        icon = self.stage / "rpdf-nightly.png"
         icon.unlink()
         icon.mkdir()
         with self.assertRaisesRegex(ValueError, "regular file"):

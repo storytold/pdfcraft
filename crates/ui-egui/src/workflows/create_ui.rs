@@ -10,7 +10,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The dialog key of the image import: the id its result is taken by.
 const IMAGES_DIALOG: &str = "create.images";
@@ -76,26 +76,26 @@ fn image_import_dialog(ctx: &egui::Context, count: usize) -> HostedParamDialog {
 
 /// Takes the image dialog's answer once it has finished: OK creates the document at the chosen resolution, Cancel
 /// creates nothing. Either way the staged images are released.
-pub(crate) fn pass(app: &mut PdfCraftApp) {
+pub(crate) fn pass(app: &mut RpdfApp) {
     let Some(result) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(IMAGES_DIALOG)) else { return };
     let Some(draft) = app.image_import.take() else { return };
     let DialogResult::Ok(answer) = result else { return };
     let resolution = match answer.fields.text("resolution") {
-        Some("72") => pdfcraft_engine::ImageResolution::Dpi(72.0),
-        Some("custom") => pdfcraft_engine::ImageResolution::Dpi(answer.fields.int("dpi").unwrap_or(300) as f64),
-        _ => pdfcraft_engine::ImageResolution::Embedded,
+        Some("72") => rpdf_engine::ImageResolution::Dpi(72.0),
+        Some("custom") => rpdf_engine::ImageResolution::Dpi(answer.fields.int("dpi").unwrap_or(300) as f64),
+        _ => rpdf_engine::ImageResolution::Embedded,
     };
     app.create_from_images_with_resolution(draft.images, resolution);
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Convert a non-PDF file (image, text, Office document) into a new tab. Returns `None` when
     /// `bytes` is not something Create understands (the caller then tries to open it as a PDF).
     /// An Office document blocks while LibreOffice runs: File ▸ Open converts it on the open
     /// worker instead ([`Self::open_converted_pdf`]), leaving this for startup and inline opens.
     pub(crate) fn open_converted(&mut self, name: &str, bytes: &[u8]) -> Option<Result<(), String>> {
-        use pdfcraft_engine::SourceKind;
-        if !matches!(pdfcraft_engine::source_kind(name, bytes), Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
+        use rpdf_engine::SourceKind;
+        if !matches!(rpdf_engine::source_kind(name, bytes), Some(SourceKind::Image | SourceKind::Text | SourceKind::Office)) {
             return None;
         }
         let created = self.session.convert_to_pdf(name, &Arc::new(bytes.to_vec())).map(|(_, pdf)| pdf);
@@ -202,11 +202,11 @@ impl PdfCraftApp {
 
     /// One new document from images (tests and automation call this directly).
     pub fn create_from_images(&mut self, images: Vec<(String, Vec<u8>)>) {
-        self.create_from_images_with_resolution(images, pdfcraft_engine::ImageResolution::Embedded);
+        self.create_from_images_with_resolution(images, rpdf_engine::ImageResolution::Embedded);
     }
 
     /// Stage selected images for the DPI chooser; no document is created until confirmed.
-    // PLAN: `apps/pdfcraft/src/main.rs:536` must pass its `egui::Context` (the owner of that caller)
+    // PLAN: `apps/rpdf/src/main.rs:536` must pass its `egui::Context` (the owner of that caller)
     #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_image_import_paths(&mut self, ctx: &egui::Context, paths: &[String]) -> Result<(), String> {
         let images = paths
@@ -233,7 +233,7 @@ impl PdfCraftApp {
     }
 
     /// Create directly at the requested resolution (also used by UI tests).
-    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: pdfcraft_engine::ImageResolution) {
+    pub fn create_from_images_with_resolution(&mut self, images: Vec<(String, Vec<u8>)>, resolution: rpdf_engine::ImageResolution) {
         if images.is_empty() {
             return;
         }
@@ -250,7 +250,7 @@ impl PdfCraftApp {
     /// the background with a progress bar, like the PDF Optimizer.
     pub(crate) fn reduce_file_size(&mut self, ctx: &egui::Context) {
         use crate::optimize_ui::OptimizeKind::Reduce;
-        let settings = pdfcraft_engine::optimize::Settings::default();
+        let settings = rpdf_engine::optimize::Settings::default();
         // What can't run says so now, not after asking where to save.
         if !self.commit_form_typing(ctx) {
             return;
@@ -284,9 +284,9 @@ impl PdfCraftApp {
     /// (#490).
     pub(crate) fn save_optimized(
         &mut self,
-        id: pdfcraft_engine::DocId,
+        id: rpdf_engine::DocId,
         kind: crate::optimize_ui::OptimizeKind,
-        result: Result<(Arc<Vec<u8>>, String), pdfcraft_engine::EditError>,
+        result: Result<(Arc<Vec<u8>>, String), rpdf_engine::EditError>,
         destination: Option<String>,
     ) {
         let Some(doc) = self.session.get(id) else { return };
@@ -307,7 +307,7 @@ impl PdfCraftApp {
             );
             return;
         }
-        let saved = move |app: &mut PdfCraftApp, place: String| {
+        let saved = move |app: &mut RpdfApp, place: String| {
             let (b, a) = (crate::panels::human_size(before), crate::panels::human_size(after));
             if after < before {
                 let pct = 100.0 * (1.0 - after as f64 / before.max(1) as f64);
@@ -383,7 +383,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
-    use crate::PdfCraftApp;
+    use crate::RpdfApp;
 
     /// A one-page document showing `text`, with an unencoded content stream long enough that
     /// Reduce File Size makes a smaller copy (it saves none otherwise).
@@ -412,12 +412,12 @@ mod tests {
     }
 
     /// An app on `files` and `jobs` with `notes.pdf` open, in a harness.
-    fn reducing(files: Arc<dyn Files>, jobs: Arc<ManualJobs>, source: Vec<u8>) -> Harness<'static, PdfCraftApp> {
-        let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).jobs(jobs).build());
+    fn reducing(files: Arc<dyn Files>, jobs: Arc<ManualJobs>, source: Vec<u8>) -> Harness<'static, RpdfApp> {
+        let host = Arc::new(Host::builder(AppInfo { id: "rpdf", name: "rpdf", version: "0" }).files(files).jobs(jobs).build());
         let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
-                let mut app = PdfCraftApp::for_unit_tests_on(host);
+                let mut app = RpdfApp::for_unit_tests_on(host);
                 app.set_option(&cc.egui_ctx, "language", "en").unwrap();
                 app.session = std::mem::take(&mut app.session).with_clock(|| 1_700_000_000);
                 app.open_bytes(&egui::Context::default(), "notes.pdf", None, source).unwrap();
@@ -429,9 +429,9 @@ mod tests {
     }
 
     fn reopened_text(bytes: Vec<u8>) -> String {
-        let mut again = pdfcraft_engine::Session::new();
+        let mut again = rpdf_engine::Session::new();
         let id = again.open("notes (reduced).pdf", None, Arc::new(bytes), None).unwrap();
-        pdfcraft_engine::export::Exporter::new(again.get(id).unwrap()).text(0).unwrap()
+        rpdf_engine::export::Exporter::new(again.get(id).unwrap()).text(0).unwrap()
     }
 
     /// Files whose first `fails` writes are refused, as a place that has gone bad.

@@ -8,14 +8,14 @@ use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::Session;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::Session;
+use rpdf_ui_egui::RpdfApp;
 
 use crate::support;
 use crate::support::AppHarness as _;
 
 /// An app over the scripted file service and manual jobs.
-fn harness(files: &Arc<ScriptedFiles>, jobs: &Arc<ManualJobs>) -> Harness<'static, PdfCraftApp> {
+fn harness(files: &Arc<ScriptedFiles>, jobs: &Arc<ManualJobs>) -> Harness<'static, RpdfApp> {
     let host = support::host_with(jobs.clone(), files.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -30,7 +30,7 @@ fn harness(files: &Arc<ScriptedFiles>, jobs: &Arc<ManualJobs>) -> Harness<'stati
 }
 
 /// Runs the queued job and lets the frame take its result.
-fn finish(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
+fn finish(h: &mut Harness<'static, RpdfApp>, jobs: &ManualJobs) {
     h.run_steps(3);
     jobs.run_all();
     h.run_steps(3);

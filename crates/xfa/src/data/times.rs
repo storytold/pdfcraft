@@ -4,8 +4,8 @@
 
 use super::Field;
 use crate::model::Ui;
-use pdfcraft_model::time_picture::time_tokens;
-pub(crate) use pdfcraft_model::time_picture::{pattern_to_canonical, time_pattern_is_ambiguous};
+use rpdf_model::time_picture::time_tokens;
+pub(crate) use rpdf_model::time_picture::{pattern_to_canonical, time_pattern_is_ambiguous};
 
 /// The pattern a time field without a time picture shows and is typed in: the canonical form.
 pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";

@@ -4,10 +4,10 @@ use crate::support::AppHarness as _;
 use craft::ui::dialog::StackDialog;
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
-use pdfcraft_engine::{Edit, FieldFont, FieldProps, FieldValue, NewField, Session, field_flags};
-use pdfcraft_ui_egui::PdfCraftApp;
-use pdfcraft_ui_egui::bulk_fields::SharedFieldPropsDialog;
-use pdfcraft_ui_egui::prepare::FieldPropsDialog;
+use rpdf_engine::{Edit, FieldFont, FieldProps, FieldValue, NewField, Session, field_flags};
+use rpdf_ui_egui::RpdfApp;
+use rpdf_ui_egui::bulk_fields::SharedFieldPropsDialog;
+use rpdf_ui_egui::prepare::FieldPropsDialog;
 
 fn fixture() -> Vec<u8> {
     let mut s = Session::new();
@@ -48,7 +48,7 @@ fn fixture() -> Vec<u8> {
     s.save_bytes(id).unwrap().as_ref().clone()
 }
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -66,16 +66,16 @@ fn harness() -> Harness<'static, PdfCraftApp> {
     h
 }
 
-fn doc<'a>(h: &'a Harness<'static, PdfCraftApp>) -> &'a pdfcraft_engine::Document {
+fn doc<'a>(h: &'a Harness<'static, RpdfApp>) -> &'a rpdf_engine::Document {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap()
 }
 
-fn bytes(h: &Harness<'static, PdfCraftApp>) -> Vec<u8> {
+fn bytes(h: &Harness<'static, RpdfApp>) -> Vec<u8> {
     h.state().session.save_bytes(h.state().views[0].id).unwrap().as_ref().clone()
 }
 
-fn select(h: &mut Harness<'static, PdfCraftApp>, names: &[&str]) {
+fn select(h: &mut Harness<'static, RpdfApp>, names: &[&str]) {
     let p = &mut h.state_mut().views[0].session.prepare;
     p.selected = names.first().map(|n| (n.to_string(), 0));
     p.also = names.iter().skip(1).map(|n| (n.to_string(), 0)).collect();
@@ -85,24 +85,24 @@ fn select(h: &mut Harness<'static, PdfCraftApp>, names: &[&str]) {
 
 /// The values the Shared Field Properties dialog holds, as the dialog host reports them to
 /// automation: each property is `{ value, mixed, apply }`.
-fn shared(h: &Harness<'static, PdfCraftApp>) -> serde_json::Value {
+fn shared(h: &Harness<'static, RpdfApp>) -> serde_json::Value {
     h.state().dialogs.get::<SharedFieldPropsDialog>().and_then(|d| d.json_fields()).expect("Shared Field Properties is open")
 }
 
 /// Whether the Shared Field Properties dialog is open.
-fn shared_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn shared_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.state().dialogs.is_open::<SharedFieldPropsDialog>()
 }
 
 /// Whether the dialog shows a refusal containing `words`. The General tab's hint also says
 /// "locked", so it is not a refusal.
-fn refused_with(h: &Harness<'static, PdfCraftApp>, words: &str) -> bool {
+fn refused_with(h: &Harness<'static, RpdfApp>, words: &str) -> bool {
     use egui_kittest::kittest::NodeT;
     h.query_all_by_label_contains(words).any(|n| n.accesskit_node().label().is_some_and(|l| !l.starts_with("To change locked fields")))
 }
 
 /// Types and confirms a value in the line thickness field.
-fn type_in_thickness(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+fn type_in_thickness(h: &mut Harness<'static, RpdfApp>, text: &str) {
     h.get_by_role_and_label(Role::Group, "Line Thickness:").get_by_role(Role::SpinButton).focus();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -114,12 +114,12 @@ fn type_in_thickness(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
 
 /// Ticks the apply box in the header of the property group `label`: the group and its header text share the label,
 /// so the box is found inside the group.
-fn click_gate(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn click_gate(h: &mut Harness<'static, RpdfApp>, label: &str) {
     h.get_by_role_and_label(Role::Group, label).get_by_role_and_label(Role::CheckBox, "Enable").click();
 }
 
 /// Ticks the Tooltip property of the dialog and types `text` into its text box.
-fn set_tooltip(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+fn set_tooltip(h: &mut Harness<'static, RpdfApp>, text: &str) {
     click_gate(h, "Tooltip:");
     h.run_steps(4);
     h.get_by_role_and_label(Role::TextInput, "Tooltip").click();
@@ -360,7 +360,7 @@ fn shared_properties_preserve_unchecked_changes_made_after_the_dialog_opened() {
         Edit::SetFieldProps {
             name: "beta".into(),
             props: Box::new(FieldProps {
-                appearance: Some(pdfcraft_engine::FieldLookPatch { fill: Some(Some([0.3, 0.7, 0.1])), ..Default::default() }),
+                appearance: Some(rpdf_engine::FieldLookPatch { fill: Some(Some([0.3, 0.7, 0.1])), ..Default::default() }),
                 ..Default::default()
             }),
         },

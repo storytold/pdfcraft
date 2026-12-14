@@ -13,8 +13,8 @@ use craft::review::{CommentAnchor, CommentThread, PageOrder, ReviewStatus, Revie
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Entry, Props as _, SelectMode, Show as _};
 use craft::ui::primitives::{IconSpec, SubmitKey};
-use pdfcraft_engine::{Edit, NoteIcon, ReviewState, Shape};
-use pdfcraft_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
+use rpdf_engine::{Edit, NoteIcon, ReviewState, Shape};
+use rpdf_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
 
 use crate::canvas::DocView;
 // PLAN: assumed `crate::comments::{kind_of, pdf_date_seconds, thread_id, rgb8}` re-exported (`rgb8` is private in w7's bridge) and `CommentView::{panel, select_keys, copy_text_request}` (pdf-comments-w7)
@@ -153,9 +153,9 @@ fn message(a: &Annotation, deletable: bool) -> craft::review::CommentMessage {
 /// read through `ReviewStates`, so they are no messages. A group (`/RT /Group`, ISO 32000-2
 /// §12.5.6.2) is one comment, its primary's: a subordinate is no reply, and a reply to one is
 /// the group's.
-fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> (Vec<CommentThread>, ThreadMap) {
+fn threads(doc: &rpdf_engine::Document, prefs: &CommentPrefs) -> (Vec<CommentThread>, ThreadMap) {
     let info = &doc.info;
-    let tops = pdfcraft_render::thread_tops(&info.annotations);
+    let tops = rpdf_render::thread_tops(&info.annotations);
     let states = ReviewStates::new(&info.annotations);
     let mut replies: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
     for a in &info.annotations {
@@ -213,7 +213,7 @@ fn annotation_at(info: &DocInfo, key: (usize, usize)) -> Option<&Annotation> {
 
 /// The rows a comment's card menu adds: its attachment, checkmark, copy and properties. Replies
 /// add none.
-fn card_rows(doc: &pdfcraft_engine::Document, map: &ThreadMap, thread: &CommentThread, index: usize) -> Vec<Entry<CardRow>> {
+fn card_rows(doc: &rpdf_engine::Document, map: &ThreadMap, thread: &CommentThread, index: usize) -> Vec<Entry<CardRow>> {
     let info = &doc.info;
     let Some(a) = (index == 0).then(|| map.key(thread.id, 0)).flatten().and_then(|key| annotation_at(info, key)) else {
         return Vec::new();
@@ -248,7 +248,7 @@ fn now_seconds() -> i64 {
 /// Draw the panel. Returns an edit to apply (posting, replying, deleting…).
 pub(crate) fn show(
     ui: &mut egui::Ui,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     view: &mut DocView,
     prefs: &CommentPrefs,
     allowed: bool,
@@ -319,7 +319,7 @@ pub(crate) fn show(
                 let page = view.current().min(info.pages.len().saturating_sub(1));
                 if let Some(p) = info.pages.get(page) {
                     let at = p.view_to_user(p.width - NOTE_FROM_RIGHT, NOTE_FROM_TOP);
-                    applied.push(Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+                    applied.push(Edit::AddAnnotation(rpdf_engine::NewAnnotation {
                         page,
                         shape: Shape::Note { at: [at[0] as f64, at[1] as f64], icon: NoteIcon::Comment },
                         style: prefs.style(CommentTool::Note),
@@ -420,7 +420,7 @@ pub(crate) fn show(
 /// the "…" menu row picked, for the caller to run.
 pub(crate) fn header(
     ui: &mut egui::Ui,
-    doc: &pdfcraft_engine::Document,
+    doc: &rpdf_engine::Document,
     view: &mut DocView,
     prefs: &CommentPrefs,
     enabled: impl Fn(&str) -> bool,
@@ -448,7 +448,7 @@ pub(crate) fn header(
 
 #[cfg(test)]
 mod tests {
-    use pdfcraft_render::Annotation;
+    use rpdf_render::Annotation;
 
     use super::*;
 

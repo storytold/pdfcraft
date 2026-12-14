@@ -10,11 +10,11 @@ use craft::ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectM
 use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::primitives::IconSpec;
-use pdfcraft_render::{DocInfo, Field, FieldKind};
+use rpdf_render::{DocInfo, Field, FieldKind};
 
 use super::right::PanelResult;
 use super::{Nav, empty_state};
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The part that moves a field earlier in its page's tab order.
 const EARLIER: TrailingPart = TrailingPart::new(0);
@@ -48,7 +48,7 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(fields: &'a [Field], form: &[pdfcraft_engine::FormField]) -> Self {
+    fn new(fields: &'a [Field], form: &[rpdf_engine::FormField]) -> Self {
         let mut rows = Vec::new();
         for (page, page_rows) in field_rows(fields, form) {
             rows.push(Row { key: FieldRow::Page(page), field: None, select: None });
@@ -129,7 +129,7 @@ fn changed(current: Vec<FieldRow>, change: &SelectionChange<FieldRow>) -> Vec<Fi
 }
 
 /// Show the Fields panel for the active document.
-pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+pub(crate) fn show(app: &mut RpdfApp, ui: &mut egui::Ui) -> PanelResult {
     let mut result = PanelResult::default();
     let preparing = app.is_preparing();
     let Some((index, id)) = app.active_ids() else { return result };
@@ -226,7 +226,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                 if let Some(Row { field: Some(f), .. }) = rows.get(key) {
                     let earlier = *part == EARLIER;
                     if earlier || *part == LATER {
-                        result.edit = Some(pdfcraft_engine::Edit::MoveInTabOrder { name: f.name.clone(), earlier });
+                        result.edit = Some(rpdf_engine::Edit::MoveInTabOrder { name: f.name.clone(), earlier });
                     }
                 }
             }
@@ -256,8 +256,8 @@ type FieldRows<'a> = Vec<(&'a Field, Option<(String, usize)>)>;
 /// The Fields panel's rows: by page ("Unplaced" first), each page's in tab order. A row is paired
 /// with the first form field of its name, as the engine pairs them: one map, built once a frame.
 /// Searching the form for each row, and again inside the sort, was O(fields²) every frame.
-fn field_rows<'a>(fields: &'a [Field], form: &[pdfcraft_engine::FormField]) -> Vec<(Option<usize>, FieldRows<'a>)> {
-    let mut by_name: HashMap<&str, &pdfcraft_engine::FormField> = HashMap::with_capacity(form.len());
+fn field_rows<'a>(fields: &'a [Field], form: &[rpdf_engine::FormField]) -> Vec<(Option<usize>, FieldRows<'a>)> {
+    let mut by_name: HashMap<&str, &rpdf_engine::FormField> = HashMap::with_capacity(form.len());
     for field in form {
         by_name.entry(field.name.as_str()).or_insert(field);
     }
@@ -299,8 +299,8 @@ mod field_rows_tests {
     }
 
     /// The fields the engine reads from `bytes`: the inspector's list and the form.
-    fn open(bytes: Vec<u8>) -> (Vec<pdfcraft_render::Field>, Arc<Vec<pdfcraft_engine::FormField>>) {
-        let mut session = pdfcraft_engine::Session::new();
+    fn open(bytes: Vec<u8>) -> (Vec<rpdf_render::Field>, Arc<Vec<rpdf_engine::FormField>>) {
+        let mut session = rpdf_engine::Session::new();
         let id = session.open("form.pdf", None, Arc::new(bytes), None).expect("opens");
         let doc = session.get(id).expect("open");
         (doc.info.fields.clone(), doc.form.clone())

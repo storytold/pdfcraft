@@ -3,7 +3,7 @@
 //! opens or saves for it must lie in the agent folders ([`crate::agents`]). The person's own work
 //! runs with nothing in force.
 //!
-//! The window checks a path where it opens a file ([`crate::PdfCraftApp::open_path`] and the
+//! The window checks a path where it opens a file ([`crate::RpdfApp::open_path`] and the
 //! others that open through it) and in its file service ([`crate::confined_files::ConfinedFiles`]:
 //! saves, reads, and the file picks a request answers).
 

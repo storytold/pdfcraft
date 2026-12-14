@@ -11,12 +11,12 @@ use craft::ui::contract::{Bind, Show as _, clicked};
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
-use pdfcraft_engine::DocId;
-use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
+use rpdf_engine::DocId;
+use rpdf_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
 
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
 /// Which pages to read.
@@ -182,7 +182,7 @@ fn parse_strategy(id: &str) -> MergeStrategy {
     }
 }
 
-/// A page Edit should read now (see [`PdfCraftApp::scan_to_read`]).
+/// A page Edit should read now (see [`RpdfApp::scan_to_read`]).
 struct ScanToRead {
     view: usize,
     doc: DocId,
@@ -201,7 +201,7 @@ pub struct OcrRun {
     pub count: Arc<JobCount>,
     /// What the document looked like when the job started: a result is applied only while it
     /// still does (the dialog closes on Go, so the user can edit, or redact, while this runs).
-    pub guard: pdfcraft_engine::ocr::OcrGuard,
+    pub guard: rpdf_engine::ocr::OcrGuard,
     /// Set for a run Edit started on a scanned page, not asked for: it shows no progress, says nothing
     /// when it found no words (a page with text of its own is skipped, and Edit must not make noise),
     /// and its result waits for Read mode and dialogs and is dropped if the document changed.
@@ -209,10 +209,10 @@ pub struct OcrRun {
     /// The dialog promised an editable document: the result goes to the OCR Verify screen
     /// (whose Accept produces the editable document), not to an invisible layer.
     pub editable: bool,
-    /// The web build reads the pages in Web Workers, pumped by [`PdfCraftApp::poll_ocr`].
+    /// The web build reads the pages in Web Workers, pumped by [`RpdfApp::poll_ocr`].
     #[cfg(target_arch = "wasm32")]
     pub web: Option<crate::ocr_web::Pages>,
-    /// What the web workers read, kept until [`PdfCraftApp::poll_ocr`] takes it (an automatic run
+    /// What the web workers read, kept until [`RpdfApp::poll_ocr`] takes it (an automatic run
     /// holds it back while Read mode or a dialog is up).
     #[cfg(target_arch = "wasm32")]
     pub web_result: Option<Result<Vec<OcrPage>, String>>,
@@ -231,7 +231,7 @@ pub struct AutoOcr {
 /// The Tesseract probe runs in the background (the interface never waits on a process): while
 /// it runs, an engine choice reads as "still checking", so look again soon.
 pub(crate) fn keep_asking_while_probing(ctx: &egui::Context) {
-    if pdfcraft_engine::ocr::engine_probe_running() {
+    if rpdf_engine::ocr::engine_probe_running() {
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
 }
@@ -265,13 +265,11 @@ fn page_range_of(d: &OcrDraft, count: usize) -> PageRange {
 /// Why `engine` cannot run, in the interface's language: the built-in engine's missing models get
 /// the notice users know; Tesseract's reasons are catalog keys of their own.
 fn engine_unavailable_text(engine: EngineChoice) -> Option<String> {
-    let why = pdfcraft_engine::ocr::engine_unavailable_reason(engine)?;
+    let why = rpdf_engine::ocr::engine_unavailable_reason(engine)?;
     Some(match engine {
         EngineChoice::Tesseract => crate::i18n::t(&why).to_string(),
-        _ => tl!(
-            "Text recognition isn't installed: its model files are missing. Reinstall PdfCraft, or set PDFCRAFT_MODELS to the folder that holds them."
-        )
-        .to_string(),
+        _ => tl!("Text recognition isn't installed: its model files are missing. Reinstall rpdf, or set RPDF_MODELS to the folder that holds them.")
+            .to_string(),
     })
 }
 
@@ -455,7 +453,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     // The web build has no model files: it downloads the models the first time they're needed.
     #[cfg(target_arch = "wasm32")]
     let download_notice =
-        (engine != EngineChoice::Tesseract && pdfcraft_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some()).then(|| {
+        (engine != EngineChoice::Tesseract && rpdf_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some()).then(|| {
             match crate::ocr_web::state() {
                 crate::ocr_web::State::Failed(e) => crate::i18n::fmt(tl!("Couldn't download the text recognition models: {e}"), &[("e", &e)]),
                 _ => tl!("Downloading the text recognition models…").to_string(),
@@ -477,7 +475,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     dialog
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Why Recognize Text cannot start on document `id` now: a run is going, or the document is
     /// read-only. The one rule for opening the dialog and for confirming it.
     fn ocr_start_refusal(&self, id: DocId) -> Option<String> {
@@ -499,7 +497,7 @@ impl PdfCraftApp {
         let current = self.views[vi].current() + 1;
         let fields = fields_from(&self.ocr_draft, count);
         let dialog = HostedParamDialog::new(ctx, "ocr.recognize", fields, move |f| recognize_dialog(f, count, current)).held_ok();
-        // PLAN: assumed `crate::dialogs::host::open(app: &mut PdfCraftApp, dialog: HostedParamDialog)` from pdf-dialogs-w4.
+        // PLAN: assumed `crate::dialogs::host::open(app: &mut RpdfApp, dialog: HostedParamDialog)` from pdf-dialogs-w4.
         crate::dialogs::host::open(self, dialog);
     }
 
@@ -513,7 +511,7 @@ impl PdfCraftApp {
         if let Some(open) = self.dialogs.get_by_id::<HostedParamDialog>(dialog_id) {
             let engine = EngineChoice::parse(open.fields().text("engine").unwrap_or_default());
             if engine != EngineChoice::Tesseract
-                && pdfcraft_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some()
+                && rpdf_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some()
                 && crate::ocr_web::state() == crate::ocr_web::State::NotStarted
             {
                 crate::ocr_web::start(self.wake.clone());
@@ -572,7 +570,7 @@ impl PdfCraftApp {
         let Some(scan) = self.scan_to_read() else { return };
         // the engine this run will use, not always the built-in one
         let mut settings = self.ocr_draft.settings();
-        if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
+        if rpdf_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
             self.await_ocr_models(&scan);
             return;
         }
@@ -684,7 +682,7 @@ impl PdfCraftApp {
         &mut self,
         ctx: &egui::Context,
         id: DocId,
-        job: pdfcraft_engine::ocr::OcrJob,
+        job: rpdf_engine::ocr::OcrJob,
         settings: OcrSettings,
         count: Arc<JobCount>,
         guard: OcrGuard,
@@ -698,7 +696,7 @@ impl PdfCraftApp {
         self.ocr_runs.submit(id, craft::host::queue::Priority::default(), move |_| {
             crate::i18n::set_current(lang);
             recognize_guarded(|| {
-                pdfcraft_engine::ocr::recognizers(&settings).map(|r| {
+                rpdf_engine::ocr::recognizers(&settings).map(|r| {
                     job.run(&r, |done, total| {
                         reading.set(done, total);
                         wake.wake();
@@ -752,7 +750,7 @@ impl PdfCraftApp {
         }
         // Two inputs of one file name (from different folders) would write the same output
         // (or download under the same name): refused before anything is read.
-        let twice = pdfcraft_engine::ocr::duplicate_output_names(files.iter().map(|(name, _)| name.as_str()));
+        let twice = rpdf_engine::ocr::duplicate_output_names(files.iter().map(|(name, _)| name.as_str()));
         if !twice.is_empty() {
             self.notify_error(crate::i18n::fmt(
                 tl!("Several files have the same name, so their results would overwrite each other; nothing was written: {list}"),
@@ -819,7 +817,7 @@ impl PdfCraftApp {
     #[cfg(target_arch = "wasm32")]
     fn start_waiting_web_batch(&mut self) {
         let Some((_, settings)) = &self.ocr_web_waiting else { return };
-        if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_none() {
+        if rpdf_engine::ocr::engine_unavailable_reason(settings.engine).is_none() {
             if let Some((files, settings)) = self.ocr_web_waiting.take() {
                 self.start_web_batch(files, settings);
             }
@@ -840,7 +838,7 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn run_ocr_files(&mut self, ctx: &egui::Context, files: Vec<(String, Vec<u8>)>, settings: OcrSettings, dir: std::path::PathBuf) {
         // The engines are built (and named if they cannot be) before anything starts.
-        let recognizers = match pdfcraft_engine::ocr::recognizers(&settings) {
+        let recognizers = match rpdf_engine::ocr::recognizers(&settings) {
             Ok(r) => r,
             Err(why) => {
                 self.notify_error(why);
@@ -858,11 +856,11 @@ impl PdfCraftApp {
         let javascript = self.session.javascript();
         self.ocr_batches.submit((), craft::host::queue::Priority::default(), move |_| {
             crate::i18n::set_current(lang);
-            let write = |name: &str, r: &pdfcraft_engine::ocr::FileResult| {
+            let write = |name: &str, r: &rpdf_engine::ocr::FileResult| {
                 host.files().write(&dir.join(name), &r.bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string())
             };
             // A panic in the recognizer still ends the batch with a summary (#3919).
-            let msg = pdfcraft_engine::guard(|| run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write))
+            let msg = rpdf_engine::guard(|| run_batch_files(files, settings, &recognizers, javascript, &counting, &wake, write))
                 .unwrap_or_else(|panic| failed(&panic));
             let (_, total) = counting.read();
             counting.set(total, total);
@@ -891,7 +889,7 @@ impl PdfCraftApp {
     /// run for want of them, start (or retry) the download, say so and return `true`.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn web_models_missing(&mut self, engine: EngineChoice) -> bool {
-        if pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none() {
+        if rpdf_engine::ocr::engine_unavailable_reason(engine).is_none() {
             return false;
         }
         if crate::ocr_web::state() != crate::ocr_web::State::Loading {
@@ -906,7 +904,7 @@ impl PdfCraftApp {
     fn pump_web_ocr(&mut self, ctx: &egui::Context) {
         self.start_waiting_web_batch();
         if self.views.iter().any(|v| !v.auto_ocr_awaiting_models.is_empty())
-            && pdfcraft_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_none()
+            && rpdf_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_none()
         {
             self.ocr_models_loaded();
         }
@@ -1105,11 +1103,11 @@ fn ocr_fraction(done: usize, total: usize) -> f32 {
 pub(crate) fn run_batch_files(
     files: Vec<(String, Vec<u8>)>,
     settings: OcrSettings,
-    recognizers: &pdfcraft_engine::ocr::Recognizers,
+    recognizers: &rpdf_engine::ocr::Recognizers,
     javascript: bool,
     count: &JobCount,
     wake: &craft::host::Wake,
-    mut write: impl FnMut(&str, &pdfcraft_engine::ocr::FileResult) -> Result<(), String>,
+    mut write: impl FnMut(&str, &rpdf_engine::ocr::FileResult) -> Result<(), String>,
 ) -> String {
     let total = files.len();
     let (mut ok, mut skipped, mut words, mut failed, mut notes) = (0usize, 0usize, 0usize, Vec::new(), Vec::new());
@@ -1121,7 +1119,7 @@ pub(crate) fn run_batch_files(
         }
         count.set(i, total);
         wake.wake();
-        let r = pdfcraft_engine::ocr::recognize_file(&name, Arc::new(bytes), None, settings.clone(), recognizers, javascript, |_, _| true);
+        let r = rpdf_engine::ocr::recognize_file(&name, Arc::new(bytes), None, settings.clone(), recognizers, javascript, |_, _| true);
         match r {
             Ok(res) if res.skipped() => skipped += 1,
             Ok(res) => match write(&name, &res) {
@@ -1142,8 +1140,8 @@ pub(crate) fn run_batch_files(
 
 /// The batch's low-confidence note for one file: its words at or under `threshold` (60 by
 /// default), on 1-based sorted pages; `None` when it has none.
-pub(crate) fn low_confidence_note(name: &str, res: &pdfcraft_engine::ocr::FileResult, threshold: f32) -> Option<String> {
-    let (count, pages) = pdfcraft_engine::ocr::low_confidence_pages(&res.pages, threshold)?;
+pub(crate) fn low_confidence_note(name: &str, res: &rpdf_engine::ocr::FileResult, threshold: f32) -> Option<String> {
+    let (count, pages) = rpdf_engine::ocr::low_confidence_pages(&res.pages, threshold)?;
     let list = pages.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ");
     Some(crate::i18n::fmt(tl!("{name}: {n} low-confidence word(s) on pages {pages}"), &[("name", name), ("n", &count.to_string()), ("pages", &list)]))
 }
@@ -1181,7 +1179,7 @@ fn failed(e: &str) -> String {
 /// the run's error: the run has to end either way, or it refuses every later one (#3919).
 #[cfg(not(target_arch = "wasm32"))]
 fn recognize_guarded<T>(recognize: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    pdfcraft_engine::guard(recognize).unwrap_or_else(|panic| Err(failed(&panic)))
+    rpdf_engine::guard(recognize).unwrap_or_else(|panic| Err(failed(&panic)))
 }
 
 #[cfg(test)]
@@ -1189,8 +1187,8 @@ mod tests {
     use super::*;
     use crate::{LeftPanel, Mode, QuickTool};
     use craft::host::{AppInfo, ManualJobs};
-    use pdfcraft_engine::ocr::{Recognizer, Recognizers};
-    use pdfcraft_engine::{Edit, Session};
+    use rpdf_engine::ocr::{Recognizer, Recognizers};
+    use rpdf_engine::{Edit, Session};
 
     /// A one-page PDF that is one picture covering the page.
     fn scan() -> Vec<u8> {
@@ -1199,29 +1197,29 @@ mod tests {
         Session::new().create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec()
     }
 
-    fn app_with(pdf: Vec<u8>) -> PdfCraftApp {
-        let mut app = PdfCraftApp::for_unit_tests();
+    fn app_with(pdf: Vec<u8>) -> RpdfApp {
+        let mut app = RpdfApp::for_unit_tests();
         app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf).unwrap();
         app.quick_tool = QuickTool::EditText;
         app
     }
 
-    fn found(app: &mut PdfCraftApp) -> Option<usize> {
+    fn found(app: &mut RpdfApp) -> Option<usize> {
         app.scan_to_read().map(|s| s.page)
     }
 
     /// The app on a host whose jobs run only when the test runs them, with the scan open and Edit on.
-    fn app_on_manual_jobs() -> (PdfCraftApp, Arc<ManualJobs>) {
+    fn app_on_manual_jobs() -> (RpdfApp, Arc<ManualJobs>) {
         let jobs = Arc::new(ManualJobs::new());
-        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
-        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let host = craft::host::Host::builder(AppInfo { id: "rpdf-test", name: "rpdf", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = RpdfApp::for_unit_tests_on(Arc::new(host));
         app.open_bytes(&egui::Context::default(), "doc.pdf", None, scan()).unwrap();
         app.quick_tool = QuickTool::EditText;
         (app, jobs)
     }
 
     /// Closes every dialog the host holds, as the user closing them would.
-    fn close_dialogs(app: &mut PdfCraftApp) {
+    fn close_dialogs(app: &mut RpdfApp) {
         let ctx = egui::Context::default();
         let ids: Vec<_> = app.dialogs.open_dialogs().iter().map(|d| d.id).collect();
         for id in ids {
@@ -1232,13 +1230,13 @@ mod tests {
     }
 
     /// The text of the notices posted so far.
-    fn posted(app: &mut PdfCraftApp) -> String {
+    fn posted(app: &mut RpdfApp) -> String {
         crate::notices::texts(app, &egui::Context::default()).join("; ")
     }
 
     /// A page of one confident word.
     fn one_word_page(confidence: Option<f32>, notes: Vec<String>) -> OcrPage {
-        let word = pdfcraft_engine::ocr::PlacedWord {
+        let word = rpdf_engine::ocr::PlacedWord {
             text: "scanned".into(),
             origin: [72.0, 700.0],
             across: [60.0, 0.0],
@@ -1250,7 +1248,7 @@ mod tests {
     }
 
     /// A run on the active document, as the start of one leaves it.
-    fn run_of(app: &PdfCraftApp, automatic: bool, editable: bool) -> OcrRun {
+    fn run_of(app: &RpdfApp, automatic: bool, editable: bool) -> OcrRun {
         let doc = app.active_ids().unwrap().1;
         let generation = app.session.get(doc).unwrap().edit_generation();
         OcrRun {
@@ -1263,7 +1261,7 @@ mod tests {
     }
 
     /// Puts `result` in the runs' queue as the job would, by running the host's waiting jobs.
-    fn deliver(app: &PdfCraftApp, jobs: &ManualJobs, doc: DocId, result: Result<Vec<OcrPage>, String>) {
+    fn deliver(app: &RpdfApp, jobs: &ManualJobs, doc: DocId, result: Result<Vec<OcrPage>, String>) {
         app.ocr_runs.submit(doc, craft::host::queue::Priority::default(), move |_| result);
         jobs.run_all();
         assert!(app.ocr_runs.counts().finished > 0, "the result reached the queue");
@@ -1340,7 +1338,7 @@ mod tests {
     /// so no OCR models are needed.
     #[test]
     fn the_result_of_an_automatic_run_waits_for_read_mode_and_dialogs() {
-        let label = |app: &PdfCraftApp| app.session.get(app.active_ids().unwrap().1).unwrap().can_undo().map(String::from);
+        let label = |app: &RpdfApp| app.session.get(app.active_ids().unwrap().1).unwrap().can_undo().map(String::from);
 
         let (mut app, jobs) = app_on_manual_jobs();
         let doc = app.active_ids().unwrap().1;
@@ -1412,12 +1410,10 @@ mod tests {
         }
         fn recognize(
             &self,
-            _image: &pdfcraft_ocr::OcrImage,
-            _options: &pdfcraft_ocr::RecognizeOptions,
-        ) -> Result<Vec<pdfcraft_ocr::Line>, pdfcraft_engine::ocr::OcrError> {
-            Ok(vec![pdfcraft_ocr::Line {
-                words: vec![pdfcraft_ocr::Word::new("word", [1.0, 1.0, 9.0, 9.0], "fake").with_confidence(self.confidence)],
-            }])
+            _image: &rpdf_ocr::OcrImage,
+            _options: &rpdf_ocr::RecognizeOptions,
+        ) -> Result<Vec<rpdf_ocr::Line>, rpdf_engine::ocr::OcrError> {
+            Ok(vec![rpdf_ocr::Line { words: vec![rpdf_ocr::Word::new("word", [1.0, 1.0, 9.0, 9.0], "fake").with_confidence(self.confidence)] }])
         }
     }
 
@@ -1426,7 +1422,7 @@ mod tests {
     /// the first file leaves the rest not run.
     #[test]
     fn batch_counts_skipped_files_and_honours_a_cancel() {
-        let s = pdfcraft_engine::Session::new();
+        let s = rpdf_engine::Session::new();
         let pdf = s.create_from_text("t", "Already typed here").expect("fixture");
         let files = vec![("a.pdf".into(), pdf.to_vec()), ("b.pdf".into(), pdf.to_vec())];
         let count = JobCount::default();
@@ -1460,7 +1456,7 @@ mod tests {
     /// in the summary as a note with its 1-based sorted pages.
     #[test]
     fn batch_notes_low_confidence_pages() {
-        let s = pdfcraft_engine::Session::new();
+        let s = rpdf_engine::Session::new();
         let pdf = s.create_from_text("t", "fake scan").expect("fixture");
         let files = vec![("scan.pdf".into(), pdf.to_vec()), ("clean.pdf".into(), pdf.to_vec())];
         let count = JobCount::default();
@@ -1483,7 +1479,7 @@ mod tests {
     /// number of its own: a 40% word is flagged under 60 and under 40, and not under 30.
     #[test]
     fn the_batch_note_uses_the_settings_threshold() {
-        let s = pdfcraft_engine::Session::new();
+        let s = rpdf_engine::Session::new();
         let pdf = s.create_from_text("t", "fake scan").expect("fixture");
         let recognizers = Recognizers { primary: Arc::new(Fake { confidence: 40.0 }), secondary: None };
         let run = |threshold: f32| {
@@ -1534,11 +1530,11 @@ mod tests {
     /// write the same output: the batch stops before anything is read or written.
     #[test]
     fn inputs_that_share_a_file_name_are_refused_before_anything_is_read() {
-        let mut app = PdfCraftApp::for_unit_tests();
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-same-name-{}", std::process::id()));
+        let mut app = RpdfApp::for_unit_tests();
+        let dir = std::env::temp_dir().join(format!("rpdf-ocr-same-name-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("fixture");
         app.ocr_draft.output_folder = Some(dir.to_string_lossy().into_owned());
-        let s = pdfcraft_engine::Session::new();
+        let s = rpdf_engine::Session::new();
         let pdf = s.create_from_text("t", "scanned words here").expect("fixture");
         app.ocr_files(
             &egui::Context::default(),
@@ -1556,12 +1552,12 @@ mod tests {
     /// and its collision pre-flight still stops the batch before the first page is read.
     #[test]
     fn a_remembered_output_folder_is_used_and_still_preflights_collisions() {
-        let mut app = PdfCraftApp::for_unit_tests();
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-folder-{}", std::process::id()));
+        let mut app = RpdfApp::for_unit_tests();
+        let dir = std::env::temp_dir().join(format!("rpdf-ocr-folder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("fixture");
         std::fs::write(dir.join("a.pdf"), b"would be overwritten").expect("fixture");
         app.ocr_draft.output_folder = Some(dir.to_string_lossy().into_owned());
-        let s = pdfcraft_engine::Session::new();
+        let s = rpdf_engine::Session::new();
         let pdf = s.create_from_text("t", "scanned words here").expect("fixture");
         app.ocr_files(&egui::Context::default(), vec![("a.pdf".into(), pdf.to_vec()), ("b.pdf".into(), pdf.to_vec())]);
         assert!(app.ocr_batch.is_none(), "the collision stops the batch before anything is read");
@@ -1577,12 +1573,12 @@ mod tests {
     /// writes nothing, so words read before a redaction cannot come back as invisible text.
     #[test]
     fn a_result_that_arrives_after_the_document_changed_is_refused() {
-        let mut app = PdfCraftApp::for_unit_tests();
-        let pdf = pdfcraft_engine::Session::new().create_from_text("t", "Typed text").expect("fixture");
+        let mut app = RpdfApp::for_unit_tests();
+        let pdf = rpdf_engine::Session::new().create_from_text("t", "Typed text").expect("fixture");
         app.open_bytes(&egui::Context::default(), "a.pdf", None, pdf.to_vec()).expect("opens");
         let id = app.active_ids().expect("a document").1;
         let guard = app.session.ocr_guard(id).expect("a guard");
-        app.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("an edit while the worker runs");
+        app.session.apply(id, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("an edit while the worker runs");
         let after_edit = app.session.get(id).and_then(|d| d.can_undo().map(str::to_owned));
         let page = one_word_page(Some(95.0), Vec::new());
         app.land_ocr(&egui::Context::default(), id, guard, None, false, Ok(vec![page]));
@@ -1620,7 +1616,7 @@ mod tests {
         let id = app.active_ids().unwrap().1;
         let page = one_word_page(Some(95.0), Vec::new());
         let guard = app.session.ocr_guard(id).unwrap();
-        app.ocr_draft.output_mode = pdfcraft_engine::ocr::OutputMode::EditableText;
+        app.ocr_draft.output_mode = rpdf_engine::ocr::OutputMode::EditableText;
         app.land_ocr(&egui::Context::default(), id, guard, None, true, Ok(vec![page]));
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");

@@ -3,9 +3,9 @@
 //! mark every match, set the default box colour and overlay text, and apply all marks (with a
 //! confirmation, as Acrobat asks) or clear them.
 
-use pdfcraft_engine::{Edit, NewAnnotation, REDACTION_CODE_SETS, RedactPattern, RedactionCodeSet, Rgb, Shape, Style, rect_quad};
+use rpdf_engine::{Edit, NewAnnotation, REDACTION_CODE_SETS, RedactPattern, RedactionCodeSet, Rgb, Shape, Style, rect_quad};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 pub(crate) mod dialogs;
 pub(crate) mod tool;
@@ -22,7 +22,7 @@ pub struct RedactPrefs {
     pub code_set: RedactionCodeSet,
     pub codes: Vec<&'static str>,
     /// Overlay text font, size (0 = auto), colour, alignment and repetition.
-    pub look: pdfcraft_engine::OverlayLook,
+    pub look: rpdf_engine::OverlayLook,
     /// How an unapplied mark looks on the page: its outline colour (`/C`), the fill shown while
     /// the pointer is over it (a preference, not written to the file) and its opacity (`/CA`).
     pub outline: Rgb,
@@ -137,7 +137,7 @@ impl RedactPrefs {
             d.codes = d.code_set.codes.iter().copied().filter(|c| codes.iter().any(|x| x.as_str() == Some(c))).collect();
         }
         if let Some(f) = v["font"].as_str() {
-            d.look.font = pdfcraft_engine::OverlayFont::from_resource(f);
+            d.look.font = rpdf_engine::OverlayFont::from_resource(f);
         }
         if let Some(n) = v["size"].as_f64().filter(|n| (0.0..=400.0).contains(n)) {
             d.look.size = n;
@@ -205,7 +205,7 @@ impl Default for SearchDraft {
 /// The largest word list file Import list accepts.
 pub(crate) const MAX_WORD_LIST_BYTES: usize = 1 << 20;
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Mark every match of the search draft on every page; returns how many were marked.
     pub fn redact_search(&mut self, ctx: &egui::Context) -> usize {
         let Some((_, id)) = self.active_ids() else { return 0 };
@@ -213,21 +213,21 @@ impl PdfCraftApp {
         let d = self.redact_search.clone();
         let needles = match d.mode {
             SearchMode::Phrase if !d.text.trim().is_empty() => vec![d.text.clone()],
-            SearchMode::Words => pdfcraft_engine::redact_word_list(&d.words),
+            SearchMode::Words => rpdf_engine::redact_word_list(&d.words),
             SearchMode::Phrase | SearchMode::Patterns => Vec::new(),
         };
         if d.mode != SearchMode::Patterns && needles.is_empty() {
             return 0;
         }
-        let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() };
-        let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
+        let config = rpdf_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() };
+        let mut r = rpdf_render::PageRenderer::new(doc.bytes.clone(), config);
         let mut edits = Vec::new();
         let author = self.comment_prefs.author.clone();
         for (page, page_info) in doc.info.pages.iter().enumerate() {
-            let out = r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
+            let out = r.render(rpdf_render::RenderRequest { page, kind: rpdf_render::RequestKind::Text, scale: 1.0, ..Default::default() });
             let Some(text) = out.text else { continue };
             let hits = match d.mode {
-                SearchMode::Patterns => text.find_with(|c| pdfcraft_engine::find_pattern(d.pattern, c)),
+                SearchMode::Patterns => text.find_with(|c| rpdf_engine::find_pattern(d.pattern, c)),
                 _ => needles.iter().flat_map(|w| text.find_opts(w, d.case_sensitive, d.whole_words)).collect(),
             };
             for h in hits {
@@ -272,10 +272,10 @@ impl PdfCraftApp {
 /// something was.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HiddenDraft {
-    pub found: Vec<(pdfcraft_engine::Hidden, usize, bool)>,
+    pub found: Vec<(rpdf_engine::Hidden, usize, bool)>,
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     pub fn open_remove_hidden(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
@@ -285,7 +285,7 @@ impl PdfCraftApp {
 
 /// The Apply redactions prompt was confirmed: apply every mark, count the step for the
 /// `_Redacted` save rules, and say what the removed text left behind.
-pub(crate) fn finish_apply(ctx: &egui::Context, app: &mut PdfCraftApp) {
+pub(crate) fn finish_apply(ctx: &egui::Context, app: &mut RpdfApp) {
     let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
     if !app.apply_edit(ctx, Edit::ApplyRedactions { pages: None }) {
         return;
@@ -318,7 +318,7 @@ pub(crate) fn finish_apply(ctx: &egui::Context, app: &mut PdfCraftApp) {
 }
 
 /// The Sanitize prompt was confirmed: remove every kind of hidden information.
-pub(crate) fn finish_sanitize(ctx: &egui::Context, app: &mut PdfCraftApp) {
+pub(crate) fn finish_sanitize(ctx: &egui::Context, app: &mut RpdfApp) {
     if app.apply_edit(ctx, Edit::Sanitize) {
         if let Some((_, id)) = app.active_ids() {
             app.renew_recovery(id);
@@ -330,7 +330,7 @@ pub(crate) fn finish_sanitize(ctx: &egui::Context, app: &mut PdfCraftApp) {
 /// The sentence telling the user where the removed text is still held that applying redactions
 /// leaves as it is, or `None` when it is nowhere else. When the text couldn't be searched for,
 /// the places are those holding any text, and the sentence says they may hold it.
-pub(crate) fn still_holding_note(e: &pdfcraft_engine::RedactionElsewhere) -> Option<String> {
+pub(crate) fn still_holding_note(e: &rpdf_engine::RedactionElsewhere) -> Option<String> {
     let count = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(tl!(one).to_string()),
@@ -358,8 +358,8 @@ pub(crate) fn still_holding_note(e: &pdfcraft_engine::RedactionElsewhere) -> Opt
 /// The sentence telling the user what became of the document's PDF/A or PDF/UA identification
 /// when applying redactions removed the XMP packet that held it (and the redacted text), or
 /// `None` when no such packet was removed.
-pub(crate) fn identification_note(id: &pdfcraft_engine::RedactionIdentification) -> Option<String> {
-    use pdfcraft_engine::RedactionClaim as Claim;
+pub(crate) fn identification_note(id: &rpdf_engine::RedactionIdentification) -> Option<String> {
+    use rpdf_engine::RedactionClaim as Claim;
     let named = |claim: Claim| -> Option<String> {
         match (id.pdfa == claim, id.pdfua == claim) {
             (true, true) => Some(tl!("PDF/A and PDF/UA").to_string()),

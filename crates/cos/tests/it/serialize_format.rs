@@ -1,8 +1,8 @@
 //! `serialize` writes integers, references, hexadecimal strings, octal escapes and `#xx` name
 //! escapes with its own digit loops. They must give the bytes the standard formatter gives.
 
-use pdfcraft_cos::{ObjRef, Object, PdfString, serialize};
 use proptest::prelude::*;
+use rpdf_cos::{ObjRef, Object, PdfString, serialize};
 
 fn bytes_of(o: &Object) -> Vec<u8> {
     let mut v = Vec::new();

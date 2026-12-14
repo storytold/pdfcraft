@@ -327,7 +327,7 @@ fn reach(tool: QuickTool) -> Option<fn(&Annotation) -> bool> {
 pub(crate) fn annotations(info: &DocInfo, map: &PageMap<'_>, tool: QuickTool, allowed: bool) -> Vec<Marked> {
     let Some(pick) = reach(tool) else { return Vec::new() };
     let all = &info.annotations;
-    let primaries = pdfcraft_render::group_primaries(all);
+    let primaries = rpdf_render::group_primaries(all);
     let mut members: HashMap<usize, Vec<&Annotation>> = HashMap::new();
     for (m, primary) in all.iter().zip(&primaries) {
         if let (true, Some(p)) = (m.is_group_member(), primary) {

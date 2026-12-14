@@ -14,8 +14,8 @@ use craft::ui::contract::{Bind, Common, Component, Cx, MeasureCx, PaintUi, Props
 use craft::ui::primitives::{Draw, PaintShape, StrokePlace, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Ui, Vec2, vec2};
-use pdfcraft_engine::{Edit, FieldProps, FormField};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::{Edit, FieldProps, FormField};
+use rpdf_render::DocInfo;
 
 use super::{FieldTool, Gesture, PrepareView, delete_selected_from, place_tab_badge, screen_rect, table_rect, to_user, user_rect};
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
@@ -89,7 +89,7 @@ pub(crate) fn field_press(session: &mut PageSession, form: &[FormField], press: 
 }
 
 /// The widget `key` names, and the page it is on.
-fn widget_of<'f>(form: &'f [FormField], key: &(String, usize)) -> Option<(usize, &'f pdfcraft_engine::FormWidget)> {
+fn widget_of<'f>(form: &'f [FormField], key: &(String, usize)) -> Option<(usize, &'f rpdf_engine::FormWidget)> {
     let w = form.iter().find(|f| f.name == key.0)?.widgets.get(key.1)?;
     Some((w.page?, w))
 }
@@ -441,7 +441,7 @@ impl PrepareOverlay {
             }
             _ => None,
         };
-        let shown = |f: &FormField, wi: usize, w: &pdfcraft_engine::FormWidget| {
+        let shown = |f: &FormField, wi: usize, w: &rpdf_engine::FormWidget| {
             let mut rect = screen_rect(&xf, info, page, w.rect);
             if let Some((key, by)) = &moving
                 && key.0 == f.name

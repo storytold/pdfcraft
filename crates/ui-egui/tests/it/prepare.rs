@@ -9,24 +9,24 @@ use egui::Pos2;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use pdfcraft_ui_egui::field_table_ui::FieldTableDialog;
-use pdfcraft_ui_egui::prepare::FieldPropsDialog;
-use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
+use rpdf_ui_egui::field_table_ui::FieldTableDialog;
+use rpdf_ui_egui::prepare::FieldPropsDialog;
+use rpdf_ui_egui::{QuickTool, RpdfApp};
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     harness_with("form.pdf", include_bytes!("../data/form.pdf").to_vec())
 }
 
-fn harness_with(name: &'static str, bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn harness_with(name: &'static str, bytes: Vec<u8>) -> Harness<'static, RpdfApp> {
     harness_on(crate::control::new_app(), name, bytes)
 }
 
 /// The form fixture in an app whose pickers answer from `files`.
-fn harness_with_files(files: std::sync::Arc<craft::host::ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+fn harness_with_files(files: std::sync::Arc<craft::host::ScriptedFiles>) -> Harness<'static, RpdfApp> {
     harness_on(crate::control::app_with_files(files), "form.pdf", include_bytes!("../data/form.pdf").to_vec())
 }
 
-fn harness_on(app: PdfCraftApp, name: &'static str, bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn harness_on(app: RpdfApp, name: &'static str, bytes: Vec<u8>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -43,13 +43,13 @@ fn harness_on(app: PdfCraftApp, name: &'static str, bytes: Vec<u8>) -> Harness<'
 }
 
 /// A point on page 1 at (x, y) points from its top-left.
-fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, RpdfApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");
     let k = r.width() / 300.0;
     r.min + egui::vec2(x * k, y * k)
 }
 
-fn drag(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
+fn drag(h: &mut Harness<'static, RpdfApp>, a: Pos2, b: Pos2) {
     h.hover_at(a);
     h.run_steps(1);
     h.drag_at(a);
@@ -62,50 +62,50 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
     h.run_steps(4);
 }
 
-fn names(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+fn names(h: &Harness<'static, RpdfApp>) -> Vec<String> {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().map(|f| f.name.clone()).collect()
 }
 
-fn rect_of(h: &Harness<'static, PdfCraftApp>, name: &str) -> [f64; 4] {
+fn rect_of(h: &Harness<'static, RpdfApp>, name: &str) -> [f64; 4] {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().widgets[0].rect
 }
 
 /// Opens Field Properties of widget 0 of `name` through the control key, as a script or the Fields
 /// panel does.
-fn open_props(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn open_props(h: &mut Harness<'static, RpdfApp>, name: &str) {
     h.set_option("dialog", &format!("field-properties:{name}")).unwrap();
     h.run_steps(2);
 }
 
 /// Whether Field Properties is open.
-fn props_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn props_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.state().dialogs.is_open::<FieldPropsDialog>()
 }
 
 /// The values Field Properties holds, as the dialog host reports them to automation.
-fn props(h: &Harness<'static, PdfCraftApp>) -> serde_json::Value {
+fn props(h: &Harness<'static, RpdfApp>) -> serde_json::Value {
     h.state().dialogs.get::<FieldPropsDialog>().and_then(|d| d.json_fields()).expect("Field Properties is open")
 }
 
 /// Whether the text field table's window is open.
-fn table_open(h: &Harness<'static, PdfCraftApp>) -> bool {
+fn table_open(h: &Harness<'static, RpdfApp>) -> bool {
     h.state().dialogs.is_open::<FieldTableDialog>()
 }
 
 /// The values the text field table's window holds, as the dialog host reports them to automation.
-fn table(h: &Harness<'static, PdfCraftApp>) -> serde_json::Value {
+fn table(h: &Harness<'static, RpdfApp>) -> serde_json::Value {
     h.state().dialogs.get::<FieldTableDialog>().and_then(|d| d.json_fields()).expect("the table's window is open")
 }
 
 /// What the text box `label` holds.
-fn text_of(h: &Harness<'static, PdfCraftApp>, label: &str) -> Option<String> {
+fn text_of(h: &Harness<'static, RpdfApp>, label: &str) -> Option<String> {
     h.get_by_role_and_label(Role::TextInput, label).value()
 }
 
 /// Selects all of the text box `label` and types `text` over it.
-fn retype(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
+fn retype(h: &mut Harness<'static, RpdfApp>, label: &str, text: &str) {
     h.get_by_role_and_label(Role::TextInput, label).click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -115,7 +115,7 @@ fn retype(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
 
 /// Opens the list `label` and picks `option`. The open list is the last thing in the tree, so an
 /// option that a row of the dialog also says is still the list's.
-fn pick(h: &mut Harness<'static, PdfCraftApp>, label: &str, option: &str) {
+fn pick(h: &mut Harness<'static, RpdfApp>, label: &str, option: &str) {
     h.get_by_label(label).click();
     h.run_steps(2);
     h.get_all_by_label(option).last().expect("the list offers the option").click();
@@ -123,36 +123,36 @@ fn pick(h: &mut Harness<'static, PdfCraftApp>, label: &str, option: &str) {
 }
 
 /// Clicks the tab `label` of Field Properties.
-fn tab(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn tab(h: &mut Harness<'static, RpdfApp>, label: &str) {
     h.get_by_role_and_label(Role::Tab, label).click();
     h.run_steps(2);
 }
 
 /// The label of the document's next undo step.
-fn undo_label(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+fn undo_label(h: &Harness<'static, RpdfApp>) -> Option<String> {
     h.state().session.get(h.state().views[0].id).unwrap().can_undo().map(str::to_owned)
 }
 
 /// What every notice card the main window shows says first, oldest first: a posted notice's text is
 /// its card's title.
-fn notices(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+fn notices(h: &Harness<'static, RpdfApp>) -> Vec<String> {
     toast::cards(&h.ctx, &WindowKey::main()).iter().map(|card| card.toast.title.as_ref().unwrap_or(&card.toast.message).as_str().to_owned()).collect()
 }
 
 /// The row of the calculation order page for the field `name`, whatever its position and value: the row says the
 /// field's name and value, its number is the row's lead.
-fn order_row<'h>(h: &'h Harness<'static, PdfCraftApp>, name: &str) -> egui_kittest::Node<'h> {
+fn order_row<'h>(h: &'h Harness<'static, RpdfApp>, name: &str) -> egui_kittest::Node<'h> {
     let pattern = format!("{name}: ");
     h.get_by(move |node| node.label().is_some_and(|label| label.starts_with(&pattern)))
 }
 
 /// Whether a card of the calculation order page says `text`, as its heading or one of its lines: a card
 /// with lines is named by its heading and lines together.
-fn card_says(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
+fn card_says(h: &Harness<'static, RpdfApp>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
-fn text_center_near(h: &Harness<'static, PdfCraftApp>, label: &str, expected: Pos2) -> Option<Pos2> {
+fn text_center_near(h: &Harness<'static, RpdfApp>, label: &str, expected: Pos2) -> Option<Pos2> {
     h.output()
         .shapes
         .iter()
@@ -166,7 +166,7 @@ fn text_center_near(h: &Harness<'static, PdfCraftApp>, label: &str, expected: Po
 #[test]
 fn shift_selected_small_widgets_have_blue_tags_and_visible_outlines() {
     use egui::{Color32, Event, Modifiers, PointerButton, Shape, StrokeKind};
-    use pdfcraft_engine::{Edit, NewField, Session};
+    use rpdf_engine::{Edit, NewField, Session};
 
     let mut session = Session::new();
     let bytes = session.create_blank(300.0, 400.0, 1).unwrap();
@@ -284,7 +284,7 @@ fn placing_moving_editing_and_deleting_a_field() {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         assert_eq!(doc.can_undo(), Some("Change field properties"));
-        assert!(doc.form.iter().find(|f| f.name == "email").unwrap().has(pdfcraft_engine::field_flags::REQUIRED));
+        assert!(doc.form.iter().find(|f| f.name == "email").unwrap().has(rpdf_engine::field_flags::REQUIRED));
         assert_eq!(s.views[0].session.prepare.selected.as_ref().map(|s| s.0.as_str()), Some("email"));
     }
     // Delete removes the selected field.
@@ -309,7 +309,7 @@ fn placing_moving_editing_and_deleting_a_field() {
 
 #[test]
 fn format_validate_and_calculate_tabs() {
-    use pdfcraft_engine::form_scripts::{Calculate, Format, Validate};
+    use rpdf_engine::form_scripts::{Calculate, Format, Validate};
     let mut h = harness();
     h.execute("form.prepare");
     h.run_steps(2);
@@ -345,7 +345,7 @@ const REFUSAL: &str = "A script edited here can be at most 256 KiB long; that ch
 const MAX_EDITED_SCRIPT: usize = 256 * 1024;
 
 /// The harness in Prepare Form, with `city`'s calculation set to `js`, a script of its own.
-fn with_calculate_script(js: &str) -> Harness<'static, PdfCraftApp> {
+fn with_calculate_script(js: &str) -> Harness<'static, RpdfApp> {
     let mut h = harness();
     set_calculate_script(&mut h, js);
     h.execute("form.prepare");
@@ -354,39 +354,39 @@ fn with_calculate_script(js: &str) -> Harness<'static, PdfCraftApp> {
 }
 
 /// Sets `city`'s calculate script, as form_set_script does.
-fn set_calculate_script(h: &mut Harness<'static, PdfCraftApp>, js: &str) {
-    let edit = pdfcraft_engine::Edit::SetFieldScript { name: "city".into(), event: "calculate".into(), script: Some(js.into()) };
+fn set_calculate_script(h: &mut Harness<'static, RpdfApp>, js: &str) {
+    let edit = rpdf_engine::Edit::SetFieldScript { name: "city".into(), event: "calculate".into(), script: Some(js.into()) };
     let ctx_h = h.ctx.clone();
     assert!(h.state_mut().apply_edit(&ctx_h, edit));
     h.run_steps(2);
 }
 
 /// Opens Field Properties of `name` on the Calculate tab.
-fn open_calculate(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+fn open_calculate(h: &mut Harness<'static, RpdfApp>, name: &str) {
     open_props(h, name);
     tab(h, "Calculate");
 }
 
 /// Clicks the dialog button `label` (OK or Cancel).
-fn press(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn press(h: &mut Harness<'static, RpdfApp>, label: &str) {
     h.get_by_label(label).click();
     h.run_steps(3);
 }
 
 /// Clicks the Calculate tab's radio `label`.
-fn choose(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+fn choose(h: &mut Harness<'static, RpdfApp>, label: &str) {
     h.get_by_role_and_label(Role::RadioButton, label).click();
     h.run_steps(2);
 }
 
 /// Whether the Calculate tab's radio `label` is selected.
-fn chosen(h: &Harness<'static, PdfCraftApp>, label: &str) -> bool {
+fn chosen(h: &Harness<'static, RpdfApp>, label: &str) -> bool {
     use egui_kittest::kittest::NodeT;
     h.get_by_role_and_label(Role::RadioButton, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 /// `city`'s calculation as the document has it: the recognised one and the script of its own.
-fn city_calculation(h: &Harness<'static, PdfCraftApp>) -> (pdfcraft_engine::form_scripts::Calculate, Option<String>) {
+fn city_calculation(h: &Harness<'static, RpdfApp>) -> (rpdf_engine::form_scripts::Calculate, Option<String>) {
     let s = h.state();
     let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().clone();
     (f.actions.calculate, f.actions.scripts.calculate)
@@ -398,23 +398,23 @@ const NOTATION: &str = "Simplified field notation:";
 const ACTION_SCRIPT: &str = "Script:";
 
 /// What each multi-line box labelled `label` holds.
-fn boxes(h: &Harness<'static, PdfCraftApp>, label: &str) -> Vec<String> {
+fn boxes(h: &Harness<'static, RpdfApp>, label: &str) -> Vec<String> {
     h.query_all_by_role_and_label(Role::MultilineTextInput, label).filter_map(|n| n.value()).collect()
 }
 
 /// What each custom calculation script box on the tab holds.
-fn script_boxes(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+fn script_boxes(h: &Harness<'static, RpdfApp>) -> Vec<String> {
     boxes(h, CUSTOM)
 }
 
 /// The script box's description: what a screen reader says about it besides its text.
-fn script_box_description(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+fn script_box_description(h: &Harness<'static, RpdfApp>) -> Option<String> {
     use egui_kittest::kittest::NodeT;
     h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).accesskit_node().description()
 }
 
 /// Selects everything in the multi-line box labelled `label` and types `text` over it.
-fn retype_box(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
+fn retype_box(h: &mut Harness<'static, RpdfApp>, label: &str, text: &str) {
     h.get_by_role_and_label(Role::MultilineTextInput, label).click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -423,12 +423,12 @@ fn retype_box(h: &mut Harness<'static, PdfCraftApp>, label: &str, text: &str) {
 }
 
 /// Selects everything in the custom calculation script box and types `text` over it.
-fn retype_script(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+fn retype_script(h: &mut Harness<'static, RpdfApp>, text: &str) {
     retype_box(h, CUSTOM, text);
 }
 
 /// Pastes `text` into the script box where its cursor is.
-fn paste_script(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+fn paste_script(h: &mut Harness<'static, RpdfApp>, text: &str) {
     h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).click();
     h.run_steps(1);
     h.event(egui::Event::Paste(text.into()));
@@ -454,7 +454,7 @@ fn the_calculate_tab_shows_a_custom_calculation_script() {
     let undo = undo_label(&h);
     press(&mut h, "OK");
     assert_eq!(undo_label(&h), undo, "an untouched tab changes nothing");
-    assert_eq!(city_calculation(&h), (pdfcraft_engine::form_scripts::Calculate::None, Some(js.to_owned())));
+    assert_eq!(city_calculation(&h), (rpdf_engine::form_scripts::Calculate::None, Some(js.to_owned())));
 }
 
 /// Only a script that is no sum or notation opens as a custom script: a sum stays a sum, and a
@@ -476,7 +476,7 @@ fn a_sum_or_no_calculation_does_not_open_as_a_custom_script() {
 /// An edited custom script is written as typed, and "Value is not calculated" removes it.
 #[test]
 fn an_edited_custom_script_is_written_and_no_calculation_removes_it() {
-    use pdfcraft_engine::form_scripts::Calculate;
+    use rpdf_engine::form_scripts::Calculate;
     let mut h = with_calculate_script("event.value = 1;");
     open_calculate(&mut h, "city");
     let edited = "event.value = this.getField(\"name\").value; // città";
@@ -496,11 +496,11 @@ fn an_edited_custom_script_is_written_and_no_calculation_removes_it() {
 /// is taken.
 #[test]
 fn an_edit_past_256_kib_is_refused_and_the_next_edit_is_taken() {
-    use pdfcraft_engine::form_scripts::Calculate;
+    use rpdf_engine::form_scripts::Calculate;
     let js = "event.value = 1;";
     let mut h = with_calculate_script(js);
     open_calculate(&mut h, "city");
-    let refused = |h: &Harness<'static, PdfCraftApp>| (h.query_by_label(REFUSAL).is_some(), script_box_description(h));
+    let refused = |h: &Harness<'static, RpdfApp>| (h.query_by_label(REFUSAL).is_some(), script_box_description(h));
     assert_eq!(refused(&h), (false, None));
     // 100 Ki euro signs are 300 KiB: fewer characters than the limit, more bytes.
     for paste in ["x".repeat(300 * 1024), "€".repeat(100 * 1024)] {
@@ -527,7 +527,7 @@ fn an_edit_past_256_kib_is_refused_and_the_next_edit_is_taken() {
 /// choosing Custom again brings back the field's own script, not an edit that was left.
 #[test]
 fn a_refusal_is_forgotten_on_another_choice_or_reopening() {
-    use pdfcraft_engine::form_scripts::Calculate;
+    use rpdf_engine::form_scripts::Calculate;
     let js = "event.value = 1;";
     let mut h = with_calculate_script(js);
     open_calculate(&mut h, "city");
@@ -553,7 +553,7 @@ fn a_refusal_is_forgotten_on_another_choice_or_reopening() {
 /// inside one), says why, and OK keeps the whole script.
 #[test]
 fn a_script_past_256_kib_shows_its_start_and_is_kept() {
-    use pdfcraft_engine::form_scripts::Calculate;
+    use rpdf_engine::form_scripts::Calculate;
     // 18 + 3 × 100 Ki + 2 bytes: 256 KiB falls inside a euro sign.
     let long = format!("event.value = 1;/*{}*/", "€".repeat(100 * 1024));
     let mut h = with_calculate_script(&long);
@@ -577,11 +577,11 @@ fn a_script_past_256_kib_shows_its_start_and_is_kept() {
 /// step, and says how many changed.
 #[test]
 fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
-    use pdfcraft_engine::form_scripts::Calculate;
+    use rpdf_engine::form_scripts::Calculate;
     let mut h = harness();
     h.execute("form.prepare");
     h.run_steps(2);
-    let rename = |h: &mut Harness<'static, PdfCraftApp>, from: &str, to: &str| {
+    let rename = |h: &mut Harness<'static, RpdfApp>, from: &str, to: &str| {
         open_props(h, from);
         retype(h, "Name:", to);
         h.get_by_label("OK").click();
@@ -592,7 +592,7 @@ fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
     retype_box(&mut h, NOTATION, "name * 2");
     h.get_by_label("OK").click();
     h.run_steps(3);
-    let calculation = |h: &Harness<'static, PdfCraftApp>| {
+    let calculation = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().actions.calculate.clone()
     };
@@ -620,7 +620,7 @@ fn renaming_a_field_says_how_many_calculations_now_use_the_new_name() {
 
 #[test]
 fn appearance_tab_restyles_the_field() {
-    use pdfcraft_engine::{BorderStyle, FieldFont};
+    use rpdf_engine::{BorderStyle, FieldFont};
     let mut h = harness();
     h.execute("form.prepare");
     h.run_steps(2);
@@ -664,7 +664,7 @@ fn appearance_tab_keeps_auto_font_size() {
     h.run_steps(2);
     open_props(&mut h, "city");
     tab(&mut h, "Appearance");
-    let size = |h: &Harness<'static, PdfCraftApp>| props(h)["font_size"].as_f64().expect("a font size");
+    let size = |h: &Harness<'static, RpdfApp>| props(h)["font_size"].as_f64().expect("a font size");
     if size(&h) == 0.0 {
         // Already Auto: turn it off so that choosing Auto is a change.
         h.get_by_label("Auto").click();
@@ -680,7 +680,7 @@ fn appearance_tab_keeps_auto_font_size() {
 fn position_tab_rotates_a_field() {
     let mut h = harness();
     open_props(&mut h, "city");
-    let widget = |h: &Harness<'static, PdfCraftApp>| {
+    let widget = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap();
         f.widgets[0].clone()
@@ -706,17 +706,12 @@ fn position_tab_rotates_a_field() {
 #[test]
 fn options_tab_sets_the_check_box_style() {
     // #94: Check Box Style on the Options tab.
-    use pdfcraft_engine::CheckStyle;
+    use rpdf_engine::CheckStyle;
     let mut h = harness();
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(
         &ctx_h,
-        pdfcraft_engine::Edit::AddField {
-            page: 0,
-            rect: [40.0, 300.0, 56.0, 316.0],
-            kind: pdfcraft_engine::NewField::CheckBox,
-            name: Some("agree".into()),
-        },
+        rpdf_engine::Edit::AddField { page: 0, rect: [40.0, 300.0, 56.0, 316.0], kind: rpdf_engine::NewField::CheckBox, name: Some("agree".into()) },
     );
     open_props(&mut h, "agree");
     tab(&mut h, "Options");
@@ -730,7 +725,7 @@ fn options_tab_sets_the_check_box_style() {
 
 #[test]
 fn button_label_is_editable_without_renaming_the_field() {
-    use pdfcraft_engine::{Edit, NewField};
+    use rpdf_engine::{Edit, NewField};
     let mut h = harness();
     // The byte comparisons below must not vary with the save's /ModDate.
     let session = &mut h.state_mut().session;
@@ -758,7 +753,7 @@ fn button_label_is_editable_without_renaming_the_field() {
     let id = app.views[0].id;
     let field = app.session.get(id).unwrap().form.iter().find(|f| f.name == "clear_button").unwrap();
     let bytes = app.session.save_bytes(id).unwrap();
-    let doc = pdfcraft_cos::Document::open(bytes).unwrap();
+    let doc = rpdf_cos::Document::open(bytes).unwrap();
     let widget = doc.get(field.widgets[0].obj);
     let mk = doc.resolve(widget.as_dict().unwrap().get(b"MK").unwrap());
     assert_eq!(doc.resolve(mk.as_dict().unwrap().get(b"CA").unwrap()).as_string().unwrap().to_text(), "Clear Form");
@@ -788,7 +783,7 @@ fn button_label_is_editable_without_renaming_the_field() {
 /// Option actions stay available without having to hover a row first.
 #[test]
 fn choice_option_actions_are_available_without_hover() {
-    use pdfcraft_engine::{Edit, NewField};
+    use rpdf_engine::{Edit, NewField};
     let mut h = harness();
     let ctx = h.ctx.clone();
     h.state_mut().apply_edit(
@@ -816,12 +811,12 @@ fn choice_option_actions_are_available_without_hover() {
 /// value and flags, and write it to the file.
 #[test]
 fn dropdown_alignment_is_editable_and_preserved() {
-    choice_alignment(pdfcraft_engine::NewField::Combo { options: vec!["One".into(), "Two".into()], editable: false }, "Center", 1);
-    choice_alignment(pdfcraft_engine::NewField::List { options: vec!["One".into(), "Two".into()], multi: true }, "Left", 0);
+    choice_alignment(rpdf_engine::NewField::Combo { options: vec!["One".into(), "Two".into()], editable: false }, "Center", 1);
+    choice_alignment(rpdf_engine::NewField::List { options: vec!["One".into(), "Two".into()], multi: true }, "Left", 0);
 }
 
-fn choice_alignment(kind: pdfcraft_engine::NewField, label: &str, quadding: i64) {
-    use pdfcraft_engine::{Edit, FieldProps, FieldValue};
+fn choice_alignment(kind: rpdf_engine::NewField, label: &str, quadding: i64) {
+    use rpdf_engine::{Edit, FieldProps, FieldValue};
     let mut h = harness();
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(&ctx_h, Edit::AddField { page: 0, rect: [40.0, 260.0, 240.0, 310.0], kind, name: Some("aligned_choice".into()) });
@@ -831,7 +826,7 @@ fn choice_alignment(kind: pdfcraft_engine::NewField, label: &str, quadding: i64)
     );
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(&ctx_h, Edit::SetFieldValue { name: "aligned_choice".into(), value: FieldValue::Choice(vec!["Two".into()]) });
-    let field = |h: &Harness<'static, PdfCraftApp>| {
+    let field = |h: &Harness<'static, RpdfApp>| {
         let app = h.state();
         app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == "aligned_choice").unwrap().clone()
     };
@@ -862,7 +857,7 @@ fn choice_alignment(kind: pdfcraft_engine::NewField, label: &str, quadding: i64)
     let id = app.views[0].id;
     assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Change field properties"));
     let bytes = app.session.save_bytes(id).unwrap();
-    let mut reopened = pdfcraft_engine::Session::new();
+    let mut reopened = rpdf_engine::Session::new();
     let reopened_id = reopened.open("saved.pdf", None, bytes, None).unwrap();
     assert_eq!(reopened.get(reopened_id).unwrap().form.iter().find(|f| f.name == "aligned_choice").unwrap().quadding, quadding);
     h.execute("edit.undo");
@@ -875,7 +870,7 @@ fn choice_alignment(kind: pdfcraft_engine::NewField, label: &str, quadding: i64)
 
 #[test]
 fn options_tab_sets_flags_alignment_and_defaults() {
-    use pdfcraft_engine::field_flags as ff;
+    use rpdf_engine::field_flags as ff;
     let mut h = harness();
     open_props(&mut h, "city");
     tab(&mut h, "Options");
@@ -899,7 +894,7 @@ fn the_fields_panel_orders_tabs_manually() {
     h.execute("form.prepare");
     h.set_option("panel", "fields").unwrap();
     h.run_steps(3);
-    let order = |h: &Harness<'static, PdfCraftApp>| -> Vec<String> {
+    let order = |h: &Harness<'static, RpdfApp>| -> Vec<String> {
         let s = h.state();
         let form = &s.session.get(s.views[0].id).unwrap().form;
         let mut v: Vec<(usize, String)> = form.iter().filter_map(|f| f.widgets.iter().map(|w| w.tab).min().map(|t| (t, f.name.clone()))).collect();
@@ -927,12 +922,12 @@ fn tab_numbers_follow_fill_order_without_dirtying_the_document() {
     let (order, rects, undo) = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
-        let order = pdfcraft_ui_egui::forms_ui::tab_order(&doc.form, &doc.info);
+        let order = rpdf_ui_egui::forms_ui::tab_order(&doc.form, &doc.info);
         let rects = order
             .iter()
             .map(|(fi, wi)| {
                 let field = doc.form.get(*fi).expect("the traversal field exists");
-                pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, field, *wi).unwrap()
+                rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, field, *wi).unwrap()
             })
             .collect::<Vec<_>>();
         (order, rects, doc.can_undo())
@@ -978,10 +973,10 @@ fn tab_badge_tracks_its_widget_during_a_drag() {
     let (name, widget, rect) = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
-        let order = pdfcraft_ui_egui::forms_ui::tab_order(&doc.form, &doc.info);
+        let order = rpdf_ui_egui::forms_ui::tab_order(&doc.form, &doc.info);
         let (fi, wi) = *order.first().expect("the form has a fillable widget");
         let field = doc.form.get(fi).expect("the first fillable field exists");
-        (field.name.clone(), wi, pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, field, wi).unwrap())
+        (field.name.clone(), wi, rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, field, wi).unwrap())
     };
     let start = rect.center();
     let badge_before = text_center_near(&h, "1", rect.min + egui::vec2(10.0, 10.0)).expect("the first badge is painted");
@@ -1013,14 +1008,14 @@ fn tab_badge_tracks_its_widget_during_a_drag() {
 fn duplicating_a_field_onto_every_page() {
     let mut h = harness();
     let ctx_h = h.ctx.clone();
-    h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 300.0, height: 400.0 });
+    h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::InsertBlankPage { at: 1, width: 300.0, height: 400.0 });
     h.execute("form.prepare");
     h.run_steps(3);
     let (n, p) = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let f = doc.form.iter().find(|f| f.name == "city").unwrap();
-        (doc.info.pages.len(), pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center())
+        (doc.info.pages.len(), rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center())
     };
     assert!(n >= 2, "the fixture has {n} pages");
     h.hover_at(p);
@@ -1046,7 +1041,7 @@ fn duplicating_a_field_onto_every_page() {
 /// border) is repeated, and every copy looks and behaves as the day does.
 #[test]
 fn copying_a_field_into_a_grid_from_its_context_menu() {
-    use pdfcraft_engine::{Edit, FieldLookPatch, FieldProps};
+    use rpdf_engine::{Edit, FieldLookPatch, FieldProps};
     let mut h = harness();
     let bare = FieldLookPatch { fill: Some(None), border: Some(None), width: Some(0.0), ..Default::default() };
     let props = FieldProps { multiline: Some(true), appearance: Some(bare), ..Default::default() };
@@ -1059,7 +1054,7 @@ fn copying_a_field_into_a_grid_from_its_context_menu() {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let f = doc.form.iter().find(|f| f.name == "city").unwrap();
-        let on_screen = pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen");
+        let on_screen = rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen");
         ((f.flags, doc.field_look("city").unwrap()), on_screen.center())
     };
     h.hover_at(p);
@@ -1098,23 +1093,23 @@ fn copying_a_field_into_a_grid_from_its_context_menu() {
 
 #[test]
 fn aligning_distributing_and_sizing_several_fields() {
-    use pdfcraft_ui_egui::prepare::{Arrange, arrange};
+    use rpdf_ui_egui::prepare::{Arrange, arrange};
     let mut h = harness();
     for (name, x, y, w) in [("a", 20.0, 300.0, 60.0), ("b", 120.0, 280.0, 80.0), ("c", 260.0, 260.0, 30.0)] {
         let ctx_h = h.ctx.clone();
         h.state_mut().apply_edit(
             &ctx_h,
-            pdfcraft_engine::Edit::AddField {
+            rpdf_engine::Edit::AddField {
                 page: 0,
                 rect: [x, y, x + w, y + 20.0],
-                kind: pdfcraft_engine::NewField::Text { multiline: false },
+                kind: rpdf_engine::NewField::Text { multiline: false },
                 name: Some(name.into()),
             },
         );
     }
     h.run_steps(2);
-    let form = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().form.as_ref().clone();
-    let rect = |h: &Harness<'static, PdfCraftApp>, n: &str| form(h).iter().find(|f| f.name == n).unwrap().widgets[0].rect;
+    let form = |h: &Harness<'static, RpdfApp>| h.state().session.get(h.state().views[0].id).unwrap().form.as_ref().clone();
+    let rect = |h: &Harness<'static, RpdfApp>, n: &str| form(h).iter().find(|f| f.name == n).unwrap().widgets[0].rect;
     let a = ("a".to_string(), 0);
     let others = vec![("b".to_string(), 0), ("c".to_string(), 0)];
     // Align tops with a.
@@ -1145,10 +1140,10 @@ fn deleting_several_selected_fields_and_detecting_fields_from_the_panel() {
         let ctx_h = h.ctx.clone();
         h.state_mut().apply_edit(
             &ctx_h,
-            pdfcraft_engine::Edit::AddField {
+            rpdf_engine::Edit::AddField {
                 page: 0,
                 rect: [x, 300.0, x + 60.0, 320.0],
-                kind: pdfcraft_engine::NewField::Text { multiline: false },
+                kind: rpdf_engine::NewField::Text { multiline: false },
                 name: Some(name.into()),
             },
         );
@@ -1190,7 +1185,7 @@ fn preview_fills_the_form_and_locked_fields_keep_their_properties() {
     h.run_steps(1);
     h.get_by_label("OK").click();
     h.run_steps(3);
-    let locked = |h: &Harness<'static, PdfCraftApp>| {
+    let locked = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().locked()
     };
@@ -1207,7 +1202,7 @@ fn preview_fills_the_form_and_locked_fields_keep_their_properties() {
 #[test]
 fn image_fields_take_a_picture_when_clicked() {
     // A picture to choose: the picker answers with it.
-    let path = std::env::temp_dir().join(format!("pdfcraft-image-field-{}.png", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rpdf-image-field-{}.png", std::process::id()));
     image::RgbImage::from_pixel(8, 4, image::Rgb([200, 30, 30])).save(&path).unwrap();
     let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path])]));
     let mut h = harness_with_files(files);
@@ -1232,7 +1227,7 @@ fn image_fields_take_a_picture_when_clicked() {
 
 /// Adds an action on the Actions tab: picks its trigger and kind, types its script or value, and
 /// presses Add.
-fn add_action(h: &mut Harness<'static, PdfCraftApp>, trigger: &str, kind: &str, text: &str) {
+fn add_action(h: &mut Harness<'static, RpdfApp>, trigger: &str, kind: &str, text: &str) {
     pick(h, "Select Trigger:", trigger);
     pick(h, "Select Action:", kind);
     if kind == "Run a JavaScript" {
@@ -1246,7 +1241,7 @@ fn add_action(h: &mut Harness<'static, PdfCraftApp>, trigger: &str, kind: &str, 
 
 #[test]
 fn actions_tab_adds_and_removes_actions() {
-    use pdfcraft_engine::{FieldAction, FieldTrigger};
+    use rpdf_engine::{FieldAction, FieldTrigger};
     let mut h = harness();
     h.execute("form.prepare");
     h.run_steps(2);
@@ -1272,16 +1267,16 @@ fn actions_tab_adds_and_removes_actions() {
 
 #[test]
 fn actions_tab_edits_the_script_of_an_existing_action() {
-    use pdfcraft_engine::{FieldAction, FieldTrigger};
+    use rpdf_engine::{FieldAction, FieldTrigger};
     let mut h = harness();
     h.execute("form.prepare");
     h.run_steps(2);
     let script = "if (event.value > 10) {\n  app.alert('Too many');\n}";
-    let actions = |h: &Harness<'static, PdfCraftApp>| {
+    let actions = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().field_actions("city")
     };
-    let open = |h: &mut Harness<'static, PdfCraftApp>| {
+    let open = |h: &mut Harness<'static, RpdfApp>| {
         open_props(h, "city");
         tab(h, "Actions");
     };
@@ -1382,7 +1377,7 @@ fn a_radio_button_joining_a_group_by_name_stays_selected() {
     let mut h = harness_with("radios.pdf", two_radio_groups_fixture());
     h.execute("form.prepare");
     h.run_steps(2);
-    let rects = |h: &Harness<'static, PdfCraftApp>| {
+    let rects = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         let form = &s.session.get(s.views[0].id).unwrap().form;
         form.iter().flat_map(|f| f.widgets.iter().map(|w| w.rect)).collect::<Vec<_>>()
@@ -1417,7 +1412,7 @@ fn actions_tab_shows_a_chain_and_keeps_it_when_the_first_action_is_replaced() {
     let mut h = harness_with("chain.pdf", chained_action_fixture());
     h.execute("form.prepare");
     h.run_steps(2);
-    let open = |h: &mut Harness<'static, PdfCraftApp>| {
+    let open = |h: &mut Harness<'static, RpdfApp>| {
         open_props(h, "go");
         tab(h, "Actions");
     };
@@ -1443,7 +1438,7 @@ fn actions_tab_shows_a_chain_and_keeps_it_when_the_first_action_is_replaced() {
 
 /// Text field table: pick the tool and drag out an area in the empty lower part of page 1, 200 by
 /// 120 points from (40, 240) as displayed. The table's window opens for it.
-fn draw_table(h: &mut Harness<'static, PdfCraftApp>) {
+fn draw_table(h: &mut Harness<'static, RpdfApp>) {
     assert!(h.execute("form.add.text_table"));
     h.run_steps(2);
     let (a, b) = (at(h, 40.0, 240.0), at(h, 240.0, 360.0));
@@ -1459,7 +1454,7 @@ fn a_text_field_table_is_drawn_set_up_and_added_in_one_step() {
     assert_eq!(h.state().quick_tool, QuickTool::Select, "back to Select once the area is drawn");
     // The table starts with four rows and one column: two rows fewer and one column more, by the
     // number fields' arrows.
-    let step = |h: &mut Harness<'static, PdfCraftApp>, label: &str, key: egui::Key, times: usize| {
+    let step = |h: &mut Harness<'static, RpdfApp>, label: &str, key: egui::Key, times: usize| {
         h.get_by_role_and_label(Role::SpinButton, label).focus();
         h.run_steps(1);
         for _ in 0..times {
@@ -1539,7 +1534,7 @@ fn enter_in_a_number_field_does_not_add_the_table() {
 #[test]
 fn the_table_window_closes_when_its_document_is_left() {
     let mut h = harness();
-    let blank = pdfcraft_engine::Session::new().create_blank(300.0, 400.0, 1).unwrap().to_vec();
+    let blank = rpdf_engine::Session::new().create_blank(300.0, 400.0, 1).unwrap().to_vec();
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "other.pdf", None, blank).unwrap();
     h.state_mut().active = Some(0);
@@ -1597,7 +1592,7 @@ fn the_table_window_closes_when_the_document_changes_under_it() {
     let before = names(&h);
     draw_table(&mut h);
     let ctx_h = h.ctx.clone();
-    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    assert!(h.state_mut().apply_edit(&ctx_h, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
     h.run_steps(2);
     assert!(!table_open(&h), "closed by the rotation");
     assert_eq!(names(&h), before, "nothing added");
@@ -1696,8 +1691,8 @@ fn the_calculation_order_is_a_page_of_prepare_a_form() {
 #[test]
 fn the_calculation_order_is_moved_dragged_and_fixed() {
     use egui::{Key, Modifiers};
-    use pdfcraft_engine::form_scripts::{CalcOp, Calculate, Format};
-    use pdfcraft_engine::{Edit, FieldProps, FieldValue, NewField};
+    use rpdf_engine::form_scripts::{CalcOp, Calculate, Format};
+    use rpdf_engine::{Edit, FieldProps, FieldValue, NewField};
     let mut h = harness();
     for (i, name) in ["qty", "sub", "total", "other"].into_iter().enumerate() {
         let y = 200.0 + 30.0 * i as f64;
@@ -1728,7 +1723,7 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
     h.run_steps(3);
     h.get_by_label("Calculation order").click();
     h.run_steps(3);
-    let order = |h: &Harness<'static, PdfCraftApp>| -> Vec<String> {
+    let order = |h: &Harness<'static, RpdfApp>| -> Vec<String> {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().calculation_order().fields.into_iter().map(|f| f.name).collect()
     };
@@ -1796,8 +1791,8 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
 /// link opens the first one's formula.
 #[test]
 fn a_loop_has_its_own_card_that_opens_the_formula() {
-    use pdfcraft_engine::form_scripts::Calculate;
-    use pdfcraft_engine::{Edit, FieldProps, NewField};
+    use rpdf_engine::form_scripts::Calculate;
+    use rpdf_engine::{Edit, FieldProps, NewField};
     let mut h = harness();
     for (i, (name, formula)) in [("a", "b + 1"), ("b", "a + 1")].into_iter().enumerate() {
         let y = 200.0 + 30.0 * i as f64;
@@ -1823,30 +1818,30 @@ fn a_loop_has_its_own_card_that_opens_the_formula() {
 }
 
 /// A radio group `shirt` of three buttons, S, M and L, with L chosen, while preparing the form.
-fn radio_group_harness() -> Harness<'static, PdfCraftApp> {
+fn radio_group_harness() -> Harness<'static, RpdfApp> {
     let mut h = harness();
     for (x, export) in [(20.0, "S"), (60.0, "M"), (100.0, "L")] {
         let ctx_h = h.ctx.clone();
         h.state_mut().apply_edit(
             &ctx_h,
-            pdfcraft_engine::Edit::AddField {
+            rpdf_engine::Edit::AddField {
                 page: 0,
                 rect: [x, 300.0, x + 14.0, 314.0],
-                kind: pdfcraft_engine::NewField::Radio { group: Some("shirt".into()), export: export.into() },
+                kind: rpdf_engine::NewField::Radio { group: Some("shirt".into()), export: export.into() },
                 name: Some("shirt".into()),
             },
         );
     }
     h.state_mut().apply_edit(
         &egui::Context::default(),
-        pdfcraft_engine::Edit::SetFieldValue { name: "shirt".into(), value: pdfcraft_engine::FieldValue::Radio(Some("L".into())) },
+        rpdf_engine::Edit::SetFieldValue { name: "shirt".into(), value: rpdf_engine::FieldValue::Radio(Some("L".into())) },
     );
     assert!(h.execute("form.prepare"));
     h.run_steps(3);
     h
 }
 
-fn buttons(h: &Harness<'static, PdfCraftApp>) -> (Vec<String>, Vec<String>) {
+fn buttons(h: &Harness<'static, RpdfApp>) -> (Vec<String>, Vec<String>) {
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     let f = doc.form.iter().find(|f| f.name == "shirt").expect("the group is still there");
@@ -1862,7 +1857,7 @@ fn deleting_one_radio_button_keeps_the_rest_of_its_group() {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
         let f = doc.form.iter().find(|f| f.name == "shirt").unwrap();
-        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 1).expect("on screen").center()
+        rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 1).expect("on screen").center()
     };
     h.hover_at(p);
     h.run_steps(1);
@@ -1967,8 +1962,8 @@ fn fields_sharing_a_name_each_show_their_own_formula() {
 /// is fixed, OK applies it and closes.
 #[test]
 fn a_notation_that_cannot_be_stored_keeps_field_properties_open() {
-    use pdfcraft_engine::form_scripts::Calculate;
-    use pdfcraft_engine::{Edit, FieldProps, NewField};
+    use rpdf_engine::form_scripts::Calculate;
+    use rpdf_engine::{Edit, FieldProps, NewField};
     let mut h = harness();
     for (i, name) in ["qty", "sub"].into_iter().enumerate() {
         let y = 200.0 + 30.0 * i as f64;
@@ -1979,7 +1974,7 @@ fn a_notation_that_cannot_be_stored_keeps_field_properties_open() {
     let props = Box::new(FieldProps { calculate: Some(Calculate::Notation("qty * 2".into())), ..Default::default() });
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(&ctx_h, Edit::SetFieldProps { name: "sub".into(), props });
-    let formula = |h: &Harness<'static, PdfCraftApp>| {
+    let formula = |h: &Harness<'static, RpdfApp>| {
         let s = h.state();
         s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "sub").unwrap().actions.calculate.clone()
     };
@@ -2008,8 +2003,8 @@ fn a_notation_that_cannot_be_stored_keeps_field_properties_open() {
 /// builds the names it reads gets a note.
 #[test]
 fn a_formula_reading_a_missing_field_has_its_own_card() {
-    use pdfcraft_engine::form_scripts::Calculate;
-    use pdfcraft_engine::{Edit, FieldProps, NewField};
+    use rpdf_engine::form_scripts::Calculate;
+    use rpdf_engine::{Edit, FieldProps, NewField};
     let mut h = harness();
     for (i, name) in ["qty", "discount", "sub", "rows"].into_iter().enumerate() {
         let y = 200.0 + 30.0 * i as f64;
@@ -2086,11 +2081,11 @@ fn button_export_properties_apply_cancel_and_undo() {
 }
 
 /// The screen rectangle of widget 0 of field `name` on the first view.
-fn field_rect(h: &Harness<'static, PdfCraftApp>, name: &str) -> egui::Rect {
+fn field_rect(h: &Harness<'static, RpdfApp>, name: &str) -> egui::Rect {
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
     let f = doc.form.iter().find(|f| f.name == name).unwrap();
-    pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen")
+    rpdf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen")
 }
 
 /// A right-click while a field is dragged leaves the dragged field selected, so the drag moves it
@@ -2169,13 +2164,13 @@ fn with_prepare_open_a_double_click_on_a_field_leaves_the_polygon_unfinished() {
 
 /// The form fixture with a check box `consent` (checked) and a drop-down `shade` (green) added,
 /// preparing the form, on a clipboard the test reads.
-fn copy_paste_harness() -> (Harness<'static, PdfCraftApp>, crate::support::RecordingClipboard, Vec<String>) {
+fn copy_paste_harness() -> (Harness<'static, RpdfApp>, crate::support::RecordingClipboard, Vec<String>) {
     copy_paste_harness_turned(0)
 }
 
 /// [`copy_paste_harness`] with page 1 turned by `degrees`.
-fn copy_paste_harness_turned(degrees: i64) -> (Harness<'static, PdfCraftApp>, crate::support::RecordingClipboard, Vec<String>) {
-    use pdfcraft_engine::{Edit, FieldValue, NewField, Session};
+fn copy_paste_harness_turned(degrees: i64) -> (Harness<'static, RpdfApp>, crate::support::RecordingClipboard, Vec<String>) {
+    use rpdf_engine::{Edit, FieldValue, NewField, Session};
     let mut session = Session::new();
     let id = session.open("form.pdf", None, std::sync::Arc::new(include_bytes!("../data/form.pdf").to_vec()), None).unwrap();
     let shade = NewField::Combo { options: vec!["red".to_string(), "green".to_string()], editable: false };
@@ -2200,7 +2195,7 @@ fn copy_paste_harness_turned(degrees: i64) -> (Harness<'static, PdfCraftApp>, cr
 }
 
 /// Selects `consent` and `shade` and copies them with the Copy key.
-fn copy_two_fields(h: &mut Harness<'static, PdfCraftApp>) {
+fn copy_two_fields(h: &mut Harness<'static, RpdfApp>) {
     {
         let p = &mut h.state_mut().views[0].session.prepare;
         p.selected = Some(("consent".into(), 0));
@@ -2212,7 +2207,7 @@ fn copy_two_fields(h: &mut Harness<'static, PdfCraftApp>) {
 
 #[test]
 fn copying_and_pasting_the_selected_fields() {
-    use pdfcraft_engine::{Edit, FieldValue};
+    use rpdf_engine::{Edit, FieldValue};
     let (mut h, clipboard, before) = copy_paste_harness();
     copy_two_fields(&mut h);
     assert_eq!(clipboard.copied().as_deref(), Some("consent\nshade"), "Copy puts the field names on the clipboard");
@@ -2297,14 +2292,14 @@ fn a_paste_in_a_turned_view_moves_right_and_down_as_shown() {
 /// itself, not as the button that took its place in the list.
 #[test]
 fn a_paste_after_a_widget_is_deleted_copies_the_same_button() {
-    use pdfcraft_engine::{Edit, NewField};
+    use rpdf_engine::{Edit, NewField};
     let (mut h, _clipboard, _) = copy_paste_harness();
     let ctx = h.ctx.clone();
     for (x, export) in [(220.0, "a"), (260.0, "b"), (300.0, "c")] {
         let kind = NewField::Radio { group: Some("cup".into()), export: export.into() };
         assert!(h.state_mut().apply_edit(&ctx, Edit::AddField { page: 0, rect: [x, 280.0, x + 20.0, 300.0], kind, name: Some("cup".into()) }));
     }
-    let exports = |h: &Harness<'static, PdfCraftApp>, name: &str| -> Vec<String> {
+    let exports = |h: &Harness<'static, RpdfApp>, name: &str| -> Vec<String> {
         let s = h.state();
         let f = s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == name).cloned().unwrap();
         f.widgets.iter().filter_map(|w| w.on_state.clone()).collect()

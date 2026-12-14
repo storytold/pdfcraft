@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 use crate::support;
 use crate::support::AppHarness as _;
 
 /// A harness whose jobs wait until the test steps them, with a document open and the answer to Reduce's "where to save" given.
-fn held() -> (Arc<ManualJobs>, Harness<'static, PdfCraftApp>) {
+fn held() -> (Arc<ManualJobs>, Harness<'static, RpdfApp>) {
     let jobs = Arc::new(ManualJobs::new());
     let queue = jobs.clone();
-    let out = std::env::temp_dir().join(format!("pdfcraft-optimize-held-{}.pdf", std::process::id()));
+    let out = std::env::temp_dir().join(format!("rpdf-optimize-held-{}.pdf", std::process::id()));
     // Every Reduce asks once where to save: each ask is answered with `out`.
     let files = Arc::new(ScriptedFiles::answering((0..4).map(|_| Picked::Paths(vec![out.clone()]))));
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {

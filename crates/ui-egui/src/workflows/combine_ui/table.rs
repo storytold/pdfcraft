@@ -14,7 +14,7 @@ use craft::ui::text::TextField;
 // PLAN: assumed `CombineKey::{File(u64), Page(u64, usize)}` in `files` (pdf-workflows-w5)
 use super::files::{CombineFile, CombineKey, Lock, RowAction, SortKey};
 use super::parts::utc_stamp;
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 const NAME: ColumnKey = ColumnKey::new("name");
 const PAGES: ColumnKey = ColumnKey::new("pages");
@@ -108,7 +108,7 @@ struct RowData {
     locked: Option<Lock>,
 }
 
-fn row_data(app: &mut PdfCraftApp, checks: &[Result<usize, String>]) -> Vec<RowData> {
+fn row_data(app: &mut RpdfApp, checks: &[Result<usize, String>]) -> Vec<RowData> {
     let conflicts = app.combine_conflicts.per_file.clone();
     let twice = app.combine_tab.duplicate_warnings(&app.combine_draft);
     let now = crate::platform::wall_time();
@@ -204,7 +204,7 @@ fn drop_at(ids: &[u64], moved: &ReorderMove<CombineKey>) -> Option<(u64, usize)>
 }
 
 /// The file table; what it reports as a row action.
-pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowAction> {
+pub(super) fn table(app: &mut RpdfApp, ui: &mut egui::Ui) -> Option<RowAction> {
     let checks: Vec<Result<usize, String>> = app.combine_draft.iter_mut().map(CombineFile::selection).collect();
     let rows = row_data(app, &checks);
     let ids: Vec<u64> = app.combine_draft.iter().map(|f| f.id).collect();

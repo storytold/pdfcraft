@@ -10,10 +10,10 @@ use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPoint
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::contract::Show as _;
 use craft::ui::primitives::Draw;
-use pdfcraft_render::{RenderConfig, RenderRequest, RequestKind, Tile};
+use rpdf_render::{RenderConfig, RenderRequest, RequestKind, Tile};
 
 use super::page_box_drag::{PageBoxDrag, page_under};
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 use crate::canvas::PageXform;
 
 /// What was chosen in the menu under a copied area.
@@ -124,7 +124,7 @@ pub(crate) fn area_bar(
     choice
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Finish a Snapshot drag: copy the area `view_rect` of `page`.
     pub(crate) fn finish_marquee(&mut self, ctx: &egui::Context, index: usize, done: (usize, [f32; 4])) {
         let (page, view_rect) = done;
@@ -149,7 +149,7 @@ impl PdfCraftApp {
         let page = view.view.current;
         let doc = self.session.get(view.id).ok_or("no document")?;
         let config = RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..RenderConfig::default() };
-        let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
+        let mut r = rpdf_render::PageRenderer::new(doc.bytes.clone(), config);
         // About 800 px along the longer side is plenty to find the margins.
         let size = doc.info.pages.get(page).map_or(792.0, |p| p.width.max(p.height));
         let out =
@@ -206,8 +206,8 @@ impl PdfCraftApp {
     pub(crate) fn save_snapshot_image(&mut self, ctx: &egui::Context, index: usize, page: usize, view_rect: [f32; 4]) {
         let this_area = self.views.get(index).is_some_and(|v| self.last_snapshot_of == Some((v.id, page, view_rect)));
         let png = match self.last_snapshot.as_ref() {
-            Some((w, h, pixels)) if this_area => pdfcraft_engine::export::encode_png(*w, *h, pixels),
-            _ => self.render_area(ctx, index, page, view_rect).and_then(|(w, h, pixels)| pdfcraft_engine::export::encode_png(w, h, &pixels)),
+            Some((w, h, pixels)) if this_area => rpdf_engine::export::encode_png(*w, *h, pixels),
+            _ => self.render_area(ctx, index, page, view_rect).and_then(|(w, h, pixels)| rpdf_engine::export::encode_png(w, h, &pixels)),
         };
         let png = match png {
             Ok(png) => png,
@@ -241,13 +241,7 @@ impl PdfCraftApp {
 
     /// Render `view_rect` (page view points) of `page` in view `index` at its current zoom:
     /// (width, height, premultiplied RGBA).
-    fn render_area(
-        &self,
-        ctx: &egui::Context,
-        index: usize,
-        page: usize,
-        view_rect: [f32; 4],
-    ) -> Result<(u32, u32, pdfcraft_render::Pixels), String> {
+    fn render_area(&self, ctx: &egui::Context, index: usize, page: usize, view_rect: [f32; 4]) -> Result<(u32, u32, rpdf_render::Pixels), String> {
         let view = self.views.get(index).ok_or("no document")?;
         let doc = self.session.get(view.id).ok_or("no document")?;
         let scale = snapshot_scale(view.render_scale(ctx.pixels_per_point()), view_rect[2] - view_rect[0], view_rect[3] - view_rect[1]);
@@ -261,7 +255,7 @@ impl PdfCraftApp {
             return Err("the area is too large at this zoom".into());
         }
         let config = RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..RenderConfig::default() };
-        let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
+        let mut r = rpdf_render::PageRenderer::new(doc.bytes.clone(), config);
         let out = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
         if let Some(e) = out.error {
             return Err(e);

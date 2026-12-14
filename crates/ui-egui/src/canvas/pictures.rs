@@ -8,9 +8,9 @@ use craft::behavior::kurbo::Size;
 use craft::pages::ui::{PageRevision, PageSource};
 use craft::ui::primitives::textures::{LoadFailure, LoadedPicture, Revision, ThumbRender, ThumbRequest, ThumbSource};
 use egui::{Color32, ColorImage, Rect};
-use pdfcraft_engine::{DocId, Session};
-use pdfcraft_render::DocInfo;
-use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
+use rpdf_engine::{DocId, Session};
+use rpdf_render::DocInfo;
+use rpdf_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
 
 use super::cache::{grayscale, texture_image};
 
@@ -332,12 +332,12 @@ mod tests {
         reports.clear();
         assert!(reports.warned_pages().is_empty());
     }
-    use crate::PdfCraftApp;
+    use crate::RpdfApp;
     use craft::host::{AppInfo, Host, ManualJobs, Wake};
     use egui_kittest::Harness;
 
     /// Runs frames and the queued jobs until every picture has landed.
-    fn settle(h: &mut Harness<'static, PdfCraftApp>, jobs: &ManualJobs) {
+    fn settle(h: &mut Harness<'static, RpdfApp>, jobs: &ManualJobs) {
         for _ in 0..40 {
             h.run_steps(1);
             if jobs.run_all() == 0 && !h.state().render_pending() {
@@ -357,7 +357,7 @@ mod tests {
         let revision = |session: &Session, id| DocPages::new(session, id).revision(&0usize, &request);
         let initial = revision(&session, first);
         assert_ne!(initial, revision(&session, second));
-        session.apply(first, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("rotate first page");
+        session.apply(first, rpdf_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("rotate first page");
         assert_ne!(initial, revision(&session, first));
     }
 
@@ -368,9 +368,9 @@ mod tests {
         let jobs = Arc::new(ManualJobs::new());
         let queue = jobs.clone();
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             {
-                let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(queue.clone()).build();
+                let host = Host::builder(AppInfo { id: "rpdf", name: "rpdf", version: "0" }).jobs(queue.clone()).build();
                 let services = crate::AppServices::new(
                     Wake::none(),
                     craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),
@@ -379,7 +379,7 @@ mod tests {
                     craft::platform::open::FileIntake::new(Wake::none()).0,
                     craft::platform::watch::FileWatch::new(Wake::none()).inline(),
                 );
-                let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+                let mut app = RpdfApp::with_host(Arc::new(host), services);
                 let blank = app.session.create_blank(200.0, 300.0, 3).expect("a blank document");
                 app.open_bytes(&egui::Context::default(), "three.pdf", None, blank.as_ref().clone()).expect("opens");
                 app

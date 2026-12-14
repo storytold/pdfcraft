@@ -2,7 +2,7 @@
 //! onto cpui's so a key press runs the same command the menu shows.
 
 use cpui::{Key, KeyCode, Shortcut, Ui};
-use pdfcraft_engine::commands::{self, CommandSpec};
+use rpdf_engine::commands::{self, CommandSpec};
 
 /// The cpui key a registry key name stands for. Letters are lower-cased, as cpui reports the
 /// character without Shift.

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use cpui::Ui;
-use pdfcraft_engine::{Algorithm, Changes, Edit, EditError, Hidden, Printing, Protection, SecuritySummary, SignatureInfo, pdfa, sign};
+use rpdf_engine::{Algorithm, Changes, Edit, EditError, Hidden, Printing, Protection, SecuritySummary, SignatureInfo, pdfa, sign};
 
 use crate::app::Shell;
 use crate::panels::Panel;

@@ -3,8 +3,8 @@
 # Stable packaging (package.sh, verify.sh) does not source this file. The text checks take tool output
 # as arguments, so packaging/macos/nightly_sign_tests.py runs them without macOS.
 
-MAC_NIGHTLY_APP='PdfCraft Nightly.app'
-MAC_NIGHTLY_ID='ai.storyteller.pdfcraft.nightly'
+MAC_NIGHTLY_APP='rpdf Nightly.app'
+MAC_NIGHTLY_ID='ai.storyteller.rpdf.nightly'
 # The release environment's names, as stable release.yml passes them (packaging/macos/import-cert.sh).
 MAC_NIGHTLY_SECRETS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
 
@@ -13,7 +13,7 @@ mac_nightly_die() { printf 'error: %s\n' "$*" >&2; exit 2; }
 # The exact prepared version from the feed asset name, or failure.
 mac_nightly_version_from_asset() {
   local name="$1" version
-  [[ "$name" =~ ^pdfcraft-(.+)-macos-aarch64-nightly\.zip$ ]] || return 1
+  [[ "$name" =~ ^rpdf-(.+)-macos-aarch64-nightly\.zip$ ]] || return 1
   version="${BASH_REMATCH[1]}"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+\.[0-9]+\.g[0-9a-f]{12}$ ]] || return 1
   printf '%s\n' "$version"
@@ -72,7 +72,7 @@ with zipfile.ZipFile(archive) as z:
 PY
 }
 
-# An unpacked payload directory holds exactly the GUI-only Nightly bundle: one thin arm64 PdfCraft
+# An unpacked payload directory holds exactly the GUI-only Nightly bundle: one thin arm64 rpdf
 # executable, the Nightly identity and the exact version (no numeric fallback), no CLI, no links or special
 # files, no document or URL types.
 mac_nightly_check_bundle() {
@@ -81,16 +81,16 @@ mac_nightly_check_bundle() {
   entries="$(ls -A "$payload")"
   [[ "$entries" == "$MAC_NIGHTLY_APP" && -d "$app" && ! -L "$app" ]] || mac_nightly_die "the archive must hold exactly $MAC_NIGHTLY_APP"
   [[ -z "$(find "$payload" ! -type f ! -type d -print -quit)" ]] || mac_nightly_die 'the bundle contains links or special files'
-  [[ "$(ls -A "$app/Contents/MacOS")" == PdfCraft ]] || mac_nightly_die 'Contents/MacOS must hold only the PdfCraft GUI (no CLI)'
-  [[ -f "$app/Contents/MacOS/PdfCraft" && -x "$app/Contents/MacOS/PdfCraft" ]] || mac_nightly_die 'missing executable GUI'
-  [[ "$(lipo -archs "$app/Contents/MacOS/PdfCraft")" == arm64 ]] || mac_nightly_die 'the GUI must be thin arm64'
+  [[ "$(ls -A "$app/Contents/MacOS")" == rpdf ]] || mac_nightly_die 'Contents/MacOS must hold only the rpdf GUI (no CLI)'
+  [[ -f "$app/Contents/MacOS/rpdf" && -x "$app/Contents/MacOS/rpdf" ]] || mac_nightly_die 'missing executable GUI'
+  [[ "$(lipo -archs "$app/Contents/MacOS/rpdf")" == arm64 ]] || mac_nightly_die 'the GUI must be thin arm64'
   plist="$app/Contents/Info.plist"
-  for key in CFBundleIdentifier CFBundleExecutable PdfCraftVersion; do
+  for key in CFBundleIdentifier CFBundleExecutable RpdfVersion; do
     value="$(plutil -extract "$key" raw -o - "$plist")" || mac_nightly_die "Info.plist has no $key"
     case "$key" in
       CFBundleIdentifier) [[ "$value" == "$MAC_NIGHTLY_ID" ]] ;;
-      CFBundleExecutable) [[ "$value" == PdfCraft ]] ;;
-      PdfCraftVersion) [[ "$value" == "$version" ]] ;;
+      CFBundleExecutable) [[ "$value" == rpdf ]] ;;
+      RpdfVersion) [[ "$value" == "$version" ]] ;;
     esac || mac_nightly_die "Info.plist $key is not the prepared Nightly identity"
   done
   for key in CFBundleDocumentTypes CFBundleURLTypes UTExportedTypeDeclarations UTImportedTypeDeclarations; do

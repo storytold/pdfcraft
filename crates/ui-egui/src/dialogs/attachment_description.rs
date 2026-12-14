@@ -1,9 +1,9 @@
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
-use pdfcraft_engine::{DocId, Edit};
+use rpdf_engine::{DocId, Edit};
 
-use super::PdfCraftApp;
+use super::RpdfApp;
 
 /// What the open attachment description dialog was opened for: the document at the edit generation it showed, and
 /// the attachment's name-tree key and whether it had a description.
@@ -15,7 +15,7 @@ pub(crate) struct AttachmentOpen {
     pub(crate) has_description: bool,
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Opens the description editor for one attachment; a newer open replaces the old.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_attachment_description(
@@ -78,7 +78,7 @@ impl PdfCraftApp {
             doc.info
                 .attachments
                 .iter()
-                .find(|attachment| matches!(&attachment.source, pdfcraft_render::AttachmentSource::Document { key } if *key == open.key))
+                .find(|attachment| matches!(&attachment.source, rpdf_render::AttachmentSource::Document { key } if *key == open.key))
                 .map(|attachment| attachment.description.as_deref().unwrap_or_default().trim().to_owned())
         });
         if current.is_some_and(|current| current != normalized || (normalized.is_empty() && open.has_description)) {

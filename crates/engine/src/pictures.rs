@@ -15,11 +15,11 @@ pub struct MarkFile {
 
 /// Embed an image that is placed on a page, turned the way its EXIF Orientation says.
 pub(crate) fn embed_image(
-    doc: &mut pdfcraft_cos::Document,
+    doc: &mut rpdf_cos::Document,
     name: &str,
     bytes: &[u8],
-) -> Result<(pdfcraft_cos::ObjRef, (f64, f64)), pdfcraft_create::CreateError> {
-    pdfcraft_create::image_xobject(doc, name, bytes)
+) -> Result<(rpdf_cos::ObjRef, (f64, f64)), rpdf_create::CreateError> {
+    rpdf_create::image_xobject(doc, name, bytes)
 }
 
 /// The largest box of `w`:`h` shape inside `rect`, centred in it: a stamp's picture keeps its
@@ -46,34 +46,34 @@ pub(crate) fn fit_picture(rect: [f64; 4], w: f64, h: f64) -> [f64; 4] {
 }
 
 /// Bring a mark's picture into `doc`: a PDF page as a form XObject, or an image.
-pub(crate) fn mark_source(doc: &mut pdfcraft_cos::Document, f: &MarkFile) -> Result<pdfcraft_edit::MarkSource, EditError> {
+pub(crate) fn mark_source(doc: &mut rpdf_cos::Document, f: &MarkFile) -> Result<rpdf_edit::MarkSource, EditError> {
     let head = &f.bytes[..f.bytes.len().min(1024)];
     if head.windows(5).any(|w| w == b"%PDF-") {
-        let src = pdfcraft_cos::Document::open(f.bytes.clone()).map_err(|e| EditError::Source(format!("{}: {e}", f.name)))?;
+        let src = rpdf_cos::Document::open(f.bytes.clone()).map_err(|e| EditError::Source(format!("{}: {e}", f.name)))?;
         // The page's content is copied into another document, which its security settings may
         // withhold, so it is checked as Combine's and Extract's sources are, by
         // `Permissions::extract_pages`.
         if src.permissions().is_some_and(|p| !p.extract_pages()) {
             return Err(EditError::Source(format!("{}: {}", f.name, crate::SourceProblem::NotPermitted)));
         }
-        let (xobject, size) = pdfcraft_organize::page_as_form(doc, &src, f.page)?;
-        Ok(pdfcraft_edit::MarkSource { xobject, size, image: false })
+        let (xobject, size) = rpdf_organize::page_as_form(doc, &src, f.page)?;
+        Ok(rpdf_edit::MarkSource { xobject, size, image: false })
     } else {
         let (xobject, size) = embed_image(doc, &f.name, &f.bytes)?;
-        Ok(pdfcraft_edit::MarkSource { xobject, size, image: true })
+        Ok(rpdf_edit::MarkSource { xobject, size, image: true })
     }
 }
 
 /// A 3D model's poster: the picture in `file` brought into `doc` and fitted inside `rect`
 /// (user space), keeping its shape, and centred. It is drawn in user space and not counter-rotated
 /// (unlike a stamp), so on a page with `/Rotate` it turns with the page, as the model does.
-pub(crate) fn model_poster(doc: &mut pdfcraft_cos::Document, rect: [f64; 4], file: &MarkFile) -> Result<pdfcraft_annot::PosterPicture, EditError> {
+pub(crate) fn model_poster(doc: &mut rpdf_cos::Document, rect: [f64; 4], file: &MarkFile) -> Result<rpdf_annot::PosterPicture, EditError> {
     let src = mark_source(doc, file)?;
     let (sw, sh) = src.size;
     if !(sw.is_finite() && sh.is_finite() && sw > 0.0 && sh > 0.0) {
         return Err(EditError::Source(format!("{}: the poster has no area", file.name)));
     }
-    Ok(pdfcraft_annot::PosterPicture { xobject: src.xobject, image: src.image, size: (sw, sh), at: fit_picture(rect, sw, sh) })
+    Ok(rpdf_annot::PosterPicture { xobject: src.xobject, image: src.image, size: (sw, sh), at: fit_picture(rect, sw, sh) })
 }
 
 /// The dimensions of an image from its bytes (JPEG, PNG, TIFF), without decoding the full raster.
@@ -94,8 +94,8 @@ pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             (w > 0 && h > 0).then_some((w, h))
         }
         craft_image_codecs::Format::Jpeg => {
-            let (w, h) = pdfcraft_xfa::image::size(bytes)?;
-            if (5..=8).contains(&pdfcraft_create::jpeg_exif_orientation(bytes)) { Some((h, w)) } else { Some((w, h)) }
+            let (w, h) = rpdf_xfa::image::size(bytes)?;
+            if (5..=8).contains(&rpdf_create::jpeg_exif_orientation(bytes)) { Some((h, w)) } else { Some((w, h)) }
         }
         _ => craft_image_codecs::probe_size(bytes).ok(),
     }

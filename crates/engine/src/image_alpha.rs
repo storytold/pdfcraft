@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use pdfcraft_cos::{ObjRef, Object};
+use rpdf_cos::{ObjRef, Object};
 
 use crate::Document;
 
@@ -52,7 +52,7 @@ impl Document {
     /// Whether `image` shows at user-space `point` (assumed inside its placement): `false` only
     /// where a picture with transparency is see-through. Form artwork, pictures without
     /// transparency and pictures that can't be read show everywhere in their box.
-    pub fn image_shows_at(&self, image: &pdfcraft_edit::PageImage, point: [f64; 2]) -> bool {
+    pub fn image_shows_at(&self, image: &rpdf_edit::PageImage, point: [f64; 2]) -> bool {
         if image.is_form {
             return true;
         }
@@ -92,7 +92,7 @@ impl Document {
 }
 
 /// The picture's opacity grid, or `None` when it is opaque everywhere or can't be read.
-fn build(cos: &pdfcraft_cos::Document, object: ObjRef) -> Option<Opacity> {
+fn build(cos: &rpdf_cos::Document, object: ObjRef) -> Option<Opacity> {
     let current = cos.get(object);
     let Object::Stream(s) = &*current else { return None };
     let stencil = flag(cos, s, b"ImageMask");
@@ -105,7 +105,7 @@ fn build(cos: &pdfcraft_cos::Document, object: ObjRef) -> Option<Opacity> {
     // down to the picture's size, so each must be small enough, in pixels and in decoded bytes,
     // before any of it is decoded.
     // One decoding allowance for the picture and its masks (`ImageBudget`), however many there are.
-    let mut budget = pdfcraft_cos::ImageBudget::new(cos);
+    let mut budget = rpdf_cos::ImageBudget::new(cos);
     let components = if stencil { 1 } else { components(cos, s.dict.get(b"ColorSpace")) };
     if !within_budget(cos, &mut budget, s, components, stencil) {
         return None;
@@ -117,7 +117,7 @@ fn build(cos: &pdfcraft_cos::Document, object: ObjRef) -> Option<Opacity> {
             return None;
         }
     }
-    let (_, bytes) = pdfcraft_create::image_file_within(cos, object, &mut budget).ok()?;
+    let (_, bytes) = rpdf_create::image_file_within(cos, object, &mut budget).ok()?;
     let format = image::guess_format(&bytes).ok()?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
     let mut limits = image::Limits::default();
@@ -175,7 +175,7 @@ fn cells_covered(i: u32, pixels: u32, cells: u32) -> std::ops::Range<u64> {
 }
 
 /// Whether the boolean `key` of image stream `s` is `true`.
-fn flag(cos: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, key: &[u8]) -> bool {
+fn flag(cos: &rpdf_cos::Document, s: &rpdf_cos::Stream, key: &[u8]) -> bool {
     s.dict.get(key).is_some_and(|v| matches!(&*cos.resolve(v), Object::Bool(true)))
 }
 
@@ -185,14 +185,8 @@ fn flag(cos: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, key: &[u8]) -> b
 /// needs, with room for padding a writer left after the samples. Without that bound a 1 × 1
 /// picture whose stream inflates to a gigabyte would be decoded in full on the first hover. JPEG,
 /// JPEG 2000 and JBIG2 data go to their own decoders instead. The decode is charged to
-/// `allowance`, the picture's shared [`ImageBudget`](pdfcraft_cos::ImageBudget).
-fn within_budget(
-    cos: &pdfcraft_cos::Document,
-    allowance: &mut pdfcraft_cos::ImageBudget,
-    s: &pdfcraft_cos::Stream,
-    components: u64,
-    stencil: bool,
-) -> bool {
+/// `allowance`, the picture's shared [`ImageBudget`](rpdf_cos::ImageBudget).
+fn within_budget(cos: &rpdf_cos::Document, allowance: &mut rpdf_cos::ImageBudget, s: &rpdf_cos::Stream, components: u64, stencil: bool) -> bool {
     let size = |key: &[u8]| u64::try_from(s.dict.int(key).unwrap_or(0)).unwrap_or(0);
     let (w, h) = (size(b"Width"), size(b"Height"));
     if w.saturating_mul(h) > MAX_DECODE_PIXELS {
@@ -217,7 +211,7 @@ fn within_budget(
 /// indexed or separation space, the `/N` of an ICC-based one, as many as a DeviceN space names.
 /// A space that can't be read counts as [`MAX_COMPONENTS`], which keeps the decoding bound
 /// generous rather than refusing the picture.
-fn components(cos: &pdfcraft_cos::Document, space: Option<&Object>) -> u64 {
+fn components(cos: &rpdf_cos::Document, space: Option<&Object>) -> u64 {
     let Some(space) = space.map(|s| cos.resolve(s)) else { return MAX_COMPONENTS };
     let array = space.as_array();
     let family = match (&*space, array.and_then(|a| a.first()).and_then(Object::as_name)) {

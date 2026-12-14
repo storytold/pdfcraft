@@ -2,7 +2,7 @@
 
 use craft::settings::{Location, OpenOptions, SettingsStore};
 use craft::theme::ModeChoice;
-use pdfcraft_ui_egui::settings::{PdfCraftSettings, legacy_files_in};
+use rpdf_ui_egui::settings::{RpdfSettings, legacy_files_in};
 
 /// A RON string literal holding `text`.
 fn ron_string(text: &str) -> String {
@@ -11,12 +11,12 @@ fn ron_string(text: &str) -> String {
 
 #[test]
 fn an_app_ron_from_the_last_release_imports_every_family_once() {
-    let root = std::env::temp_dir().join(format!("pdfcraft-legacy-settings-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("rpdf-legacy-settings-{}", std::process::id()));
     let (first, second, config) = (root.join("first"), root.join("second"), root.join("config"));
     for dir in [&first, &second, &config] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    // The nearer folder holds only a PrintCraft entry; the stale one a PdfCraft entry that must not win.
+    // The nearer folder holds only a PrintCraft entry; the stale one a rpdf entry that must not win.
     let printcraft = serde_json::json!({
         "author": "Printer",
         "side_panels": {"version": 1, "tools_side":"right", "rail_side":"left", "tools_open":true},
@@ -28,17 +28,17 @@ fn an_app_ron_from_the_last_release_imports_every_family_once() {
         "last_session": { "files": [{ "path": "/tmp/a.pdf" }], "active": 0 },
     })
     .to_string();
-    let first_ron = format!(r#"{{"pdfcraft": "broken JSON", "printcraft": {}}}"#, ron_string(&printcraft));
-    let second_ron = format!("{{\"pdfcraft\": {}}}", ron_string(r#"{"author":"Stale"}"#));
+    let first_ron = format!(r#"{{"rpdf": "broken JSON", "printcraft": {}}}"#, ron_string(&printcraft));
+    let second_ron = format!("{{\"rpdf\": {}}}", ron_string(r#"{"author":"Stale"}"#));
     std::fs::write(first.join("app.ron"), &first_ron).unwrap();
     std::fs::write(second.join("app.ron"), &second_ron).unwrap();
     let folders = [first.clone(), second.clone()];
 
-    let options = || OpenOptions::<PdfCraftSettings>::new(Location::Dir(config.clone())).legacy(legacy_files_in(&folders));
+    let options = || OpenOptions::<RpdfSettings>::new(Location::Dir(config.clone())).legacy(legacy_files_in(&folders));
     let (mut store, _report) = SettingsStore::open_with(options());
     {
         let s = store.get();
-        assert_eq!(s.view.author.as_deref(), Some("Printer"), "the nearer folder's PrintCraft entry wins over a stale PdfCraft one");
+        assert_eq!(s.view.author.as_deref(), Some("Printer"), "the nearer folder's PrintCraft entry wins over a stale rpdf one");
         assert_eq!(s.dock.rail_side.as_deref(), Some("Start"));
         let styles: serde_json::Value = serde_json::from_str(s.comment.comment_styles.as_deref().unwrap()).unwrap();
         assert_eq!(styles[0]["color"], serde_json::json!([0.2, 0.4, 0.6]));
@@ -54,7 +54,7 @@ fn an_app_ron_from_the_last_release_imports_every_family_once() {
     assert_eq!(std::fs::read_to_string(first.join("app.ron")).unwrap(), first_ron, "the old file is untouched");
 
     // A second open reads config.toml: a changed old file is not imported again.
-    let changed = format!("{{\"pdfcraft\": {}}}", ron_string(r#"{"author":"Changed"}"#));
+    let changed = format!("{{\"rpdf\": {}}}", ron_string(r#"{"author":"Changed"}"#));
     std::fs::write(first.join("app.ron"), changed).unwrap();
     let (again, _report) = SettingsStore::open_with(options());
     assert_eq!(again.get().view.author.as_deref(), Some("Printer"));

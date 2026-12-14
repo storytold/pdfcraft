@@ -16,8 +16,8 @@ use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, EditorMode, HostLi
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::text::{CCursor, CharIndex, LayoutJob};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
-use pdfcraft_engine::{Document, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::{Document, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
+use rpdf_render::DocInfo;
 
 use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
 use crate::canvas::{PageGeometry, PageSession};
@@ -420,7 +420,7 @@ pub(crate) fn show(
     let picked = if combo { super::choice_list(ui, f, rect, zoom, &mut focus.list_open) } else { None };
     let list_closed = combo && !types && was_open && !focus.list_open;
     let date = match &f.actions.format {
-        pdfcraft_engine::form_scripts::Format::Date(fmt) if types => super::calendar(ui, rect, &focus.text, fmt, today, &mut focus.calendar_open),
+        rpdf_engine::form_scripts::Format::Date(fmt) if types => super::calendar(ui, rect, &focus.text, fmt, today, &mut focus.calendar_open),
         _ => None,
     };
     if let Some(i) = picked {

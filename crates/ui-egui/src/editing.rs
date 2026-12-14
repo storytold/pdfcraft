@@ -2,9 +2,9 @@
 //! "save changes?" prompt when closing a tab or quitting with unsaved edits.
 
 use craft::behavior::edit_history::Step;
-use pdfcraft_engine::Edit;
+use rpdf_engine::Edit;
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 mod close;
 pub(crate) mod save;
@@ -39,8 +39,8 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
 fn select_after_edit(
     view: &mut crate::DocView,
     edit: &Edit,
-    info: &pdfcraft_render::DocInfo,
-    annots_before: &[pdfcraft_render::Annotation],
+    info: &rpdf_render::DocInfo,
+    annots_before: &[rpdf_render::Annotation],
     quick_tool: crate::QuickTool,
     across_pages: Option<usize>,
 ) {
@@ -70,7 +70,7 @@ fn select_after_edit(
         // A stroke drawn with the pen stays unselected, so the selection box and
         // author popup don't sit over the next stroke (#429).
         Edit::AddAnnotation(a)
-            if matches!(a.shape, pdfcraft_engine::Shape::Ink { .. } | pdfcraft_engine::Shape::FreehandHighlight { .. })
+            if matches!(a.shape, rpdf_engine::Shape::Ink { .. } | rpdf_engine::Shape::FreehandHighlight { .. })
                 && matches!(
                     quick_tool,
                     crate::QuickTool::Comment(crate::comments::CommentTool::Ink | crate::comments::CommentTool::FreehandHighlight)
@@ -88,7 +88,7 @@ fn select_after_edit(
             view.session.comments.reveal = true;
             // A new highlight opens its note for typing straight away, as in Acrobat,
             // unless a note typed into another card is still unsaved.
-            if let (pdfcraft_engine::Shape::TextMarkup { kind: pdfcraft_engine::Markup::Highlight, .. }, Some(n)) = (&a.shape, newest)
+            if let (rpdf_engine::Shape::TextMarkup { kind: rpdf_engine::Markup::Highlight, .. }, Some(n)) = (&a.shape, newest)
                 && a.contents.is_empty()
                 && view.session.comments.panel.editing.is_none()
             {
@@ -134,14 +134,11 @@ fn select_after_edit(
 
 /// The pages whose widgets differ between two form states, and the (field, page) pairs whose
 /// value changed and so must not be drawn from the baked page.
-fn form_edit_pages(
-    before: &[pdfcraft_engine::FormField],
-    after: &[pdfcraft_engine::FormField],
-) -> (std::collections::BTreeSet<usize>, Vec<(String, usize)>) {
+fn form_edit_pages(before: &[rpdf_engine::FormField], after: &[rpdf_engine::FormField]) -> (std::collections::BTreeSet<usize>, Vec<(String, usize)>) {
     let mut changed_pages = std::collections::BTreeSet::new();
     let mut unbaked = Vec::new();
     for f in after {
-        let pages = |field: &pdfcraft_engine::FormField| field.widgets.iter().filter_map(|w| w.page).collect::<Vec<_>>();
+        let pages = |field: &rpdf_engine::FormField| field.widgets.iter().filter_map(|w| w.page).collect::<Vec<_>>();
         match before.iter().find(|old| old.name == f.name) {
             Some(old) if old == f => {}
             Some(old) => {
@@ -163,20 +160,20 @@ fn form_edit_pages(
     (changed_pages, unbaked)
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Apply an edit to the active document. Returns `true` on success; failures are shown.
     pub fn apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> bool {
         self.try_apply_edit(ctx, edit).is_ok()
     }
 
     /// [`Self::apply_edit`], returning why it failed (already shown to the user).
-    fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
-        let Some((i, id)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
+    fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), rpdf_engine::EditError> {
+        let Some((i, id)) = self.active_ids() else { return Err(rpdf_engine::EditError::NoDocument) };
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();
         let target_arrange_image = match &edit {
-            Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } => {
+            Edit::EditPageImage { page, index, change: rpdf_engine::ImageEdit::Arrange(_) } => {
                 let doc = self.session.get(id);
                 let target = doc.and_then(|d| d.page_images(*page).get(*index).cloned());
                 let ambiguous = doc.is_some_and(|d| {
@@ -210,7 +207,7 @@ impl PdfCraftApp {
         };
         // The comments the pop-ups hold unsaved text or a drag for, to see afterwards whether
         // their places still name them (pages may move, come or go).
-        let popups_before: Vec<pdfcraft_render::Annotation> = match (self.views.get(i), self.session.get(id)) {
+        let popups_before: Vec<rpdf_render::Annotation> = match (self.views.get(i), self.session.get(id)) {
             (Some(v), Some(d)) => {
                 let keys = v.session.comments.popup_keys();
                 d.info.annotations.iter().filter(|a| keys.contains(&(a.page, a.index))).cloned().collect()
@@ -290,12 +287,10 @@ impl PdfCraftApp {
                 // Before the scripts' output, so an alert they raise still shows.
                 if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
                     self.notify(match &n {
-                        pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
-                        pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
-                        pdfcraft_engine::EditNotice::RedactionElsewhere(e) => {
-                            crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string())
-                        }
-                        pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
+                        rpdf_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
+                        rpdf_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
+                        rpdf_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
+                        rpdf_engine::EditNotice::RedactionIdentification(id) => {
                             crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                         }
                     });
@@ -308,7 +303,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     // A drawing whose annotation wasn't added must not stay painted.
                     view.session.comments.drawings_refused();
-                    if matches!(&edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
+                    if matches!(&edit, Edit::EditPageImage { change, .. } if !matches!(change, rpdf_engine::ImageEdit::Arrange(_))) {
                         view.session.image_selection = None;
                     }
                     // A paragraph that couldn't be applied opens again with its typing, instead of
@@ -454,7 +449,7 @@ impl PdfCraftApp {
     /// What was typed is then the step Undo takes back. False (nothing is undone, and the box
     /// stays open) while it holds text the standard fonts can't draw, or text that couldn't be
     /// applied: it is shown, never lost.
-    pub(crate) fn close_text_editors(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+    pub(crate) fn close_text_editors(&mut self, ctx: &egui::Context, i: usize, id: rpdf_engine::DocId) -> bool {
         let Some(view) = self.views.get_mut(i) else { return true };
         if let Some(c) = view.session.content.blocked() {
             view.session.content.hold_blocked();
@@ -523,7 +518,7 @@ impl PdfCraftApp {
             && generation(self) == before
             && let Some(view) = self.views.get_mut(i)
         {
-            view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
+            view.session.forms.triggers.retain(|(_, t)| *t != rpdf_engine::FieldTrigger::MouseUp);
         }
         // After the queued edit: a value typed into the field the focus left has been taken (and
         // its change has run the field's exit) before the focus scripts run.
@@ -643,7 +638,7 @@ impl PdfCraftApp {
     fn camera_level(&mut self, ctx: &egui::Context, i: usize) {
         let Some(view) = self.views.get(i) else { return };
         let (id, Some(done)) = (view.id, view.session.camera_done) else { return };
-        let ours = |s: &pdfcraft_engine::Session, k: usize| {
+        let ours = |s: &rpdf_engine::Session, k: usize| {
             let label = s.get(id).and_then(|d| d.can_undo().map(str::to_owned));
             let want = if k + 1 == done.steps { "Enhance camera image" } else { "Rotate page" };
             label.as_deref() == Some(want)
@@ -817,8 +812,7 @@ impl PdfCraftApp {
         let count = clip.pages.len();
         // Pasting into the document the pages came from is a duplicate (or, after Cut, a move):
         // its fields keep their names. Pasting into another document renames colliding ones.
-        let field_conflicts =
-            if self.views[i].id == clip.from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
+        let field_conflicts = if self.views[i].id == clip.from { rpdf_engine::FieldConflicts::Merge } else { rpdf_engine::FieldConflicts::Rename };
         if self.apply_edit(
             ctx,
             Edit::InsertPagesFrom { name: clip.name.clone(), bytes: clip.bytes.clone(), pages: Some(clip.pages.clone()), at, field_conflicts },
@@ -893,14 +887,14 @@ impl PdfCraftApp {
         let left = std::mem::replace(&mut view.session.forms.focused, now.clone());
         let id = view.id;
         let edited = view.session.forms.focus.clone();
-        use pdfcraft_engine::js::FieldFocus;
+        use rpdf_engine::js::FieldFocus;
         for ((name, obj, widget), focus) in [left.map(|l| (l, FieldFocus::Exit)), now.map(|n| (n, FieldFocus::Enter))].into_iter().flatten() {
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            match self.session.field_focus_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus) {
+            match self.session.field_focus_target(id, &name, obj.map(rpdf_engine::js::field_object_id), widget, focus) {
                 Ok(changed) => {
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
@@ -1025,7 +1019,7 @@ impl PdfCraftApp {
     ///
     /// Each tab of the document holds typing of its own (split view). The tab in use stays active
     /// when the others have been committed.
-    pub(crate) fn commit_typing_in(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
+    pub(crate) fn commit_typing_in(&mut self, ctx: &egui::Context, id: rpdf_engine::DocId) -> bool {
         let keep = self.active_ids().filter(|(_, active)| *active == id).and_then(|(i, _)| self.views.get(i)).map(|v| v.pane.key);
         let tabs: Vec<u64> = self.views.iter().filter(|v| v.id == id).map(|v| v.pane.key).collect();
         for key in tabs {
@@ -1042,7 +1036,7 @@ impl PdfCraftApp {
     }
 
     /// [`Self::commit_typing_in`] for one tab of the document.
-    fn commit_typing_of_tab(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+    fn commit_typing_of_tab(&mut self, ctx: &egui::Context, i: usize, id: rpdf_engine::DocId) -> bool {
         // Added text the standard fonts can't draw can't be saved: show it rather than drop it.
         // Its page is brought into view, so the text, the warning and Discard are on screen.
         let blocked = self.views.get_mut(i).and_then(|v| {
@@ -1077,7 +1071,7 @@ impl PdfCraftApp {
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
     /// click-away. Save does that first, so the typed text is in the file instead of being left
     /// open on the screen (#3496).
-    fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+    fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: rpdf_engine::DocId) -> bool {
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
         // Both are taken out of the view before either edit runs, so keep what is needed to put
@@ -1100,7 +1094,7 @@ impl PdfCraftApp {
 
     /// The Fill & Sign type box commits on click-away. Save does that first, so the text is in
     /// the file (and can be flattened) instead of being left on the screen.
-    fn commit_open_fill_text(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+    fn commit_open_fill_text(&mut self, ctx: &egui::Context, i: usize, id: rpdf_engine::DocId) -> bool {
         let Some(tb) = self.views.get(i).and_then(|v| v.session.fill_text.clone()) else { return true };
         let text = tb.text.trim().to_string();
         if text.is_empty() {
@@ -1125,7 +1119,7 @@ impl PdfCraftApp {
 
     /// When the preference is on, bake Fill & Sign marks before the bytes are written.
     /// Returns false when the document is not allowed to change (nothing is written).
-    fn flatten_fill_sign_for_save(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
+    fn flatten_fill_sign_for_save(&mut self, ctx: &egui::Context, id: rpdf_engine::DocId) -> bool {
         if !self.flatten_fill_sign_on_save {
             return true;
         }
@@ -1172,9 +1166,9 @@ fn rect_matches(a: [f64; 4], b: [f64; 4]) -> bool {
 fn re_resolve_image_selection(
     view: &mut crate::DocView,
     page: usize,
-    target: &pdfcraft_engine::PageImage,
+    target: &rpdf_engine::PageImage,
     ambiguous_before: bool,
-    page_images: &[pdfcraft_engine::PageImage],
+    page_images: &[rpdf_engine::PageImage],
 ) {
     let exact_matches: Vec<usize> = page_images
         .iter()
@@ -1234,8 +1228,8 @@ fn signatures_changed_after_edit(
     ctx: &egui::Context,
     view: &mut crate::DocView,
     edit: &Edit,
-    info: &pdfcraft_render::DocInfo,
-    annots_before: &[pdfcraft_render::Annotation],
+    info: &rpdf_render::DocInfo,
+    annots_before: &[rpdf_render::Annotation],
     form_unbaked: Option<Vec<(String, usize)>>,
     one_page: Option<usize>,
 ) {
@@ -1256,13 +1250,7 @@ fn signatures_changed_after_edit(
 /// A comment or content edit changes one page, `page`: keep every other raster. Opening, closing
 /// or moving a pop-up changes none: the window is drawn over the page, and a /Popup annotation
 /// paints nothing in the raster (ISO 32000-2 §12.5.6.14).
-fn one_page_changed(
-    view: &mut crate::DocView,
-    edit: &Edit,
-    page: usize,
-    annots_before: &[pdfcraft_render::Annotation],
-    info: &pdfcraft_render::DocInfo,
-) {
+fn one_page_changed(view: &mut crate::DocView, edit: &Edit, page: usize, annots_before: &[rpdf_render::Annotation], info: &rpdf_render::DocInfo) {
     if !matches!(edit, Edit::SetAnnotationPopup { .. }) {
         view.page_changed(page);
     }
@@ -1332,7 +1320,7 @@ fn is_form_edit(edit: &Edit) -> bool {
     )
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Carry out a Bookmarks-panel action as an undoable edit.
     pub fn bookmark_action(&mut self, ctx: &egui::Context, action: crate::panels::BmAction) {
         use crate::panels::BmAction as A;
@@ -1428,11 +1416,11 @@ impl PdfCraftApp {
     }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Put the bookmark at `path` and its subtree on the bookmark clipboard. `Some(true)` when
     /// bookmarks nested too deep to list were left out; `None` if it could not be read (the reason
     /// is shown).
-    fn copy_bookmark(&mut self, id: pdfcraft_engine::DocId, path: &[usize]) -> Option<bool> {
+    fn copy_bookmark(&mut self, id: rpdf_engine::DocId, path: &[usize]) -> Option<bool> {
         match self.session.outline_tree(id, path) {
             Some(Ok(tree)) => {
                 if tree.truncated {
@@ -1451,10 +1439,10 @@ impl PdfCraftApp {
 
     /// Paste the bookmark clipboard as one undoable edit. Bookmarks whose page this document lacks
     /// arrive without a destination, and the toast says how many.
-    fn paste_bookmarks(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId, parent: Vec<usize>, index: usize) {
+    fn paste_bookmarks(&mut self, ctx: &egui::Context, id: rpdf_engine::DocId, parent: Vec<usize>, index: usize) {
         let Some(bookmarks) = self.bookmark_clipboard.clone() else { return };
         let pages = self.session.get(id).map_or(0, |d| d.info.pages.len());
-        let unmapped = pdfcraft_engine::outline_unmapped(&bookmarks, pages).len();
+        let unmapped = rpdf_engine::outline_unmapped(&bookmarks, pages).len();
         if self.apply_edit(ctx, Edit::ImportBookmarks { parent, index, bookmarks, replace: false }) && unmapped > 0 {
             let n = u64::try_from(unmapped).unwrap_or(u64::MAX);
             self.notify(crate::i18n::trn(
@@ -1474,7 +1462,7 @@ fn step_typing(
     history: &mut crate::edit_text_ui::TypingHistory,
     text: &mut String,
     selection: &mut Option<craft::text::ui::editor::TextSelection>,
-    aligns: &mut Vec<Option<pdfcraft_engine::TextAlign>>,
+    aligns: &mut Vec<Option<rpdf_engine::TextAlign>>,
     step: Step,
 ) -> bool {
     let mut now = crate::edit_text_ui::Typed::of(std::mem::take(text), selection.take(), std::mem::take(aligns));
@@ -1493,7 +1481,7 @@ mod tests;
 mod revert_draft_tests {
     use super::*;
     use crate::forms_ui::Focus;
-    use pdfcraft_engine::FieldValue;
+    use rpdf_engine::FieldValue;
 
     /// An open editor on the first widget of the field "name", holding `text` as typed.
     fn focus(text: &str) -> Focus {
@@ -1510,16 +1498,16 @@ mod revert_draft_tests {
         }
     }
 
-    fn app() -> PdfCraftApp {
-        let mut app = PdfCraftApp::for_unit_tests();
+    fn app() -> RpdfApp {
+        let mut app = RpdfApp::for_unit_tests();
         app.open_bytes(&egui::Context::default(), "source.pdf", None, include_bytes!("../tests/data/form.pdf").to_vec()).unwrap();
         app
     }
 
     /// `app` in a window, so its dialogs are drawn and answered by their buttons.
-    fn shown(app: PdfCraftApp) -> egui_kittest::Harness<'static, PdfCraftApp> {
+    fn shown(app: RpdfApp) -> egui_kittest::Harness<'static, RpdfApp> {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             app
         });
         h.run_steps(2);
@@ -1528,18 +1516,18 @@ mod revert_draft_tests {
 
     /// Presses the button called `label` of the dialog on top (the last such node drawn: the
     /// toolbar may have one of the same name), then lets the app take the answer.
-    fn press(h: &mut egui_kittest::Harness<'static, PdfCraftApp>, label: &str) {
+    fn press(h: &mut egui_kittest::Harness<'static, RpdfApp>, label: &str) {
         use egui_kittest::kittest::Queryable;
         h.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label:?} button on screen")).click();
         h.run_steps(3);
     }
 
     /// The text of the notices posted since the last call.
-    fn posted(app: &mut PdfCraftApp) -> String {
+    fn posted(app: &mut RpdfApp) -> String {
         crate::notices::texts(app, &egui::Context::default()).join("; ")
     }
 
-    fn queue_draft(app: &mut PdfCraftApp, index: usize, text: &str) {
+    fn queue_draft(app: &mut RpdfApp, index: usize, text: &str) {
         app.views[index].session.forms.focus = Some(focus(text));
         let form = app.session.get(app.views[index].id).unwrap().form.clone();
         crate::forms_ui::commit(&mut app.views[index].session, &form);
@@ -1589,7 +1577,7 @@ mod revert_draft_tests {
             return;
         }
         let mut app = app();
-        let fill = |app: &mut PdfCraftApp, text: &str| {
+        let fill = |app: &mut RpdfApp, text: &str| {
             app.apply_edit(&egui::Context::default(), Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text(text.into()) })
         };
         assert!(fill(&mut app, "张三"));
@@ -1632,15 +1620,15 @@ mod revert_draft_tests {
     #[test]
     fn saving_on_close_keeps_text_typed_into_a_new_text_box() {
         use crate::content_ui::{TextDraft, default_style};
-        use pdfcraft_engine::AddedContent;
+        use rpdf_engine::AddedContent;
         for quit in [false, true] {
-            let dir = std::env::temp_dir().join(format!("pdfcraft-ui-new-text-{}-{quit}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("rpdf-ui-new-text-{}-{quit}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join("source.pdf").to_string_lossy().into_owned();
             let bytes = include_bytes!("../tests/data/form.pdf").to_vec();
             std::fs::write(&path, &bytes).unwrap();
-            let mut app = PdfCraftApp::for_unit_tests();
+            let mut app = RpdfApp::for_unit_tests();
             app.open_bytes(&egui::Context::default(), "source.pdf", Some(path.clone()), bytes).unwrap();
             let rect = [72.0, 72.0, 272.0, 92.0];
             let mut draft = TextDraft::new(0, None, rect, "Typed".into(), default_style());
@@ -1665,7 +1653,7 @@ mod revert_draft_tests {
             press(&mut h, &save);
             assert!(h.state().views.is_empty(), "the tab closes once saved");
 
-            let mut reopened = PdfCraftApp::for_unit_tests();
+            let mut reopened = RpdfApp::for_unit_tests();
             reopened.open_bytes(&egui::Context::default(), "source.pdf", Some(path.clone()), std::fs::read(&path).unwrap()).unwrap();
             let doc = reopened.session.get(reopened.views[0].id).unwrap();
             assert!(doc.added().iter().any(|a| matches!(&a.content, AddedContent::Text(t) if t.text == "Typed")), "quit: {quit}");
@@ -1677,11 +1665,10 @@ mod revert_draft_tests {
     /// is the saved one again, and nothing changes it after.
     #[test]
     fn revert_runs_no_exit_for_the_field_that_had_the_focus() {
-        let mut app = PdfCraftApp::for_unit_tests();
-        app.open_bytes(&egui::Context::default(), "focus.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::focus_template()))
-            .unwrap();
+        let mut app = RpdfApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "focus.pdf", None, rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::focus_template())).unwrap();
         let id = app.views[0].id;
-        let count = |app: &PdfCraftApp, name: &str| {
+        let count = |app: &RpdfApp, name: &str| {
             app.session.get(id).unwrap().form.iter().find(|f| f.name == name).and_then(|f| f.value.first().cloned()).unwrap_or_default()
         };
         app.views[0].session.forms.focus = Some(Focus { name: "probe".into(), ..focus("") });
@@ -1699,10 +1686,9 @@ mod revert_draft_tests {
     /// field) runs them before anything reads the document: `hint`'s enter clears its "Type here".
     #[test]
     fn committing_the_form_runs_the_focus_scripts_of_a_move_not_yet_run() {
-        let mut app = PdfCraftApp::for_unit_tests();
-        app.open_bytes(&egui::Context::default(), "focus.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::focus_template()))
-            .unwrap();
-        let hint = |app: &PdfCraftApp| {
+        let mut app = RpdfApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "focus.pdf", None, rpdf_xfa::fixtures::shell(&rpdf_xfa::fixtures::focus_template())).unwrap();
+        let hint = |app: &RpdfApp| {
             app.session
                 .get(app.views[0].id)
                 .unwrap()
@@ -1745,13 +1731,13 @@ mod revert_draft_tests {
         }
         pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         for (typed, shown) in [(false, "new"), (true, "typed")] {
-            let mut app = PdfCraftApp::for_unit_tests();
+            let mut app = RpdfApp::for_unit_tests();
             app.open_bytes(&egui::Context::default(), "hot.pdf", None, pdf.clone()).unwrap();
             let hot = app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == "hot").unwrap().obj;
             let text = if typed { "typed" } else { "old" };
             app.views[0].session.forms.focus = Some(Focus { text: text.into(), picked: vec!["old".into()], ..focus("") });
-            let hot = ("hot".to_string(), pdfcraft_engine::js::field_object_id(hot), 0);
-            app.views[0].session.forms.triggers.push((hot, pdfcraft_engine::FieldTrigger::MouseEnter));
+            let hot = ("hot".to_string(), rpdf_engine::js::field_object_id(hot), 0);
+            app.views[0].session.forms.triggers.push((hot, rpdf_engine::FieldTrigger::MouseEnter));
             app.run_field_triggers(&egui::Context::default(), 0);
             assert_eq!(app.views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(shown), "typed: {typed}");
         }
@@ -1823,14 +1809,14 @@ mod revert_draft_tests {
             matches!(&app.views[0].session.pending_edit, Some(Edit::SetFieldValue { name, value: FieldValue::Text(text) }) if name == "name" && text == "Queued draft")
         );
         assert_eq!(app.active_ids(), Some((0, source)));
-        assert_eq!(posted(&mut app), pdfcraft_engine::EditError::NoDocument.to_string());
+        assert_eq!(posted(&mut app), rpdf_engine::EditError::NoDocument.to_string());
     }
 }
 
 #[cfg(test)]
 mod content_page_tests {
     use super::content_page;
-    use pdfcraft_engine::{Edit, ObjectKind, ObjectTarget};
+    use rpdf_engine::{Edit, ObjectKind, ObjectTarget};
 
     /// Single-page content edits keep every other page's rasters; anything else still
     /// invalidates the whole document.

@@ -1,7 +1,7 @@
 //! Ordinary AcroForm widgets belong to the document, not to an XFA layout pass.
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+use rpdf_cos::{Dict, Document, ObjRef, Object};
 
 use super::{MAX_FIELD_DEPTH, MAX_FIELDS_SEARCHED, MAX_KIDS_READ, MAX_PAGES_SEARCHED, NODE_KEY, SOM_KEY};
 use crate::XfaError;

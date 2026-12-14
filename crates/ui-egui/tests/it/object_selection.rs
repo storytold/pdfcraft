@@ -2,8 +2,8 @@
 use egui::{Key, Modifiers, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::{AddedText, Edit, EditableObject};
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_engine::{AddedText, Edit, EditableObject};
+use rpdf_ui_egui::RpdfApp;
 
 use crate::editing::{Copies, clipboard_app, copied_text};
 use crate::support::AppHarness as _;
@@ -49,31 +49,31 @@ fn fixture_with_background(clipping: bool, background: bool) -> Vec<u8> {
     out
 }
 
-fn harness() -> Harness<'static, PdfCraftApp> {
+fn harness() -> Harness<'static, RpdfApp> {
     harness_with(false)
 }
 
-fn harness_with(clipping: bool) -> Harness<'static, PdfCraftApp> {
+fn harness_with(clipping: bool) -> Harness<'static, RpdfApp> {
     harness_document(clipping, false)
 }
 
-fn harness_document(clipping: bool, background: bool) -> Harness<'static, PdfCraftApp> {
+fn harness_document(clipping: bool, background: bool) -> Harness<'static, RpdfApp> {
     harness_copying(clipping, background).0
 }
 
 /// The harness with the clipboard its app copies to: each copy's flavours are recorded in the list.
-fn harness_copying(clipping: bool, background: bool) -> (Harness<'static, PdfCraftApp>, Copies) {
+fn harness_copying(clipping: bool, background: bool) -> (Harness<'static, RpdfApp>, Copies) {
     harness_copying_step(clipping, background, 0.25)
 }
 
-fn harness_copying_step(clipping: bool, background: bool, step: f32) -> (Harness<'static, PdfCraftApp>, Copies) {
+fn harness_copying_step(clipping: bool, background: bool, step: f32) -> (Harness<'static, RpdfApp>, Copies) {
     let copies = Copies::default();
     let sink = copies.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(step).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = clipboard_app(&cc.egui_ctx, &sink);
-            app.session = pdfcraft_engine::Session::new().with_clock(|| 1_700_000_000);
+            app.session = rpdf_engine::Session::new().with_clock(|| 1_700_000_000);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "group.pdf", None, fixture_with_background(clipping, background)).unwrap();
             let id = app.views[0].id;
@@ -97,15 +97,15 @@ fn harness_copying_step(clipping: bool, background: bool, step: f32) -> (Harness
     (h, copies)
 }
 
-fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
+fn at(h: &Harness<'static, RpdfApp>, x: f32, y: f32) -> Pos2 {
     let r = h.state().views[0].page_screen_rect(0).unwrap();
     r.min + egui::vec2(x, y) * (r.width() / 400.0)
 }
-fn objects(h: &Harness<'static, PdfCraftApp>) -> Vec<EditableObject> {
+fn objects(h: &Harness<'static, RpdfApp>) -> Vec<EditableObject> {
     let app = h.state();
     app.session.get(app.views[0].id).unwrap().editable_objects(0).unwrap()
 }
-fn click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2, mods: Modifiers) {
+fn click(h: &mut Harness<'static, RpdfApp>, p: Pos2, mods: Modifiers) {
     h.hover_at(p);
     h.run_steps(2);
     for pressed in [true, false] {
@@ -113,7 +113,7 @@ fn click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2, mods: Modifiers) {
     }
     h.run_steps(4);
 }
-fn marquee(h: &mut Harness<'static, PdfCraftApp>) {
+fn marquee(h: &mut Harness<'static, RpdfApp>) {
     let (a, b) = (at(h, 25.0, 45.0), at(h, 235.0, 175.0));
     h.hover_at(a);
     h.run_steps(2);
@@ -125,7 +125,7 @@ fn marquee(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(4);
     h.get_by_label("3 objects selected");
 }
-fn drag(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
+fn drag(h: &mut Harness<'static, RpdfApp>, a: Pos2, b: Pos2) {
     h.hover_at(a);
     h.run_steps(2);
     h.drag_at(a);
@@ -154,7 +154,7 @@ fn marquee_and_mixed_group_drag_move_once_and_undo_together() {
     h.get_by_label("3 objects selected");
     let app = h.state();
     assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Move objects"));
-    if let Ok(path) = std::env::var("PDFCRAFT_GROUP_SHOT") {
+    if let Ok(path) = std::env::var("RPDF_GROUP_SHOT") {
         let _gpu = crate::gpu();
         h.render().unwrap().save(path).unwrap();
     }
@@ -315,7 +315,7 @@ fn group_drag_respects_document_rotation_and_view_rotation() {
             let app = h.state();
             let doc = app.session.get(app.views[0].id).unwrap();
             let o = before.iter().find(|o| o.target == *target).unwrap();
-            let p = pdfcraft_ui_egui::canvas::PageXform {
+            let p = rpdf_ui_egui::canvas::PageXform {
                 rect: app.views[0].page_screen_rect(0).unwrap(),
                 rot: 90,
                 pw: doc.info.pages[0].width,
@@ -328,7 +328,7 @@ fn group_drag_respects_document_rotation_and_view_rotation() {
         h.get_by_label("3 objects selected");
         let app = h.state();
         let doc = app.session.get(app.views[0].id).unwrap();
-        let xf = pdfcraft_ui_egui::canvas::PageXform {
+        let xf = rpdf_ui_egui::canvas::PageXform {
             rect: app.views[0].page_screen_rect(0).unwrap(),
             rot: 90,
             pw: doc.info.pages[0].width,
@@ -371,7 +371,7 @@ fn group_drags_cancel_on_focus_loss_tab_switch_home_and_modal_dialogs() {
             }
             2 => h.state_mut().active = None,
             3 => h.set_option("dialog", "about").unwrap(),
-            _ => h.state_mut().request_document_url("https://example.invalid/", pdfcraft_ui_egui::LinkOrigin::Link),
+            _ => h.state_mut().request_document_url("https://example.invalid/", rpdf_ui_egui::LinkOrigin::Link),
         }
         h.run_steps(2);
         h.drop_at(b);
@@ -402,7 +402,7 @@ fn modifier_selection_picks_foreground_text_and_added_items_over_background_artw
     let after = objects(&h);
     for old in before {
         let new = after.iter().find(|o| o.target == old.target).unwrap();
-        let stationary = old.text.as_deref() == Some("Keep here") || (old.target.kind == pdfcraft_engine::ObjectKind::Image && old.target.index == 0);
+        let stationary = old.text.as_deref() == Some("Keep here") || (old.target.kind == rpdf_engine::ObjectKind::Image && old.target.index == 0);
         let shift = if stationary { [0.0, 0.0] } else { [25.0, -30.0] };
         assert!(new.rect.iter().enumerate().all(|(i, value)| (value - old.rect[i] - shift[i % 2]).abs() < 0.01), "{old:?} -> {new:?}");
     }
@@ -528,23 +528,23 @@ fn a_double_click_on_a_grouped_paragraph_opens_it() {
     assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph is open for typing");
 }
 
-fn texts(h: &Harness<'static, PdfCraftApp>, view: usize) -> Vec<String> {
+fn texts(h: &Harness<'static, RpdfApp>, view: usize) -> Vec<String> {
     let app = h.state();
     app.session.get(app.views[view].id).unwrap().editable_objects(0).unwrap().into_iter().filter_map(|o| o.text).collect()
 }
 
-fn can_undo(h: &Harness<'static, PdfCraftApp>, view: usize) -> Option<String> {
+fn can_undo(h: &Harness<'static, RpdfApp>, view: usize) -> Option<String> {
     let app = h.state();
     app.session.get(app.views[view].id).unwrap().can_undo().map(str::to_string)
 }
 
-fn keys(h: &mut Harness<'static, PdfCraftApp>, modifiers: Modifiers, key: Key) {
+fn keys(h: &mut Harness<'static, RpdfApp>, modifiers: Modifiers, key: Key) {
     h.key_press_modifiers(modifiers, key);
     h.run_steps(4);
 }
 
 /// The paste chord: the platform answers the request with the text of the latest copy.
-fn paste(h: &mut Harness<'static, PdfCraftApp>, copies: &Copies) {
+fn paste(h: &mut Harness<'static, RpdfApp>, copies: &Copies) {
     h.event(egui::Event::Paste(copied_text(copies).unwrap_or_default()));
     h.run_steps(4);
 }
@@ -610,7 +610,7 @@ fn objects_copy_cut_and_paste_with_the_keys_on_the_page_and_into_another_documen
     h.run_steps(4);
     let other = h.state().active.unwrap();
     assert_eq!(other, 1);
-    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::EditText;
+    h.state_mut().quick_tool = rpdf_ui_egui::QuickTool::EditText;
     h.run_steps(2);
     paste(&mut h, &copies);
     assert_eq!(can_undo(&h, other).as_deref(), Some("Paste"));

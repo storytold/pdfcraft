@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pdfcraft_render::{PageText, RenderPool, RenderRequest, RenderedPage, RequestKind};
+use rpdf_render::{PageText, RenderPool, RenderRequest, RenderedPage, RequestKind};
 
 use crate::text::tr;
 

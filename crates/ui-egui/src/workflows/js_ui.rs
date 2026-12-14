@@ -4,10 +4,10 @@
 use craft::theme::variant::Tone;
 use craft::ui::notices::{NoticeEnd, PostedNotice};
 use craft::ui::runtime::{frame, toast::ToastId};
-use pdfcraft_engine::DocId;
-use pdfcraft_engine::js::{JsOutput, Message, MessageIcon, Panel, Request};
+use rpdf_engine::DocId;
+use rpdf_engine::js::{JsOutput, Message, MessageIcon, Panel, Request};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The JavaScript console: the input and the output so far.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,7 +67,7 @@ fn short_doc_error(error: &str) -> String {
     short
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// Act on what scripts produced in document `id`: alerts are shown, console output goes to
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
@@ -123,7 +123,7 @@ impl PdfCraftApp {
                 Request::OpenDoc(path) => self.request_script_document(id, &path),
                 Request::LaunchUrl(u) => self.request_document_url(&u, crate::LinkOrigin::Script),
                 Request::Submit(u) => self.notify_fmt(
-                    "The form asks to be submitted to {u}; PdfCraft doesn't send form data. Save the document to keep your entries.",
+                    "The form asks to be submitted to {u}; rpdf doesn't send form data. Save the document to keep your entries.",
                     &[("u", &u)],
                 ),
                 Request::SaveAs => {
@@ -161,9 +161,10 @@ impl PdfCraftApp {
 
     fn focus_script_field(&mut self, id: DocId, view: Option<usize>, name: &str, object_id: Option<u64>) {
         if let Some(i) = view
-            && let Some(f) = self.session.get(id).and_then(|d| {
-                d.form.iter().find(|f| object_id.map_or_else(|| f.name == name, |key| pdfcraft_engine::js::field_object_id(f.obj) == key))
-            })
+            && let Some(f) = self
+                .session
+                .get(id)
+                .and_then(|d| d.form.iter().find(|f| object_id.map_or_else(|| f.name == name, |key| rpdf_engine::js::field_object_id(f.obj) == key)))
             && let Some((wi, widget)) = f.widgets.iter().enumerate().find(|(_, w)| !w.hidden && w.page.is_some())
         {
             let page = widget.page.unwrap_or(0);
@@ -189,7 +190,7 @@ impl PdfCraftApp {
     /// PDF, and otherwise offered to save. Other files aren't launched in other programs.
     fn open_script_attachment(&mut self, ctx: &egui::Context, id: DocId, name: &str, open: bool) {
         let Some(doc) = self.session.get(id) else { return };
-        let keyed = |a: &pdfcraft_render::Attachment| matches!(&a.source, pdfcraft_render::AttachmentSource::Document { key } if key == name);
+        let keyed = |a: &rpdf_render::Attachment| matches!(&a.source, rpdf_render::AttachmentSource::Document { key } if key == name);
         let index = doc.info.attachments.iter().position(keyed).or_else(|| doc.info.attachments.iter().position(|a| a.name == name));
         let Some(i) = index else {
             // The name is the form's own text: shortened, as file names are elsewhere.
@@ -324,7 +325,7 @@ impl PdfCraftApp {
     /// Run document `id`'s catalog JavaScript for `event` (Will Save before a save, Will Print
     /// before printing) and show what it said. What it changed is part of what is saved or
     /// printed. A failing script is reported and the save or print still goes ahead.
-    pub(crate) fn run_document_actions(&mut self, ctx: &egui::Context, id: DocId, event: pdfcraft_engine::js::DocumentScriptEvent) {
+    pub(crate) fn run_document_actions(&mut self, ctx: &egui::Context, id: DocId, event: rpdf_engine::js::DocumentScriptEvent) {
         let before = self.session.get(id).map(|d| d.edit_generation());
         let out = self.session.run_document_actions(id, event);
         if self.session.get(id).map(|d| d.edit_generation()) != before
@@ -383,10 +384,9 @@ impl PdfCraftApp {
             return;
         }
         let source = self.session.get(id).and_then(|d| d.path.clone());
-        match pdfcraft_engine::js::resolve_javascript_document_path(source.as_deref().map(std::path::Path::new), path) {
+        match rpdf_engine::js::resolve_javascript_document_path(source.as_deref().map(std::path::Path::new), path) {
             Ok(path) => {
-                self.pending_remote_link =
-                    Some(crate::PendingRemoteLink { source: id, path, destination: pdfcraft_render::RemoteDestination::Default })
+                self.pending_remote_link = Some(crate::PendingRemoteLink { source: id, path, destination: rpdf_render::RemoteDestination::Default })
             }
             Err(e) => self.notify_fmt("Couldn't follow linked PDF: {reason}", &[("reason", &e.to_string())]),
         }
@@ -484,8 +484,8 @@ mod doc_error_notice_tests {
     use super::*;
 
     /// A native app with a visible synthetic blank document and no renderer.
-    fn app(ctx: &egui::Context) -> (PdfCraftApp, DocId) {
-        let mut app = PdfCraftApp::for_unit_tests();
+    fn app(ctx: &egui::Context) -> (RpdfApp, DocId) {
+        let mut app = RpdfApp::for_unit_tests();
         app.set_option(ctx, "language", "en").unwrap();
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();

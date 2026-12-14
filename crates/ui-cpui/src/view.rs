@@ -1,7 +1,7 @@
 //! What the viewer shows of a document: the zoom, the turn, the page layout and the scroll
 //! position, and where each page lands in the page view.
 
-use pdfcraft_render::PageInfo;
+use rpdf_render::PageInfo;
 
 use crate::geometry;
 
@@ -138,8 +138,8 @@ impl View {
         if w <= 0.0 || h <= 0.0 {
             return 64.0;
         }
-        let by_side = pdfcraft_render::MAX_SIDE / w.max(h);
-        let by_pixels = (pdfcraft_render::MAX_PIXELS / (w * h)).sqrt();
+        let by_side = rpdf_render::MAX_SIDE / w.max(h);
+        let by_pixels = (rpdf_render::MAX_PIXELS / (w * h)).sqrt();
         (by_side.min(by_pixels) / scale_factor.max(0.1)).max(MIN_ZOOM)
     }
 

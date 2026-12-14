@@ -4,7 +4,7 @@
 use crate::support::AppHarness as _;
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 /// One 300×200 page with a three-row table, "Name Qty / Apple 12 / Pear 7". Its columns sit far
 /// enough apart that reading order takes one column, then the other: glyphs 0–3 "Name", 4–8
@@ -28,12 +28,12 @@ trailer << /Root 1 0 R >>
     .into_bytes()
 }
 
-fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+fn harness(setup: impl FnOnce(&mut RpdfApp) + 'static) -> Harness<'static, RpdfApp> {
     harness_on(crate::support::RecordingClipboard::default(), setup)
 }
 
 /// `harness` on the injected `clipboard`, whose recorded writes a test reads.
-fn harness_on(clipboard: crate::support::RecordingClipboard, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+fn harness_on(clipboard: crate::support::RecordingClipboard, setup: impl FnOnce(&mut RpdfApp) + 'static) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -52,16 +52,16 @@ fn harness_on(clipboard: crate::support::RecordingClipboard, setup: impl FnOnce(
     h
 }
 
-fn glyph(h: &Harness<'static, PdfCraftApp>, g: usize) -> Pos2 {
+fn glyph(h: &Harness<'static, RpdfApp>, g: usize) -> Pos2 {
     h.state().views[0].glyph_screen_pos(0, g).expect("glyph on screen")
 }
 
-fn text(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+fn text(h: &Harness<'static, RpdfApp>) -> Option<String> {
     h.state().views[0].selected_text()
 }
 
 /// Press at `from`, move to `to` and release there, with `modifiers` held throughout.
-fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2, modifiers: Modifiers) {
+fn drag(h: &mut Harness<'static, RpdfApp>, from: Pos2, to: Pos2, modifiers: Modifiers) {
     h.event(Event::ModifiersChanged(modifiers));
     h.hover_at(from);
     h.run_steps(1);
@@ -78,12 +78,12 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2, modifiers: 
 }
 
 /// Below-right of the top two rows: past the "y" of "Qty" (the wider cell), level with "12".
-fn below_right_of_row_two(h: &Harness<'static, PdfCraftApp>) -> Pos2 {
+fn below_right_of_row_two(h: &Harness<'static, RpdfApp>) -> Pos2 {
     egui::pos2(glyph(h, 15).x.max(glyph(h, 17).x) + 12.0, glyph(h, 17).y + 8.0)
 }
 
 /// From above-left of "Name" to below-right of "12": the top two rows of both columns.
-fn top_two_rows(h: &Harness<'static, PdfCraftApp>) -> (Pos2, Pos2) {
+fn top_two_rows(h: &Harness<'static, RpdfApp>) -> (Pos2, Pos2) {
     (glyph(h, 0) - vec2(12.0, 12.0), below_right_of_row_two(h))
 }
 
@@ -109,7 +109,7 @@ fn alt_drag_selects_only_the_text_inside_the_rectangle() {
 #[test]
 fn the_column_select_tool_needs_no_modifier() {
     let mut h = harness(|app| assert!(app.execute(&egui::Context::default(), "edit.column_select")));
-    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::ColumnSelect);
+    assert_eq!(h.state().quick_tool, rpdf_ui_egui::QuickTool::ColumnSelect);
     let (from, to) = top_two_rows(&h);
     drag(&mut h, from, to, Modifiers::NONE);
     assert_eq!(text(&h).as_deref(), Some("Name\tQty\nApple\t12"));
@@ -262,12 +262,12 @@ fn four_clicks_then_a_short_drag_keep_the_whole_page() {
     assert_eq!(text(&h).as_deref(), Some(UNEVEN_PAGE_TEXT));
 }
 
-fn uneven_harness() -> Harness<'static, PdfCraftApp> {
+fn uneven_harness() -> Harness<'static, RpdfApp> {
     opened("uneven.pdf", uneven_columns())
 }
 
 /// A harness with the one-page PDF `bytes` open, its text layer ready.
-fn opened(name: &'static str, bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+fn opened(name: &'static str, bytes: Vec<u8>) -> Harness<'static, RpdfApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {

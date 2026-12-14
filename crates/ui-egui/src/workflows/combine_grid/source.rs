@@ -14,7 +14,7 @@ use craft::host::queue::Cancel;
 use craft::ui::primitives::textures::{
     LoadFailure, LoadedPicture, Revision, TextureState, ThumbJob, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails,
 };
-use pdfcraft_render::{RenderPool, RenderRequest};
+use rpdf_render::{RenderPool, RenderRequest};
 use web_time::Instant;
 
 use super::{PageList, thumbnail_config};
@@ -25,7 +25,7 @@ use crate::combine_ui::{CombineFile, CombineKey};
 pub(super) const MAX_SIDE: u32 = 1536;
 
 /// The store's salt: the grid's thumbnails and nothing else live under it.
-const SALT: &str = "pdfcraft-combine-thumbnails";
+const SALT: &str = "rpdf-combine-thumbnails";
 
 /// The thumbnails of the Combine grid in `ctx`.
 pub(super) fn thumbnails(ctx: &egui::Context) -> Thumbnails<CombineKey> {

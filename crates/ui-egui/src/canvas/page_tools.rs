@@ -14,8 +14,8 @@ use craft::ui::canvas::{
 };
 use craft::ui::primitives::Draw;
 use egui::Pos2;
-use pdfcraft_engine::{Document, Edit, FormField};
-use pdfcraft_render::DocInfo;
+use rpdf_engine::{Document, Edit, FormField};
+use rpdf_render::DocInfo;
 
 use super::crop::{CropResult, CropTool};
 use super::page_parts::{Owner, PagePress};
@@ -80,8 +80,8 @@ pub(crate) struct PageToolCx<'a> {
     /// up where the press held would then name another item.
     pub(crate) button_held: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
-    pub(crate) text_style: &'a pdfcraft_engine::AddedText,
-    pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
+    pub(crate) text_style: &'a rpdf_engine::AddedText,
+    pub(crate) text_font_page: Option<(rpdf_engine::DocId, usize)>,
     /// The document allows comments.
     pub(crate) allowed: bool,
     /// The document allows changes.
@@ -259,7 +259,7 @@ fn select_tool<'a>(
 fn caret_snap(
     tool: QuickTool,
     cx: &PageToolCx<'_>,
-    texts: &std::collections::HashMap<usize, std::sync::Arc<pdfcraft_render::PageText>>,
+    texts: &std::collections::HashMap<usize, std::sync::Arc<rpdf_render::PageText>>,
     page: usize,
 ) -> Option<impl Fn(craft::behavior::kurbo::Point) -> Option<(craft::behavior::kurbo::Point, f64)> + Send + 'static> {
     if tool != QuickTool::Comment(comments::CommentTool::Caret) || !cx.rotation.is_multiple_of(360) {
@@ -587,15 +587,15 @@ pub(crate) fn edit_text_press(
                 session.objects.clear();
                 let mut forwarded = *press;
                 return match target.kind {
-                    pdfcraft_engine::ObjectKind::Text => {
+                    rpdf_engine::ObjectKind::Text => {
                         forwarded.owner = Owner::Paragraph { block: target.index };
                         crate::tools::edit_text_ui::paragraph_press(session, doc, &forwarded, geo)
                     }
-                    pdfcraft_engine::ObjectKind::Image => {
+                    rpdf_engine::ObjectKind::Image => {
                         forwarded.owner = Owner::Picture { index: target.index };
                         crate::tools::edit_text_ui::picture_press(session, doc, &forwarded, geo)
                     }
-                    pdfcraft_engine::ObjectKind::Added => {
+                    rpdf_engine::ObjectKind::Added => {
                         forwarded.owner = Owner::Added { index: target.index };
                         let edit_on_click = matches!(tool, QuickTool::AddText | QuickTool::EditText);
                         crate::tools::content_ui::added_press(session, doc, pages, &forwarded, edit_on_click)

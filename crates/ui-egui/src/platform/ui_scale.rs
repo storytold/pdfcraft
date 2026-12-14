@@ -1,6 +1,6 @@
 //! Preferences ▸ Interface size: how large the interface is drawn. `Auto` keeps the display's own
 //! scale and adds the desktop's text scaling (GNOME's "Large Text" or text scaling factor, which
-//! the desktop app reads at launch), so PdfCraft's labels match the other apps' instead of staying
+//! the desktop app reads at launch), so rpdf's labels match the other apps' instead of staying
 //! small and showing their pixels on a 1× display. A chosen size is absolute, as PhotoCraft's
 //! Interface ▸ UI Scale is: "100%" is one screen pixel per point whatever scale the display
 //! reports, so a system that reports 200% on a 1080p screen doesn't make "100%" draw at 200%.
@@ -100,9 +100,9 @@ mod tests {
     fn the_app_draws_at_the_system_scale_until_a_size_is_chosen() {
         // A display that reports 200% (#456: a 1080p screen whose system reports 2×), and a desktop text scale of 125%.
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_pixels_per_point(2.0).build_eframe(|cc| {
-            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            crate::RpdfApp::install_runtime(&cc.egui_ctx);
             craft::ui::testing::style::report_os_text_scale(&cc.egui_ctx, Some(1.25));
-            crate::PdfCraftApp::for_unit_tests()
+            crate::RpdfApp::for_unit_tests()
         });
         h.run_steps(3);
         let ctx = h.ctx.clone();

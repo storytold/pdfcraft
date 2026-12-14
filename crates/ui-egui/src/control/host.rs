@@ -5,7 +5,7 @@ use super::Value;
 /// The side of the Combine thumbnails `ui.state` reports the state of, in points.
 const STATE_THUMB_SIDE: f32 = 160.0;
 
-impl crate::PdfCraftApp {
+impl crate::RpdfApp {
     /// The captured content and the target of synthetic input: active document and open
     /// dialog/prompt, never keyboard focus (the framework withdraws injected input itself when the
     /// focus moves).
@@ -175,7 +175,7 @@ impl crate::PdfCraftApp {
 
     /// `ui.command`: runs a registered command, refused while it is disabled.
     pub(crate) fn command(&mut self, ctx: &egui::Context, id: &str) -> Result<Value, String> {
-        let spec = pdfcraft_engine::commands::command(id).ok_or_else(|| format!("unknown command {id:?} (see ui.commands)"))?;
+        let spec = rpdf_engine::commands::command(id).ok_or_else(|| format!("unknown command {id:?} (see ui.commands)"))?;
         if !self.command_enabled(spec) {
             return Err(format!("{id} is disabled right now"));
         }
@@ -185,7 +185,7 @@ impl crate::PdfCraftApp {
 
     /// `ui.commands`: every registered command, whether it can run now and its shortcut.
     pub(crate) fn commands(&self) -> Value {
-        let mut list: Vec<Value> = pdfcraft_engine::commands::COMMANDS
+        let mut list: Vec<Value> = rpdf_engine::commands::COMMANDS
             .iter()
             .map(|c| json!({ "id": c.id, "label": c.label, "menu": c.menu, "enabled": self.command_enabled(c), "shortcut": c.shortcut_for(cfg!(target_os = "macos")).map(|s| s.label(cfg!(target_os = "macos"))) }))
             .collect();

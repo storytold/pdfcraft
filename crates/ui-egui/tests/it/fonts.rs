@@ -1,11 +1,11 @@
 //! The interface fonts with and without the optional craft-fonts build input (`CRAFT_FONTS_DIR`).
 //! Installed-face search and its order are the framework's `OnDemandFonts`; these tests guard
-//! PdfCraft's own catalogs against its `UiFonts` input.
+//! rpdf's own catalogs against its `UiFonts` input.
 
 use egui::epaint::text::{FontDefinitions, Fonts, TextOptions};
 use egui::{Color32, FontFamily, FontId};
-use pdfcraft_ui_egui::fonts::ui_fonts;
-use pdfcraft_ui_egui::i18n::Lang;
+use rpdf_ui_egui::fonts::ui_fonts;
+use rpdf_ui_egui::i18n::Lang;
 
 const JAPANESE: &str = "日本語の文字";
 const CHINESE: &str = "简体中文欢迎";
@@ -13,7 +13,7 @@ const ARABIC: &str = "واحد اثنين";
 const TELUGU: &str = "తెలుగు ఫైల్";
 const DEVANAGARI: &str = "हिंदी पाठ सम्पादन";
 
-/// The embedded craft-i18n catalogs `code` reads (the shared one and PdfCraft's), one text; empty
+/// The embedded craft-i18n catalogs `code` reads (the shared one and rpdf's), one text; empty
 /// in a build without them.
 fn catalog(code: &str) -> String {
     Lang::from_code(code).map(|l| l.catalog_texts().collect::<Vec<_>>().join("\n")).unwrap_or_default()
@@ -30,7 +30,7 @@ fn families() -> Vec<FontId> {
 }
 
 /// The bundled faces, with no craft-fonts and no installed system face: text symbols must keep
-/// working with `PDFCRAFT_SYSTEM_FONTS=0`.
+/// working with `RPDF_SYSTEM_FONTS=0`.
 #[test]
 fn bundled_monochrome_symbols_have_glyphs() {
     let mut fonts = Fonts::new(TextOptions::default(), definitions("en"));
@@ -51,7 +51,7 @@ fn layout_widths(fonts: &mut Fonts, text: &str) -> Vec<f32> {
 /// from a craft-fonts face placed after the app's own fonts.
 #[test]
 fn japanese_ui_text_uses_craft_fonts() {
-    if pdfcraft_fonts::ui_japanese_fonts().is_empty() {
+    if rpdf_fonts::ui_japanese_fonts().is_empty() {
         eprintln!("skipping japanese_ui_text_uses_craft_fonts: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
         return;
     }
@@ -62,7 +62,7 @@ fn japanese_ui_text_uses_craft_fonts() {
         let app_name = if family == FontFamily::Proportional { "Inter" } else { "JetBrainsMono" };
         let own = stack.iter().position(|n| n == app_name).expect("the app's own font");
         assert!(own < first_jp, "{family:?}: {stack:?}");
-        assert!(pdfcraft_fonts::ui_japanese_fonts().iter().any(|face| face.name() == stack[first_jp]), "{stack:?}");
+        assert!(rpdf_fonts::ui_japanese_fonts().iter().any(|face| face.name() == stack[first_jp]), "{stack:?}");
         for fallback in ["Hack", "emoji-monochrome", "Ubuntu-Light", "egui-icons"] {
             if let Some(index) = stack.iter().position(|name| name == fallback) {
                 assert!(first_jp < index, "{family:?}: {stack:?}");
@@ -84,12 +84,12 @@ fn japanese_ui_text_uses_craft_fonts() {
 /// order part still holds; glyph coverage follows the craft-fonts checkout.
 #[test]
 fn chinese_ui_text_prefers_the_chinese_face() {
-    if pdfcraft_fonts::ui_chinese_fonts().is_empty() {
+    if rpdf_fonts::ui_chinese_fonts().is_empty() {
         eprintln!("skipping chinese_ui_text_prefers_the_chinese_face: no Hans face bundled (set CRAFT_FONTS_DIR with a Chinese face to run it)");
         return;
     }
     let defs = definitions("zh-hans");
-    let hans: Vec<String> = pdfcraft_fonts::ui_chinese_fonts().iter().map(|f| f.name()).collect();
+    let hans: Vec<String> = rpdf_fonts::ui_chinese_fonts().iter().map(|f| f.name()).collect();
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         let stack = &defs.families[&family];
         let first_zh = stack.iter().position(|n| hans.iter().any(|h| h == n)).expect("a Hans face is a fallback");
@@ -125,7 +125,7 @@ fn assert_script_order(defs: &FontDefinitions, script_is_interface_language: boo
 /// Built with a craft-fonts Arabic face, Arabic text has real glyphs in every family.
 #[test]
 fn arabic_ui_text_uses_craft_fonts() {
-    let arabic: Vec<String> = pdfcraft_fonts::ui_arabic_fonts().iter().map(|f| f.name()).collect();
+    let arabic: Vec<String> = rpdf_fonts::ui_arabic_fonts().iter().map(|f| f.name()).collect();
     if arabic.is_empty() {
         eprintln!("skipping arabic_ui_text_uses_craft_fonts: no Arab face bundled (set CRAFT_FONTS_DIR with an Arabic face to run it)");
         return;
@@ -143,7 +143,7 @@ fn arabic_ui_text_uses_craft_fonts() {
 /// and ష held apart by a zero-width non-joiner.
 #[test]
 fn telugu_ui_text_uses_craft_fonts() {
-    let telugu: Vec<String> = pdfcraft_fonts::CRAFT_FONTS.iter().filter(|f| f.has_script("Telu")).map(|f| f.name()).collect();
+    let telugu: Vec<String> = rpdf_fonts::CRAFT_FONTS.iter().filter(|f| f.has_script("Telu")).map(|f| f.name()).collect();
     if telugu.is_empty() {
         eprintln!("skipping telugu_ui_text_uses_craft_fonts: no Telu face bundled (set CRAFT_FONTS_DIR with a Telugu face to run it)");
         return;
@@ -166,12 +166,12 @@ fn telugu_ui_text_uses_craft_fonts() {
 /// face's job (the framework's on-demand search), and the web build has neither.
 #[test]
 fn devanagari_ui_text_uses_craft_fonts() {
-    if pdfcraft_fonts::ui_devanagari_fonts().is_empty() {
+    if rpdf_fonts::ui_devanagari_fonts().is_empty() {
         eprintln!("skipping devanagari_ui_text_uses_craft_fonts: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
         return;
     }
     let defs = definitions("hi");
-    assert_script_order(&defs, Lang::from_code("hi").is_some(), |name| pdfcraft_fonts::ui_devanagari_fonts().iter().any(|face| face.name() == name));
+    assert_script_order(&defs, Lang::from_code("hi").is_some(), |name| rpdf_fonts::ui_devanagari_fonts().iter().any(|face| face.name() == name));
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     for id in families() {
         assert!(fonts.has_glyphs(&id, DEVANAGARI), "{id:?} lacks {DEVANAGARI}");
@@ -185,11 +185,11 @@ fn devanagari_ui_text_uses_craft_fonts() {
 fn ui_fonts_work_without_craft_fonts() {
     let mut fonts = Fonts::new(TextOptions::default(), definitions("en"));
     for id in families() {
-        assert!(fonts.has_glyphs(&id, "PdfCraft"), "{id:?}");
-        assert_eq!(fonts.has_glyphs(&id, JAPANESE), !pdfcraft_fonts::ui_japanese_fonts().is_empty(), "{id:?}");
+        assert!(fonts.has_glyphs(&id, "rpdf"), "{id:?}");
+        assert_eq!(fonts.has_glyphs(&id, JAPANESE), !rpdf_fonts::ui_japanese_fonts().is_empty(), "{id:?}");
     }
     assert!(layout_widths(&mut fonts, JAPANESE).iter().all(|w| w.is_finite() && *w > 0.0));
-    assert!(layout_widths(&mut fonts, "PdfCraft").iter().all(|w| *w > 20.0));
+    assert!(layout_widths(&mut fonts, "rpdf").iter().all(|w| *w > 20.0));
     let ctx = egui::Context::default();
     ui_fonts(Lang::EN).install(&ctx);
 }

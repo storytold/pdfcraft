@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use cpui::{FileDialog, FileDialogOutcome, IconName, Ui};
-use pdfcraft_engine::{DataFormat, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, TabOrder, field_flags};
-use pdfcraft_render::PageInfo;
+use rpdf_engine::{DataFormat, Edit, FieldProps, FieldValue, FormField, FormFieldKind, NewField, TabOrder, field_flags};
+use rpdf_render::PageInfo;
 
 use crate::app::Shell;
 use crate::files;

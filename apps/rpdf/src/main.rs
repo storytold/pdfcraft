@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 fn main() {
     let paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    if let Err(why) = pdfcraft_ui_cpui::run(paths) {
+    if let Err(why) = rpdf_ui_cpui::run(paths) {
         // Without a console there is nowhere to print: the person who double-clicked the program
         // gets the reason in a dialog, and a terminal run still reads it on standard error.
         eprintln!("rpdf: {why}");

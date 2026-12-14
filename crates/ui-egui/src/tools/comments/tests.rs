@@ -148,7 +148,7 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     assert_eq!(view.panel.editing, None, "the editor closes with the reply it was open on");
 }
 
-use pdfcraft_render::TextGlyph;
+use rpdf_render::TextGlyph;
 
 /// One glyph per character, `w` points wide, on a line of `em`-point text whose baseline is at `y`, drawn
 /// along `direction` (a unit vector in view space, y down).
@@ -306,7 +306,7 @@ fn tools_round_trip_through_their_commands() {
     let supplied = super::annotate_icons();
     for t in ALL {
         assert_eq!(CommentTool::from_command(t.command()), Some(t));
-        assert!(pdfcraft_engine::commands::command(t.command()).is_some(), "{} is registered", t.command());
+        assert!(rpdf_engine::commands::command(t.command()).is_some(), "{} is registered", t.command());
         let icon = supplied.icon(craft::review::ui::annotate::AnnotateCommand::of(t.tool())).expect("the app names every tool's icon");
         assert!(craft::ui::primitives::has_icon(&craft::behavior::IconId::from(std::borrow::Cow::Owned(icon.to_string()))), "icon {icon}");
         assert!(GROUPS[t.group()].contains(&t));
@@ -322,7 +322,7 @@ fn an_arrow_is_created_as_a_line_with_an_open_arrow_end() {
     let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(300.0, 400.0)), rot: 0, pw: 300.0, ph: 400.0 };
     let placed = [placed_page(&xf, 1.0)];
     let map = page_map(&placed, &info, 0);
-    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let mut view = DocView::new(rpdf_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
     let prefs = CommentPrefs::default();
     let mut created = |kind| {
         let drawn = craft::review::Annotation {
@@ -344,14 +344,11 @@ fn an_arrow_is_created_as_a_line_with_an_open_arrow_end() {
     };
     assert!(matches!(
         created(craft::review::AnnotationKind::Arrow),
-        Some(Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
-            shape: Shape::Line { start: LineEnding::None, end: LineEnding::OpenArrow, .. },
-            ..
-        }))
+        Some(Edit::AddAnnotation(rpdf_engine::NewAnnotation { shape: Shape::Line { start: LineEnding::None, end: LineEnding::OpenArrow, .. }, .. }))
     ));
     assert!(matches!(
         created(craft::review::AnnotationKind::Line),
-        Some(Edit::AddAnnotation(pdfcraft_engine::NewAnnotation { shape: Shape::Line { end: LineEnding::None, .. }, .. }))
+        Some(Edit::AddAnnotation(rpdf_engine::NewAnnotation { shape: Shape::Line { end: LineEnding::None, .. }, .. }))
     ));
 }
 
@@ -452,7 +449,7 @@ fn stale_comment_state_is_cleared_and_delete_never_hits_non_comment_slots() {
     let thread = |index: usize| ThreadId(bridge::id_of(0, index).0);
     let composer =
         |index: usize, text: &str| Composer { page: 0, at: [10.0, 10.0], kind: ComposerKind::Edit(index), text: text.into(), focus: false };
-    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let mut view = DocView::new(rpdf_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
     view.session.comments.select_only((0, 2));
     view.session.comments.panel.editing = Some((thread(2), 0, "draft".into()));
 
@@ -495,7 +492,7 @@ fn an_unnamed_shift_clears_state_for_the_old_index() {
     let annot = |index: usize| Annotation { page: 0, index, rect: [10.0, 10.0, 30.0, 30.0], ..annotation("Text", None, false) };
     let page = || PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
     let info = DocInfo { pages: vec![page(), page()], annotations: vec![annot(1), annot(2)], ..Default::default() };
-    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let mut view = DocView::new(rpdf_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
     view.session.comments.select_only((0, 1));
     view.session.comments.panel.editing = Some((ThreadId(bridge::id_of(0, 1).0), 0, "the first note".into()));
     view.session.comments.composer =
@@ -559,7 +556,7 @@ fn the_hover_outline_goes_round_what_a_press_would_take() {
     let prefs = CommentPrefs::default();
     let placed = [placed_page(&xf, 1.0)];
     let map = page_map(&placed, &info, 0);
-    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let mut view = DocView::new(rpdf_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
     let tolerance = map.doc_len(SLOP);
     let side = icon_side(&map);
     let over = Point::new(100.0, 100.0);
@@ -602,7 +599,7 @@ fn an_annotation_round_trips_through_the_page_map_on_turned_and_zoomed_pages() {
             let back = map.to_user(0, map.to_doc(0, user));
             assert!((back[0] - user[0]).abs() < 1e-6 && (back[1] - user[1]).abs() < 1e-6, "{case}: {user:?} came back as {back:?}");
         }
-        let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+        let mut view = DocView::new(rpdf_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
         let delta = Vec2::new(1.0, 0.0);
         let moved = bridge::edit(
             AnnotationEdit::Move { ids: vec![bridge::id_of(0, 0)], delta },

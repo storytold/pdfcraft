@@ -28,13 +28,13 @@ use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
 use craft::ui::text::{NumberField, TextField};
 use egui::{Context, CornerRadius, Rect, Response, Ui};
-use pdfcraft_engine::field_table::{self, Cell, FieldTable, MAX_COLUMNS, MAX_FIRST_ROW, MAX_ROWS, TableError};
-use pdfcraft_engine::{DocId, Edit, FormField};
-use pdfcraft_render::PageInfo;
+use rpdf_engine::field_table::{self, Cell, FieldTable, MAX_COLUMNS, MAX_FIRST_ROW, MAX_ROWS, TableError};
+use rpdf_engine::{DocId, Edit, FormField};
+use rpdf_render::PageInfo;
 use serde_json::{Value as Json, json};
 
 use crate::canvas::PageXform;
-use crate::{PdfCraftApp, i18n};
+use crate::{RpdfApp, i18n};
 
 /// The table being set up in the window, and where it goes.
 #[derive(Clone, Debug)]
@@ -249,7 +249,7 @@ impl StackDialog for FieldTableDialog {
 
 /// Opens the window for a table filling `rect` (view space) on `page` of `doc`, at edit `generation`, over a form whose
 /// fields are `form`. Nothing opens when the page is not there.
-pub(crate) fn open(app: &mut PdfCraftApp, doc: DocId, page: usize, rect: [f64; 4], form: &[FormField], generation: u64) {
+pub(crate) fn open(app: &mut RpdfApp, doc: DocId, page: usize, rect: [f64; 4], form: &[FormField], generation: u64) {
     let Some(info) = app.session.get(doc).and_then(|d| d.info.pages.get(page)).cloned() else { return };
     let draft = FieldTableDraft::new(doc, page, rect, form, generation);
     crate::dialogs::host::open(app, FieldTableDialog { draft, info, form: form.to_vec(), held: HeldAnswer::new() });
@@ -257,7 +257,7 @@ pub(crate) fn open(app: &mut PdfCraftApp, doc: DocId, page: usize, rect: [f64; 4
 
 /// Opens the window for copies of widget `widget` of the field `name` of `doc` in a grid beside it (Copy into Grid), or
 /// says there is no room for them. Nothing opens when the field or its page is gone. Whether it opened.
-pub(crate) fn open_copies(app: &mut PdfCraftApp, doc: DocId, name: String, widget: usize, form: &[FormField], generation: u64) -> bool {
+pub(crate) fn open_copies(app: &mut RpdfApp, doc: DocId, name: String, widget: usize, form: &[FormField], generation: u64) -> bool {
     let Some(page) = form.iter().find(|f| f.name == name).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page) else { return false };
     let Some(info) = app.session.get(doc).and_then(|d| d.info.pages.get(page)).cloned() else { return false };
     let Some(draft) = FieldTableDraft::copies(doc, &info, form, (name, widget), generation) else {
@@ -270,7 +270,7 @@ pub(crate) fn open_copies(app: &mut PdfCraftApp, doc: DocId, name: String, widge
 
 /// Closes the window when its page or document is no longer what it was opened on, and adds the table when asked to; once per
 /// pass from the dialogs' results.
-pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &Context) {
+pub(crate) fn pass(app: &mut RpdfApp, ctx: &Context) {
     let Some(dialog) = app.dialogs.get::<FieldTableDialog>() else { return };
     let (doc, page, generation) = (dialog.draft.doc, dialog.draft.page, dialog.draft.generation);
     // The window belongs to one page of one document, while that document is being prepared.

@@ -11,9 +11,9 @@ use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::Ui;
-use pdfcraft_engine::pdfa::{Issue, Level};
+use rpdf_engine::pdfa::{Issue, Level};
 
-use crate::PdfCraftApp;
+use crate::RpdfApp;
 
 /// The dialog's remembered choice: the level.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,11 +66,11 @@ pub(crate) struct PdfaDialog {
     action: Option<Action>,
 }
 
-fn removal() -> pdfcraft_engine::Edit {
-    pdfcraft_engine::Edit::RemoveStandardId { standard: pdfcraft_engine::Standard::PdfA }
+fn removal() -> rpdf_engine::Edit {
+    rpdf_engine::Edit::RemoveStandardId { standard: rpdf_engine::Standard::PdfA }
 }
 
-impl PdfCraftApp {
+impl RpdfApp {
     /// What the active document declares: the text, the removal button's label and the output intents.
     fn pdfa_declared(&self) -> Shown {
         let declared = self.active_ids().and_then(|(_, id)| self.session.get(id)).map(|d| d.standards()).unwrap_or_default();
@@ -85,11 +85,11 @@ impl PdfCraftApp {
     /// Opens the PDF/A dialog on the remembered level, with nothing verified yet.
     pub(crate) fn open_pdfa(&mut self) {
         let dialog = PdfaDialog { id: dialog_id("pdfa"), form: LevelForm { level: self.pdfa.level }, shown: self.pdfa_declared(), action: None };
-        // PLAN: assumed `fn open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D)` (pdf-hub-w2)
+        // PLAN: assumed `fn open<D: StackDialog>(app: &mut RpdfApp, dialog: D)` (pdf-hub-w2)
         crate::dialogs::host::open(self, dialog);
     }
 
-    /// What PdfCraft's checks find in the active document at the chosen level.
+    /// What rpdf's checks find in the active document at the chosen level.
     fn pdfa_verify(&self) -> Option<Vec<Issue>> {
         let (_, id) = self.active_ids()?;
         let level = self.pdfa.level;
@@ -99,14 +99,14 @@ impl PdfCraftApp {
     /// Converts, then what is left to fix; `None` when the conversion did not apply.
     fn pdfa_convert(&mut self, ctx: &egui::Context) -> Option<Vec<Issue>> {
         let level = self.pdfa.level;
-        if !self.apply_edit(ctx, pdfcraft_engine::Edit::ConvertPdfA { level }) {
+        if !self.apply_edit(ctx, rpdf_engine::Edit::ConvertPdfA { level }) {
             return None;
         }
         let issues = self.pdfa_verify().unwrap_or_default();
         let left = issues.len();
         self.notify(if left == 0 {
             crate::i18n::fmt(
-                tl!("PdfCraft's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
+                tl!("rpdf's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
                 &[("level", level.label())],
             )
         } else if left == 1 {
@@ -177,7 +177,7 @@ impl StackDialog for PdfaDialog {
                     }
                     Some(v) if v.is_empty() => {
                         Text::new(crate::i18n::fmt(
-                            tl!("PdfCraft's checks found no problems for {level}. This is not a validator result."),
+                            tl!("rpdf's checks found no problems for {level}. This is not a validator result."),
                             &[("level", f.level.label())],
                         ))
                         .show(ui);
@@ -222,7 +222,7 @@ fn finding(id: u64, i: &Issue) -> Finding {
 
 #[cfg(test)]
 mod wording_tests {
-    /// The Standards panel reports what PdfCraft's own checks found; only a run of an external
+    /// The Standards panel reports what rpdf's own checks found; only a run of an external
     /// validator can state the stronger thing, and none is recorded here.
     #[test]
     fn no_standards_panel_wording_claims_conformance() {

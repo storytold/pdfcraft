@@ -6,7 +6,7 @@
 use craft::pages::ui::view::GoTo;
 use craft::ui::testing::last_pass_runs;
 use egui_kittest::Harness;
-use pdfcraft_ui_egui::PdfCraftApp;
+use rpdf_ui_egui::RpdfApp;
 
 /// `n` text pages with a few comments each, so panels and overlays have work to do.
 fn big(n: usize) -> Vec<u8> {
@@ -61,7 +61,7 @@ fn named_comments(n: usize) -> Vec<u8> {
 }
 
 /// The app with `bytes` open and each of `options` set, stepped at 60 frames a second.
-fn harness(bytes: Vec<u8>, options: &[(&str, &str)]) -> Harness<'static, PdfCraftApp> {
+fn harness(bytes: Vec<u8>, options: &[(&str, &str)]) -> Harness<'static, RpdfApp> {
     let options: Vec<(String, String)> = options.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         install_runtime(&cc.egui_ctx);
@@ -87,7 +87,7 @@ fn short(name: &str) -> &str {
 
 /// What one frame cost: the runs of the component type `row` (every type when `None`) in the frame's last pass, and the
 /// passes the frame ran.
-fn frame_work(h: &mut Harness<'static, PdfCraftApp>, row: Option<&str>) -> (u32, u64) {
+fn frame_work(h: &mut Harness<'static, RpdfApp>, row: Option<&str>) -> (u32, u64) {
     let before = h.ctx.cumulative_pass_nr();
     h.step();
     let passes = h.ctx.cumulative_pass_nr().saturating_sub(before);
@@ -98,10 +98,10 @@ fn frame_work(h: &mut Harness<'static, PdfCraftApp>, row: Option<&str>) -> (u32,
 /// The most runs and passes in one frame over `frames` frames, `each` run before every frame. A frame that replays a settled
 /// region runs nothing, so the maximum over several frames is the work of the frames that did run.
 fn most_work(
-    h: &mut Harness<'static, PdfCraftApp>,
+    h: &mut Harness<'static, RpdfApp>,
     row: Option<&str>,
     frames: usize,
-    mut each: impl FnMut(&mut Harness<'static, PdfCraftApp>, usize),
+    mut each: impl FnMut(&mut Harness<'static, RpdfApp>, usize),
 ) -> (u32, u64) {
     let mut most = (0, 0);
     for frame in 0..frames {
@@ -205,7 +205,7 @@ use support::new_app;
 /// Installs the framework runtime on a harness context, as `tests/it/support`'s `install_runtime` (L-227).
 fn install_runtime(ctx: &egui::Context) {
     let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), std::sync::Arc::new(craft::window::system::NoWindows));
-    craft::ui::shell::embed::install(ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN))
+    craft::ui::shell::embed::install(ctx, spec, &rpdf_ui_egui::fonts::ui_fonts(rpdf_ui_egui::i18n::Lang::EN))
         .expect("the runtime installs on a fresh context");
     // The same shell on every machine, as `tests/it/support`'s `pin_shell_os`.
     craft::ui::testing::windows::set_os(ctx, craft::host::target::Os::Linux);
