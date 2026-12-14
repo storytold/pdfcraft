@@ -228,7 +228,7 @@ fn sign_inner(
     }
     // The field and its widget.
     let pages = pdfcraft_annot::page_refs(&doc).map_err(|e| SignError::Pdf(e.to_string()))?;
-    let (all_fields, whole) = walk_sig_fields(&doc);
+    let all_fields = sig_fields(&doc);
     // `turn`: how far the appearance is turned to read upright (`/MK /R`, counterclockwise).
     let widgets = match opts.field.as_deref() {
         Some(n) => {
@@ -250,9 +250,9 @@ fn sign_inner(
             if f.widgets.is_empty() {
                 return Err(SignError::Pdf("the field has no widget".into()));
             }
-            if !whole && f.dict.contains(b"Kids") {
+            if f.kids_truncated {
                 return Err(SignError::Pdf(
-                    "this form has too many fields, or a field name too long, for PdfCraft to read them all, so it can't sign this signature field"
+                    "this form has too many fields, or too many widget entries, for PdfCraft to read them all, so it can't sign this signature field"
                         .into(),
                 ));
             }
@@ -837,7 +837,7 @@ mod tests {
         };
         assert!(ap2_stream.dict.contains(b"Matrix"), "rotated widget appearance should carry /Matrix");
 
-        let trust = TrustStore { certs: vec![id.certificate.clone()] };
+        let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
         let sigs = list(&signed_doc, &signed_bytes, &trust);
         assert_eq!(sigs.len(), 1);
         assert_eq!(sigs[0].status, Status::Valid);
@@ -881,6 +881,45 @@ mod tests {
         })?;
         let err = sign(&capped_doc, &id, &opts).unwrap_err();
         assert!(err.to_string().contains("too many fields"), "{err}");
+
+        // When another part of the form sets `whole = false` (e.g. an overly long `/T` on an
+        // unrelated signature field, or `MAX_FIELDS` trailing fields), a split signature field
+        // whose own `/Kids` were completely read must still sign cleanly.
+        let mut partial_form_long_t = doc.clone();
+        let root = partial_form_long_t.root().ok_or("missing catalog")?;
+        let mut long_sig = Dict::new();
+        long_sig.set(b"FT".to_vec(), Object::name("Sig"));
+        long_sig.set(b"T".to_vec(), PdfString::text(&"x".repeat(super::super::listing::MAX_FIELD_NAME_BYTES * 2)));
+        let long_ref = partial_form_long_t.add(Object::Dict(long_sig));
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(field_ref), Object::Ref(long_ref)]));
+        partial_form_long_t.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+        let (fields_check, whole_check) = super::super::listing::walk_sig_fields(&partial_form_long_t);
+        assert!(!whole_check && fields_check.iter().any(|item| item.name == "Sig" && !item.kids_truncated));
+        let signed_partial = sign(&partial_form_long_t, &id, &opts)?;
+        let signed_partial_doc = Document::open(Arc::new(signed_partial))?;
+        for (idx, w) in widgets.iter().enumerate() {
+            assert_ne!(ap_ref_of(&signed_partial_doc, *w)?, placeholders[idx], "widget {idx} kept placeholder");
+        }
+
+        let mut many_fields_doc = doc.clone();
+        let root = many_fields_doc.root().ok_or("missing catalog")?;
+        let mut fields_arr = vec![Object::Ref(field_ref)];
+        let mut dummy = Dict::new();
+        dummy.set(b"FT".to_vec(), Object::name("Tx"));
+        dummy.set(b"T".to_vec(), PdfString::text("Dummy"));
+        let dummy_ref = many_fields_doc.add(Object::Dict(dummy));
+        for _ in 0..super::super::listing::MAX_FIELDS {
+            fields_arr.push(Object::Ref(dummy_ref));
+        }
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(fields_arr));
+        many_fields_doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+        let signed_many = sign(&many_fields_doc, &id, &opts)?;
+        let signed_many_doc = Document::open(Arc::new(signed_many))?;
+        for (idx, w) in widgets.iter().enumerate() {
+            assert_ne!(ap_ref_of(&signed_many_doc, *w)?, placeholders[idx], "widget {idx} kept placeholder");
+        }
         Ok(())
     }
 }
