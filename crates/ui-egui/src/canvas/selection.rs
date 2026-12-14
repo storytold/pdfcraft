@@ -31,13 +31,33 @@ pub(crate) struct AppText<'a> {
     neighbors: Vec<(&'a PageText, [f32; 2])>,
     /// The page furniture a selection across pages leaves out, found at most once per pass.
     furniture: std::cell::OnceCell<Vec<Range<usize>>>,
+    bottom: f32,
+}
+
+/// The cutoff in native page view space. Turning the view keeps the same document footer.
+pub(crate) fn selection_bottom(height: f32, percent: u8) -> f32 {
+    if percent == 0 || height <= 0.0 { f32::INFINITY } else { height * f32::from(100u8.saturating_sub(percent)) / 100.0 }
 }
 
 impl<'a> AppText<'a> {
     /// The layer `text` of a page `size` points large in view space, shown turned by `rotation` degrees.
-    pub(crate) fn new(text: &'a PageText, rotation: i32, size: (f32, f32)) -> Self {
-        let size = (f64::from(size.0), f64::from(size.1));
-        Self { text, layout: None, rotation: rotation.rem_euclid(360), size, neighbors: Vec::new(), furniture: std::cell::OnceCell::new() }
+    pub(crate) fn new(text: &'a PageText, rotation: i32, size: (f32, f32), footer_percent: u8) -> Self {
+        Self {
+            text,
+            layout: None,
+            neighbors: Vec::new(),
+            furniture: std::cell::OnceCell::new(),
+            bottom: selection_bottom(size.1, footer_percent),
+            rotation: rotation.rem_euclid(360),
+            size: (f64::from(size.0), f64::from(size.1)),
+        }
+    }
+
+    fn keep(&self, mut glyphs: Vec<usize>) -> Vec<usize> {
+        if self.bottom.is_finite() {
+            glyphs.retain(|&i| self.text.glyphs.get(i).is_some_and(|g| g.above(self.bottom)));
+        }
+        glyphs
     }
 
     /// A point of the page as shown, in view space.
@@ -115,9 +135,14 @@ impl<'a> AppText<'a> {
     /// The focus, reading flow and resolved glyphs of a same-page drag.
     pub(crate) fn focus(&self, at: Point, anchor: usize, active: Option<usize>) -> Option<(usize, Option<usize>, Option<Selected>)> {
         let (x, y) = self.to_view(at);
-        let Some(layout) = self.layout else { return Some((self.text.nearest(x, y)?, None, None)) };
-        let (hit, selected) = layout.drag(self.text, anchor, [x, y], active)?;
-        Some((hit.glyph, Some(hit.flow), Some(selected)))
+        let Some(layout) = self.layout else { return Some((self.text.nearest_above(x, y, self.bottom)?, None, None)) };
+        let (mut hit, mut selected) = layout.drag(self.text, anchor, [x, y], active)?;
+        if !self.text.glyphs[hit.glyph].above(self.bottom) {
+            let nearest = self.text.nearest_above(x, y, self.bottom)?;
+            let [x0, y0, x1, y1] = self.text.glyphs[nearest].rect;
+            (hit, selected) = layout.drag(self.text, anchor, [(x0 + x1) / 2.0, (y0 + y1) / 2.0], active)?;
+        }
+        self.text.glyphs[hit.glyph].above(self.bottom).then_some((hit.glyph, Some(hit.flow), Some(selected)))
     }
 }
 
@@ -128,23 +153,26 @@ impl PageTextSource for AppText<'_> {
 
     fn glyph_at(&self, p: Point) -> Option<usize> {
         let (x, y) = self.to_view(p);
-        self.layout.and_then(|layout| layout.inside(self.text, [x, y])).or_else(|| self.text.nearest(x, y))
+        self.layout
+            .and_then(|layout| layout.inside(self.text, [x, y]))
+            .filter(|&i| self.text.glyphs[i].above(self.bottom))
+            .or_else(|| self.text.nearest_above(x, y, self.bottom))
     }
 
     fn glyph_box_at(&self, p: Point) -> Option<usize> {
         let (x, y) = self.to_view(p);
         if let Some(layout) = self.layout {
-            return layout.inside(self.text, [x, y]);
+            return layout.inside(self.text, [x, y]).filter(|&i| self.text.glyphs[i].above(self.bottom));
         }
-        self.text.glyph_at(x, y)
+        self.text.glyph_at(x, y).filter(|&i| self.text.glyphs[i].above(self.bottom))
     }
 
     fn line_rects(&self, glyphs: Range<usize>) -> Vec<kurbo::Rect> {
-        self.text.line_rects(self.whole_clusters(glyphs)).into_iter().map(|r| self.shown_rect(r)).collect()
+        self.text.line_rects_above(self.whole_clusters(glyphs), self.bottom).into_iter().map(|r| self.shown_rect(r)).collect()
     }
 
     fn glyphs_in(&self, rect: kurbo::Rect) -> Vec<usize> {
-        self.text.glyphs_in(self.view_rect(rect))
+        self.keep(self.text.glyphs_in(self.view_rect(rect)))
     }
 
     fn word_at(&self, glyph: usize) -> Option<Range<usize>> {
@@ -158,11 +186,11 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn text_of(&self, glyphs: Range<usize>) -> String {
-        self.text.text_of(glyphs)
+        self.text.text_above(glyphs, self.bottom)
     }
 
     fn column_text(&self, glyphs: &[usize]) -> String {
-        self.text.column_text(glyphs)
+        if self.bottom.is_infinite() { self.text.column_text(glyphs) } else { self.text.column_text(&self.keep(glyphs.to_vec())) }
     }
 
     /// What a drag over table rows selects by rows, not reading order's detour down each column. Rows run along the
@@ -174,7 +202,7 @@ impl PageTextSource for AppText<'_> {
             180 => self.size.0 - end_x,
             _ => return None,
         };
-        self.text.visual_between(anchor, head, Some(x as f32))
+        self.text.visual_between(anchor, head, Some(x as f32)).map(|glyphs| self.keep(glyphs))
     }
 }
 
@@ -187,10 +215,16 @@ impl<'a> DocTexts<'a> {
     /// The layers in `texts`, shown turned by `rotation`, with `sizes` the pages' sizes in view space. A page in
     /// `failed` has an empty layer: nothing is selected on it, and it does not hold a copy back.
     // PLAN: the decisions give `new(texts, rotation, sizes)`; `failed` is added so failed pages stay out of a copy.
-    pub(crate) fn new(texts: &'a HashMap<usize, Arc<PageText>>, failed: &HashSet<usize>, rotation: impl Into<i32>, sizes: &[(f32, f32)]) -> Self {
+    pub(crate) fn new(
+        texts: &'a HashMap<usize, Arc<PageText>>,
+        failed: &HashSet<usize>,
+        rotation: impl Into<i32>,
+        sizes: &[(f32, f32)],
+        footer_percent: u8,
+    ) -> Self {
         let rotation = rotation.into();
         let size = |page: usize| sizes.get(page).copied().unwrap_or_default();
-        let mut pages: HashMap<usize, AppText<'a>> = texts.iter().map(|(&p, t)| (p, AppText::new(t, rotation, size(p)))).collect();
+        let mut pages: HashMap<usize, AppText<'a>> = texts.iter().map(|(&p, t)| (p, AppText::new(t, rotation, size(p), footer_percent))).collect();
         for (&p, layer) in &mut pages {
             layer.neighbors = (p.saturating_sub(FURNITURE_REACH)..=p.saturating_add(FURNITURE_REACH))
                 .filter(|&q| q != p)
@@ -198,7 +232,7 @@ impl<'a> DocTexts<'a> {
                 .collect();
         }
         for &p in failed {
-            pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p)));
+            pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p), footer_percent));
         }
         Self { pages }
     }
@@ -232,10 +266,14 @@ impl PointerSelection {
     }
 
     fn resolved_on(&self, selection: &TextSelection, page: usize, app: &AppText<'_>) -> Option<Cow<'_, Selected>> {
-        match self.pieces(selection, page) {
+        let mut selected = match self.pieces(selection, page) {
             Some(pieces) => Some(Cow::Borrowed(pieces)),
             None => app.resolve(selection, page).map(Cow::Owned),
+        }?;
+        if app.bottom.is_finite() {
+            selected.to_mut().retain_above(app.text, app.bottom);
         }
+        Some(selected)
     }
 
     fn quads_on(&self, selection: &TextSelection, page: usize, app: &AppText<'_>) -> Vec<TextQuad> {
@@ -426,8 +464,8 @@ fn page_sizes(info: &DocInfo) -> Vec<(f32, f32)> {
 // state; the view's methods below delegate to it.
 impl PageSession {
     /// The text layers read so far, shown turned by `rotation`, with `sizes` the pages' sizes in view space.
-    fn doc_texts(&self, rotation: u16, sizes: &[(f32, f32)]) -> DocTexts<'_> {
-        DocTexts::new(&self.texts, &self.text_failed, rotation, sizes).with_layouts(&self.selection_layouts)
+    pub(crate) fn doc_texts(&self, rotation: u16, sizes: &[(f32, f32)]) -> DocTexts<'_> {
+        DocTexts::new(&self.texts, &self.text_failed, rotation, sizes, self.selection_footer_percent).with_layouts(&self.selection_layouts)
     }
 
     /// The text selection as markup quadrilaterals in user space, one entry per page with
@@ -649,12 +687,14 @@ impl DocView {
         }
         let page = self.view.current;
         let Some(t) = self.session.texts.get(&page) else { return false };
-        if t.glyphs.is_empty() {
-            return false;
-        }
+        let height = self.page_sizes.get(page).map_or(0.0, |s| s.1);
+        let bottom = selection_bottom(height, self.session.selection_footer_percent);
+        let mut eligible = t.glyphs.iter().enumerate().filter(|(_, g)| g.above(bottom));
+        let Some((first, _)) = eligible.next() else { return false };
+        let last = eligible.next_back().map_or(first, |(i, _)| i);
         self.session.all_text = false;
         self.session.pointer_selection = PointerSelection::default();
-        self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(0, page, t.glyphs.len() - 1)));
+        self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(first, page, last)));
         true
     }
 
@@ -669,7 +709,8 @@ impl DocView {
         let mut out = String::new();
         for p in 0..self.page_count {
             let Some(t) = self.session.texts.get(&p).or_else(|| more.get(&p)) else { continue };
-            let text = t.text_of(0..t.glyphs.len());
+            let height = self.page_sizes.get(p).map_or(0.0, |s| s.1);
+            let text = t.text_above(0..t.glyphs.len(), selection_bottom(height, self.session.selection_footer_percent));
             if text.is_empty() {
                 continue;
             }
@@ -860,12 +901,38 @@ mod tests {
     fn a_selection_across_pages_leaves_out_their_furniture() {
         let page = |body: &str, folio: &str| Arc::new(lines(&[("RUNNING HEAD", 30.0), (body, 300.0), (folio, 750.0)]));
         let texts = HashMap::from([(0, page("First page", "1 MAGAZINE")), (1, page("Second page", "2 MAGAZINE")), (2, page("Third", "3 MAGAZINE"))]);
-        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &[(600.0, 800.0); 3]);
+        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &[(600.0, 800.0); 3], 0);
         let body = "RUNNING HEAD".len();
         let across = TextSelection::new(0, FwSpan::run(body, 1, body + "Second page".len() - 1));
         assert_eq!(PointerSelection::default().text(&across, &doc).as_deref(), Some("First page\nSecond page"));
         let within = TextSelection::new(0, FwSpan::run(0, 0, texts[&0].glyphs.len() - 1));
         assert_eq!(PointerSelection::default().text(&within, &doc).as_deref(), Some("RUNNING HEAD\nFirst page\n1 MAGAZINE"));
+    }
+
+    #[test]
+    fn footer_margin_keeps_rotated_hits_and_selection_rectangles_with_the_body() {
+        let glyph = |word: &str, y: f32| pdfcraft_render::TextGlyph {
+            text: word.to_owned(),
+            rect: [10., y, 20., y + 8.],
+            quad: [[10., y], [20., y], [20., y + 8.], [10., y + 8.]],
+            direction: [1., 0.],
+        };
+        let text = PageText {
+            glyphs: vec![glyph("First", 50.), glyph("Footer", 93.), glyph("Last", 67.)],
+            line_of: vec![0, 1, 2],
+            space_before: vec![false; 3],
+            truncated: false,
+        };
+        let layer = AppText::new(&text, 90, (200., 100.), 10);
+        let footer = layer.to_shown(15., 97.);
+        assert_eq!(layer.glyph_box_at(footer), None);
+        assert_eq!(layer.glyph_at(footer), Some(2));
+        assert_eq!(layer.focus(footer, 0, None).unwrap().0, 2);
+        let page = layer.shown_rect([0., 0., 200., 100.]);
+        assert_eq!(layer.glyphs_in(page), [0, 2]);
+        assert_eq!(layer.line_rects(0..3), [layer.shown_rect(text.glyphs[0].rect), layer.shown_rect(text.glyphs[2].rect)]);
+        assert_eq!(layer.text_of(0..3), "First\nLast");
+        assert_eq!(AppText::new(&text, 90, (200., 200.), 10).text_of(0..3), text.text_of(0..3));
     }
 
     #[test]
@@ -923,11 +990,11 @@ mod tests {
         texts.insert(0, Arc::new(PageText { glyphs: Vec::new(), line_of: Vec::new(), space_before: Vec::new(), truncated: false }));
         let sizes = [(300.0, 200.0); 2];
         let selection = TextSelection::new(0, FwSpan::run(0, 1, 0));
-        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes);
+        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes, 0);
         assert_eq!(selection.unread_pages(&doc), vec![1]);
         assert_eq!(PointerSelection::default().text(&selection, &doc), None);
         let failed = HashSet::from([1]);
-        let doc = DocTexts::new(&texts, &failed, 0, &sizes);
+        let doc = DocTexts::new(&texts, &failed, 0, &sizes, 0);
         assert!(selection.unread_pages(&doc).is_empty(), "a page that failed is not waited for");
     }
 }

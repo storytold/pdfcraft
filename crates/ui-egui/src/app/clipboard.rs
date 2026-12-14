@@ -114,10 +114,10 @@ impl PdfCraftApp {
         }
     }
 
-    /// A newer copy wins over a whole-document copy still reading its pages: drops the waiting
-    /// job and cancels the running one.
+    /// A newer copy supersedes older whole-document copies, including results waiting for the clipboard.
     pub(crate) fn cancel_text_copies(&self) {
         self.text_copies.reprioritize(|_, _| None);
+        while self.text_copies.try_recv().is_some() {}
     }
 
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
@@ -410,8 +410,10 @@ impl PdfCraftApp {
 
     /// Paste copied comments (`text`, XFDF from the system clipboard, or else the app's
     /// clipboard) into tab `i`. With `at` (a page and a user-space point, from the page's menu)
-    /// the bundle is placed at once, centred there; otherwise it hangs on the pointer as one
-    /// bundle until a click places it (`view.comments.paste`), so a copy never lands on its
+    /// the bundle is placed at once, centred there. Otherwise, on a current page that none of the
+    /// copies came from and that holds the bundle, they are placed at once where they were on
+    /// theirs, so the same markup repeats across pages (#7404); else the bundle hangs on the
+    /// pointer until a click places it (`view.comments.paste`), so a copy never lands on its
     /// original and a bundle from a large page goes where it fits on a small one. The copies are
     /// selected once placed (see `apply_edit`).
     pub fn paste_comments(&mut self, ctx: &egui::Context, i: usize, text: Option<String>, at: Option<(usize, [f64; 2])>) -> bool {
@@ -431,10 +433,26 @@ impl PdfCraftApp {
             self.notify_tr("The clipboard holds no comments");
             return false;
         };
+        let current = view.current();
+        let in_place = doc.info.pages.get(current).is_some_and(|p| {
+            let [x0, y0, x1, y1] = p.crop.map(f64::from);
+            bounds[0] >= x0.min(x1) && bounds[1] >= y0.min(y1) && bounds[2] <= x0.max(x1) && bounds[3] <= y0.max(y1)
+        }) && !pdfcraft_engine::comment_pages(&xfdf).contains(&current);
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
                 self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
+            }
+            None if in_place => {
+                let pasted = self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page: current, offset: None });
+                if pasted {
+                    // A bundle still on the pointer from an earlier paste goes, as a hung paste replaces it.
+                    if let Some(view) = self.views.get_mut(i) {
+                        view.session.comments.paste = None;
+                    }
+                    self.notify_tr("Pasted in the same place as the originals");
+                }
+                pasted
             }
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };

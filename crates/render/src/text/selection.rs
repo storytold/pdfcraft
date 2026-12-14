@@ -36,6 +36,37 @@ pub struct SelectedTableRow {
 }
 
 impl Selected {
+    /// Apply the user's footer margin to the original indices, including disjoint table cells.
+    pub fn retain_above(&mut self, text: &PageText, bottom: f32) {
+        let keep = |i: usize| text.glyphs.get(i).is_some_and(|g| g.above(bottom));
+        let clip = |parts: &mut Vec<Range<usize>>| {
+            let mut kept = Vec::<Range<usize>>::new();
+            for i in parts.drain(..).flatten().filter(|&i| keep(i)) {
+                if let Some(last) = kept.last_mut().filter(|r| r.end == i) {
+                    last.end += 1;
+                } else {
+                    kept.push(i..i + 1);
+                }
+            }
+            *parts = kept;
+        };
+        match self {
+            Self::Range(range) => {
+                let mut parts = Vec::from([range.clone()]);
+                clip(&mut parts);
+                *self = Self::Flow(parts);
+            }
+            Self::Flow(parts) => clip(parts),
+            Self::Rows(ids) => ids.retain(|&i| keep(i)),
+            Self::Table(rows) => rows.retain_mut(|row| {
+                for (_, runs) in &mut row.cells {
+                    clip(runs);
+                }
+                row.cells.iter().any(|(_, runs)| !runs.is_empty())
+            }),
+        }
+    }
+
     /// The selected glyphs, in copy order.
     pub fn glyphs(&self) -> Vec<usize> {
         match self {

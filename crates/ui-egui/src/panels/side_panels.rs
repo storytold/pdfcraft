@@ -21,6 +21,7 @@ use craft::ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, H
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Env;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -216,6 +217,38 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     }
 }
 
+/// Puts the floating toolbar `TOOLBAR_INSET` past the page area's left edge as the dock placed it this pass, once the
+/// dock is reset. `default_workspace` places it by the Tools pane's width alone, and the rail on the start side moves the
+/// pane, and the page area's edge, one rail width further (#9386). `columns` are where the pass placed the dock's
+/// columns, and `area` the dock's rect, `None` on a pass the dock reported nothing. A right-to-left language mirrors the
+/// dock (`rtl`), which puts the start edge on the right: the toolbar then stays where `default_workspace` put it, as
+/// `keep_toolbar_in_the_margin` and `fit_tools_to_window` also assume left to right. Returns whether the toolbar moved.
+fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>, rtl: bool) -> bool {
+    let Some(area) = area else { return false };
+    app.place_toolbar = false;
+    let Some(rect) = toolbar_rect(&app.dock).filter(|_| !rtl) else { return false };
+    let edge = columns
+        .iter()
+        .filter(|(panel, _)| edge_of(&app.dock, *panel) == Some(DockEdge::Start))
+        .map(|(_, column)| column.right())
+        .fold(area.left(), f32::max);
+    let shift = edge + TOOLBAR_INSET - rect.left();
+    if shift.abs() < 0.5 || !shift.is_finite() {
+        return false;
+    }
+    move_toolbar(app, rect.translate(egui::vec2(shift, 0.0)));
+    true
+}
+
+/// Drops a reset's pending toolbar placement once the user's dock gestures or an automation dock method moved the
+/// toolbar from `before`, its rect when they began: a toolbar put somewhere while the placement waits (for the window
+/// controls to come back, say) stays where it was put.
+fn keep_a_placed_toolbar(app: &mut PdfCraftApp, before: Option<egui::Rect>) {
+    if app.place_toolbar && toolbar_rect(&app.dock) != before {
+        app.place_toolbar = false;
+    }
+}
+
 /// The floating toolbar's window rect, `None` when the toolbar is docked or closed.
 fn toolbar_rect(workspace: &Workspace<PanelId>) -> Option<egui::Rect> {
     workspace.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map(|window| window.rect)
@@ -375,6 +408,10 @@ pub(crate) struct DockSpecs {
     side_labels: Vec<String>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
+    /// Document totals shown alongside their inspector titles.
+    pages: Option<usize>,
+    attachments: Option<usize>,
+    signed: Option<usize>,
     /// The Comments panel's reply count caption, when the document has replies.
     replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
@@ -394,7 +431,8 @@ pub(crate) struct DockSpecs {
 impl DockSpecs {
     /// The specs' inputs as `app` stands.
     fn of(app: &PdfCraftApp) -> Self {
-        let info = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| &doc.info);
+        let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
+        let info = doc.map(|doc| &doc.info);
         let replies = info.map(crate::comments_panel::reply_count).filter(|replies| *replies > 0);
         let calc_order = app.left == LeftPanel::CalculationOrder;
         let tools_title = if calc_order {
@@ -409,6 +447,9 @@ impl DockSpecs {
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
             comments: info.map(crate::comments_panel::count),
+            pages: info.map(|info| info.pages.len()),
+            attachments: info.map(|info| info.attachments.len()),
+            signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
             replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
@@ -422,7 +463,6 @@ impl DockSpecs {
 
 impl PanelSpecs<PanelId> for DockSpecs {
     fn spec(&self, panel: &PanelId) -> PanelSpec {
-        let command = CommandRef::with_params("view.panel", json!({ "panel": panel.name() }));
         match panel {
             PanelId::Toolbar => {
                 let spec = crate::hotbar::panel_spec(&self.toolbar_title, self.toolbar_cells);
@@ -433,20 +473,28 @@ impl PanelSpecs<PanelId> for DockSpecs {
             }
             PanelId::Document => PanelSpec::new(self.document_title.clone()).canvas(),
             PanelId::Tools => {
-                let spec = PanelSpec::new(self.tools_title.clone()).command(command);
+                let spec =
+                    PanelSpec::new(self.tools_title.clone()).command(CommandRef::with_params(crate::menus::PANEL, json!({ "panel": panel.name() })));
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
-                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
-                if *side == PanelId::Comments {
-                    if let Some(count) = self.comments {
-                        spec = spec.count(count);
-                    }
-                    if let Some(replies) = &self.replies {
-                        spec = spec.caption(replies.clone());
-                    }
+                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
+                let count = match side {
+                    PanelId::Comments => self.comments,
+                    PanelId::Pages => self.pages,
+                    PanelId::Attachments => self.attachments,
+                    PanelId::Signatures => self.signed,
+                    _ => None,
+                };
+                if let Some(count) = count {
+                    spec = spec.count(count);
+                }
+                if *side == PanelId::Comments
+                    && let Some(replies) = &self.replies
+                {
+                    spec = spec.caption(replies.clone());
                 }
                 spec
             }
@@ -546,6 +594,9 @@ impl DockPanels<PanelId> for Panels<'_> {
                     IconButton::command(IconSpec::svg(IconId::new("maximize_2")), CommandRef::new("tools.expand"))
                         .label(crate::commands::control_label("tools.expand"))
                         .show(ui);
+                }
+                if self.app.left == LeftPanel::Tool("edit") && !crate::organize_panel::showing(self.app) {
+                    IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
                 }
             }
             PanelId::Bookmarks => super::bookmarks::header(self.app, ui),
@@ -664,6 +715,10 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Tools => !read && !expanded,
         _ => active && !expanded && listed(panel),
     };
+    // A reset places the toolbar by the page's edge on a pass that shows the toolbar and the Tools pane: a document that
+    // hides the window controls hides the pane and the rail, and the toolbar would be placed over the pane once F8
+    // brings them back.
+    let place = app.place_toolbar && toolbar && shown(&PanelId::Tools);
     // The panels shown, as the set the dock keeps; its revision moves only when the set changes.
     let keep: BTreeSet<PanelKey> =
         [PanelId::Tools, PanelId::Toolbar, PanelId::Document].iter().chain(SIDE.iter()).filter(|panel| shown(panel)).map(PanelKey::of).collect();
@@ -689,7 +744,13 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     };
     app.dock_specs = specs;
     app.dock_shown = shown;
+    // The rail shows only beside a document, so a reset waits for a pass that shows the toolbar.
+    let rtl = Env::of(ui).direction.is_rtl();
+    if place && place_toolbar_by_the_page(app, &output.columns, output.float_space.as_ref().map(|space| space.area), rtl) {
+        ui.ctx().request_repaint();
+    }
     let before = right_of(&app.dock);
+    let toolbar_before = toolbar_rect(&app.dock);
     let actions: Vec<_> = output.actions.into_iter().chain(output.requested).filter_map(keep_rail_icons).collect();
     if !actions.is_empty() {
         let dock = Arc::make_mut(&mut app.dock);
@@ -698,6 +759,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
             drop(dock.apply(action, false, permissions));
         }
     }
+    keep_a_placed_toolbar(app, toolbar_before);
     let after = right_of(&app.dock);
     if after != before {
         app.right_panel_chosen(before, after);
@@ -832,6 +894,7 @@ fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
 pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Value, String> {
     if reset {
         Arc::make_mut(&mut app.dock).replace(default_workspace(app.rail_side));
+        app.place_toolbar = true;
         return Ok(json!({ "side_panels": state(app) }));
     }
     if params.get("width").is_some_and(|width| !width.is_null()) {
@@ -891,7 +954,10 @@ pub fn command(app: &mut PdfCraftApp, reset: bool, params: &Value) -> Result<Val
 /// `ui.dock.apply {action}`: one dock action applied to the workspace under the panels' permissions.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dock_method(app: &mut PdfCraftApp, method: &str, params: &Value) -> Option<Result<Value, String>> {
-    dock_rpc::dock_method(Arc::make_mut(&mut app.dock), &*app.dock_specs, false, method, params)
+    let toolbar_before = toolbar_rect(&app.dock);
+    let result = dock_rpc::dock_method(Arc::make_mut(&mut app.dock), &*app.dock_specs, false, method, params);
+    keep_a_placed_toolbar(app, toolbar_before);
+    result
 }
 
 /// The framework's dock table is the desktop's (`craft::automation::dock`): the web answers no dock method.
@@ -1272,6 +1338,19 @@ mod tests {
 
     fn toolbar_x(h: &Harness<'static, PdfCraftApp>) -> f32 {
         h.state().dock.layout().floating.iter().find(|window| window.contains(&PanelId::Toolbar)).map_or(f32::NAN, |window| window.rect.min.x)
+    }
+
+    /// A reset in a mirrored dock, whose start edge is on the right, leaves the toolbar where the default arrangement
+    /// put it, instead of past the window's right edge.
+    #[test]
+    fn a_reset_in_a_mirrored_dock_leaves_the_toolbar_where_it_is() {
+        let mut h = harness(|_| {});
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(1400.0, 900.0));
+        let start = toolbar_x(&h);
+        let tools = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(area.right() - TOOLS_WIDTH, 80.0), egui::pos2(area.right(), 900.0)))];
+        h.state_mut().place_toolbar = true;
+        place_toolbar_by_the_page(h.state_mut(), &tools, Some(area), true);
+        assert_eq!(toolbar_x(&h), start, "the mirrored dock moved the toolbar");
     }
 
     /// L-310: the floating quick toolbar stays in the page area's left margin: closing the Tools pane carries it to the
