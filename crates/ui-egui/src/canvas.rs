@@ -1001,6 +1001,8 @@ struct BodyOut {
     over_part: bool,
     /// The page a primary press started on in this pass, so clicking a page in continuous view makes it current.
     pressed_page: Option<usize>,
+    /// An arrow a focused link was given, for the page to scroll or turn by.
+    link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
 }
 
 /// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
@@ -1341,6 +1343,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         Some((Owner::Comment { index }, page)) => Some((page, index)),
         _ => None,
     };
+    out.link_arrow = parts_out.arrow;
     out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. }));
     // The pointer entering or leaving a form widget runs its Mouse Enter and Exit scripts, once per real run.
     if body.pass.is_some() {
@@ -1363,18 +1366,27 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             crate::forms_ui::field_focused(session, cx.form, owner);
             true
         }
-        // Focus arrived on a link: the open field closes, as it does when focus moves to another field.
+        // Focus arrived on a link: the open field closes, as it does when focus moves to another field. Under the Link
+        // tool a link the keyboard or a focus request moved the focus to is the selected one, so Delete removes it. A
+        // press on a link selects it by its own path, and a drag that starts on one selects nothing.
         Some((Owner::Link { .. } | Owner::TextLink { .. }, _)) => {
             crate::forms_ui::commit(session, cx.form);
+            if let (Some((Owner::Link { index }, page)), QuickTool::Link) = (&parts_out.focused_by_key, cx.tool) {
+                crate::link_ui::link_edit_press(&mut session.links, &LinkEvent::Select { page: *page, index: *index, clicks: 1 });
+            }
             false
         }
         _ => false,
     };
-    // Enter on a focused link follows it, as a click does.
+    // Enter on a focused link does what a click does under Select (follows it), and a double click under the Link tool
+    // (edits it).
     if let Some((owner, page)) = parts_out.activated
-        && let Some(LinkEvent::Follow { target, javascript }) = links_of(session, cx, body).activate(owner, page)
+        && let Some(event) = links_of(session, cx, body).activate(owner, page)
     {
-        out.link = Some((target, javascript));
+        match event {
+            LinkEvent::Follow { target, javascript } => out.link = Some((target, javascript)),
+            LinkEvent::Select { .. } | LinkEvent::Context { .. } => crate::link_ui::link_edit_press(&mut session.links, &event),
+        }
     }
     if let Some((Owner::Field { .. }, forward)) = &parts_out.tab {
         if let Some(edit) = crate::forms_ui::field_tab(session, cx.info, cx.form, *forward, cx.geometry(body)) {
@@ -1997,6 +2009,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let click_turn = if presenting { view.session.presenter.click_turn(ui.ctx(), click, cancels, now, delay) } else { None };
     if let Some(forward) = body_out.turn.or(click_turn) {
         view.view.step(forward);
+    }
+    if let Some((step, mods)) = body_out.link_arrow {
+        view.link_arrow(step, mods, navigation.key_line);
     }
     // The records readers between frames take; no pass reads them back.
     view.textures = out.textures;
