@@ -494,6 +494,21 @@ impl PdfCraftApp {
 mod doc_error_notice_tests {
     use super::*;
 
+    /// The off note is drawn by the app's own faces. Opening the console with JavaScript off
+    /// crashed when no installed face had its arrow (`PDFCRAFT_SYSTEM_FONTS=0`, or a system
+    /// without one): egui 0.37 panics on a missing glyph. Checked against the bundled faces
+    /// only, so an installed face that happens to have the character can't hide it (#5880).
+    #[test]
+    fn the_javascript_off_note_has_glyphs_in_the_bundled_faces() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut fonts = egui::epaint::text::Fonts::new(
+            egui::epaint::text::TextOptions::default(),
+            crate::fonts::ui_fonts(crate::i18n::Lang::EN).stack().flat_definitions(),
+        );
+        let note = crate::workflows::js_dialogs::javascript_off_note();
+        assert!(fonts.has_glyphs(&egui::FontId::proportional(11.0), note), "a bundled face draws every character of {note:?}");
+    }
+
     /// A native app with a visible synthetic blank document and no renderer.
     fn app(ctx: &egui::Context) -> (PdfCraftApp, DocId) {
         let mut app = PdfCraftApp::for_unit_tests();

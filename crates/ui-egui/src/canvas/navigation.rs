@@ -2,7 +2,6 @@ use craft::behavior::kurbo::{Point, Rect};
 use craft::pages::Fit;
 use craft::pages::ui::view::GoTo;
 
-use super::selection::DocTexts;
 use super::{DestView, DocInfo, DocView, pos2};
 
 /// Screen points a page edge may show above the window's top and still be a rounding sliver, not
@@ -36,7 +35,7 @@ impl DocView {
         }
         // Across pages, the corner is on the selection's first page.
         // The page's text at view rotation 0: the bounds below are in view space, which View ▸ Rotate View leaves unturned.
-        let upright = DocTexts::new(&self.session.texts, &self.session.text_failed, 0, &self.page_sizes);
+        let upright = self.session.doc_texts(0, &self.page_sizes);
         if let Some(sel) = self.session.text.selection
             && let first = *sel.pages().start()
             && let Some(source) = upright.app(first)
