@@ -29,6 +29,17 @@ const BACKGROUND_SHARE: f64 = 0.9;
 /// A zero-width line is the thinnest the device renders (ISO 32000-1 §8.4.3.2), about one pixel:
 /// half a point either side, in page space, so a flat hairline is still a selectable object.
 const HAIRLINE_REACH: f64 = 0.5;
+/// Line segments a Bézier curve is flattened to when a clip's outline is tested.
+const CURVE_SEGMENTS: usize = 16;
+/// The most edges the non-rectangular clips in effect hold together: a memory bound. With
+/// [`CURVE_SEGMENTS`] per curve it still leaves room for a detailed outline.
+const MAX_CLIP_EDGES: usize = 100_000;
+/// The most edge tests one page's graphics may need to find what its clips hide. Without it,
+/// graphics times clip edges is quadratic on hostile input.
+const MAX_CLIP_WORK: usize = 20_000_000;
+/// A path is listed when its box comes this close to a clip's outline: a flattened curve's chord
+/// lies inside the arc, so the test errs toward listing.
+const CLIP_SLACK: f64 = 0.5;
 
 /// A visible piece of vector artwork on a page.
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +174,262 @@ struct Saved {
     matrix_ok: bool,
     clip: [f64; 4],
     stroke_width: f64,
+    /// The newest non-rectangular clip in effect, how many edges the ones in effect hold, and how
+    /// many shapes existed: the ones made inside the scope go with it.
+    shape_head: Option<usize>,
+    clip_edges: usize,
+    shapes: usize,
+}
+
+type P = (f64, f64);
+
+/// One segment of the path being built, in page space.
+#[derive(Clone, Copy)]
+enum Seg {
+    Move(P),
+    Line(P),
+    Curve(P, P, P),
+    Close,
+}
+
+/// The path being built, in page space, for the outline of a clip. `bad` is set when a point
+/// could not be placed.
+#[derive(Default)]
+struct PathSegs {
+    segs: Vec<Seg>,
+    current: Option<P>,
+    start: Option<P>,
+    bad: bool,
+}
+
+impl PathSegs {
+    fn clear(&mut self) {
+        self.segs.clear();
+        self.current = None;
+        self.start = None;
+        self.bad = false;
+    }
+
+    /// Record a path operator. Malformed operands are flagged by the caller's own scan.
+    fn record(&mut self, op: &Op, keyword: &[u8], matrix: &Matrix) {
+        let mut place = |this: &mut Self, x: f64, y: f64| -> P {
+            let (x, y) = matrix.apply(x, y);
+            if !(x.is_finite() && y.is_finite() && x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE) {
+                this.bad = true;
+            }
+            (x, y)
+        };
+        match keyword {
+            b"m" => {
+                if let Some([x, y]) = op.nums::<2>() {
+                    let p = place(self, x, y);
+                    self.segs.push(Seg::Move(p));
+                    self.current = Some(p);
+                    self.start = Some(p);
+                }
+            }
+            b"l" => {
+                if let Some([x, y]) = op.nums::<2>() {
+                    let p = place(self, x, y);
+                    self.segs.push(Seg::Line(p));
+                    self.current = Some(p);
+                }
+            }
+            b"c" => {
+                if let Some([x1, y1, x2, y2, x3, y3]) = op.nums::<6>() {
+                    let (p1, p2, p3) = (place(self, x1, y1), place(self, x2, y2), place(self, x3, y3));
+                    self.segs.push(Seg::Curve(p1, p2, p3));
+                    self.current = Some(p3);
+                }
+            }
+            b"v" => {
+                if let Some([x2, y2, x3, y3]) = op.nums::<4>() {
+                    let (p2, p3) = (place(self, x2, y2), place(self, x3, y3));
+                    self.segs.push(Seg::Curve(self.current.unwrap_or(p2), p2, p3));
+                    self.current = Some(p3);
+                }
+            }
+            b"y" => {
+                if let Some([x1, y1, x3, y3]) = op.nums::<4>() {
+                    let (p1, p3) = (place(self, x1, y1), place(self, x3, y3));
+                    self.segs.push(Seg::Curve(p1, p3, p3));
+                    self.current = Some(p3);
+                }
+            }
+            b"h" => {
+                self.segs.push(Seg::Close);
+                self.current = self.start;
+            }
+            b"re" => {
+                if let Some([x, y, w, h]) = op.nums::<4>() {
+                    let a = place(self, x, y);
+                    let b = place(self, x + w, y);
+                    let c = place(self, x + w, y + h);
+                    let d = place(self, x, y + h);
+                    self.segs.extend([Seg::Move(a), Seg::Line(b), Seg::Line(c), Seg::Line(d), Seg::Close]);
+                    self.current = Some(a);
+                    self.start = Some(a);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The closed polygons of a path, curves flattened to [`CURVE_SEGMENTS`] lines. A fill and a clip
+/// close every subpath; after a close, the next segment starts a new one where the last began.
+fn subpaths(segs: &[Seg]) -> Vec<Vec<P>> {
+    let mut out = Vec::new();
+    let mut poly: Vec<P> = Vec::new();
+    let mut start: Option<P> = None;
+    fn flush(out: &mut Vec<Vec<P>>, poly: &mut Vec<P>) {
+        if poly.len() >= 2 {
+            out.push(std::mem::take(poly));
+        } else {
+            poly.clear();
+        }
+    }
+    for seg in segs {
+        match *seg {
+            Seg::Move(p) => {
+                flush(&mut out, &mut poly);
+                poly.push(p);
+                start = Some(p);
+            }
+            Seg::Line(p) => {
+                if poly.is_empty() {
+                    poly.push(start.unwrap_or(p));
+                    start = start.or(Some(p));
+                }
+                poly.push(p);
+            }
+            Seg::Curve(p1, p2, p3) => {
+                if poly.is_empty() {
+                    poly.push(start.unwrap_or(p1));
+                    start = start.or(Some(p1));
+                }
+                let from = poly.last().copied().unwrap_or(p1);
+                for i in 1..=CURVE_SEGMENTS {
+                    let t = i as f64 / CURVE_SEGMENTS as f64;
+                    let u = 1.0 - t;
+                    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                    poly.push((a * from.0 + b * p1.0 + c * p2.0 + d * p3.0, a * from.1 + b * p1.1 + c * p2.1 + d * p3.1));
+                }
+            }
+            Seg::Close => flush(&mut out, &mut poly),
+        }
+    }
+    flush(&mut out, &mut poly);
+    out
+}
+
+/// The box of a polygon that is an axis-aligned rectangle (four vertices, every edge horizontal
+/// or vertical), which a plain box clip describes exactly.
+fn axis_rect(poly: &[P]) -> Option<[f64; 4]> {
+    let mut points = poly;
+    if points.len() > 1 && points.first() == points.last() {
+        points = &points[..points.len() - 1];
+    }
+    if points.len() != 4 {
+        return None;
+    }
+    let straight = (0..4).all(|i| {
+        let (a, b) = (points[i], points[(i + 1) % 4]);
+        a.0 == b.0 || a.1 == b.1
+    });
+    straight.then(|| {
+        let xs = points.iter().map(|p| p.0);
+        let ys = points.iter().map(|p| p.1);
+        [
+            xs.clone().fold(f64::INFINITY, f64::min),
+            ys.clone().fold(f64::INFINITY, f64::min),
+            xs.fold(f64::NEG_INFINITY, f64::max),
+            ys.fold(f64::NEG_INFINITY, f64::max),
+        ]
+    })
+}
+
+/// A clip that is not one axis-aligned rectangle: its closed outline in page space, which a path's
+/// box is tested against. `parent` is the shape in effect before it.
+struct ClipShape {
+    edges: Vec<[f64; 4]>,
+    even_odd: bool,
+    bbox: [f64; 4],
+    parent: Option<usize>,
+}
+
+impl ClipShape {
+    /// Whether the region this clip leaves visible reaches `b`. An edge through the box has the
+    /// region on one side of it under either fill rule; with no edge in it, the box lies wholly
+    /// inside or outside, which its centre tells.
+    fn meets(&self, b: [f64; 4], work: &mut usize) -> bool {
+        if b[2] < self.bbox[0] || b[0] > self.bbox[2] || b[3] < self.bbox[1] || b[1] > self.bbox[3] {
+            return false;
+        }
+        *work += self.edges.len();
+        if self.edges.iter().any(|e| segment_meets_box(*e, b)) {
+            return true;
+        }
+        *work += self.edges.len();
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let mut winding = 0i32;
+        let mut crossings = 0u32;
+        for e in &self.edges {
+            let [x0, y0, x1, y1] = *e;
+            let left_of_edge = || (x1 - x0) * (cy - y0) - (cx - x0) * (y1 - y0);
+            if y0 <= cy && y1 > cy {
+                if left_of_edge() > 0.0 {
+                    winding += 1;
+                    crossings += 1;
+                }
+            } else if y1 <= cy && y0 > cy && left_of_edge() < 0.0 {
+                winding -= 1;
+                crossings += 1;
+            }
+        }
+        if self.even_odd { crossings % 2 == 1 } else { winding != 0 }
+    }
+}
+
+/// Liang-Barsky: whether the segment `e` touches the box `b`.
+fn segment_meets_box(e: [f64; 4], b: [f64; 4]) -> bool {
+    let (dx, dy) = (e[2] - e[0], e[3] - e[1]);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, e[0] - b[0]), (dx, b[2] - e[0]), (-dy, e[1] - b[1]), (dy, b[3] - e[1])] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    true
+}
+
+/// Whether every non-rectangular clip in effect leaves some of `rect` visible.
+fn shapes_meet(shapes: &[ClipShape], head: Option<usize>, rect: [f64; 4], work: &mut usize) -> bool {
+    let grown = [rect[0] - CLIP_SLACK, rect[1] - CLIP_SLACK, rect[2] + CLIP_SLACK, rect[3] + CLIP_SLACK];
+    let mut at = head;
+    while let Some(i) = at {
+        *work += 1;
+        if !shapes[i].meets(grown, work) {
+            return false;
+        }
+        at = shapes[i].parent;
+    }
+    true
 }
 
 /// Whether `op` only affects the graphics state or paints paths, so a scope holding just these
@@ -364,6 +631,12 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut path_matrix = Matrix::IDENTITY;
     let mut path_bad = false;
     let mut pending_clip = false;
+    let mut pending_even_odd = false;
+    let mut segments = PathSegs::default();
+    let mut shapes: Vec<ClipShape> = Vec::new();
+    let mut shape_head: Option<usize> = None;
+    let mut clip_edges = 0usize;
+    let mut work = 0usize;
     let mut in_text = false;
     let mut runs: Vec<Run> = Vec::new();
     let current = |stack: &[usize]| stack.last().copied().unwrap_or(0);
@@ -392,7 +665,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     // Do not remove a `q` with the path it happens to contain.
                     path_bad = true;
                 }
-                saved.push(Saved { matrix, matrix_ok, clip, stroke_width });
+                saved.push(Saved { matrix, matrix_ok, clip, stroke_width, shape_head, clip_edges, shapes: shapes.len() });
                 stack.push(id);
                 continue;
             }
@@ -421,6 +694,9 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     matrix_ok = s.matrix_ok;
                     clip = s.clip;
                     stroke_width = s.stroke_width;
+                    shape_head = s.shape_head;
+                    clip_edges = s.clip_edges;
+                    shapes.truncate(s.shapes);
                 }
                 if path_start.is_some() {
                     path_bad = true;
@@ -450,8 +726,12 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 }
             };
             path_bad |= add_path_points(op, keyword, &mut add);
+            if matrix_ok {
+                segments.record(op, keyword, &matrix);
+            }
         } else if keyword == b"W" || keyword == b"W*" {
             pending_clip = true;
+            pending_even_odd = keyword == b"W*";
         } else if keyword == b"w" || keyword == b"gs" {
             stroke_width = line_width_operator(doc, gstates.as_ref(), op).unwrap_or(stroke_width);
         } else if keyword == b"cm" {
@@ -466,7 +746,10 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 // A path can paint and set a clip in the same operator (`re W f`): include it in
                 // the inventory when it paints, while still applying its clip. A stroked line has
                 // no area of its own, so its own box (possibly flat) comes from `path`.
-                if painted && let Some(rect) = intersection(bounds, clip) {
+                if painted
+                    && let Some(rect) = intersection(bounds, clip)
+                    && shapes_meet(&shapes, shape_head, rect, &mut work)
+                {
                     if runs.len() >= MAX_PAGE_GRAPHICS {
                         return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
                     }
@@ -484,9 +767,38 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                         clip,
                     });
                 }
+                if work > MAX_CLIP_WORK {
+                    return Err(EditError::Invalid(
+                        "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                    ));
+                }
                 // A clip is the path, not the area a stroke paints over it.
                 if pending_clip {
+                    if path_bad || segments.bad {
+                        return Err(EditError::Invalid("a clip on this page can't be read, so its graphics can't be listed".into()));
+                    }
                     clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
+                    // Anything but one axis-aligned rectangle is also kept as an outline, so what
+                    // it hides is not listed.
+                    let polygons = subpaths(&segments.segs);
+                    if !(polygons.len() == 1 && axis_rect(&polygons[0]).is_some()) {
+                        let edges: Vec<[f64; 4]> = polygons
+                            .iter()
+                            .flat_map(|poly| (0..poly.len()).map(|i| (poly[i], poly[(i + 1) % poly.len()])))
+                            .map(|(a, b)| [a.0, a.1, b.0, b.1])
+                            .collect();
+                        clip_edges += edges.len();
+                        if clip_edges > MAX_CLIP_EDGES {
+                            return Err(EditError::Invalid(
+                                "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                            ));
+                        }
+                        let bbox = polygons.iter().flatten().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+                            [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+                        });
+                        shapes.push(ClipShape { edges, even_odd: pending_even_odd, bbox, parent: shape_head });
+                        shape_head = Some(shapes.len() - 1);
+                    }
                 }
             } else if pending_clip {
                 clip = [0.0; 4];
@@ -495,6 +807,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             path = Bounds::new();
             path_start = None;
             path_bad = false;
+            segments.clear();
         } else if keyword == b"Do" || keyword == b"sh" || keyword == b"BI" {
             // The parser reads an inline image as one `BI` operator (data included), like a `Do`.
             scopes[current(&stack)].other = true;
@@ -502,6 +815,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             path = Bounds::new();
             path_start = None;
             path_bad = false;
+            segments.clear();
         } else if !graphics_operator(keyword) {
             scopes[current(&stack)].other = true;
             if path_start.is_some() {

@@ -732,3 +732,34 @@ fn a_stroke_above_a_fill_shrinks_to_the_strokes_own_extent() {
     let doc = reopen(&doc);
     assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [40.0, 90.0, 160.0, 110.0]));
 }
+
+/// A path a non-rectangular clip hides is not listed: the box of the clip is not its shape.
+#[test]
+fn a_path_a_triangular_clip_hides_is_not_listed() {
+    for clip in ["W", "W*"] {
+        let doc = text_page(&format!("0 0 m 100 0 l 0 100 l h {clip} n 80 80 10 10 re f 10 10 10 10 re f"));
+        let graphics = page_graphics(&doc, 0).unwrap();
+        assert_eq!(graphics.len(), 1, "{clip}: {graphics:?}");
+        assert!(close(graphics[0].rect, [10.0, 10.0, 20.0, 20.0]), "{clip}: {:?}", graphics[0].rect);
+    }
+    // What a curved clip lets through is still listed.
+    let doc = text_page("0 0 m 100 0 l 100 50 l 100 100 50 100 50 100 c 0 100 l h W n 40 40 10 10 re f");
+    assert_eq!(page_graphics(&doc, 0).unwrap().len(), 1);
+}
+
+/// A clip with more geometry than the scanner can test leaves the page's graphics unlisted
+/// instead of being treated as its bounding box.
+#[test]
+fn a_clip_too_complex_to_evaluate_leaves_the_graphics_unlisted() {
+    let mut content = String::from("0 0 m ");
+    for i in 0..6_000 {
+        let x = f64::from(i) * 0.1;
+        content.push_str(&format!("{:.2} 5 {:.2} 0 {:.2} 2 c ", x + 0.03, x + 0.06, x + 0.1));
+    }
+    content.push_str("600 800 l 0 800 l h W n ");
+    content.push_str(&"q 100 400 1 1 re f Q ".repeat(1_000));
+    let doc = text_page(&content);
+    let error = page_graphics(&doc, 0).unwrap_err().to_string();
+    assert!(error.contains("too complex"), "{error}");
+    assert!(object_inventory(&doc, 0).unwrap().graphics_omitted);
+}
