@@ -41,6 +41,13 @@ fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn set_selection_footer_percent(&mut self, percent: u8) {
+        self.selection_footer_percent = percent.min(100);
+        for view in &mut self.views {
+            view.session.selection_footer_percent = self.selection_footer_percent;
+        }
+    }
+
     /// The canvas's navigation choices: the scroll speed, the middle-button direction and whether zooms and wheel
     /// notches ease. The rest keep the framework's defaults.
     pub(crate) fn navigation_options(&self) -> craft::ui::canvas::NavigationOptions {
@@ -143,6 +150,7 @@ impl PdfCraftApp {
             last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
             text_links: Some(self.text_links),
+            selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
@@ -360,6 +368,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
+        }
+        if let Some(percent) = s.selection_footer_percent {
+            self.set_selection_footer_percent(percent);
         }
         if let Some(on) = s.text_links {
             self.text_links = on;
