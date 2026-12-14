@@ -29,10 +29,13 @@ const BACKGROUND_SHARE: f64 = 0.9;
 /// A zero-width line is the thinnest the device renders (ISO 32000-1 §8.4.3.2), about one pixel:
 /// half a point either side, in page space, so a flat hairline is still a selectable object.
 const HAIRLINE_REACH: f64 = 0.5;
-/// Line segments a Bézier curve is flattened to when a clip's outline is tested.
-const CURVE_SEGMENTS: usize = 16;
-/// The most edges the non-rectangular clips in effect hold together: a memory bound. With
-/// [`CURVE_SEGMENTS`] per curve it still leaves room for a detailed outline.
+/// How far a flattened Bézier curve may lie from the curve, in page points.
+const CURVE_TOLERANCE: f64 = 0.1;
+/// The most pieces one curve may be split into: a bound on hostile input, far past
+/// [`CURVE_TOLERANCE`] for any curve inside [`MAX_COORDINATE`].
+const MAX_CURVE_DEPTH: u32 = 20;
+/// The most edges the non-rectangular clips in effect hold together: a memory bound. Flattened
+/// to [`CURVE_TOLERANCE`] it still leaves room for a detailed outline.
 const MAX_CLIP_EDGES: usize = 100_000;
 /// The most edge tests one page's graphics may need to find what its clips hide. Without it,
 /// graphics times clip edges is quadratic on hostile input.
@@ -67,6 +70,8 @@ pub struct PageGraphic {
     /// The transform in effect just before `start`, so a whole scope can be wrapped by a `cm`
     /// that acts in page user space (as an image's own scope is transformed).
     matrix: Matrix,
+    /// A non-rectangular clip is in effect, so `rect` is not the visible region's bounds.
+    outline: bool,
 }
 
 fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
@@ -145,6 +150,8 @@ struct Run {
     clip: [f64; 4],
     /// A filled rectangle covering the page: background artwork, not an object to click.
     background: bool,
+    /// A non-rectangular clip is in effect: its box is not the visible region's bounds.
+    outline: bool,
 }
 
 /// A saved graphics state (`q`) and the purity of its contents.
@@ -278,12 +285,21 @@ impl PathSegs {
     }
 }
 
-/// The closed polygons of a path, curves flattened to [`CURVE_SEGMENTS`] lines. A fill and a clip
-/// close every subpath; after a close, the next segment starts a new one where the last began.
-fn subpaths(segs: &[Seg]) -> Vec<Vec<P>> {
+/// The most points every path of a page may flatten to. Past it the outline can't be read, so the
+/// page's graphics are omitted rather than guessed at.
+const MAX_PATH_POINTS: usize = 400_000;
+
+/// The closed polygons of a path, curves flattened within [`CURVE_TOLERANCE`] of the curve in page
+/// space. A fill and a clip close every subpath; after a close, the next segment starts a new one
+/// where the last began. `None` once the outline holds more than [`MAX_PATH_POINTS`] pieces.
+fn subpaths(segs: &[Seg], points: &mut usize) -> Option<Vec<Vec<P>>> {
     let mut out = Vec::new();
     let mut poly: Vec<P> = Vec::new();
     let mut start: Option<P> = None;
+    let over = |points: &mut usize| {
+        *points += 1;
+        *points <= MAX_PATH_POINTS
+    };
     fn flush(out: &mut Vec<Vec<P>>, poly: &mut Vec<P>) {
         if poly.len() >= 2 {
             out.push(std::mem::take(poly));
@@ -295,6 +311,9 @@ fn subpaths(segs: &[Seg]) -> Vec<Vec<P>> {
         match *seg {
             Seg::Move(p) => {
                 flush(&mut out, &mut poly);
+                if !over(points) {
+                    return None;
+                }
                 poly.push(p);
                 start = Some(p);
             }
@@ -302,6 +321,9 @@ fn subpaths(segs: &[Seg]) -> Vec<Vec<P>> {
                 if poly.is_empty() {
                     poly.push(start.unwrap_or(p));
                     start = start.or(Some(p));
+                }
+                if !over(points) {
+                    return None;
                 }
                 poly.push(p);
             }
@@ -311,18 +333,45 @@ fn subpaths(segs: &[Seg]) -> Vec<Vec<P>> {
                     start = start.or(Some(p1));
                 }
                 let from = poly.last().copied().unwrap_or(p1);
-                for i in 1..=CURVE_SEGMENTS {
-                    let t = i as f64 / CURVE_SEGMENTS as f64;
-                    let u = 1.0 - t;
-                    let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-                    poly.push((a * from.0 + b * p1.0 + c * p2.0 + d * p3.0, a * from.1 + b * p1.1 + c * p2.1 + d * p3.1));
-                }
+                flatten_curve(from, p1, p2, p3, &mut poly, 0, points)?;
             }
             Seg::Close => flush(&mut out, &mut poly),
         }
     }
     flush(&mut out, &mut poly);
-    out
+    Some(out)
+}
+
+/// Add the points of a cubic Bézier from `p0` through `p1` and `p2` to `p3`, subdividing until every
+/// chord lies within [`CURVE_TOLERANCE`] of the curve in page space. `None` past
+/// [`MAX_PATH_POINTS`] points.
+fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, points: &mut usize) -> Option<()> {
+    let flat = if depth >= MAX_CURVE_DEPTH {
+        true
+    } else {
+        // The distance of each control point from the chord bounds the curve's own distance.
+        let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
+        let length = dx.hypot(dy);
+        let off = |p: P| {
+            if length == 0.0 { (p.0 - p0.0).hypot(p.1 - p0.1) } else { ((p.0 - p0.0) * dy - (p.1 - p0.1) * dx).abs() / length }
+        };
+        off(p1).max(off(p2)) <= CURVE_TOLERANCE
+    };
+    if flat {
+        if !(*points <= MAX_PATH_POINTS) {
+            return None;
+        }
+        *points += 1;
+        out.push(p3);
+        return Some(());
+    }
+    // de Casteljau at the midpoint, each half flattened on its own.
+    let mid = |a: P, b: P| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let (ab, bc, cd) = (mid(p0, p1), mid(p1, p2), mid(p2, p3));
+    let (abc, bcd) = (mid(ab, bc), mid(bc, cd));
+    let centre = mid(abc, bcd);
+    flatten_curve(p0, ab, abc, centre, out, depth + 1, points)?;
+    flatten_curve(centre, bcd, cd, p3, out, depth + 1, points)
 }
 
 /// The box of a polygon that is an axis-aligned rectangle (four vertices, every edge horizontal
@@ -335,11 +384,16 @@ fn axis_rect(poly: &[P]) -> Option<[f64; 4]> {
     if points.len() != 4 {
         return None;
     }
+    // Four distinct corners in perimeter order, enclosing an area: a retraced or self-crossing
+    // path passes the axis test but leaves nothing visible.
+    let distinct = (0..4).all(|i| (i + 1..4).all(|j| points[i] != points[j]));
     let straight = (0..4).all(|i| {
         let (a, b) = (points[i], points[(i + 1) % 4]);
-        a.0 == b.0 || a.1 == b.1
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        (dx == 0.0) != (dy == 0.0)
     });
-    straight.then(|| {
+    let area = (0..4).map(|i| points[i].0 * points[(i + 1) % 4].1 - points[(i + 1) % 4].0 * points[i].1).sum::<f64>() / 2.0;
+    (distinct && straight && area != 0.0).then(|| {
         let xs = points.iter().map(|p| p.0);
         let ys = points.iter().map(|p| p.1);
         [
@@ -372,8 +426,12 @@ impl ClipShape {
         if self.edges.iter().any(|e| segment_meets_box(*e, b)) {
             return true;
         }
+        self.contains(((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0), work)
+    }
+
+    /// Whether the region this clip leaves visible holds `p`, under its fill rule.
+    fn contains(&self, (cx, cy): P, work: &mut usize) -> bool {
         *work += self.edges.len();
-        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         let mut winding = 0i32;
         let mut crossings = 0u32;
         for e in &self.edges {
@@ -420,18 +478,37 @@ fn segment_meets_box(e: [f64; 4], b: [f64; 4]) -> bool {
     true
 }
 
-/// Whether every non-rectangular clip in effect leaves some of `rect` visible.
+/// How many points across each axis the common region of nested non-rectangular clips is sampled at.
+const CLIP_SAMPLES: usize = 12;
+
+/// Whether the region every non-rectangular clip in effect leaves visible reaches `rect`. One clip
+/// is tested directly; nested ones are tested on a grid of the common region, since a box can meet
+/// each outline on its own while no point survives both.
 fn shapes_meet(shapes: &[ClipShape], head: Option<usize>, rect: [f64; 4], work: &mut usize) -> bool {
     let grown = [rect[0] - CLIP_SLACK, rect[1] - CLIP_SLACK, rect[2] + CLIP_SLACK, rect[3] + CLIP_SLACK];
+    let mut active = Vec::new();
     let mut at = head;
     while let Some(i) = at {
         *work += 1;
-        if !shapes[i].meets(grown, work) {
-            return false;
-        }
+        active.push(i);
         at = shapes[i].parent;
     }
-    true
+    if active.len() == 1 {
+        return shapes[active[0]].meets(grown, work);
+    }
+    for i in 0..=CLIP_SAMPLES {
+        let x = grown[0] + (grown[2] - grown[0]) * i as f64 / CLIP_SAMPLES as f64;
+        for j in 0..=CLIP_SAMPLES {
+            let y = grown[1] + (grown[3] - grown[1]) * j as f64 / CLIP_SAMPLES as f64;
+            if active.iter().all(|a| shapes[*a].contains((x, y), work)) {
+                return true;
+            }
+            if *work > MAX_CLIP_WORK {
+                return false;
+            }
+        }
+    }
+    false
 }
 
 /// Whether `op` only affects the graphics state or paints paths, so a scope holding just these
@@ -766,9 +843,16 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     let scope = current(&stack);
                     scopes[scope].painted = true;
                     let fills = matches!(keyword, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
-                    let background = fills
-                        && covers_page(clip, crop, rect)
-                        && subpaths(&segments.segs).iter().filter_map(|poly| axis_rect(poly)).any(|r| covers_page(clip, crop, r));
+                    let background = if fills && covers_page(clip, crop, rect) {
+                        // Only one filled rectangle is the shortcut: under either fill rule, an
+                        // outline with a cutout paints less than its box covers.
+                        let polys = subpaths(&segments.segs, &mut work).ok_or_else(|| {
+                            EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
+                        })?;
+                        polys.len() == 1 && axis_rect(&polys[0]).is_some_and(|r| covers_page(clip, crop, r))
+                    } else {
+                        false
+                    };
                     runs.push(Run {
                         start: path_start.unwrap_or(index),
                         end: index + 1,
@@ -779,6 +863,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                         matrix: path_matrix,
                         clip,
                         background,
+                        outline: shape_head.is_some(),
                     });
                 }
                 if work > MAX_CLIP_WORK {
@@ -794,7 +879,9 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
                     // Anything but one axis-aligned rectangle is also kept as an outline, so what
                     // it hides is not listed.
-                    let polygons = subpaths(&segments.segs);
+                    let polygons = subpaths(&segments.segs, &mut work).ok_or_else(|| {
+                        EditError::Invalid("a clip on this page is too detailed to tell what it hides, so its graphics can't be listed".into())
+                    })?;
                     if !(polygons.len() == 1 && axis_rect(&polygons[0]).is_some()) {
                         let edges: Vec<[f64; 4]> = polygons
                             .iter()
@@ -815,6 +902,9 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     }
                 }
             } else if pending_clip {
+                if path_bad || segments.bad {
+                    return Err(EditError::Invalid("a clip on this page can't be read, so its graphics can't be listed".into()));
+                }
                 clip = [0.0; 4];
             }
             pending_clip = false;
@@ -887,6 +977,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                         runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                         run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                         matrix: runs[i].matrix,
+                        outline: runs[i].outline,
                     });
                 }
             }
@@ -907,6 +998,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 runs: paths,
                 run_boxes,
                 matrix: s.matrix,
+                outline: members.iter().any(|i| runs[*i].outline),
             });
         }
     }
@@ -923,6 +1015,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                 run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                 matrix: runs[i].matrix,
+                outline: runs[i].outline,
             });
         }
     }
@@ -1489,8 +1582,8 @@ fn sets_clip(ops: &[Op], start: usize, end: usize) -> bool {
 }
 
 /// Resize graphic `index` (from [`page_graphics`]) so its box becomes `rect` (user space): the
-/// paths scale about the box's top-left corner. Stroke widths, dashes and colours keep their
-/// size; only the drawn geometry scales. A graphic that is stroked has its path coordinates
+/// paths are scaled and moved to fill `rect`, so a point keeps its relative position inside the
+/// box. Stroke widths, dashes and colours keep their size; only the drawn geometry scales. A graphic that is stroked has its path coordinates
 /// rewritten (a `cm` around a stroke would scale its width, unevenly when the box changes shape),
 /// which a clip inside it can't follow, so that case is refused. A box entirely off the page is
 /// refused, and so is one that a fixed clip keeps the graphic from filling. A box partly off the
@@ -1503,6 +1596,11 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     let graphics = page_graphics(doc, page)?;
     let graphic = graphics.get(index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index.saturating_add(1))))?;
     let crop = page_of(doc, page)?.crop(doc);
+    // A non-rectangular clip cuts the graphic to a region the scan knows only as "still visible",
+    // not as bounds, so a resize cannot be checked against what the page will list.
+    if graphic.outline {
+        return Err(EditError::Invalid("a clip on this page limits the graphic's visible box, so it can't be resized".into()));
+    }
     // The part of the requested box that lies on the page is what the page will list.
     let Some(expected) = intersection(rect, crop) else {
         return Err(EditError::Invalid("the resized graphic would be entirely off the page".into()));
@@ -1522,11 +1620,15 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
         // The transform moves the whole painted geometry, not the part the crop box shows: where
         // the crop cuts the graphic, fit its painted edge. A clip inside a whole scope moves with
         // it, so elsewhere the visible box is the one that scales.
+        // Only the fixed page box limits an edge that way: a clip inside the drawing moves with it,
+        // so its edge is the one that has to fill the requested box.
         let mut fit = graphic.rect;
-        for i in 0..4 {
-            let beyond = if i < 2 { graphic.painted_rect[i] < crop[i] } else { graphic.painted_rect[i] > crop[i] };
-            if graphic.rect[i] == crop[i] && beyond {
-                fit[i] = graphic.painted_rect[i];
+        if graphic.clip == crop {
+            for i in 0..4 {
+                let beyond = if i < 2 { graphic.painted_rect[i] < crop[i] } else { graphic.painted_rect[i] > crop[i] };
+                if graphic.rect[i] == crop[i] && beyond {
+                    fit[i] = graphic.painted_rect[i];
+                }
             }
         }
         let [x0, y0, x1, y1] = fit;
