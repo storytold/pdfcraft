@@ -577,6 +577,57 @@ fn clipping_mode_text_is_extracted_and_searchable_like_other_rendering_modes() {
     assert!(unfilled_px.rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [255, 255, 255]));
 }
 
+/// #9881: modes 2 and 6 paint each glyph twice, the whole run filled and then stroked. Hancom Office
+/// writes bold text this way, one text object per word, and words of five or more glyphs read twice.
+#[test]
+fn filled_and_stroked_text_is_read_once() {
+    let words = |mode: u8| -> String {
+        let mut x = 30;
+        ["bird ", "window ", "stethoscope ", "1-10 m "]
+            .iter()
+            .map(|word| {
+                let shown = format!("BT /F1 10 Tf {mode} Tr {x} 200 Td ({word}) Tj ET ");
+                x += 6 * word.len();
+                shown
+            })
+            .collect()
+    };
+    let pages = [
+        words(0),
+        words(2),
+        words(6),
+        // Several strings in one operation, turned, after filled text on the same line.
+        "BT /F1 10 Tf 0 1 -1 0 150 50 Tm 0 Tr (see ) Tj 2 Tr [(win) -20 (dow ) (window)] TJ 0 Tr ( here) Tj ET".into(),
+        // Inside an /ActualText replacement, and the same glyphs filled and stroked after it.
+        "/Span <</ActualText (office)>> BDC BT /F1 10 Tf 2 Tr 30 200 Td (window) Tj ET EMC BT /F1 10 Tf 2 Tr 30 150 Td (window) Tj ET".into(),
+    ];
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let control = marked_text(&pdf, 0);
+    assert_eq!(control.plain_text().trim_end(), "bird window stethoscope 1-10 m");
+    for page in 1..=2 {
+        let text = marked_text(&pdf, page);
+        assert_eq!(text.plain_text(), control.plain_text(), "page {page}");
+        assert_eq!(text.glyphs, control.glyphs, "page {page}");
+        assert_eq!(text.find("stethoscope").len(), 1, "page {page}");
+    }
+    assert_eq!(marked_text(&pdf, 3).plain_text(), "see window window here");
+    assert_eq!(marked_text(&pdf, 4).plain_text(), "office\nwindow");
+}
+
+/// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
+#[test]
+fn stroked_text_that_repeats_no_fill_is_kept() {
+    let pdf = marked_pages(&[
+        "BT /F1 10 Tf 1 Tr 30 200 Td (window) Tj ET",
+        "BT /F1 10 Tf 0 Tr 30 200 Td (window ) Tj 1 Tr (window) Tj ET",
+        "BT /F1 10 Tf 0 Tr 30 200 Td (window) Tj ET BT /F1 10 Tf 1 Tr 30 150 Td (window) Tj ET",
+        // The stroke begins as a repeat and goes on with text of its own.
+        "BT /F1 10 Tf 0 Tr 30 200 Td (win) Tj ET BT /F1 10 Tf 1 Tr 30 200 Td (window) Tj ET",
+    ]);
+    let read: Vec<String> = (0..4).map(|page| marked_text(&pdf, page).plain_text()).collect();
+    assert_eq!(read, ["window", "window window", "window\nwindow", "window"]);
+}
+
 #[test]
 fn clipping_mode_filter_keeps_titles_and_excludes_ocr() {
     let pdf = marked_pages(&[

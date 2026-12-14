@@ -50,6 +50,42 @@ pub(super) struct TextDevice {
     partial_replacement: bool,
     /// What is left of [`MAX_ACTUAL_TEXT`] for this page.
     actual_budget: usize,
+    strokes: StrokePass,
+}
+
+/// Follows the stroke pass of text in rendering modes 2 and 6. The interpreter fills a whole
+/// text-showing operation and then strokes it, so each stroked glyph repeats a filled one a whole
+/// run later, past the few glyphs line layout looks back for a redraw (#9881).
+struct StrokePass {
+    /// Whether the last glyph was not stroked, so a stroke now may begin such a pass.
+    after_fill: bool,
+    /// Where the glyph the next stroke would repeat is, while a pass is followed.
+    next: Option<usize>,
+    /// What is left of [`MAX_STROKE_WORK`] for this page.
+    budget: usize,
+}
+
+impl StrokePass {
+    /// Whether the stroked `glyph` repeats one in `drawn`: the same text in exactly the same box.
+    fn repeats(&mut self, drawn: &[Drawn], glyph: &TextGlyph) -> bool {
+        let at = if std::mem::take(&mut self.after_fill) {
+            // The first stroke looks back for its fill, where the run begins; the rest follow in order.
+            let mut left = self.budget;
+            let at = drawn.iter().enumerate().rev().find_map(|(i, d)| match left.checked_sub(1) {
+                Some(rest) => {
+                    left = rest;
+                    (d.2 == *glyph).then_some(Some(i))
+                }
+                None => Some(None),
+            });
+            self.budget = left;
+            at.flatten()
+        } else {
+            self.next.filter(|&i| drawn.get(i).is_some_and(|d| d.2 == *glyph))
+        };
+        self.next = at.and_then(|i| i.checked_add(1));
+        at.is_some()
+    }
 }
 
 /// An `/ActualText` replacement: the glyph standing for it in `TextDevice::glyphs` (none for an
@@ -72,6 +108,11 @@ const MAX_CELLS: i64 = 4096;
 /// would otherwise make ~10^10 comparisons; past the budget the remaining replacements keep
 /// their unmarked redraws (the text reads twice, as it would without `/ActualText`).
 const MAX_REDRAW_WORK: usize = 1 << 22;
+
+/// Most glyphs one page compares to find where its stroke passes begin. A hostile page alternating
+/// filled and stroked text that never match would otherwise search all its glyphs for each stroke;
+/// past it a stroked glyph is kept, and only line layout drops redraws.
+const MAX_STROKE_WORK: usize = 1 << 22;
 
 /// Most `/ActualText` bytes one page decodes and keeps. A span keeps its replacement twice (in the
 /// glyph standing for it and in `replaced`), and a named property can be reused by any number of
@@ -238,6 +279,7 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
+            strokes: StrokePass { after_fill: false, next: None, budget: MAX_STROKE_WORK },
         }
     }
 
@@ -553,10 +595,13 @@ impl<'a> Device<'a> for TextDevice {
             quad: corners.map(|p| [p.x as f32, p.y as f32]),
             direction: direction.map(|d| d as f32),
         };
-        match &mut self.actual {
-            Some((_, _, drawn)) => drawn.push((dir, direction, glyph)),
-            None => self.glyphs.push((dir, direction, glyph)),
+        let drawn = self.actual.as_mut().map_or(&mut self.glyphs, |(_, _, drawn)| drawn);
+        if !matches!(mode, GlyphDrawMode::Stroke(_)) {
+            self.strokes.after_fill = true;
+        } else if self.strokes.repeats(drawn, &glyph) {
+            return;
         }
+        drawn.push((dir, direction, glyph));
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
         // A picture of words, like an outline, places a replacement that marks no glyph; with
