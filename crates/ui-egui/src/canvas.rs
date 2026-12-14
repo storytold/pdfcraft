@@ -736,9 +736,9 @@ impl DocView {
 
     /// Another view of this document changed it (split view: an edit, Undo,
     /// a reload): start afresh as a reload does, keeping the reader's place, so nothing here
-    /// points into the old version. Text typed on the page that the page doesn't have yet stays
-    /// open, on what it belongs to in the new version: bringing the other view forward applied all it
-    /// could (`apply_text_of_other_views`), so this is text that was refused, and it is never lost.
+    /// points into the old version. Bringing the other view forward applied the text typed here
+    /// (`apply_text_of_other_views`); what a change made some other way finds open stays open while
+    /// it is sure to belong where it did.
     pub(crate) fn follow_document(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document) {
         let pages = doc.info.pages.len();
         let draft = self.session.content.draft.take().filter(|d| d.has_unapplied_typing() && d.page < pages);

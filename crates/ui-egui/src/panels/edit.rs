@@ -402,7 +402,8 @@ impl PdfCraftApp {
         // `text` and `rect` stay what the page has; the rest is the new style.
         d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
         d.focus = true;
-        self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
+        let id = view.id;
+        self.text_font_page = d.style.font_resource.as_ref().map(|_| (id, d.page));
         self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
@@ -420,12 +421,16 @@ impl PdfCraftApp {
         ) && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
         {
             // What the page has now. The aligns stay those of the text in the box.
-            d.source = updated.clone();
             d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..updated };
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
             d.history.restart(now);
+            // Read back: the engine sets the box to the text's own height.
+            let stored = self.session.get(id).and_then(|doc| doc.added().iter().filter(|a| a.page == page).nth(item));
+            if let Some(pdfcraft_engine::AddedContent::Text(stored)) = stored.map(|a| &a.content) {
+                d.source = stored.clone();
+            }
         }
     }
 

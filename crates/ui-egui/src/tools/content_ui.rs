@@ -1770,6 +1770,22 @@ mod tests {
         assert!(kept.has_unapplied_typing());
     }
 
+    /// A size picked in the open box is applied at once, and the engine resizes the item: it is still the box's item.
+    #[test]
+    fn a_box_restyled_while_open_is_still_on_its_item() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        let text = AddedText { text: "First".into(), rect: [40.0, 100.0, 200.0, 120.0], ..default_style() };
+        assert!(app.apply_edit(&ctx, Edit::AddText { page: 0, text }));
+        let added = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().added().to_vec();
+        let AddedContent::Text(first) = added(&app)[0].content.clone() else { panic!("text") };
+        app.views[0].session.content.draft = Some(TextDraft::new(0, Some(0), first.rect, first.text.clone(), first.clone()));
+        app.restyle_draft(&ctx, 0, AddedText { size: first.size * 3.0, ..first });
+        let draft = app.views[0].session.content.draft.clone().expect("the box stays open");
+        assert_eq!(draft.followed(&added(&app)).index, Some(0));
+    }
+
     /// An item another view restyled is not the one the box was opened on: the kept box is new text, so
     /// applying it doesn't put the old look back. A style picked in the box itself changes nothing here.
     #[test]

@@ -192,10 +192,10 @@ fn a_box_stays_open_until_its_documents_other_view_comes_forward() {
     assert_eq!(added(&h, 0), ["Live"]);
 }
 
-/// Text that can't be applied (the PDF fonts have no shade block, the UI font does) stays open in its pane with its warning
-/// when the other pane changes the document, which starts the pane's view afresh.
+/// Text that can't be applied (the PDF fonts have no shade block, the UI font does) brings its pane back, with the box
+/// open to correct, so nothing is changed through the other view meanwhile. Once it can be applied, the other pane stays.
 #[test]
-fn text_that_cant_be_applied_survives_an_edit_in_the_other_pane() {
+fn text_that_cant_be_applied_brings_its_pane_back() {
     let mut h = harness();
     h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
     h.run_steps(4);
@@ -203,11 +203,17 @@ fn text_that_cant_be_applied_survives_an_edit_in_the_other_pane() {
     h.run_steps(2);
     type_in_new_box(&mut h, 0, "Live \u{2593}");
     h.state_mut().activate_place(Place::Second);
-    h.run_steps(2);
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
     h.run_steps(3);
-    assert!(added(&h, 0).is_empty(), "it was not applied");
-    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
-    assert_eq!(draft.as_deref(), Some("Live \u{2593}"), "and is still there to correct");
+    assert_eq!(h.state().active, Some(0), "back to the box");
+    let notice = crate::support::shown_notice(&h);
+    assert!(notice.as_deref().is_some_and(|n| n.contains("U+2593")), "told why: {notice:?}");
+    assert!(added(&h, 0).is_empty(), "nothing was applied");
+    let draft = h.state_mut().views[0].session.content.draft.as_mut().expect("the box is open");
+    assert_eq!(draft.text, "Live \u{2593}");
+    draft.text = "Live".into();
+    h.run_steps(2);
+    h.state_mut().activate_place(Place::Second);
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(1));
+    assert_eq!(added(&h, 0), ["Live"]);
 }
