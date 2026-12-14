@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 # Existing shared ASN.1 codec; PDF signature policy remains local.
 craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 pdfcraft-cos = { workspace = true }
@@ -63,3 +64,7 @@ security-framework = "3.7"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # crypto-bigint asks for randomness; in the browser it comes from Web Crypto.
 getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[features]
+default = []
+wingman = []

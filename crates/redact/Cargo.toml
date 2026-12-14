@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-ai-agents.workspace = true
 aho-corasick = "1"
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }
@@ -35,3 +36,7 @@ pdfcraft-testkit = { workspace = true }
 # The redacted page is rendered in `tests::a_page_whose_pruned_pattern_is_still_selected_renders`:
 # layer 3 from layer 4, a dev dependency only.
 pdfcraft-render = { workspace = true }
+
+[features]
+default = []
+wingman = []
