@@ -87,6 +87,10 @@ if [[ "$IS_NIGHTLY" = 1 ]]; then
   mv "$STAGE/usr/share/applications/$APP_ID.desktop.tmp" "$STAGE/usr/share/applications/$APP_ID.desktop"
 fi
 install -Dm644 "$HERE/$APP_ID.mime.xml" "$STAGE/usr/share/mime/packages/$APP_ID.xml"
+install -Dm644 "$HERE/kio-servicemenus/$APP_ID-combine.desktop" "$STAGE/usr/share/kio/servicemenus/$APP_ID-combine.desktop"
+install -Dm644 "$HERE/nemo-actions/$APP_ID-combine.nemo_action" "$STAGE/usr/share/nemo/actions/$APP_ID-combine.nemo_action"
+install -Dm644 "$HERE/file-manager-actions/$APP_ID-combine.desktop" "$STAGE/usr/share/file-manager/actions/$APP_ID-combine.desktop"
+install -Dm755 "$HERE/nautilus-scripts/Combine files in PdfCraft" "$STAGE/usr/share/pdfcraft/nautilus-scripts/Combine files in PdfCraft"
 mkdir -p "$STAGE/usr/share/metainfo"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$PDFCRAFT_BUILD_DATE/g" \
   "$HERE/$APP_ID.metainfo.xml.in" >"$STAGE/usr/share/metainfo/$APP_ID.metainfo.xml"
