@@ -258,7 +258,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     };
     let ev = event_object(ctx, this_node.clone());
     let acrobat_ev = event_object(ctx, acrobat_doc.into());
-    let datasets = ObjectInitializer::new(ctx).property(js_string!("data"), form.clone(), rw).build();
+    let datasets = ObjectInitializer::new(ctx)
+        .property(js_string!("data"), form.clone(), rw)
+        .function(NativeFunction::from_fn_ptr(super::data::datasets_assign), js_string!("assignNode"), 3)
+        .build();
     let template = sink(ctx)?;
     let resolve_one = xfa_resolve(ctx, false)?;
     let resolve_many = xfa_resolve(ctx, true)?;

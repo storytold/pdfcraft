@@ -24,6 +24,12 @@ field actions and XFA events can still show messages; ordinary PDFs, static XFA 
 without an active layout keep their document scripts. Converting XFA to a static form and
 undoing that conversion switches the context with the document state.
 
+XFA scripts get the form's data document with each snapshot (`XfaNode::data`), so
+`xfa.datasets.data…` and `resolveNode("xfa.datasets.data…")` reach data nodes no field shows.
+What `assignNode` sets or makes comes back as `XfaEffect::AssignData`: a node a field binds to
+takes the value as the field would, and any other node is written to the datasets packet, so
+it is saved with the document and read again on reopen.
+
 ## The editing model
 
 Each open document holds a `pdfcraft_cos::Document`: the object graph plus a copy-on-write overlay.
