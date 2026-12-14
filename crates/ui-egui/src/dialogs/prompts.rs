@@ -25,6 +25,8 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The confirmation question before deleting pages.
     pub(crate) delete_pages: Option<DialogId>,
+    /// The confirmation question before sending a modified document by email.
+    pub(crate) send_email: Option<DialogId>,
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and
@@ -227,6 +229,22 @@ impl PdfCraftApp {
                 self.dialogs.cancel_by_id(ctx, dialog);
                 self.prompts.delete_pages = None;
                 self.delete_pages_draft = None;
+            }
+        }
+        if let Some(dialog) = self.prompts.send_email
+            && let Some(result) = self.dialogs.take_by_id::<StandardPrompt>(dialog)
+        {
+            self.prompts.send_email = None;
+            if let DialogResult::Ok(answer) = result {
+                match answer.choice {
+                    PromptChoice::Proceed => {
+                        if let Some(i) = self.active {
+                            self.save_then(ctx, i, crate::SaveTarget::InPlace, |app, _| app.launch_email_for_active(), |_, _| {});
+                        }
+                    }
+                    PromptChoice::Alternate => self.launch_email_for_active(),
+                    _ => {}
+                }
             }
         }
         if self.pending_link.is_some() && self.prompts.link.is_none() {
