@@ -35,10 +35,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let text = native.text.ok_or_else(|| native.error.unwrap_or_else(|| "could not extract native glyphs".to_owned()))?;
             let fallback = text.layout_graph();
             let fused = text.layout_graph_with_vision(&regions);
-            let labels_changed = fallback.regions().iter().zip(fused.regions()).filter(|(a, b)| a.kind != b.kind).count();
+            let labels_changed = fallback
+                .lines()
+                .iter()
+                .filter(|line| {
+                    fused
+                        .row_of(line.glyphs.start)
+                        .is_none_or(|i| fallback.regions()[line.region].kind != fused.regions()[fused.lines()[i].region].kind)
+                })
+                .count();
             let order_changed = (0..text.glyphs.len()).filter(|&glyph| fallback.successor(glyph) != fused.successor(glyph)).count();
             println!(
-                "fallback_regions {} fused_regions {} region_labels_changed {} glyph_successors_changed {}",
+                "fallback_regions {} fused_regions {} line_labels_changed {} glyph_successors_changed {}",
                 fallback.regions().len(),
                 fused.regions().len(),
                 labels_changed,

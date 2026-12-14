@@ -22,11 +22,11 @@ cargo run --release -p pdfcraft-render --example selection_bench -- corpus <pdfj
 cargo run --release -p pdfcraft-render --features layout-model --example selection_bench -- vision-images <raster-manifest.tsv> <inference.onnx>
 ```
 
-`synthetic-lines SEED` prints one seed's generated layers line by line, and each trace's extra and missing glyphs. Set `SELECTION_BENCH_POLICY=rows` or `SELECTION_BENCH_POLICY=flow` to measure a drag-policy ablation on the same layout. `rows` takes the nearest glyph and visual rows everywhere, as main and the initial version of PR #9325 did. `flow` holds every drag to its flow and takes rows only in table regions, as the first redesign did.
+`synthetic-lines SEED` prints one seed's generated layers line by line, and each trace's extra and missing glyphs. Set `SELECTION_BENCH_POLICY=rows` or `SELECTION_BENCH_POLICY=flow` to compare pointer strategies on the same layout. The strategies vary both hit testing and range construction. `rows` takes the nearest glyph and visual rows everywhere, as main and the initial version of PR #9325 did. `flow` holds every drag to its flow and takes rows only in table regions, as the first redesign did.
 
 Coordinates are top-left display-page points at native scale and default viewer rotation. Pages are one-based. The first point is the initial press, with subsequent points supplied in gesture order. `inspect` prints line index, logical glyph range, native-coordinate bounds and text for planning manual cases. `trace` prints selected glyph quadrilaterals and escaped clipboard text for each supplied move. These commands print document text to stdout, so keep the resulting traces local when using third-party documents.
 
-The checked-in harness adapter matches the engine alongside it. To compare older revisions, copy the example and its modules into the detached worktree and adjust only the adapter. On main `dc3ad35f` and PR #9325 `272f664a`, use `PageText::nearest` for both press and move, then query `visual_between` with the pointer x. On PR #7745 `46880118`, use `nearest` for press and `nearest_from` for moves. Pass the head center x into `visual_between` when `beside_column(head, x, head_y)` is true or when `nearest(x, head_y)` is outside the head's line. Otherwise use the pointer x. For those three baselines, `visual_between` returning no row selection means an inclusive anchor–head reading-order range. Each tracks the respective `crates/ui-egui/src/canvas/selection.rs` implementation, limited to a single page with default viewer rotation.
+The checked-in harness adapter matches the engine alongside it. To compare older revisions, port the relevant subcommand and its adapter to the target revision. Older trees lack the shared graph, model APIs and some benchmark modes. On main `dc3ad35f` and PR #9325 `272f664a`, use `PageText::nearest` for both press and move, then query `visual_between` with the pointer x. On PR #7745 `46880118`, use `nearest` for press and `nearest_from` for moves. Pass the head center x into `visual_between` when `beside_column(head, x, head_y)` is true or when `nearest(x, head_y)` is outside the head's line. Otherwise use the pointer x. For those three baselines, `visual_between` returning no row selection means an inclusive anchor–head reading-order range. Each tracks the respective `crates/ui-egui/src/canvas/selection.rs` implementation, limited to a single page with default viewer rotation.
 
 The strict fixture modes check source hashes, readable complete pages, annotated results and glyph invariants. The raster manifest has four tab-separated columns, image ID, pixel width, pixel height and a relative path to interleaved RGB bytes. Its output includes the raster SHA-256, ranked regions, successor edges and deformation values.
 
@@ -111,7 +111,7 @@ Each split has 32 traces and 552 successor pairs. The held-out seeds were not us
 
 ### Ablations of D
 
-Each row removes one component and keeps everything else. The layout ablations were measured by reverting that component's call in a local build. The policy ablations use `SELECTION_BENCH_POLICY`.
+The geometry rows isolate one change each. The two pointer strategies also differ in how they choose the focus glyph. The layout ablations were measured by reverting that component's call in a local build. The policy ablations use `SELECTION_BENCH_POLICY`.
 
 | Without | Synthetic F1 (dev / held-out) | Successors | Fixtures | What fails |
 |---|---|---|---|---|
@@ -213,7 +213,7 @@ With the viewer's scheduler, the hybrid magazine run analyzed 88 of 101 pages: t
 
 ### Outstanding verification
 
-The 1,022-page reviewer manifest, original #2387 PDF and credit-column sample remain unavailable. Independent Acrobat traces, full official dataset runs, real-document per-glyph selection annotations and production display and clipboard timings are outstanding. [Manual Acrobat differential](#manual-differential-with-adobe-acrobat)
+The reviewer manifest lists 1,022 page references, covering 1,017 distinct document/page pairs. The original #2387 PDF and the exact credit-column sample remain unavailable. Independent Acrobat traces, full official dataset runs, real-document per-glyph selection annotations and production display and clipboard timings are outstanding. [Manual Acrobat differential](#manual-differential-with-adobe-acrobat)
 
 ### Build and application test coverage
 

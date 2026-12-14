@@ -423,7 +423,8 @@ impl SelectionLayout {
                     (!span.is_empty()).then_some(span)
                 })
                 .collect();
-            return Some(Selected::Table(vec![SelectedTableRow { cells: vec![(cell.column, runs)], trailing_fields: 0 }]));
+            let trailing_fields = if runs == cell.glyphs { cell.column_span - 1 } else { 0 };
+            return Some(Selected::Table(vec![SelectedTableRow { cells: vec![(cell.column, runs)], trailing_fields }]));
         }
         for (row, body) in rows.iter().enumerate().take(last.row + 1).skip(first.row) {
             let from = if row == first.row { first.cell } else { 0 };
@@ -578,7 +579,8 @@ fn extend(span: &mut TextQuad, next: TextQuad) -> bool {
     let along = writing.map(|v| v / length);
     let across = [-along[1], along[0]];
     let height = dot(sub(span[0], span[3]), across).abs();
-    let slack = 0.08 * height;
+    // Never cut a corner off a raised or lowered glyph when coalescing highlight quads.
+    let slack = f32::EPSILON * height;
     let forwards = dot(sub(next[1], next[0]), along);
     let gap = dot(sub(next[0], span[1]), along).max(dot(sub(span[0], next[1]), along));
     if forwards <= 0.0

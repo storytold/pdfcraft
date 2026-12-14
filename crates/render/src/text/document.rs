@@ -55,6 +55,7 @@ fn key(text: &str, footer: bool) -> String {
         [label, n] if label.eq_ignore_ascii_case("page") && number(n) => *n = "#",
         [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => *n = "#",
         [n, rest @ ..] if number(n) && masthead(rest) => *n = "#",
+        [rest @ .., n] if number(n) && masthead(rest) => *n = "#",
         _ => {}
     }
     words.join(" ").to_lowercase()
@@ -136,6 +137,8 @@ mod tests {
         let even = page(&[("ADVANCES", 60.0, 30.0), ("Body text of the article runs on", 60.0, 300.0), ("8 SCIENTIFIC 2026", 60.0, 745.0)]);
         let odd = page(&[("A heading of its own", 60.0, 30.0), ("More body text", 60.0, 300.0), ("JUNE 2026 9", 400.0, 745.0)]);
         let next_even = page(&[("ADVANCES", 60.0, 32.0), ("Other body text", 60.0, 300.0), ("10 SCIENTIFIC 2026", 60.0, 745.0)]);
+        let next_odd = page(&[("JUNE 2026 11", 400.0, 745.0)]);
+        assert_eq!(furniture(&odd, size, &[(&next_odd, size)]).len(), 1);
         let found = furniture(&even, size, &[(&odd, size), (&next_even, size)]);
         let lines = |ranges: &[Range<usize>], text: &PageText| ranges.iter().map(|r| text.text_of(r.clone())).collect::<Vec<_>>();
         assert_eq!(lines(&found, &even), ["ADVANCES", "8 SCIENTIFIC 2026"]);

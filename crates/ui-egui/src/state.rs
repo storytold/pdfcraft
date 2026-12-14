@@ -168,7 +168,7 @@ impl DocumentCopyJob {
     }
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
-    /// other page skipped.
+    /// other page skipped except for the context needed to identify running heads and folios.
     pub(crate) fn of_selection(
         v: &DocView,
         doc: &pdfcraft_engine::Document,
@@ -176,8 +176,9 @@ impl DocumentCopyJob {
         mut span: crate::canvas::TextSpan,
     ) -> DocumentCopyJob {
         let mut job = DocumentCopyJob::of(v, doc, config);
+        let needed = span.copy_pages(job.pages.len());
         for (page, p) in job.pages.iter_mut().enumerate() {
-            if (page < span.start.0 || page > span.end.0) && !matches!(p, CopyPage::Read(_)) {
+            if !needed.contains(&page) {
                 *p = CopyPage::Skip;
             }
         }

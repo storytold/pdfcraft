@@ -21,7 +21,8 @@ struct Results {
     lost: usize,
     added: usize,
     samples: Vec<Duration>,
-    preparation: Vec<Duration>,
+    layout: Vec<Duration>,
+    index: Vec<Duration>,
 }
 
 pub(super) fn run() -> Result<(), Box<dyn Error>> {
@@ -37,7 +38,7 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             concat!(
                 "synthetic\t{}\ttraces={}\tmacro-f1={:.6}\tcontaminated={}\tduplicate-selections={}",
                 "\tsuccessors={}/{}\taccuracy={:.6}\tglyphs-lost={}\tglyphs-added={}",
-                "\tpointer-p95-ms={:.3}\tprepare-p95-ms={:.3}",
+                "\tpointer-p95-ms={:.3}\tlayout-p95-ms={:.3}\tindex-p95-ms={:.3}",
             ),
             name,
             results.traces,
@@ -50,7 +51,8 @@ pub(super) fn run() -> Result<(), Box<dyn Error>> {
             results.lost,
             results.added,
             millis(p95(results.samples)),
-            millis(p95(results.preparation)),
+            millis(p95(results.layout)),
+            millis(p95(results.index)),
         );
     }
     Ok(())
@@ -100,7 +102,7 @@ fn run_columns(seed: u64, results: &mut Results) -> Result<(), Box<dyn Error>> {
     let across = [left_first, left_last, right_last];
     let start = Instant::now();
     let bench = adapter::Selection::new(&layer);
-    results.preparation.push(start.elapsed());
+    results.index.push(start.elapsed());
     compare_trace("left-gutter", seed, &layer, &bench, &column_path, &left_all, results);
     compare_trace("left-reverse", seed, &layer, &bench, &backward, &left_all, results);
     compare_trace("cross-column", seed, &layer, &bench, &across, &both, results);
@@ -133,7 +135,9 @@ fn run_table(seed: u64, results: &mut Results) -> Result<(), Box<dyn Error>> {
     let last = center(edge(&rows, 6, false)?.rect);
     let row_end = center(edge(&rows, 3, false)?.rect);
     let expected_rows = ids(rows[3..=6].iter().flatten());
+    let start = Instant::now();
     let bench = adapter::Selection::new(&layer);
+    results.index.push(start.elapsed());
     compare_trace("table-rows", seed, &layer, &bench, &[first, row_end, last], &expected_rows, results);
     Ok(())
 }
@@ -209,7 +213,7 @@ fn arrange(mut raw: Vec<TextGlyph>, random: &mut Random, results: &mut Results) 
     }
     let start = Instant::now();
     let layer = layout(raw);
-    results.preparation.push(start.elapsed());
+    results.layout.push(start.elapsed());
     layer
 }
 

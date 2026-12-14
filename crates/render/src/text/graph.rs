@@ -413,6 +413,14 @@ impl PageLayout {
     /// flows, a table or contents region, a line that is not horizontal, or one with a gap a gutter or a cell boundary
     /// could fill. A page of one flow of plain horizontal lines reads alike either way.
     pub fn needs_layout_evidence(&self, text: &PageText) -> bool {
+        // Tags or closed rulings already address every cell on a table-only page.
+        // Count regions as well so an unaddressed table still triggers detection.
+        if !self.tables.is_empty()
+            && self.tables.iter().all(|t| t.ordered_cells)
+            && self.regions.iter().filter(|r| r.kind != RegionKind::Caption).count() == self.tables.len()
+        {
+            return false;
+        }
         let mut flows = self.lines.iter().map(|line| line.flow);
         let first = flows.next();
         if flows.any(|flow| Some(flow) != first) || self.regions.iter().any(|r| matches!(r.kind, RegionKind::Table | RegionKind::Contents)) {

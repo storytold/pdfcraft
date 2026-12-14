@@ -378,6 +378,12 @@ pub(crate) struct TextSpan {
 }
 
 impl TextSpan {
+    /// Include facing-page evidence even when the selection starts or ends mid-document.
+    pub(crate) fn copy_pages(self, count: usize) -> Range<usize> {
+        let reach = if self.start.0 == self.end.0 { 0 } else { FURNITURE_REACH };
+        self.start.0.saturating_sub(reach)..self.end.0.saturating_add(reach + 1).min(count)
+    }
+
     /// The glyphs covered on `page`, which has `len` glyphs: the rest of the first page, every
     /// page between whole, the last page up to its end glyph. `None` off its pages.
     pub(crate) fn on(&self, page: usize, len: usize) -> Option<Range<usize>> {
@@ -529,16 +535,11 @@ impl DocView {
         self.session.doc_texts(self.view.rotation, &self.page_sizes)
     }
 
-    /// Whether a page the selection covers is still to be read, so a selection is never copied or marked short.
-    fn selection_unread(&self) -> bool {
-        self.session.selection_unread(self.geometry())
-    }
-
-    /// A reading-order selection whose pages are not all read yet: Copy reads them off the UI
+    /// A selection missing text or facing-page context. Copy reads it off the UI
     /// thread ([`crate::DocumentCopyJob::of_selection`]) rather than copying short or nothing.
     pub(crate) fn selection_waits_for_text(&self) -> Option<TextSpan> {
-        let s = self.session.text.selection.filter(|_| self.selection_unread())?;
-        reading_span(&s)
+        let span = reading_span(&self.session.text.selection?)?;
+        span.copy_pages(self.page_count()).any(|p| !self.session.texts.contains_key(&p) && !self.session.text_failed.contains(&p)).then_some(span)
     }
 
     /// What a marking tool (a markup tool, Redact) marks for the text selection a drag, a
@@ -636,22 +637,23 @@ impl DocView {
         if self.organize {
             return self.select_all_pages();
         }
-        self.session.pointer_selection = PointerSelection::default();
         // Scrolling continuously, Select All takes the whole document's text (#2639); one page at
         // a time, the page shown.
         // Like the page's, true once some text is selected: the pages whose text isn't read yet are
         // read when the selection is copied.
         if self.continuous() && self.page_count > 1 {
+            self.session.pointer_selection = PointerSelection::default();
             self.session.text.selection = None;
             self.session.all_text = true;
             return self.selected_text().is_some();
         }
-        self.session.all_text = false;
         let page = self.view.current;
         let Some(t) = self.session.texts.get(&page) else { return false };
         if t.glyphs.is_empty() {
             return false;
         }
+        self.session.all_text = false;
+        self.session.pointer_selection = PointerSelection::default();
         self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(0, page, t.glyphs.len() - 1)));
         true
     }
@@ -864,6 +866,54 @@ mod tests {
         assert_eq!(PointerSelection::default().text(&across, &doc).as_deref(), Some("First page\nSecond page"));
         let within = TextSelection::new(0, FwSpan::run(0, 0, texts[&0].glyphs.len() - 1));
         assert_eq!(PointerSelection::default().text(&within, &doc).as_deref(), Some("RUNNING HEAD\nFirst page\n1 MAGAZINE"));
+    }
+
+    #[test]
+    fn failed_select_all_keeps_the_drag_on_the_previous_page() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
+        app.open_bytes(&egui::Context::default(), "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        let v = &mut app.views[0];
+        v.view.continuous = false;
+        v.session.texts.insert(0, Arc::new(lines(&[("ABCDE", 40.0)])));
+        let drag = TextSelection::new(0, FwSpan::run(0, 0, 4));
+        v.session.text.selection = Some(drag);
+        v.session.pointer_selection.current = Some((drag, Selected::Flow(vec![0..2, 4..5])));
+        v.view.current = 1;
+        let before = v.selected_text().unwrap();
+        assert!(!v.select_all());
+        assert_eq!(v.selected_text(), Some(before));
+    }
+
+    #[test]
+    fn copying_across_facing_pages_is_independent_of_cached_neighbors() {
+        use crate::{PdfCraftApp, state::DocumentCopyJob};
+        use craft::host::queue::Cancel;
+        let mut pdf =
+            pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>");
+        for content in 8..12 {
+            pdf = pdf.obj(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 7 0 R >> >> /Contents {content} 0 R >>"
+            ));
+        }
+        pdf = pdf.obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        for (i, footer) in ["7 JOURNAL", "OTHER", "9 JOURNAL", "OTHER"].iter().enumerate() {
+            pdf = pdf.stream("", format!("BT /F1 12 Tf 20 240 Td (Body {i}) Tj 0 -215 Td ({footer}) Tj ET"));
+        }
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&egui::Context::default(), "facing.pdf", None, pdf.build()).unwrap();
+        let v = app.views.last_mut().unwrap();
+        let doc = app.session.get(v.id).unwrap();
+        let mut renderer = pdfcraft_render::PageRenderer::new(doc.display.clone(), Default::default());
+        let mut read = |p| Arc::new(renderer.selection_page(p, None).unwrap().0);
+        v.session.texts = HashMap::from([(1, read(1)), (2, read(2)), (3, read(3))]);
+        v.session.text.selection = Some(TextSelection::new(2, FwSpan::run(0, 3, 5)));
+        let span = v.selection_waits_for_text().unwrap();
+        let cold = DocumentCopyJob::of_selection(v, doc, Default::default(), span).text(&Cancel::new());
+        v.session.texts.insert(0, read(0));
+        assert!(v.selection_waits_for_text().is_none());
+        assert_eq!(cold.as_deref(), Some("Body 2\nBody 3"));
+        assert_eq!(cold, v.selected_text());
     }
 
     /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.

@@ -374,7 +374,10 @@ fn narrow_columns_and(more: &str) -> Vec<u8> {
         let lines: String = lines.iter().map(|line| format!("({line}) Tj T* ")).collect();
         format!("BT /F1 10 Tf 12 TL {x} 250 Td {lines}ET ")
     };
-    let content = format!("{}{}{more}", column(20, &NARROW_LEFT), column(179, &NARROW_RIGHT));
+    courier_page(&format!("{}{}{more}", column(20, &NARROW_LEFT), column(179, &NARROW_RIGHT)))
+}
+
+fn courier_page(content: &str) -> Vec<u8> {
     format!(
         "%PDF-1.7\n\
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
@@ -386,6 +389,30 @@ trailer << /Root 1 0 R >>\n%%EOF",
         content.len()
     )
     .into_bytes()
+}
+
+/// Interleaved 5/6 pt credits with a 9.4 pt gutter, after KenM76's #9325 report.
+#[test]
+fn a_drag_down_small_credits_keeps_only_its_column() {
+    let mut stream = String::new();
+    for row in 0..20 {
+        let y = 256.0 - 7.2 * row as f32;
+        let left = format!("Left Name {row:02}{}", "x".repeat(row % 5));
+        let x = 181.2 - 3.6 * left.len() as f32 - 15.0;
+        stream.push_str(&format!(
+            "BT /F1 9 Tf 16 {y} Td (A line of running prose) Tj ET BT /F1 5 Tf {x} {y} Td (Role ) Tj /F1 6 Tf ({left}) Tj ET              BT /F1 5 Tf 190.6 {y} Td (Role ) Tj /F1 6 Tf (Right Name {row:02}) Tj ET "
+        ));
+    }
+    let mut h = opened("credits.pdf", courier_page(&stream));
+    for (x, own, other) in [(150.0, "Left", "Right"), (210.0, "Right", "Left")] {
+        let rect = h.state().views[0].page_screen_rect(0).unwrap();
+        let at = |y| rect.min + vec2(rect.width() * x / 400.0, rect.height() * y / 300.0);
+        drag(&mut h, at(41.5), at(178.3), Modifiers::NONE);
+        let copied = text(&h).unwrap();
+        assert!(copied.matches(own).count() >= 18 && !copied.contains(other) && !copied.contains("prose"), "{copied}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+    }
 }
 
 const NARROW_LEFT: [&str; 5] =

@@ -111,7 +111,7 @@ impl<'a> PageSelectTool<'a> {
             hit
         } else {
             let Some(glyph) = app.glyph_at(at) else { return };
-            (glyph, None, None)
+            (glyph, active, None)
         };
         self.selection.active = Some((page, anchor, flow));
         let selection = TextSelection::new(page, TextSpan::run(anchor, placed.page, glyph));
@@ -209,8 +209,9 @@ impl CanvasTool for PageSelectTool<'_> {
         }
         // Esc clears a text selection (Select All too) and counts as taken, so full screen stays until the next Esc
         // (#5302, L-318): the text tool answers true only when it had a selection to clear.
+        let before = self.text.selection;
         let handled = self.framework().key(key, cx);
-        if handled {
+        if handled && self.text.selection != before {
             self.selection.current = None;
         }
         handled

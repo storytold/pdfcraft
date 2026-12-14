@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use craft_pdf::syntax::object::{Array, Dict, MaybeRef, Name, ObjectIdentifier, Stream};
+use craft_pdf::syntax::object::{Array, Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
 use craft_pdf::syntax::page::Page;
 
 use super::graph::Zone;
@@ -41,6 +41,7 @@ type Table = HashMap<ObjectIdentifier, CellAddress>;
 
 struct Tables<'a> {
     pdf: &'a Pdf,
+    classes: Dict<'a>,
     layouts: HashMap<ObjectIdentifier, Option<Table>>,
     budget: usize,
 }
@@ -62,7 +63,8 @@ pub(super) fn page_zones(pdf: &Pdf, page: &Page<'_>) -> HashMap<i32, Tag> {
     let mut groups = HashMap::new();
     let mut out = HashMap::new();
     let mut resolved = HashMap::new();
-    let mut tables = Tables { pdf, layouts: HashMap::new(), budget: MAX_TABLE_ENTRIES };
+    let mut tables =
+        Tables { pdf, classes: root.get::<Dict<'_>>(b"ClassMap").unwrap_or_default(), layouts: HashMap::new(), budget: MAX_TABLE_ENTRIES };
     for (mcid, parent) in parents.raw_iter().enumerate() {
         if mcid == MAX_MCID {
             return HashMap::new();
@@ -207,13 +209,17 @@ fn structural_role(
             };
             // An enclosing table owns text inside its cells, including headings and lists.
             let table_found = best.is_some_and(|(_, kind, _)| kind == RegionKind::Table);
+            // A direct table caption belongs to its own region. A caption within a cell stays in that cell.
+            if kind == Some(RegionKind::Table) && cell.is_none() && best.is_some_and(|(_, k, _)| k == RegionKind::Caption) {
+                return best;
+            }
             if kind == Some(RegionKind::Table) && !table_found || best.is_none() {
                 best = kind.map(|kind| {
                     let cell = cell.filter(|_| kind == RegionKind::Table).and_then(|cell| {
                         tables
                             .layouts
                             .entry(id)
-                            .or_insert_with(|| read_table(tables.pdf, &node, roles, page_id, &mut tables.budget))
+                            .or_insert_with(|| read_table(tables.pdf, &node, roles, &tables.classes, page_id, &mut tables.budget))
                             .as_ref()?
                             .get(&cell)
                             .copied()
@@ -259,14 +265,48 @@ fn children<'a>(pdf: &'a Pdf, parent: &Dict<'a>, limit: usize, budget: &mut usiz
     (limit > 0).then(|| vec![child])
 }
 
-fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, page_id: Option<ObjectIdentifier>, budget: &mut usize) -> Option<Table> {
+// ISO 32000-1 §14.7.5. Resolve each property independently, in array order. Revision
+// numbers in either array are not attribute objects. Direct attributes override classes.
+fn table_spans(cell: &Dict<'_>, classes: &Dict<'_>, budget: &mut usize) -> Option<(usize, usize)> {
+    let (mut rows, mut columns) = (1, 1);
+    let mut apply = |dict: &Dict<'_>, key: &[u8], budget: &mut usize| -> Option<()> {
+        let single = dict.get::<Dict<'_>>(key);
+        let array = dict.get::<Array<'_>>(key);
+        let entries = array.iter().flat_map(|a| a.iter::<Object<'_>>().take(32)).filter_map(Object::into_dict);
+        for attrs in single.into_iter().chain(entries).filter(is_table_attributes) {
+            *budget = budget.checked_sub(1)?;
+            rows = attrs.get::<i32>(b"RowSpan").unwrap_or(rows);
+            columns = attrs.get::<i32>(b"ColSpan").unwrap_or(columns);
+        }
+        Some(())
+    };
+    let names = cell.get::<Array<'_>>(b"C");
+    let list = names.iter().flat_map(|a| a.iter::<Object<'_>>().take(32)).filter_map(Object::into_name);
+    for name in cell.get::<Name<'_>>(b"C").into_iter().chain(list) {
+        *budget = budget.checked_sub(1)?;
+        apply(classes, name.as_ref(), budget)?;
+    }
+    apply(cell, b"A", budget)?;
+    (rows > 0 && columns > 0).then_some((rows as usize, columns as usize))
+}
+
+fn read_table(
+    pdf: &Pdf,
+    table: &Dict<'_>,
+    roles: &Dict<'_>,
+    classes: &Dict<'_>,
+    page_id: Option<ObjectIdentifier>,
+    budget: &mut usize,
+) -> Option<Table> {
     let mut rows = Vec::new();
-    let children_of_table = children(pdf, table, MAX_TABLE_ROWS, budget)?;
-    for child in children_of_table {
-        match mapped_role(&child, roles)?.as_ref() {
-            b"TR" => rows.push(child),
+    let children_of_table = children(pdf, table, MAX_TABLE_ROWS + 1, budget)?;
+    let mut caption = false;
+    for (i, child) in children_of_table.iter().enumerate() {
+        match mapped_role(child, roles)?.as_ref() {
+            b"Caption" if !caption && (i == 0 || i + 1 == children_of_table.len()) => caption = true,
+            b"TR" => rows.push(child.clone()),
             b"THead" | b"TBody" | b"TFoot" => {
-                let section = children(pdf, &child, MAX_TABLE_ROWS.checked_sub(rows.len())?, budget)?;
+                let section = children(pdf, child, MAX_TABLE_ROWS.checked_sub(rows.len())?, budget)?;
                 rows.extend(section);
             }
             _ => return None,
@@ -297,15 +337,7 @@ fn read_table(pdf: &Pdf, table: &Dict<'_>, roles: &Dict<'_>, page_id: Option<Obj
             while until.get(column).is_some_and(|&end| end > row) {
                 column += 1;
             }
-            let attributes = cell
-                .get::<Dict<'_>>(b"A")
-                .filter(is_table_attributes)
-                .or_else(|| cell.get::<Array<'_>>(b"A")?.iter::<Dict<'_>>().take(16).find(is_table_attributes));
-            let span = |key| -> Option<usize> {
-                usize::try_from(attributes.as_ref().and_then(|dict| dict.get::<i32>(key)).unwrap_or(1)).ok().filter(|&n| n != 0)
-            };
-            let row_span = span(b"RowSpan".as_slice())?;
-            let column_span = span(b"ColSpan".as_slice())?;
+            let (row_span, column_span) = table_spans(&cell, classes, budget)?;
             let row_end = row.checked_add(row_span)?;
             let column_end = column.checked_add(column_span)?;
             let occupancy = until.get_mut(column..column_end)?;
