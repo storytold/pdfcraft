@@ -98,7 +98,16 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     }
 
     if let Some(page) = target {
+        // A right click on a page that is not selected acts on that page alone; on one that is, it
+        // keeps the selection, so both a single page and several turn together.
+        if !view.selected.items.contains(&page) {
+            view.select_pages(&[page]);
+        }
         let menu = Menu::context(tl!("Pages"), &output.response).show(ui, |ui, _| {
+            // The pages themselves: the selection, or the page clicked when nothing is selected.
+            // The commands carry their icons (rotate_cw, rotate_ccw).
+            MenuItem::command(CommandRef::new("page.rotate")).enabled(editable).show(ui);
+            MenuItem::command(CommandRef::new("page.rotate_ccw")).enabled(editable).show(ui);
             if MenuItem::new(tl!("Extract pages")).show(ui).ran {
                 view.pending_action = Some(crate::canvas::ViewAction::Extract);
             }

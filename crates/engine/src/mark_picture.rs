@@ -41,7 +41,7 @@ fn render(f: &MarkFile, max_side: u32) -> Result<MarkPicture, String> {
     // Two pages of the picture's shape: the picture alone, on the renderer's white paper, and
     // the picture over black. Between them they give its transparency.
     let mut doc = pdfcraft_create::blank(SHEET, SHEET, 2).map_err(|e| e.to_string())?;
-    let src = mark_source(&mut doc, f).map_err(|e| e.to_string())?;
+    let src = mark_source(&mut doc, f, false, false).map_err(|e| e.to_string())?;
     let (w, h) = src.size;
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return Err(format!("{}: the picture has no size", f.name));
