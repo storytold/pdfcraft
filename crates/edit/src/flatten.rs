@@ -10,6 +10,7 @@
 //! form's field tree. An annotation whose appearance cannot be drawn is not flattened: it stays
 //! as it is, so no comment or field value is lost with nothing in its place.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -711,8 +712,7 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
     let mut survivors: Vec<Object> =
         fields.iter().filter(|f| f.as_ref().is_none_or(|r| keep(doc, r, widgets, on_page, &mut known, 0).0)).cloned().collect();
     // Then the trees of the widgets left on the pages that the listed ones did not reach.
-    let unlisted: Vec<ObjRef> =
-        widget_roots(doc).into_iter().filter(|(w, top)| !known.contains_key(w) && !known.contains_key(top)).map(|(_, top)| top).collect();
+    let unlisted: Vec<ObjRef> = widget_roots(doc, &known).into_iter().filter(|(_, top)| !known.contains_key(top)).map(|(_, top)| top).collect();
     let mut adopted = HashSet::new();
     for top in unlisted {
         if adopted.insert(top) && keep(doc, top, widgets, on_page, &mut known, 0).0 {
@@ -721,7 +721,8 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
     }
     // And the trees whose widgets were all flattened, which neither reaches: they lose those
     // widgets too, and are not listed, as no widget of theirs is left on a page.
-    let drawn_tops: Vec<ObjRef> = widgets.iter().filter_map(|w| field_top(doc, *w)).collect();
+    let mut kids_of = HashMap::new();
+    let drawn_tops: Vec<ObjRef> = widgets.iter().filter_map(|w| field_top(doc, *w, &mut kids_of)).collect();
     for top in drawn_tops {
         if !known.contains_key(&top) {
             keep(doc, top, widgets, on_page, &mut known, 0);
@@ -780,9 +781,11 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
 const MAX_PARENT_DEPTH: usize = 64;
 
 /// Each widget on the pages, with the top of its field tree (see [`field_top`]), in page order.
-/// A widget whose climb does not reach a top is left out.
-fn widget_roots(doc: &Document) -> Vec<(ObjRef, ObjRef)> {
+/// A widget whose climb does not reach a top is left out, and so is one in `known` (already
+/// visited), which is not climbed.
+fn widget_roots<V>(doc: &Document, known: &HashMap<ObjRef, V>) -> Vec<(ObjRef, ObjRef)> {
     let mut out = Vec::new();
+    let mut kids_of = HashMap::new();
     for page in page_list(doc) {
         let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         for r in annots.iter().filter_map(Object::as_ref) {
@@ -790,7 +793,10 @@ fn widget_roots(doc: &Document) -> Vec<(ObjRef, ObjRef)> {
             if d.name(b"Subtype") != Some(b"Widget") || !(d.contains(b"FT") || d.contains(b"T") || d.contains(b"Parent")) {
                 continue;
             }
-            if let Some(top) = field_top(doc, r) {
+            if known.contains_key(&r) {
+                continue;
+            }
+            if let Some(top) = field_top(doc, r, &mut kids_of) {
                 out.push((r, top));
             }
         }
@@ -804,7 +810,11 @@ fn widget_roots(doc: &Document) -> Vec<(ObjRef, ObjRef)> {
 /// `None` when the climb does not reach a top: a cycle, a link to something that is not a field
 /// dictionary (a page-tree node is not one) or does not list the node, or more than
 /// [`MAX_PARENT_DEPTH`] links.
-fn field_top(doc: &Document, node: ObjRef) -> Option<ObjRef> {
+///
+/// `kids_of` holds the set of `/Kids` each parent listed when it was first climbed through, so a
+/// parent with many widgets is read once per pass, not once per widget. It is only valid while
+/// the document does not change.
+fn field_top(doc: &Document, node: ObjRef, kids_of: &mut HashMap<ObjRef, HashSet<ObjRef>>) -> Option<ObjRef> {
     let mut top = node;
     let mut climbed = HashSet::from([node]);
     for _ in 0..=MAX_PARENT_DEPTH {
@@ -822,8 +832,11 @@ fn field_top(doc: &Document, node: ObjRef) -> Option<ObjRef> {
         if matches!(parent_dict.name(b"Type"), Some(b"Pages" | b"Page")) {
             return None;
         }
-        let kids = parent_dict.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned())?;
-        if !kids.iter().any(|k| k.as_ref() == Some(top)) {
+        if let Entry::Vacant(e) = kids_of.entry(parent) {
+            let kids = parent_dict.get(b"Kids").map(|k| doc.resolve(k))?;
+            e.insert(kids.as_array()?.iter().filter_map(Object::as_ref).collect());
+        }
+        if !kids_of.get(&parent).is_some_and(|listed| listed.contains(&top)) {
             return None;
         }
         top = parent;
