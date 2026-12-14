@@ -38,6 +38,10 @@ pub(crate) struct ObjectSelection {
     /// The pending graphic is found again by its place in the drawing order, not by its box: a
     /// resize past the crop box is listed clipped to it.
     pending_by_index: bool,
+    /// The pending objects come from a move: a graphic is found again only by identity.
+    pending_move: bool,
+    /// How many graphics the page listed before that move (`None`: they couldn't be listed).
+    graphics_before: Option<usize>,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -121,6 +125,8 @@ impl ObjectSelection {
         self.selected.clear();
         self.pending = None;
         self.pending_by_index = false;
+        self.pending_move = false;
+        self.graphics_before = None;
         self.select_paragraph = None;
     }
 
@@ -142,8 +148,11 @@ impl ObjectSelection {
             self.recent.clear();
             let expected = self.pending.take();
             let by_index = std::mem::take(&mut self.pending_by_index);
+            let moved = std::mem::take(&mut self.pending_move);
+            let before = self.graphics_before.take();
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
+                let graphics_now = inventory.iter().filter(|o| o.target.kind == ObjectKind::Graphic).count();
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
@@ -158,6 +167,14 @@ impl ObjectSelection {
                                 && o.rect[1] >= old.rect[1] - 0.01
                                 && o.rect[2] <= old.rect[2] + 0.01
                                 && o.rect[3] <= old.rect[3] + 0.01;
+                        }
+                        if moved && old.target.kind == ObjectKind::Graphic {
+                            // A move keeps every graphic's drawing order, so with as many graphics
+                            // listed as before it the moved one keeps its index; a different count
+                            // means one left the list (a clip hid it, or it split or merged) and
+                            // that index may now name another graphic. Its box is the moved one cut
+                            // to the crop box.
+                            return before == Some(graphics_now) && o.target == old.target && near(old.rect);
                         }
                         o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
@@ -178,6 +195,8 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.pending_move = false;
+            self.graphics_before = None;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)
@@ -190,11 +209,24 @@ impl ObjectSelection {
     }
 
     /// The move of the whole selection by `offset` (user space). The selection follows it.
-    fn move_by(&mut self, page: usize, offset: [f64; 2]) -> Edit {
+    fn move_by(&mut self, doc: &Document, page: usize, offset: [f64; 2]) -> Edit {
+        self.graphics_before = self.inventory(doc, page).ok().map(|o| o.iter().filter(|o| o.target.kind == ObjectKind::Graphic).count());
+        let crop = doc.info.pages.get(page).map(|p| p.crop.map(f64::from));
         let mut expected = self.selected.clone();
         for object in &mut expected {
             object.rect = [object.rect[0] + offset[0], object.rect[1] + offset[1], object.rect[2] + offset[0], object.rect[3] + offset[1]];
+            // A graphic is listed cut to the crop box.
+            if object.target.kind == ObjectKind::Graphic
+                && let Some(crop) = crop
+            {
+                let r = object.rect;
+                let cut = [r[0].max(crop[0]), r[1].max(crop[1]), r[2].min(crop[2]), r[3].min(crop[3])];
+                if cut[2] > cut[0] && cut[3] > cut[1] {
+                    object.rect = cut;
+                }
+            }
         }
+        self.pending_move = true;
         self.pending = Some(expected);
         Edit::MoveObjects { page, objects: self.selected.iter().map(|o| o.target).collect(), offset }
     }
@@ -730,7 +762,7 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
             let xf = session.page_xform(page, geo)?;
             let (a, b) = (xf.screen_to_view(start.origin), xf.screen_to_view(pos));
             match doc.object_move_offset(page, [f64::from(b.0 - a.0), f64::from(b.1 - a.1)]) {
-                Ok(offset) => Some(session.objects.move_by(page, offset)),
+                Ok(offset) => Some(session.objects.move_by(doc, page, offset)),
                 Err(_) => {
                     session.objects.notice = Some(tl!("These objects could not be moved. Select them again and try a smaller move.").into());
                     None
@@ -764,7 +796,7 @@ pub(crate) fn nudge(session: &mut PageSession, doc: &Document, direction: Vec2, 
     let delta = unit(egui::vec2(1.0, 0.0)) * step.x + unit(egui::vec2(0.0, 1.0)) * step.y;
     let offset = doc.object_move_offset(page, [f64::from(delta.x), f64::from(delta.y)]).ok()?;
     if objects.is_some() {
-        return Some(session.objects.move_by(page, offset));
+        return Some(session.objects.move_by(doc, page, offset));
     }
     let (page, index) = image?;
     let r = doc.page_images(page).get(index).map(|im| im.rect)?;
@@ -850,6 +882,62 @@ mod tests {
         assert!(selection.selected[0].rect[2] <= 200.01, "it is listed cut to the crop box: {:?}", selection.selected[0].rect);
         selection.prepare(session.get(id).unwrap(), true);
         assert_eq!(selection.count(), 1, "and the next prepare keeps it");
+    }
+
+    /// Moving a graphic partly past the crop box lists it cut to it: the selection finds it, so
+    /// the next nudge moves it again.
+    #[test]
+    fn a_graphic_moved_past_the_crop_box_stays_selected() {
+        use pdfcraft_cos::{Document as Cos, Object, SaveOptions, write_full};
+        let mut session = pdfcraft_engine::Session::new();
+        let blank = session.create_blank(300.0, 300.0, 1).unwrap();
+        let mut cos = Cos::open(blank).unwrap();
+        let page = pdfcraft_model::pages(&cos)[0].obj;
+        let content = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), b"q 150 150 40 40 re f Q")));
+        cos.update_dict(page, |d| {
+            d.set(b"Contents".to_vec(), Object::Ref(content));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        })
+        .unwrap();
+        let id = session.open_new("crop.pdf", std::sync::Arc::new(write_full(&cos, &SaveOptions::default()).unwrap())).unwrap();
+
+        let mut selection = ObjectSelection::default();
+        selection.prepare(session.get(id).unwrap(), true);
+        selection.select_graphic(session.get(id).unwrap(), 0, 0);
+        assert_eq!(selection.count(), 1);
+        for (step, dx) in [20.0, 5.0].into_iter().enumerate() {
+            let edit = selection.move_by(session.get(id).unwrap(), 0, [dx, 0.0]);
+            session.apply(id, edit).unwrap();
+            selection.prepare(session.get(id).unwrap(), true);
+            assert_eq!(selection.count(), 1, "still selected after move {step}");
+        }
+        assert_eq!(selection.selected[0].target.index, 0);
+        assert!((selection.selected[0].rect[2] - 200.0).abs() < 0.01, "listed cut to the crop box: {:?}", selection.selected[0].rect);
+    }
+
+    /// A move that hides the graphic behind a clip that stays put clears the selection: the
+    /// graphic that takes its index is another one.
+    #[test]
+    fn a_move_that_hides_the_graphic_does_not_select_another() {
+        let (mut session, id) = two_graphics(b"q 0 0 30 300 re W n BT ET q 10 10 10 10 re f Q Q q 110 10 10 10 re f Q");
+        let mut selection = ObjectSelection::default();
+        selection.prepare(session.get(id).unwrap(), true);
+        let listed = session.get(id).unwrap().editable_objects(0).unwrap();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed.iter().all(|o| o.target.kind == ObjectKind::Graphic));
+        assert_eq!(listed[0].rect, [10.0, 10.0, 20.0, 20.0]);
+        assert_eq!(listed[1].rect, [110.0, 10.0, 120.0, 20.0]);
+        selection.select_graphic(session.get(id).unwrap(), 0, 0);
+        assert_eq!(selection.count(), 1);
+        let edit = selection.move_by(session.get(id).unwrap(), 0, [100.0, 0.0]);
+        session.apply(id, edit).unwrap();
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 0, "{:?}", selection.selected);
+        // The graphic that took the moved one's index sits where it was expected.
+        let now = session.get(id).unwrap().editable_objects(0).unwrap();
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert_eq!(now[0].target.index, 0);
+        assert_eq!(now[0].rect, [110.0, 10.0, 120.0, 20.0]);
     }
 
     /// A page with two graphics, the second inside the first's enlarged box.
