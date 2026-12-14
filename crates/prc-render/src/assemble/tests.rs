@@ -140,17 +140,24 @@ fn assert_stops_at_the_second(per_structure: impl Fn() -> Vec<Tessellation>, one
     assert_eq!(pulled.get(), 2, "the third structure is never decoded");
 }
 
+/// A wire of `polylines`, each point coloured as `colours` says.
+fn wire(polylines: Vec<Vec<[f64; 3]>>, colours: Vec<Vec<[u8; 4]>>) -> Tessellation {
+    let mut wire = craft_prc::WireTessellation::default();
+    (wire.polylines, wire.colours) = (polylines, colours);
+    Tessellation::Wire(wire)
+}
+
 #[test]
 fn the_points_of_a_wire_count_towards_the_vertex_ceiling() {
     // Far more points than the slots and headers cost, so only the charge for points stops this.
-    let wire = || vec![Tessellation::Wire(vec![vec![[0.0; 3]; 600], vec![[0.0; 3]; 400]]), Tessellation::Markup];
-    assert_stops_at_the_second(wire, 2 * SLOT_VERTICES + 2 * POLYLINE_VERTICES + 1000);
+    let structure = || vec![wire(vec![vec![[0.0; 3]; 600], vec![[0.0; 3]; 400]], Vec::new()), Tessellation::Markup];
+    assert_stops_at_the_second(structure, 2 * SLOT_VERTICES + 2 * POLYLINE_VERTICES + 1000);
 }
 
 #[test]
 fn empty_polylines_count_towards_the_vertex_ceiling() {
-    let wire = || vec![Tessellation::Wire(vec![Vec::new(); 1000])];
-    assert_stops_at_the_second(wire, SLOT_VERTICES + 1000 * POLYLINE_VERTICES);
+    let structure = || vec![wire(vec![Vec::new(); 1000], Vec::new())];
+    assert_stops_at_the_second(structure, SLOT_VERTICES + 1000 * POLYLINE_VERTICES);
 }
 
 #[test]

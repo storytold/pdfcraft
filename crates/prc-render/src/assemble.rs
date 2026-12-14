@@ -104,8 +104,8 @@ pub(crate) fn decode(
                 Tessellation::Mesh(mesh) => budget.spend(mesh)?,
                 // Nothing draws a wire, but its polylines stay in memory until the placements are
                 // read: each one for its header, empty or not, and for its points.
-                Tessellation::Wire(polylines) => {
-                    budget.spend_vertices(polylines.iter().map(|polyline| POLYLINE_VERTICES.saturating_add(polyline.len())))?;
+                Tessellation::Wire(wire) => {
+                    budget.spend_vertices(wire.polylines.iter().map(|polyline| POLYLINE_VERTICES.saturating_add(polyline.len())))?;
                 }
                 // Markups and compressed meshes that were not rebuilt carry no arrays.
                 _ => {}
