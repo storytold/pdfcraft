@@ -1023,7 +1023,7 @@ impl Session {
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
         for script in scripts {
-            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), false) {
+            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), (false, false)) {
                 Ok(o) => o,
                 Err(e) => {
                     out.errors.push(e.to_string());
@@ -1108,11 +1108,26 @@ impl Session {
         target_id: Option<u64>,
         answers: &[Option<String>],
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (target, target_id), answers, None, false)
+        self.run_javascript_job(id, script, (target, target_id), answers, None, (false, false))
+    }
+
+    /// [`Session::run_javascript_answers_target`] for a script the caller supplies (an automation
+    /// tool's or another program's), not one stored in the document: whatever `target` it runs as,
+    /// it is the caller's input, as the console's is. On a document that allows filling forms in
+    /// but not modifying them, it may set values but not change a field's properties (#9844).
+    pub fn run_supplied_javascript(
+        &mut self,
+        id: DocId,
+        script: &str,
+        target: Option<&str>,
+        target_id: Option<u64>,
+        answers: &[Option<String>],
+    ) -> Result<Outcome, EditError> {
+        self.run_javascript_job(id, script, (target, target_id), answers, None, (false, true))
     }
 
     pub(crate) fn run_opening_javascript(&mut self, id: DocId) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, "", (None, None), &[], None, true)
+        self.run_javascript_job(id, "", (None, None), &[], None, (true, false))
     }
 
     /// Opening document `id`: its document-level scripts run once, then the catalog
@@ -1163,7 +1178,7 @@ impl Session {
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {
         let mut out = JsOutput::default();
         for script in scripts {
-            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), event == DocumentScriptEvent::CatalogOpen) {
+            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), (event == DocumentScriptEvent::CatalogOpen, false)) {
                 Ok(o) => out.absorb(&o),
                 Err(e) => out.errors.push(format!("{} script: {e}", event.name())),
             }
@@ -1174,7 +1189,7 @@ impl Session {
 
     /// Run an explicitly dispatched PDF document action in the document's retained runtime.
     pub fn run_document_script_event(&mut self, id: DocId, event: DocumentScriptEvent, script: &str) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), false)
+        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), (false, false))
     }
 
     /// Route generated XFA clicks to the XFA engine, or run a synchronous AcroForm job and apply its outcome.
@@ -1185,7 +1200,7 @@ impl Session {
         (target, target_id): (Option<&str>, Option<u64>),
         answers: &[Option<String>],
         event_name: Option<&'static str>,
-        opening: bool,
+        (opening, supplied): (bool, bool),
     ) -> Result<Outcome, EditError> {
         if self.js_off {
             return Err(EditError::Invalid("JavaScript is turned off (Preferences ▸ JavaScript)".into()));
@@ -1273,7 +1288,8 @@ impl Session {
                 || options.is_some()
                 || !actions.is_empty()
         };
-        let console = target.is_none() && event_name.is_none() && !opening;
+        // A script the caller supplied counts as console input whatever field it runs as (#9844).
+        let console = (target.is_none() || supplied) && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
         let fill_only = {
             let doc = self.get(id).ok_or(EditError::NoDocument)?;

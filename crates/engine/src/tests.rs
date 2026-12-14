@@ -15521,6 +15521,37 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().info.outline.is_empty());
 }
 
+/// #9844: a script the caller supplies (`js_run`) is the caller's input whatever field it runs as:
+/// on a fill-only document it may fill values in but not change a field's properties, as the
+/// console may not. The document's own button script, run as the click runs it, is not held to that.
+#[test]
+fn a_supplied_script_run_as_a_field_is_held_to_the_console_rule() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let refused = Err(EditError::NotPermitted("changes to the document"));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, bytes, None).unwrap();
+    let read_only = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only();
+    for script in ["getField('total').readonly = true;", "getField('total').display = display.hidden;"] {
+        assert_eq!(s.run_supplied_javascript(id, script, Some("price"), None, &[]).map(|_| ()), refused, "{script}");
+    }
+    assert!(!read_only(&s), "nothing changed");
+    s.run_supplied_javascript(id, "getField('price').value = 4;", Some("price"), None, &[]).unwrap();
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["4"], "values may be filled in");
+    // A run as the document's own button script keeps the targeted treatment.
+    s.run_javascript(id, "getField('total').readonly = true;", Some("price")).unwrap();
+    assert!(read_only(&s));
+}
+
 /// Exporting comments or form data (an XFA form's datasets whole, as XML or XDP) copies them out
 /// of the document: one whose security settings withhold copying (Table 22, bit 5) refuses it,
 /// as the text exports do, and the owner password lifts it.
