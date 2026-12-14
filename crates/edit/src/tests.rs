@@ -17594,6 +17594,51 @@ fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
     assert!(error.contains("mixed contextual runs"), "{error}");
 }
 
+/// As above, with the second row placed by `0 -19.2 TD`, which also sets its leading: the leading
+/// is not a style, so a no-text width change still joins the rows.
+#[test]
+fn a_width_only_reflow_joins_thai_rows_placed_with_td() {
+    let build = |second_paint: &str| {
+        let src = format!("BT /F1 16 Tf 0 g 50 650 Td <00d60107> Tj /PCSoft << /N 1 >> BDC EMC {second_paint} 0 -19.2 TD <00d70107> Tj ET");
+        let mut doc = text_page(&src);
+        let font = legacy_thai_font(&mut doc, "ABCDEF+THSarabunPSK", &legacy_thai_program(), LEGACY_THAI_UNICODE);
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        // A registered full face, as after Load font: the styled path takes a no-text width change.
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| {
+            let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap_or_default();
+            let mut fonts = resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+            fonts.set(b"PCFull0".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(8, 0)));
+            resources.set(b"Font".to_vec(), Object::Dict(fonts));
+            d.set(b"Resources".to_vec(), Object::Dict(resources));
+        })
+        .unwrap();
+        doc
+    };
+    let style = BlockStyle { width: Some(200.0), ..Default::default() };
+    let block = text::text_blocks(&build("0 g"), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, "กา\nขา");
+    assert_eq!(block.reflow_text, "กา ขา");
+    assert_eq!(block.spans.len(), 2, "one run per source row: {:?}", block.spans);
+    for text in [None, Some(block.reflow_text.as_str())] {
+        let mut doc = build("0 g");
+        let edited = text::rewrite_block(&mut doc, 0, 0, text, &style).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert_eq!(edited.substituted, None, "{text:?}");
+        let reopened = reopen(&doc);
+        let joined = text::text_blocks(&reopened, 0).unwrap().into_iter().next().unwrap().editor_text;
+        assert!(!joined.contains('\n'), "{text:?}: the rows did not reflow into one: {joined:?}");
+        assert_eq!(joined.chars().filter(|c| !c.is_whitespace()).collect::<String>(), "กาขา", "{text:?}");
+        for line in text::text_lines(&reopened, 0).unwrap() {
+            assert!((line.origin_baseline() - 650.0).abs() < 0.01, "{text:?}: a second row at {}", line.origin_baseline());
+        }
+        let shown = shown_codes(&doc);
+        assert!(shown.iter().all(|(font, _)| font == "F1"), "{text:?}: drawn from the source face only: {shown:?}");
+        for code in [[0x00, 0xd6], [0x01, 0x07], [0x00, 0xd7]] {
+            assert!(shown.iter().any(|(_, c)| c == &code), "{text:?}: {code:02x?} missing from {shown:?}");
+        }
+    }
+}
+
 /// The deleted image's payload survived a full save: the census could not prove it unused.
 fn payload_after_delete(doc: &mut Document, private: &[u8]) -> bool {
     images::change_image(doc, 0, 0, &images::ImageChange::Delete).unwrap();

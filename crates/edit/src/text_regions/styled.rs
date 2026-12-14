@@ -1969,10 +1969,13 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
 }
 
 /// Whether two text states are equal where the runs were shown, not where their operators sit in
-/// the stream.
+/// the stream. The leading is ignored too: it only sets where `T*`, `'` and `"` and `TD` move the
+/// next row, and the rewritten rows are placed with explicit `Tm` positions, so rows that differ
+/// only in it (`Td` against `0 -19.2 TD`) draw alike.
 fn same_state(a: &TextState, b: &TextState) -> bool {
     let placed = |state: &TextState| {
         let mut state = state.clone();
+        state.leading = 0.0;
         for op in state.fill.iter_mut().chain(state.stroke.iter_mut()) {
             op.span = Default::default();
         }
