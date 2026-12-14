@@ -237,32 +237,46 @@ fn rect_less_rd(d: &Dict, rect: [f64; 4]) -> Option<[f64; 4]> {
 /// coordinates of Rect and those of the square or circle, respectively"), but at least the bumps'
 /// greatest reach and half the line from each side, so they stay inside `/Rect`; without a usable
 /// `/RD`, that margin. Table 169 leaves the bumps' size open: where bumps of radius `bump` would
-/// take more than a quarter of the shorter side from each edge, they are drawn smaller, so the
-/// cloud keeps at least half the box inside it rather than the comment going undrawn. `None`
+/// leave less than half of the box inside the cloud (more than a quarter of the shorter side
+/// from each edge), they are drawn smaller, so the cloud keeps at least half the box inside it
+/// rather than the comment going undrawn; bumps that fit as they are keep their size. `None`
 /// when `/RD` leaves no shape inside `/Rect` (Table 180: its sums "shall be less than" the width
 /// and height) or even the smaller bumps leave no room (a line wider than half the box).
 fn cloud_inner(d: &Dict, rect: [f64; 4], bump: f64, w: f64) -> Option<([f64; 4], f64)> {
-    cloud_round(rect, rd_of(d).map(|rd| less_rd(rect, &rd)), bump, w)
+    cloud_round(rect, rect, rd_of(d).map(|rd| less_rd(rect, &rd)), bump, w)
 }
 
 /// [`cloud_inner`] around `wanted`, the shape inside `rect` the bumps go round (`rect` less
-/// `/RD`), or the margin alone without one.
-fn cloud_round(rect: [f64; 4], wanted: Option<[f64; 4]>, bump: f64, w: f64) -> Option<([f64; 4], f64)> {
-    let perimeter = 2.0 * ((rect[2] - rect[0]) + (rect[3] - rect[1]));
-    let fit = (((rect[2] - rect[0]).min(rect[3] - rect[1]) / 4.0) - w / 2.0) / 1.5;
-    let bump = bump.min(fit);
+/// `/RD`), or the margin alone without one. `basis` is the box the bumps are sized from: where
+/// they would leave less than half of it inside the cloud they shrink (a callout's is its text
+/// box, not the whole `/Rect`); bumps that leave that much, with the `/RD` as it is, keep their size.
+fn cloud_round(rect: [f64; 4], basis: [f64; 4], wanted: Option<[f64; 4]>, bump: f64, w: f64) -> Option<([f64; 4], f64)> {
     // NaN fails this too.
     if bump.is_nan() || bump <= 0.0 {
         return None;
     }
+    let perimeter = 2.0 * ((rect[2] - rect[0]) + (rect[3] - rect[1]));
     // The cloud's reach and half the line keep it inside `/Rect`; an `/RD` leaving more is
     // followed, one leaving less is not.
-    let m = cloud_reach(perimeter, bump) + w / 2.0;
-    let safe = [rect[0] + m, rect[1] + m, rect[2] - m, rect[3] - m];
-    let inner = match wanted {
-        Some(r) => [r[0].max(safe[0]), r[1].max(safe[1]), r[2].min(safe[2]), r[3].min(safe[3])],
-        None => safe,
+    let place = |bump: f64| {
+        let m = cloud_reach(perimeter, bump) + w / 2.0;
+        let safe = [rect[0] + m, rect[1] + m, rect[2] - m, rect[3] - m];
+        match wanted {
+            Some(r) => [r[0].max(safe[0]), r[1].max(safe[1]), r[2].min(safe[2]), r[3].min(safe[3])],
+            None => safe,
+        }
     };
+    let (basis_w, basis_h) = (basis[2] - basis[0], basis[3] - basis[1]);
+    let inner = place(bump);
+    if inner[2] - inner[0] >= basis_w / 2.0 && inner[3] - inner[1] >= basis_h / 2.0 {
+        return (inner[2] - inner[0] >= 1.0 && inner[3] - inner[1] >= 1.0).then_some((inner, bump));
+    }
+    let fit = ((basis_w.min(basis_h) / 4.0) - w / 2.0) / 1.5;
+    let bump = bump.min(fit);
+    if bump.is_nan() || bump <= 0.0 {
+        return None;
+    }
+    let inner = place(bump);
     (inner[2] - inner[0] >= 1.0 && inner[3] - inner[1] >= 1.0).then_some((inner, bump))
 }
 
@@ -1528,7 +1542,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     if let Some(intensity) = context.cloud {
         let cw = if bw > 0.0 { bw } else { 1.0 };
         let bump = cloud_bump(cw, intensity);
-        let (inner, bump) = if d.contains(b"CL") { cloud_round(full, Some(rect), bump, cw) } else { cloud_inner(d, full, bump, cw) }?;
+        let (inner, bump) = if d.contains(b"CL") { cloud_round(full, rect, Some(rect), bump, cw) } else { cloud_inner(d, full, bump, cw) }?;
         let pts = [(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])];
         c.push_str(&format!("{}{}{} w 1 j\n{}", rg_stroke(line_color), rg(bg.unwrap_or([1.0; 3])), n(cw), dash(d)));
         c.push_str(&cloud_path(&pts, bump));
