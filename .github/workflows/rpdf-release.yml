@@ -1,0 +1,72 @@
+name: rpdf release
+
+# A tag pushed as v* publishes a GitHub release holding the Windows build; the manual run builds the
+# same archive without publishing it, which is how the workflow is tried out.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rpdf-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          cargo --version
+
+      - name: Cache the build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rpdf-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-rpdf-
+
+      - name: Tests
+        run: cargo test --locked -p pdfcraft-ui-cpui
+
+      - name: Build
+        run: cargo build --release --locked -p rpdf
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_name }}" -like "v*") { "${{ github.ref_name }}" } else { "dev" }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rpdf.exe dist/
+          Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE, ATTRIBUTION.md dist/
+          Compress-Archive -Path dist/* -DestinationPath "rpdf-$tag-windows-x64.zip"
+          Get-ChildItem "rpdf-*-windows-x64.zip" | Select-Object Name, Length
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag "rpdf-$tag-windows-x64.zip" `
+            --title "rpdf $tag" `
+            --generate-notes `
+            --verify-tag
+
+      - name: Keep the archive of a manual run
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpdf-windows-x64
+          path: rpdf-*-windows-x64.zip
