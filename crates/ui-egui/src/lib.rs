@@ -213,7 +213,7 @@ struct PendingOpen {
     /// Reopen Closed Tab asked for it: its closed-tab entry goes once it has opened, and stays when it fails.
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
-    target_group: Option<(tab_group::TabGroupId, panes::Place)>,
+    target_group: Option<last_session::OpenGroup>,
 }
 
 /// A named destination being looked up in a document.
@@ -471,6 +471,8 @@ pub struct PdfCraftApp {
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
     /// asks only from Help ▸ Check for updates.
     pub update_check_at_start: bool,
+    /// Local calendar day on which an available update was last shown.
+    pub(crate) last_update_prompt_day: Option<(i64, u32, u32)>,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
     /// Preserve the normal Win32 placement if eframe saved a minimized window.
@@ -490,6 +492,7 @@ pub struct PdfCraftApp {
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
     pub text_links: bool,
+    pub(crate) selection_footer_percent: u8,
     /// Preferences: open every document at Default zoom and Default page display, whatever
     /// layout or zoom it asks for (#1618).
     pub always_default_view: bool,
