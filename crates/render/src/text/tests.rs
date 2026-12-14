@@ -624,6 +624,17 @@ fn a_stroked_redraw_of_an_actual_text_span_takes_its_replacement() {
     assert_eq!(marked_text(&pdf, 0).plain_text(), "a");
 }
 
+/// A stroke pass that repeats a fill only in part is read whole: here its "a" repeats a filled "a"
+/// and its "b" repeats nothing. The unmarked stroke of the /ActualText span's glyphs then still
+/// takes the replacement as a whole, and no "b" is left over.
+#[test]
+fn a_stroke_pass_that_repeats_a_fill_in_part_is_read_whole() {
+    let pdf = marked_pages(&["/Span <</ActualText (X)>> BDC BT /F1 10 Tf 30 200 Td (ab) Tj ET EMC \
+         BT /F1 10 Tf 30 200 Td (a) Tj ET BT /F1 10 Tf 30 100 Td (c) Tj ET BT /F1 10 Tf 1 Tr 30 200 Td (ab) Tj ET"]);
+    let text = marked_text(&pdf, 0).plain_text();
+    assert!(!text.contains('b'), "{text:?}");
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {

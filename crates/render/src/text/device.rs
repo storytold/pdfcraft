@@ -66,9 +66,34 @@ struct StrokePass {
     from: usize,
     /// What is left of [`MAX_STROKE_WORK`] for this page.
     budget: usize,
+    /// The strokes of the pass followed now that repeat a fill. A pass is a repeat only as a
+    /// whole: if a later stroke of it repeats nothing, these are text too and are put back, so
+    /// line layout and the `/ActualText` redraw check in `TextDevice::finish` see the whole run.
+    held: Vec<Drawn>,
 }
 
 impl StrokePass {
+    /// Takes stroked glyph `d`: held while its pass repeats glyphs in `drawn` at or after `from`,
+    /// otherwise added to `drawn` after what the pass held.
+    fn stroke(&mut self, drawn: &mut Vec<Drawn>, from: usize, d: Drawn) {
+        if self.after_fill {
+            self.held.clear();
+        }
+        if self.repeats(drawn, from, &d.2) {
+            self.held.push(d);
+        } else {
+            drawn.append(&mut self.held);
+            drawn.push(d);
+        }
+    }
+
+    /// Ends the pass followed, as an `/ActualText` span opens or closes: the glyphs it is
+    /// compared with are no longer the ones drawn to.
+    fn end(&mut self) {
+        self.next = None;
+        self.held.clear();
+    }
+
     /// Whether the stroked `glyph` repeats one in `drawn` at or after `from`: the same text in
     /// exactly the same box.
     fn repeats(&mut self, drawn: &[Drawn], from: usize, glyph: &TextGlyph) -> bool {
@@ -283,7 +308,7 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
-            strokes: StrokePass { after_fill: false, next: None, from: 0, budget: MAX_STROKE_WORK },
+            strokes: StrokePass { after_fill: false, next: None, from: 0, budget: MAX_STROKE_WORK, held: Vec::new() },
         }
     }
 
@@ -299,6 +324,7 @@ impl TextDevice {
     /// outlines or pictures.
     fn end_actual_text(&mut self) {
         let Some((_, text, mut drawn)) = self.actual.take() else { return };
+        self.strokes.end();
         let painted = self.painted.take();
         let paint_filtered = std::mem::take(&mut self.paint_filtered);
         let paint_cropped = std::mem::take(&mut self.paint_cropped);
@@ -601,12 +627,12 @@ impl<'a> Device<'a> for TextDevice {
             direction: direction.map(|d| d as f32),
         };
         let (drawn, from) = self.actual.as_mut().map_or((&mut self.glyphs, self.strokes.from), |(_, _, drawn)| (drawn, 0));
-        if !matches!(mode, GlyphDrawMode::Stroke(_)) {
+        if matches!(mode, GlyphDrawMode::Stroke(_)) {
+            self.strokes.stroke(drawn, from, (dir, direction, glyph));
+        } else {
             self.strokes.after_fill = true;
-        } else if self.strokes.repeats(drawn, from, &glyph) {
-            return;
+            drawn.push((dir, direction, glyph));
         }
-        drawn.push((dir, direction, glyph));
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
         // A picture of words, like an outline, places a replacement that marks no glyph; with
@@ -645,6 +671,7 @@ impl<'a> Device<'a> for TextDevice {
                 return;
             }
             self.actual_budget -= charge;
+            self.strokes.end();
             self.actual = Some((self.depth, text, Vec::new()));
         }
     }
