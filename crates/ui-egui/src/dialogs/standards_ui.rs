@@ -74,7 +74,12 @@ fn removal() -> pdfcraft_engine::Edit {
 impl PdfCraftApp {
     /// What the active document declares: the text, the removal button's label and the output intents.
     fn pdfa_declared(&self) -> Shown {
-        let declared = self.active_ids().and_then(|(_, id)| self.session.get(id)).map(|d| d.standards()).unwrap_or_default();
+        let doc = self.active_ids().and_then(|(_, id)| self.session.get(id));
+        // Without an object graph the declaration was never read; that is not "none".
+        if doc.is_some_and(|d| !d.editable()) {
+            return Shown { declared: tl!("could not be read").to_string(), ..Shown::default() };
+        }
+        let declared = doc.map(|d| d.standards()).unwrap_or_default();
         let mut standards: Vec<String> = declared.pdfa.iter().map(|(p, c)| format!("PDF/A-{p}{}", c.to_lowercase())).collect();
         standards.extend(declared.pdfua.map(|p| format!("PDF/UA-{p}")));
         let text = if standards.is_empty() { tl!("none").to_string() } else { standards.join(", ") };
