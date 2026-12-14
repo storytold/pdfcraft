@@ -7137,3 +7137,32 @@ redact walk, the console-check commits and the text-state tests) is merged as `1
 subject names `afc629f3b`. 0 behind at the merge; the `83724dbd` pin is untouched and `.github`
 stays the fork base so the branch pushes to the fork. Next: a cross-tab relay so a reader tab
 follows the owner's edits, and the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).
+
+## Increment 1.37: the reader tab follows the owner's journal (2026-12-14)
+
+A second tab on the same `?page-room=` no longer stays at the state it opened: the owner appends one
+journal line per accepted change and the reader follows them without reopening. The adapter gained
+`relay.rs` — `journal_change(line)` decodes a `JournalRecord`, `JournalFollow::after(version)` is
+the reader's cursor (`take` skips repeated lines and refuses a gap), and `RelayFeed` is the
+shell-to-window queue. `Persist::Compact`/`SnapshotSink::store` now carry the snapshot's version, so
+the browser store keeps a `meta.version` marker; `BrowserStore::relay()` reads that marker and the
+journal lines, never the base. `PageReplica::follow` (over `WorkerReplica::follow`) applies a
+change with no submission and no store write; a writer tab refuses it. `apps/pdfcraft-web/src/page_room.rs`
+starts a 400 ms poll for a reader (a snapshot ahead of the cursor reloads). `DocView::attach_page_relay`
+and `page_room_tick` drain the feed and apply each window edit; `PdfCraftApp::attach_page_relay` is
+the shell's entry.
+
+Tests: adapter 135/135 (`a_reader_tab_follows_the_owner_journal_without_a_reload`), ui-egui `it`
+1749/1749 (9 ignored, `--features collab`) with
+`a_reader_tab_follows_the_owner_journal_without_reopening` (owner + reader over one store; the
+reader's window grows to three notes and its own edit stays refused), `pdfcraft-web` native 10/10
+(`--features collab`). Gate on `agents` (gate-env, `CARGO_INCREMENTAL=0`): fmt and `metadata
+--locked` clean, clippy adapter and ui-egui `-D warnings`, wasm32 check/clippy
+`pdfcraft-web --features collab`, `xtask layers` 41 OK. The full ui-egui lib run keeps the known
+LibreOffice `open_worker` env red (`pdfcraft-host-gate-env-20261211`), not this change.
+
+Limits: the poll is a timer, not a browser channel; a reader more than one compaction behind (32
+changes or a commit) reloads instead of applying a base diff, and it still cannot commit/undo/redo.
+Drift `origin/main` is 0 behind on this head; the `83724dbd` pin and `.github` are untouched.
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN), then a
+`BroadcastChannel` fast path beside the journal poll.

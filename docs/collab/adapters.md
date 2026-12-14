@@ -1338,3 +1338,52 @@ checked when the page opens).
 Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land; then a reader tab
 that follows the owner's edits (a cross-tab relay) and the remaining accessibility note on the
 remote caret.
+
+## Increment 1.37: a reader tab follows the owner's journal (2026-12-14)
+
+Increment 1.36 opened a second tab on the same `?page-room=` as a reader that never writes the
+store, but it only read the owner's state once — the next owner edit left it stale. The reader now
+follows the incremental journal the owner appends:
+
+- `relay.rs` — `journal_change(line)` decodes one `JournalRecord` line to `(version, PdfChange)`
+  with the same bounds a wire body passes. `JournalFollow::after(version)` is the reader's cursor:
+  `take(lines)` skips lines at or below it (a repeated poll), applies the next versions in order,
+  and refuses a line that skips one — a gap is a compaction or a commit the reader did not see, and
+  applying past it would silently diverge. `RelayFeed` is the shell-to-window queue
+  (`push_changes`/`drain`), an `Arc<Mutex<…>>` because the poll runs on the browser's task queue
+  and the window applies on its own frame.
+- `bridge.rs` — `Persist::Compact` and `SnapshotSink::store` carry the snapshot's version, so the
+  shell keeps a cheap cursor marker instead of parsing the base. `PageReplica::follow(change)`
+  applies a change the owner's journal carried to the reader's copy with no submission and no
+  store write (`WorkerReplica::follow`); a writer answers `AdapterError::Invalid` because applying
+  its own accepted change twice would double it.
+- `apps/pdfcraft-web/src/store.rs` — `meta` gains a `version` key written with each snapshot;
+  `BrowserStore::relay()` reads that key and the journal lines in one readonly transaction, never
+  the base.
+- `apps/pdfcraft-web/src/page_room.rs` — a reader starts a poll (`RELAY_POLL_MS` 400): it reads the
+  owner's lines after the cursor it opened at, queues the decoded changes and wakes the frame; a
+  snapshot ahead of the cursor reloads the page, the reader's only way to take a new base.
+- `crates/ui-egui` — `DocView::attach_page_relay`/`page_relay`, `PdfCraftApp::attach_page_relay`
+  and `page_relay_pending`; `page_room_tick` drains the feed, applies each change through
+  `PageReplica::follow` and hands the window edit to `apply_remote_edit`, so a reader's document
+  grows on the owner's edits without reopening.
+
+Tests: adapter 135/135 — `a_reader_tab_follows_the_owner_journal_without_a_reload` (the reader
+opens at the owner's version, two appended lines become two window edits and the third note, a
+repeated poll is quiet, a skipped version is refused, the reader's own edit is still `ReadOnly`).
+ui-egui `it` 1749/1749 (9 ignored, `--features collab`), the new
+`a_reader_tab_follows_the_owner_journal_without_reopening` (owner and reader over one recording
+store; the feed applies two changes and the reader's window shows three notes; its own edit is
+refused). fmt, `metadata --locked`, clippy adapter and ui-egui `-D warnings`, wasm32 check/clippy
+of `pdfcraft-web --features collab`, `xtask layers` 41 OK; the full `cargo test -p
+pdfcraft-ui-egui` lib run keeps the known LibreOffice `open_worker` env red
+(`pdfcraft-host-gate-env-20261211`).
+
+Limits: the poll is a timer, not a browser channel; a reader that falls further behind than one
+compaction (32 changes, or a commit) reloads instead of applying a base diff. Following keeps the
+reader at the owner's version but does not move its room's own version; a reader still cannot
+commit, undo or redo until it reloads and claims the store.
+
+Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN), then a
+`BroadcastChannel` fast path beside the journal poll and the remaining accessibility note on the
+remote caret.

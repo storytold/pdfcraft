@@ -97,6 +97,7 @@ pub mod http;
 pub mod hub;
 pub mod page_client;
 pub mod presence;
+pub mod relay;
 pub mod replica;
 pub mod room;
 pub mod schema;
@@ -128,6 +129,7 @@ pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};
 pub use page_client::{ClientLink, ClientRoom};
 pub use presence::{CARET_KIND, PAGE_KIND, PageCaret, PageSelection, Room, RoomPeer};
+pub use relay::{JournalFollow, RelayFeed, journal_change};
 pub use replica::{PdfReplica, Replica, Submitted};
 pub use room::{
     Accepted, CommitPolicy, DEFAULT_COMMIT_BYTES, DEFAULT_COMMIT_IDLE_MS, DEFAULT_COMMIT_OPS, Inbound, JoinAnswer, Outbound, RoomLink, RoomLoop, Seed,

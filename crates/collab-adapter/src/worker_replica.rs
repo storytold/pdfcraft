@@ -126,6 +126,13 @@ impl WorkerReplica {
         format!("{}-c{number}", self.actor)
     }
 
+    /// Apply one change another tab accepted to this copy, with no submission: the reader tab's
+    /// follow of the owner's journal (increment 1.37). The change is already the room's, so the
+    /// window shows it and the local history does not take it.
+    pub fn follow(&mut self, change: &PdfChange) -> Result<Option<Edit>, AdapterError> {
+        self.receive_change(change)
+    }
+
     /// The window edit that puts one model change into this copy.
     fn receive_change(&mut self, change: &PdfChange) -> Result<Option<Edit>, AdapterError> {
         let before = self.window.view();

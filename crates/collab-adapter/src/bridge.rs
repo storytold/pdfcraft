@@ -59,8 +59,9 @@ pub struct BridgeRoom<C: Cabinet> {
 /// behaviour, one snapshot per changed generation. IndexedDB and the shell's `store` module take
 /// the incremental half; the in-memory closures in tests keep the whole-state one.
 pub trait SnapshotSink {
-    /// The whole room as one portable value ([`Store::snapshot`](crate::store::Store::snapshot)).
-    fn store(&mut self, snapshot: &[u8]);
+    /// The version the snapshot stands at, then the whole room as one portable value
+    /// ([`Store::snapshot`](crate::store::Store::snapshot)).
+    fn store(&mut self, version: u64, snapshot: &[u8]);
 
     /// One journal record after the last snapshot, ready to be written as one line.
     fn append(&mut self, _version: u64, _record: &[u8]) {}
@@ -72,9 +73,9 @@ pub trait SnapshotSink {
     }
 }
 
-impl<F: FnMut(&[u8])> SnapshotSink for F {
-    fn store(&mut self, snapshot: &[u8]) {
-        self(snapshot);
+impl<F: FnMut(u64, &[u8])> SnapshotSink for F {
+    fn store(&mut self, version: u64, snapshot: &[u8]) {
+        self(version, snapshot);
     }
 }
 
@@ -116,7 +117,7 @@ impl<C: Cabinet> BridgeRoom<C> {
         } else {
             match self.persistence.plan(store)? {
                 Persist::Unchanged => Persist::Unchanged,
-                _ => Persist::Compact(store.snapshot()?),
+                _ => Persist::Compact(store.journal_version()?, store.snapshot()?),
             }
         };
         match plan {
@@ -126,7 +127,7 @@ impl<C: Cabinet> BridgeRoom<C> {
                     sink.append(version, &record);
                 }
             }
-            Persist::Compact(snapshot) => sink.store(&snapshot),
+            Persist::Compact(version, snapshot) => sink.store(version, &snapshot),
         }
         Ok(true)
     }
@@ -353,6 +354,18 @@ impl<C: Cabinet> PageReplica<C> {
     /// Whether this tab only reads the room.
     pub fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    /// Apply one change the owner's journal carried to this reader's copy, without submitting it:
+    /// the window edit that shows it, or `None` for a change that draws nothing. This is the
+    /// reader tab's follow (increment 1.37) — the change is already the room's, so it is not
+    /// queued on the bridge and the store is not written. Only a reader follows: a writer's copy
+    /// already holds its own accepted changes, and applying them again would double them.
+    pub fn follow(&mut self, change: &PdfChange) -> Result<Option<Edit>, AdapterError> {
+        if !self.read_only {
+            return Err(AdapterError::Invalid("only a reader tab follows another tab's journal".to_owned()));
+        }
+        self.core.follow(change)
     }
 
     /// The host's end of one participant's bridge: the page admits a peer when it connects.
