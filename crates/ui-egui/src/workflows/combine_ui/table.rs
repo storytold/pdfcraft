@@ -12,8 +12,8 @@ use craft::ui::table::Table;
 use craft::ui::text::TextField;
 
 // PLAN: assumed `CombineKey::{File(u64), Page(u64, usize)}` in `files` (pdf-workflows-w5)
-use super::files::{CombineFile, CombineKey, Lock, RowAction, SortKey};
-use super::parts::utc_stamp;
+use super::files::{CombineFile, CombineKey, Lock, RowAction, SortBy, SortKey};
+use super::parts::{folder_shown, utc_stamp};
 use crate::PdfCraftApp;
 
 const NAME: ColumnKey = ColumnKey::new("name");
@@ -98,6 +98,8 @@ impl ItemSource<CombineKey> for Files<'_> {}
 /// What a row shows, worked out before the table runs so its row closure borrows nothing mutable.
 struct RowData {
     name: String,
+    /// The folder the file was added from, as it is shown.
+    folder: Option<String>,
     range: String,
     editable: bool,
     range_tip: String,
@@ -159,6 +161,7 @@ fn row_data(app: &mut PdfCraftApp, checks: &[Result<usize, String>]) -> Vec<RowD
             };
             RowData {
                 name: f.name.clone(),
+                folder: f.folder.as_deref().map(folder_shown),
                 range: f.range.clone(),
                 editable: f.problem.is_none(),
                 range_tip,
@@ -209,7 +212,11 @@ pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowActio
     let rows = row_data(app, &checks);
     let ids: Vec<u64> = app.combine_draft.iter().map(|f| f.id).collect();
     let names: Vec<String> = rows.iter().map(|r| r.name.clone()).collect();
-    let sort = app.combine_tab.sort.map(|(key, ascending)| ColumnSort::new(column_of(key), !ascending));
+    // A sort by something no column shows marks no heading.
+    let sort = app.combine_tab.sort.and_then(|(by, ascending)| match by {
+        SortBy::Column(key) => Some(ColumnSort::new(column_of(key), !ascending)),
+        SortBy::Folder => None,
+    });
     let revision = app.combine_tab.revision;
     let edits: RefCell<Vec<(usize, EditEvent<String>)>> = RefCell::new(Vec::new());
     let source = Files { ids: &ids, names: &names };
@@ -228,6 +235,10 @@ pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowActio
             let at = icx.at;
             let Some(row) = rows.get(at) else { return ListRow::new("") };
             let mut list = ListRow::new(row.name.clone()).cells(icx.cells()).striped(icx.row.striped);
+            // The name alone can't tell two files called alike apart: its folder shows on hover.
+            if let Some(folder) = &row.folder {
+                list = list.tooltip(folder.clone());
+            }
             // Keep every draft, including invalid ranges, so the row can show its validation error as the user types.
             let field = TextField::new(tl!("Pages"), Bind::given(row.range.clone())).placeholder(tl!("All pages")).enabled(row.editable);
             let edits = &edits;

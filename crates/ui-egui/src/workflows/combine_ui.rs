@@ -1,8 +1,9 @@
 //! Combine files, in its own tab: the files to combine, in order, each with the pages to take
 //! (all, or a range such as "1-3, 6"), its size, when it was modified and anything that stops it
 //! being combined. Rows are selected like files in a file manager (click, Ctrl/⌘+click,
-//! Shift+click), moved with the toolbar, the keyboard or by dragging, and sorted by clicking a
-//! column heading; PDFs dropped on the tab join the list. Every change to the list can be undone.
+//! Shift+click), moved with the toolbar, the keyboard or by dragging, and sorted from the
+//! toolbar's Sort menu or by clicking a column heading; PDFs dropped on the tab join the list.
+//! Every change to the list can be undone.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -21,13 +22,15 @@ mod view;
 
 use files::CombineList;
 pub(crate) use files::Incoming;
-pub use files::{CombineFile, CombineView, ConflictPreview, Lock, SortKey};
+pub use files::{CombineFile, CombineView, ConflictPreview, Lock, SortBy, SortKey};
 pub(crate) use files::{CombineKey, Preview, RowAction, UnlockAsk};
-pub(crate) use parts::range_of;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use parts::real_folder;
 #[cfg(test)]
 pub(crate) use parts::{Part, moved_order, moved_pages, removed_pages};
+pub(crate) use parts::{folder_shown, range_of};
 #[cfg(test)]
-use parts::{title_of, utc_stamp};
+use parts::{title_of, unprefixed, utc_stamp};
 pub(crate) use table::columns_from_legacy;
 pub(crate) use view::page;
 
@@ -48,8 +51,8 @@ const MAX_FOLDER_DEPTH: usize = 16;
 pub struct CombineTab {
     pub open: bool,
     pub focused: bool,
-    /// The column the list is sorted by and whether ascending; cleared when rows are moved.
-    pub sort: Option<(SortKey, bool)>,
+    /// What the list is sorted by and whether ascending; cleared when rows are moved.
+    pub sort: Option<(SortBy, bool)>,
     /// Undo and redo of the list, its selection and its sort.
     history: EditHistory<CombineList>,
     /// The selected files and pages; the collections of both views bind it.

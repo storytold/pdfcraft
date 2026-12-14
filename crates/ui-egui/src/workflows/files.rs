@@ -267,12 +267,20 @@ impl PdfCraftApp {
         if files.is_empty() {
             return;
         }
-        // Combine files lists when each file was last modified.
+        // Combine files lists when each file was last modified, and sorts by its folder.
         if purpose == FilePurpose::Combine {
             let incoming = files
                 .into_iter()
                 .zip(modified)
-                .map(|((name, bytes), modified)| crate::combine_ui::Incoming { name, bytes: Arc::new(bytes), modified, note: None, open_doc: None })
+                .zip(paths)
+                .map(|(((name, bytes), modified), path)| crate::combine_ui::Incoming {
+                    name,
+                    bytes: Arc::new(bytes),
+                    modified,
+                    folder: crate::combine_ui::real_folder(path),
+                    note: None,
+                    open_doc: None,
+                })
                 .collect();
             self.stage_combine_with(incoming);
         } else {
@@ -302,7 +310,7 @@ impl PdfCraftApp {
         let mut incoming = Vec::new();
         for f in files {
             let name = dropped_name(&f);
-            // A file on disk is read from there, with when it was last modified.
+            // A file on disk is read from there, with when it was last modified and the folder it is in.
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
                 if path.is_dir() {
@@ -312,8 +320,9 @@ impl PdfCraftApp {
                     continue;
                 }
                 let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+                let folder = crate::combine_ui::real_folder(path);
                 match std::fs::read(path) {
-                    Ok(bytes) => incoming.push(crate::combine_ui::Incoming { modified, ..crate::combine_ui::Incoming::new(name, bytes) }),
+                    Ok(bytes) => incoming.push(crate::combine_ui::Incoming { modified, folder, ..crate::combine_ui::Incoming::new(name, bytes) }),
                     Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
                 }
                 continue;
