@@ -368,11 +368,16 @@ pub fn sync_indicator(ui: &mut Ui, sync: &SyncState) {
 /// The rectangles and the caret point are view-space points, so the page's own `/Rotate`, the
 /// view's rotation and the zoom all come from [`PageXform`]; nothing here stores screen
 /// coordinates between passes.
-pub fn paint_remote(ui: &Ui, pages: &[PlacedPage], rotation: u16, sizes: &[(f32, f32)], presence: &PresenceView) {
+///
+/// Each painted caret also gets an accessibility note at its own place (increment 1.39), so a
+/// screen reader reading the page meets "Cy's caret on page 2" instead of a silent line. The note
+/// is a plain label, not a live region: a caret moves as its owner types, and a status node would
+/// speak on every keystroke.
+pub fn paint_remote(ui: &mut Ui, pages: &[PlacedPage], rotation: u16, sizes: &[(f32, f32)], presence: &PresenceView) {
     if !presence.is_shared() {
         return;
     }
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     for peer in presence.peers() {
         let colour = peer.colour();
         if let Some(selection) = peer.selection.as_ref()
@@ -382,7 +387,7 @@ pub fn paint_remote(ui: &Ui, pages: &[PlacedPage], rotation: u16, sizes: &[(f32,
             let xf = PageXform::of(placed, rotation, size);
             let rects = selection_rects(&xf, placed.rect, selection);
             if let Some(first) = rects.first() {
-                peer_tag(painter, placed, *first, &peer.name, colour);
+                peer_tag(&painter, placed, *first, &peer.name, colour);
             }
             for screen in rects {
                 painter.rect_filled(screen, 2.0, colour.gamma_multiply(0.18));
@@ -395,11 +400,35 @@ pub fn paint_remote(ui: &Ui, pages: &[PlacedPage], rotation: u16, sizes: &[(f32,
         {
             let xf = PageXform::of(placed, rotation, size);
             if let Some(screen) = caret_rect(&xf, placed.rect, caret) {
-                peer_tag(painter, placed, screen, &peer.name, colour);
+                peer_tag(&painter, placed, screen, &peer.name, colour);
                 painter.rect_filled(screen, 0.0, colour);
+                caret_note_at(ui, &peer.name, &peer.id, caret.page, screen);
             }
         }
     }
+}
+
+/// The phrase a screen reader reads for a peer's caret. A catalog key like the rest of this
+/// module's text; a missing translation falls back to the English source.
+fn caret_note(name: &str, page: usize) -> String {
+    let number = (page + 1).to_string();
+    crate::i18n::fmt(crate::i18n::t("{name}'s caret on page {n}"), &[("name", name), ("n", &number)])
+}
+
+/// Put a peer's caret in the accessibility tree where it is painted: a label node over the caret
+/// line, named by the peer and the page, carrying the caret's screen bounds. Nothing is drawn and
+/// nothing takes a click; a screen reader only reads it when its reading cursor reaches it.
+fn caret_note_at(ui: &mut Ui, name: &str, id: &str, page: usize, at: Rect) {
+    let text = caret_note(name, page);
+    let response = ui
+        .scope_builder(
+            UiBuilder::new().id_salt(("remote-caret", id)).max_rect(at).accessibility_role(A11yRole::Label).accessibility_label(text.clone()),
+            |ui| ui.allocate_space(at.size()),
+        )
+        .response;
+    // The scoped node starts with a role and a label; a widget info gives it the caret's bounds,
+    // which is where a screen reader's reading cursor finds it.
+    response.widget_info(|| egui::WidgetInfo::labeled(A11yRole::Label, true, text.clone()));
 }
 
 /// Where a peer's caret lands on the screen for a placed page: a line one point wide and a text
@@ -547,5 +576,51 @@ mod tests {
         let xf = PageXform::of(&placed, 0, (300.0, 400.0));
         let caret = Caret { page: 0, offset: [900.0, 900.0] };
         assert!(caret_rect(&xf, placed.rect, &caret).is_none());
+    }
+
+    #[test]
+    fn a_remote_caret_carries_an_accessible_note_where_it_is_painted() {
+        let view = room();
+        let placed = PlacedPage::new(0, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 400.0)), 1.0, (0.0, 400.0));
+        let pages = [placed];
+        let sizes = [(300.0, 400.0)];
+        let mut h = Harness::new_ui(|ui| paint_remote(ui, &pages, 0, &sizes, &view));
+        h.run();
+        let note = h.get_by_role_and_label(A11y::Label, "Cy's caret on page 1");
+        let rect = note.rect();
+        assert_eq!(rect.left(), 70.0, "the note sits on the caret's line");
+        assert_eq!(rect.top(), 20.0);
+        assert_eq!(rect.height(), 14.0, "one text line tall, like the painted caret");
+        assert!(h.query_by_label("Bob's caret on page 1").is_none(), "a peer without a caret has no note");
+    }
+
+    #[test]
+    fn a_single_user_page_has_no_caret_note() {
+        let view = PresenceView::single();
+        let placed = PlacedPage::new(0, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 400.0)), 1.0, (0.0, 400.0));
+        let pages = [placed];
+        let sizes = [(300.0, 400.0)];
+        let mut h = Harness::new_ui(|ui| paint_remote(ui, &pages, 0, &sizes, &view));
+        h.run();
+        assert!(h.query_by_role(A11y::Label).is_none(), "alone, the page has nothing to announce");
+    }
+
+    #[test]
+    fn a_caret_off_the_page_has_no_note() {
+        let mut view = room();
+        view.set_peers(vec![Peer {
+            id: "cy".to_owned(),
+            name: "Cy".to_owned(),
+            role: Role::Commenter,
+            page: 0,
+            selection: None,
+            caret: Some(Caret { page: 0, offset: [900.0, 900.0] }),
+        }]);
+        let placed = PlacedPage::new(0, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 400.0)), 1.0, (0.0, 400.0));
+        let pages = [placed];
+        let sizes = [(300.0, 400.0)];
+        let mut h = Harness::new_ui(|ui| paint_remote(ui, &pages, 0, &sizes, &view));
+        h.run();
+        assert!(h.query_by_label("Cy's caret on page 1").is_none(), "a clipped caret is not announced");
     }
 }
