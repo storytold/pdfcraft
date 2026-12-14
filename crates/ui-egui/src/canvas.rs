@@ -1514,6 +1514,17 @@ fn visible_share(r: Rect, visible: Rect) -> f32 {
     seen.height() * (seen.width() / r.width()).min(1.0)
 }
 
+/// What `visible_share` is for page rect `r` when all of its height is in view: the page's height
+/// weighted by the share of its width that shows. A page whose share reaches this is wholly on
+/// screen top to bottom, also when it runs off the sides.
+fn whole_height_share(r: Rect, visible: Rect) -> f32 {
+    let seen = r.intersect(visible);
+    if seen.width() <= 0.0 || r.width() <= 0.0 {
+        return r.height();
+    }
+    r.height() * (seen.width() / r.width()).min(1.0)
+}
+
 /// Draws page `i` of the visible pages: its raster, the tools' input and overlays.
 /// One visible page: its index, its rectangle on screen and the transform to and from the page.
 #[derive(Clone, Copy)]
@@ -1779,7 +1790,7 @@ fn draw_page(ui: &mut egui::Ui, view: &mut DocView, frame: &mut PageFrame<'_>, i
     let overlap = visible_share(r, visible);
     if i == view.current {
         frame.current_overlap = overlap;
-        frame.current_height = r.height();
+        frame.current_height = whole_height_share(r, visible);
     }
     // Pages shown equally (two rows wholly on screen) differ only by rounding: the
     // topmost one counts.

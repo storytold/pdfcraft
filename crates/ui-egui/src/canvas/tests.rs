@@ -3371,6 +3371,23 @@ fn a_page_cut_off_at_the_side_counts_for_its_visible_share() {
     assert!(visible_share(rect(1500.0, 100.0, 1800.0, 900.0), viewport) <= 0.0);
 }
 
+/// A short page shown top to bottom is wholly on screen by the keep rule, also when it runs off the
+/// sides: its share reaches its height weighted by the same width share.
+#[test]
+fn a_short_page_wider_than_the_view_is_wholly_on_screen() {
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+    let viewport = rect(0.0, 0.0, 800.0, 1000.0);
+    // A 250 pt page 1200 wide, shown whole from the top: two thirds of its width.
+    let cheque = rect(-200.0, 100.0, 1000.0, 350.0);
+    assert!((whole_height_share(cheque, viewport) - 250.0 * 800.0 / 1200.0).abs() < 0.01);
+    assert!(visible_share(cheque, viewport) >= whole_height_share(cheque, viewport) - PAGE_TIE);
+    // Cut off below: not wholly on screen.
+    let cut = rect(-200.0, 900.0, 1000.0, 1150.0);
+    assert!(visible_share(cut, viewport) < whole_height_share(cut, viewport) - PAGE_TIE);
+    // As wide as the view: its height.
+    assert_eq!(whole_height_share(rect(0.0, 0.0, 800.0, 300.0), viewport), 300.0);
+}
+
 /// Review of #5017: a selection across pages copied before every page it covers is read is not
 /// dropped. Copy stays on and reads those pages off the UI thread, taking only the part each
 /// page has selected.
