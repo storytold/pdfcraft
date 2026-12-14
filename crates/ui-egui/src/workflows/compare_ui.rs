@@ -195,6 +195,7 @@ impl PdfCraftApp {
             Ok(result) => {
                 let visual = self.session.compare_visual(old, new, 72.0).unwrap_or_default();
                 let n = result.changes.len();
+                let textless = self.session.textless(old, new, &result);
                 // Side by side when the old version is open in a tab and the window has the room.
                 let side_by_side = self.views.iter().any(|v| v.id == old) && self.ctx.as_ref().is_none_or(|c| c.content_rect().width() >= 1000.0);
                 self.compare = Some(crate::compare_ui::CompareState {
@@ -211,7 +212,10 @@ impl PdfCraftApp {
                 });
                 self.shade_compare(i);
                 self.right = Some(RightPanel::Compare);
-                self.notify(if n == 0 {
+                // "The text is the same" would be false for a scan; its visual differences are shown.
+                self.notify(if let Some(name) = textless.first() {
+                    pdfcraft_engine::compare::no_text_message(name)
+                } else if n == 0 {
                     tl!("The text is the same").to_string()
                 } else if n == 1 {
                     tl!("1 difference found").to_string()

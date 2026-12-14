@@ -26,6 +26,11 @@ pub fn colour(kind: Kind) -> crate::Rgb {
     }
 }
 
+/// What to tell the user about a document that has no text to compare.
+pub fn no_text_message(name: &str) -> String {
+    format!("{name} has no text to compare (it may be a scan). Run Recognize text on it first, or use the visual compare.")
+}
+
 impl crate::Document {
     /// Standards ▸ Verify PDF/A: the rules the document breaks for `level`.
     pub fn pdfa_verify(&self, level: pdfcraft_preflight::Level) -> Vec<pdfcraft_preflight::Issue> {
@@ -60,17 +65,24 @@ impl Session {
         let b = self.get(new).ok_or(EditError::NoDocument)?;
         a.check_copying()?;
         b.check_copying()?;
-        let (old_words, new_words) = (a.words(), b.words());
-        // A scanned page is a picture: with no text to read, "no changes" would be a false answer.
-        for (d, words) in [(a, &old_words), (b, &new_words)] {
-            if words.is_empty() {
-                return Err(EditError::Invalid(format!(
-                    "{} has no text to compare (it may be a scan). Run Recognize text on it first, or use the visual compare.",
-                    d.name
-                )));
-            }
+        Ok(pdfcraft_compare::compare(&a.words(), &b.words()))
+    }
+
+    /// The names of the documents `c` (the result of comparing `old` with `new`) found no text
+    /// in. A scanned page is a picture: with no text to read, "no changes" would be a false
+    /// answer, so callers say so; the visual compare still works on such documents.
+    pub fn textless(&self, old: DocId, new: DocId, c: &Comparison) -> Vec<String> {
+        let name = |id| self.get(id).map(|d| d.name.clone()).unwrap_or_default();
+        [(old, c.old_words), (new, c.new_words)].into_iter().filter(|&(_, words)| words == 0).map(|(id, _)| name(id)).collect()
+    }
+
+    /// The error for a comparison whose result is only meaningful with text in both documents
+    /// (a report, marked differences), when `c` found none in one of them.
+    fn require_text(&self, old: DocId, new: DocId, c: &Comparison) -> Result<(), EditError> {
+        match self.textless(old, new, c).first() {
+            Some(name) => Err(EditError::Invalid(no_text_message(name))),
+            None => Ok(()),
         }
-        Ok(pdfcraft_compare::compare(&old_words, &new_words))
     }
 
     /// Visual compare: regions where page n of `new` looks different from page n of `old`
@@ -106,6 +118,7 @@ impl Session {
     /// The compare report as a new PDF (not opened).
     pub fn compare_report(&self, old: DocId, new: DocId) -> Result<Arc<Vec<u8>>, EditError> {
         let c = self.compare(old, new)?;
+        self.require_text(old, new, &c)?;
         let name = |id| self.get(id).map(|d| d.name.clone()).unwrap_or_default();
         self.create_report("Compare Report", &pdfcraft_compare::report(&c, &name(old), &name(new)))
     }
@@ -115,6 +128,7 @@ impl Session {
     /// step; returns how many comments were added.
     pub fn mark_differences(&mut self, old: DocId, new: DocId) -> Result<usize, EditError> {
         let c = self.compare(old, new)?;
+        self.require_text(old, new, &c)?;
         let mut edits = Vec::new();
         for ch in &c.changes {
             let color = colour(ch.kind);

@@ -5757,10 +5757,17 @@ fn comparing_a_document_without_text_says_so_instead_of_reporting_no_changes() {
     let text = s.open("text.pdf", None, text, None).unwrap();
     let scan = s.open("scan.pdf", None, scan, None).unwrap();
     for (old, new) in [(text, scan), (scan, text), (scan, scan)] {
-        let Err(EditError::Invalid(m)) = s.compare(old, new) else { panic!("a document without text is refused") };
-        assert!(m.contains("scan.pdf has no text to compare") && m.contains("Recognize text"), "{m}");
+        // The comparison itself still runs (the visual pass needs no text); callers are told.
+        let c = s.compare(old, new).unwrap();
+        assert_eq!(s.textless(old, new, &c).first().map(String::as_str), Some("scan.pdf"));
+        for r in [s.compare_report(old, new).map(|_| ()), s.mark_differences(old, new).map(|_| ())] {
+            let Err(EditError::Invalid(m)) = r else { panic!("a document without text is refused") };
+            assert!(m.contains("scan.pdf has no text to compare") && m.contains("Recognize text"), "{m}");
+        }
     }
-    assert!(s.compare(text, text).is_ok());
+    let c = s.compare(text, text).unwrap();
+    assert!(s.textless(text, text, &c).is_empty());
+    assert!(s.compare_report(text, text).is_ok());
 }
 
 #[test]

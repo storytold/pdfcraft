@@ -284,6 +284,8 @@ fn comparing_a_textless_document_shows_an_actionable_notice() {
     h.run_steps(2);
     let notice = h.state().toast.as_ref().map(|(message, _)| message.as_str()).unwrap_or_default();
     assert!(notice.contains("has no text to compare"), "unexpected compare notice: {notice:?}");
+    // The visual compare still ran: the comparison is open, with the page the two files differ on.
+    assert!(h.state().compare.as_ref().is_some_and(|c| !c.visual.is_empty()), "no visual differences were kept");
 }
 
 /// A page-display menu choice must reach both panes before the old leader synchronizes them.

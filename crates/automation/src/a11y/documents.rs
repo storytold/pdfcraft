@@ -198,9 +198,12 @@ impl Automation {
         } else {
             Vec::new()
         };
+        // A document with no text (a scan) cannot be called identical by its text.
+        let no_text = self.session.textless(old, new, &c);
         Ok(json!({
             "visual": visual,
-            "identical": c.identical(),
+            "no_text": no_text,
+            "identical": c.identical() && no_text.is_empty(),
             "replaced": c.count(Kind::Replaced),
             "inserted": c.count(Kind::Inserted),
             "deleted": c.count(Kind::Deleted),
