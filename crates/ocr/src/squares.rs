@@ -76,9 +76,10 @@
 //! its stem, which is upright that far out; a bold K's arms pass the probes, and its inside,
 //! mostly upright, is no cross's). Over a crossed square the ink past the frame
 //! within [`CROSS_REACH`] of it (the serifs above, below or beside), a side running longer
-//! than the other by that reach, the paper beside counted over the rows between the serifs,
-//! and an inside up to [`INSIDE_INK_CROSSED`] ink are allowed, and the erasure reaches that
-//! far and the ragged margin past it, as far as the overhang may run. A glyph flush against
+//! than the other by that reach and the ragged margin, the paper beside counted over the
+//! rows between the serifs, and an inside up to [`INSIDE_INK_CROSSED`] ink are allowed, and
+//! the erasure reaches that far and the ragged margin past it, as far as the overhang may
+//! run. A glyph flush against
 //! a crossed square's side over the middle rows is a neighbour at no spacing still, and
 //! leaves both as they are; ink no wider than the reach flush against the side on the
 //! serifs' rows (a serif, or a mark the size of one) goes with the frame.
@@ -109,18 +110,19 @@ const INSIDE_INK_MAX: usize = 50;
 /// quarter.
 const INSIDE_INK_CROSSED: usize = 65;
 /// The most of a crossed square's inside ink that may lie on upright runs, in percent, by
-/// [`Page::strokes`]: a typed X is drawn in diagonal strokes (35 to 56 % upright on the 43
-/// NIST SD2 boxes whose arms pass the probes, the 1:1 slants reading a bold arm's rows as
-/// often as its slope, and 66 % on a narrow X with heavy serifs beside a 2106 page's `Yes`,
-/// 132 of 199 inside pixels upright and 16 diagonal), a K is a stem and two thin arms (82 % on
-/// the review's bold K, whose arm root passes the arm probes; 69 % on the 5 px K, which its
-/// stem's run keeps; about 70 % or more on a K with a 9 to 10 px stem whose probes pass). The
-/// classifier knows only the 45 degree slants, so an X narrower or steeper than SD2's 58
-/// degrees reads more upright, up to the 63 of [`ARM_SLOPES`]: at 65 the narrow SD2 X was
-/// lost, so the limit stands 9 points above it and 7 under the bold K, the margin given to the
-/// X, which is on every page of the forms, rather than to a framed K with a 9 to 10 px stem
-/// and arms that pass the probes, which none of the sets measured holds (a K between 70 and
-/// 75 % would go as a cross). Measured Dec 13, 2026.
+/// [`Page::strokes`]: a typed X is drawn in diagonal strokes (35 to 56 % upright on the 43 of
+/// the 67 traced NIST SD2 sites whose arms pass the probes, the 1:1 slants reading a bold
+/// arm's rows as often as its slope, and 66 % on a narrow X with heavy serifs beside a 2106
+/// page's `Yes`, 132 of 199 inside pixels upright and 16 diagonal, found on the 200-page
+/// sample), a K is a stem and two thin arms (82 % on the review's bold K, whose arm root
+/// passes the arm probes; 69 % on the 5 px K, which its stem's run keeps; about 70 % or more
+/// on a K with a 9 to 10 px stem whose probes pass). The classifier knows only the 45 degree
+/// slants, so an X narrower or steeper than SD2's 58 degrees reads more upright, up to the 63
+/// of [`ARM_SLOPES`]: at 65 the narrow SD2 X was lost, so the limit stands 9 points above it
+/// and 7 under the bold K, the margin given to the X, which is on every page of the forms,
+/// rather than to a framed K with a 9 to 10 px stem and arms that pass the probes, which none
+/// of the sets measured holds (a K between 70 and 75 % would go as a cross). Measured Dec 13,
+/// 2026.
 const UPRIGHT_CROSS_MAX: usize = 75;
 /// How far a cross drawn over a checkbox reaches past its frame, in word heights: a typed
 /// serif X's serifs stand 1 to 6 px past a 34 to 45 px frame beside 32 to 37 px words (NIST
@@ -863,6 +865,12 @@ impl Page<'_> {
         // plus the ragged margin. Ink running on further is no serif the erasure would take
         // (a thin tail under [`OUTSIDE_INK_MAX`] of the run passes the paper test below the
         // bottom unseen, so the overhang test is never asked), and the box is left whole.
+        // The sides are measured against each other, not the bottom: a side overrunning the
+        // bottom by a ragged corner while the other carries a 10-row tail stands within the
+        // slack (8 against 8 at a 30 px word height), the tail's last two rows lead out of
+        // the margin, the flood escapes, and the frame and the X go while the tail stands
+        // outside the square, as a tick drawn well out of it does. Accepted: no set measured
+        // holds a tail under a tenth of the run beside a corner the other side overruns.
         if left.abs_diff(right) > thick + RAGGED {
             if left.abs_diff(right) > (limits.reach + RAGGED).max(thick + RAGGED) {
                 return None;
