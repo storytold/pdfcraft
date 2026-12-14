@@ -6922,6 +6922,27 @@ fn joined_checkboxes_with_the_same_explicit_export_still_toggle_together() {
     assert!(!group.widget_on(0) && !group.widget_on(1));
 }
 
+/// #9915: two plain checkboxes (no export values of their own, both "Yes") joined by name are
+/// checked and cleared together and export "Yes": the moved one keeps its state, not a new `ChoiceN`.
+#[test]
+fn joined_default_checkboxes_toggle_together_and_export_their_on_state() {
+    let mut doc = two_checkboxes();
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    let mut doc = reopen(&doc);
+    let group = field(&fields(&doc), "Morning").clone();
+    assert_eq!(group.widgets.iter().map(|w| w.on_state.clone()).collect::<Vec<_>>(), [Some("Yes".into()), Some("Yes".into())]);
+    assert!(group.widget_on(0) && group.widget_on(1), "both are checked, as the field is");
+    assert_eq!(group.value, ["Yes"]);
+    set_value(&mut doc, "Morning", &FieldValue::Check(false)).unwrap();
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(!group.widget_on(0) && !group.widget_on(1), "clearing one clears both");
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    let group = field(&fields(&reopen(&doc)), "Morning").clone();
+    assert!(group.widget_on(0) && group.widget_on(1), "checking one checks both");
+    assert_eq!(group.value, ["Yes"], "the field exports Yes, not a generated ChoiceN");
+}
+
 /// Joining redraws only the buttons that moved: the group's own keep their appearances, which may
 /// be custom ones a redraw would replace.
 #[test]
