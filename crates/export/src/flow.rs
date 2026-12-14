@@ -224,7 +224,9 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
         .take_while(|r| on_one_line(r.block.rect, a.rect))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, r), x| (l.min(x.block.rect[0]), r.max(x.block.rect[2])));
     let full = line_right >= right - (FULL_LINE.0 * size).max(FULL_LINE.1 * (right - left));
-    let same_left = (b.rect[0] - line_left).abs() <= SAME_LEFT;
+    // In reading order the first run of a right-to-left line can be its rightmost block.
+    let next_left = next.iter().take_while(|r| on_one_line(r.block.rect, b.rect)).fold(b.rect[0], |left, r| left.min(r.block.rect[0]));
+    let same_left = (next_left - line_left).abs() <= SAME_LEFT;
     // Just below: no paragraph space between the two lines.
     let gap = a.rect[1] - b.rect[3];
     full && same_left && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)

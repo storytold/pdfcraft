@@ -1918,3 +1918,23 @@ fn mixed_visual_runs_export_in_reading_order() {
         }
     }
 }
+
+#[test]
+fn a_wrapped_rtl_line_with_a_bold_word_stays_in_its_paragraph() {
+    // Same justified layout in both scripts. The second line's blocks are in page order.
+    for (first, left, bold, right, sentence) in [
+        ("The garden has", "many", "green", "trees", "The garden has many green trees"),
+        ("בגן יש", "ירוקים", "עצים", "הרבה", "בגן יש הרבה עצים ירוקים"),
+    ] {
+        let blocks = vec![
+            line(first, 72.0, 180.0, 700.0),
+            line(left, 72.0, 107.0, 686.0),
+            Block { bold: true, ..line(bold, 110.0, 142.0, 686.0) },
+            line(right, 145.0, 180.0, 686.0),
+        ];
+        let word = word_texts(blocks.clone());
+        let page = Page { width: 612.0, height: 792.0, blocks, ..Page::default() };
+        let rich: Vec<String> = rtf_paras(&rtf(&[page])).into_iter().map(|runs| runs.into_iter().map(|r| r.0).collect()).collect();
+        assert!(word == [sentence] && rich == [sentence], "Word {word:?}, RTF {rich:?}");
+    }
+}
