@@ -321,6 +321,19 @@ fn actual_text_across_several_lines_replaces_all_of_them() {
     assert!(mixed[2] > 68.0 && mixed[1] < 85.0, "{mixed:?}");
 }
 
+/// A replacement the content never closes has no known extent: when it covers several lines it
+/// must not hide the rest of the page, so its glyphs keep their own text.
+#[test]
+fn unclosed_actual_text_over_several_lines_keeps_the_page_readable() {
+    let pdf = marked_pages(&[
+        "BT /F1 20 Tf 1 0 0 1 20 250 Tm /Span <</ActualText (fi)>> BDC (xy) Tj 0 -30 Td (Second line) Tj 0 -30 Td (Third line) Tj ET",
+        // An unclosed inner sequence uses up the replacement's EMC.
+        "BT /F1 20 Tf 1 0 0 1 20 250 Tm /Span <</ActualText (Q)>> BDC /P BMC (head) Tj EMC 0 -30 Td (Body one) Tj 0 -30 Td (Body two) Tj ET",
+    ]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "xy\nSecond line\nThird line");
+    assert_eq!(marked_text(&pdf, 1).plain_text(), "head\nBody one\nBody two");
+}
+
 /// A superscript on the replacement's first line (text rise, ISO 32000-2 §9.3.7) stays in its
 /// box, and so do the glyphs after it; so do the first line's glyphs drawn after a run on the
 /// next line, which stays out. A small first line with a larger one set close below it (`Td`,

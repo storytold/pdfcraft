@@ -99,6 +99,12 @@ fn redraw_tolerance(rect: &[f32; 4]) -> f32 {
 /// selection and line grouping. `None` when the first glyph's box isn't finite.
 /// `vertical` says which glyphs are a vertical font's (missing ones are not).
 fn merge(drawn: &[Drawn], vertical: &[bool], text: String) -> Option<Drawn> {
+    merge_lines(drawn, vertical, text).map(|(glyph, _)| glyph)
+}
+
+/// [`merge`], and whether the box holds every glyph of `drawn` (none was left for another line
+/// or writing direction).
+fn merge_lines(drawn: &[Drawn], vertical: &[bool], text: String) -> Option<(Drawn, bool)> {
     let first = drawn.first()?;
     let (quarter, u) = (first.0, first.1);
     // Across the line: from the writing direction a quarter turn towards the line's bottom.
@@ -123,6 +129,7 @@ fn merge(drawn: &[Drawn], vertical: &[bool], text: String) -> Option<Drawn> {
     // a line within a raised glyph's reach of the first can be mistaken for one.
     let mut other_lines: Vec<(f64, f64)> = Vec::new();
     let (mut s0, mut s1, mut t0, mut t1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let mut boxed = 0usize;
     for (i, d) in drawn.iter().enumerate() {
         // A glyph is on the first one's line when its baseline lies within half the taller
         // glyph's height of the first's, whatever its own height: a larger glyph on the same
@@ -156,6 +163,7 @@ fn merge(drawn: &[Drawn], vertical: &[bool], text: String) -> Option<Drawn> {
                 }
             }
         }
+        boxed += 1;
         for p in &d.2.quad {
             (s0, s1) = (s0.min(along(p)), s1.max(along(p)));
             (t0, t1) = (t0.min(across(p)), t1.max(across(p)));
@@ -171,7 +179,7 @@ fn merge(drawn: &[Drawn], vertical: &[bool], text: String) -> Option<Drawn> {
     let rect = quad.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, p| {
         [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])]
     });
-    Some((quarter, u, TextGlyph { text, rect, quad, direction: first.2.direction }))
+    Some(((quarter, u, TextGlyph { text, rect, quad, direction: first.2.direction }), boxed == drawn.len()))
 }
 
 /// How many other lines' baselines [`merge`] keeps to tell raised glyphs from them.
@@ -332,7 +340,12 @@ impl TextDevice {
     /// (see [`merge`]). An empty one (a soft hyphen at a line break, say), or one of
     /// control characters only (a tab), stands for no text at all. One that marks no glyph reads where
     /// it paints, as far as that can be seen: words drawn as outlines or pictures.
-    fn end_actual_text(&mut self) {
+    ///
+    /// `closed` says the content ended the replacement (its `EMC`). One it never closed (the page
+    /// or its content ended first, or an unclosed inner sequence used up its `EMC`) has no known
+    /// extent: when its glyphs fall on several lines it would hide every later line of the page,
+    /// so they keep their own text.
+    fn end_actual_text(&mut self, closed: bool) {
         let Some((_, text, mut drawn, mut vertical)) = self.actual.take() else { return };
         let painted = self.painted.take();
         let paint_filtered = std::mem::take(&mut self.paint_filtered);
@@ -366,7 +379,7 @@ impl TextDevice {
             drawn.push(stand_in);
             vertical.push(false);
         }
-        let Some(glyph) = merge(&drawn, &vertical, text.clone()) else {
+        let Some(glyph) = merge_lines(&drawn, &vertical, text.clone()).filter(|(_, all)| closed || *all).map(|(glyph, _)| glyph) else {
             self.glyphs.extend(drawn.into_iter().filter(|d| !d.2.text.chars().all(char::is_control)));
             return;
         };
@@ -404,7 +417,7 @@ impl TextDevice {
     /// replacement's glyphs (the same text at the same places, in content order) takes the same
     /// replacement, so the two read alike and line layout drops the copy as a redraw.
     pub(super) fn finish(&mut self) {
-        self.end_actual_text();
+        self.end_actual_text(false);
         if self.replaced.is_empty() {
             return;
         }
@@ -676,7 +689,7 @@ impl<'a> Device<'a> for TextDevice {
     }
     fn end_marked_content(&mut self) {
         if self.actual.as_ref().is_some_and(|(depth, _, _, _)| *depth == self.depth) {
-            self.end_actual_text();
+            self.end_actual_text(true);
         }
         if self.excluded_depth == Some(self.depth) {
             self.excluded_depth = None;
@@ -686,7 +699,7 @@ impl<'a> Device<'a> for TextDevice {
     fn begin_annotations(&mut self) {
         // A replacement the page content never closed ends with it: the annotations drawn next
         // are not part of it.
-        self.end_actual_text();
+        self.end_actual_text(false);
     }
 }
 
