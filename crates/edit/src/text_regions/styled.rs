@@ -2017,8 +2017,9 @@ fn coalesce_contextual_sources(
             && last.end == range.start
             && !draft.get(last.clone()).is_some_and(|text| text.ends_with(row_break))
             && !draft.get(range.clone()).is_some_and(|text| text.starts_with(row_break))
-            && draft.get(last.clone()).is_some_and(required)
-            && draft.get(range.clone()).is_some_and(required)
+            // The joined run that will be shaped is what must need shaping: a uniform row of
+            // contextual text and digits (or Latin) is one run too.
+            && draft.get(last.start..range.end).is_some_and(required)
             && (*kept == source || lines.get(*kept).zip(lines.get(source)).is_some_and(|(a, b)| same_drawing(a, b)))
         {
             last.end = range.end;
