@@ -1247,8 +1247,8 @@ fn grid_work_past_the_page_bound_is_refused() {
 }
 
 /// A whole fill's union only refines the covers its rectangles already give, so when the page's
-/// allowance is spent it keeps the rectangles instead of failing the audit, and it leaves the rest
-/// of the allowance to the other fills.
+/// allowance is spent it keeps the rectangles instead of failing the audit. The page counts whole
+/// fills apart from the other fills, which keep their full allowance.
 #[test]
 fn a_whole_fill_past_the_page_bound_keeps_its_rectangles() {
     let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], 1)];

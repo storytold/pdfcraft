@@ -392,8 +392,9 @@ fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Resul
     let spent = work.saturating_add(cells.saturating_mul(rects.len()));
     if rule == Rule::Union {
         // The union only refines covers every rectangle already gives, so a page that has used up
-        // its share of the allowance keeps the rectangles as they are rather than failing, and
-        // whole fills never use the allowance the other fills need.
+        // its share of the allowance keeps the rectangles as they are rather than failing. The
+        // caller counts whole fills in a counter of their own, so they never use the allowance
+        // the other fills need.
         if spent > MAX_PATH_WORK / 2 {
             return Ok(rects.into_iter().map(|(r, _)| r).collect());
         }
@@ -473,6 +474,9 @@ struct Walker<'a> {
     ops_seen: usize,
     /// Grid cells times subpaths examined working out what compound paths paint ([`painted`]).
     path_work: usize,
+    /// The same for whole fills ([`painted_whole`]), counted apart so they never lower what the
+    /// other fills have left of `path_work`.
+    whole_work: usize,
     /// Decoded bytes and form entries left for the page, its forms included: spending either
     /// fails the audit.
     budget: DecodeBudget,
@@ -508,7 +512,7 @@ impl<'a> Walker<'a> {
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): the fill paints the union of its
             // rectangles, holes and all.
-            let painted = if whole { painted_whole(rects, &mut self.path_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
+            let painted = if whole { painted_whole(rects, &mut self.whole_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
             let painted = join_touching(painted);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
@@ -879,7 +883,8 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
         }
     }
     let pieces = Pieces::join(&streams);
-    let mut w = Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, budget, off_layers: off_layers(doc), blank_clips };
+    let mut w =
+        Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, whole_work: 0, budget, off_layers: off_layers(doc), blank_clips };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
     // Read one operator at a time: the joined stream can hold millions of them within the
