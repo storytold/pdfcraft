@@ -352,6 +352,14 @@ impl Session {
         format!("{stamp}{sign}{:02}'{:02}'", m / 60, m % 60)
     }
 
+    /// The repaired-file refusal [`Session::sign`] makes, asked on its own so signing can be
+    /// refused when it starts, before a digital ID, password and save path are chosen. A document
+    /// that can't be edited passes here; signing it says why.
+    pub fn check_signable(&self, doc: DocId) -> Result<(), EditError> {
+        let d = self.get(doc).ok_or(EditError::NoDocument)?;
+        d.editor.as_ref().map_or(Ok(()), |editor| shows_what_is_signed(d, &editor.cos))
+    }
+
     /// Sign the document's current state with `id` (Use a certificate ▸ Digitally sign). Returns
     /// the signed file; the caller saves it and then calls [`Session::mark_signed`]. An empty
     /// `opts.date` takes the session clock.
