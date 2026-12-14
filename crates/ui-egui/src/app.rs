@@ -396,6 +396,7 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
+            image_filename_captions: false,
             text_links: true,
             selection_footer_percent: 0,
             always_default_view: false,

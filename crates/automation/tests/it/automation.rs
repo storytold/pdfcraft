@@ -1510,6 +1510,23 @@ fn combine_renames_colliding_field_names() {
     assert!(matches!(bad, Err(ToolError::InvalidArgs(_))));
 }
 
+#[test]
+fn filename_captions_are_selectable_in_created_and_combined_documents() {
+    let dir = workdir("filename-captions");
+    let png = encode_png(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![90; 24]);
+    let paths = ["first.png", "Český obrázek.png"];
+    for name in paths {
+        std::fs::write(dir.join(name), &png).unwrap();
+    }
+    let mut a = auto(&dir);
+    let created = ok(&mut a, "doc_create", json!({ "from": "images", "paths": paths, "filename_captions": true }));
+    assert_eq!(page_text(&mut a, created["doc"].as_u64().unwrap()), paths);
+    for command in ["doc_create_multiple", "doc_combine"] {
+        let combined = ok(&mut a, command, json!({ "paths": paths, "filename_captions": true, "open": true }));
+        assert_eq!(page_text(&mut a, combined["document"]["doc"].as_u64().unwrap()), paths, "{command}");
+    }
+}
+
 /// #569: images and text files combine with PDFs, each made into a PDF first.
 #[test]
 fn combine_takes_images_and_text_files() {

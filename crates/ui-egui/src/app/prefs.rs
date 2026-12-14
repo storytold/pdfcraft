@@ -149,6 +149,7 @@ impl PdfCraftApp {
             update_check_at_start: Some(self.update_check_at_start),
             last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
+            image_filename_captions: Some(self.image_filename_captions),
             text_links: Some(self.text_links),
             selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
@@ -365,6 +366,9 @@ impl PdfCraftApp {
         self.last_update_prompt_day = s.last_update_prompt_day;
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
+        }
+        if let Some(on) = s.image_filename_captions {
+            self.image_filename_captions = on;
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;

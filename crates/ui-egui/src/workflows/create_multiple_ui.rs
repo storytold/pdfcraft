@@ -34,6 +34,7 @@ impl PdfCraftApp {
     where
         I: IntoIterator<Item = Result<(String, Vec<u8>), (String, String)>>,
     {
+        let layout = pdfcraft_engine::ImageLayout { filename_captions: self.image_filename_captions, ..Default::default() };
         let mut used = HashSet::new();
         let mut made = 0usize;
         let mut refused = Vec::new();
@@ -45,7 +46,7 @@ impl PdfCraftApp {
                     continue;
                 }
             };
-            let (kind, pdf) = match self.session.convert_to_pdf_inline(&name, &Arc::new(bytes)) {
+            let (kind, pdf) = match self.session.convert_to_pdf_inline_with(&name, &Arc::new(bytes), layout) {
                 Ok(converted) => converted,
                 Err(error) => {
                     refused.push(format!("{name} ({error})"));
@@ -91,11 +92,12 @@ impl PdfCraftApp {
     {
         let (mut refused, mut converted) = (Vec::new(), 0usize);
         let mut files = files.into_iter();
+        let layout = pdfcraft_engine::ImageLayout { filename_captions: self.image_filename_captions, ..Default::default() };
         let session = &self.session;
         let sources = std::iter::from_fn(|| {
             loop {
                 match files.next()? {
-                    Ok((name, bytes)) => match session.convert_to_pdf_inline(&name, &Arc::new(bytes)) {
+                    Ok((name, bytes)) => match session.convert_to_pdf_inline_with(&name, &Arc::new(bytes), layout) {
                         Ok((_, pdf)) => {
                             converted += 1;
                             return Some(Ok((stem(&name).to_string(), pdf, None)));

@@ -324,7 +324,8 @@ impl PdfCraftApp {
                 notes: Vec::new(),
             };
             let source = bytes.clone();
-            let (bytes, assessed) = match self.session.as_pdf_inline(&name, &bytes) {
+            let layout = pdfcraft_engine::ImageLayout { filename_captions: self.image_filename_captions, ..Default::default() };
+            let (bytes, assessed) = match self.session.as_pdf_inline_with_layout(&name, &bytes, layout) {
                 Ok(pdf) => {
                     let assessed = assess(&pdf, None);
                     (pdf, assessed)
