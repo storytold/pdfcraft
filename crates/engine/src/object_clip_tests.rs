@@ -286,3 +286,18 @@ fn a_restack_that_moves_nothing_leaves_the_history_alone() {
     assert_eq!(s.get(id).unwrap().undo_depth(), undo + 1);
     assert!(s.get(id).unwrap().dirty);
 }
+
+/// Where a restack put its objects is for that edit alone: undoing or redoing it leaves nothing.
+#[test]
+fn undo_and_redo_clear_where_a_restack_put_its_objects() {
+    let mut s = Session::new();
+    let id =
+        s.open_new("paragraphs.pdf", pdf(&[("BT /F1 12 Tf 20 300 Td (First) Tj ET BT /F1 12 Tf 20 200 Td (Second) Tj ET", "<< >>")], &[])).unwrap();
+    let object = |index| crate::ObjectTarget { kind: ObjectKind::Text, index };
+    s.apply(id, Edit::RestackObject { page: 0, object: object(0), direction: crate::Restack::Front }).unwrap();
+    assert!(!s.get(id).unwrap().restacked.is_empty(), "the restack says where it put the object");
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().restacked.is_empty(), "undo leaves no mapping");
+    s.redo(id).unwrap();
+    assert!(s.get(id).unwrap().restacked.is_empty(), "redo leaves no mapping");
+}

@@ -512,13 +512,18 @@ fn a_level_button_keeps_one_of_two_look_alike_pictures_selected() {
     let p = at(&h, 70.0, 145.0);
     click(&mut h, p, Modifiers::SHIFT);
     h.get_by_label("1 object selected");
+    let picked = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.selected_object_targets();
+    let image = |index| pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Image, index };
+    assert_eq!(picked(&h), [image(1)], "the front picture is the one picked");
     level_button(&h, "Send backward").click();
     h.run_steps(4);
     assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"), "the picture moved");
     h.get_by_label("1 object selected");
+    assert_eq!(picked(&h), [image(0)], "the picked picture went to the back, and stays picked");
     level_button(&h, "Bring forward").click();
     h.run_steps(4);
     h.get_by_label("1 object selected");
+    assert_eq!(picked(&h), [image(1)], "the picked picture came back to the front, and stays picked");
 }
 
 /// A press with Shift while a paragraph with changes is open is held until the button is up: it

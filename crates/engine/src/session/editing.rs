@@ -488,6 +488,7 @@ impl Session {
             return Err(e);
         }
         doc.edit_notices.clear();
+        doc.restacked.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
             && let Some((_, previous, _, _)) = editor.redo.last()
@@ -525,6 +526,7 @@ impl Session {
             return Err(e);
         }
         doc.edit_notices.clear();
+        doc.restacked.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
             && let Some((_, previous, _, _)) = editor.undo.last()
