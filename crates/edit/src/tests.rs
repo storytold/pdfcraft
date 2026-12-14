@@ -6,6 +6,8 @@ use super::*;
 
 #[path = "graphic_tests.rs"]
 mod graphic_tests;
+#[path = "added_view_tests.rs"]
+mod added_view_tests;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
