@@ -7419,3 +7419,20 @@ clippy ui-egui `--features collab --all-targets --no-deps -D warnings` clean; ad
 merge: `open_worker` in ui-egui lib and the Tesseract pack test in ocr.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Second follow-up drift `origin/main` `f4e6cadb4` in the same pass (2026-12-14)
+
+`origin/main` moved 13 more commits ahead of the truth head `216497960` (5 files, +65/−26,
+ui-egui only): navigation-rail content indicators and menu/command catalog wiring
+(`crates/ui-egui/src/commands.rs`, `commands/catalog.rs`, `menus.rs`, `panels/side_panels.rs`,
+`tests/it/view.rs`). `git merge-tree` returned rc 0 with no conflicts; the merge commit
+`d5edb4713` took all files verbatim. `.github`, the `craft-live` pin `83724dbd` and `Cargo.lock`
+are unchanged by it. The upstream-ready branch `feat/collab-adapter-projection` carries the same
+merge as `1254b4f80`, 0 behind `origin/main`.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`)
+on `d5edb4713`: fmt and `metadata --locked` clean; ui-egui clippy `--features collab
+--all-targets --no-deps -D warnings` clean; ui-egui `it` 1765/1765 (9 ignored); adapter
+138/138; `cargo xtask layers` 41 crates, no violations.
+
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
