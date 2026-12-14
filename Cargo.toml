@@ -173,6 +173,8 @@ opt-level = 1
 [profile.dev.package.pdfcraft-organize]
 opt-level = 1
 
+# Without these, two hostile-input tests of pdfcraft-edit can take longer than their 30 s limit
+# (measured in docs/development.md "Development profile").
 [profile.dev.package.pdfcraft-fonts]
 opt-level = 1
 
