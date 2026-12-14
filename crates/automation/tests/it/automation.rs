@@ -14603,7 +14603,7 @@ fn page_render_draws_stamps_without_an_appearance() {
 fn redacting_clipping_titles_does_not_flood_the_page() {
     let dir = workdir("redact-clipping-title");
     let mut a = auto(&dir);
-    // A shading survives partial redaction; an intersecting vector fill is removed whole.
+    // Partial redaction clears the portion of the shading under the mark.
     for (mode, translated) in [(0, false), (4, false), (5, false), (6, false), (7, false), (7, true)] {
         let (transform, x, y) = if translated { ("1 0 0 1 250 350 cm", -178, 310) } else { ("", 72, 660) };
         let body = format!("q {transform} BT /F1 48 Tf {mode} Tr {x} {y} Td (Title) Tj ET /Blue sh Q BT /F1 12 Tf 72 600 Td (Body text) Tj ET");

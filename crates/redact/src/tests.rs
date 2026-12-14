@@ -7264,9 +7264,8 @@ fn a_membership_dictionary_with_an_indirect_type_is_evaluated() {
     ));
 }
 
-/// An invisible OCR-style text layer drawn in a Type3 font (what the OCR output writes for
-/// characters beyond WinAnsi) is redacted like any other text: its glyphs are hit-tested by
-/// their real advances, removed, and the verifier passes.
+/// Type 3 glyphs in render modes 3 and 7 are hit-tested using their advances and removed.
+/// A Type 3 show does not contribute a text clipping outline or require an empty clip.
 #[test]
 fn a_type3_text_layer_is_redacted_without_clipping() {
     // One glyph (code 1): a filled box, 500 units wide, with a ToUnicode CMap that reads it
