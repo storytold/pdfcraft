@@ -1461,6 +1461,11 @@ fn character_spacing_the_adjustments_take_back_leaves_a_word_gap() {
         ("4 Tc [(As) 0 400 (e) 400 0 (c) 200 200 (t) 400 (i) 400 (o) 400 (n)] TJ", "A section"),
         // No glyph follows the last `Tc`: it opens no space at the end.
         ("4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n) 0] TJ", "A section"),
+        // A word space set by an adjustment before the first glyph or after the last has no `Tc` in it.
+        ("1 Tc [(HELLO) -278] TJ (WORLD) Tj", "HELLO WORLD"),
+        ("1 Tc (HELLO) Tj [-278 (WORLD)] TJ", "HELLO WORLD"),
+        ("0.5 Tc (HELLO) Tj [-240 (WORLD)] TJ", "HELLO WORLD"),
+        ("2 Tc [(HELLO) -300] TJ (WORLD) Tj", "HELLO WORLD"),
         // Negative `Tc` under a mirroring `Tz` still opens no gap.
         ("-4 Tc -100 Tz [(As) -400 (e) -400 (c) -400 (t)] TJ", "Asect"),
         // `Tc` that spaces every letter alike is tracking, however wide and however short the word.

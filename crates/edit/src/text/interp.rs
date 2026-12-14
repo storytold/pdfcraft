@@ -650,6 +650,9 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // way `Tz` runs the glyphs.
     let char_gap = if ts.vertical.is_some() || ts.char_spacing <= 0.0 { 0.0 } else { (ts.char_spacing * ts.scale).max(0.0) };
     let tracking = tj_tracking(&pieces, &m, ts.size, ts.scale, char_gap);
+    // A gap before the first glyph or after the last has no `Tc` in it, so only the
+    // adjustments' part of the tracking comes off it.
+    let edge_tracking = (tracking - char_gap).max(0.0);
     let word_gap = (ts.size * ts.scale).abs() * 0.2;
     let trm0 = tm.then(&ts.ctm);
     let start = trm0.apply(0.0, ts.rise);
@@ -679,14 +682,14 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                     // A large gap inside TJ reads as a space, and so does `Tc` alone between two
                     // words of one string: letter-spaced small caps (TeX's `\textsc`, `[(As) 378
                     // (e) 378 (c)…] TJ` under a wide `Tc`) leave nothing else there.
-                    let gap = adjust + if after_glyph { char_gap } else { 0.0 };
+                    let (gap, tracked) = if after_glyph { (adjust + char_gap, tracking) } else { (adjust, edge_tracking) };
                     if !blank {
-                        if gap - tracking > word_gap && !text.ends_with(char::is_whitespace) {
+                        if gap - tracked > word_gap && !text.ends_with(char::is_whitespace) {
                             text.push(' ');
                         }
                         // Tracking and kerning keep a word together; a larger jump
                         // ends it (whatever the sign of the size or `Tz`).
-                        if gap - tracking > word_gap || gap < -word_gap {
+                        if gap - tracked > word_gap || gap < -word_gap {
                             in_word = false;
                         }
                     }
@@ -754,7 +757,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         }
     }
     // A large adjustment after the last glyph still reads as a space; its `Tc` alone doesn't.
-    if adjust - tracking > word_gap && !text.ends_with(char::is_whitespace) {
+    if adjust - edge_tracking > word_gap && !text.ends_with(char::is_whitespace) {
         text.push(' ');
     }
     *tm = Matrix([1.0, 0.0, 0.0, 1.0, x_text, y_text]).then(tm);
