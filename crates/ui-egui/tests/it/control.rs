@@ -2163,24 +2163,30 @@ fn format_text_size_field_keeps_room_for_its_value() {
 fn screenshots_of_window_and_region() {
     use base64::Engine as _;
 
+    fn capture(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, params: Value) -> Value {
+        let shot = ok(h, c, "ui.screenshot", params);
+        let tree = ok(h, c, "ui.inspect", json!({}));
+        assert!(!tree["widgets"].as_array().unwrap().is_empty(), "the captured window exposes its controls");
+        assert_eq!(shot["mime"], "image/png");
+        let bytes = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).expect("the capture decodes as PNG");
+        assert_eq!(shot["width"], image.width());
+        assert_eq!(shot["height"], image.height());
+        shot
+    }
+
     let _gpu = crate::gpu();
     let (mut h, c) = harness();
     // Initialise the harness's GPU renderer outside the screenshot deadline.
     h.render().expect("the test renderer draws");
 
-    let shot = ok(&mut h, &c, "ui.screenshot", json!({}));
-    assert_eq!(shot["mime"], "image/png");
+    let shot = capture(&mut h, &c, json!({}));
     let ppp = shot["pixels_per_point"].as_f64().unwrap();
     assert_eq!(shot["width"].as_f64().unwrap(), (1400.0 * ppp).round());
     assert_eq!(shot["height"].as_f64().unwrap(), (900.0 * ppp).round());
-    let png = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
-    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "whole-window capture is PNG");
 
-    let region = ok(&mut h, &c, "ui.screenshot", json!({ "region": [10, 20, 110, 70] }));
-    assert_eq!(region["mime"], "image/png");
+    let region = capture(&mut h, &c, json!({ "region": [10, 20, 110, 70] }));
     assert_eq!((region["width"].as_f64().unwrap(), region["height"].as_f64().unwrap()), ((100.0 * ppp).round(), (50.0 * ppp).round()));
-    let region_png = base64::engine::general_purpose::STANDARD.decode(region["base64"].as_str().unwrap()).unwrap();
-    assert!(region_png.starts_with(b"\x89PNG\r\n\x1a\n"), "region capture is PNG");
 
     let inverted = call(&mut h, &c, "ui.screenshot", json!({ "region": [5, 5, 1, 1] })).unwrap_err();
     assert!(inverted.contains("region must be"), "{inverted}");
