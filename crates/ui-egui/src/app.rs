@@ -259,6 +259,8 @@ impl PdfCraftApp {
             named_destinations: queue(&host, &wake, "pdfcraft-destinations"),
             #[cfg(not(target_arch = "wasm32"))]
             pending_destinations: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            destination_lookups: 0,
             pinned_jobs: queue(&host, &wake, "pdfcraft-pinned-folders"),
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
@@ -714,6 +716,19 @@ impl PdfCraftApp {
     /// `true` while any open document still waits for page renders (used by headless capture).
     pub fn render_pending(&self) -> bool {
         self.views.iter().any(|v| v.render_pending())
+    }
+
+    /// `true` while a named destination is still being looked up off the UI thread or its answer
+    /// waits to be shown, so a headless test can wait for it before checking where the view is.
+    pub fn named_destination_pending(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.named_destinations.counts() != craft::host::queue::QueueCounts::default()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
 
     /// `true` until the installed fonts have been found and catalogued, which the Format text

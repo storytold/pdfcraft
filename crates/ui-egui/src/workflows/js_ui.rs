@@ -115,9 +115,31 @@ impl PdfCraftApp {
                         self.open_print();
                     }
                 }
+                // A later move wins over a named destination this run is still looking up.
                 Request::GoToPage(p) => {
                     if let Some(i) = view {
+                        self.drop_pending_destination(id);
                         self.views[i].go_to_page(p);
+                    }
+                }
+                Request::GoToNamedDest(name) => {
+                    if let Some(i) = view {
+                        self.script_named_destination(i, name);
+                    }
+                }
+                Request::Scroll { page, x, y } => {
+                    if let Some(i) = view {
+                        self.drop_pending_destination(id);
+                        if let Some(doc) = self.session.get(id) {
+                            let (x, y) = (x as f32, y as f32);
+                            self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
+                        }
+                    }
+                }
+                Request::ViewHistory { forward } => {
+                    if let Some(i) = view {
+                        self.drop_pending_destination(id);
+                        self.views[i].view_history(forward);
                     }
                 }
                 Request::OpenDoc(path) => self.request_script_document(id, &path),
@@ -167,10 +189,13 @@ impl PdfCraftApp {
             && let Some((wi, widget)) = f.widgets.iter().enumerate().find(|(_, w)| !w.hidden && w.page.is_some())
         {
             let page = widget.page.unwrap_or(0);
+            let focus = crate::forms_ui::open_focus(f, wi);
             if self.views[i].page_screen_rect(page).is_none() {
+                // Like the moves above, this wins over a named destination still being looked up.
+                self.drop_pending_destination(id);
                 self.views[i].go_to_page(page);
             }
-            self.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(f, wi));
+            self.views[i].session.forms.focus = Some(focus);
         }
     }
 

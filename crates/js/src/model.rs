@@ -341,6 +341,20 @@ pub enum Request {
     Print,
     /// `this.pageNum = n` (0-based).
     GoToPage(usize),
+    /// `this.gotoNamedDest(cName)`: the named destination `name`, looked up as a link's is.
+    GoToNamedDest(String),
+    /// `this.scroll(nX, nY)`: the point (`x`, `y`) in user space of page `page` (0-based, the
+    /// page the script had shown), brought to the middle of the view.
+    Scroll {
+        page: usize,
+        x: f64,
+        y: f64,
+    },
+    /// `app.goBack()` (`forward` false) or `app.goForward()` (true): the previous or next view,
+    /// as View ▸ Page navigation goes.
+    ViewHistory {
+        forward: bool,
+    },
     LaunchUrl(String),
     /// `this.submitForm(url)`: never sent on PdfCraft's own.
     Submit(String),

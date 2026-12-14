@@ -409,6 +409,30 @@ fn document_requests_and_console() {
     );
 }
 
+/// A script navigates as a manual's buttons do (#8697): a named destination, a point on the page
+/// it has shown, and the previous and next view are requests to the viewer, in the order asked.
+#[test]
+fn navigation_methods_ask_the_viewer() {
+    let o = go(
+        "this.pageNum = 1; this.gotoNamedDest('PriceList'); this.scroll(10, 400); app.goBack(); app.goForward();",
+        &Event::field("Mouse Up", "menu", ""),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.requests,
+        [
+            Request::GoToPage(1),
+            Request::GoToNamedDest("PriceList".into()),
+            Request::Scroll { page: 1, x: 10.0, y: 400.0 },
+            Request::ViewHistory { forward: false },
+            Request::ViewHistory { forward: true },
+        ]
+    );
+    // A point that isn't one is refused, and nothing is asked.
+    let o = go("this.scroll('left', 0);", &Event::field("Mouse Up", "menu", ""));
+    assert!(o.error.is_some() && o.requests.is_empty(), "{o:?}");
+}
+
 /// Bytes of text a run handed back in its messages, console lines and requests.
 fn kept_bytes(o: &Outcome) -> usize {
     let req = |r: &Request| match r {
