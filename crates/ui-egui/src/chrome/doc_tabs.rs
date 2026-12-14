@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use craft::behavior::{EditEvent, IconId, SelectionChange, keyed};
+use craft::behavior::{EditEvent, Flow, IconId, SelectionChange, keyed};
 use craft::host::target::WindowState;
 use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
@@ -195,29 +195,25 @@ fn show_strip_row<'a>(
         // The strip stands on the row's line; a plain allocation starts at the row's top.
         let slot = egui::Rect::from_x_y_ranges(slot.x_range(), strip.response.response.rect.y_range());
         let all_show = strip.tab_rects.len() == item_count;
-        let after = match strip.tab_rects.last() {
-            Some((_, rect)) if all_show => Some(rect.right() + ui.spacing().item_spacing.x),
-            None => Some(strip.response.response.rect.left()),
-            _ => None,
+        let rtl = ui.layout().prefer_right_to_left();
+        // Reflect the input rectangles into left-to-right coordinates, then reflect the result back.
+        // This keeps the same room for the translated button on both sides of the title bar.
+        let flow = Flow::new(strip.response.response.rect, rtl);
+        let slot = flow.to_physical(slot);
+        let clip = flow.to_physical(ui.clip_rect());
+        let end = slot.right().min(clip.right().max(slot.left()));
+        let (room, align_end) = if all_show {
+            let start = flow.rect().left();
+            let after = strip.tab_rects.last().map_or(start, |(_, tab)| flow.to_physical(*tab).right() + ui.spacing().item_spacing.x);
+            let left = after.min(slot.left()).min(end - held).max(start);
+            (egui::Rect::from_min_max(egui::pos2(left, slot.top()), egui::pos2(slot.right().max(left + 400.0), slot.bottom())), false)
+        } else {
+            // Overflow pins Open to the visible end of the row while the tabs scroll.
+            (egui::Rect::from_min_max(egui::pos2(end - slot.width(), slot.top()), egui::pos2(end, slot.bottom())), true)
         };
-        let (room, layout) = match after {
-            Some(at) if !ui.layout().prefer_right_to_left() => {
-                let end = slot.right().min(ui.clip_rect().right().max(slot.left()));
-                let left = at.min(slot.left()).min(end - held).max(strip.response.response.rect.left());
-                (
-                    egui::Rect::from_min_max(egui::pos2(left, slot.top()), egui::pos2(slot.right().max(left + 400.0), slot.bottom())),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                )
-            }
-            _ => {
-                let end = slot.right().min(ui.clip_rect().right().max(slot.left()));
-                (
-                    egui::Rect::from_min_max(egui::pos2(end - slot.width(), slot.top()), egui::pos2(end, slot.bottom())),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                )
-            }
-        };
-        let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
+        let layout =
+            if rtl != align_end { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
+        let builder = egui::UiBuilder::new().max_rect(flow.to_physical(room)).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
             Button::command("file.open")
                 .label(crate::commands::control_label("file.open"))

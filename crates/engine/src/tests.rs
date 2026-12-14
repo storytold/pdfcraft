@@ -634,6 +634,28 @@ fn a_3d_model_needs_the_comments_permission_and_changes_the_comments() {
     assert_eq!(crate::history::scope_of(&edit), crate::history::Scope::Comments);
 }
 
+#[test]
+fn remove_bates_needs_modify_permission_and_re_inspects_content_only() {
+    let p = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Err(EditError::NotPermitted("changes to the document")));
+    let p = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Ok(()));
+    assert_eq!(crate::history::scope_of(&Edit::RemoveBates), crate::history::Scope::Content);
+}
+
+/// Converting spots changes the appearances of comments and form fields, so it needs the
+/// comments permission as well as the content one.
+#[test]
+fn converting_spots_needs_the_comments_permission() {
+    let edit = Edit::ConvertSpotsToProcess { inks: Vec::new() };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &both), Ok(()));
+    let neither = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &neither), Err(EditError::NotPermitted("changes to the document")));
+}
+
 pub(crate) fn page_texts(s: &Session, id: DocId) -> Vec<String> {
     let doc = s.get(id).unwrap();
     let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };
@@ -7382,15 +7404,15 @@ fn calculate_now_uses_calculation_order_and_bounds_recursion() {
     assert_eq!(field("qty"), ["11"]);
     assert_eq!(field("total"), ["12"]);
 
+    // A calculate script that calls calculateNow() itself (forms made in Acrobat do) joins the
+    // pass under way instead of starting another, so it neither recurses nor is refused.
     let recursive =
         Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("calculateNow(); event.value = 12;".into()) };
-    let refused = s.apply(id, recursive.clone()).unwrap_err();
-    assert!(refused.to_string().contains("calculateNow recursion limit exceeded"), "{refused:?}");
-    s.set_javascript(false);
     s.apply(id, recursive).unwrap();
-    s.set_javascript(true);
-    let error = s.run_javascript(id, "calculateNow();", None).unwrap_err();
-    assert!(error.to_string().contains("calculateNow recursion limit exceeded"), "{error:?}");
+    let out = s.run_javascript(id, "calculateNow(); console.println(getField('total').value);", None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.console, ["12"]);
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value, ["12"]);
     s.set_javascript(false);
     assert!(s.run_javascript(id, "calculateNow();", None).is_err());
     s.set_javascript(true);
@@ -13491,6 +13513,50 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+/// In a two-page XFA form a button's click script sees the bare `event` as another viewer
+/// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
+/// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`
+/// and `Blur`.
+#[test]
+fn xfa_scripts_see_the_field_event_name_type_and_page_count_in_event() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="first" layout="tb">
+  <field name="go" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Go</text></value></caption>
+   <event activity="click"><script contentType="application/x-javascript">log.rawValue = event.name + "|" + event.type + "|" + event.target.numPages + "|" + xfa.layout.pageCount();</script></event></field>
+  <field name="log" w="4in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="typed" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="change"><script contentType="application/x-javascript">changed.rawValue = event.name + "|" + event.type;</script></event>
+   <event activity="exit"><script contentType="application/x-javascript">left.rawValue = event.name + "|" + event.type;</script></event></field>
+  <field name="changed" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="left" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+ <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
+  <field name="later" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("events.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the form is laid out on two pages");
+    s.take_js_output(id);
+    let value = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_else(|| panic!("no field {n}"))
+    };
+    let o = s.run_javascript(id, "", Some("go")).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(value(&s, "log"), ["Mouse Up|Field|2|2"], "{o:?}");
+    s.apply(id, Edit::SetFieldValue { name: "typed".into(), value: FieldValue::Text("x".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert_eq!(value(&s, "changed"), ["Keystroke|Field"], "{out:?}");
+    assert_eq!(value(&s, "left"), ["Blur|Field"], "{out:?}");
+}
+
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
 /// it: only a field the script gives the page call's result is numbered by the layout.
 #[test]
@@ -15458,6 +15524,73 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
         assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform(matrix) }).is_err());
         assert_eq!(s.get(id).unwrap().bytes, before);
     }
+}
+
+/// Table 22, bit 4 (modify) withheld while forms may be filled in: the console's script may
+/// set values, but not make a field read-only, required or hidden, which the property editor
+/// refuses too; optimizing (a rewrite that removes data) is refused; bookmarks from the
+/// structure copy the headings' text out, so they need copying (bit 5) as the text-style
+/// bookmarks do.
+#[test]
+fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing() {
+    let encrypt = |bytes: Vec<u8>, permissions: i32| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let refused = Err(EditError::NotPermitted("changes to the document"));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
+    assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
+    assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
+    // Not only the flags: installing a script or naming a field changes the form as well.
+    assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
+    assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
+    s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
+    assert_eq!(s.optimize_job(id, &optimize::Settings::default(), &[]).map(|_| ()), refused);
+
+    let id = s.open("tagged.pdf", None, encrypt(tagged_headings_fixture(), -1 ^ 0b1_0000), None).unwrap();
+    assert_eq!(s.apply(id, Edit::BookmarksFromStructure), Err(EditError::NotPermitted("copying text and images")));
+    assert!(s.get(id).unwrap().info.outline.is_empty());
+}
+
+/// Exporting comments or form data (an XFA form's datasets whole, as XML or XDP) copies them out
+/// of the document: one whose security settings withhold copying (Table 22, bit 5) refuses it,
+/// as the text exports do, and the owner password lifts it.
+#[test]
+fn xfa_data_export_needs_copying_permission() {
+    let data = "<form><page1><country>JP</country></page1></form>";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fields_template(data)))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("fields.pdf", None, bytes.clone(), None).unwrap();
+    assert!(s.get(id).unwrap().info.xfa.is_some() && !s.get(id).unwrap().allows_copying());
+    for format in [DataFormat::Xml, DataFormat::Xdp, DataFormat::Xfdf, DataFormat::Fdf] {
+        assert_eq!(s.export_data(id, format, false, true).map(|_| ()), Err(EditError::NotPermitted("copying text and images")));
+    }
+    let oid = s.open("fields.pdf", None, bytes, Some("owner")).unwrap();
+    let xml = String::from_utf8(s.export_data(oid, DataFormat::Xml, false, true).unwrap()).unwrap();
+    assert!(xml.contains("<country>JP</country>"), "{xml}");
 }
 
 /// A PDF used as a watermark or background has a page copied into the document: one whose
