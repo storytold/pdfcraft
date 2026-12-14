@@ -726,7 +726,7 @@ fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_bac
         let bytes = if encrypted { encrypted_fixture() } else { fixture(2) };
         let file = TempFile::new("background-command", "pdf", &bytes);
         let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
-        rig.h.state_mut().reopen_path(&file.path(), destination, false);
+        rig.h.state_mut().reopen_path(&file.path(), destination, false, None);
         if join_prompt {
             rig.release();
             assert!(rig.password_dialog());
@@ -736,11 +736,11 @@ fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_bac
             rig.h.state_mut().open_path_then(&ctx, &file.path(), command);
         } else {
             let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
-            rig.h.state_mut().reopen_path(&file.path(), destination, false);
+            rig.h.state_mut().reopen_path(&file.path(), destination, false, None);
         }
         if restore_again {
             let destination = pdfcraft_render::RemoteDestination::Page { page: 0, view: pdfcraft_render::DestView::Top };
-            rig.h.state_mut().reopen_path(&file.path(), destination, false);
+            rig.h.state_mut().reopen_path(&file.path(), destination, false, None);
         }
         if !join_prompt {
             rig.release();

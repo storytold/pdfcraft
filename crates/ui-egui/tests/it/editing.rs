@@ -863,6 +863,47 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
 }
 
 #[test]
+fn the_last_session_restores_groups_as_their_member_files_reopen() {
+    use pdfcraft_ui_egui::TabGroupColor;
+    let dir = TempPdfs::new("tab-groups");
+    let files = [dir.file("one.pdf", 1), dir.file("two.pdf", 1), dir.file("three.pdf", 1), dir.file("four.pdf", 1)];
+    let opened = files.clone();
+    let mut h = session_harness(move |app| {
+        for path in &opened {
+            app.open_path(path);
+        }
+    });
+    support::wait_until(&mut h, "open session documents", |app| app.views.len() == 4);
+    let app = h.state_mut();
+    let a = app.create_tab_group("Research".into(), TabGroupColor::Red);
+    let b = app.create_tab_group("Research".into(), TabGroupColor::Cyan);
+    app.add_tab_to_group(0, a);
+    app.add_tab_to_group(1, a);
+    app.add_tab_to_group(2, b);
+    app.toggle_group_collapsed(a);
+    app.active = Some(3);
+    let settings = app.settings_snapshot();
+    let mut h = session_harness(move |app| {
+        app.apply_settings(&settings);
+        app.reopen_last_files(&[]);
+    });
+    support::wait_until(&mut h, "restore group members", |app| app.views.len() == 4);
+    let app = h.state();
+    assert_eq!(open_paths(app), files);
+    let first = app.group_for_tab(0).expect("the first group reopens");
+    let other = app.group_for_tab(2).expect("the second group reopens");
+    assert_eq!(first.title, "Research");
+    assert_eq!(first.color, TabGroupColor::Red);
+    assert!(first.collapsed);
+    assert_eq!(app.views[1].group, Some(first.id));
+    assert_ne!(other.id, first.id, "groups with the same title remain distinct");
+    assert_eq!(other.color, TabGroupColor::Cyan);
+    assert!(!other.collapsed);
+    assert!(app.group_for_tab(3).is_none());
+    assert_eq!(app.active, Some(3), "the ungrouped file remains in front");
+}
+
+#[test]
 fn quitting_with_unsaved_changes_still_remembers_every_file() {
     let dir = TempPdfs::new("quit");
     let files = [dir.file("a.pdf", 1), dir.file("b.pdf", 1)];

@@ -40,10 +40,12 @@ macro_rules! mcp_usage {
 pdfcraft-cli mcp    [--root DIR] [--compact] [--automation-read-root DIR] [--automation-write-root DIR]
                     [--headless] [--when-closed launch|headless|error]
                                                            MCP server on stdin/stdout (opt-in)
-                                                           while AI agents may use PdfCraft (ArtCraft Launcher › Settings ›
-                                                           AI agents), the ui_* tools drive the open window, found without a
-                                                           port or token; --headless never looks for it; --when-closed
-                                                           overrides what a closed app does (Preferences › AI Integrations)
+                                                           while agents may use PdfCraft (Preferences › AI Integrations ›
+                                                           Let AI agents use this window; with the suite's AI-MCP flag,
+                                                           ArtCraft Launcher › Settings › AI agents), the ui_* tools drive
+                                                           the open window, found without a port or token; --headless never
+                                                           looks for it; --when-closed overrides what a closed app does
+                                                           (Preferences › AI Integrations)
                                                            --compact lists a core set of tools plus tool_search and tool_call
                                                            --automation-read-root / --automation-write-root confine the files the
                                                            agent's tools read (open, combine, import, fonts, certificates…) and
