@@ -9,8 +9,21 @@ use craft_prc::{Matrix, PrcFile, Rgba, Tessellation, TriangleMesh};
 pub const MAX_ASSEMBLED_TRIANGLES: usize = 1 << 24;
 
 /// The most positions, normals and texture coordinates [`assemble`] copies, over every placement.
-/// The points of the wires it decodes count too: nothing draws them, but they are held.
+/// The points of the wires it decodes count too, with their polylines and every tessellation's
+/// slot: nothing draws them, but they are held.
 pub const MAX_ASSEMBLED_VERTICES: usize = 1 << 24;
+
+/// What one point of a wire or entry of a mesh weighs, in bytes: the unit of
+/// [`MAX_ASSEMBLED_VERTICES`].
+const VERTEX_BYTES: usize = std::mem::size_of::<[f64; 3]>();
+
+/// What a tessellation's slot in its file structure's list costs, in vertex entries, whether it
+/// is a mesh, a wire, a markup or a compressed mesh.
+const SLOT_VERTICES: usize = std::mem::size_of::<Tessellation>().div_ceil(VERTEX_BYTES);
+
+/// What a wire's polyline costs on top of its points, in vertex entries: its `Vec` header, which
+/// an empty polyline still holds.
+const POLYLINE_VERTICES: usize = std::mem::size_of::<Vec<[f64; 3]>>().div_ceil(VERTEX_BYTES);
 
 /// A triangle mesh in world coordinates with the colours it draws in.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -75,8 +88,8 @@ pub fn assemble(prc: &PrcFile) -> Result<Vec<WorldMesh>, RenderError> {
 }
 
 /// Each file structure's tessellations, decoded one structure at a time and charged to `budget`
-/// as they are, so decoding stops at the structure that passes a ceiling. A wire is charged for
-/// its points.
+/// as they are, so decoding stops at the structure that passes a ceiling. Every tessellation is
+/// charged for its slot, and a wire for its polylines' headers and points.
 pub(crate) fn decode(
     structures: impl IntoIterator<Item = Result<Vec<Tessellation>, craft_prc::PrcError>>,
     mut budget: Budget,
@@ -85,10 +98,15 @@ pub(crate) fn decode(
     for tessellations in structures {
         let tessellations = tessellations?;
         for tessellation in &tessellations {
+            // Every tessellation holds its slot, whatever it is, even a markup that carries nothing.
+            budget.spend_vertices([SLOT_VERTICES])?;
             match tessellation {
                 Tessellation::Mesh(mesh) => budget.spend(mesh)?,
-                // Nothing draws a wire, but its points stay in memory until the placements are read.
-                Tessellation::Wire(polylines) => budget.spend_vertices(polylines.iter().map(Vec::len))?,
+                // Nothing draws a wire, but its polylines stay in memory until the placements are
+                // read: each one for its header, empty or not, and for its points.
+                Tessellation::Wire(polylines) => {
+                    budget.spend_vertices(polylines.iter().map(|polyline| POLYLINE_VERTICES.saturating_add(polyline.len())))?;
+                }
                 // Markups and compressed meshes that were not rebuilt carry no arrays.
                 _ => {}
             }

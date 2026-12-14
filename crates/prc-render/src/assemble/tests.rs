@@ -126,15 +126,34 @@ fn decoding_stops_at_the_structure_that_passes_the_ceiling() {
     assert_eq!(pulled.get(), 2, "the third structure is never decoded");
 }
 
-#[test]
-fn the_points_of_a_wire_count_towards_the_vertex_ceiling() {
+/// `decode` fed `per_structure` for each of three structures, with room for one structure and
+/// less than a second: the second must fail, and the third must never be pulled.
+fn assert_stops_at_the_second(per_structure: impl Fn() -> Vec<Tessellation>, one_structure: usize) {
     let pulled = std::cell::Cell::new(0);
     let structures = std::iter::repeat_with(|| {
         pulled.set(pulled.get() + 1);
-        Ok(vec![Tessellation::Wire(vec![vec![[0.0; 3]; 2], vec![[0.0; 3]; 1]]), Tessellation::Markup])
+        Ok(per_structure())
     })
     .take(3);
-    let nearly_full = Budget { triangles: 0, vertices: MAX_ASSEMBLED_VERTICES - 4 };
-    assert_eq!(decode(structures, nearly_full).err(), Some(RenderError::TooManyVertices));
+    let room_for_one = Budget { triangles: 0, vertices: MAX_ASSEMBLED_VERTICES - one_structure - 1 };
+    assert_eq!(decode(structures, room_for_one).err(), Some(RenderError::TooManyVertices));
     assert_eq!(pulled.get(), 2, "the third structure is never decoded");
+}
+
+#[test]
+fn the_points_of_a_wire_count_towards_the_vertex_ceiling() {
+    let wire = || vec![Tessellation::Wire(vec![vec![[0.0; 3]; 2], vec![[0.0; 3]; 1]]), Tessellation::Markup];
+    assert_stops_at_the_second(wire, 2 * SLOT_VERTICES + 2 * POLYLINE_VERTICES + 3);
+}
+
+#[test]
+fn empty_polylines_count_towards_the_vertex_ceiling() {
+    let wire = || vec![Tessellation::Wire(vec![Vec::new(); 1000])];
+    assert_stops_at_the_second(wire, SLOT_VERTICES + 1000 * POLYLINE_VERTICES);
+}
+
+#[test]
+fn markups_count_towards_the_vertex_ceiling() {
+    let markups = || vec![Tessellation::Markup; 1000];
+    assert_stops_at_the_second(markups, 1000 * SLOT_VERTICES);
 }
