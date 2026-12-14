@@ -78,7 +78,7 @@ fn is_indic_vowel_modifier(c: char) -> bool {
         | '\u{0A01}'..='\u{0A03}' | '\u{0A70}'..='\u{0A71}' // Gurmukhi (including tippi, addak)
         | '\u{0A81}'..='\u{0A83}' // Gujarati
         | '\u{0B01}'..='\u{0B03}' // Oriya
-        | '\u{0B82}'..='\u{0B83}' // Tamil
+        | '\u{0B82}' // Tamil (anusvara; U+0B83 aytham is a standalone letter)
         | '\u{0C00}'..='\u{0C04}' // Telugu
         | '\u{0C80}'..='\u{0C83}' // Kannada
         | '\u{0D00}'..='\u{0D03}' // Malayalam
@@ -329,5 +329,13 @@ mod tests {
         let kn_visual = "\u{0BC6}\u{0C95}\u{0CBC}";
         assert_eq!(to_logical(kn_visual), kn_logical);
         assert_eq!(to_visual(kn_logical), kn_visual);
+    }
+
+    #[test]
+    fn tamil_aytham_stays_in_place_after_its_syllable() {
+        let logical = "\u{0BB5}\u{0BC6}\u{0B83}\u{0B95}\u{0BBE}\u{0BAE}\u{0BC8}";
+        let visual = "\u{0BC6}\u{0BB5}\u{0B83}\u{0B95}\u{0BBE}\u{0BC8}\u{0BAE}";
+        assert_eq!(to_visual(logical), visual);
+        assert_eq!(to_logical(visual), logical);
     }
 }
