@@ -1,7 +1,7 @@
 use craft::behavior::{IconId, Selection};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{
-    Bind, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked,
+    Bind, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger, clicked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -9,7 +9,7 @@ use craft::ui::list::{ListRow, RowInk, ThumbAspect};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
-use craft::ui::sections::{HeaderAction, Panel, Section};
+use craft::ui::sections::{HeaderAction, HeaderStrength, Panel, Section};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
 
 use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
@@ -33,7 +33,8 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
     let item = |command: &str| items().find(|i| i.command == command);
     let mut run = None;
     let mut tool = None;
-    Panel::new(tl!(g.label).to_string()).show(ui, |ui, _| {
+    // The dock already insets its body. Keep that gutter and give the sections their own vertical gap.
+    Stack::new().label(tl!(g.label).to_string()).fill().pad(Pad::Tight).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
         // Several objects selected: how many, and how to move them. Acrobat's panel has no idle hint.
         let count =
             app.active_ids().filter(|_| app.quick_tool == crate::QuickTool::EditText).map_or(0, |(i, _)| app.views[i].session.objects.count());
@@ -42,12 +43,9 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             Text::new(tl!("Drag the selection to move it. Esc clears the selection.").to_string()).show(ui);
         }
         // Format text at the top while text is selected or being added.
-        let formatting = format_section(app, ui);
+        format_section(app, ui);
 
-        // The first section under the header needs no rule above it: the header already ends there.
-        let modify = Section::fixed(tl!("Modify page").to_string());
-        let modify = if formatting { modify } else { modify.quiet_header() };
-        modify.show(ui, |ui, _| {
+        Section::fixed(tl!("Modify page").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 for i in EDIT_PAGE_BUTTONS.iter().filter_map(|c| item(c)) {
                     // Enabled as the command itself is: a document that forbids page assembly refuses these.
@@ -67,7 +65,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             }
         });
 
-        Section::fixed(tl!("Add content").to_string()).show(ui, |ui, _| {
+        Section::fixed(tl!("Add content").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             let content: Vec<_> = g
                 .sections
                 .iter()
@@ -95,7 +93,7 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             }
         });
 
-        Section::fixed(tl!("Other options").to_string()).show(ui, |ui, _| {
+        Section::fixed(tl!("Other options").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
             for other in EDIT_OTHER_TOOLS.iter().filter_map(|id| catalog::group(id)) {
                 if clicked(&tool_row(ui, other.icon, tl!(other.label), other.availability, false)) {
                     tool = Some(other.id);
@@ -277,8 +275,7 @@ fn centred_text(cx: &craft::ui::primitives::ContentPainterCx<'_>, at: egui::Pos2
 
 /// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
 /// new text gets.
-/// Whether it showed anything.
-fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
+fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     use crate::format_text_ui::{Target, panel};
     let page_fonts = |app: &PdfCraftApp, view: usize, page: usize, include_choice_only: bool| -> Vec<(String, String)> {
         app.views
@@ -300,7 +297,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let fmt = ed.selection_formatting(&sources);
         ed.sync_selection_look(&fmt);
         panel(app, ui, i, Target::Paragraph(Box::new(ed)), Some(&fmt), &sources);
-        return true;
+        return;
     }
     // Typing added text: the box's formatting, and alignment for the lines a selection touches.
     if let Some(i) = app.active_ids().map(|(i, _)| i)
@@ -311,7 +308,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         }
         let sources = page_fonts(app, i, draft.page, false);
         panel(app, ui, i, Target::Draft(Box::new(draft)), None, &sources);
-        return true;
+        return;
     }
     let image = app.active_ids().and_then(|(i, id)| {
         let (page, index) = app.views.get(i)?.session.content.selected?;
@@ -329,7 +326,7 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
             Some(crate::content_ui::ImageAction::Replace) => app.replace_image_dialog(page, index),
             None => {}
         }
-        return true;
+        return;
     }
     let selected = app.active_ids().and_then(|(i, id)| {
         let (page, index) = app.views.get(i)?.session.content.selected?;
@@ -344,7 +341,6 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         Some((i, page, index, text)) => {
             let sources = page_fonts(app, i, page, false);
             panel(app, ui, i, Target::Added { page, index, text }, None, &sources);
-            true
         }
         None if app.quick_tool == crate::QuickTool::AddText => {
             crate::content_ui::hint(ui);
@@ -358,9 +354,8 @@ fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
                 None => (0, Vec::new()),
             };
             panel(app, ui, view, Target::Armed(armed), None, &sources);
-            true
         }
-        None => false,
+        None => {}
     }
 }
 

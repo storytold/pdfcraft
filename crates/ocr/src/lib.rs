@@ -20,7 +20,11 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod addon_manifest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod addons;
 pub mod confidence;
+pub mod languages;
 pub mod merge;
 mod ocrs;
 mod pitch;
@@ -32,7 +36,8 @@ mod tiles;
 pub use confidence::{ConfidenceBand, band_for, is_suspect, low_confidence};
 pub use merge::{MergeStrategy, StrategyOutcome, mean_confidence, recognize_with_strategy, rover_merge};
 pub use ocrs::{
-    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256,
+    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, LANGUAGES, MODEL_PAIRS, Models, Ocr, OcrsRecognizer, RECOGNITION_MODEL,
+    RECOGNITION_MODEL_SHA256,
 };
 
 pub use pdfcraft_fonts::TextPlan;
