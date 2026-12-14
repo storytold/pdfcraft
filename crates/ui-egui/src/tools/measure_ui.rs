@@ -746,10 +746,11 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             if !listing.measurements.is_empty() {
                 let source = MeasurementRows(listing.measurements.len());
                 let mut selection = Selection::default();
-                let out = List::new(tl!("Saved measurements")).select(SelectMode::Single).selection(Bind::bound(&mut selection)).show_items(
-                    ui,
-                    &source,
-                    &mut |&at, icx| {
+                let out = List::new(tl!("Saved measurements"))
+                    .select(SelectMode::Single)
+                    .natural_height(true)
+                    .selection(Bind::bound(&mut selection))
+                    .show_items(ui, &source, &mut |&at, icx| {
                         let text = listing
                             .measurements
                             .get(at)
@@ -761,8 +762,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             })
                             .unwrap_or_default();
                         ListRow::new(text).striped(icx.at % 2 == 1)
-                    },
-                );
+                    });
                 // Only the pass's own pick selects; a drained event list is empty on a second pass.
                 if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
                     && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
