@@ -839,6 +839,18 @@ fn quoted_empty_csv_value_clears_a_field() {
 }
 
 #[test]
+fn empty_value_of_a_one_field_form_round_trips_through_csv() {
+    let mut src = one_field();
+    set_value(&mut src, "Name", &FieldValue::Text(String::new())).unwrap();
+    let csv = export_data(&src, Format::Csv);
+    let mut dst = one_field();
+    set_value(&mut dst, "Name", &FieldValue::Text("Ada".into())).unwrap();
+    let report = import(&mut dst, csv.as_bytes()).unwrap_or_else(|e| panic!("{csv:?} -> {e:?}"));
+    assert_eq!(report.fields, 1, "{csv:?}");
+    assert!(values(&dst)[0].1.is_empty(), "{csv:?}");
+}
+
+#[test]
 fn multi_select_lists_round_trip_through_xml_csv_and_text() {
     let src = filled();
     for format in [Format::Xml, Format::Csv, Format::Txt] {
@@ -1931,6 +1943,28 @@ fn a_same_named_comment_import_never_replaces_a_form_widget() {
     let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (w1) /Page 0 /Rect [0 0 1 1] /FT /Tx /T (Name) /V (forged) >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
     assert_eq!(import(&mut doc, fdf).unwrap().comments, 1);
     assert_eq!(doc.get(widget), before, "the widget was overwritten by an imported comment");
+}
+
+/// An FDF comment's /A and /AA (page-open JavaScript, Launch) are not copied into the document.
+#[test]
+fn fdf_comment_actions_are_not_imported() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /Contents (hi) /A << /S /Launch /F (calc.exe) >> /AA << /PO << /S /JavaScript /JS (app.alert) >> >> >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let mut doc = blank();
+    let report = import(&mut doc, fdf).unwrap();
+    assert_eq!(report.comments, 1);
+    assert_eq!(report.actions_dropped, vec!["t1".to_string()], "one comment, named once for both its /A and /AA");
+    assert!(report.skipped.is_empty(), "a dropped action is not a missing appearance: {:?}", report.skipped);
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let note = doc
+        .resolve(page.dict.get(b"Annots").unwrap())
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a.as_ref().and_then(|r| doc.get(r).as_dict().cloned()))
+        .find(|d| d.name(b"Subtype") == Some(b"Text".as_slice()))
+        .unwrap();
+    assert!(note.get(b"A").is_none() && note.get(b"AA").is_none(), "an action was imported: {note:?}");
+    assert!(note.get(b"Contents").is_some());
 }
 
 #[test]

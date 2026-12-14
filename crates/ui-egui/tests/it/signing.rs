@@ -206,6 +206,12 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     }
     h.run_steps(2);
     h.get_by_label("Signature validity is UNKNOWN:");
+    // An unknown signer can be inspected before deciding whether to trust it.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show certificate…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
     // Seed a find so the trust path proves it invalidates the view: trust rebuilds
     // the display copy, and the next frame must draw from it without any zoom change.
     let mut find = pdfcraft_ui_egui::canvas::Find::default();
@@ -241,6 +247,17 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     h.get_by_label("OK").click();
     h.run_steps(2);
     assert!(h.state().dialogs.open_dialogs().is_empty());
+    assert!(h.state().cert_viewer.is_none(), "OK dismisses the viewer");
+    // Show certificate opens the viewer every time, not only the first (#9187).
+    for _ in 0..2 {
+        h.get_by_label("Show certificate…").click();
+        h.run_steps(3);
+        assert!(h.state().cert_viewer.is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state().cert_viewer.is_none());
+    }
 }
 
 fn verify_signed_snapshot_reuse(h: &mut Harness<'static, PdfCraftApp>) {
