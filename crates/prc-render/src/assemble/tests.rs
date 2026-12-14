@@ -161,6 +161,19 @@ fn empty_polylines_count_towards_the_vertex_ceiling() {
 }
 
 #[test]
+fn the_colours_of_a_wire_count_towards_the_vertex_ceiling() {
+    // One polyline of 600 points and its 600 colours, which weigh what 100 points do. The points
+    // always cost more than their colours, so this checks the exact cost of one structure.
+    let cost = SLOT_VERTICES + 2 * POLYLINE_VERTICES + 600 + 100;
+    let with_room = |room: usize| {
+        let structure = vec![wire(vec![vec![[0.0; 3]; 600]], vec![vec![[0; 4]; 600]])];
+        decode([Ok(structure)], Budget { triangles: 0, vertices: MAX_ASSEMBLED_VERTICES - room })
+    };
+    assert!(with_room(cost).is_ok());
+    assert_eq!(with_room(cost - 1).err(), Some(RenderError::TooManyVertices));
+}
+
+#[test]
 fn markups_count_towards_the_vertex_ceiling() {
     let markups = || vec![Tessellation::Markup; 1000];
     assert_stops_at_the_second(markups, 1000 * SLOT_VERTICES);

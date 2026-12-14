@@ -22,8 +22,11 @@ const VERTEX_BYTES: usize = std::mem::size_of::<[f64; 3]>();
 const SLOT_VERTICES: usize = std::mem::size_of::<Tessellation>().div_ceil(VERTEX_BYTES);
 
 /// What a wire's polyline costs on top of its points, in vertex entries: its `Vec` header, which
-/// an empty polyline still holds.
+/// an empty polyline still holds. A run of colours costs the same on top of its colours.
 const POLYLINE_VERTICES: usize = std::mem::size_of::<Vec<[f64; 3]>>().div_ceil(VERTEX_BYTES);
+
+/// How many of a wire's point colours weigh what one vertex entry does.
+const COLOURS_PER_VERTEX: usize = VERTEX_BYTES / std::mem::size_of::<[u8; 4]>();
 
 /// A triangle mesh in world coordinates with the colours it draws in.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -89,7 +92,7 @@ pub fn assemble(prc: &PrcFile) -> Result<Vec<WorldMesh>, RenderError> {
 
 /// Each file structure's tessellations, decoded one structure at a time and charged to `budget`
 /// as they are, so decoding stops at the structure that passes a ceiling. Every tessellation is
-/// charged for its slot, and a wire for its polylines' headers and points.
+/// charged for its slot, and a wire for its polylines' headers and points and for its colours.
 pub(crate) fn decode(
     structures: impl IntoIterator<Item = Result<Vec<Tessellation>, craft_prc::PrcError>>,
     mut budget: Budget,
@@ -103,9 +106,11 @@ pub(crate) fn decode(
             match tessellation {
                 Tessellation::Mesh(mesh) => budget.spend(mesh)?,
                 // Nothing draws a wire, but its polylines stay in memory until the placements are
-                // read: each one for its header, empty or not, and for its points.
+                // read: each one for its header, empty or not, and for its points. Its colours
+                // stay with them, a run for each polyline.
                 Tessellation::Wire(wire) => {
                     budget.spend_vertices(wire.polylines.iter().map(|polyline| POLYLINE_VERTICES.saturating_add(polyline.len())))?;
+                    budget.spend_vertices(wire.colours.iter().map(|run| POLYLINE_VERTICES.saturating_add(run.len().div_ceil(COLOURS_PER_VERTEX))))?;
                 }
                 // Markups and compressed meshes that were not rebuilt carry no arrays.
                 _ => {}
