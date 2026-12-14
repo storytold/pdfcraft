@@ -242,3 +242,38 @@ fn a_scroll_a_second_finger_joins_does_not_glide() {
     let drift = moved_over(&mut h, 20);
     assert!(drift.abs() < 0.5, "no glide after two fingers: drifted {drift}");
 }
+
+/// A key during a glide stops it, though the tool never takes it (a key no command has, like the presenter's page keys
+/// taken before the tool's).
+#[test]
+fn a_key_stops_a_glide() {
+    let mut h = harness("on");
+    let at = on_text(&h);
+    flick_up(&mut h, at);
+    assert!(moved_over(&mut h, 3) > 10.0, "gliding");
+    h.key_press(egui::Key::F20);
+    h.run_steps(1);
+    let drift = moved_over(&mut h, 20);
+    assert!(drift.abs() < 0.5, "a key stops the glide: drifted {drift}");
+}
+
+/// A second finger that touches and lifts during a scroll without the first one moving still makes it a pinch: the
+/// lift right after doesn't glide.
+#[test]
+fn a_second_finger_tapping_during_a_scroll_stops_the_glide() {
+    let mut h = harness("on");
+    let a = h.state().views[0].viewport_rect().center();
+    finger_down(&mut h, a);
+    let mut p = a;
+    for _ in 0..6 {
+        p.y -= 40.0;
+        finger_to(&mut h, p);
+    }
+    let q = p + egui::vec2(200.0, 0.0);
+    one_frame(&mut h, [finger(2, TouchPhase::Start, q)]);
+    one_frame(&mut h, [finger(2, TouchPhase::End, q)]);
+    finger_up(&mut h, p);
+    h.run_steps(2);
+    let drift = moved_over(&mut h, 20);
+    assert!(drift.abs() < 0.5, "no glide after a second finger: drifted {drift}");
+}

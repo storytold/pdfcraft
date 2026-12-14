@@ -29,12 +29,19 @@ pub(crate) struct TouchInput {
     pub(crate) fingers: bool,
     /// A flick may glide on: Animation effects are on.
     pub(crate) glide: bool,
+    /// A pointer button or a key went down this pass, wherever it went.
+    pub(crate) pressed: bool,
 }
 
 impl TouchInput {
     /// The pass's pointer from the runtime's `kind` and its two-finger gesture, with the glide allowed when `glide`.
     pub(crate) fn of(kind: PointerKind, two_fingers: bool, glide: bool) -> Self {
-        Self { finger: kind == PointerKind::Touch, fingers: two_fingers, glide }
+        Self { finger: kind == PointerKind::Touch, fingers: two_fingers, glide, pressed: false }
+    }
+
+    /// The same pass, with a press or a key down in it when `pressed`.
+    pub(crate) fn pressed(self, pressed: bool) -> Self {
+        Self { pressed, ..self }
     }
 }
 
@@ -113,6 +120,15 @@ impl<'a> TouchSelect<'a> {
 impl CanvasTool for TouchSelect<'_> {
     fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
         self.inner.each_pass(cx);
+        // A press the page's parts take (a form field) or a key taken before the tool's (the presenter's) never
+        // reaches `press` or `key`: it stops the glide here.
+        if self.input.pressed {
+            self.touch.stop_glide();
+        }
+        // A second finger that comes down and lifts without the pointer moving gets no `drag`: noted every pass.
+        if let Some(Gesture::Scrolling { pinched, .. }) = &mut self.touch.gesture {
+            *pinched |= self.input.fingers;
+        }
         match self.touch.gesture {
             // Held long enough: the press selects the word under it, as a double press does, and a drag extends it.
             Some(Gesture::Held { press }) if cx.time - press.time >= LONG_PRESS => {

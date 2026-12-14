@@ -1377,7 +1377,9 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         }
         let button_held = ui.input(|i| i.pointer.any_down());
         let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
-        let touch = touch_select::TouchInput::of(pointer.kind, pointer.multi_touch.is_some(), cx.tools.touch.glide);
+        // A press or a key anywhere this pass (a form field's, the presenter's) stops a finger's glide.
+        let pressed = ui.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        let touch = touch_select::TouchInput::of(pointer.kind, pointer.multi_touch.is_some(), cx.tools.touch.glide).pressed(pressed);
         let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, touch, ..cx.tools };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
