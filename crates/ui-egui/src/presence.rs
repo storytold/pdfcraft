@@ -292,10 +292,13 @@ impl PresenceView {
 /// connection's state, and the local reader's restriction when there is one.
 ///
 /// Draws nothing at all in a single-user document; the Comments panel keeps the height and the
-/// layout it had.
-pub fn participants_row(ui: &mut Ui, presence: &PresenceView) {
-    let Some(me) = presence.me() else { return };
+/// layout it had. A peer's row is a focusable list item: clicking it, or Enter/Space while it has
+/// focus, answers that peer's page for the caller to show (increment 1.42). The local row is a
+/// plain item — there is nowhere to jump for yourself.
+pub fn participants_row(ui: &mut Ui, presence: &PresenceView) -> Option<usize> {
+    let me = presence.me()?;
     let heading = crate::i18n::t("Participants");
+    let mut jump = None;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new(heading).strong());
@@ -309,30 +312,59 @@ pub fn participants_row(ui: &mut Ui, presence: &PresenceView) {
     });
     ui.scope_builder(UiBuilder::new().id_salt("presence-participants").accessibility_role(A11yRole::List).accessibility_label(heading), |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        // A participant row is one control, not selectable text: otherwise a click on the name
+        // lands on the label's own click sense instead of the row.
+        ui.style_mut().interaction.selectable_labels = false;
         participant(ui, &me.id, &me.name, me.role, me.page, true);
         for peer in presence.peers() {
-            participant(ui, &peer.id, &peer.name, peer.role, peer.page, false);
+            if let Some(page) = participant(ui, &peer.id, &peer.name, peer.role, peer.page, false) {
+                jump = jump.or(Some(page));
+            }
         }
     });
     ui.add_space(4.0);
     ui.separator();
+    jump
 }
 
 /// One person's row: a colour dot, a name, their role and page. The row is a list item named by
-/// the person, so a screen reader can announce the list and each participant.
-fn participant(ui: &mut Ui, id: &str, name: &str, role: Role, page: usize, me: bool) {
-    ui.scope_builder(UiBuilder::new().id_salt(("presence-participant", id)).accessibility_role(A11yRole::ListItem).accessibility_label(name), |ui| {
-        ui.horizontal(|ui| {
-            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-            ui.painter().circle_filled(dot.center(), 4.0, craft_ui::presence::colour_for(id));
-            ui.label(RichText::new(name).strong());
-            if me {
-                ui.label(RichText::new(crate::i18n::t("(you)")).weak());
-            }
-            ui.label(RichText::new(role.label()).weak());
-            ui.label(RichText::new(page_label(page)).weak());
-        });
-    });
+/// the person, so a screen reader can announce the list and each participant. A peer's row also
+/// senses clicks (and is focusable, so Tab reaches it and Enter or Space activates it); it answers
+/// its page when activated. The local row is not interactive.
+fn participant(ui: &mut Ui, id: &str, name: &str, role: Role, page: usize, me: bool) -> Option<usize> {
+    let mut builder = UiBuilder::new().id_salt(("presence-participant", id)).accessibility_role(A11yRole::ListItem).accessibility_label(name);
+    if !me {
+        builder = builder.sense(Sense::click());
+    }
+    let background = (!me).then(|| ui.painter().add(egui::Shape::Noop));
+    let response = ui
+        .scope_builder(builder, |ui| {
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.0, craft_ui::presence::colour_for(id));
+                ui.label(RichText::new(name).strong());
+                if me {
+                    ui.label(RichText::new(crate::i18n::t("(you)")).weak());
+                }
+                ui.label(RichText::new(role.label()).weak());
+                ui.label(RichText::new(page_label(page)).weak());
+            });
+        })
+        .response;
+    response.widget_info(|| egui::WidgetInfo::labeled(A11yRole::ListItem, true, name.to_owned()));
+    if me {
+        return None;
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if let Some(background) = background
+        && (response.hovered() || response.has_focus())
+    {
+        let fill = if response.has_focus() { ui.visuals().selection.bg_fill.gamma_multiply(0.35) } else { ui.visuals().widgets.hovered.bg_fill };
+        ui.painter().set(background, egui::Shape::rect_filled(response.rect.expand(2.0), 3.0, fill));
+    }
+    response.clicked().then_some(page)
 }
 
 /// "Page 7" for a 0-based page index.
@@ -499,7 +531,12 @@ mod tests {
 
     #[test]
     fn single_user_draws_no_presence_ui() {
-        let mut h = Harness::new_ui_state(|ui, view: &mut PresenceView| participants_row(ui, view), PresenceView::single());
+        let mut h = Harness::new_ui_state(
+            |ui, view: &mut PresenceView| {
+                let _ = participants_row(ui, view);
+            },
+            PresenceView::single(),
+        );
         h.run();
         assert!(h.query_by_role(A11y::List).is_none(), "no list without a room");
         assert!(h.query_by_label("Participants").is_none());
@@ -507,7 +544,12 @@ mod tests {
 
     #[test]
     fn participants_are_a_named_list_with_roles() {
-        let mut h = Harness::new_ui_state(|ui, view: &mut PresenceView| participants_row(ui, view), room());
+        let mut h = Harness::new_ui_state(
+            |ui, view: &mut PresenceView| {
+                let _ = participants_row(ui, view);
+            },
+            room(),
+        );
         h.run();
         let list = h.get_by_role_and_label(A11y::List, "Participants");
         assert_eq!(list.query_all_by_role(A11y::ListItem).count(), 3, "Ada, Bob and Cy");
@@ -521,10 +563,51 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_row_jumps_to_that_peers_page_by_click_and_keyboard() {
+        struct State {
+            view: PresenceView,
+            jumped: Option<usize>,
+        }
+        let mut h = Harness::new_ui_state(
+            |ui, state: &mut State| {
+                if let Some(page) = participants_row(ui, &state.view) {
+                    state.jumped = Some(page);
+                }
+            },
+            State { view: room(), jumped: None },
+        );
+        h.run();
+
+        h.get_by_role_and_label(A11y::ListItem, "Bob").click();
+        h.run_steps(2);
+        assert_eq!(h.state().jumped, Some(2), "clicking Bob's row asks for Bob's page");
+
+        h.state_mut().jumped = None;
+        h.run();
+        let bob = h.get_by_role_and_label(A11y::ListItem, "Bob");
+        bob.focus();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().jumped, Some(2), "Enter on the focused row asks for the same page");
+
+        h.state_mut().jumped = None;
+        h.run();
+        h.get_by_role_and_label(A11y::ListItem, "Ada").click();
+        h.run_steps(2);
+        assert_eq!(h.state().jumped, None, "the local reader's row is not a jump");
+    }
+
+    #[test]
     fn the_connection_state_is_a_status_and_errors_say_why() {
         let mut view = room();
         view.set_sync(SyncState::Error("the relay refused the token".to_owned()));
-        let mut h = Harness::new_ui_state(|ui, view: &mut PresenceView| participants_row(ui, view), view);
+        let mut h = Harness::new_ui_state(
+            |ui, view: &mut PresenceView| {
+                let _ = participants_row(ui, view);
+            },
+            view,
+        );
         h.run();
         h.get_by_role_and_label(A11y::Status, "Sync error: the relay refused the token");
     }
@@ -534,7 +617,12 @@ mod tests {
         let mut view = room();
         view.set_role(Role::Viewer);
         assert!(!view.can_edit() && !view.can_comment());
-        let mut h = Harness::new_ui_state(|ui, view: &mut PresenceView| participants_row(ui, view), view);
+        let mut h = Harness::new_ui_state(
+            |ui, view: &mut PresenceView| {
+                let _ = participants_row(ui, view);
+            },
+            view,
+        );
         h.run();
         h.get_by_label("View only");
         assert!(h.query_by_label("Comment only").is_none());

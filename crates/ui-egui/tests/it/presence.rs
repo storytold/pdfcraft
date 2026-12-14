@@ -122,6 +122,20 @@ fn a_live_transport_fills_the_panel_and_announces_a_page_turn() {
 }
 
 #[test]
+fn a_peer_row_jumps_to_that_peers_page() {
+    let mut h = harness(|app| {
+        let mut view = PresenceView::join("Ada", MemberRole::Editor);
+        view.set_sync(SyncState::Live);
+        view.set_peers(vec![Peer::new("bob", "Bob", MemberRole::Viewer, 1)]);
+        app.views[0].presence = view;
+    });
+    assert_eq!(h.state().views[0].view.current, 0, "the document opens on its first page");
+    h.get_by_role_and_label(Role::ListItem, "Bob").click();
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].view.current, 1, "clicking a peer's row shows that peer's page");
+}
+
+#[test]
 fn a_failed_room_read_stops_claiming_live() {
     let mut view = PresenceView::join("Ada", MemberRole::Editor);
     view.set_sync(SyncState::Live);
