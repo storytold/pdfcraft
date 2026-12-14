@@ -7268,3 +7268,53 @@ red is not part of this gate.
 
 This pass measured drift only; the pin still drops to the `craft-libs#8139`/`#8201` merge commit
 when they land (both OPEN).
+
+## Drift `origin/main` `8aa7d4743` merged (2026-12-14)
+
+`origin/main` moved 5 commits ahead of the truth head `dd0a28204` (4 files, +86/−7): the JS
+`Field.doc` now exposes the live owning document (`crates/js/src/document.rs`, `lib.rs`, the test
+moved into `tests.rs`), the OCR `Recognize` no longer skips a scan that carries one point per pixel
+when preprocessing is on (`crates/engine/src/ocr.rs`), and merge `#7682`/`#8564` on top. None of it
+touches the adapter, the daemon, `ui-egui` or the `craft-live` pin, and `git merge-tree` returned
+rc 0, so the merge commit `a32262ec5` took all four files verbatim. `.github` (still the fork base),
+the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged by it. The upstream-ready branch
+`feat/collab-adapter-projection` carries the same merge as `378793fc8`, 0 behind `origin/main`.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`): fmt
+and `metadata --locked` clean; `cargo test -p pdfcraft-engine -p pdfcraft-js` green (engine 955 +
+9 date-language + 60 `it`, js 237, the merge's own tests included); clippy on those two crates
+`--all-targets --no-deps -D warnings` clean; adapter 138/138; `cargo xtask layers` 41 crates, no
+violations. The known LibreOffice `open_worker` env red is not part of this gate.
+
+This pass measured drift only; the pin still drops to the `craft-libs#8139`/`#8201` merge commit
+when they land (both OPEN).
+
+## Browser acceptance of the page's room; the Save that waited for the retry (2026-12-14)
+
+The web half ran end to end in headless Chromium against the head's own bundle: `trunk build --release` of
+`apps/pdfcraft-web` with `data-cargo-features="collab"` on the app asset (the page's room stays behind `collab`
+and the shipped `index.html` keeps it off, so the build input was patched in the host tree and never committed),
+a loopback `node` server serving the bundle and a mock cabinet (`/commit`: `Bearer` ticket, etag compare, `200
+{version,etag}` / `409`), a two-page fixture and Playwright's `chromium-1255`, two tabs at a time on one origin
+(7 GB here, 129 MB of wasm).
+
+| Check | Observed |
+|---|---|
+| lease (1.40) | tab 1 writes `meta.owner = <token>:<ms>` and refreshes it 5 s later under the same token; tab 2 opens as a reader (`is open in another tab; this tab is a reader`), holds its own token, and its `page.duplicate` appends no line |
+| channel (1.38) | three writer edits posted three beats, each beat's `line` byte-identical to the journal line in the store; the reader tab heard all three (median 681 ms here — the app's apply and frame cost, not the channel's; the poll-only tab measured 1083 ms) |
+| relay (1.37) | a tab with `BroadcastChannel` removed opens the same version, follows an edit through the 400 ms poll alone, and hears no beat |
+| commit (1.29/1.34) | File › Save sends `{fileId: acc.pdf, expectedVersion: e0, 1905 bytes, %PDF-}`; the store compacts to the room's version and drops the journal |
+| takeover (1.40) | writer tab closed: the tab still open logs `owner tab is gone; this tab takes the room and reopens as its writer` after the 90 s lease, reloads, keeps the document and appends the room's next line |
+
+**Found and fixed (increment 1.41).** File › Save in a page room committed and published ("Published the room as
+version 1") but left the document **dirty**: the queued `PageSave` was only finished from `take_commits`, while
+a page's `fetch` answers on the room's 5 s retry, and that answer arrives as `take_published`. `page_room_tick`
+now finishes a waiting Save from that publication with the room's base as the saved bytes. Test
+`hosted::a_page_rooms_save_finishes_when_its_cabinet_answers_ on_the_retry` (a cabinet answering `InFlight`
+once): 20 s still dirty before the fix, clean plus `Committed page.pdf as version 1` after it.
+
+Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean; ui-egui `it` 1750/1750 (9
+ignored, `--features collab`), clippy ui-egui `--all-targets -D warnings`; adapter 138/138; `xtask layers` 41 OK
+(the known LibreOffice `open_worker` lib red is the host environment). Drift `origin/main` `fcf423fc1` (+5, `crates/xfa/src/linked_images.rs` only, +151/−9, merge-tree rc 0)
+merged as `d3df8bb87`; `.github`, the pin and `Cargo.lock` untouched. Next: the pin drops to the
+`craft-libs#8139`/`#8201` merge commit when they land (both OPEN).

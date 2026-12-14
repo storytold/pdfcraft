@@ -1508,3 +1508,33 @@ tab's session storage and therefore its token; the lease cannot tell the two apa
 version-keyed journal lines keep at most one line per version.
 
 Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN).
+
+## Increment 1.41: File › Save finishes on the retry's publication (2026-12-14)
+
+The browser run of the page's room (see `acceptance.md`) found the one place a page's Save was left
+hanging. `page_room_tick` finished a queued `PageSave` only from `take_commits`, but a page's
+cabinet is a `fetch`: it cannot answer inside the click. The commit lock's first answer is
+`Pending`, the room retries on its 5 s cadence, and the retry's answer reaches the app as
+`take_published` — a publication the window did not ask for. The Save stayed in `page_saves`, the
+document stayed dirty, and the person read only "Published the room as version 1".
+
+- `crates/ui-egui/src/app.rs` — `page_room_tick` now carries the view index with the publication
+  and, for a `Committed` answer, the room's base (`Replica::base`). A publication of a view with a
+  waiting `PageSave` goes to `finish_page_save`: the document is clean at exactly the base the
+  cabinet took, and the notice is "Committed <name> as version <n>". A publication with no waiting
+  Save keeps the old notice (a forced commit is still worth telling); a refusal is still the
+  conflict surface the tick already showed.
+- Test `hosted::a_page_rooms_save_finishes_when_its_cabinet_answers_on_the_retry` — a cabinet that
+  answers `CabinetError::InFlight` once, as `SinkCabinet` over `FetchCabinet` does in the browser.
+  Save queued, the retry publishes, and the document must be clean with the commit notice. On the
+  old code the test fails after 20 s with the document still dirty; the other page-room cases (a
+  synchronous cabinet, whose answer arrives through `take_commits`) pass either way.
+- Scope: the socket client and the hosted room answer a Save through their own receipts
+  (`take_saves`/`take_commits`) and are unchanged; the page's `fetch` is the asynchronous cabinet.
+
+Tests: ui-egui `it` 1750/1750 (9 ignored, `--features collab`); adapter 138/138 unchanged. fmt and
+`metadata --locked` clean, clippy ui-egui `--all-targets -D warnings`, `xtask layers` 41 OK.
+
+Limits: the Save's continuation runs on the frame the retry's answer arrives, up to one 5 s cadence
+after the click; the frames between keep the document dirty and the room pending, which is the
+truth of it. A `409` there is the same conflict surface as any other.

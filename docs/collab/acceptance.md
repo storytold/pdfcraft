@@ -1,7 +1,7 @@
 # Acceptance against `TASK.md` (2026-12-13)
 
 Scope: the eleven acceptance criteria and the §9 test matrix of `TASK.md`, checked against the
-code head `812e1f676` (adapter 125/125, ui-egui `it` 1746/1746 with `--features collab`);
+truth head at increment 1.41 (adapter 138/138, ui-egui `it` 1750/1750 with `--features collab`);
 the matrix itself was added in `b23495132`. Test
 names below are in `crates/collab-adapter/src/tests.rs` unless another file is named; increment
 numbers are sections of `STATUS.md`.
@@ -19,7 +19,7 @@ numbers are sections of `STATUS.md`.
 | 7 | Viewer/commenter cannot do more | `a_viewer_cannot_write` (368), `a_commenter_annotates_and_a_viewer_reads_only` (542), `roles_are_enforced_before_the_session_accepts_a_change` (942), `the_room_loop_refuses_a_role_before_the_document_changes` (2388), `a_viewer_cannot_write_through_the_page` (3038); inc 1.5, 2, 1.12, 1.21, 1.29 |
 | 8 | Commit creates a new version; the original survives | `the_callback_carries_the_bytes_and_the_expected_etag` (1141), `accepted_commits_advance_the_version_and_the_expected_etag` (1180), `a_resolution_names_the_cabinets_copy_and_the_next_commit_replaces_it` (2287), `a_commit_produces_a_readable_pdf` (355); `Store` writes `CURRENT` + `versions/<N>/file.pdf` and the cabinet keeps prior versions (inc 1.20, 1.21) |
 | 9 | Single-user mode intact; feature flagged | `collab = []` off by default (`crates/ui-egui/Cargo.toml:17`), pass-through in `apps/pdfcraft`/`apps/pdfcraft-web`; `tests/it/presence.rs::a_single_user_document_shows_no_participants` (29), `tests/it/hosted.rs::a_window_without_a_room_stays_single_user` (212), `tests/it/room_edit.rs::a_document_without_a_room_keeps_the_single_user_edit_path` (113) |
-| 10 | RFC, protocol, tests, documentation | RFC-0020 adopted; `docs/collab/adapters.md`, `docs/collab/STATUS.md`, this matrix; adapter 125/125 and ui-egui `it` 1746/1746 |
+| 10 | RFC, protocol, tests, documentation | RFC-0020 adopted; `docs/collab/adapters.md`, `docs/collab/STATUS.md`, this matrix; adapter 138/138 and ui-egui `it` 1750/1750 |
 | 11 | PR in `storytold/pdfcraft` | `storytold/pdfcraft#9753` (adapter/room/control plane) and `#9770` (house-rules `AGENTS.md` sync), both OPEN and MERGEABLE for the truth head; fork PR `copoka/pdfcraft#2` mirrors it |
 
 ## §9 test matrix
@@ -44,6 +44,21 @@ numbers are sections of `STATUS.md`.
   TLS/WebSocket shell over the adapter's `RoomLoop`/`HostDriver`, with the
   cabinet ticket, healthcheck, metrics, limits and the control plane
   (create/resolve/revoke). Its 23 cases cover recovery and a version conflict;
-  the PR is separate from `#9753`. The page's WebSocket client
-  (`craft-web-host`/`craft-cloud`'s half) is the next increment.
-- The page's cabinet over `fetch` (craft-cloud's half) is the next increment.
+  the PR is separate from `#9753`.
+- The page's WebSocket client is `apps/pdfcraft-web/src/room.rs` (increment
+  1.31) over `ClientRoom` (1.32), and its cabinet over `fetch` is
+  `apps/pdfcraft-web/src/cabinet.rs` (1.34); the page's own room (1.35–1.41) is
+  the browser half this matrix has no headless UI case for — its browser run is
+  the next section.
+
+## Browser run of the page's room (2026-12-14)
+
+Two tabs on one `?page-room=` in headless Chromium (`chromium-1255`) against the head's own wasm
+bundle (`apps/pdfcraft-web` built with `data-cargo-features="collab"`, a mock cabinet on loopback,
+a two-page fixture): the lease record and its 5 s heartbeat, a reader that writes nothing, three
+edits relayed with one beat per journal line, a tab with `BroadcastChannel` removed following by the
+journal poll alone, a commit round-trip (`fileId`, `expectedVersion=e0`, a `%PDF-` base, the store
+compacted to the room's version), and the lease takeover 90 s after the writer tab closed with the
+survivor writing the room's next line. The run found File › Save leaving the document dirty after
+the retry's publication; fixed in increment 1.41. Harness, fixture and transcript:
+`.craft/artifacts/20261214/pdfcraft-browser-acceptance/`.
