@@ -1,7 +1,7 @@
 use super::changes::classify_changes;
 use super::listing::{DigestCache, Field, list, nums, sig_fields, text};
 use super::locks::{Locked, locked_fields};
-use super::types::{Detail, Fill, Modification, Status, TrustStore, kind};
+use super::types::{Detail, Fill, Modification, Status, TrustSource, TrustStore, kind};
 use super::{
     Certificate, Dict, DigestAlg, Document, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time, build_chain, build_chain_noted,
 };
@@ -226,7 +226,30 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     let s = &sd.signer;
     // A quirk is a whole sentence the reader words for itself, so it goes on the list in `WORDINGS`.
     info.details.extend(sd.quirks.iter().copied().map(Detail::plain));
-    info.digest = Some(s.digest);
+    // The /SubFilter names how the signature binds the document (ISO 32000-2 §12.8.3.3). One that
+    // names a detached signature rules out encapsulated content: a detached signature digests the
+    // byte ranges itself. Only adbe.pkcs7.sha1 signs their SHA-1 digest, carried as encapsulated
+    // content; going by the content alone would let a signature marked detached be bound by SHA-1
+    // alone (#9108). The rule runs one way: an adbe.pkcs7.sha1 signature without encapsulated
+    // content is read by its CMS's shape, as detached, and so is one with no /SubFilter or one not
+    // known here; the binding is reported either way.
+    //
+    // A signature refused for this is invalid whatever else holds, but the rest is still checked
+    // and said (signer, algorithm, timestamp, later changes), so the user sees more than the
+    // refusal. Every way out below that is not already invalid makes it so.
+    let detached = matches!(info.sub_filter.as_deref(), Some("adbe.pkcs7.detached" | "ETSI.CAdES.detached"));
+    let refused = detached && sd.content.is_some();
+    if refused {
+        invalid(
+            info,
+            Detail::plain(
+                "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.",
+            ),
+        );
+    }
+    // The hash that binds the document: SHA-1 when the signature signs the document's SHA-1 digest.
+    let binding = if sd.content.is_some() { DigestAlg::Sha1 } else { s.digest };
+    info.digest = Some(binding);
     info.timestamp = s.timestamp;
     let mut unverified_time = None;
     if let Some(raw) = &s.timestamp_token {
@@ -306,19 +329,40 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     let Some(cert) = sd.signer_certificate().cloned() else {
         return invalid(info, Detail::plain("The signer's certificate is not in the signature."));
     };
-    info.algorithm = Some(format!("{} with {}", cert.public_key.describe(), s.scheme_digest.unwrap_or(s.digest).name()));
+    let signed_with = s.scheme_digest.unwrap_or(s.digest);
+    info.algorithm = Some(match sd.content {
+        Some(_) => format!("{} with {}, over the document's {} digest", cert.public_key.describe(), signed_with.name(), binding.name()),
+        None => format!("{} with {}", cert.public_key.describe(), signed_with.name()),
+    });
     info.signer = Some(cert.display_name());
     let mut notes = Vec::new();
     match sd.verify_signature_noting(&cert, &content_digest, &mut notes) {
         // A note is a whole sentence the reader words for itself, like a quirk.
-        Ok(true) => info.details.extend(notes.into_iter().map(Detail::plain)),
+        Ok(true) => {
+            info.details.extend(notes.iter().copied().map(Detail::plain));
+            // The document's own hash is weak even when the signature over its digest is not.
+            if sd.content.is_some() {
+                info.details.push(Detail::plain(
+                    "The signature signs the document's SHA-1 digest (the legacy adbe.pkcs7.sha1 format), so only SHA-1 binds it to the document.",
+                ));
+                if let Some(weak) = binding.weakness()
+                    && !notes.contains(&weak)
+                {
+                    info.details.push(Detail::plain(weak));
+                }
+            }
+        }
         Ok(false) => {
             info.certificate = Some(cert);
             return invalid(info, Detail::plain("The signature value does not match the signer's certificate: the signature is corrupt."));
         }
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            return unsupported(info, &e);
+            unsupported(info, &e);
+            if refused {
+                info.status = Status::Invalid;
+            }
+            return;
         }
         Err(e) => {
             info.certificate = Some(cert);
@@ -326,9 +370,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
     }
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
+    if refused {
+        info.status = Status::Invalid;
+    }
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time
@@ -337,13 +384,13 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
     let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(Time::from_pdf));
-    let mut pool = embedded.to_vec();
-    pool.extend(trust.certs.iter().cloned());
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
-    let (chain, refused) = build_chain_noted(&cert, &pool, at);
+    let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
     let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
-    let trusted = chain.iter().any(|c| trust.trusts(c));
+    // The first trusted certificate going up the chain, and what makes it trusted.
+    let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
+    let trusted = anchor.is_some();
     info.chain = chain;
     info.certificate = Some(cert.clone());
     if let Some(why) = refused
@@ -474,6 +521,10 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         }
     } else {
         info.details.push(Detail::plain("The signer's identity is valid."));
+        // Which list vouched, when one did: the user's own list is the plain case and says nothing.
+        if let Some((root, TrustSource::List(list))) = anchor {
+            info.details.push(Detail::of("Its certificate chains to {} in the trust list “{}”.", Fill::Names(root, list)));
+        }
         if !problems && !revoked {
             info.status = Status::Valid;
         }

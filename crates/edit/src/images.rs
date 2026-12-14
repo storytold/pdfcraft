@@ -112,7 +112,7 @@ fn too_many_images() -> EditError {
     EditError::Invalid(format!("the page draws more than {MAX_PAGE_IMAGES} images"))
 }
 
-fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
+pub(crate) fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
     pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
 }
 
@@ -1121,7 +1121,8 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                         for (n, v) in b.iter_mut().zip(a) {
                             *n = v.as_f64()?;
                         }
-                        Some(b)
+                        // Any two opposite corners name the box (ISO 32000-2 §7.9.5).
+                        Some([b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])])
                     })
                 }) else {
                     continue;
@@ -1287,6 +1288,8 @@ pub enum ImageChange {
     /// Grouped Form artwork only: draw the form's content in place of its `Do`, so its text and
     /// pictures become the page's own and can be edited one by one (#2964).
     Ungroup,
+    /// Draw it at this opacity, 0 (transparent) to 1 (opaque), see [`crate::image_opacities`].
+    Opacity(f64),
 }
 
 /// The user-space transform that maps box `from` onto box `to` (move and resize).
@@ -2514,6 +2517,9 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
         ImageChange::Crop(keep) => {
             return crop_image_impl(doc, &p, &all, &img, *keep);
         }
+        ImageChange::Opacity(alpha) => {
+            return crate::image_opacity::set_image_opacity(doc, page, &img, *alpha);
+        }
         ImageChange::Ungroup => {
             if !img.is_form {
                 return Err(EditError::Invalid("only grouped Form artwork can be ungrouped".into()));
@@ -2756,6 +2762,20 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
+/// For the `Do` at `index` clipped by a path inside a scope that holds only that image: the
+/// scope's range and the `cm` that moves it by `offset`. None when the clip is shared or absent.
+fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> Result<Option<(usize, usize, Matrix)>, EditError> {
+    // Scopes this can't read are left to the move's other paths, which refuse what they must.
+    let Ok(scopes) = image_scopes(ops, index, "moved", hidden) else { return Ok(None) };
+    let (true, Some((start, end, placement))) = (scopes.clipped, scopes.isolated) else { return Ok(None) };
+    let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
+    let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+    if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+        return Err(EditError::Invalid("the image move is too large".into()));
+    }
+    Ok(Some((start, end, local)))
+}
+
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
@@ -2846,6 +2866,15 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             Some((i, m)) => clips.insert(i, (m, false)),
             None => clips.insert(at, (c, true)),
         };
+    }
+    // A clip drawn inside a scope that holds only this image (`q re W n cm q gs Do Q Q`) belongs
+    // to it too: the scope moves, not the `Do` alone.
+    for index in plans.keys().copied().collect::<Vec<_>>() {
+        let Some(&(_, _, offset)) = plans.get(&index) else { continue };
+        let Some((start, end, local)) = own_clip_scope(&ops, index, offset, hidden)? else { continue };
+        crop_starts.insert(start, local);
+        crop_ends.insert(end);
+        plans.remove(&index);
     }
     // An image already alone in `q cm Do Q` moves by changing that `cm`, not by nesting another.
     for index in 0..ops.len() {
