@@ -629,16 +629,44 @@ fn fit_stroke_extent(
     if !span.is_finite() || span <= 0.0 {
         return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
     }
-    // At scale 0 only the stroke reach is left. A span that does not exceed it cannot carry a
-    // visible path, even though the bisection would otherwise return a near-zero scale. A flat
-    // path is the exception: its extent on this axis is constant (the stroke reach), so asking
-    // for exactly that extent keeps the path with an identity scale.
-    if span <= span_at(0.0) {
-        let flat = (span_at(1.0) - span_at(0.0)).abs() <= 1e-9 * span.max(1.0);
-        if flat && (span - span_at(0.0)).abs() <= 1e-6 * span.max(1.0) {
-            return Ok((1.0, start - min_at(1.0)));
+    // At scale 0 only the stroke reach is left. A span below it cannot carry a visible path. A span
+    // equal to it is still reachable at a positive scale when the runs with the largest reach are
+    // flat on this axis at one coordinate and the others stay within that reach of it: the extent
+    // then stays at its minimum up to a limit. Only a minimum reached at scale 0 alone is refused,
+    // for the path would vanish.
+    let base = span_at(0.0);
+    if span <= base {
+        let too_small = || EditError::Invalid("the graphic is too small for its stroke width".into());
+        if base - span > 1e-6 * span.max(1.0) {
+            return Err(too_small());
         }
-        return Err(EditError::Invalid("the graphic is too small for its stroke width".into()));
+        // Reaches are symmetric per run on an axis (a stroke's w/2, a hairline's, a fill's 0).
+        let eps = 1e-9 * base.max(origin.abs()).max(1.0);
+        let reach = |p: &[f64; 4], q: &[f64; 4]| (p[lo_axis] - q[lo_axis]).max(q[hi_axis] - p[hi_axis]);
+        let r = boxes.iter().map(|(p, q)| reach(p, q)).fold(f64::NEG_INFINITY, f64::max);
+        let widest: Vec<_> = boxes.iter().filter(|(p, q)| r - reach(p, q) <= eps).collect();
+        let c = widest.first().map_or(0.0, |(p, _)| p[lo_axis] - origin);
+        let held = widest.iter().all(|(p, _)| (p[hi_axis] - p[lo_axis]).abs() <= eps && (p[lo_axis] - origin - c).abs() <= eps);
+        let mut limit = f64::INFINITY;
+        for (p, q) in boxes {
+            let rise = p[hi_axis] - origin - c;
+            let drop = c - (p[lo_axis] - origin);
+            let room = |own: f64| {
+                let room = r - own;
+                if room <= eps { 0.0 } else { room }
+            };
+            if rise > eps {
+                limit = limit.min(room(q[hi_axis] - p[hi_axis]) / rise);
+            }
+            if drop > eps {
+                limit = limit.min(room(p[lo_axis] - q[lo_axis]) / drop);
+            }
+        }
+        let scale = if held { limit.min(1.0) } else { 0.0 };
+        if scale > 0.0 && (span_at(scale) - span).abs() <= 1e-6 * span.max(1.0) {
+            return Ok((scale, start - min_at(scale)));
+        }
+        return Err(too_small());
     }
     // The painted extent grows monotonically with the scale: double until it covers the span, then
     // bisect. Clamp the bracket to the coordinate bound instead of overshooting it, so a scale

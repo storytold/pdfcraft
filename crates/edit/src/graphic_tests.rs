@@ -695,3 +695,40 @@ fn a_stroke_in_a_stretched_scope_keeps_its_own_height() {
     assert!(ops.iter().any(|op| op.is("cm") && op.nums::<6>() == Some([2.0, 0.0, 0.0, 1.0, 0.0, 0.0])), "{ops:?}");
     assert!(ops.iter().any(|op| op.is("w") && op.operands.first().and_then(Object::as_f64) == Some(4.0)), "{ops:?}");
 }
+
+/// A request equal to the strokes' own extent is reached at a positive scale: the fill shrinks
+/// under the stroke, which keeps its width.
+#[test]
+fn a_stroke_and_a_fill_shrink_to_the_strokes_own_extent() {
+    let mut doc = text_page("q 20 w 50 100 m 150 100 l S 50 115 100 5 re f Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert!(close(graphics[0].rect, [40.0, 90.0, 160.0, 120.0]), "{:?}", graphics[0].rect);
+    resize_graphic(&mut doc, 0, 0, [40.0, 90.0, 160.0, 110.0]).unwrap();
+    let doc = reopen(&doc);
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [40.0, 90.0, 160.0, 110.0]), "{:?}", graphics[0].rect);
+
+    // Below the stroke's own extent no scale helps.
+    let mut doc = text_page("q 20 w 50 100 m 150 100 l S 50 115 100 5 re f Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [40.0, 90.0, 160.0, 109.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+
+    // A stroked square reaches its stroke-only extent at scale 0 alone: refused.
+    let mut doc = text_page("q 4 w 0 100 10 10 re S Q");
+    let before = bytes(&doc);
+    assert!(resize_graphic(&mut doc, 0, 0, [-2.0, 98.0, 2.0, 112.0]).is_err());
+    assert_eq!(bytes(&doc), before);
+}
+
+/// The thickest stroke need not sit at the origin of the fit.
+#[test]
+fn a_stroke_above_a_fill_shrinks_to_the_strokes_own_extent() {
+    let mut doc = text_page("q 20 w 50 100 m 150 100 l S 50 80 100 5 re f Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert!(close(graphics[0].rect, [40.0, 80.0, 160.0, 110.0]), "{:?}", graphics[0].rect);
+    resize_graphic(&mut doc, 0, 0, [40.0, 90.0, 160.0, 110.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [40.0, 90.0, 160.0, 110.0]));
+}
