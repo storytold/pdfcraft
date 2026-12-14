@@ -152,18 +152,23 @@ pub(super) struct Shape {
     paths: Vec<(bool, Vec<Pt>)>,
 }
 
+/// Whether two numbers are the same clip coordinate. The same clip computes the same numbers, so
+/// only rounding noise is tolerated: a wider tolerance would join clips that are slivers apart.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Whether two clipping paths have the same fill rule and the same points.
+fn same_path(a: &(bool, Vec<Pt>), b: &(bool, Vec<Pt>)) -> bool {
+    a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(|(p, q)| p.0 == q.0 && near(p.1, q.1) && near(p.2, q.2))
+}
+
 impl PartialEq for Shape {
     fn eq(&self, other: &Shape) -> bool {
-        // The same clip computes the same numbers, so only rounding noise is tolerated: a wider
-        // tolerance would join clips that are slivers apart.
-        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
         let same_bounds = match (self.bounds, other.bounds) {
             (None, None) => true,
             (Some(a), Some(b)) => a.iter().zip(&b).all(|(x, y)| near(*x, *y)),
             _ => false,
-        };
-        let same_path = |a: &(bool, Vec<Pt>), b: &(bool, Vec<Pt>)| {
-            a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(|(p, q)| p.0 == q.0 && near(p.1, q.1) && near(p.2, q.2))
         };
         same_bounds && self.paths.len() == other.paths.len() && self.paths.iter().zip(&other.paths).all(|(a, b)| same_path(a, b))
     }
@@ -1154,8 +1159,11 @@ pub(super) fn interpret(
                 if let (Some(even_odd), Some(b)) = (shape_pending, path_box) {
                     let shape = Rc::make_mut(&mut ts.shape);
                     shape.bounds = Some(shape.bounds.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
-                    if shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + path_pts.len() <= MAX_SHAPE_POINTS {
-                        shape.paths.push((even_odd, std::mem::take(&mut path_pts)));
+                    // A path already in force cannot change the clip, so setting it again keeps the shape.
+                    let new_path = (even_odd, std::mem::take(&mut path_pts));
+                    let known = shape.paths.iter().any(|p| same_path(p, &new_path));
+                    if !known && shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + new_path.1.len() <= MAX_SHAPE_POINTS {
+                        shape.paths.push(new_path);
                     }
                 }
                 path_box = None;
