@@ -111,15 +111,38 @@ const MAX_PATH_WORK: usize = 100_000_000;
 const MAX_PATH_RECTS: usize = 1 << 16;
 const MAX_PAGE_RECTS: usize = 1 << 20;
 
-/// Most rectangles one fill paints that [`join_touching`] looks for neighbours among.
-const MAX_JOINED: usize = 64;
+/// Most rectangles one fill paints that [`join_pairs`] looks for neighbours among.
+const MAX_PAIRWISE: usize = 64;
+
+/// Most rounds of [`sweep_join`] (a row sweep and a column sweep each). Covers join in one or two;
+/// only a staircase built to defeat the join needs more, and what is left then is reported
+/// rectangle by rectangle, as it was before rectangles were joined at all.
+const MAX_JOIN_ROUNDS: usize = 64;
+
+/// A round of [`sweep_join`] that joins fewer than one rectangle in this many of those it sorted
+/// is the last: the rounds then sort fewer rectangles each time, so a fill's total work stays a
+/// small multiple of one sort however a page is built to prolong the join.
+const MIN_JOIN_SHARE: usize = 8;
+
+/// Gap, in points, still counted as touching: the right edge of one strip is `x + w` in floating
+/// point while the next strip's left edge is parsed from the file, so the two differ by rounding
+/// noise (the same tolerance [`lines_rect`] allows).
+const TOUCH_EPS: f64 = 1e-6;
 
 /// `rects` with those that touch along a whole edge (same extent on the other axis) joined into
 /// one: a fill of four rectangles side by side over a word hides it as one, and each alone covers
-/// too little of it to be a cover. Left as they are past [`MAX_JOINED`], where every rectangle is
-/// still reported separately.
-fn join_touching(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
-    if rects.len() < 2 || rects.len() > MAX_JOINED {
+/// too little of it to be a cover. Up to [`MAX_PAIRWISE`] rectangles join pair by pair. A fill of
+/// more, such as a cover drawn as a hundred thin strips (#9418), is first swept into rows and
+/// columns, and joined pair by pair as well once that leaves few enough.
+pub(crate) fn join_touching(rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    let rects = if rects.len() > MAX_PAIRWISE { sweep_join(rects) } else { rects };
+    join_pairs(rects)
+}
+
+/// Joins any two touching rectangles until no two touch; left as they are past [`MAX_PAIRWISE`],
+/// as every pair is compared.
+fn join_pairs(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    if rects.len() < 2 || rects.len() > MAX_PAIRWISE {
         return rects;
     }
     let mut again = true;
@@ -128,8 +151,8 @@ fn join_touching(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
         'pairs: for i in 0..rects.len() {
             for j in i + 1..rects.len() {
                 let (a, b) = (rects[i], rects[j]);
-                let beside = a[1] == b[1] && a[3] == b[3] && a[0] <= b[2] && b[0] <= a[2];
-                let above = a[0] == b[0] && a[2] == b[2] && a[1] <= b[3] && b[1] <= a[3];
+                let beside = a[1] == b[1] && a[3] == b[3] && a[0] <= b[2] + TOUCH_EPS && b[0] <= a[2] + TOUCH_EPS;
+                let above = a[0] == b[0] && a[2] == b[2] && a[1] <= b[3] + TOUCH_EPS && b[1] <= a[3] + TOUCH_EPS;
                 if beside || above {
                     rects[i] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
                     rects.swap_remove(j);
@@ -140,6 +163,42 @@ fn join_touching(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
         }
     }
     rects
+}
+
+/// Strips of one height that touch or overlap join into a row, then rows of one width into a
+/// column, and again until nothing joins. Each sweep sorts once, so thousands of strips join as
+/// quickly as four.
+fn sweep_join(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    for _ in 0..MAX_JOIN_ROUNDS {
+        let before = rects.len();
+        if before < 2 {
+            break;
+        }
+        rects = join_along(rects, 0);
+        rects = join_along(rects, 1);
+        if rects.len() == before || before - rects.len() < before / MIN_JOIN_SHARE {
+            break;
+        }
+    }
+    rects
+}
+
+/// One sweep of [`sweep_join`] along `axis` (0: x, joining rectangles of the same y extent; 1:
+/// y, joining those of the same x extent). Sorted by the other axis's extent and then by start, a
+/// rectangle joins the one before it when it starts at or before that one's end.
+fn join_along(mut rects: Vec<[f64; 4]>, axis: usize) -> Vec<[f64; 4]> {
+    let (lo, hi, across_lo, across_hi) = if axis == 0 { (0, 2, 1, 3) } else { (1, 3, 0, 2) };
+    rects.sort_by(|a, b| a[across_lo].total_cmp(&b[across_lo]).then(a[across_hi].total_cmp(&b[across_hi])).then(a[lo].total_cmp(&b[lo])));
+    let mut out: Vec<[f64; 4]> = Vec::with_capacity(rects.len());
+    for r in rects {
+        match out.last_mut() {
+            Some(last) if last[across_lo] == r[across_lo] && last[across_hi] == r[across_hi] && r[lo] <= last[hi] + TOUCH_EPS => {
+                last[hi] = last[hi].max(r[hi]);
+            }
+            _ => out.push(r),
+        }
+    }
+    out
 }
 
 /// The path under construction, as far as the audit cares about it: every closed rectangular

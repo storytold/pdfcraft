@@ -30,16 +30,49 @@ fn frame_row_rect(row: &[usize], lines: &[TextLine]) -> Option<[f64; 4]> {
 /// The left edge the rest of the page's text sits on, ignoring the rows of `block`. A single row
 /// that does not share it is not merely an indented or full-width left-aligned line, so its own
 /// centre is the only remaining explanation for where it sits.
-fn neighbour_left(lines: &[TextLine], block: &TextBlock) -> Option<f64> {
-    let mut edges: HashMap<i64, usize> = HashMap::new();
-    for (i, line) in lines.iter().enumerate() {
-        if block.lines.contains(&i) {
-            continue;
+fn neighbour_left(lines: &[TextLine], block: &TextBlock, size: f64) -> Option<f64> {
+    let own = Own { left: block.rect[0], centre: (block.rect[0] + block.rect[2]) / 2.0, tolerance: size };
+    let others =
+        lines.iter().enumerate().filter(|(i, _)| !block.lines.contains(i)).map(|(_, line)| (line.rect[0], (line.rect[0] + line.rect[2]) / 2.0));
+    commonest_edge(others, &own)
+}
+
+/// The paragraph a left edge is chosen for: its own left edge and centre, and how far another row's centre may be
+/// from it to count as the same centre.
+struct Own {
+    left: f64,
+    centre: f64,
+    tolerance: f64,
+}
+
+/// The left edge most of `rows` (each a left edge and a centre) share, in quarter-point buckets (equal edges found
+/// through different runs still agree). Edges as common as each other are told apart so the same page gives the same
+/// edge on every run (#9327; a hash map's order decided it before): a row centred on the paragraph's own centre is
+/// no evidence of a left edge, since a centred page has a different left edge on every row, so tied edges seen only
+/// through such rows are dropped, and when none is left the page has no left edge (`None`: the paragraph is
+/// centred, not aligned with any of them). Of the rest, the edge nearest the paragraph's own left edge wins, then
+/// the leftmost.
+fn commonest_edge(rows: impl Iterator<Item = (f64, f64)>, own: &Own) -> Option<f64> {
+    // Per bucket: how many rows, and how many of them share the paragraph's centre.
+    let mut edges: HashMap<i64, (usize, usize)> = HashMap::new();
+    for (left, centre) in rows {
+        let entry = edges.entry((left * 4.0).round() as i64).or_insert((0, 0));
+        entry.0 += 1;
+        if (centre - own.centre).abs() < own.tolerance {
+            entry.1 += 1;
         }
-        // Quarter-point buckets: equal edges found through different runs still agree.
-        *edges.entry((line.rect[0] * 4.0).round() as i64).or_insert(0) += 1;
     }
-    let (best, _) = edges.into_iter().max_by_key(|(_, count)| *count)?;
+    let most = edges.values().map(|(count, _)| *count).max()?;
+    let tied: Vec<i64> = edges.iter().filter(|(_, (count, _))| *count == most).map(|(edge, _)| *edge).collect();
+    if let [only] = tied.as_slice() {
+        return Some(*only as f64 / 4.0);
+    }
+    // The distance is from the paragraph's own edge as it is, not its bucket: an edge a tenth of a point nearer is nearer.
+    let distance = |edge: i64| (edge as f64 / 4.0 - own.left).abs();
+    let best = tied
+        .into_iter()
+        .filter(|edge| edges.get(edge).is_some_and(|(count, centred)| centred < count))
+        .min_by(|a, b| distance(*a).total_cmp(&distance(*b)).then_with(|| a.cmp(b)))?;
     Some(best as f64 / 4.0)
 }
 
@@ -107,9 +140,9 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
         return left_span > size * 0.5
             && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
     }
-    lefts
-        .first()
-        .is_some_and(|left| (centre - page_centre).abs() < size && neighbour_left(lines, block).is_none_or(|edge| (*left - edge).abs() > size * 0.5))
+    lefts.first().is_some_and(|left| {
+        (centre - page_centre).abs() < size && neighbour_left(lines, block, size).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
+    })
 }
 
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
@@ -310,14 +343,36 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // step that repeats on the following row is that leading; one large gap, with no
             // second step to compare, stays a break. The old cap of 2.5 × the size joined the
             // blank line too.
-            let own_leading = block.rows.len().checked_sub(2).and_then(|i| {
-                let above = block.rows.get(i)?.first().and_then(|n| lines.get(*n));
-                let below = prev_row.first().and_then(|n| lines.get(*n));
-                match (above, below) {
-                    (Some(above), Some(below)) => Some((above.frame_origin().1 - below.frame_origin().1).abs()),
-                    _ => None,
+            let above = block.rows.len().checked_sub(2).and_then(|i| block.rows.get(i));
+            let above_first = above.and_then(|row| row.first()).and_then(|i| lines.get(*i));
+            let own_leading = above_first.map(|line| (line.frame_origin().1 - prev.frame_origin().1).abs());
+            // A producer can write each body paragraph as a separate multi-line text object.
+            // A little extra space at that boundary is significant even below the blank-line
+            // threshold. Inside an object, the same step can be intentional paragraph spacing
+            // applied to rows that the editor must still be able to restyle together.
+            if first.scope.is_none()
+                && first.origin.bt_op != prev.origin.bt_op
+                && let Some(above_first) = above_first
+                && above_first.origin.bt_op == prev.origin.bt_op
+                && let Some(lead) = own_leading.filter(|lead| *lead > tol * 0.8)
+            {
+                if gap > lead * 1.15 {
+                    return false;
                 }
-            });
+                // With ordinary leading, require evidence of justification on both sides: the
+                // two stretched rows reach the same margin, while the natural final row ends short.
+                if above_first.origin.state.word_spacing.abs() > 0.0
+                    && first.origin.state.word_spacing.abs() > 0.0
+                    && prev.origin.state.word_spacing == 0.0
+                    && let Some(full) = above.and_then(|row| frame_row_rect(row, lines))
+                    && (full[2] - frame[2]).abs() < tol
+                    && full[2].min(frame[2]) - pr[2] > tol
+                    && (full[0] - frame[0]).abs() < tol
+                    && (pr[0] - frame[0]).abs() < tol
+                {
+                    return false;
+                }
+            }
             let stated = (prev.origin.state.leading > 0.0).then(|| prev.wrap_leading()).filter(|lead| lead.is_finite() && *lead > tol * 0.4);
             // The next row is not in this block yet. Its gap is only a leading when it matches
             // this one: a blank line is a single wider gap and has no matching step after it.
@@ -490,4 +545,63 @@ fn median_size(sizes: impl Iterator<Item = f64>) -> Option<f64> {
     let middle = sizes.len() / 2;
     let upper = sizes.get(middle).copied()?;
     if sizes.len().is_multiple_of(2) { sizes.get(middle.saturating_sub(1)).map(|lower| (lower + upper) / 2.0) } else { Some(upper) }
+}
+
+#[cfg(test)]
+mod commonest_edge_tests {
+    use super::{Own, commonest_edge};
+
+    /// A paragraph centred on 0 whose centre another row shares within 10.
+    fn own(left: f64) -> Own {
+        Own { left, centre: 0.0, tolerance: 10.0 }
+    }
+
+    /// A row with this left edge, centred away from the paragraph's centre.
+    fn off(left: f64) -> (f64, f64) {
+        (left, 1000.0)
+    }
+
+    /// A row with this left edge, centred on the paragraph's centre.
+    fn on(left: f64) -> (f64, f64) {
+        (left, 0.0)
+    }
+
+    #[test]
+    fn the_commonest_left_edge_wins() {
+        assert_eq!(commonest_edge([off(72.0), off(72.0), off(100.0)].into_iter(), &own(300.0)), Some(72.0));
+        assert_eq!(commonest_edge(std::iter::empty(), &own(72.0)), None);
+        // Quarter-point buckets: 72.1 and 72.0 are one edge.
+        assert_eq!(commonest_edge([off(72.1), off(72.0), off(100.0)].into_iter(), &own(300.0)), Some(72.0));
+    }
+
+    /// #9327: three rows of different widths give three edges seen once each. Every run picks the same one, the one
+    /// nearest the paragraph's own left edge, then the leftmost; a fresh map each time had its own order.
+    #[test]
+    fn a_tie_between_edges_is_broken_the_same_way_every_time() {
+        for _ in 0..64 {
+            let rows = || [off(150.0), off(120.0), off(180.0)].into_iter();
+            assert_eq!(commonest_edge(rows(), &own(175.0)), Some(180.0));
+            assert_eq!(commonest_edge(rows(), &own(135.0)), Some(120.0), "equally near: the leftmost");
+            assert_eq!(
+                commonest_edge([off(150.0), off(120.0), off(180.0), off(120.0)].into_iter(), &own(180.0)),
+                Some(120.0),
+                "a commoner edge still wins"
+            );
+            // The paragraph's own edge counts unrounded: 135.1 is nearer 150 than 120.
+            assert_eq!(commonest_edge(rows(), &own(135.1)), Some(150.0), "a fraction nearer is nearer");
+        }
+    }
+
+    /// Rows centred on the paragraph's own centre are no evidence of a left edge when edges tie: on a page of centred
+    /// rows no edge is the page's, even one a few points from the paragraph's own.
+    #[test]
+    fn centred_rows_tied_on_their_edges_are_not_a_left_edge() {
+        for _ in 0..64 {
+            assert_eq!(commonest_edge([on(150.0), on(120.0), on(180.0)].into_iter(), &own(152.0)), None);
+            // A row that is not centred on the paragraph's centre is: the tie goes to it, however far it is.
+            assert_eq!(commonest_edge([on(150.0), off(72.0), on(180.0)].into_iter(), &own(152.0)), Some(72.0));
+            // Not tied, a commoner edge wins whatever centres its rows have.
+            assert_eq!(commonest_edge([on(150.0), on(120.0), on(120.0)].into_iter(), &own(152.0)), Some(120.0));
+        }
+    }
 }
