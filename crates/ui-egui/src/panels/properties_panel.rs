@@ -301,12 +301,9 @@ mod tests {
     fn an_aspect_no_side_pair_can_hold_is_not_locked() {
         for (edited, partner) in [(1.0, 20_000.0), (20_000.0, 1.0), (1.0, 1e9), (1e9, 1.0)] {
             for v in [1.0, 50.0, 14_400.0] {
-                if let Some((a, b)) = locked_sides(edited, partner, v) {
-                    assert!(SIDE.contains(&a) && SIDE.contains(&b), "{edited}:{partner} at {v} gave {a} x {b}");
-                }
+                assert_eq!(locked_sides(edited, partner, v), None, "{edited}:{partner} at {v}");
             }
         }
-        assert_eq!(locked_sides(1.0, 20_000.0, 50.0), None);
     }
 
     #[test]
