@@ -80,6 +80,26 @@ fn lambert_matches_snyders_worked_example_and_round_trips() {
 }
 
 #[test]
+fn a_two_parallel_lambert_may_put_its_false_origin_at_the_pole() {
+    // Belgian Lambert 72 (EPSG:31370): false origin 90°N, standard parallels near 51°N and 49°N.
+    let wkt = r#"PROJCS["Belge 1972 / Belgian Lambert 72",GEOGCS["Belge 1972",DATUM["D",SPHEROID["International 1924",6378388,297]],UNIT["degree",0.0174532925199433]],PROJECTION["Lambert_Conformal_Conic_2SP"],PARAMETER["standard_parallel_1",51.16666723333333],PARAMETER["standard_parallel_2",49.8333339],PARAMETER["latitude_of_origin",90],PARAMETER["central_meridian",4.367486666666666],PARAMETER["false_easting",150000.013],PARAMETER["false_northing",5400088.438],UNIT["metre",1]]"#;
+    let (known, why) = from_wkt(wkt).unwrap();
+    assert!(why.is_ok(), "{why:?}");
+    let Some(p @ Projection::Lambert(_)) = &known.projection else { panic!("{:?}", known.projection) };
+    // The pole is the false origin itself.
+    let [x, y] = p.forward(FRAC_PI_2, 4.367486666666666_f64.to_radians()).unwrap();
+    near(x, 150_000.013, 1e-6);
+    near(y, 5_400_088.438, 1e-6);
+    let (lat, lon) = (50.85_f64.to_radians(), 4.35_f64.to_radians());
+    let back = p.inverse(p.forward(lat, lon).unwrap()).unwrap();
+    near(back.0, lat, 1e-11);
+    near(back.1, lon, 1e-11);
+    // One standard parallel can't be at the pole.
+    let o = Origin { lat: FRAC_PI_2, lon: 0.0, k0: 1.0, east: 0.0, north: 0.0 };
+    assert!(Lambert::new(GRS80, o, FRAC_PI_2, None).is_none());
+}
+
+#[test]
 fn web_mercator_spans_the_published_extent() {
     let p = Projection::WebMercator { r: WGS84.a };
     near(p.forward(0.0, PI).unwrap()[0], 20_037_508.342_789_244, 1e-6);
@@ -235,8 +255,10 @@ fn unusable_geospatial_dictionaries_are_reported_with_a_reason() {
         (format!("/GPTS [95 -118 35 -118 35 -117 34 -117] {gcs}"), "out of range"),
         (format!("{CORNERS} /LPTS [0 0 1 1 0.5 0.5] {gcs}"), "different numbers"),
         (format!("/GPTS [34 -118 35 -117 36 -116] /LPTS [0 0 0.5 0.5 1 1] {gcs}"), "one line"),
-        (format!("{CORNERS} /LPTS [0 0 0 1 1 1 1e9 0] {gcs}"), "out of range"),
+        (format!("{CORNERS} /LPTS [0 0 0 1 1 1 1000000000 0] {gcs}"), "out of range"),
         (format!("{CORNERS} /GCS << /Type /PROJCS /WKT (PROJCS[) >>"), "can't be read"),
+        (format!("{CORNERS} /GCS << /Type /GEOGCS >>"), "names no coordinate system"),
+        (format!("{CORNERS} /GCS << /Type /GEOGCS /WKT ( ) >>"), "names no coordinate system"),
     ] {
         let doc = page_with(&geo_viewport(&entries));
         let page = GeoPage::read(&doc, 0).unwrap();
@@ -266,6 +288,9 @@ fn the_last_viewport_containing_a_point_decides_and_bounds_limit_the_area() {
     let page = GeoPage::read(&page_with(&format!("{inset} {geo} << /BBox [0 0 612 792] >> 7 << /Measure 1 >>")), 0).unwrap();
     assert!(page.locate([150.0, 150.0]).is_some());
     assert_eq!(page.viewports.len(), 2);
+    // A /Measure that isn't a dictionary over the map measures nothing and hides nothing.
+    let page = GeoPage::read(&page_with(&format!("{geo} << /BBox [100 100 200 200] /Measure 7 >>")), 0).unwrap();
+    assert!(page.locate([150.0, 150.0]).is_some());
     // /Bounds: only the lower-left triangle of the viewport is the map.
     let page = GeoPage::read(
         &page_with(&geo_viewport("/Bounds [0 0 0 1 1 0] /GPTS [34 -118 35 -118 34 -117] /LPTS [0 0 0 1 1 0] /GCS << /EPSG 4326 >>")),
@@ -341,6 +366,28 @@ fn find_skips_a_location_another_viewport_covers() {
 }
 
 #[test]
+fn find_tries_the_other_edge_when_an_inset_covers_one() {
+    // A map from 0 to 360 shows Greenwich on both edges; an inset covers the left one.
+    let map = geo_viewport("/GPTS [-60 0 60 0 60 360 -60 360] /GCS << /EPSG 4326 >>");
+    let inset = "<< /BBox [100 100 150 700] /Measure << /Type /Measure /Subtype /RL >> >>";
+    let page = GeoPage::read(&page_with(&format!("{map} {inset}")), 0).unwrap();
+    let at = page.find(0.0, 0.0).unwrap();
+    near(at[0], 500.0, 1e-6);
+    // Covered on both edges, it isn't found.
+    let right = "<< /BBox [450 100 500 700] /Measure << /Type /Measure /Subtype /RL >> >>";
+    assert!(GeoPage::read(&page_with(&format!("{map} {inset} {right}")), 0).unwrap().find(0.0, 0.0).is_none());
+}
+
+#[test]
+fn a_long_viewport_name_keeps_256_characters() {
+    // UTF-16 with a byte-order mark: two bytes a character.
+    let name = format!("<FEFF{}>", "00E9".repeat(4000));
+    let vp = geo_viewport(&format!("{CORNERS} /GCS << /EPSG 4326 >>")).replacen("(Map)", &name, 1);
+    let page = GeoPage::read(&page_with(&vp), 0).unwrap();
+    assert_eq!(page.viewports[0].name, "é".repeat(256));
+}
+
+#[test]
 fn edge_longitudes_of_180_keep_their_side() {
     // Rows from review: whole-world maps, a map written 0..360, and a map from 0 to 180.
     for (gpts, gcs, lat, lon) in [
@@ -355,6 +402,12 @@ fn edge_longitudes_of_180_keep_their_side() {
         // 180 and -180 are one meridian.
         near((centre.lon - lon + 540.0).rem_euclid(360.0) - 180.0, 0.0, 1e-6);
     }
+    // A world map with a control column at Greenwich between its -180 and 180 edges.
+    let world = "/GPTS [-90 -180 90 -180 90 0 -90 0 90 180 -90 180] /LPTS [0 0 0 1 0.5 1 0.5 0 1 1 1 0]";
+    let page = GeoPage::read(&page_with(&geo_viewport(&format!("{world} /GCS << /EPSG 4326 >>"))), 0).unwrap();
+    near(located(&page, [300.0, 400.0]).lon, 0.0, 1e-6);
+    near(located(&page, [200.0, 400.0]).lon, -90.0, 1e-6);
+    near(located(&page, [400.0, 400.0]).lon, 90.0, 1e-6);
     // The 0..180 map isn't mirrored: a quarter across is 45°E.
     let page = GeoPage::read(&page_with(&geo_viewport("/GPTS [-90 0 90 0 90 180 -90 180] /GCS << /EPSG 4326 >>")), 0).unwrap();
     near(located(&page, [200.0, 400.0]).lon, 45.0, 1e-6);
