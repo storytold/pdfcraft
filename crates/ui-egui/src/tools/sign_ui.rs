@@ -540,6 +540,19 @@ impl PdfCraftApp {
             // Our own write is not a change on disk to reload (#431).
             #[cfg(not(target_arch = "wasm32"))]
             app.watch.known_now(doc_id, &path);
+            // A signed copy carries the document's Mark-of-the-Web, as a Save As copy does (#7887):
+            // the zone its file had when it opened, or an attachment tab's (#7888). Read before the
+            // document takes the signed file as its own.
+            #[cfg(not(target_arch = "wasm32"))]
+            let zone_lost = {
+                let copy = app.session.get(doc_id).and_then(|d| d.path.as_deref()).is_none_or(|p| !crate::same_file(p, &path.to_string_lossy()));
+                app.mark_copy(doc_id, &path, copy).map(|lost| {
+                    log::warn!("the signed copy may not carry the document's internet zone: {lost:?}");
+                    lost.signed_message(&path.display().to_string())
+                })
+            };
+            #[cfg(target_arch = "wasm32")]
+            let zone_lost: Option<String> = None;
             app.session.mark_signed(doc_id, signed, Some(path.to_string_lossy().into_owned())).map_err(|e| e.to_string())?;
             // Then its postSign scripts; what they change is a change after signing, to save.
             // What they say shows once signing is done, after the notice that it was saved.
@@ -553,7 +566,10 @@ impl PdfCraftApp {
                 view.invalidate_content();
             }
             app.set_right(Some(crate::RightPanel::Signatures));
-            app.notify_fmt("Signed and saved to {path}", &[("path", &path.display().to_string())]);
+            match zone_lost {
+                Some(notice) => app.notify(notice),
+                None => app.notify_fmt("Signed and saved to {path}", &[("path", &path.display().to_string())]),
+            }
             app.handle_js(ctx, doc_id, said);
             if let Some(e) = after {
                 app.notify_fmt("Signed and saved, but the form's postSign script couldn't finish: {e}", &[("e", &e.to_string())]);

@@ -490,6 +490,8 @@ impl PdfCraftApp {
     fn save_doc_to(&mut self, ctx: &egui::Context, id: DocId, dest: &Path, target: SaveTarget) -> bool {
         let dest_text = dest.to_string_lossy().into_owned();
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, Some(&dest_text)) else { return false };
+        // A copy in another file: Save As, or Save of an email attachment's temporary copy.
+        let copied = self.session.get(id).and_then(|d| d.path.as_deref()).is_none_or(|p| !crate::same_file(p, &dest_text));
         let intent = if target == SaveTarget::InPlace { WriteIntent::Save } else { WriteIntent::SaveAs };
         let to_page = match self.host.files().write(dest, &bytes, intent) {
             Ok(to_page) => to_page,
@@ -498,11 +500,21 @@ impl PdfCraftApp {
                 return false;
             }
         };
-        // Windows: a tab opened from an attachment keeps its parent's Mark-of-the-Web (#7888).
+        // A copy carries the document's Mark-of-the-Web: an attachment's tab its parent's (#7888),
+        // a document from the internet the zone its file had when it opened (#7887). Best effort:
+        // some volumes keep no zone, and then the save still stands and its notice says so. A save
+        // in place replaces the file through the atomic writer, which is where the file's own zone
+        // has to be kept (storytold/craft-libs#4854).
         #[cfg(not(target_arch = "wasm32"))]
-        if !to_page {
-            self.mark_written_from(id, dest);
-        }
+        let zone_lost = (!to_page).then(|| self.mark_copy(id, dest, copied)).flatten().map(|lost| {
+            log::warn!("{}: the copy may not carry the document's internet zone: {lost:?}", short_name(dest));
+            lost.saved_message(&short_name(dest))
+        });
+        #[cfg(target_arch = "wasm32")]
+        let zone_lost: Option<String> = {
+            let _ = copied;
+            None
+        };
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
@@ -515,6 +527,8 @@ impl PdfCraftApp {
             let short = short_name(dest);
             if cfg!(target_arch = "wasm32") {
                 self.notify_fmt("Downloaded {name}", &[("name", &short)]);
+            } else if let Some(notice) = zone_lost {
+                self.notify(notice);
             } else {
                 self.notify_fmt("Saved {name}", &[("name", &short)]);
             }

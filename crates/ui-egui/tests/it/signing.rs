@@ -1115,3 +1115,52 @@ fn dismissing_the_signature_banner_of_a_signed_form_reveals_the_form_notice() {
     h.get_by_label("Signed and all signatures are valid.");
     assert!(h.query_by_label_contains("interactive form fields").is_none(), "the signature banner is in front again");
 }
+
+/// #7887: signing saves a copy, and a signed copy of a document from the internet carries the zone
+/// the document's file had when it opened, as a Save As copy does.
+#[cfg(windows)]
+#[test]
+fn signing_a_document_from_the_internet_keeps_its_zone() {
+    use pdfcraft_platform::zone::read_zone;
+    let dir = dir().join("zone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mail = dir.join("contract.pdf");
+    std::fs::write(&mail, FIXTURE).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/contract.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let signed = dir.join("contract_signed.pdf");
+    let files = Arc::new(ScriptedFiles::answering(std::iter::once(Picked::Paths(vec![signed.clone()]))));
+    let opened = mail.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::app_with_files(files);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "contract.pdf", Some(opened), FIXTURE.to_vec()).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app
+    });
+    h.run_steps(6);
+    // The zone is the one read at open: the original can go before signing.
+    std::fs::remove_file(&mail).unwrap();
+    let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
+    assert!(h.execute("sign.certify_invisible"));
+    h.run_steps(2);
+    {
+        let d = h.state_mut().sign_draft.as_mut().unwrap();
+        d.new_id.create = false;
+        d.new_id.file = p12.into();
+        d.new_id.file_password = "test".into();
+    }
+    h.run_steps(1);
+    h.get_by_label("Continue").click();
+    h.run_steps(4);
+    h.get_by_label("Continue").click();
+    h.run_steps(2);
+    h.state_mut().sign_draft.as_mut().unwrap().password = "test".into();
+    support::outside_menus(&h, "Sign").click();
+    h.run_steps(6);
+    assert_eq!(h.state().sign_draft.as_ref().and_then(|d| d.error.clone()), None);
+    assert!(signed.exists(), "the signed copy is saved");
+    assert_eq!(read_zone(&signed).as_deref(), Some(zone.as_bytes()), "the signed copy carries the document's zone");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -731,6 +731,12 @@ pub struct PdfCraftApp {
     /// attachment opened in a tab records its parent's zone, or the Internet zone, and the files
     /// Save, Split and Extract write from it carry that zone (#7888). Empty off Windows.
     pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
+    /// The Mark-of-the-Web of documents opened from a file of their own, read when they open
+    /// (#7887): the zone the file had, or why a zone it has couldn't be read. The copies the
+    /// document writes to other files (Save As, Sign as…) carry it, even once the file was moved,
+    /// deleted or saved in place meanwhile. No entry for a local file, an attachment's tab (see
+    /// `attachment_zones`) or off Windows.
+    pub(crate) opened_zones: std::collections::HashMap<DocId, Result<Vec<u8>, String>>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.

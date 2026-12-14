@@ -11,6 +11,48 @@ use craft::host::{FileFilter, PickRequest, Picked};
 use craft::platform::watch::FileStamp;
 use craft::ui::patterns::form_dialogs::{PasswordDialog, PasswordPurpose};
 
+/// Why a copy a document wrote may not carry the document's Mark-of-the-Web (#7887).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ZoneLoss {
+    /// The zone is known, but writing it onto the copy failed (a volume that keeps no alternate
+    /// data streams, say): the copy has none.
+    NotWritten(String),
+    /// The document's file had a zone that couldn't be read when it opened: the copy may have lost
+    /// it.
+    Unknown(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ZoneLoss {
+    /// What the notice after saving `name` says.
+    pub(crate) fn saved_message(&self, name: &str) -> String {
+        match self {
+            ZoneLoss::NotWritten(e) => i18n::fmt(
+                tl!("Saved {name}, but without its mark as a file from the internet, so Windows treats it as a local file: {e}"),
+                &[("name", name), ("e", e)],
+            ),
+            ZoneLoss::Unknown(e) => {
+                i18n::fmt(tl!("Saved {name}, but it may have lost its mark as a file from the internet: {e}"), &[("name", name), ("e", e)])
+            }
+        }
+    }
+
+    /// What the notice after signing and saving to `path` says.
+    pub(crate) fn signed_message(&self, path: &str) -> String {
+        match self {
+            ZoneLoss::NotWritten(e) => i18n::fmt(
+                tl!("Signed and saved to {path}, but without its mark as a file from the internet, so Windows treats it as a local file: {e}"),
+                &[("path", path), ("e", e)],
+            ),
+            ZoneLoss::Unknown(e) => i18n::fmt(
+                tl!("Signed and saved to {path}, but it may have lost its mark as a file from the internet: {e}"),
+                &[("path", path), ("e", e)],
+            ),
+        }
+    }
+}
+
 /// Whether an open's reply asks for a password: the file is encrypted and none, or a wrong one,
 /// was given.
 #[cfg(not(target_arch = "wasm32"))]
@@ -400,6 +442,11 @@ impl PdfCraftApp {
     ) -> Result<DocId, String> {
         let id = self.session.commit_open(prepared);
         self.password_prompt = None;
+        // The file's Mark-of-the-Web, read while the file is where it opened from (#7887).
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = path.as_deref() {
+            self.record_opened_zone(id, std::path::Path::new(p));
+        }
         // A tab opening in front leaves a portfolio's tab, whose file list gives the panel back:
         // the document a portfolio presents opens with the panels any other would.
         if activate {
@@ -660,6 +707,43 @@ impl PdfCraftApp {
     pub(crate) fn mark_written(path: &std::path::Path, zone: &[u8]) {
         if let Err(e) = pdfcraft_platform::zone::mark_with(path, zone) {
             log::warn!("a file written from an attachment's tab was not given its zone: {e}");
+        }
+    }
+
+    /// Record the Mark-of-the-Web of document `id`, just opened from its file at `path` (#7887):
+    /// read now, so a later Save As or Sign as… carries it whatever happens to the file meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn record_opened_zone(&mut self, id: DocId, path: &std::path::Path) {
+        match pdfcraft_platform::zone::zone_of(path) {
+            Ok(Some(zone)) => {
+                self.opened_zones.insert(id, Ok(zone));
+            }
+            Ok(None) => {
+                self.opened_zones.remove(&id);
+            }
+            Err(e) => {
+                self.opened_zones.insert(id, Err(e.to_string()));
+            }
+        }
+    }
+
+    /// Windows: give `dest`, which document `id` just wrote, the zone the document carries. An
+    /// attachment's tab gives every file it writes its recorded zone (#7888). A document opened
+    /// from a file gives a `copy` (a file other than its own: Save As, Sign as…) the zone that
+    /// file had when it opened (#7887); its own file, replaced in place, is the atomic writer's to
+    /// keep. Best effort: `Some` says the copy may not carry the zone, and why.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_copy(&self, id: DocId, dest: &std::path::Path, copy: bool) -> Option<ZoneLoss> {
+        if self.attachment_zones.contains_key(&id) {
+            self.mark_written_from(id, dest);
+            return None;
+        }
+        if !copy {
+            return None;
+        }
+        match self.opened_zones.get(&id)? {
+            Ok(zone) => pdfcraft_platform::zone::mark_with(dest, zone).err().map(|e| ZoneLoss::NotWritten(e.to_string())),
+            Err(why) => Some(ZoneLoss::Unknown(why.clone())),
         }
     }
 
@@ -1227,6 +1311,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.opened_zones.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }
