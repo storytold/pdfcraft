@@ -107,7 +107,7 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             }
             if let Some(popup) = dict.reference(b"Popup")
                 && !copier.map.contains_key(&popup)
-                && let Some(mut popup_dict) = src.get(popup).as_dict().cloned()
+                && let Some(mut popup_dict) = src.get(final_ref(src, popup)).as_dict().cloned()
             {
                 had |= drop_actions(&mut popup_dict);
                 let r = dst.add(Object::Null);
@@ -156,7 +156,7 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             }
             let r = dst.add(Object::Null);
             copier.map.insert(popup, r);
-            let mut popup_dict = (*src.get(popup)).clone();
+            let mut popup_dict = (*src.get(final_ref(src, popup))).clone();
             if let Object::Dict(d) = &mut popup_dict
                 && drop_actions(d)
                 && reported.insert(parent)
@@ -243,6 +243,18 @@ fn irt_parent(src: &Document, dict: &Dict) -> Option<Option<ObjRef>> {
         }
     }
     Some(Some(r))
+}
+
+/// The object `r` leads to: an object that is only a reference to another one is followed, up to
+/// eight steps, as `/IRT` is (autocraft-bot on #9846: a `/Popup` naming such an object).
+fn final_ref(src: &Document, mut r: ObjRef) -> ObjRef {
+    for _ in 0..8 {
+        match *src.get(r) {
+            Object::Ref(next) => r = next,
+            _ => break,
+        }
+    }
+    r
 }
 
 /// The comments of `incoming` that go: a reply goes only with the comment it answers, and that one
@@ -802,6 +814,33 @@ mod tests {
         let direct = &by_contents(&one, "direct pop-up").1;
         let popup = doc.resolve(direct.get(b"Popup").unwrap()).as_dict().cloned().unwrap();
         assert!(popup.get(b"AA").is_none(), "the direct pop-up keeps no action: {popup:?}");
+    }
+
+    /// autocraft-bot on #9846: a `/Popup` that names an object which is only a reference to the
+    /// pop-up is followed, so that pop-up's action is left out too, and its comment named.
+    #[test]
+    fn a_pop_up_reached_through_a_reference_object_leaves_its_action_out() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /NM (via-ref) /Contents (note) /Rect [10 10 30 30] /Popup 5 0 R /P 3 0 R >>",
+            "6 0 R",
+            "<< /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /Parent 4 0 R /A << /S /JavaScript /JS (app.alert(1)) >> /P 3 0 R >>",
+        ]);
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let imported = import_comments_reported(&mut doc, &src).unwrap();
+        assert_eq!(imported.count, 1);
+        assert_eq!(imported.actions_dropped, ["via-ref"]);
+        let annots = page_annots(&doc, 0);
+        let note = &by_contents(&annots, "note").1;
+        let popup = doc.resolve(note.get(b"Popup").unwrap()).as_dict().cloned().unwrap();
+        assert_eq!(popup.name(b"Subtype"), Some(b"Popup".as_slice()));
+        assert!(popup.get(b"A").is_none() && popup.get(b"AA").is_none(), "{popup:?}");
     }
 
     #[test]
