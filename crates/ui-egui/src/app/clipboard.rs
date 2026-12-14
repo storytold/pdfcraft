@@ -253,8 +253,11 @@ impl PdfCraftApp {
             return;
         }
         // An explicit empty paste can fall back to the app's copied comments, after object and
-        // image precedence has been resolved using the actual clipboard contents.
-        let text = pasted.and_then(|c| c.text.as_deref()).filter(|t| t.is_empty()).map(str::to_owned).or(text);
+        // image precedence has been resolved using the actual clipboard contents. The framework
+        // delivers it with neither text nor an image (egui sends an empty paste when the
+        // clipboard holds only files, say).
+        let empty_paste = pasted.is_some_and(|c| c.text.as_deref().is_none_or(str::is_empty) && c.image.is_none());
+        let text = if empty_paste { Some(String::new()) } else { text };
         if let Some(text) = text {
             if !text.is_empty() {
                 self.last_copied_image = None;
