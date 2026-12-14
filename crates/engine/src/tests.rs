@@ -12714,8 +12714,9 @@ fn floating_fields_follow_their_data_whoever_writes_it() {
 }
 
 /// A non-interactive field draws its data as text, with no widget to update, so the page
-/// shows a value a script gives it only once the form is laid out again: a calculation after
-/// an edit, and a button's script (#8417).
+/// shows a new value only once the form is laid out again: a calculation after an edit, a
+/// button's script (#8417), and an edit of a widget that shares its data (a field or a radio
+/// group inside an area, which data paths leave out).
 #[test]
 fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
     let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -12729,8 +12730,16 @@ fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
  <field name="Note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Note before</text></value></field>
  <field name="sign" w="2in" h="0.3in"><ui><button/></ui>
   <event activity="click"><script contentType="application/x-javascript">Note.rawValue = "Note after";</script></event></field>
+ <area name="entry"><field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui></field></area>
+ <field name="Who" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <area name="pick"><exclGroup name="Size" layout="lr-tb">
+  <field name="s" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeS</text></items></field>
+  <field name="l" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeL</text></items></field>
+ </exclGroup></area>
+ <field name="Size" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
 </subform>
 </template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Who>Who before</Who><Size>SizeS</Size></form></xfa:data></xfa:datasets>
 </xdp:xdp>
 "##;
     let mut s = Session::new();
@@ -12745,6 +12754,14 @@ fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
     assert_eq!(o.error, None, "{o:?}");
     let after = text(&s);
     assert!(after.contains("Note after") && !after.contains("Note before"), "a button's value is drawn: {after}");
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("Who after".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Who after") && !after.contains("Who before"), "an edited shared value is drawn: {after}");
+    let size = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Size")).map(|f| f.name.clone()).expect("the Size group");
+    s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
 }
 
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not

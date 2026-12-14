@@ -1535,6 +1535,23 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
+/// An interactive `match="none"` field's widget still shows the same-named data, so it grows
+/// to hold those lines, not only the template's default.
+#[test]
+fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
+    let height = |bind: &str| {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="memo" w="2in"><ui><textEdit multiLine="1"/></ui><font typeface="Arial" size="10pt"/><value><text>one line</text></value>{bind}</field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><memo>1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let form = layout_xml(&xdp).unwrap();
+        form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").rect.h
+    };
+    let (unbound, bound) = (height(r#"<bind match="none"/>"#), height(""));
+    assert!((unbound - bound).abs() < 0.01, "as tall as a bound field showing the same lines: {unbound} vs {bound}");
+}
+
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
 #[test]
 fn som_paths_name_the_template_field_their_numbers_count_to() {
