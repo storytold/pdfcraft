@@ -863,6 +863,47 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
 }
 
 #[test]
+fn the_last_session_restores_groups_as_their_member_files_reopen() {
+    use pdfcraft_ui_egui::TabGroupColor;
+    let dir = TempPdfs::new("tab-groups");
+    let files = [dir.file("one.pdf", 1), dir.file("two.pdf", 1), dir.file("three.pdf", 1), dir.file("four.pdf", 1)];
+    let opened = files.clone();
+    let mut h = session_harness(move |app| {
+        for path in &opened {
+            app.open_path(path);
+        }
+    });
+    support::wait_until(&mut h, "open session documents", |app| app.views.len() == 4);
+    let app = h.state_mut();
+    let a = app.create_tab_group("Research".into(), TabGroupColor::Red);
+    let b = app.create_tab_group("Research".into(), TabGroupColor::Cyan);
+    app.add_tab_to_group(0, a);
+    app.add_tab_to_group(1, a);
+    app.add_tab_to_group(2, b);
+    app.toggle_group_collapsed(a);
+    app.active = Some(3);
+    let settings = app.settings_snapshot();
+    let mut h = session_harness(move |app| {
+        app.apply_settings(&settings);
+        app.reopen_last_files(&[]);
+    });
+    support::wait_until(&mut h, "restore group members", |app| app.views.len() == 4);
+    let app = h.state();
+    assert_eq!(open_paths(app), files);
+    let first = app.group_for_tab(0).expect("the first group reopens");
+    let other = app.group_for_tab(2).expect("the second group reopens");
+    assert_eq!(first.title, "Research");
+    assert_eq!(first.color, TabGroupColor::Red);
+    assert!(first.collapsed);
+    assert_eq!(app.views[1].group, Some(first.id));
+    assert_ne!(other.id, first.id, "groups with the same title remain distinct");
+    assert_eq!(other.color, TabGroupColor::Cyan);
+    assert!(!other.collapsed);
+    assert!(app.group_for_tab(3).is_none());
+    assert_eq!(app.active, Some(3), "the ungrouped file remains in front");
+}
+
+#[test]
 fn quitting_with_unsaved_changes_still_remembers_every_file() {
     let dir = TempPdfs::new("quit");
     let files = [dir.file("a.pdf", 1), dir.file("b.pdf", 1)];
@@ -2314,6 +2355,27 @@ fn page_grid_size_is_remembered_for_every_document_and_restart() {
 }
 
 #[test]
+fn organize_grid_percentage_tracks_size_and_resets_it_by_keyboard() {
+    let mut h = organize(3);
+    h.set_option("grid-zoom", "290").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Larger Thumbnails").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Larger Thumbnails").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "300%").focus();
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "100%").is_focused());
+    h.set_option("grid-zoom", "55").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Smaller Thumbnails").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Smaller Thumbnails").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "50%");
+}
+
+#[test]
 fn zoomed_pages_in_view_are_rendered_at_the_size_drawn() {
     // A long document: sharpness must not depend on how many pages there are.
     let mut h = harness(400, |app| {
@@ -3516,6 +3578,39 @@ fn copying_cutting_and_pasting_pages() {
     h.state_mut().views[0].select_pages(&[0, 1, 2, 3, 4]);
     h.execute("page.cut");
     assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// #5406: copied pages are on PdfCraft's own clipboard, so ⌘V and Edit ▸ Paste must paste them
+/// whatever the system clipboard holds. egui-winit turns ⌘V into Paste only over text, into
+/// PasteImage over a picture alone, and into nothing over neither.
+#[test]
+fn copied_pages_paste_whatever_the_system_clipboard_holds() {
+    let mut h = organize(3);
+    let first = page_texts(h.state())[0].clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    let screenshot = || egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::GRAY; 4])));
+    // A picture pasted from another app with no pages copied yet inserts nothing.
+    h.event(screenshot());
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 3, "no pages copied, none pasted");
+    assert!(h.execute("page.copy"));
+    // ⌘V over a screenshot on the system clipboard.
+    h.event(screenshot());
+    h.run_steps(2);
+    let after = page_texts(h.state());
+    assert_eq!(after.len(), 4, "a picture-only clipboard still pastes the copied page");
+    assert_eq!(after[1], first, "after the selected page");
+    // Edit ▸ Paste never reaches the system clipboard: nothing on it, nothing in the way.
+    support::fire_menu(&mut h, "edit.paste");
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5, "Edit ▸ Paste pastes the copied page");
+    // In a text field, Edit ▸ Paste pastes text there, not pages.
+    h.get_by_role_and_label(Role::TextInput, "Selected pages").click();
+    h.run_steps(1);
+    assert!(h.ctx.text_edit_focused());
+    support::fire_menu(&mut h, "edit.paste");
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5, "a focused text field takes the paste");
 }
 
 fn source_font_fixture() -> Vec<u8> {
@@ -10832,6 +10927,124 @@ fn undo_with_the_paragraph_open_undoes_the_formatting() {
     assert_eq!(doc.can_undo(), None, "the formatting is undone");
     assert_eq!(doc.text_blocks(0)[0].base_font, "Helvetica");
     assert!(s.views[0].session.line_editor.is_none(), "the editor closed with the step it showed");
+}
+
+/// Typing, then Bold with the paragraph still open: two steps (#9549). The first Undo takes back the bold and keeps
+/// the typing; the second takes back the typing. The format used to write the typing with it as one step, so the
+/// first Undo took both.
+#[test]
+fn formatting_after_typing_undoes_on_its_own() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.event(egui::Event::Text(" more".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let block = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let b = &s.session.get(s.views[0].id).unwrap().text_blocks(0)[0];
+        (b.editor_text.clone(), b.base_font.clone())
+    };
+    let (text, font) = block(&h);
+    assert!(text.contains("more") && font == "Helvetica-Bold", "typed and bold: {text:?} {font}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, font) = block(&h);
+    assert_eq!(font, "Helvetica", "the first Undo takes back the bold");
+    assert!(text.contains("more"), "and keeps the typing: {text:?}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, _) = block(&h);
+    assert_eq!(text.trim_end(), original.trim_end(), "the second Undo takes back the typing");
+}
+
+/// The first of two paragraphs emptied, then Bold with it still open: the next paragraph stays. Written as two steps,
+/// the emptying would drop the first paragraph and the format, naming the paragraph by its place, would rewrite the
+/// next one with the empty text (#9549 review).
+#[test]
+fn formatting_an_emptied_paragraph_leaves_the_next_one() {
+    let bytes = paragraph_drag_fixture("BT /F1 10 Tf 60 400 Td (First paragraph) Tj ET BT /F1 10 Tf 60 300 Td (Second paragraph) Tj ET", 0, 1);
+    let mut h = paragraph_drag_harness(bytes, 0);
+    let (at, _) = paragraph_drag_points(&h, "First paragraph", [0.0, 0.0]);
+    click_at(&mut h, at);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the first paragraph opens for typing");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let blocks: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| b.editor_text.clone()).collect();
+    assert!(blocks.iter().any(|t| t.contains("Second paragraph")), "the next paragraph stays: {blocks:?}");
+}
+
+/// Typing in a paragraph of several rows, then Bold: the bold is applied, as its own step. The page breaks the rows
+/// where they fit, so its text can differ from the box's in its breaks: the format must still find the paragraph
+/// (#9549 review).
+#[test]
+fn formatting_a_wrapped_paragraph_after_typing_applies() {
+    let mut h = three_row_paragraph();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    // Past the row's width, so the page breaks the row where the box has none.
+    h.event(egui::Event::Text(" eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let block = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let b = &s.session.get(s.views[0].id).unwrap().text_blocks(0)[0];
+        (b.editor_text.clone(), b.base_font.clone())
+    };
+    let (text, font) = block(&h);
+    assert!(text.contains("twenty") && font.ends_with("-Bold"), "typed and bold: {text:?} {font}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, font) = block(&h);
+    assert!(text.contains("twenty") && !font.ends_with("-Bold"), "the first Undo takes back the bold alone: {text:?} {font}");
+}
+
+/// A blank row typed at the start of a paragraph, then Bold: the bold is applied. The blank row can change the
+/// paragraphs the page has, so the typing goes in with the format (#9549 review).
+#[test]
+fn formatting_after_a_leading_blank_row_applies() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Home);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let fonts: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| b.base_font.clone()).collect();
+    assert!(fonts.iter().any(|f| f.ends_with("-Bold")), "the bold is applied: {fonts:?}");
+}
+
+/// A list row typed under a paragraph, then Bold: the bold is applied. The page starts a paragraph at a list row, so
+/// the typing alone would make two paragraphs and the format could no longer name the one it is for: typing and format
+/// go in as one step (#9549 review).
+#[test]
+fn formatting_after_typing_a_list_row_applies() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.key_press(Key::Enter);
+    h.event(egui::Event::Text("- item".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let blocks: Vec<(String, String)> =
+        s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| (b.editor_text.clone(), b.base_font.clone())).collect();
+    assert!(blocks.iter().any(|(t, _)| t.contains("item")), "the list row is on the page: {blocks:?}");
+    assert!(blocks.iter().all(|(_, f)| f.ends_with("-Bold")), "the bold is applied: {blocks:?}");
 }
 
 /// Undo while typing takes back the typing in the box first; the document is left alone.
