@@ -142,8 +142,9 @@ fn assert_stops_at_the_second(per_structure: impl Fn() -> Vec<Tessellation>, one
 
 #[test]
 fn the_points_of_a_wire_count_towards_the_vertex_ceiling() {
-    let wire = || vec![Tessellation::Wire(vec![vec![[0.0; 3]; 2], vec![[0.0; 3]; 1]]), Tessellation::Markup];
-    assert_stops_at_the_second(wire, 2 * SLOT_VERTICES + 2 * POLYLINE_VERTICES + 3);
+    // Far more points than the slots and headers cost, so only the charge for points stops this.
+    let wire = || vec![Tessellation::Wire(vec![vec![[0.0; 3]; 600], vec![[0.0; 3]; 400]]), Tessellation::Markup];
+    assert_stops_at_the_second(wire, 2 * SLOT_VERTICES + 2 * POLYLINE_VERTICES + 1000);
 }
 
 #[test]
