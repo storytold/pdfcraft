@@ -885,6 +885,49 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
     assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(1));
 }
 
+/// No usable cross-reference data, so the file is rebuilt from object headers, and its page draws
+/// both `4 0 obj` and a later `4 1 obj`: two generations of one object number.
+const REBUILT_TWO_GENERATIONS: &[u8] = b"%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents [4 0 R 4 1 R] >>
+endobj
+4 0 obj
+<< /Length 25 >>
+stream
+0 0 0 rg 10 10 80 80 re f
+endstream
+endobj
+4 1 obj
+<< /Length 27 >>
+stream
+1 0 0 rg 120 120 20 20 re f
+endstream
+endobj
+trailer
+<< /Size 5 /Root 1 0 R >>
+startxref
+999999
+%%EOF
+";
+
+/// #6759: a repaired file that has to be saved before it is signed is refused as signing starts,
+/// before the signer picks a digital ID, types its password and chooses where to save.
+#[test]
+fn a_repaired_file_to_save_first_is_refused_when_signing_starts() {
+    let mut h = harness_with(dir(), REBUILT_TWO_GENERATIONS);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
+    h.run_steps(3);
+    assert!(h.state().sign_draft.is_none(), "no signing dialog opens");
+    assert!(h.query_by_label_contains("save it first").is_some(), "the notice says to save the file first");
+}
+
 /// Issue #1396: an imported digital ID can be removed from Sign with a Digital ID, after a
 /// confirmation, and its file stays where it was.
 #[test]
