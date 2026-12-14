@@ -107,9 +107,10 @@ impl PdfCraftApp {
         );
         let (current, other) = (&mut self.print_draft, &source.print_draft);
         copy_fields!(current, other;
-            paper_overridden, duplex, collate, custom_scale, size, content, binding, as_image, grayscale, dpi,
+            paper_overridden, duplex, collate, custom_scale, size, content, binding,
         );
         update(&mut current.setups, &other.setups);
         current.sync_paper(other);
+        self.apply_raster_preferences(&source.raster_preferences());
     }
 }

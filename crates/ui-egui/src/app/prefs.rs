@@ -175,14 +175,24 @@ impl PdfCraftApp {
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
             duplex: Some(print_names::duplex(d.duplex).to_string()),
-            grayscale: Some(d.grayscale),
             collate: Some(d.collate),
             custom_scale: Some(d.custom_scale),
             size: Some(print_names::size_mode(d.size).to_string()),
             comments_forms: Some(print_names::content(d.content).to_string()),
             binding: Some(print_names::binding(d.binding).to_string()),
+            ..self.raster_preferences()
+        }
+    }
+
+    /// Also used by live windows, without encoding printer setups or paper lists.
+    fn raster_preferences(&self) -> settings::Print {
+        let d = &self.print_draft;
+        settings::Print {
+            grayscale: Some(d.grayscale),
+            // Keep the resolution even when printing as an image is off.
             as_image: Some(d.as_image),
             dpi: Some(d.dpi),
+            ..Default::default()
         }
     }
 
@@ -457,9 +467,6 @@ impl PdfCraftApp {
         if let Some(duplex) = p.duplex.as_deref().and_then(print_names::parse_duplex) {
             draft.duplex = duplex;
         }
-        if let Some(on) = p.grayscale {
-            draft.grayscale = on;
-        }
         if let Some(on) = p.collate {
             draft.collate = on;
         }
@@ -475,6 +482,14 @@ impl PdfCraftApp {
         // A booklet's binding side, as Acrobat keeps it (#2707).
         if let Some(binding) = p.binding.as_deref().and_then(print_names::parse_binding) {
             draft.binding = binding;
+        }
+        self.apply_raster_preferences(p);
+    }
+
+    fn apply_raster_preferences(&mut self, p: &settings::Print) {
+        let draft = &mut self.print_draft;
+        if let Some(on) = p.grayscale {
+            draft.grayscale = on;
         }
         // Print as image and its resolution (#6392), so a printer that needs pictures keeps getting
         // them; a resolution the dialog doesn't offer keeps the default.
