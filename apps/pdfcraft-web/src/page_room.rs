@@ -16,6 +16,9 @@
 //!   with `PageReplica::reader`, never appends and cannot overwrite the owner's store (1.36);
 //! - the owner posts each appended line on the room's `BroadcastChannel` and the reader applies it on
 //!   that message, with the journal poll kept as the fallback (1.38);
+//! - the write lease is a heartbeat both halves keep asking about (1.40): the owner touches its
+//!   record, a reader takes the room once the owner's tab is gone and reopens as its writer, and a
+//!   tab that lost the room writes nothing and reopens as a reader;
 //! - File › Save is the room's commit lock, published through the cabinet the page already has
 //!   from `?cabinet=` (increment 1.34's `fetch` sink) — the `.pdf` the cabinet receives is the
 //!   room's replica, not the window's build.
@@ -184,7 +187,9 @@ pub async fn open_from_window(wake: craft::host::Wake) -> Option<PageRoom> {
 
     // The write lease decides the tab's half: one tab owns the room and writes the snapshot and the
     // lines, a second tab reads the same state and never overwrites it. A browser without the
-    // lease (the claim refused) also turns the tab into a reader, which is the safe side.
+    // lease (the claim refused) also turns the tab into a reader, which is the safe side. The tab's
+    // token survives a reload (the store keeps it in session storage), so the owner that reloads
+    // claims its own lease and stays the writer.
     let writer = browser.claim().await.unwrap_or_else(|error| {
         eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's write lease was not claimed: {error}; this tab is a reader").into());
         false
@@ -225,6 +230,9 @@ pub async fn open_from_window(wake: craft::host::Wake) -> Option<PageRoom> {
         if writer { Box::new(BrowserSink { store: Rc::clone(&browser), channel: channel.clone() }) } else { Box::new(|_: u64, _: &[u8]| {}) };
     match open(cabinet, &file, store, seed, &actor, sink, !writer) {
         Ok(mut room) => {
+            // The lease is a heartbeat both halves keep (increment 1.40): the writer refreshes its
+            // record, the reader watches for it to go stale and takes the room when it does.
+            watch_lease(Rc::clone(&browser), writer);
             if !writer {
                 eframe::web_sys::console::warn_1(&format!("PdfCraft: ?page-room={id} is open in another tab; this tab is a reader").into());
                 // The reader follows the owner's journal from the version it opened at
@@ -262,6 +270,48 @@ fn relay_channel(name: &str) -> Option<Rc<web_sys::BroadcastChannel>> {
 /// How often a reader tab also looks for the owner's new journal lines.
 #[cfg(target_arch = "wasm32")]
 const RELAY_POLL_MS: i32 = 400;
+
+/// How often a tab asks the room's store whether it still owns the room. The lease holds for
+/// [`LEASE_MS`](pdfcraft_collab_adapter::LEASE_MS), so a writer's record stays fresh while its tab
+/// lives, and a reader finds the room free once the owner's tab has been silent for that long
+/// (increment 1.40).
+#[cfg(target_arch = "wasm32")]
+const LEASE_POLL_MS: i32 = 5_000;
+
+/// Watch the room's write lease (increment 1.40): the writer touches its record, the reader waits for
+/// it to stand untouched past the lease. Both ask the store's `claim`, and the answer that differs
+/// from the tab's half reopens the page — the tab that took the room comes back as its writer, and a
+/// tab that lost it comes back as a reader. The room's state is the store's, so the reload loses no
+/// change, only this tab's scrolling and undo history.
+#[cfg(target_arch = "wasm32")]
+fn watch_lease(store: Rc<crate::store::BrowserStore>, writer: bool) {
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            sleep_ms(LEASE_POLL_MS).await;
+            match store.claim().await {
+                // The tab's half still matches the store's answer: nothing to do.
+                Ok(owns) if owns == writer => {}
+                Ok(true) => {
+                    eframe::web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(
+                        "PdfCraft: the room's owner tab is gone; this tab takes the room and reopens as its writer",
+                    ));
+                    reload_page();
+                    return;
+                }
+                Ok(false) => {
+                    eframe::web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(
+                        "PdfCraft: another tab holds the room's write lease; this tab reopens as a reader",
+                    ));
+                    reload_page();
+                    return;
+                }
+                Err(error) => {
+                    eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's write lease did not read: {error}").into());
+                }
+            }
+        }
+    });
+}
 
 /// Start the reader's follow (increments 1.37–1.38). Two paths share one cursor: the room's channel
 /// delivers a message per owner's line and the reader applies it at once, and every
@@ -355,9 +405,10 @@ async fn sleep_ms(ms: i32) {
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
-/// Reopen the page: the reader's only way to take a base a compaction or a commit wrote past it.
+/// Reopen the page: the reader's way to take a base a compaction or a commit wrote past it, and both
+/// halves' way to change sides when the room's write lease moves.
 #[cfg(target_arch = "wasm32")]
-fn reload_page() {
+pub(crate) fn reload_page() {
     if let Some(window) = web_sys::window() {
         let _ = window.location().reload();
     }

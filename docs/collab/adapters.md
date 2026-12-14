@@ -1460,3 +1460,50 @@ the phrase is escaped by the UI only as far as any other label is.
 Next: a reader tab claims the store lease when the writer's tab goes away (the lease takeover of
 1.36 currently happens only when a tab opens), and the pin drops to the merge commit when
 `craft-libs#8139`/`#8201` land (both OPEN).
+
+## Increment 1.40: the room's lease passes to the tab still open (2026-12-14)
+
+Increment 1.36 claimed the write lease once, when a tab opened: a tab that lost it stayed a reader
+for as long as it was open, and a reload of the owner lost the room for one lease period because
+the token was new on every page load. The record is now a claim both halves of the shell keep
+asking about:
+
+- `lease.rs` — `Lease` is the policy; only the browser store reads or writes the record. A record is
+  `<token>:<milliseconds>`. `free(held, now)` is true for no record, this tab's own record (a
+  reloaded owner is still the owner) and a record nobody touched for `LEASE_MS` (90 s — the tab
+  that wrote it is gone); `claim` answers with the record to write, or `None` while another live tab
+  holds the room. A record this build cannot read is taken rather than leaving the room writerless
+  for every tab after the one that wrote it.
+- `apps/pdfcraft-web/src/store.rs` — the token comes from the tab's session storage
+  (`<database>-token`): per tab, survives a reload, never sent anywhere. `claim` runs the policy in
+  the readwrite transaction that read the record. `save_snapshot` and `append` read the record in
+  their own transaction and write only while it is free: a tab that was suspended, or whose reader
+  took the room, writes nothing and reopens as a reader — the store never has two writers.
+- `apps/pdfcraft-web/src/page_room.rs` — `watch_lease` asks `claim` every `LEASE_POLL_MS` (5 s). The
+  writer refreshes its record; the reader takes the room the moment the record is stale. Whichever
+  way the answer differs from the tab's half, the page reopens: the tab that took the lease returns
+  as the room's writer, a tab that lost it returns as a reader. The room's state is the store's, so
+  the reload loses no change — only this tab's scrolling and undo history.
+
+Tests: adapter 138/138 — `a_lease_holds_the_room_for_one_live_tab_and_frees_it_when_that_tab_goes`
+(the record names its millisecond, the owner keeps its own record across a reload, a fresh foreign
+record refuses the room, a stale one hands it over, an empty store and a value this build did not
+write are free) and `a_reader_tab_takes_the_room_when_the_writer_leaves` (the owner appends two
+lines, the reader follows them, its record goes stale, the reader claims it and rebuilds as the
+room's writer on the store it had followed: its edit is version 3 with no line repeated and none
+skipped, and the old owner's record is refused from then on). `pdfcraft-web` native 10/10
+unchanged — the store and page halves are wasm-only. fmt, `metadata --locked`, clippy adapter and
+wasm32 `pdfcraft-web --features collab` `-D warnings`, `xtask layers` 41 OK.
+
+Limits: a takeover costs a reload, and the reloaded tab drops its scroll position and undo history
+(the room's version and journal are kept). The lease outlasts a hidden tab's timer — a browser
+coalesces a background page's timers to about one a minute, so 90 s is longer than a hidden owner's
+heartbeat — and a closed tab's room passes only after that silence. An edit typed in the first
+seconds after a hidden tab wakes, while its record has already lapsed, is refused by the lease and
+the tab reopens as a reader: the room keeps one writer, and that edit was never in the room. A
+browser that refuses session storage gives a token per page load, so a reloaded owner waits one
+lease period for the room back — the reader takeover then does it. A duplicated tab copies the
+tab's session storage and therefore its token; the lease cannot tell the two apart, and the
+version-keyed journal lines keep at most one line per version.
+
+Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN).

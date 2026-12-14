@@ -1,5 +1,5 @@
-//! The page room's durable store in the browser (increments 1.35–1.36): IndexedDB under one
-//! database per room.
+//! The page room's durable store in the browser (increments 1.35–1.36, lease in 1.36 and 1.40):
+//! IndexedDB under one database per room.
 //!
 //! The adapter's [`Store`](pdfcraft_collab_adapter::Store) owns the room's state — the committed
 //! base, the journal tail and what the cabinet holds. Increment 1.35 wrote the whole state as one
@@ -20,12 +20,20 @@
 //! `Store::from_snapshot_with_tail`. The `version` marker is the cheap cursor a reader tab checks
 //! before it reads the lines: a snapshot ahead of it means the owner compacted past it.
 //!
-//! The owner record is the tab lease: a readwrite transaction on `meta` both reads and conditionally
-//! writes it, so two tabs opening the same `?page-room=` cannot both claim it — IndexedDB
-//! serialises readwrite transactions on the same store. A tab that does not own the database opens
-//! the same state as a reader (the shell's `PageReplica::reader`): it never appends, never writes
-//! the snapshot, and cannot overwrite the owner's. A lease older than [`LEASE_MS`] is taken over,
-//! which is what a tab that closed without releasing leaves behind.
+//! The owner record is the tab lease ([`Lease`]): a readwrite transaction on `meta` both reads and
+//! conditionally writes it, so two tabs opening the same `?page-room=` cannot both claim it —
+//! IndexedDB serialises readwrite transactions on the same store. A tab that does not own the
+//! database opens the same state as a reader (the shell's `PageReplica::reader`): it never appends,
+//! never writes the snapshot, and cannot overwrite the owner's. A lease older than
+//! [`LEASE_MS`](pdfcraft_collab_adapter::LEASE_MS) is free, which is what a tab that closed without
+//! releasing leaves behind.
+//!
+//! Increment 1.40 makes the record a claim both halves keep asking about. The owner tab touches it
+//! every few seconds and only writes while the record is still its own, so a tab that was suspended
+//! and lost the room cannot write beside the tab that took it; a reader tab asks on its poll and
+//! takes the room when the owner's tab has gone. The tab's token lives in its session storage, so a
+//! reload of the owner is still the owner — without that, every reload would make the tab a reader
+//! for one lease period.
 //!
 //! Where the write fails (a private window with storage refused, a quota) the page keeps working
 //! in memory and the next reload starts the room again from `?file=`; the console says why. The
@@ -33,6 +41,7 @@
 
 use std::rc::Rc;
 
+use pdfcraft_collab_adapter::Lease;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -52,9 +61,6 @@ const OWNER: &str = "owner";
 const VERSION_KEY: &str = "version";
 /// The second schema: `journal` and `meta` join the 1.35 `room` store.
 const VERSION: u32 = 2;
-/// How long a writer's lease holds after its last write. A closed tab stops writing, and the next
-/// tab may take over after this; a writer touches the lease on every snapshot and every append.
-const LEASE_MS: f64 = 15_000.0;
 
 /// What the room's browser store held: the last snapshot and the journal lines after it.
 pub struct Stored {
@@ -73,8 +79,9 @@ pub struct Relayed {
 /// each change, so the database is opened once per page.
 pub struct BrowserStore {
     db: Rc<IdbDatabase>,
-    /// This tab's lease token: millisecond time plus randomness, unique enough for one database.
-    token: String,
+    /// This tab's claim on the room: the token every record it writes carries. It survives a reload
+    /// (the tab's session storage holds it), so the owner that reloads is still the owner.
+    lease: Lease,
 }
 
 impl BrowserStore {
@@ -98,8 +105,7 @@ impl BrowserStore {
         let value =
             JsFuture::from(await_request(request.dyn_ref::<IdbRequest>().ok_or("the open request is not an IdbRequest")?)).await.map_err(describe)?;
         let db = value.dyn_into::<IdbDatabase>().map_err(describe)?;
-        let token = format!("{:.0}-{:.0}", js_sys::Date::now(), js_sys::Math::random() * 1e12);
-        Ok(Self { db: Rc::new(db), token })
+        Ok(Self { db: Rc::new(db), lease: Lease::new(tab_token(name)) })
     }
 
     /// The snapshot and the journal lines after it, as the last writer left them. Both requests are
@@ -118,15 +124,18 @@ impl BrowserStore {
         Ok(Stored { snapshot, tail })
     }
 
-    /// Try to become the room's writer. One readwrite transaction reads the lease and, when it is
-    /// absent or stale, writes this tab's: no other tab can interleave between the two, because
-    /// IndexedDB serialises readwrite transactions with the same scope. Answers whether this tab
-    /// owns the room.
+    /// Try to become the room's writer, or stay it. One readwrite transaction reads the lease and,
+    /// when it is free — absent, older than the lease, or this tab's own — writes this tab's: no
+    /// other tab can interleave between the two, because IndexedDB serialises readwrite transactions
+    /// with the same scope. Answers whether this tab owns the room.
+    ///
+    /// The writer's tab calls this as a heartbeat; a reader's poll calls it to find out whether the
+    /// writer's tab has gone (increment 1.40). The answer is the same question both halves ask.
     pub async fn claim(&self) -> Result<bool, String> {
         let transaction = self.transaction(&[META], IdbTransactionMode::Readwrite)?;
         let store = transaction.object_store(META).map_err(describe)?;
         let request = store.get(&JsValue::from_str(OWNER)).map_err(describe)?;
-        let promise = claim_lease(request, store, self.token.clone(), js_sys::Date::now());
+        let promise = claim_lease(request, store, self.lease.clone(), js_sys::Date::now());
         let value = JsFuture::from(promise).await.map_err(describe)?;
         Ok(value.as_bool().unwrap_or(false))
     }
@@ -140,11 +149,14 @@ impl BrowserStore {
             let room = transaction.object_store(ROOM).map_err(describe)?;
             let journal = transaction.object_store(JOURNAL).map_err(describe)?;
             let meta = transaction.object_store(META).map_err(describe)?;
-            room.put_with_key(&js_sys::Uint8Array::from(snapshot), &JsValue::from_str(SNAPSHOT)).map_err(describe)?;
-            journal.clear().map_err(describe)?;
-            meta.put_with_key(&JsValue::from_f64(version as f64), &JsValue::from_str(VERSION_KEY)).map_err(describe)?;
-            write_lease(&meta, &self.token)?;
-            Ok(())
+            let held = meta.get(&JsValue::from_str(OWNER)).map_err(describe)?;
+            let bytes = js_sys::Uint8Array::from(snapshot);
+            write_while_owned(held, meta, self.lease.clone(), move |lease, now, meta| {
+                room.put_with_key(&bytes, &JsValue::from_str(SNAPSHOT)).map_err(describe)?;
+                journal.clear().map_err(describe)?;
+                meta.put_with_key(&JsValue::from_f64(version as f64), &JsValue::from_str(VERSION_KEY)).map_err(describe)?;
+                keep_lease(meta, lease, now)
+            })
         });
         if let Err(error) = written {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's browser store did not take the snapshot: {error}").into());
@@ -168,15 +180,18 @@ impl BrowserStore {
     }
 
     /// Append one journal line after the snapshot, keyed by its version so a repeated write of the
-    /// same line replaces it instead of duplicating it. The lease moves with it.
+    /// same line replaces it instead of duplicating it. The lease moves with it, and only while this
+    /// tab still holds it.
     pub fn append(&self, version: u64, record: &[u8]) {
         let written = self.transaction(&[JOURNAL, META], IdbTransactionMode::Readwrite).and_then(|transaction| {
             let journal = transaction.object_store(JOURNAL).map_err(describe)?;
             let meta = transaction.object_store(META).map_err(describe)?;
-            let key = JsValue::from_f64(version as f64);
-            journal.put_with_key(&js_sys::Uint8Array::from(record), &key).map_err(describe)?;
-            write_lease(&meta, &self.token)?;
-            Ok(())
+            let held = meta.get(&JsValue::from_str(OWNER)).map_err(describe)?;
+            let bytes = js_sys::Uint8Array::from(record);
+            write_while_owned(held, meta, self.lease.clone(), move |lease, now, meta| {
+                journal.put_with_key(&bytes, &JsValue::from_f64(version as f64)).map_err(describe)?;
+                keep_lease(meta, lease, now)
+            })
         });
         if let Err(error) = written {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's browser store did not take the journal line: {error}").into());
@@ -192,41 +207,98 @@ impl BrowserStore {
     }
 }
 
-/// The lease this tab writes: `<token>:<milliseconds>`. A plain string, not an object, so reading
-/// it needs no reflection in the transaction's success handler.
-fn lease_of(token: &str, now: f64) -> String {
-    format!("{token}:{now:.0}")
+/// This tab's token for the room's lease: random on the tab's first visit to the room, then kept in
+/// the tab's session storage, so a reload of the owner still finds its own record (increment 1.40).
+/// Session storage is per tab and nothing sends it anywhere. A browser that refuses it (a private
+/// window) hands out a token per page load and a reloaded owner waits one lease period for the room
+/// back, which the reader's poll then does.
+fn tab_token(database: &str) -> String {
+    let key = format!("{database}-token");
+    let storage = web_sys::window().and_then(|window| window.session_storage().ok().flatten());
+    if let Some(storage) = &storage
+        && let Ok(Some(token)) = storage.get_item(&key)
+        && !token.is_empty()
+    {
+        return token;
+    }
+    let token = format!("{:.0}-{:.0}", js_sys::Date::now(), js_sys::Math::random() * 1e12);
+    if let Some(storage) = &storage {
+        let _ = storage.set_item(&key, &token);
+    }
+    token
 }
 
-/// The milliseconds a lease string names, when it is one.
-fn lease_time(lease: &str) -> Option<f64> {
-    lease.rsplit_once(':').and_then(|(_, time)| time.parse().ok())
+/// Write the record a change needs into the room's lease, inside a transaction the caller opened.
+fn keep_lease(meta: &IdbObjectStore, lease: &Lease, now: f64) -> Result<(), String> {
+    meta.put_with_key(&JsValue::from_str(&lease.record(now)), &JsValue::from_str(OWNER)).map(|_| ()).map_err(describe)
 }
 
-/// Write this tab's lease into the `meta` store, inside a transaction the caller already opened.
-fn write_lease(meta: &IdbObjectStore, token: &str) -> Result<(), String> {
-    let lease = lease_of(token, js_sys::Date::now());
-    meta.put_with_key(&JsValue::from_str(&lease), &JsValue::from_str(OWNER)).map(|_| ()).map_err(describe)
+/// Run a planned write only while this tab still holds the room, in the transaction that read the
+/// owner record. A record another live tab wrote — this tab was suspended, or a reader took the room
+/// while it was idle — writes nothing and reloads the page into a reader: the store never has two
+/// writers, and the state goes on from the tab that owns it.
+fn write_while_owned(
+    held: IdbRequest,
+    meta: IdbObjectStore,
+    lease: Lease,
+    write: impl FnOnce(&Lease, f64, &IdbObjectStore) -> Result<(), String> + 'static,
+) -> Result<(), String> {
+    let now = js_sys::Date::now();
+    let mut write = Some(write);
+    let reading = held.clone();
+    let on_success = Closure::once_into_js(move |_event: web_sys::Event| {
+        let Some(write) = write.take() else { return };
+        let stored = reading.result().ok().and_then(|value| value.as_string());
+        if !lease.free(stored.as_deref(), now) {
+            eframe::web_sys::console::warn_1(&JsValue::from_str(
+                "PdfCraft: another tab holds the room's write lease; this tab writes nothing and reopens as a reader",
+            ));
+            reload_as_reader();
+            return;
+        }
+        if let Err(error) = write(&lease, now, &meta) {
+            eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's browser store refused the write: {error}").into());
+        }
+    });
+    held.set_onsuccess(Some(on_success.unchecked_ref()));
+    let failed = held.clone();
+    let on_error = Closure::once_into_js(move |_event: web_sys::Event| {
+        let error = failed
+            .error()
+            .ok()
+            .flatten()
+            .map(|error| JsValue::from_str(&error.message()))
+            .unwrap_or_else(|| JsValue::from_str("the browser store refused the lease request"));
+        eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's write did not read the lease: {error:?}").into());
+    });
+    held.set_onerror(Some(on_error.unchecked_ref()));
+    Ok(())
+}
+
+/// Reopen this page: the tab that lost the room's lease becomes a reader on the same store, and the
+/// reader that took the lease becomes the room's writer. The room's state is the store's, so the
+/// reload loses no change — only the tab's scrolling and undo history.
+fn reload_as_reader() {
+    crate::page_room::reload_page();
 }
 
 /// The claim as one readwrite transaction: read the lease and, in the same success handler, write
 /// ours when it is free. The write is issued synchronously inside the handler, so the transaction
 /// is still active and no other tab's transaction can run between the read and the write.
-fn claim_lease(request: IdbRequest, store: IdbObjectStore, token: String, now: f64) -> js_sys::Promise {
+fn claim_lease(request: IdbRequest, store: IdbObjectStore, lease: Lease, now: f64) -> js_sys::Promise {
     js_sys::Promise::new(&mut move |resolve, reject| {
         let succeeded = request.clone();
         let store = store.clone();
-        let token = token.clone();
+        let lease = lease.clone();
         let ok = resolve.clone();
         let refused = reject.clone();
         let on_success = Closure::once_into_js(move |_event: web_sys::Event| {
-            let held = succeeded.result().ok().and_then(|value| value.as_string()).and_then(|text| lease_time(&text));
-            let free = held.is_none_or(|time| now - time > LEASE_MS);
-            if !free {
+            let held = succeeded.result().ok().and_then(|value| value.as_string());
+            let Some(record) = lease.claim(held.as_deref(), now) else {
                 let _ = ok.call1(&JsValue::NULL, &JsValue::FALSE);
                 return;
-            }
-            match store.put_with_key(&JsValue::from_str(&lease_of(&token, now)), &JsValue::from_str(OWNER)) {
+            };
+            match store.put_with_key(&JsValue::from_str(&record), &JsValue::from_str(OWNER)) {
                 Ok(put) => {
                     let taken = ok.clone();
                     let on_taken = Closure::once_into_js(move |_event: web_sys::Event| {
