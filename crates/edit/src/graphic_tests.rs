@@ -680,3 +680,18 @@ fn a_resize_that_drops_the_graphic_is_refused_even_if_another_matches() {
     assert!(resize_graphic(&mut doc, 0, 1, [100.0, 100.0, 120.0, 120.0]).is_err());
     assert_eq!(bytes(&doc), before);
 }
+
+/// A stroke's height is its own, not the widest scale of the transform it is drawn in.
+#[test]
+fn a_stroke_in_a_stretched_scope_keeps_its_own_height() {
+    let mut doc = text_page("q 2 0 0 1 0 0 cm 4 w 10 50 m 90 50 l S Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [16.0, 48.0, 184.0, 52.0]), "{:?}", graphics[0].rect);
+    resize_graphic(&mut doc, 0, 0, [16.0, 48.0, 300.0, 52.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(page_graphics(&doc, 0).unwrap()[0].rect, [16.0, 48.0, 300.0, 52.0]));
+    let ops = page_ops(&doc);
+    assert!(ops.iter().any(|op| op.is("cm") && op.nums::<6>() == Some([2.0, 0.0, 0.0, 1.0, 0.0, 0.0])), "{ops:?}");
+    assert!(ops.iter().any(|op| op.is("w") && op.operands.first().and_then(Object::as_f64) == Some(4.0)), "{ops:?}");
+}

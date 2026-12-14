@@ -107,13 +107,13 @@ impl Bounds {
         self.any.then_some([self.min[0], self.min[1], self.max[0], self.max[1]])
     }
 
-    /// Like [`Self::rect`], grown by `margin` so a stroked line with no area of its own is still
-    /// a selectable object.
-    fn stroked_rect(&self, margin: f64) -> Option<[f64; 4]> {
-        if !self.any || !margin.is_finite() || margin < 0.0 {
+    /// Like [`Self::rect`], grown by `margin` on each axis so a stroked line with no area of its
+    /// own is still a selectable object.
+    fn stroked_rect(&self, margin: [f64; 2]) -> Option<[f64; 4]> {
+        if !self.any || margin.iter().any(|m| !m.is_finite() || *m < 0.0) {
             return None;
         }
-        let r = [self.min[0] - margin, self.min[1] - margin, self.max[0] + margin, self.max[1] + margin];
+        let r = [self.min[0] - margin[0], self.min[1] - margin[1], self.max[0] + margin[0], self.max[1] + margin[1]];
         (r[2] > r[0] && r[3] > r[1]).then_some(r)
     }
 }
@@ -311,15 +311,19 @@ fn line_width_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op:
     width.filter(|w| w.is_finite() && *w >= 0.0 && w.abs() <= MAX_COORDINATE)
 }
 
-/// How far a stroke paints beyond its path, in page space. It paints `w / 2` on each side in
-/// device space, so the width is scaled by the transform's largest axis factor; a zero width is
-/// a hairline of [`HAIRLINE_REACH`].
-fn stroke_reach(width: f64, matrix: &Matrix) -> f64 {
+/// How far a stroke paints beyond its path on each page axis. A stroke paints a pen of radius
+/// `w / 2` in user space; its page-space reach on each axis is that circle's extent under the
+/// transform, so a stretch along one axis does not widen the other. A zero width is a hairline of
+/// [`HAIRLINE_REACH`].
+fn stroke_reach(width: f64, matrix: &Matrix) -> [f64; 2] {
     if width == 0.0 {
-        return HAIRLINE_REACH;
+        return [HAIRLINE_REACH; 2];
     }
-    let [a, b, c, d, ..] = matrix.0;
-    width / 2.0 * a.abs().max(b.abs()).max(c.abs()).max(d.abs())
+    let (ox, oy) = matrix.apply(0.0, 0.0);
+    let (ux, uy) = matrix.apply(1.0, 0.0);
+    let (vx, vy) = matrix.apply(0.0, 1.0);
+    let r = width / 2.0;
+    [r * (ux - ox).hypot(vx - ox), r * (uy - oy).hypot(vy - oy)]
 }
 
 /// The page's visible vector artwork, in drawing order. A whole pure-graphics `q … Q` scope is
@@ -455,7 +459,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
         } else if keyword == b"n" || paint_operator(keyword) {
             let painted = paint_operator(keyword) && !in_text && !path_bad;
             let stroking = matches!(keyword, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-            let reach = if stroking { stroke_reach(stroke_width, &matrix) } else { 0.0 };
+            let reach = if stroking { stroke_reach(stroke_width, &matrix) } else { [0.0; 2] };
             let path_box = path.rect();
             let bounds = if stroking { path.stroked_rect(reach) } else { path_box };
             if let Some(bounds) = bounds {
