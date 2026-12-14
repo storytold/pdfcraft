@@ -217,3 +217,21 @@ fn text_that_cant_be_applied_brings_its_pane_back() {
     assert_eq!(h.state().active, Some(1));
     assert_eq!(added(&h, 0), ["Live"]);
 }
+
+/// A change the other view queued as it was brought forward doesn't go in under text that can't be applied.
+#[test]
+fn a_change_queued_with_a_refused_switch_is_dropped() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live \u{2593}");
+    let pages = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages.len();
+    let before = pages(&h);
+    h.state_mut().activate_place(Place::Second);
+    h.state_mut().views[1].session.pending_edit = Some(pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 });
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(0), "back to the box");
+    assert_eq!(pages(&h), before, "its page is still where it was");
+}

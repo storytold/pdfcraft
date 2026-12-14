@@ -471,8 +471,9 @@ impl PdfCraftApp {
     /// another view of its document (split view) is applied, as a click away from it does, before any
     /// edit through this one. That edit could move what the text belongs to, and the other view starts
     /// afresh after it (`settle_panes`). Text that can't be applied brings its own tab back, to correct or
-    /// discard, as a refused field value does. The text of other documents stays open for the way back.
-    fn apply_text_of_other_views(&mut self, ctx: &egui::Context) {
+    /// discard, as a refused field value does, and drops what this one's click queued. The text of other
+    /// documents stays open for the way back.
+    pub(crate) fn apply_text_of_other_views(&mut self, ctx: &egui::Context) {
         let now = self.active_key();
         if std::mem::replace(&mut self.panes.typing, now) == now {
             return;
@@ -481,6 +482,9 @@ impl PdfCraftApp {
         let others: Vec<usize> = (0..self.views.len()).filter(|&i| i != active && self.views.get(i).is_some_and(|v| v.id == id)).collect();
         for i in others {
             if !self.close_text_editors(ctx, i, id) {
+                if let Some(view) = self.views.get_mut(active) {
+                    view.session.pending_edit = None;
+                }
                 self.active = Some(i);
                 self.panes.typing = self.active_key();
                 return;

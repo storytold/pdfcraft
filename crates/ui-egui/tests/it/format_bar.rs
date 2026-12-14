@@ -346,6 +346,42 @@ fn a_box_put_down_in_another_pane_lands_in_its_own_document() {
     assert_eq!(h.state().active, Some(b), "which stays active");
 }
 
+/// Two documents side by side, each with added text at the same place in its list: the bar of the pane not in use
+/// formats its own document's text, not the other's.
+#[test]
+fn the_bar_of_a_pane_not_in_use_formats_its_own_document() {
+    let mut h = harness_bytes(paragraph_pdf());
+    let ctx = h.ctx.clone();
+    let label = |text: &str| pdfcraft_engine::Edit::AddText {
+        page: 0,
+        text: pdfcraft_engine::AddedText { rect: [40.0, 85.0, 240.0, 100.0], text: text.into(), ..Default::default() },
+    };
+    assert!(h.state_mut().apply_edit(&ctx, label("In A")));
+    h.state_mut().open_bytes(&ctx, "b.pdf", None, paragraph_pdf()).unwrap();
+    h.run_steps(2);
+    assert!(h.state_mut().apply_edit(&ctx, label("In B")));
+    let b = h.state().active.expect("the second document is active");
+    h.state_mut().move_tab_to(b, pdfcraft_ui_egui::panes::Place::Second).expect("beside the first");
+    h.state_mut().activate_place(pdfcraft_ui_egui::panes::Place::Second);
+    h.state_mut().views[0].session.content.selected = Some((0, 0));
+    h.run_steps(4);
+    assert_eq!(h.state().active, Some(b), "the second pane is in use");
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let bold = |view: usize| {
+        let s = h.state();
+        let doc = s.session.get(s.views[view].id).unwrap();
+        doc.added().iter().map(|a| matches!(&a.content, AddedContent::Text(t) if t.bold)).collect::<Vec<_>>()
+    };
+    assert_eq!((bold(0), bold(b)), (vec![true], vec![false]));
+    let texts = |view: usize| {
+        let s = h.state();
+        let doc = s.session.get(s.views[view].id).unwrap();
+        doc.added().iter().filter_map(|a| if let AddedContent::Text(t) = &a.content { Some(t.text.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    assert_eq!((texts(0), texts(b)), (vec!["In A".to_string()], vec!["In B".to_string()]));
+}
+
 #[test]
 fn switching_tools_closes_the_open_paragraph() {
     for tool in ["select", "hand"] {
