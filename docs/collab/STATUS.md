@@ -7471,3 +7471,24 @@ clippy) are not part of this gate.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41.
+
+## Drift `origin/main` `66d7b21c7` merged (2026-12-14)
+
+`origin/main` moved three commits (`66d7b21c7` merge #4765; `32575ee3e` and `b38958017` #4736:
+`build_document` registration doc moved to `crates/engine/src/open.rs`, one doc-comment line).
+`git merge-tree` rc 0 on both branches, merged `--no-ff` as `8d2254045` (truth
+`collab/integration`) and `05ea17ea7` (`feat/collab-adapter-projection`), 0 behind; the whole
+content delta is that one line in `crates/engine/src/open.rs`; `.github` (fork base) tree,
+the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged (same hashes before and after).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`,
+umask 022) on `8d2254045`: fmt and `metadata --locked` clean; engine lib 961 passed (2 ignored),
+it 9 + 60 passed (2 ignored); clippy `-p pdfcraft-engine --all-targets --no-deps -D warnings`
+clean (upstream `lopdf` deprecation warning only, `--no-deps` excludes vendored). No other crate
+changed since the gated `66fd552f7` head, so the adapter/ui-egui/layers results of that gate
+stand. Known host-env reds (`open_worker` LibreOffice, Tesseract pack test, upstream
+`crates/render` clippy) are not part of this gate.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
+reloads; a duplicated tab shares the lease token).
