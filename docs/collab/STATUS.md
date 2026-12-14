@@ -7396,3 +7396,26 @@ lib run is 506/507 — the only red is the known LibreOffice `open_worker` host-
 (`pdfcraft-host-gate-env-20261211`), not this merge.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Follow-up drift `origin/main` `53c1bb31c` in the same pass (2026-12-14)
+
+While the first drift was gated, `origin/main` moved another 27 commits ahead of the truth head
+`d8aa52360` (14 files, +562/−95): paragraph spacing and text-region grouping (`crates/edit`),
+form calc (`crates/forms/src/af/calc.rs`), OCR preprocess (`crates/ocr/src/preprocess.rs`),
+external refs (`crates/optimize/src/external_refs.rs`), transitions
+(`crates/organize/src/transition.rs`), preflight gstate/xmp (`crates/preflight`), redaction
+verify/test (`crates/redact`), tools panel and OCR/UI tests (`crates/ui-egui`). `git merge-tree`
+returned rc 0 with no conflicts; the merge commit `22823f89b` took all files verbatim. `.github`,
+the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged by it. The upstream-ready branch
+`feat/collab-adapter-projection` carries the same merge as `e573fa6e4`, 0 behind `origin/main`.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`)
+on `22823f89b`: fmt and `metadata --locked` clean; `cargo test` green for edit (760+107), forms
+(370+1), ocr (139 + 1, skipping the host Tesseract pack test), optimize (65+157), organize
+(266+1+1), preflight (84+21), redact (514+58); clippy on those seven crates `--all-targets
+--no-deps -D warnings` clean; ui-egui `it` 1764/1764 (9 ignored, `--features collab`) and
+clippy ui-egui `--features collab --all-targets --no-deps -D warnings` clean; adapter
+138/138; `cargo xtask layers` 41 crates, no violations. Known host-env reds not of this
+merge: `open_worker` in ui-egui lib and the Tesseract pack test in ocr.
+
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
