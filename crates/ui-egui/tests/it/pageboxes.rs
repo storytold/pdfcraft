@@ -316,6 +316,23 @@ fn the_crop_tool_leaves_the_page_grid_so_a_page_can_be_cropped() {
 }
 
 #[test]
+fn a_crop_rectangle_drawn_on_a_selected_page_crops_every_selected_page() {
+    let mut h = harness();
+    h.state_mut().views[0].select_pages(&[0, 1]);
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    drag(&mut h, r.min + r.size() * 0.25, r.min + r.size() * 0.75);
+    assert!(boxes_open(&h), "a drawn rectangle opens Set Page Boxes");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    for page in [0, 1] {
+        let (w, hh) = size(&h, page);
+        assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "page {page}: {w}×{hh}");
+    }
+}
+
+#[test]
 fn a_drawn_crop_rectangle_can_be_fine_tuned_before_it_is_applied() {
     let mut h = harness();
     assert!(h.execute("page.crop"));

@@ -94,13 +94,17 @@ impl BoxesDraft {
     /// [`page_margins`] does, so they can be fine-tuned before anything is cropped (#5695). An edge of the rectangle past
     /// the media box gives a zero margin, as the crop box can't reach past it, and a coordinate that is not a number
     /// gives zero too, never a margin the engine refuses.
-    pub fn seed_crop_rect(&mut self, page: usize, media: [f64; 4], rect: [f64; 4], user_unit: f64, unit: Unit) {
+    ///
+    /// `selected` is the pages selected in the thumbnails (0-based): when `page` is one of two or more of them, the
+    /// dialog starts on Selected pages, so one rectangle crops them all (#8612); otherwise on that page alone.
+    pub fn seed_crop_rect(&mut self, page: usize, media: [f64; 4], rect: [f64; 4], user_unit: f64, unit: Unit, selected: &[usize]) {
         let user_unit = if user_unit.is_finite() && user_unit > 0.0 { user_unit } else { 1.0 };
         let m = [media[0].min(media[2]), media[1].min(media[3]), media[0].max(media[2]), media[1].max(media[3])];
         let r = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
         self.which = PageBox::Crop;
         self.unit = unit;
-        self.range.scope = PageScope::Current;
+        let many = selected.contains(&page) && selected.iter().any(|p| *p != page);
+        self.range = if many { PageRange { scope: PageScope::Selection, ..PageRange::default() } } else { only_page(page) };
         self.margins = [r[0] - m[0], r[1] - m[1], m[2] - r[2], m[3] - r[3]]
             .map(|v| if v.is_finite() { (v.max(0.0) * user_unit * 100.0).round() / 100.0 } else { 0.0 });
         self.seeded = Some((page, PageBox::Crop));
@@ -133,6 +137,13 @@ impl BoxesDraft {
         let label = if self.which == PageBox::Crop { "Crop pages" } else { "Set page boxes" };
         Edit::Batch { label: label.into(), edits }
     }
+}
+
+/// The range of `page` (0-based) alone, as Pages from `page` to `page`: the Pages row offers All pages, Selected pages
+/// and From/To (#8612).
+fn only_page(page: usize) -> PageRange {
+    let n = page.saturating_add(1);
+    PageRange { scope: PageScope::Range, from: n, to: Some(n), ..PageRange::default() }
 }
 
 /// The margins (left, bottom, right, top) of `which` inside the media box, in physical points: the
@@ -261,7 +272,8 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
         .full_width()
         .companions(MARGIN_KEYS),
     );
-    rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
+    // Selected pages lets one crop cover the pages picked in the thumbnails (#8612); one page is Pages from it to it.
+    rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::SelectedFromTo));
     if let Some(media) = media {
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
         rows.push(
@@ -307,7 +319,7 @@ impl PdfCraftApp {
         }
         d.seeded = Some((current, d.which));
         if current_only {
-            d.range.scope = PageScope::Current;
+            d.range = only_page(current);
         }
         self.show_page_boxes(ctx, id, current);
     }
@@ -321,7 +333,8 @@ impl PdfCraftApp {
         let Some(media) = d.page_boxes().get(page).map(|b| b[0]) else { return };
         let (user_unit, generation) = (d.page_user_unit(page), d.edit_generation());
         let units = self.units;
-        self.boxes_draft.seed_crop_rect(page, media, rect, user_unit, units);
+        let selected = self.views.iter().find(|v| v.id == doc).map(|v| v.selected.items.clone()).unwrap_or_default();
+        self.boxes_draft.seed_crop_rect(page, media, rect, user_unit, units, &selected);
         self.boxes_draft.drawn = Some(DrawnCrop { doc, page, generation });
         self.show_page_boxes(ctx, doc, page);
     }
@@ -400,7 +413,7 @@ impl PdfCraftApp {
         if let Some(range) = PageRangeOptions::value(f, "range") {
             d.range = range;
         }
-        let pages = d.range.pages(count, current, &[]);
+        let pages = d.range.pages(count, current, &self.views[i].selected.items);
         let edit = d.edit(pages, &user_units);
         d.seeded = None;
         self.apply_edit(ctx, edit);
@@ -514,20 +527,32 @@ mod tests {
         let mut d = BoxesDraft { which: PageBox::Trim, ..Default::default() };
         d.range.scope = PageScope::All;
         // A rectangle drawn backwards, past the media box's left edge, on an off-origin page.
-        d.seed_crop_rect(3, [10.0, 20.0, 310.0, 420.0], [250.333, 380.0, -5.0, 60.0], 1.0, Unit::Millimetres);
+        d.seed_crop_rect(3, [10.0, 20.0, 310.0, 420.0], [250.333, 380.0, -5.0, 60.0], 1.0, Unit::Millimetres, &[]);
         assert_eq!(d.which, PageBox::Crop);
         assert_eq!(d.unit, Unit::Millimetres);
-        assert_eq!(d.range.scope, PageScope::Current);
-        assert_eq!(d.range.pages(5, 3, &[]), [3], "the page drawn on alone");
+        assert_eq!(d.range.pages(5, 0, &[]), [3], "the page drawn on alone, whichever page is current");
         assert_eq!(d.margins, [0.0, 40.0, 59.67, 40.0]);
         assert_eq!(d.seeded, Some((3, PageBox::Crop)));
         assert_eq!(d.edit(vec![3], &[]), Edit::SetPageBox { pages: vec![3], which: PageBox::Crop, spec: BoxSpec::Margins([0.0, 40.0, 59.67, 40.0]) });
         // A coordinate that is not a number never gives a margin the engine refuses.
-        d.seed_crop_rect(0, [0.0, 0.0, 300.0, 400.0], [f64::NAN, 10.0, 290.0, f64::INFINITY], f64::NAN, Unit::Points);
+        d.seed_crop_rect(0, [0.0, 0.0, 300.0, 400.0], [f64::NAN, 10.0, 290.0, f64::INFINITY], f64::NAN, Unit::Points, &[]);
         assert!(d.margins.iter().all(|m| m.is_finite() && *m >= 0.0), "{:?}", d.margins);
         // On a `/UserUnit` 2 page the margins are physical points, and the edit writes the rectangle back.
-        d.seed_crop_rect(1, [0.0, 0.0, 432.0, 360.0], [18.0, 18.0, 414.0, 342.0], 2.0, Unit::Points);
+        d.seed_crop_rect(1, [0.0, 0.0, 432.0, 360.0], [18.0, 18.0, 414.0, 342.0], 2.0, Unit::Points, &[]);
         assert_eq!(d.margins, [36.0; 4]);
         assert_eq!(d.edit(vec![1], &[1.0, 2.0]), Edit::SetPageBox { pages: vec![1], which: PageBox::Crop, spec: BoxSpec::Margins([18.0; 4]) });
+    }
+
+    #[test]
+    fn a_crop_rectangle_drawn_on_one_of_the_selected_pages_starts_on_the_selection() {
+        let (media, rect) = ([0.0, 0.0, 300.0, 400.0], [30.0, 40.0, 270.0, 360.0]);
+        let seeded = |page: usize, selected: &[usize]| {
+            let mut d = BoxesDraft::default();
+            d.seed_crop_rect(page, media, rect, 1.0, Unit::Points, selected);
+            d.range.pages(6, page, selected)
+        };
+        assert_eq!(seeded(2, &[4, 2, 0]), [4, 2, 0], "drawn on a selected page: every selected page");
+        assert_eq!(seeded(1, &[0, 2]), [1], "drawn outside the selection: that page alone");
+        assert_eq!(seeded(2, &[2]), [2], "a selection of that page alone");
     }
 }
