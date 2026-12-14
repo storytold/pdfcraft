@@ -412,8 +412,6 @@ pub(crate) struct DockSpecs {
     pages: Option<usize>,
     attachments: Option<usize>,
     signed: Option<usize>,
-    /// The Comments panel's reply count caption, when the document has replies.
-    replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
     tools_title: String,
     /// Whether the Tools panel shows its footer bar.
@@ -433,7 +431,6 @@ impl DockSpecs {
     fn of(app: &PdfCraftApp) -> Self {
         let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
         let info = doc.map(|doc| &doc.info);
-        let replies = info.map(crate::comments_panel::reply_count).filter(|replies| *replies > 0);
         let calc_order = app.left == LeftPanel::CalculationOrder;
         let tools_title = if calc_order {
             crate::i18n::t("Calculation order")
@@ -450,7 +447,6 @@ impl DockSpecs {
             pages: info.map(|info| info.pages.len()),
             attachments: info.map(|info| info.attachments.len()),
             signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
-            replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
             toolbar_title: tl!("Toolbar").to_string(),
@@ -490,11 +486,6 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 };
                 if let Some(count) = count {
                     spec = spec.count(count);
-                }
-                if *side == PanelId::Comments
-                    && let Some(replies) = &self.replies
-                {
-                    spec = spec.caption(replies.clone());
                 }
                 spec
             }
