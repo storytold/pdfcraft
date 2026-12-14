@@ -37,6 +37,7 @@ overrides:
       - libvulkan1 | libegl1
     recommends:
       - cups-client
+      - sane-utils
       - libwayland-client0
       - libx11-6
       - libx11-xcb1
@@ -58,6 +59,7 @@ overrides:
       - (libvulkan.so.1()(64bit) or libEGL.so.1()(64bit))
     recommends:
       - cups-client
+      - /usr/bin/scanimage
       - libwayland-client
       - libX11
       - libXcursor

@@ -190,7 +190,8 @@ fn bilevel(data: &[u8], (w, h): (u32, u32), n: usize, bits: Option<i64>) -> Opti
 /// A black-and-white image is stored at one bit per pixel, as CCITT Group 4 when that is smaller
 /// than Flate: losslessly, and several times smaller than the eight bits a scan saved as a 1-bit
 /// PNG decodes to. RGB keeps its colour space when it has a colour profile.
-fn add_image(doc: &mut Document, img: Embedded, profiles: &mut Vec<(Vec<u8>, ObjRef)>) -> ObjRef {
+fn add_image(doc: &mut Document, img: Embedded, profiles: &mut Vec<(Vec<u8>, ObjRef)>) -> (ObjRef, usize) {
+    let mut stored_bytes = 0usize;
     let mut d = img.dict;
     d.set(b"Type".to_vec(), Object::name("XObject"));
     d.set(b"Subtype".to_vec(), Object::name("Image"));
@@ -246,7 +247,9 @@ fn add_image(doc: &mut Document, img: Embedded, profiles: &mut Vec<(Vec<u8>, Obj
                 let mut pd = Dict::new();
                 pd.set(b"N".to_vec(), Object::Int(n as i64));
                 pd.set(b"Alternate".to_vec(), Object::Name(device));
-                let r = doc.add(Object::Stream(Stream::flate(pd, &icc)));
+                let stream = Stream::flate(pd, &icc);
+                stored_bytes += stream.raw.len();
+                let r = doc.add(Object::Stream(stream));
                 profiles.push((icc, r));
                 r
             }
@@ -254,11 +257,14 @@ fn add_image(doc: &mut Document, img: Embedded, profiles: &mut Vec<(Vec<u8>, Obj
         d.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(r)]));
     }
     if let Some((m, alpha)) = img.smask {
-        let mr = doc.add(Object::Stream(Stream::flate(m, &alpha)));
+        let stream = Stream::flate(m, &alpha);
+        stored_bytes = stored_bytes.saturating_add(stream.raw.len());
+        let mr = doc.add(Object::Stream(stream));
         d.set(b"SMask".to_vec(), Object::Ref(mr));
     }
     let stream = if filtered { Stream::from_raw(d, data) } else { Stream::flate(d, &data) };
-    doc.add(Object::Stream(stream))
+    stored_bytes = stored_bytes.saturating_add(stream.raw.len());
+    (doc.add(Object::Stream(stream)), stored_bytes)
 }
 
 /// A JPEG 2000 image (JP2 file or raw codestream), embedded as is (`/JPXDecode`; the colour
@@ -676,7 +682,7 @@ fn embed(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, Creat
 pub fn image_xobject(doc: &mut Document, name: &str, bytes: &[u8]) -> Result<(ObjRef, (f64, f64)), CreateError> {
     let img = embed(name, bytes, 1)?.into_iter().next().ok_or_else(|| CreateError::Image(name.into(), "the file has no image".into()))?;
     let size = (img.px.0 as f64 * 72.0 / img.dpi.0, img.px.1 as f64 * 72.0 / img.dpi.1);
-    Ok((add_image(doc, img, &mut Vec::new()), size))
+    Ok((add_image(doc, img, &mut Vec::new()).0, size))
 }
 
 /// Resolution used to size PDF pages. Image pixels are never resampled.
@@ -760,6 +766,16 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
 
 /// Create image pages at a resolution, each on a page of its own size or on a fixed sheet.
 pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage) -> Result<Document, CreateError> {
+    from_images_with_budget(images, resolution, page, usize::MAX)
+}
+
+/// Embed one input file at a time, limiting the combined size of the PDF image streams.
+pub fn from_images_with_budget(
+    images: &[(String, Vec<u8>)],
+    resolution: ImageResolution,
+    page: ImagePage,
+    mut remaining: usize,
+) -> Result<Document, CreateError> {
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
@@ -772,24 +788,27 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
-        let xr = add_image(&mut doc, img, &mut profiles);
-        let mut xobj = Dict::new();
-        xobj.set(b"Im0".to_vec(), Object::Ref(xr));
-        let mut res = Dict::new();
-        res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, pw, ph, res, Some(content));
+    for (name, bytes) in images {
+        for img in embed(name, bytes, usize::MAX)? {
+            let dpi = match resolution {
+                ImageResolution::Embedded => img.dpi,
+                ImageResolution::Dpi(dpi) => (dpi, dpi),
+            };
+            let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+            // Keep huge images within the largest page PDF allows.
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            w *= k;
+            h *= k;
+            let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
+            let (xr, stored_bytes) = add_image(&mut doc, img, &mut profiles);
+            remaining = remaining.checked_sub(stored_bytes).ok_or_else(|| CreateError::Invalid("The images exceed the PDF size limit.".into()))?;
+            let mut xobj = Dict::new();
+            xobj.set(b"Im0".to_vec(), Object::Ref(xr));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobj));
+            let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
+            tree.add(&mut doc, pw, ph, res, Some(content));
+        }
     }
     tree.finish(&mut doc)?;
     if let Some((name, _)) = images.first() {
