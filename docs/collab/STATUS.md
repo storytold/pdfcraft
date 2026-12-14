@@ -7195,3 +7195,25 @@ head; the `83724dbd` pin and `.github` are untouched.
 Limits: the channel carries appended lines only; a compaction or commit still reaches the reader
 through the poll's version check, which reloads. Next: the pin drops to the `craft-libs#8139`/`#8201`
 merge commit when they land (both OPEN), then the accessibility note on the remote caret.
+
+## Increment 1.39: the remote caret has an accessible note (2026-12-14)
+
+The caret of 1.33 was visible to sighted readers only. `paint_remote` now scopes a `Label` node over
+each caret it paints (`crates/ui-egui/src/presence.rs`): `caret_note` phrases it from the catalog
+key `"{name}'s caret on page {n}"` and `caret_note_at` gives the node the caret's screen rectangle
+through `WidgetInfo`, so a screen reader meets "Cy's caret on page 2" at the line itself. It is not
+a live region — a caret moves as its owner types, and a `Status` would speak on every keystroke —
+takes no click and is not focusable; the participant list still announces joins, leaves and pages.
+A caret clipped off the placed page gets no note, and a single-user page publishes none.
+
+Tests: presence module 11/11 in the ui-egui lib (`a_remote_caret_carries_an_accessible_note_where_
+it_is_painted` checks the Label's text and its 70/20, one-line rectangle; two more cover the
+single-user and clipped cases), ui-egui `it` 1749/1749 (9 ignored, `--features collab`), adapter
+136/136 unchanged. Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, clippy ui-egui `--all-targets -D
+warnings`, wasm32 check/clippy `pdfcraft-web --features collab`, `xtask layers` 41 OK.
+
+Drift `origin/main` is 0 behind on this head; the `83724dbd` pin and `.github` are untouched.
+Next: a reader tab claims the store lease when the writer's tab goes away (1.36 takes a lease over
+only when a tab opens), and the pin drops to the `craft-libs#8139`/`#8201` merge commit when they
+land (both OPEN).
