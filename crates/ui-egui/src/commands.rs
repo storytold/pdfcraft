@@ -617,6 +617,7 @@ impl PdfCraftApp {
             "view.layout.single" | "view.layout.two_up" => {
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     v.view.display = if id == "view.layout.single" { PageDisplay::Single } else { PageDisplay::TwoUp };
+                    v.note_display_chosen();
                     v.view.go_to(v.current());
                 }
             }
@@ -624,6 +625,7 @@ impl PdfCraftApp {
             "view.continuous" => {
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     v.view.continuous = !v.view.continuous;
+                    v.note_display_chosen();
                     v.view.go_to(v.current());
                 }
             }
@@ -635,6 +637,7 @@ impl PdfCraftApp {
             "view.layout.cover" => {
                 if let Some(v) = active.and_then(|i| self.views.get_mut(i)) {
                     v.view.cover = !v.view.cover;
+                    v.note_display_chosen();
                     v.view.go_to(v.current());
                 }
             }
@@ -646,6 +649,7 @@ impl PdfCraftApp {
                     v.view.display = PageDisplay::Single;
                     v.view.continuous = continuous;
                     v.view.fit = fit;
+                    v.note_display_chosen();
                     v.view.go_to(v.current());
                 }
             }

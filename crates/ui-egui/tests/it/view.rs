@@ -697,6 +697,33 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
+/// #5985: saving Preferences with the Default page display unchanged still makes it the
+/// reader's choice, so a saved default that matches the factory one (continuous
+/// scrolling) stands over a document's own layout from then on.
+#[test]
+fn saving_preferences_with_the_default_unchanged_makes_it_the_readers_choice() {
+    let mut h = harness(&[]);
+    assert!(!h.state().view_defaults_explicit, "no choice recorded yet");
+    assert!(h.state().view_defaults.continuous, "the factory default");
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().view_defaults_explicit, "saving affirms the display as shown");
+}
+
+/// Backing out of Preferences with Escape confirms nothing, so the default stays
+/// unchosen and documents keep their own layout.
+#[test]
+fn backing_out_of_preferences_does_not_make_the_default_the_readers_choice() {
+    let mut h = harness(&[]);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().view_defaults_explicit, "Escape confirms nothing");
+}
+
 #[test]
 fn preferences_turn_on_always_use_my_default_zoom_and_page_layout() {
     let mut h = harness(&[]);
