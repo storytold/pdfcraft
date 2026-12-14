@@ -933,6 +933,8 @@ struct PageBodyCx<'a> {
     can_copy: bool,
     comments_hidden: bool,
     text_links: bool,
+    /// Preferences: the validation marks over signed signatures (#4221).
+    signature_badges: bool,
     /// No dialog, close prompt or palette over the pages.
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
@@ -1052,7 +1054,8 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
     }
     // Fields take the page's presses under Select only: another tool's press over a field is the tool's (a new
     // text box, a mark, a stamp).
-    let badge_tips = cx.unobstructed
+    let badge_tips = cx.signature_badges
+        && cx.unobstructed
         && !matches!(
             cx.tool,
             QuickTool::Fill(_)
@@ -1478,8 +1481,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     let view_picked = session.picked_image;
     let kept = session.area_pick.filter(|_| !session.box_drag.is_active());
     for (page, xf, page_tabs) in &tabs {
-        let mut overlays =
-            PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash).highlight_fields(session.highlight_fields);
+        let mut overlays = PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash)
+            .highlight_fields(session.highlight_fields)
+            .signature_badges(cx.signature_badges);
         if let Some(picked) = view_picked.filter(|p| p.page == *page) {
             overlays = overlays.picked(picked.rect);
         }
@@ -1896,6 +1900,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         can_copy: doc.allows_copying(),
         comments_hidden: doc.comments_hidden(),
         text_links: app.text_links,
+        signature_badges: app.show_signature_badges,
         unobstructed,
         prefs: &app.comment_prefs,
         redact_hover: (app.redact_prefs.hover_fill, app.redact_prefs.opacity),

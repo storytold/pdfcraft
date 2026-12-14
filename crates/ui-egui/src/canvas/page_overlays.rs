@@ -496,6 +496,10 @@ pub(crate) struct PageOverlays<'a> {
     /// Acrobat's "Highlight existing fields".
     #[prop]
     highlight_fields: bool,
+    /// The validation badges over signed signature widgets; Preferences can turn them off, leaving the
+    /// signer's artwork uncovered (#4221).
+    #[prop]
+    signature_badges: bool,
     /// Snapshot's kept area on this page (view space): outlined until another tool or drag replaces it.
     #[prop]
     kept_area: Option<[f32; 4]>,
@@ -516,7 +520,19 @@ impl<'a> PageOverlays<'a> {
         compare: &'a [(usize, [f32; 4], Color32)],
         flash: &'a mut Option<(usize, [f32; 4], f64)>,
     ) -> Self {
-        PageOverlays { common: Common::new(), page, xf, doc, tabs, compare, flash, highlight_fields: false, kept_area: None, picked: None }
+        PageOverlays {
+            common: Common::new(),
+            page,
+            xf,
+            doc,
+            tabs,
+            compare,
+            flash,
+            highlight_fields: false,
+            signature_badges: true,
+            kept_area: None,
+            picked: None,
+        }
     }
 }
 
@@ -583,7 +599,9 @@ impl Component for PageOverlays<'_> {
         for tab in self.tabs {
             paint_sign_tab(&draw, tab, style);
         }
-        self.paint_badges(&draw, style);
+        if self.signature_badges {
+            self.paint_badges(&draw, style);
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
