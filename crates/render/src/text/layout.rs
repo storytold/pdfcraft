@@ -364,7 +364,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 if let Some(a) = best_host {
                     let sb = segs.remove(b);
                     let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
+                    segs[a].attach(sb);
                     merged = true;
                 } else {
                     b += 1;
