@@ -62,6 +62,9 @@ pub struct ImportedComments {
     /// an action can run code or open a file, and the PDF it came from is someone else's, so none
     /// is carried in, as the FDF and XFDF imports don't carry one (#9783).
     pub actions_dropped: Vec<String>,
+    /// Each comment whose pop-up was left out, by its name, because the pop-up's references go
+    /// on past the limit and whether it holds an action couldn't be checked (CodeRabbit on #9846).
+    pub popups_left_out: Vec<String>,
 }
 
 /// [`import_comments`], also saying which comments' actions were left out.
@@ -87,6 +90,7 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
     // The pop-ups of planned comments, already without their actions, and the comments named in the report.
     let mut popups: Vec<(ObjRef, Dict)> = Vec::new();
     let mut reported: HashSet<ObjRef> = HashSet::new();
+    let (mut popups_left_out, mut left_out) = (Vec::new(), HashSet::new());
     for (i, ((_, page), list)) in pages.iter().zip(incoming).enumerate() {
         if list.is_empty() {
             lists.push(None);
@@ -110,10 +114,13 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             {
                 match final_ref(src, popup) {
                     // A pop-up past the reference limit is left out, as its actions can't be
-                    // checked, and its comment is named in the report (CodeRabbit on #9846).
+                    // checked, and its comment is named apart from the actions left out
+                    // (CodeRabbit on #9846).
                     None => {
                         dict.remove(b"Popup");
-                        had = true;
+                        if entry.as_ref().is_none_or(|r| left_out.insert(r)) {
+                            popups_left_out.push(comment_name(src, &dict));
+                        }
                     }
                     // The pop-up and the reference to it become one object (CodeRabbit on #9846).
                     Some(end) => match copier.map.get(&end).copied() {
@@ -175,8 +182,8 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             // A pop-up past the reference limit is left out; one already copied under another
             // reference is not copied again.
             let Some(end) = final_ref(src, popup) else {
-                if reported.insert(parent) {
-                    actions_dropped.push(src.get(parent).as_dict().map_or_else(|| "comment".to_string(), |p| comment_name(src, p)));
+                if left_out.insert(parent) {
+                    popups_left_out.push(src.get(parent).as_dict().map_or_else(|| "comment".to_string(), |p| comment_name(src, p)));
                 }
                 continue;
             };
@@ -207,7 +214,7 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
     }
     copier.fix_annotations(dst, &annot_pages)?;
     register_layers(dst, src, &copier.ocgs)?;
-    Ok(ImportedComments { count: planned.len(), actions_dropped })
+    Ok(ImportedComments { count: planned.len(), actions_dropped, popups_left_out })
 }
 
 /// A comment's name for the report: its `/NM`, else "comment".
@@ -897,7 +904,8 @@ mod tests {
         let imported = import_comments_reported(&mut doc, &src).unwrap();
         assert_eq!(imported.count, 1);
         let annots = page_annots(&doc, 0);
-        assert_eq!(imported.actions_dropped, ["far"], "the comment whose pop-up was left out is named");
+        assert!(imported.actions_dropped.is_empty(), "no action was seen to be left out: {:?}", imported.actions_dropped);
+        assert_eq!(imported.popups_left_out, ["far"], "the comment whose pop-up was left out is named");
         let note = &by_contents(&annots, "note").1;
         assert!(note.get(b"Popup").is_none(), "{note:?}");
         assert_eq!(annots.len(), 1, "{annots:?}");

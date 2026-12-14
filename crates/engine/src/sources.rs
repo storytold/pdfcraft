@@ -48,14 +48,17 @@ pub(crate) fn open_source_into(name: &str, bytes: &Arc<Vec<u8>>, dest: &pdfcraft
     source_document_if(bytes, None, permitted).map_err(|p| EditError::Source(format!("{name}: {p}")))
 }
 
-/// Import the comments of `src` onto the pages of `doc` with the same numbers. Returns the names of
-/// the comments whose actions were left out (#9783), for the repair log.
-pub(crate) fn import_pdf_comments(doc: &mut pdfcraft_cos::Document, src: &pdfcraft_cos::Document) -> Result<Vec<String>, EditError> {
+/// Import the comments of `src` onto the pages of `doc` with the same numbers. Returns which
+/// comments' actions (#9783) or pop-ups were left out, for the repair log.
+pub(crate) fn import_pdf_comments(
+    doc: &mut pdfcraft_cos::Document,
+    src: &pdfcraft_cos::Document,
+) -> Result<pdfcraft_organize::ImportedComments, EditError> {
     let imported = pdfcraft_organize::import_comments_reported(doc, src)?;
     if imported.count == 0 {
         return Err(pdfcraft_xfdf::DataError::NothingImported.into());
     }
-    Ok(imported.actions_dropped)
+    Ok(imported)
 }
 
 /// Parse another PDF to import comments from, whatever its permissions allow.

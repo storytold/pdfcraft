@@ -219,6 +219,23 @@ fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf
     ));
 }
 
+/// The repair log names the comments imported from a PDF whose actions were left out, and apart from
+/// them the ones whose pop-up was left out because its references go on too far to check it for
+/// actions.
+fn note_pdf_comments(doc: &mut pdfcraft_cos::Document, imported: pdfcraft_organize::ImportedComments) {
+    note_actions_dropped(doc, &pdfcraft_xfdf::Report { actions_dropped: imported.actions_dropped, ..Default::default() });
+    let names = imported.popups_left_out;
+    if names.is_empty() {
+        return;
+    }
+    let count = names.len();
+    doc.note_repair(format!(
+        "didn't import the pop-up of {count} comment{} (it is reached through too many references to check it for actions): {}",
+        if count == 1 { "" } else { "s" },
+        listed_names(&names)
+    ));
+}
+
 /// Up to the first five of `names`, quoted and joined, then how many more there are.
 fn listed_names(names: &[String]) -> String {
     let shown: Vec<String> = names.iter().take(5).map(|n| format!("\"{}\"", skipped_text(n))).collect();
@@ -1114,8 +1131,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::ImportData { name, bytes } if bytes.starts_with(b"%PDF-") => {
             let src = comment_source(bytes).map_err(|p| EditError::Source(format!("{name}: {p}")))?;
-            let actions_dropped = import_pdf_comments(doc, &src)?;
-            note_actions_dropped(doc, &pdfcraft_xfdf::Report { actions_dropped, ..Default::default() });
+            let imported = import_pdf_comments(doc, &src)?;
+            note_pdf_comments(doc, imported);
         }
         Edit::ImportData { name, bytes } => {
             // An XFA form takes XFA data files (XDP, datasets, or a data document) as its data;
@@ -1152,8 +1169,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                         }
                         Err(e) if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => match comment_source(bytes) {
                             Ok(src) => {
-                                let actions_dropped = import_pdf_comments(doc, &src)?;
-                                note_actions_dropped(doc, &pdfcraft_xfdf::Report { actions_dropped, ..Default::default() });
+                                let imported = import_pdf_comments(doc, &src)?;
+                                note_pdf_comments(doc, imported);
                             }
                             Err(SourceProblem::Unreadable(_)) => return Err(e.into()),
                             Err(p) => return Err(EditError::Source(format!("{name}: {p}"))),
