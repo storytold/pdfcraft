@@ -7374,18 +7374,20 @@ The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land
 
 
 
-## Drift `origin/main` `3dcab106c`..`21098c701` merged (2026-12-14)
+
+## Drift `origin/main` `3dcab106c`..`4c5ca4d41` merged (2026-12-14)
 
 `origin/main` moved 56 commits ahead of the truth head `ba6627dd2` (22 files, +447/−112):
 edit-text rewrite/regions, form authoring edit/join, tab chrome/home, localizations, docs and
-`parity/acrobat-features.toml`. `git merge-tree` rc 0, only `tests/it/main.rs` auto-merged, merge
-`a3c31ec68` (`80e7973e6`). While gated, 27 more (`53c1bb31c`, 14 files, +562/−95: edit/forms/ocr
-preprocess/optimize/organize/preflight/redact/ui-egui) rc 0 -> `22823f89b` (`e573fa6e4`); then
-13 (`f4e6cadb4`, 5 ui-egui files, nav-rail indicators/menu catalog) rc 0 -> `d5edb4713`
-(`1254b4f80`); then 4 (`2cbf8a03f`, 12 files, +436/−58: find/replace, page overlays/panels,
-tests) rc 0 with `canvas.rs`/`editing.rs` auto-merged -> `355e572cb` (`9f29ba3e5`); then 4
-(`21098c701`, 4 ui-egui files, hidden-tab scripts, open-worker fixture) rc 0 with `app.rs`
-auto-merged -> `00f814d09` (`d9ba9c425`). All five merges took files verbatim; `.github` (fork
+`parity/acrobat-features.toml`. `git merge-tree` rc 0, only `tests/it/main.rs` auto-merged ->
+`a3c31ec68` (`80e7973e6`); while gated, 27 more (`53c1bb31c`, 14 files, +562/−95: edit/forms/ocr
+preprocess/optimize/organize/preflight/redact/ui-egui) rc 0 -> `22823f89b` (`e573fa6e4`); then 13
+(`f4e6cadb4`, 5 ui-egui files, nav-rail indicators/menu catalog) rc 0 -> `d5edb4713` (`1254b4f80`);
+then 4 (`2cbf8a03f`, 12 files, +436/−58: find/replace, page overlays/panels, tests) rc 0 with
+`canvas.rs`/`editing.rs` auto-merged -> `355e572cb` (`9f29ba3e5`); then 4 (`21098c701`, 4 ui-egui
+files, hidden-tab scripts, open-worker fixture) rc 0 with `app.rs` auto-merged -> `00f814d09`
+(`d9ba9c425`); then 2 (`4c5ca4d41`, 7 ui-egui files, daily auto-update) rc 0 with `app.rs`/`lib.rs`
+auto-merged -> `a82df1915` (`140808a65`). All six merges took files verbatim; `.github` (fork
 base), the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged; both branches 0 behind.
 
 Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`):
@@ -7393,13 +7395,13 @@ fmt and `metadata --locked` clean on every head. On `a3c31ec68`: edit 759+107, f
 adapter 138/138, ui-egui `it` 1763/1763 (9 ignored, `--features collab`), clippy edit/forms and
 ui-egui `--features collab --all-targets --no-deps -D warnings`, layers 41. On `22823f89b`:
 edit 760+107, forms 370+1, ocr 139+1 (skip host Tesseract pack), optimize 65+157, organize
-266+1+1, preflight 84+21, redact 514+58, clippy seven plus ui-egui clean, `it` 1764/1764 (9
-ignored), adapter 138/138, layers 41. On `d5edb4713`: ui-egui clippy clean, `it` 1765/1765 (9
-ignored), adapter 138/138, layers 41. On `355e572cb`: engine 958+9+60, automation green, clippy
-automation/engine/ui-egui clean, `it` 1773/1773 (9 ignored), adapter 138/138, layers 41. On
-`00f814d09`: ui-egui clippy clean, `it` 1774/1774 (9 ignored), adapter 138/138 on rerun (one
-run hit the wall-clock `ModDate` second-boundary flake in `a_second_tab_reads_the_page_room_...`,
-5/5 alone, adapter untouched), layers 41. Known host-env reds: `open_worker` in ui-egui lib and
-the Tesseract pack test in ocr.
+266+1+1, preflight 84+21, redact 514+58, clippy seven plus ui-egui clean, `it` 1764/1764,
+adapter 138/138, layers 41. On `d5edb4713`: ui-egui clippy clean, `it` 1765/1765, adapter
+138/138, layers 41. On `355e572cb`: engine 958+9+60, automation green, clippy automation/engine/
+ui-egui clean, `it` 1773/1773, adapter 138/138, layers 41. On `00f814d09`: ui-egui clippy clean,
+`it` 1774/1774, adapter 138/138 on rerun (one run hit the wall-clock `ModDate` second-boundary
+flake in `a_second_tab_...`, 5/5 alone, adapter untouched), layers 41. On `a82df1915`: ui-egui
+clippy clean, `it` 1775/1775, adapter 138/138, layers 41. Known host-env reds: `open_worker`
+in ui-egui lib and the Tesseract pack test in ocr.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
