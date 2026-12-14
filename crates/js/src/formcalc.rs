@@ -12,11 +12,11 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::Limits;
 use crate::xfa::{
     HNode, XHost, XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaOutcome, child_named, clip, clip_result, descendants_named, instances,
     reset_names, resolve_som, run_within,
 };
+use crate::{Limits, Message, MessageButtons, MessageIcon};
 
 mod access;
 mod ast;
@@ -57,11 +57,12 @@ const CALLS_TOO_DEEP: &str = "functions are nested too deeply";
 const LOOPED_TOO_MUCH: &str = "the script looped too many times";
 const LIST_TOO_LONG: &str = "a list is too long";
 const STRING_TOO_LONG: &str = "a string is too long";
+const EVAL_TOO_LONG: &str = "the scripts given to Eval are too long";
 
 /// Whether `e` is a limit the run reached: those stop the script even where a fault is
 /// otherwise an answer (`Exists`).
 fn is_limit(e: &str) -> bool {
-    [RAN_TOO_LONG, TOO_DEEP, CALLS_TOO_DEEP, LOOPED_TOO_MUCH, LIST_TOO_LONG, STRING_TOO_LONG].contains(&e)
+    [RAN_TOO_LONG, TOO_DEEP, CALLS_TOO_DEEP, LOOPED_TOO_MUCH, LIST_TOO_LONG, STRING_TOO_LONG, EVAL_TOO_LONG].contains(&e)
 }
 
 /// Steps between looks at the clock.
@@ -91,6 +92,8 @@ struct Interp<'h> {
     funcs: HashMap<String, Rc<Func>>,
     event: XfaEvent,
     steps: u64,
+    /// Bytes of source `Eval` has read in this run, at most `MAX_SCRIPT_BYTES`.
+    evaluated: usize,
     loops_left: u64,
     depth: usize,
     max_depth: usize,
@@ -100,6 +103,9 @@ struct Interp<'h> {
     /// burning a core to the loop limit).
     #[cfg(not(target_arch = "wasm32"))]
     deadline: Option<std::time::Instant>,
+    /// `deadline` passed and stopped the script: the run reports as abandoned.
+    #[cfg(not(target_arch = "wasm32"))]
+    out_of_time: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -109,7 +115,7 @@ type R<T> = Result<T, String>;
 /// Run a FormCalc `script` for `event` on the form `root`, as [`crate::xfa::run_xfa`] runs a
 /// JavaScript one.
 pub fn run_formcalc(script: &str, event: &XfaEvent, doc: &XfaDoc, root: &XfaNode, limits: Limits) -> XfaOutcome {
-    run_formcalc_at(script, event, doc, root.clone(), limits, None)
+    run_formcalc_at(script, event, doc, std::sync::Arc::new(root.clone()), false, limits, None)
 }
 
 /// [`run_formcalc`] on an owned form, giving up at `deadline` (the clock is read every
@@ -118,7 +124,8 @@ pub(crate) fn run_formcalc_at(
     script: &str,
     event: &XfaEvent,
     doc: &XfaDoc,
-    root: XfaNode,
+    root: std::sync::Arc<XfaNode>,
+    reuse: bool,
     limits: Limits,
     deadline: Option<std::time::Duration>,
 ) -> XfaOutcome {
@@ -133,7 +140,8 @@ pub(crate) fn run_formcalc_at(
         Ok(b) => b,
         Err(e) => return XfaOutcome { error: Some(e), ..Default::default() },
     };
-    let mut host = XHost::new(root, &event.target, doc);
+    let mut host = XHost::new(root, reuse, &event.target, doc);
+    host.answers = event.answers.clone();
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;
     let mut interp = Interp {
@@ -142,6 +150,7 @@ pub(crate) fn run_formcalc_at(
         funcs: HashMap::new(),
         event: event.clone(),
         steps: 0,
+        evaluated: 0,
         loops_left: limits.loop_iterations,
         depth: 0,
         // The JavaScript recursion limit, kept to 8..=128: statement nesting counts against it
@@ -150,6 +159,8 @@ pub(crate) fn run_formcalc_at(
         exited: false,
         #[cfg(not(target_arch = "wasm32"))]
         deadline: deadline.and_then(|d| std::time::Instant::now().checked_add(d)),
+        #[cfg(not(target_arch = "wasm32"))]
+        out_of_time: false,
     };
     let mut out = XfaOutcome::default();
     match interp.block(&body) {
@@ -164,9 +175,23 @@ pub(crate) fn run_formcalc_at(
         }
         Err(e) => out.error = Some(e),
     }
+    // The caller stops waiting at the same time limit, so which of the two notices first is
+    // down to the scheduler. The outcome must not depend on it: stopped by the clock, the run
+    // reports what an abandoned one does, the error and no changes. Keeping the changes made
+    // it a race: a loop adding rows until the clock stopped it left the form unchanged on one
+    // run and 1000 rows longer on the next (each laid out again, tens of seconds).
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (true, Some(d)) = (interp.out_of_time, deadline) {
+        return XfaOutcome {
+            error: Some(format!("the script ran longer than {:.1} s and was abandoned", d.as_secs_f64())),
+            abandoned: true,
+            ..Default::default()
+        };
+    }
     out.notes = host.notes();
     out.effects = host.effects;
     out.console = host.console;
+    out.messages = host.messages;
     clip_result(&mut out);
     out
 }
@@ -177,7 +202,7 @@ pub fn run_formcalc_within(script: &str, event: &XfaEvent, doc: &XfaDoc, root: X
     // FormCalc has no engine to start: its time (and its own deadline) begins at once.
     run_within("pdfcraft-formcalc", timeout, move |started| {
         started();
-        run_formcalc_at(&script, &event, &doc, root, limits, Some(timeout))
+        run_formcalc_at(&script, &event, &doc, std::sync::Arc::new(root), false, limits, Some(timeout))
     })
 }
 
@@ -226,5 +251,61 @@ mod tests {
         assert_eq!(num_text(0.1 + 0.2), "0.3");
         assert_eq!(parse_num("12abc"), Some(12.0));
         assert_eq!(parse_num("abc"), None);
+    }
+
+    /// A number prints to at most fifteen significant digits, so the binary noise of a value
+    /// with six digits before the point (279893.88 is 279893.880000000004656… as a double) stays
+    /// hidden, while small values keep their twelve decimals.
+    #[test]
+    fn num_text_prints_at_most_fifteen_significant_digits() {
+        assert_eq!(num_text(279_893.88), "279893.88");
+        assert_eq!(num_text(-279_893.88), "-279893.88");
+        assert_eq!(num_text(279_893.88 + 291_774.12 + 304_171.06 + 317_107.44 + 273_970.85), "1466917.35");
+        assert_eq!(num_text(1_000_000.0 / 3.0), "333333.333333333");
+        assert_eq!(num_text(1.0 / 3.0), "0.333333333333");
+        assert_eq!(num_text(0.3 - 0.1 - 0.2), "0", "noise below twelve decimals is zero");
+        // Past fifteen digits before the point no decimals are left, and the integer keeps its zeros.
+        assert_eq!(num_text(1e15 + 0.5), "1000000000000000");
+        assert_eq!(num_text(1e20), "100000000000000000000");
+        assert_eq!(num_text(-1e20), "-100000000000000000000");
+        assert_eq!(num_text(f64::MAX).len(), 309);
+    }
+
+    #[test]
+    fn decode_xml_and_html_entities() {
+        let eval = |script: &str| {
+            let root = XfaNode::default();
+            let out = run_formcalc(script, &XfaEvent::default(), &XfaDoc::default(), &root, Limits::default());
+            assert!(out.error.is_none(), "{:?}", out.error);
+            out.result.unwrap_or_default()
+        };
+
+        // `&apos;` in both xml and html
+        assert_eq!(eval(r#"Decode("It&apos;s &lt;ok&gt; &amp; &quot;fine&quot;", "xml")"#), "It's <ok> & \"fine\"");
+        assert_eq!(eval(r#"Decode("It&apos;s", "html")"#), "It's");
+
+        // Decimal and hex numeric character references (case-insensitive #x/#X and hex digits, leading zeros)
+        assert_eq!(eval(r#"Decode("&#65;&#x42;&#X43;&#00068;&#x00065;&#x20AC;&#x1F600;", "xml")"#), "ABCDe€😀");
+        assert_eq!(eval(r#"Decode("&#65;&#x42;&#X43;&#x00E9;", "html")"#), "ABCé");
+
+        // Invalid / surrogate / out-of-range / zero / malformed numeric references stay literal without panicking
+        assert_eq!(
+            eval(r#"Decode("&#0; &#xD800; &#xDFFF; &#x110000; &#99999999999999999999; &#; &#x; &#65 &#x4G; &;", "xml")"#),
+            "&#0; &#xD800; &#xDFFF; &#x110000; &#99999999999999999999; &#; &#x; &#65 &#x4G; &;"
+        );
+
+        // Single-pass decoding: `&amp;lt;` and `&#38;lt;` must decode to `&lt;`, never `<`
+        assert_eq!(eval(r#"Decode("&amp;lt; &amp;#65; &#38;lt; &#x26;apos;", "xml")"#), "&lt; &#65; &lt; &apos;");
+        assert_eq!(eval(r#"Decode("&amp;nbsp; &#38;eacute;", "html")"#), "&nbsp; &eacute;");
+
+        // HTML named entities decode in "html" mode but remain literal in "xml" mode
+        assert_eq!(eval(r#"Decode("caf&eacute;&nbsp;&copy;&euro;&mdash;&alpha;&Omega;&hearts;", "html")"#), "café\u{00A0}©€—αΩ♥");
+        assert_eq!(eval(r#"Decode("caf&eacute;&nbsp;&copy;&euro;", "xml")"#), "caf&eacute;&nbsp;&copy;&euro;");
+        // Case sensitivity of HTML named entities (`&Eacute;` vs `&eacute;`, `&Prime;` vs `&prime;`, `&Dagger;` vs `&dagger;`)
+        assert_eq!(eval(r#"Decode("&Eacute;&eacute;&Prime;&prime;&Dagger;&dagger;&bogus;", "html")"#), "Éé″′‡†&bogus;");
+        // Non-ASCII characters after `&` or `&#` and long runs of `&` without `;`
+        assert_eq!(eval(r#"Decode("&é; &#é; &#xé; &amp;é", "html")"#), "&é; &#é; &#xé; &é");
+        let amps = "&".repeat(5_000);
+        assert_eq!(eval(&format!(r#"Decode("{amps}&apos;", "xml")"#)), format!("{amps}'"));
     }
 }

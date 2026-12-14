@@ -3,30 +3,29 @@
 //! their name tags, delete them, and edit them in Field Properties.
 //!
 //! While the Prepare a form panel is open the page shows every field with a light-blue fill and
-//! its name; clicks select fields instead of filling them in, as in Acrobat.
+//! its name; clicks select fields instead of filling them in, as in Acrobat. The pointer work is
+//! [`tool::PrepareTool`]; this module keeps the selection, the field tools and the pure geometry.
 
-use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, vec2};
+use craft::behavior::geometry::MoveGesture;
+use craft::behavior::item_marquee::MarqueeSelect;
+use egui::{Pos2, Rect, vec2};
 use pdfcraft_engine::form_scripts::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
-use pdfcraft_engine::{BorderStyle, Document, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
+use pdfcraft_engine::{BorderStyle, Edit, FieldFont, FieldLook, FieldProps, FormField, FormFieldKind, NewField};
 use pdfcraft_render::DocInfo;
 
-use crate::canvas::{DocView, PageXform};
-use crate::comments;
-use crate::page_pointer::PagePointer;
-use crate::theme;
-use crate::widgets;
+use crate::canvas::{DocView, PageBoxDrag, PageSession, PageXform};
 
+mod clip;
+pub(crate) mod dialog;
 mod draft;
 mod properties;
 mod tabs;
+pub(crate) mod tool;
+pub(crate) use clip::{copy_selected, paste_copied, pastes_fields};
+pub use dialog::FieldPropsDialog;
 
 pub use draft::{ACTION_KINDS, ActionDraft, FieldDraft, FieldTab};
 pub(crate) use draft::{da_font, da_size};
-pub(crate) use properties::body;
-
-const SELECT_BLUE: Color32 = Color32::from_rgb(0x14, 0x73, 0xE6);
-/// Acrobat's field fill in Prepare Form (light blue).
-pub(crate) const FIELD_FILL: Color32 = Color32::from_rgba_premultiplied(0x1B, 0x34, 0x54, 0x59);
 
 /// The Add form components tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -132,38 +131,61 @@ impl FieldTool {
     }
 }
 
-/// What the pointer is doing to a field.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Grab {
-    /// Drawing a new field from this screen point.
-    Draw(Pos2),
+/// The pointer gesture in progress on the pages. It lives here and not in the tool because the
+/// tool is built again every pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Gesture {
+    #[default]
+    Idle,
+    /// Drawing a new field: the rectangle, and where the press began (a click places the default
+    /// size with its top-left there).
+    Draw { drag: PageBoxDrag, origin: Pos2 },
     /// Selecting fields inside a dragged rectangle.
-    Select(Pos2),
-    Move,
-    /// Resizing by a corner: (moves left edge, moves top edge) in screen terms.
-    Corner(bool, bool),
+    Marquee { marquee: MarqueeSelect<(String, usize)>, dragged: bool },
+    /// Moving a field; the gesture runs in screen points.
+    Move { page: usize, gesture: MoveGesture, widget: (String, usize) },
+}
+
+/// What a gesture asks of the page body; read once with [`PrepareView::take_outcome`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct PrepareOutcome {
+    /// Open Field Properties for the selected field.
+    pub properties: bool,
+    /// A field was placed: go back to the Select tool.
+    pub placed: bool,
+    /// A table of text fields was drawn: open its window for this page and area (view space).
+    pub table: Option<(usize, [f64; 4])>,
+    /// An edit produced by the tool (adding, moving, nudging or deleting fields).
+    pub edit: Option<Edit>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrepareView {
+    /// Show each fillable widget's position in the same order used by Tab and Shift+Tab.
+    pub show_tab_numbers: bool,
     /// The selected field and which of its widgets (the anchor of Align and Match Size).
     pub selected: Option<(String, usize)>,
     /// More fields selected with Shift- or ⌘-click.
     pub also: Vec<(String, usize)>,
     /// Select the field an Add field edit creates (the form's length before it).
     pub select_added: Option<usize>,
-    grab: Option<(usize, Grab, Pos2)>,
-    marquee_before: Option<Vec<(String, usize)>>,
-    /// Escape ends egui's drag too; ignore its release until the mouse is up.
-    ignore_release: bool,
+    /// Select every field a Paste creates (the form's length before it).
+    select_pasted: Option<usize>,
+    /// The widgets Copy took, as they were selected: field name and widget object, so a paste
+    /// after the field's widgets change still finds the same one.
+    copied: Vec<(String, Option<pdfcraft_cos::ObjRef>)>,
+    /// The text Copy put on the clipboard.
+    clip: String,
+    /// Paste count per destination page: each paste there lands one step further.
+    pastes: std::collections::HashMap<usize, u32>,
+    gesture: Gesture,
+    outcome: PrepareOutcome,
 }
 
 impl PrepareView {
-    /// Cancel a preparation marquee without injecting the terminal pointer release that Escape does.
-    pub(crate) fn cancel_pointer_gesture(&mut self) {
-        cancel_marquee(self);
-        // Unlike Escape, control cancellation never injects a terminal pointer release.
-        self.ignore_release = false;
+    /// What the last gesture asked for, taken so it is read once.
+    pub(crate) fn take_outcome(&mut self) -> PrepareOutcome {
+        std::mem::take(&mut self.outcome)
     }
 
     /// Unique field names: selecting several widgets of one radio group still edits one field.
@@ -224,239 +246,58 @@ fn user_rect(xf: &PageXform, info: &DocInfo, page: usize, r: Rect) -> [f64; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
 }
 
-fn handles(r: Rect) -> [(Pos2, bool, bool); 4] {
-    [(r.left_top(), true, true), (r.right_top(), false, true), (r.left_bottom(), true, false), (r.right_bottom(), false, false)]
+fn tab_badge_rect(widget: Rect, page: Rect, size: egui::Vec2) -> Option<Rect> {
+    if !page.is_positive() || !size.is_finite() || size.x < 0.0 || size.y < 0.0 || size.x > page.width() || size.y > page.height() {
+        return None;
+    }
+    let max_x = page.right() - size.x;
+    let max_y = page.bottom() - size.y;
+    let min = egui::pos2((widget.left() + 3.0).clamp(page.left(), max_x), (widget.top() + 3.0).clamp(page.top(), max_y));
+    Some(Rect::from_min_size(min, size))
 }
 
-/// The rect while a move or resize is in progress. With `shift` held a corner keeps the field's
-/// proportions, as it does for comments and stamps.
-fn dragged(r: Rect, grab: Grab, delta: egui::Vec2, shift: bool) -> Rect {
-    match grab {
-        Grab::Move => r.translate(delta),
-        Grab::Corner(left, top) => {
-            let handle = (if left { -1 } else { 1 }, if top { -1 } else { 1 });
-            comments::resized(r, handle, delta, comments::corner_ratio(r, None, shift))
-        }
-        Grab::Draw(_) | Grab::Select(_) => r,
+fn place_tab_badge(widget: Rect, page: Rect, size: egui::Vec2, placed: &[Rect]) -> Option<Rect> {
+    let preferred = tab_badge_rect(widget, page, size)?;
+    if placed.iter().all(|badge| !badge.intersects(preferred)) {
+        return Some(preferred);
     }
+
+    let gap = 2.0;
+    let step = size + vec2(gap, gap);
+    let columns = (((page.width() - size.x) / step.x).floor().max(0.0) as usize).saturating_add(1);
+    let rows = (((page.height() - size.y) / step.y).floor().max(0.0) as usize).saturating_add(1);
+    let attempts = columns.saturating_mul(rows).min(placed.len().saturating_add(1));
+    for slot in 0..attempts {
+        let col = slot % columns;
+        let row = slot / columns;
+        let min = page.min + vec2(col as f32 * step.x, row as f32 * step.y);
+        let candidate = Rect::from_min_size(min, size);
+        if placed.iter().all(|badge| !badge.intersects(candidate)) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
-pub(crate) struct Outcome {
-    /// The click or drag belonged to Prepare a form.
-    pub consumed: bool,
-    /// Open Field Properties for the selected field.
-    pub properties: bool,
-    /// A field was placed: go back to the Select tool.
-    pub placed: bool,
-    /// A table of text fields was drawn: open its window for this page and area (view space).
-    pub table: Option<(usize, [f64; 4])>,
-}
-
-/// Pointer input on one page while preparing a form.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn page_input(
-    ui: &egui::Ui,
-    resp: &egui::Response,
-    xf: &PageXform,
-    ptr: &PagePointer,
-    page: usize,
-    info: &DocInfo,
-    form: &[FormField],
-    tool: Option<FieldTool>,
-    allowed: bool,
-    view: &mut DocView,
-) -> Outcome {
-    let mut out = Outcome { consumed: false, properties: false, placed: false, table: None };
-    let pointer = ptr.pos;
-    let prep = &mut view.prepare;
-
-    if prep.marquee_before.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        cancel_marquee(prep);
-        out.consumed = true;
-        return out;
+/// A right-click on widget `widget` of field `field` (the top hit there): the field is selected,
+/// so the menu acts on it. Part of a selection of several, it becomes the anchor the others line
+/// up with. Not while a gesture runs: the release acts on the selection the gesture began with.
+pub(crate) fn context(form: &[FormField], field: usize, widget: usize, session: &mut PageSession) {
+    let Some(f) = form.get(field) else { return };
+    let key = (f.name.clone(), widget);
+    let prep = &mut session.prepare;
+    if !matches!(prep.gesture, Gesture::Idle) {
+        return;
     }
-    if prep.ignore_release {
-        if !ptr.primary_down {
-            prep.ignore_release = false;
+    if let Some(i) = prep.also.iter().position(|k| *k == key) {
+        prep.also.remove(i);
+        if let Some(old) = prep.selected.replace(key) {
+            prep.also.push(old);
         }
-        out.consumed = true;
-        return out;
+    } else if prep.selected.as_ref() != Some(&key) {
+        prep.selected = Some(key);
+        prep.also.clear();
     }
-
-    // A grab in progress on this page.
-    if let Some((gp, grab, start)) = prep.grab
-        && gp == page
-    {
-        out.consumed = true;
-        if resp.drag_stopped() || !ptr.primary_down {
-            prep.grab = None;
-            let end = pointer.unwrap_or(start);
-            match grab {
-                Grab::Select(from) => {
-                    prep.marquee_before = None;
-                    let rect = Rect::from_two_pos(from, end).intersect(xf.rect);
-                    for f in form {
-                        for (wi, w) in f.widgets.iter().enumerate().filter(|(_, w)| w.page == Some(page)) {
-                            if screen_rect(xf, info, page, w.rect).intersects(rect) {
-                                let key = (f.name.clone(), wi);
-                                if prep.selected.is_none() {
-                                    prep.selected = Some(key);
-                                } else if prep.selected.as_ref() != Some(&key) && !prep.also.contains(&key) {
-                                    prep.also.push(key);
-                                }
-                            }
-                        }
-                    }
-                }
-                Grab::Draw(from) => {
-                    let Some(tool) = tool else { return out };
-                    if tool == FieldTool::TextTable {
-                        out.table = Some((page, table_rect(xf, Rect::from_two_pos(from, end).intersect(xf.rect))));
-                        out.placed = true;
-                        return out;
-                    }
-                    let r = Rect::from_two_pos(from, end).intersect(xf.rect);
-                    let rect = user_rect(xf, info, page, r);
-                    let rect = if r.width() < 4.0 || r.height() < 4.0 {
-                        // A click: the default size, top-left at the pointer.
-                        let at = to_user(xf, info, page, from);
-                        let (w, h) = tool.default_size();
-                        [at[0], at[1] - h, at[0] + w, at[1]]
-                    } else {
-                        rect
-                    };
-                    let join = prep.selected.as_ref().and_then(|(n, _)| form.iter().find(|f| &f.name == n));
-                    prep.select_added = Some(form.len());
-                    view.pending_edit = Some(Edit::AddField { page, rect, kind: tool.new_field(join), name: None });
-                    out.placed = true;
-                }
-                Grab::Move | Grab::Corner(..) => {
-                    let Some((name, wi)) = prep.selected.clone() else { return out };
-                    let Some(w) = form.iter().find(|f| f.name == name).and_then(|f| f.widgets.get(wi)) else { return out };
-                    let delta = end - start;
-                    if delta.length() >= 1.0 {
-                        let shift = ui.input(|i| i.modifiers.shift);
-                        let r = dragged(screen_rect(xf, info, page, w.rect), grab, delta, shift);
-                        let rect = user_rect(xf, info, page, r);
-                        view.pending_edit =
-                            Some(Edit::SetFieldProps { name, props: Box::new(FieldProps { rect: Some((wi, rect)), ..Default::default() }) });
-                    }
-                }
-            }
-        }
-        return out;
-    }
-
-    let Some(p) = pointer.filter(|p| xf.rect.contains(*p)) else { return out };
-    if !allowed {
-        return out;
-    }
-    if let Some(tool) = tool {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        if resp.drag_started() || resp.clicked() {
-            let origin = ptr.origin.filter(|o| xf.rect.contains(*o)).unwrap_or(p);
-            prep.grab = Some((page, Grab::Draw(origin), origin));
-            out.consumed = true;
-            if resp.clicked() {
-                // A click without a drag: finish at once.
-                prep.grab = None;
-                if tool == FieldTool::TextTable {
-                    out.table = Some((page, table_rect(xf, Rect::from_min_size(p, egui::Vec2::ZERO))));
-                    out.placed = true;
-                    return out;
-                }
-                let at = to_user(xf, info, page, p);
-                let (w, h) = tool.default_size();
-                let join = prep.selected.as_ref().and_then(|(n, _)| form.iter().find(|f| &f.name == n));
-                prep.select_added = Some(form.len());
-                view.pending_edit = Some(Edit::AddField { page, rect: [at[0], at[1] - h, at[0] + w, at[1]], kind: tool.new_field(join), name: None });
-                out.placed = true;
-            }
-        }
-        return out;
-    }
-
-    // Right-click a field: select it (the context menu acts on it).
-    if resp.secondary_clicked()
-        && let Some((f, wi)) = form.iter().find_map(|f| {
-            f.widgets.iter().enumerate().find(|(_, w)| w.page == Some(page) && screen_rect(xf, info, page, w.rect).contains(p)).map(|(i, _)| (f, i))
-        })
-    {
-        let key = (f.name.clone(), wi);
-        if let Some(i) = prep.also.iter().position(|k| *k == key) {
-            // Part of the selection: it becomes the anchor the others line up with.
-            prep.also.remove(i);
-            if let Some(old) = prep.selected.replace(key) {
-                prep.also.push(old);
-            }
-        } else if prep.selected.as_ref() != Some(&key) {
-            prep.selected = Some(key);
-            prep.also.clear();
-        }
-    }
-    // The Select tool: corner handles of the selection, then fields.
-    let selected_rect = prep
-        .selected
-        .as_ref()
-        .and_then(|(n, wi)| form.iter().find(|f| &f.name == n)?.widgets.get(*wi).filter(|w| w.page == Some(page)))
-        .map(|w| screen_rect(xf, info, page, w.rect));
-    let corner = selected_rect.and_then(|r| handles(r).into_iter().find(|(c, ..)| c.distance(p) <= 6.0));
-    let hit = form.iter().find_map(|f| {
-        f.widgets.iter().enumerate().find(|(_, w)| w.page == Some(page) && screen_rect(xf, info, page, w.rect).contains(p)).map(|(i, _)| (f, i))
-    });
-    if let Some((_, left, top)) = corner {
-        ui.ctx().set_cursor_icon(if left == top { egui::CursorIcon::ResizeNwSe } else { egui::CursorIcon::ResizeNeSw });
-    } else if hit.is_some() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
-    }
-    if resp.drag_started() {
-        let origin = ptr.origin.unwrap_or(p);
-        if let Some((_, left, top)) = selected_rect.and_then(|r| handles(r).into_iter().find(|(c, ..)| c.distance(origin) <= 6.0)) {
-            prep.grab = Some((page, Grab::Corner(left, top), origin));
-            out.consumed = true;
-        } else if let Some((f, wi)) = form.iter().find_map(|f| {
-            f.widgets
-                .iter()
-                .enumerate()
-                .find(|(_, w)| w.page == Some(page) && screen_rect(xf, info, page, w.rect).contains(origin))
-                .map(|(i, _)| (f, i))
-        }) {
-            prep.selected = Some((f.name.clone(), wi));
-            prep.grab = Some((page, Grab::Move, origin));
-            out.consumed = true;
-        } else {
-            prep.marquee_before = Some(prep.selected.iter().chain(prep.also.iter()).cloned().collect());
-            if !ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-                prep.selected = None;
-                prep.also.clear();
-            }
-            prep.grab = Some((page, Grab::Select(origin), origin));
-            out.consumed = true;
-        }
-        return out;
-    }
-    if resp.double_clicked() && hit.is_some() && !ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-        out.consumed = true;
-        out.properties = true;
-        return out;
-    }
-    if resp.clicked() {
-        let extend = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-        match hit {
-            // Shift/⌘-click adds or removes a field from the selection.
-            Some((f, wi)) => {
-                prep.select((f.name.clone(), wi), extend);
-                out.consumed = true;
-            }
-            None if corner.is_none() => {
-                prep.selected = None;
-                prep.also.clear();
-            }
-            None => out.consumed = true,
-        }
-    }
-    out.consumed |= hit.is_some() && resp.is_pointer_button_down_on();
-    out
 }
 
 /// Align, Center, Distribute and Set Fields to Same Size (Prepare a form, several fields
@@ -554,184 +395,65 @@ pub fn arrange(form: &[FormField], anchor: &(String, usize), others: &[(String, 
     (!edits.is_empty()).then(|| Edit::Batch { label: op.label().into(), edits })
 }
 
-/// Fields with their light-blue fill and name tags, the selection with its handles, and the
-/// rectangle being drawn or dragged to the pages' `pointer`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_page(
-    ui: &egui::Ui,
-    painter: &egui::Painter,
-    xf: &PageXform,
-    page: usize,
-    info: &DocInfo,
-    form: &[FormField],
-    view: &DocView,
-    pointer: Option<Pos2>,
-) {
-    let prep = &view.prepare;
-    let grab = prep.grab.filter(|(gp, ..)| *gp == page);
-    let zoom = xf.zoom().clamp(0.5, 3.0);
-    for f in form {
-        for (wi, w) in f.widgets.iter().enumerate().filter(|(_, w)| w.page == Some(page)) {
-            let mut r = screen_rect(xf, info, page, w.rect);
-            let selected = prep.selected.as_ref().is_some_and(|(n, i)| n == &f.name && *i == wi);
-            let also = prep.also.iter().any(|(n, i)| n == &f.name && *i == wi);
-            if selected && let (Some((_, g, start)), Some(p)) = (grab, pointer) {
-                r = dragged(r, g, p - start, ui.input(|i| i.modifiers.shift));
-            }
-            painter.rect_filled(r, CornerRadius::ZERO, FIELD_FILL);
-            painter.rect_stroke(
-                r,
-                CornerRadius::ZERO,
-                Stroke::new(if also { 2.0 } else { 1.0 }, if selected || also { SELECT_BLUE } else { Color32::from_gray(90) }),
-                egui::StrokeKind::Inside,
-            );
-            // The name tag: white text on black, clipped to the field.
-            // The full name, as Acrobat shows it: MASTER.first, not first (#2696).
-            let label = f.name.as_str();
-            let font = theme::regular((9.0 * zoom).clamp(7.0, 13.0));
-            let galley = painter.layout_no_wrap(label.to_string(), font, Color32::WHITE);
-            let size = galley.size() + vec2(6.0, 2.0);
-            let tag = Rect::from_center_size(r.center(), size);
-            let clip = painter.clip_rect().intersect(r);
-            let p2 = painter.with_clip_rect(clip);
-            p2.rect_filled(tag, CornerRadius::same(1), if selected { SELECT_BLUE } else { Color32::BLACK });
-            p2.galley(tag.min + vec2(3.0, 1.0), galley, Color32::WHITE);
-            if selected {
-                painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(2.0, SELECT_BLUE), egui::StrokeKind::Outside);
-                for (c, ..) in handles(r) {
-                    painter.circle(c, 3.5, Color32::WHITE, Stroke::new(1.5, SELECT_BLUE));
-                }
-            }
-        }
-    }
-    if let (Some((_, Grab::Draw(from) | Grab::Select(from), _)), Some(p)) = (grab, pointer) {
-        let r = Rect::from_two_pos(from, p).intersect(xf.rect);
-        painter.rect_filled(r, CornerRadius::ZERO, FIELD_FILL);
-        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.0, SELECT_BLUE), egui::StrokeKind::Inside);
-    }
-}
-
 /// Delete the selected field and every field selected with it (#95), as one undoable step, and
-/// clear the selection.
-pub(crate) fn delete_selected(view: &mut DocView) -> Option<Edit> {
-    let (first, _) = view.prepare.selected.take()?;
-    let mut names = vec![first];
-    for (name, _) in std::mem::take(&mut view.prepare.also) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    if names.len() == 1 {
-        return names.pop().map(|name| Edit::DeleteField { name });
-    }
-    let label = format!("Delete {} fields", names.len());
-    Some(Edit::Batch { label, edits: names.into_iter().map(|name| Edit::DeleteField { name }).collect() })
+/// clear the selection. Each selection is one widget, so selecting one radio button of a group,
+/// or one copy of a duplicated field, deletes only that one, as in Acrobat (#4609); a field's
+/// last widget takes the field with it.
+pub(crate) fn delete_selected(session: &mut PageSession) -> Option<Edit> {
+    delete_selected_from(&mut session.prepare)
 }
 
-/// The arrow keys move the selected field a point, Shift and an arrow ten points, as in Acrobat,
-/// as the object nudge does (`object_ui::nudge_keys`) and as dragging it does (#2608). The keys
-/// are consumed before the view turns the page with them; one press is one undo step.
-pub(crate) fn nudge_keys(ctx: &egui::Context, view: &mut DocView, doc: &Document) {
-    // `consume_key` lets an extra Alt through, and Alt+↑/↓ belongs to Calculation order's move.
-    if ctx.egui_wants_keyboard_input() || view.prepare.grab.is_some() || ctx.input(|i| i.modifiers.alt) {
-        return;
-    }
-    let Some((name, wi)) = view.prepare.selected.clone() else { return };
-    let Some(w) = doc.form.iter().find(|f| f.name == name).and_then(|f| f.widgets.get(wi)) else { return };
-    let Some(page) = w.page else { return };
-    let Some(xf) = view.page_xform(page) else { return };
-    use egui::{Key, Modifiers};
-    let mut step = egui::Vec2::ZERO;
-    ctx.input_mut(|i| {
-        for (key, direction) in [
-            (Key::ArrowLeft, egui::vec2(-1.0, 0.0)),
-            (Key::ArrowRight, egui::vec2(1.0, 0.0)),
-            (Key::ArrowUp, egui::vec2(0.0, -1.0)),
-            (Key::ArrowDown, egui::vec2(0.0, 1.0)),
-        ] {
-            // Shift first: a plain key pattern also matches a Shift press.
-            if i.consume_key(Modifiers::SHIFT, key) {
-                step += direction * 10.0;
-            } else if i.consume_key(Modifiers::NONE, key) {
-                step += direction;
-            }
+pub(crate) fn delete_selected_from(prepare: &mut PrepareView) -> Option<Edit> {
+    let first = prepare.selected.take()?;
+    let mut picked = vec![first];
+    for w in std::mem::take(&mut prepare.also) {
+        if !picked.contains(&w) {
+            picked.push(w);
         }
-    });
-    if step == egui::Vec2::ZERO {
-        return;
     }
-    // A point in view space whatever the zoom and whatever way the view is turned; the page's own
-    // rotation turns it into the user-space move the widget's rect is stored in.
-    let c = xf.rect.center();
-    let unit = |d: egui::Vec2| {
-        let (a, b) = (xf.screen_to_view(c), xf.screen_to_view(c + d));
-        let v = egui::vec2(b.0 - a.0, b.1 - a.1);
-        if v.length() > 0.0 { v / v.length() } else { egui::Vec2::ZERO }
-    };
-    let delta = unit(egui::vec2(1.0, 0.0)) * step.x + unit(egui::vec2(0.0, 1.0)) * step.y;
-    let Ok(offset) = doc.object_move_offset(page, [f64::from(delta.x), f64::from(delta.y)]) else { return };
-    let r = w.rect;
-    let rect = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-    view.pending_edit = Some(Edit::SetFieldProps { name, props: Box::new(FieldProps { rect: Some((wi, rect)), ..Default::default() }) });
+    // A field's later widgets first, so the indices of the ones still to go don't shift.
+    picked.sort_by_key(|w| std::cmp::Reverse(w.1));
+    if picked.len() == 1 {
+        return picked.pop().map(|(name, widget)| Edit::DeleteWidget { name, widget });
+    }
+    let label = format!("Delete {} fields", picked.len());
+    Some(Edit::Batch { label, edits: picked.into_iter().map(|(name, widget)| Edit::DeleteWidget { name, widget }).collect() })
 }
 
-/// Delete removes the selected fields; Escape clears the selection.
+/// Select every widget on the current page.
 pub(crate) fn select_all(view: &mut DocView, form: &[FormField]) {
+    let current = view.current();
     let mut selected =
-        form.iter().flat_map(|f| f.widgets.iter().enumerate().filter(|(_, w)| w.page == Some(view.current)).map(|(wi, _)| (f.name.clone(), wi)));
-    view.prepare.selected = selected.next();
-    view.prepare.also = selected.collect();
+        form.iter().flat_map(|f| f.widgets.iter().enumerate().filter(move |(_, w)| w.page == Some(current)).map(|(wi, _)| (f.name.clone(), wi)));
+    view.session.prepare.selected = selected.next();
+    view.session.prepare.also = selected.collect();
 }
 
-fn cancel_marquee(prep: &mut PrepareView) {
-    prep.grab = None;
-    prep.ignore_release = true;
-    if let Some(before) = prep.marquee_before.take() {
-        let mut before = before.into_iter();
-        prep.selected = before.next();
-        prep.also = before.collect();
+/// After an Add field edit: select the new field (the form's last); after a Paste, every
+/// widget of the pasted fields.
+pub(crate) fn after_refresh(session: &mut PageSession, form: &[FormField]) {
+    session.prepare.also.retain(|(name, wi)| form.iter().any(|f| &f.name == name && *wi < f.widgets.len()));
+    if let Some(added) = session.prepare.select_pasted.take().and_then(|n| form.get(n..)).filter(|a| !a.is_empty()) {
+        let mut keys = added.iter().flat_map(|f| (0..f.widgets.len()).map(|wi| (f.name.clone(), wi)));
+        session.prepare.selected = keys.next();
+        session.prepare.also = keys.collect();
     }
-}
-
-pub(crate) fn keys(ctx: &egui::Context, view: &mut DocView) {
-    if ctx.egui_wants_keyboard_input() {
-        return;
-    }
-    if view.prepare.marquee_before.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        cancel_marquee(&mut view.prepare);
-        return;
-    }
-    if view.prepare.selected.is_none() {
-        return;
-    }
-    let (del, esc) = ctx.input(|i| (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace), i.key_pressed(egui::Key::Escape)));
-    if del {
-        view.pending_edit = delete_selected(view);
-    } else if esc {
-        view.prepare.selected = None;
-        view.prepare.also.clear();
-    }
-}
-
-/// After an Add field edit: select the new field (the form's last).
-pub(crate) fn after_refresh(view: &mut DocView, form: &[FormField]) {
-    view.prepare.also.retain(|(name, wi)| form.iter().any(|f| &f.name == name && *wi < f.widgets.len()));
-    if let Some(n) = view.prepare.select_added.take() {
+    if let Some(n) = session.prepare.select_added.take() {
         if form.len() > n
             && let Some(f) = form.last()
         {
-            view.prepare.selected = Some((f.name.clone(), 0));
-        } else if let Some((name, _)) = &view.prepare.selected
+            session.prepare.selected = Some((f.name.clone(), 0));
+        } else if let Some((name, _)) = &session.prepare.selected
             && let Some(f) = form.iter().find(|f| &f.name == name)
         {
             // A radio button joined the selected group: select the new button.
-            view.prepare.selected = Some((f.name.clone(), f.widgets.len().saturating_sub(1)));
+            session.prepare.selected = Some((f.name.clone(), f.widgets.len().saturating_sub(1)));
         }
     }
-    if let Some((name, wi)) = &view.prepare.selected
+    if let Some((name, wi)) = &session.prepare.selected
         && !form.iter().any(|f| &f.name == name && *wi < f.widgets.len())
     {
-        view.prepare.selected = None;
+        session.prepare.selected = None;
     }
 }
 
@@ -742,18 +464,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn corner_drags_stretch_freely_and_keep_proportions_with_shift() {
-        let r = Rect::from_min_max(pos2(100.0, 100.0), pos2(196.0, 132.0));
-        let free = dragged(r, Grab::Corner(false, false), vec2(24.0, 0.0), false);
-        assert_eq!(free, Rect::from_min_max(pos2(100.0, 100.0), pos2(220.0, 132.0)));
-        for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
-            let d = vec2(if left { -48.0 } else { 48.0 }, 0.0);
-            let out = dragged(r, Grab::Corner(left, top), d, true);
-            assert!((out.width() / out.height() - 3.0).abs() < 0.001, "{left} {top}: {out:?}");
-            // The opposite corner stays put.
-            assert_eq!(if left { out.max.x } else { out.min.x }, if left { r.max.x } else { r.min.x });
-            assert_eq!(if top { out.max.y } else { out.min.y }, if top { r.max.y } else { r.min.y });
-        }
-        assert_eq!(dragged(r, Grab::Move, vec2(5.0, 6.0), true), r.translate(vec2(5.0, 6.0)));
+    fn tab_badge_rect_tracks_dragged_rect_and_clamps_to_page_edges() {
+        let page = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 80.0));
+        let widget = Rect::from_min_size(pos2(30.0, 40.0), vec2(20.0, 15.0));
+        let size = vec2(24.0, 14.0);
+        let original = tab_badge_rect(widget, page, size).unwrap();
+        let moved = widget.translate(vec2(12.0, 8.0));
+        assert_eq!(tab_badge_rect(moved, page, size).unwrap().min, original.min + vec2(12.0, 8.0));
+
+        let near_edge = Rect::from_min_size(pos2(100.0, 95.0), vec2(8.0, 8.0));
+        let badge = tab_badge_rect(near_edge, page, size).unwrap();
+        assert!(page.contains_rect(badge));
+    }
+
+    #[test]
+    fn tab_badge_is_omitted_when_it_cannot_fit_on_the_page() {
+        let page = Rect::from_min_size(pos2(10.0, 20.0), vec2(20.0, 12.0));
+        let widget = Rect::from_min_size(pos2(10.0, 20.0), vec2(4.0, 4.0));
+        assert_eq!(tab_badge_rect(widget, page, vec2(24.0, 14.0)), None);
+    }
+
+    #[test]
+    fn tab_badges_near_the_right_edge_do_not_overlap() {
+        let page = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 80.0));
+        let size = vec2(24.0, 14.0);
+        let first_widget = Rect::from_min_size(pos2(104.0, 45.0), vec2(8.0, 8.0));
+        let second_widget = Rect::from_min_size(pos2(106.0, 45.0), vec2(8.0, 8.0));
+        let first = place_tab_badge(first_widget, page, size, &[]).unwrap();
+        let second = place_tab_badge(second_widget, page, size, &[first]).unwrap();
+        assert!(!first.intersects(second), "{first:?} overlaps {second:?}");
+        assert!(page.contains_rect(first) && page.contains_rect(second));
     }
 }

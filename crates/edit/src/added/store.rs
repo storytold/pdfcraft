@@ -1,32 +1,77 @@
+use pdfcraft_content::Matrix;
+
 use super::draw::{draw, params};
 use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
-use super::types::{Added, AddedImage, AddedText, Align, CHAR_SPACING_LIMIT, Family, MarkerScan, TAG};
-use super::*;
+use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
+use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
+/// A text item's gray or CMYK ink. Items written before inks, and an ink out of range or not
+/// made only of numbers (a `/Gray` name, a `/CMYK` entry that isn't a number), have none: the
+/// text paints in its RGB `/Color`.
+fn ink(doc: &Document, d: &Dict) -> Option<Ink> {
+    let ink = if let Some(g) = d.get(b"Gray") {
+        Ink::Gray(read_value(doc, g, Object::as_f64)?)
+    } else {
+        // Four entries or none: a longer array is never copied or read through.
+        read_value(doc, d.get(b"CMYK")?, |cmyk| {
+            let [c, m, y, k] = cmyk.as_array()?.as_slice() else { return None };
+            Some(Ink::Cmyk([c.as_f64()?, m.as_f64()?, y.as_f64()?, k.as_f64()?]))
+        })?
+    };
+    Some(ink).filter(|i| i.valid())
+}
+
+/// `f` of `o`, a reference followed. A direct value is read where it is, never copied, so a
+/// large one a file puts there costs nothing to look at.
+fn read_value<T>(doc: &Document, o: &Object, f: impl FnOnce(&Object) -> T) -> T {
+    match o {
+        Object::Ref(_) => f(&doc.resolve(o)),
+        direct => f(direct),
+    }
+}
+
+/// Parses an added item dictionary (`/PCAdded`) into [`Content`].
 fn parse(doc: &Document, d: &Dict) -> Option<Content> {
     let r = nums(doc, d.get(b"Rect"));
     let rect: [f64; 4] = r.try_into().ok()?;
     match d.name(b"Kind")? {
         b"Text" => {
             let (family, bold, italic) = Family::from_base(d.name(b"Font").unwrap_or(b"Helvetica"));
+            let font_resource = d.name(b"FontResource").map(|n| String::from_utf8_lossy(n).into_owned());
             let c = nums(doc, d.get(b"Color"));
-            Some(Content::Text(AddedText {
+            let text = d.get(b"Text").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())).unwrap_or_default();
+            let align = align_from(d.int(b"Align"));
+            // At most one entry per paragraph, whatever the file says.
+            let aligns = d
+                .get(b"Aligns")
+                .and_then(|a| {
+                    doc.resolve(a)
+                        .as_array()
+                        .map(|a| a.iter().take(crate::paragraph_align::count(&text)).map(|v| v.as_int().map(|c| align_from(Some(c)))).collect())
+                })
+                .unwrap_or_default();
+            let mut t = AddedText {
                 rect,
-                text: d.get(b"Text").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())).unwrap_or_default(),
+                text,
                 family,
                 bold,
                 italic,
                 size: d.get(b"Size").and_then(Object::as_f64).unwrap_or(12.0),
                 color: if c.len() == 3 { [c[0], c[1], c[2]] } else { [0.0; 3] },
-                align: match d.int(b"Align") {
-                    Some(1) => Align::Center,
-                    Some(2) => Align::Right,
-                    Some(3) => Align::Justify,
-                    _ => Align::Left,
-                },
+                ink: ink(doc, d),
+                align,
+                aligns: crate::paragraph_align::tidy(aligns, align),
                 // Items written before character spacing have none.
                 char_spacing: d.get(b"CharSpacing").and_then(Object::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0),
-            }))
+                font_resource,
+            };
+            // An ink whose look isn't the stored colour (a file edited by hand) is none.
+            t.drop_stale_ink();
+            // One that stands is the ink as painted, finer digits dropped, and its look.
+            if let Some(i) = t.ink {
+                t.set_ink(Some(i));
+            }
+            Some(Content::Text(t))
         }
         b"Image" => {
             let crop = nums(doc, d.get(b"Crop"));
@@ -79,6 +124,8 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                     Some(MarkKind::Watermark)
                 } else if tag == Some(&b"Background"[..]) {
                     Some(MarkKind::Background)
+                } else if tag == Some(&b"PrinterMarks"[..]) {
+                    Some(MarkKind::PrinterMarks)
                 } else {
                     None
                 };
@@ -99,12 +146,18 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                         // Display points depend on the page's /UserUnit. An item records the one it was
                         // written for; none means 1, as for items written before display space followed
                         // /UserUnit.
-                        let written = params
-                            .get(b"UserUnit")
-                            .and_then(Object::as_f64)
-                            .filter(|u| u.is_finite() && *u >= 1.0)
-                            .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT));
-                        scan.added.push(Added { page: pi, obj, content: content.scaled(page.user_unit(doc) / written) });
+                        let written = written_user_unit(params);
+                        let now = page.user_unit(doc);
+                        let mut content = content.scaled(now / written);
+                        // Drawn for a view the page has since left (rotated, cropped, #7248): its box
+                        // as the page shows it now.
+                        if written == now
+                            && let Some(basis) = basis(doc, obj, params)
+                            && let Some(to_now) = Matrix(basis).then_into(&page.view_matrix(doc), now)
+                        {
+                            content = content.with_rect(to_now.bbox(content.rect()));
+                        }
+                        scan.added.push(Added { page: pi, obj, content });
                     }
                 });
             });
@@ -113,6 +166,55 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
     scan
 }
 
+/// The view an existing item was drawn for: the one a later move kept (`/MoveOrigin`), else the
+/// one `write` recorded (`/DrawBasis`), else, for an item written before that was recorded, the
+/// matrix its stream starts with (`q … cm`, as `draw` writes it). Reading the stream inflates it,
+/// so only older items pay for that. `None` when none of them reads as six finite numbers, or the
+/// stream can't be decoded.
+fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
+    let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
+    for key in [&b"MoveOrigin"[..], b"DrawBasis"] {
+        if let Some(o) = params.get(key) {
+            return doc.resolve(o).as_array().and_then(|a| Matrix::from_operands(a)).and_then(|m| finite(m.0));
+        }
+    }
+    let Object::Stream(s) = &*doc.get(obj) else { return None };
+    let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
+    let data = s.decoded_within(limit).ok()?;
+    let mut words = data.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
+    if words.next()? != b"q" {
+        return None;
+    }
+    let mut m = [0.0; 6];
+    for v in &mut m {
+        *v = std::str::from_utf8(words.next()?).ok()?.parse().ok()?;
+    }
+    (words.next()? == b"cm").then_some(m).and_then(finite)
+}
+
+/// Matrix helpers for moving a box between two views (display space to user space).
+trait Views {
+    /// The matrix from this view's display space to `to`'s: through user space. `None` when the
+    /// views are the same (nothing to move) or `to` has no inverse. `unit` is the page's
+    /// /UserUnit, which both views share.
+    fn then_into(&self, to: &[f64; 6], unit: f64) -> Option<Matrix>;
+}
+
+impl Views for Matrix {
+    fn then_into(&self, to: &[f64; 6], unit: f64) -> Option<Matrix> {
+        // The same view within a thousandth of a displayed unit. The difference is measured as
+        // the page shows it: a view matrix holds /UserUnit's inverse, and a shift of its origin
+        // in user space moves the item `unit` times as far on the page, so a crop moved by 0.0005
+        // under a /UserUnit of 10000 is a 5-unit move, not the same view.
+        let same = self.0.iter().zip(to).all(|(a, b)| (a - b).abs() * unit <= 1e-3);
+        if same {
+            return None;
+        }
+        Some(self.then(&Matrix(*to).invert()?))
+    }
+}
+
+/// Validates that `c` has finite positions, sensible dimensions, and encodable text.
 fn validate(c: &Content) -> Result<(), EditError> {
     let r = c.rect();
     if !r.iter().all(|v| v.is_finite()) {
@@ -131,25 +233,30 @@ fn validate(c: &Content) -> Result<(), EditError> {
                     "the character spacing must be between -{CHAR_SPACING_LIMIT} and {CHAR_SPACING_LIMIT} points"
                 )));
             }
+            if t.ink.is_some_and(|i| !i.valid()) {
+                return Err(EditError::Invalid("a gray level and each CMYK value must be from 0 to 1".into()));
+            }
             if (r[2] - r[0]).abs() < 1.0 {
                 return Err(EditError::Invalid("the text box is too narrow".into()));
             }
-            if t.text.chars().any(is_thai) && pdfcraft_fonts::document_thai_font().is_none() {
-                return Err(thai_error(GlyphError::NoFont, &t.text));
-            }
-            // Without the Arabic face, `draw` decides for the Arabic letters themselves (#403): a new
-            // item is refused with what's missing, and one that already holds Arabic stays movable.
-            // Everything else in it is drawn in the standard font, so it still has to fit.
-            let undrawable = if t.text.chars().any(shaped_arabic) && pdfcraft_fonts::document_arabic_font().is_none() {
-                t.text.split('\n').find_map(|line| {
-                    line.chars()
-                        .find(|c| !(shaped_arabic(*c) || is_thai(*c) && pdfcraft_fonts::thai_has(*c) || pdfcraft_fonts::win_ansi_encodable(*c)))
-                })
-            } else {
-                first_undrawable(t)
-            };
-            if let Some(c) = undrawable {
-                return Err(crate::undrawable(c));
+            if t.font_resource.is_none() {
+                if t.text.chars().any(is_thai) && pdfcraft_fonts::document_thai_font().is_none() {
+                    return Err(thai_error(GlyphError::NoFont, &t.text));
+                }
+                // Without the Arabic face, `draw` decides for the Arabic letters themselves (#403): a new
+                // item is refused with what's missing, and one that already holds Arabic stays movable.
+                // Everything else in it is drawn in the standard font, so it still has to fit.
+                let undrawable = if t.text.chars().any(shaped_arabic) && pdfcraft_fonts::document_arabic_font().is_none() {
+                    t.text.split('\n').find_map(|line| {
+                        line.chars()
+                            .find(|c| !(shaped_arabic(*c) || is_thai(*c) && pdfcraft_fonts::thai_has(*c) || pdfcraft_fonts::win_ansi_encodable(*c)))
+                    })
+                } else {
+                    first_undrawable(t)
+                };
+                if let Some(c) = undrawable {
+                    return Err(crate::undrawable(c));
+                }
             }
         }
         Content::Image(_) => {
@@ -161,14 +268,43 @@ fn validate(c: &Content) -> Result<(), EditError> {
     Ok(())
 }
 
+/// The /UserUnit an item records it was written for, read as a page's own is: a number from 1 up,
+/// at most [`pdfcraft_model::MAX_USER_UNIT`]; none (or anything else) is 1. The list and a restyle
+/// both read it here, so they agree on whether the page's /UserUnit changed since.
+fn written_user_unit(params: &Dict) -> f64 {
+    params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+}
+
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
     let p = &all[page];
-    let view = p.view_matrix(doc);
     let user_unit = p.user_unit(doc);
+    // An item drawn for a view the page has since left (rotated or cropped after it was added) is
+    // drawn again for that view, its box (given as the page shows it now) taken back to it, so a
+    // restyle doesn't move it (#7248). A new item, and one whose /UserUnit changed, are drawn for
+    // the page's view.
+    let now = p.view_matrix(doc);
+    let kept = obj.and_then(|r| {
+        let params = doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())?;
+        let written = written_user_unit(&params);
+        (written == user_unit).then(|| basis(doc, r, &params)).flatten()
+    });
+    let back = kept.and_then(|b| Matrix(now).then_into(&b, user_unit));
+    let (view, moved);
+    let c = match (kept, back) {
+        (Some(b), Some(back)) => {
+            view = b;
+            moved = c.with_rect(back.bbox(c.rect()));
+            &moved
+        }
+        _ => {
+            view = now;
+            c
+        }
+    };
     // The page gets its own copy of its resources with the item's fonts and images added, and
     // without the Arabic fonts of the version it replaces.
     let mut pres = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -176,11 +312,11 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let (content, res) = draw(doc, c, view, &taken, obj.is_some())?;
+    let drawn = draw(doc, c, view, &taken, obj.is_some())?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
-    for (k, v) in res.iter() {
+    for (k, v) in drawn.resources.iter() {
         let mut sub = pres.get(k).map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()).unwrap_or_default();
         for (n2, o) in v.as_dict().into_iter().flat_map(|d| d.iter()) {
             sub.set(n2.clone(), o.clone());
@@ -191,11 +327,17 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     let mut sd = Dict::new();
     sd.set(b"PCMark".to_vec(), Object::name(TAG));
     let mut added = params(c);
+    if let Some(rect) = drawn.custom_rect {
+        let arr = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
+        added.set(b"Rect".to_vec(), arr(&rect));
+    }
     if user_unit != 1.0 {
         added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
     }
+    // The view it is drawn for, so a later list reads it here instead of inflating the stream.
+    added.set(b"DrawBasis".to_vec(), Object::Array(view.map(Object::Real).to_vec()));
     sd.set(b"PCAdded".to_vec(), Object::Dict(added));
-    let stream = Stream::flate(sd, &content);
+    let stream = Stream::flate(sd, &drawn.stream);
     match obj {
         Some(r) => {
             doc.set(r, Object::Stream(stream));
@@ -204,7 +346,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         None => {
             // place_tagged appends a new stream; recover its reference.
             let p = page_list(doc).swap_remove(page);
-            place_tagged(doc, &p, TAG, content.clone(), false)?;
+            place_tagged(doc, &p, TAG, drawn.stream.clone(), false)?;
             let p = page_list(doc).swap_remove(page);
             let r = contents(doc, &p)?.last().and_then(Object::as_ref).ok_or_else(|| EditError::Invalid("could not add the content".into()))?;
             doc.set(r, Object::Stream(stream));
@@ -285,8 +427,15 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
 /// names them so), so they go when the item is replaced or deleted.
 fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
     let Object::Stream(s) = &*doc.get(obj) else { return Vec::new() };
-    let Ok(data) = s.decoded() else { return Vec::new() };
-    data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).map(<[u8]>::to_vec).collect()
+    // The stream is one this writer put there, so its decode is bounded by the stream itself: the
+    // page limit alone would refuse an item larger than a page's content, and its fonts would stay
+    // on the page's /Font, which `write` and `delete_content` are supposed to take them off.
+    let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
+    let Ok(data) = s.decoded_within(limit) else { return Vec::new() };
+    // Each name once: a stream that repeats a name is not copied out once per use.
+    let names: std::collections::BTreeSet<&[u8]> =
+        data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).collect();
+    names.into_iter().map(<[u8]>::to_vec).collect()
 }
 
 fn drop_fonts(doc: &Document, res: &mut Dict, names: &[Vec<u8>]) {

@@ -2,94 +2,83 @@
 //! were open when PdfCraft last closed, the page each showed and the active tab. Local only, like
 //! the recent-files list, and kept only while the preference is on.
 
-use serde::Serialize;
+use craft::platform::session::{self, MAX_DOCUMENTS, Session, SessionDocument};
 
-use crate::PdfCraftApp;
+use crate::{PdfCraftApp, TabGroupId, panes::Place};
 
-/// More files than anyone keeps open. Settings are untrusted, so a longer list is cut here.
-pub const MAX_FILES: usize = 64;
-
-/// The files open when PdfCraft last closed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct LastSession {
-    pub files: Vec<SessionFile>,
-    /// The path of the tab that was active.
-    pub active: Option<String>,
+/// A file can join a group that already exists, or create one shared with other session opens.
+pub(crate) enum OpenGroup {
+    Existing((TabGroupId, Place)),
+    #[cfg(not(target_arch = "wasm32"))]
+    Restored(std::sync::Arc<RestoredGroup>),
 }
 
-/// One open file and where the reader was in it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct SessionFile {
-    /// Absolute, so a file opened from the command line by a relative path is found again.
-    pub path: String,
-    /// The page the tab showed (0-based).
-    pub page: usize,
-}
-
-impl LastSession {
-    /// Read what [`PdfCraftApp::persist`] wrote. Malformed entries are skipped and the list is
-    /// capped at [`MAX_FILES`].
-    pub(crate) fn from_json(v: &serde_json::Value) -> Self {
-        let files = v["files"]
-            .as_array()
-            .map(|files| {
-                files
-                    .iter()
-                    .filter_map(|f| {
-                        let path = f["path"].as_str().filter(|p| !p.is_empty())?.to_string();
-                        // `go_to_page` clamps a page past the end.
-                        let page = f["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
-                        Some(SessionFile { path, page })
-                    })
-                    .take(MAX_FILES)
-                    .collect()
-            })
-            .unwrap_or_default();
-        Self { files, active: v["active"].as_str().map(str::to_string) }
-    }
-}
-
-/// `path` made absolute against the current directory, without resolving links (and without
-/// Windows' `\\?\` prefix, which `canonicalize` adds).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn absolute(path: &str) -> String {
-    std::path::absolute(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedGroup {
+    id: u64,
+    title: String,
+    color: crate::TabGroupColor,
+    collapsed: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct RestoredGroup {
+    saved: SavedGroup,
+    live: std::sync::OnceLock<TabGroupId>,
 }
 
 impl PdfCraftApp {
+    pub(crate) fn group_destination(&mut self, group: OpenGroup) -> (TabGroupId, Place) {
+        match group {
+            OpenGroup::Existing(group) => group,
+            #[cfg(not(target_arch = "wasm32"))]
+            OpenGroup::Restored(group) => {
+                // A missing file, failed open or cancelled password must not create an empty group.
+                let id = group.live.get_or_init(|| {
+                    let saved = &group.saved;
+                    let id = self.create_tab_group(saved.title.clone(), saved.color);
+                    if let Some(g) = self.group_mut(id) {
+                        g.collapsed = saved.collapsed;
+                        g.open_progress = if saved.collapsed { 0.0 } else { 1.0 };
+                    }
+                    id
+                });
+                (*id, Place::Main)
+            }
+        }
+    }
+
     /// The files open now. Documents that were never saved to a file are left out (crash
     /// recovery keeps their unsaved work), and so is everything on the web, which has no paths.
-    pub(crate) fn open_session(&self) -> LastSession {
+    pub(crate) fn open_session(&self) -> Session {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(absolute);
-            let files = self.views.iter().filter_map(|v| Some(SessionFile { path: path(v)?, page: v.current })).take(MAX_FILES).collect();
+            // PLAN: assumed `DocView::current(&self) -> usize` (pdf-canvas-w11)
+            let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute);
+            let documents = self
+                .first_views()
+                .filter_map(|v| {
+                    let path = path(v)?;
+                    let mut view = serde_json::json!({ "page": v.current() });
+                    if let Some(g) = v.group.and_then(|id| self.group(id)) {
+                        view["group"] = serde_json::json!(SavedGroup { id: g.id.0, title: g.title.clone(), color: g.color, collapsed: g.collapsed });
+                    }
+                    Some(SessionDocument { path, window: None, view })
+                })
+                .take(MAX_DOCUMENTS)
+                .collect();
             let active = self.active.and_then(|i| self.views.get(i)).and_then(path);
-            LastSession { files, active }
+            Session { documents, active }
         }
         #[cfg(target_arch = "wasm32")]
-        LastSession::default()
+        Session::default()
     }
 
     /// What to save as the last session: the files open when the quit began, once the app is
     /// really quitting (unsaved tabs close one by one before that), else the files open now.
-    pub(crate) fn session_to_save(&self) -> LastSession {
-        match &self.quit_session {
-            Some(s) if self.allow_quit => s.clone(),
-            _ => self.open_session(),
-        }
-    }
-
-    /// A quit is about to close its first tab: remember everything that is still open.
-    pub(crate) fn note_quit_session(&mut self) {
-        if self.quit_session.is_none() {
-            self.quit_session = Some(self.open_session());
-        }
-    }
-
-    /// The quit was cancelled: what is open from now on is the session again.
-    pub(crate) fn forget_quit_session(&mut self) {
-        self.quit_session = None;
+    pub(crate) fn session_to_save(&self) -> Session {
+        self.session_keeper.to_save(self.quitting(), self.open_session())
     }
 
     /// At startup, with the preference on: reopen the last session's files at the pages they
@@ -98,62 +87,34 @@ impl PdfCraftApp {
     /// the Recovery dialog offers, so neither opens twice.
     ///
     /// Only one password prompt can wait at a time: the first encrypted file asks for its
-    /// password and later ones stay closed (they are in the recent-files list).
+    /// password and later ones stay closed (in the recent-files list, if there is one).
     pub fn reopen_last_files(&mut self, skip: &[String]) {
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
         if self.reopen_last_session {
-            let skip: Vec<String> =
-                skip.iter().map(|p| absolute(p)).chain(self.recoverable.iter().filter_map(|m| m.path.as_deref().map(absolute))).collect();
-            let mut active = None;
-            let mut prompt = self.password_prompt.take();
-            for f in &last.files {
-                let open = |app: &Self| {
-                    app.views.iter().any(|v| app.session.get(v.id).and_then(|d| d.path.as_deref()).map(absolute).as_deref() == Some(f.path.as_str()))
-                };
-                if skip.contains(&f.path) || !std::path::Path::new(&f.path).is_file() || open(self) {
-                    continue;
-                }
-                let before = self.views.len();
-                self.open_path(&f.path);
-                if let Some(p) = self.password_prompt.take() {
-                    prompt.get_or_insert(p);
-                }
-                if self.views.len() > before
-                    && let Some(view) = self.views.last_mut()
-                {
-                    view.go_to_page(f.page);
-                    if last.active.as_ref() == Some(&f.path) {
-                        active = Some(self.views.len() - 1);
-                    }
-                }
-            }
-            self.password_prompt = prompt;
-            if active.is_some() {
-                self.active = active;
+            let skip: Vec<String> = skip
+                .iter()
+                .cloned()
+                .chain(self.recovered.iter().filter_map(|m| m.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned())))
+                .collect();
+            let is_open = |path: &str| {
+                self.views.iter().any(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute).as_deref() == Some(path))
+            };
+            // The opens are queued: each takes the page it showed with it, and only the session's active file comes
+            // to the front.
+            let mut groups = std::collections::HashMap::new();
+            for document in last.to_reopen(&skip, is_open) {
+                let page = document.view["page"].as_u64().and_then(|p| usize::try_from(p).ok()).unwrap_or(0);
+                let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
+                let front = last.active.as_deref().is_none_or(|active| active == document.path);
+                let group = document.view.get("group").and_then(|v| serde_json::from_value::<SavedGroup>(v.clone()).ok()).map(|saved| {
+                    let shared = groups.entry(saved.id).or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
+                    OpenGroup::Restored(std::sync::Arc::clone(shared))
+                });
+                self.reopen_path(&document.path, place, front, group);
             }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (last, skip);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn malformed_sessions_are_skipped_and_capped() {
-        let v = serde_json::json!({
-            "files": [{"path": 5}, {"path": ""}, "x", {"path": "/a.pdf", "page": -3}, {"path": "/b.pdf", "page": 1e300}, {"path": "/c.pdf", "page": 7}],
-            "active": 3,
-        });
-        let s = LastSession::from_json(&v);
-        let pages: Vec<(&str, usize)> = s.files.iter().map(|f| (f.path.as_str(), f.page)).collect();
-        assert_eq!(pages, [("/a.pdf", 0), ("/b.pdf", 0), ("/c.pdf", 7)]);
-        assert_eq!(s.active, None);
-        let many: Vec<serde_json::Value> = (0..1000).map(|i| serde_json::json!({"path": format!("/{i}.pdf")})).collect();
-        assert_eq!(LastSession::from_json(&serde_json::json!({"files": many})).files.len(), MAX_FILES);
-        assert_eq!(LastSession::from_json(&serde_json::json!("garbage")), LastSession::default());
     }
 }

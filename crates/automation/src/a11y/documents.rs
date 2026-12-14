@@ -1,11 +1,18 @@
-use super::*;
+use super::{Args, Automation, Result, ToolError, Value, child, failed, json, with_warnings, write_atomic};
 
 impl Automation {
     pub(crate) fn doc_export_office(&self, a: &Args) -> Result<Value> {
         let path = self.resolve(a.str("path")?, true)?;
         let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let format = pdfcraft_engine::compare::OfficeFormat::from_extension(&ext)
-            .ok_or_else(|| ToolError::InvalidArgs(format!("unsupported extension {ext:?} (docx, pptx, html or rtf)")))?;
+            .ok_or_else(|| ToolError::InvalidArgs(format!("unsupported extension {ext:?} (docx, pptx, html, rtf or md)")))?;
+        let html_mode = a.opt_str("html_mode")?.unwrap_or("rich");
+        let format = match (format, html_mode) {
+            (pdfcraft_engine::compare::OfficeFormat::Html, "rich") => pdfcraft_engine::compare::OfficeFormat::Html,
+            (pdfcraft_engine::compare::OfficeFormat::Html, "simple") => pdfcraft_engine::compare::OfficeFormat::HtmlSimple,
+            (_, "rich") => format,
+            (_, _) => return Err(ToolError::InvalidArgs("html_mode is only available for HTML exports (rich or simple)".into())),
+        };
         let export = self.doc_to_copy(a)?.export_office_checked(format);
         write_atomic(&path, &export.bytes)?;
         // Text left out to keep a hostile page bounded is said, not silent (#3120).
@@ -15,7 +22,7 @@ impl Automation {
         if !export.truncated_pages.is_empty() {
             use pdfcraft_engine::compare::{MAX_FORM_DEPTH, MAX_FORM_VISITS};
             out["warnings"] = json!([format!(
-                "forms nested more than {MAX_FORM_DEPTH} deep, or past the first {MAX_FORM_VISITS} forms of a page (forms the page draws itself count too), were left out on the pages in truncated_pages: their text and images are missing from the export, although the viewer may still show them"
+                "pictures past what one export may hold or decode, or forms nested more than {MAX_FORM_DEPTH} deep, or past the first {MAX_FORM_VISITS} forms of a page (forms the page draws itself count too), were left out on the pages in truncated_pages: their text and images are missing from the export, although the viewer may still show them"
             )]);
         }
         Ok(out)
@@ -90,14 +97,33 @@ impl Automation {
             "fonts_not_embedded": report.fonts_not_embedded,
             "pdfa_issues": pdfa,
             "resolution_unknown": report.resolution_unknown,
+            "overprint": {
+                "asks": report.overprint.asks(),
+                "proven": report.overprint.proven(),
+                "page": report.overprint.page,
+                "object": report.overprint.object,
+                "unwalked": report.overprint.unwalked,
+            },
         }))
+    }
+
+    pub(crate) fn print_inks(&self, a: &Args) -> Result<Value> {
+        let Some(list) = self.doc(a)?.inks() else {
+            return Err(ToolError::Failed("the document has no object graph to read inks from".into()));
+        };
+        let inks: Vec<Value> = list
+            .inks
+            .iter()
+            .map(|i| json!({ "name": i.name, "process": i.process, "alternates": i.alternates, "pages": i.pages.iter().map(|p| p + 1).collect::<Vec<_>>() }))
+            .collect();
+        Ok(json!({ "inks": inks, "dropped": list.dropped, "complete": list.complete }))
     }
 
     pub(crate) fn pdfa_convert(&mut self, a: &Args) -> Result<Value> {
         let level = self.pdfa_level(a)?;
         let id = self.doc(a)?.id;
-        self.session.apply(id, pdfcraft_engine::Edit::ConvertPdfA { level }).map_err(failed)?;
-        self.pdfa_verify(a)
+        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::ConvertPdfA { level })?;
+        Ok(with_warnings(self.pdfa_verify(a)?, warnings))
     }
 
     pub(crate) fn action_list(&self) -> Result<Value> {
@@ -111,6 +137,9 @@ impl Automation {
         Ok(json!({ "actions": actions, "steps": steps }))
     }
 
+    /// `action_run`: run a named action or a list of steps on each file in `paths`, writing the
+    /// results into `folder`; each file is processed in its own session that keeps this
+    /// session's JavaScript preference.
     pub(crate) fn action_run(&mut self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::actions::{Action, Step, builtin, run_on};
         let action = if let Some(name) = a.opt_str("action")? {
@@ -131,6 +160,8 @@ impl Automation {
         };
         let folder = self.resolve(a.str("folder")?, true)?;
         std::fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
+        // Each file runs in its own session; it keeps this one's JavaScript preference.
+        let javascript = self.session.javascript();
         let mut out = Vec::new();
         for p in a.strs("paths")? {
             let name = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document.pdf".into());
@@ -138,22 +169,25 @@ impl Automation {
                 .resolve(p, false)
                 .map_err(|e| e.to_string())
                 .and_then(|src| crate::read_input_bytes(&src).map_err(|e| e.to_string()))
-                .and_then(|bytes| run_on(&action, &name, std::sync::Arc::new(bytes), |_, _| {}));
+                .and_then(|bytes| run_on(&action, &name, std::sync::Arc::new(bytes), javascript, |_, _| {}));
             out.push(match result {
                 Ok(r) => {
                     let target = child(&folder, &name);
                     let target = if target.exists() {
                         let stem =
                             std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-                        unused(&folder, &stem)
+                        crate::paths::unused(&folder, &stem)
                     } else {
-                        target
+                        Ok(target)
                     };
-                    if target.exists() {
-                        return Err(failed(format!("{}: no unused output name available", target.display())));
+                    match target {
+                        Ok(target) => {
+                            let target = crate::batch::publish(&target, &r.bytes)?;
+                            json!({ "path": p, "output": target.to_string_lossy(), "log": r.log })
+                        }
+                        // every numbered name taken is this file's failure, not the whole call's
+                        Err(e) => json!({ "path": p, "error": e.to_string() }),
                     }
-                    write_atomic(&target, &r.bytes)?;
-                    json!({ "path": p, "output": target.to_string_lossy(), "log": r.log })
                 }
                 Err(e) => json!({ "path": p, "error": e }),
             });
@@ -172,10 +206,31 @@ impl Automation {
         Ok((old, new))
     }
 
+    fn compare_pages_arg(&self, a: &Args) -> Result<Vec<usize>> {
+        let Some(raw) = a.opt_ints("pages")? else { return Ok(Vec::new()) };
+        if raw.is_empty() {
+            return Err(ToolError::InvalidArgs("pages must list at least one page".into()));
+        }
+        let new = self.doc(a)?.id;
+        let other = a.int("other")?;
+        let max_pages = [new, u64::try_from(other).ok().and_then(|o| self.session.get(pdfcraft_engine::DocId(o))).map(|d| d.id).unwrap_or(new)]
+            .iter()
+            .filter_map(|id| self.session.get(*id))
+            .map(|d| d.info.pages.len())
+            .max()
+            .unwrap_or(0);
+        let pages = crate::json::one_based(&raw)?;
+        if let Some(p) = pages.iter().find(|p| **p >= max_pages) {
+            return Err(ToolError::InvalidArgs(format!("page {} is out of range: the document has {max_pages} pages", p + 1)));
+        }
+        Ok(pages)
+    }
+
     pub(crate) fn doc_compare(&self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::compare::Kind;
         let (old, new) = self.compare_ids(a)?;
-        let c = self.session.compare(old, new).map_err(failed)?;
+        let pages = self.compare_pages_arg(a)?;
+        let c = self.session.compare_pages(old, new, &pages).map_err(failed)?;
         let limit = a.opt_int("limit")?.unwrap_or(500).max(1) as usize;
         let r2 = |r: &[f64; 4]| r.map(|v| (v * 100.0).round() / 100.0);
         let side =
@@ -186,13 +241,17 @@ impl Automation {
             .take(limit)
             .map(|ch| json!({ "kind": ch.kind.label().to_lowercase(), "old": side(&ch.old), "new": side(&ch.new) }))
             .collect();
-        let visual: Vec<Value> = if a.opt_bool("visual")?.unwrap_or(false) {
-            self.session.compare_visual(old, new, 72.0).map_err(failed)?.iter().map(|(p, r)| json!({ "page": p + 1, "rect": r2(r) })).collect()
+        let shown = if a.opt_bool("visual")?.unwrap_or(false) {
+            self.session.compare_visual_pages(old, new, 72.0, &pages).map_err(failed)?
         } else {
             Vec::new()
         };
+        let visual: Vec<Value> = shown.iter().flat_map(|p| p.regions.iter().map(|r| json!({ "page": p.page + 1, "rect": r2(r) }))).collect();
+        let similarity: Vec<Value> =
+            shown.iter().map(|p| json!({ "page": p.page + 1, "ssim": p.similarity.map(|v| (v * 10_000.0).round() / 10_000.0) })).collect();
         Ok(json!({
             "visual": visual,
+            "similarity": similarity,
             "identical": c.identical(),
             "replaced": c.count(Kind::Replaced),
             "inserted": c.count(Kind::Inserted),
@@ -205,7 +264,8 @@ impl Automation {
 
     pub(crate) fn doc_compare_report(&self, a: &Args) -> Result<Value> {
         let (old, new) = self.compare_ids(a)?;
-        let bytes = self.session.compare_report(old, new).map_err(failed)?;
+        let pages = self.compare_pages_arg(a)?;
+        let bytes = self.session.compare_report_of(old, new, &pages).map_err(failed)?;
         let path = self.resolve(a.str("path")?, true)?;
         write_atomic(&path, &bytes)?;
         Ok(json!({ "path": path.to_string_lossy(), "bytes": bytes.len() }))
@@ -213,7 +273,19 @@ impl Automation {
 
     pub(crate) fn doc_compare_mark(&mut self, a: &Args) -> Result<Value> {
         let (old, new) = self.compare_ids(a)?;
-        let n = self.session.mark_differences(old, new).map_err(failed)?;
-        Ok(json!({ "comments": n }))
+        let pages = self.compare_pages_arg(a)?;
+        // Mark one page at a time so words that repeat on an earlier page cannot be
+        // mistaken for the changed words on the page the diff actually touches.
+        let page_count =
+            self.session.get(new).map(|d| d.info.pages.len()).unwrap_or(0).max(self.session.get(old).map(|d| d.info.pages.len()).unwrap_or(0));
+        let targets: Vec<usize> = if pages.is_empty() { (0..page_count).collect() } else { pages };
+        let mut total = 0usize;
+        let mut all_errors: Vec<String> = Vec::new();
+        for page in targets {
+            let (n, out) = self.session.with_own_js_output(new, |s| s.mark_differences_of(old, new, &[page])).map_err(failed)?;
+            total += n;
+            all_errors.extend(out.errors);
+        }
+        Ok(with_warnings(json!({ "comments": total }), all_errors))
     }
 }

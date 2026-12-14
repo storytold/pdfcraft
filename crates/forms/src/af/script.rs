@@ -1,6 +1,6 @@
-use super::calc::{js_tokens, notation_js, notation_range};
+use super::calc::{js_tokens, notation_js, notation_range, notation_tokens};
 use super::format::{DATE_PRESETS, TIME_PRESETS};
-use super::*;
+use super::{CalcOp, Calculate, Format, Validate};
 
 // ── parsing scripts ─────────────────────────────────────────────────────────────────────────
 
@@ -17,7 +17,7 @@ impl Arg {
         match self {
             Arg::Num(n) => Some(*n),
             Arg::Bool(b) => Some(f64::from(u8::from(*b))),
-            Arg::Str(s) => s.trim().parse().ok(),
+            Arg::Str(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
             Arg::List(_) => None,
         }
     }
@@ -67,23 +67,64 @@ pub(super) struct Parser<'a> {
 
 impl Parser<'_> {
     fn ws(&mut self) {
-        while self.i < self.s.len() && (self.s[self.i].is_ascii_whitespace()) {
-            self.i += 1;
+        while let Some(&c) = self.s.get(self.i) {
+            if c.is_ascii_whitespace() {
+                self.i += 1;
+            } else if matches!(self.s.get(self.i..), Some([0xE2, 0x80, 0xA8 | 0xA9, ..])) {
+                self.i += 3;
+            } else if self.s.get(self.i..self.i + 2) == Some(b"//") {
+                self.i += 2;
+                while let Some(&b) = self.s.get(self.i) {
+                    if b == b'\n' || b == b'\r' || matches!(self.s.get(self.i..), Some([0xE2, 0x80, 0xA8 | 0xA9, ..])) {
+                        break;
+                    }
+                    self.i += 1;
+                }
+            } else if self.s.get(self.i..self.i + 2) == Some(b"/*") {
+                let Some(end) = self.s.get(self.i + 2..).and_then(|rest| rest.windows(2).position(|w| w == b"*/")) else {
+                    self.i = self.s.len();
+                    break;
+                };
+                self.i += 2 + end + 2;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn ident(&mut self, word: &[u8]) -> bool {
+        let is_word = |j: usize| {
+            self.s.get(j).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii())
+                && !matches!(self.s.get(j..), Some([0xE2, 0x80, 0xA8 | 0xA9, ..]))
+        };
+        if self.s.get(self.i..).is_some_and(|rest| rest.starts_with(word)) && !is_word(self.i + word.len()) {
+            self.i += word.len();
+            true
+        } else {
+            false
         }
     }
 
     pub(super) fn string(&mut self) -> Option<String> {
-        let q = self.s[self.i];
+        let q = *self.s.get(self.i)?;
         self.i += 1;
         let mut out = Vec::new();
-        while self.i < self.s.len() {
-            let c = self.s[self.i];
+        while let Some(&c) = self.s.get(self.i) {
             self.i += 1;
             match c {
                 b'\\' if self.i < self.s.len() => {
                     let e = self.s[self.i];
                     self.i += 1;
                     match e {
+                        b'\n' => {}
+                        b'\r' => {
+                            if self.s.get(self.i) == Some(&b'\n') {
+                                self.i += 1;
+                            }
+                        }
+                        0xE2 if matches!(self.s.get(self.i..), Some([0x80, 0xA8 | 0xA9, ..])) => {
+                            self.i += 2;
+                        }
                         b'n' => out.push(b'\n'),
                         b'r' => out.push(b'\r'),
                         b't' => out.push(b'\t'),
@@ -99,17 +140,36 @@ impl Parser<'_> {
                             let mut encoded = [0u8; 4];
                             out.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
                         }
+                        b'u' if self.s.get(self.i) == Some(&b'{') => {
+                            self.i += 1;
+                            let start = self.i;
+                            let mut code = 0u32;
+                            while let Some(&digit) = self.s.get(self.i).filter(|&&b| b != b'}') {
+                                code = code.checked_mul(16)?.checked_add(char::from(digit).to_digit(16)?)?;
+                                if code > 0x10FFFF {
+                                    return None;
+                                }
+                                self.i += 1;
+                            }
+                            if self.i == start || self.s.get(self.i) != Some(&b'}') {
+                                return None;
+                            }
+                            self.i += 1;
+                            // Match the existing handling of unpaired UTF-16 surrogates.
+                            let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
+                            let mut encoded = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
+                        }
                         b'u' => {
                             let code = hex4(self.s.get(self.i..self.i.checked_add(4)?)?)?;
                             self.i += 4;
-                            let code = if (0xD800..=0xDBFF).contains(&code) && self.s.get(self.i..self.i.checked_add(6)?)?.starts_with(b"\\u") {
-                                let low = hex4(self.s.get(self.i.checked_add(2)?..self.i.checked_add(6)?)?)?;
-                                if (0xDC00..=0xDFFF).contains(&low) {
-                                    self.i += 6;
-                                    0x10000 + ((u32::from(code) - 0xD800) << 10) + (u32::from(low) - 0xDC00)
-                                } else {
-                                    u32::from(code)
-                                }
+                            let code = if (0xD800..=0xDBFF).contains(&code)
+                                && let Some(pair) = self.i.checked_add(6).and_then(|end| self.s.get(self.i..end))
+                                && pair.starts_with(b"\\u")
+                                && let Some(low) = hex4(&pair[2..6]).filter(|low| (0xDC00..=0xDFFF).contains(low))
+                            {
+                                self.i += 6;
+                                0x10000 + ((u32::from(code) - 0xD800) << 10) + (u32::from(low) - 0xDC00)
                             } else {
                                 u32::from(code)
                             };
@@ -136,8 +196,11 @@ impl Parser<'_> {
                 self.i += 1;
                 self.nested(b']').map(Arg::List)
             }
-            _ if self.s[self.i..].starts_with(b"new Array") => {
-                self.i += b"new Array".len();
+            _ if self.ident(b"new") => {
+                self.ws();
+                if !self.ident(b"Array") {
+                    return None;
+                }
                 self.ws();
                 if self.s.get(self.i) != Some(&b'(') {
                     return None;
@@ -145,20 +208,14 @@ impl Parser<'_> {
                 self.i += 1;
                 self.nested(b')').map(Arg::List)
             }
-            _ if self.s[self.i..].starts_with(b"true") => {
-                self.i += 4;
-                Some(Arg::Bool(true))
-            }
-            _ if self.s[self.i..].starts_with(b"false") => {
-                self.i += 5;
-                Some(Arg::Bool(false))
-            }
+            _ if self.ident(b"true") => Some(Arg::Bool(true)),
+            _ if self.ident(b"false") => Some(Arg::Bool(false)),
             _ => {
                 let start = self.i;
                 while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || matches!(self.s[self.i], b'.' | b'-' | b'+' | b'e' | b'E')) {
                     self.i += 1;
                 }
-                std::str::from_utf8(&self.s[start..self.i]).ok()?.parse().ok().map(Arg::Num)
+                std::str::from_utf8(&self.s[start..self.i]).ok()?.parse::<f64>().ok().filter(|n| n.is_finite()).map(Arg::Num)
             }
         }
     }
@@ -196,57 +253,76 @@ impl Parser<'_> {
     }
 }
 
-/// The first call to `name(` in `js` and its arguments.
-pub(super) fn call(js: &str, name: &str) -> Option<Vec<Arg>> {
-    let at = js.find(&format!("{name}("))?;
-    // Not part of a longer identifier (AFDate_Format vs AFDate_FormatEx).
-    if js[..at].chars().last().is_some_and(|c| c.is_alphanumeric() || c == '_') {
-        return None;
+/// The first genuine call to one of `names` in `js` and its arguments.
+/// An unsupported first call returns `None`, preserving the custom-script fallback; later calls
+/// must not substitute a different native rule. Comments, strings and unrelated identifiers are skipped.
+fn first_call<'a>(js: &str, names: &[&'a str]) -> Option<(&'a str, Vec<Arg>)> {
+    let (tokens, _) = js_tokens(js);
+    for (k, (range, tok)) in tokens.iter().enumerate() {
+        if *tok != super::calc::Js::Ident {
+            continue;
+        }
+        if k > 0 && matches!(tokens.get(k - 1), Some((_, super::calc::Js::Punct('.')))) {
+            continue;
+        }
+        for &name in names {
+            let Some(target_end) = range.start.checked_add(name.len()) else { continue };
+            if js.get(range.start..target_end) != Some(name) {
+                continue;
+            }
+            let Some(end_k) = (k..tokens.len()).take_while(|&m| tokens[m].0.end <= target_end).find(|&m| tokens[m].0.end == target_end) else {
+                continue;
+            };
+            let Some((open, super::calc::Js::Punct('('))) = tokens.get(end_k + 1) else { continue };
+            let mut p = Parser { s: js.as_bytes(), i: open.end, depth: 0 };
+            return p.list(b')').map(|args| (name, args));
+        }
     }
-    let mut p = Parser { s: js.as_bytes(), i: at + name.len() + 1, depth: 0 };
-    p.list(b')')
+    None
+}
+
+pub(super) fn call(js: &str, name: &str) -> Option<Vec<Arg>> {
+    first_call(js, &[name]).map(|(_, args)| args)
 }
 
 pub fn parse_format(js: &str) -> Option<Format> {
-    let a = |args: &[Arg], i: usize| args.get(i).and_then(Arg::num).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
-    if let Some(args) = call(js, "AFNumber_Format") {
-        return Some(Format::Number {
-            decimals: a(&args, 0),
-            sep: a(&args, 1),
-            neg: a(&args, 2),
+    const NAMES: [&str; 8] = [
+        "AFNumber_Format",
+        "AFPercent_Format",
+        "AFDate_FormatEx",
+        "AFDate_Format",
+        "AFTime_FormatEx",
+        "AFTime_Format",
+        "AFSpecial_Format",
+        "AFSpecial_KeystrokeEx",
+    ];
+    let (name, args) = first_call(js, &NAMES)?;
+    let a = |i: usize| args.get(i).and_then(Arg::num).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
+    match name {
+        "AFNumber_Format" => Some(Format::Number {
+            decimals: a(0),
+            sep: a(1),
+            neg: a(2),
             currency: args.get(4).and_then(Arg::string).unwrap_or_default(),
             prepend: args.get(5).is_none_or(Arg::truthy),
-        });
+        }),
+        "AFPercent_Format" => Some(Format::Percent { decimals: a(0), sep: a(1) }),
+        "AFDate_FormatEx" => Some(Format::Date(args.first().and_then(Arg::string)?)),
+        "AFDate_Format" => Some(Format::Date(DATE_PRESETS.get(a(0) as usize)?.to_string())),
+        "AFTime_FormatEx" => Some(Format::Time(args.first().and_then(Arg::string)?)),
+        "AFTime_Format" => Some(Format::Time(TIME_PRESETS.get(a(0) as usize)?.to_string())),
+        "AFSpecial_Format" => Some(Format::Special(a(0).min(3))),
+        "AFSpecial_KeystrokeEx" => Some(Format::Mask(args.first().and_then(Arg::string)?)),
+        _ => None,
     }
-    if let Some(args) = call(js, "AFPercent_Format") {
-        return Some(Format::Percent { decimals: a(&args, 0), sep: a(&args, 1) });
-    }
-    if let Some(args) = call(js, "AFDate_FormatEx") {
-        return Some(Format::Date(args.first().and_then(Arg::string)?));
-    }
-    if let Some(args) = call(js, "AFDate_Format") {
-        return Some(Format::Date(DATE_PRESETS.get(a(&args, 0) as usize)?.to_string()));
-    }
-    if let Some(args) = call(js, "AFTime_FormatEx") {
-        return Some(Format::Time(args.first().and_then(Arg::string)?));
-    }
-    if let Some(args) = call(js, "AFTime_Format") {
-        return Some(Format::Time(TIME_PRESETS.get(a(&args, 0) as usize)?.to_string()));
-    }
-    if let Some(args) = call(js, "AFSpecial_Format") {
-        return Some(Format::Special(a(&args, 0).min(3)));
-    }
-    if let Some(args) = call(js, "AFSpecial_KeystrokeEx") {
-        return Some(Format::Mask(args.first().and_then(Arg::string)?));
-    }
-    None
 }
 
 pub fn parse_validate(js: &str) -> Option<Validate> {
     let args = call(js, "AFRange_Validate")?;
     let flag = |i: usize| args.get(i).is_some_and(Arg::truthy);
     let num = |i: usize| args.get(i).and_then(Arg::num);
-    Some(Validate::Range { min: if flag(0) { num(1) } else { None }, max: if flag(2) { num(3) } else { None } })
+    // An enabled but unparseable bound is unsupported, not an absent bound.
+    Some(Validate::Range { min: if flag(0) { Some(num(1)?) } else { None }, max: if flag(2) { Some(num(3)?) } else { None } })
 }
 
 pub fn parse_calculate(js: &str) -> Option<Calculate> {
@@ -255,10 +331,16 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
     if js.contains("BVCALC")
         && let Some(range) = notation_range(js, &js_tokens(js).1)
     {
-        return Some(Calculate::Notation(js.get(range)?.trim().to_string()));
+        return Some(Calculate::Notation(notation_text(js.get(range)?).to_string()));
     }
     let args = call(js, "AFSimple_Calculate")?;
-    let op = match args.first().and_then(Arg::string)?.as_str() {
+    if args.len() != 2 {
+        return None;
+    }
+    let op = match args.first().and_then(|a| match a {
+        Arg::Str(s) => Some(s.as_str()),
+        _ => None,
+    })? {
         "SUM" => CalcOp::Sum,
         "PRD" => CalcOp::Product,
         "AVG" => CalcOp::Average,
@@ -267,7 +349,13 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
         _ => return None,
     };
     let fields = match args.get(1)? {
-        Arg::List(l) => l.iter().filter_map(Arg::string).collect(),
+        Arg::List(l) => l
+            .iter()
+            .map(|a| match a {
+                Arg::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?,
         Arg::Str(s) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         _ => return None,
     };
@@ -325,9 +413,35 @@ pub fn validate_js(v: &Validate) -> Option<String> {
     }
 }
 
+/// Why [`notation_storable`] refuses a notation, in the words the Calculate tab and the tools say it.
+pub const NOTATION_NOT_STORABLE: &str = "the notation can't be stored as written: it is empty, or holds EVCALC or */, or ends in a lone \\";
+
+/// Whether simplified field notation `expr` can be stored: the script keeps it in a comment,
+/// between `BVCALC` and `EVCALC`, and it has to read back from there as the same names and
+/// operators. One holding `EVCALC` or `*/` ends early, and one ending in a lone `\` escapes the
+/// space after it. An empty one is refused too: it would be stored as `event.value = ;`.
+pub fn notation_storable(expr: &str) -> bool {
+    let tokens = |s: &str| notation_tokens(s).into_iter().map(|(range, _)| s.get(range).unwrap_or_default().to_owned()).collect::<Vec<_>>();
+    let read = calculate_js(&Calculate::Notation(expr.to_owned())).and_then(|js| parse_calculate(&js));
+    !tokens(expr).is_empty() && matches!(read, Some(Calculate::Notation(n)) if tokens(&n) == tokens(expr))
+}
+
+/// `src` from its first notation token to its last: the spaces around it left out, but not an
+/// escaped space that ends the last name (`Total\ `), as `str::trim` would.
+fn notation_text(src: &str) -> &str {
+    let tokens = notation_tokens(src);
+    match (tokens.first(), tokens.last()) {
+        (Some((first, _)), Some((last, _))) => src.get(first.start..last.end).unwrap_or_default(),
+        _ => "",
+    }
+}
+
+/// The `/AA /C` JavaScript that stores `c`; `None` when it stores none (no calculation, or a
+/// blank custom script).
 pub fn calculate_js(c: &Calculate) -> Option<String> {
     match c {
         Calculate::None => None,
+        Calculate::Custom(js) => (!js.trim().is_empty()).then(|| js.clone()),
         Calculate::Simple { op, fields } => Some(format!(
             "AFSimple_Calculate({}, new Array({}));",
             js_str(op.code()),
@@ -336,5 +450,108 @@ pub fn calculate_js(c: &Calculate) -> Option<String> {
         // Acrobat's own translation follows the comment, so a viewer that runs the script instead
         // of reading the comment computes the same value (a placeholder here showed 0).
         Calculate::Notation(expr) => Some(format!("/** BVCALC {expr} EVCALC **/ event.value = {};", notation_js(expr))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_first_validation_call_does_not_select_a_later_rule() {
+        let js = "if (event.value < 50) AFRange_Validate(true, 10 + 5, false, 0); else AFRange_Validate(false, 0, true, 100);";
+        assert_eq!(parse_validate(js), None);
+        assert_eq!(
+            parse_validate("AFRange_Validate(true, 15, false, 0); AFRange_Validate(false, 0, true, 100);"),
+            Some(Validate::Range { min: Some(15.0), max: None })
+        );
+    }
+
+    #[test]
+    fn validation_call_still_skips_non_calls_before_literal_arguments() {
+        let js = r#"// AFRange_Validate(true, 10 + 5, false, 0)
+            "AFRange_Validate(true, 10 + 5, false, 0)";
+            my_AFRange_Validate(true, 10 + 5, false, 0);
+            other.AFRange_Validate(true, 10 + 5, false, 0);
+            AFRange_Validate(false, 0, true, 100);"#;
+        assert_eq!(parse_validate(js), Some(Validate::Range { min: None, max: Some(100.0) }));
+    }
+
+    #[test]
+    fn unpaired_high_surrogate_at_end_of_string_does_not_abort_parsing() {
+        let js = "AFDate_FormatEx(\"\\uD800\")";
+        assert_eq!(parse_format(js), Some(Format::Date("\u{FFFD}".to_owned())));
+    }
+
+    #[test]
+    fn call_skips_commented_or_prefixed_identifiers_and_rejects_infinite_numbers() {
+        let js = "// AFPercent_Format(0, 0);\nmy_AFPercent_Format(0, 0); $AFPercent_Format(0, 0); AFPercent_Format (2, 1);";
+        assert_eq!(parse_format(js), Some(Format::Percent { decimals: 2, sep: 1 }));
+
+        assert_eq!(parse_validate("AFRange_Validate(true, 1e500, false, 0);"), None);
+    }
+    #[test]
+    fn review_enabled_nonfinite_bound_is_unsupported() {
+        for script in [r#"AFRange_Validate(true, "1e500", false, 0)"#, r#"AFRange_Validate(false, 0, true, "-1e500")"#] {
+            assert_eq!(parse_validate(script), None);
+        }
+        assert_eq!(parse_validate(r#"AFRange_Validate(false, "1e500", false, "NaN")"#), Some(Validate::Range { min: None, max: None }));
+    }
+
+    #[test]
+    fn review_format_after_postfix_division() {
+        for op in ["++", "--"] {
+            let js = format!("var y = x{op} / 2; AFPercent_Format(2, 1); var z = 1 / 2;");
+            assert_eq!(parse_format(&js), Some(Format::Percent { decimals: 2, sep: 1 }));
+            let commented = format!("var y = x/* comment */{op} / 2; AFPercent_Format(2, 1); var z = 1 / 2;");
+            assert_eq!(parse_format(&commented), Some(Format::Percent { decimals: 2, sep: 1 }));
+        }
+        assert_eq!(parse_format("var of = 8; of / 2; AFPercent_Format(2, 1); var z = 1 / 2;"), Some(Format::Percent { decimals: 2, sep: 1 }));
+        assert_eq!(
+            parse_format("for (var x of /AFPercent_Format(0, 0)/g) {} AFPercent_Format(2, 1);"),
+            Some(Format::Percent { decimals: 2, sep: 1 })
+        );
+        // A newline makes ++ a prefix operator; the following regex must remain opaque.
+        for js in ["x\n++/AFPercent_Format(2, 1)/.lastIndex;", "x/*\n*/++/AFPercent_Format(2, 1)/.lastIndex;"] {
+            assert_eq!(parse_format(js), None);
+        }
+    }
+
+    #[test]
+    fn review_format_after_brace_unicode() {
+        assert_eq!(parse_format(r#"var s = "\u{1F600}"; AFPercent_Format(2, 1);"#), Some(Format::Percent { decimals: 2, sep: 1 }));
+        assert_eq!(parse_format(r#"AFDate_FormatEx("\u{1F600}")"#), Some(Format::Date("😀".to_owned())));
+        assert_eq!(parse_format(r#"AFDate_FormatEx("\u{00000041}\u0042\uD83D\uDE00")"#), Some(Format::Date("AB😀".to_owned())));
+        for escape in ["\\u{}", "\\u{110000}", "\\u{xyz}", "\\u{41"] {
+            assert_eq!(parse_format(&format!("AFDate_FormatEx(\"{escape}\")")), None);
+        }
+    }
+
+    #[test]
+    fn review_notation_separates_adjacent_operators() {
+        let field = |name| format!("AFMakeNumber(this.getField(\"{name}\").value)");
+        for (expr, operators) in [("a++b", "+ +"), ("a--b", "- -"), ("a+++b", "+ + +")] {
+            let js = calculate_js(&Calculate::Notation(expr.to_owned())).unwrap();
+            let executable = js.split("event.value = ").nth(1).unwrap();
+            assert_eq!(executable, format!("{}{operators}{};", field("a"), field("b")));
+            assert_eq!(super::super::calc::calculate(&Calculate::Notation(expr.to_owned()), &|_| vec!["2".to_owned()]), Some("4".to_owned()));
+        }
+    }
+
+    #[test]
+    fn format_and_calculate_respect_first_call_order_line_continuations_and_comments() {
+        let js = "if (event.value < 0) AFNumber_Format(customDecimals, 0, 0, 0, \"\", true); else AFPercent_Format(2, 1);";
+        assert_eq!(parse_format(js), None);
+        assert_eq!(
+            parse_format("AFPercent_Format(2, /* sep */ 1); AFNumber_Format(0, 0, 0, 0, \"\", true);"),
+            Some(Format::Percent { decimals: 2, sep: 1 })
+        );
+        assert_eq!(parse_format("AFDate_FormatEx(\"dd-\\\nmmm-\\\r\nyyyy\");"), Some(Format::Date("dd-mmm-yyyy".to_owned())));
+        assert_eq!(
+            parse_calculate("AFSimple_Calculate(\"SUM\", new\t/* gap */ Array(\"a\", \"b\"));"),
+            Some(Calculate::Simple { op: CalcOp::Sum, fields: vec!["a".to_owned(), "b".to_owned()] })
+        );
+        assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", [\"a\", 123]);"), None);
+        assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", \"a, b\", extra);"), None);
     }
 }
