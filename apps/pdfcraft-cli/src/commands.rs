@@ -89,6 +89,7 @@ pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
     validate_options("text", args, TEXT_OPTIONS)?;
     let path = *positional(args, TEXT_OPTIONS).first().ok_or("text: missing file")?;
     let mut selected_page = None;
+    let mut layout = pdfcraft_render::text::TextLayout::default();
     // Validate every supplied value before reading, retaining the first valid selection.
     let mut options = args.iter();
     while let Some(option) = options.next() {
@@ -99,6 +100,8 @@ pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
                 .filter(|page| *page > 0)
                 .ok_or("bad --page: expected a positive page number")?;
             selected_page.get_or_insert(page - 1);
+        } else if option == "--layout" {
+            layout = options.next().ok_or("text: --layout needs a value")?.parse().map_err(|why: &str| format!("text: {why}"))?;
         } else if option.starts_with("--") {
             // Match positional(): an option's operand is not itself another option.
             options.next();
@@ -146,7 +149,7 @@ pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
         if n > 0 {
             stdout_line(format_args!("\u{c}"))?;
         }
-        stdout_line(format_args!("{}", out.text.map(|t| t.plain_text()).unwrap_or_default()))?;
+        stdout_line(format_args!("{}", out.text.map(|t| t.text_in_layout(layout)).unwrap_or_default()))?;
     }
     if failed.is_empty() {
         Ok(())
