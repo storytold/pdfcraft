@@ -109,9 +109,11 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
                 && !copier.map.contains_key(&popup)
             {
                 match final_ref(src, popup) {
-                    // A pop-up past the reference limit is left out: its actions can't be checked.
+                    // A pop-up past the reference limit is left out, as its actions can't be
+                    // checked, and its comment is named in the report (CodeRabbit on #9846).
                     None => {
                         dict.remove(b"Popup");
+                        had = true;
                     }
                     // The pop-up and the reference to it become one object (CodeRabbit on #9846).
                     Some(end) => match copier.map.get(&end).copied() {
@@ -172,7 +174,12 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             }
             // A pop-up past the reference limit is left out; one already copied under another
             // reference is not copied again.
-            let Some(end) = final_ref(src, popup) else { continue };
+            let Some(end) = final_ref(src, popup) else {
+                if reported.insert(parent) {
+                    actions_dropped.push(src.get(parent).as_dict().map_or_else(|| "comment".to_string(), |p| comment_name(src, p)));
+                }
+                continue;
+            };
             if let Some(r) = copier.map.get(&end).copied() {
                 copier.map.insert(popup, r);
                 continue;
@@ -890,6 +897,7 @@ mod tests {
         let imported = import_comments_reported(&mut doc, &src).unwrap();
         assert_eq!(imported.count, 1);
         let annots = page_annots(&doc, 0);
+        assert_eq!(imported.actions_dropped, ["far"], "the comment whose pop-up was left out is named");
         let note = &by_contents(&annots, "note").1;
         assert!(note.get(b"Popup").is_none(), "{note:?}");
         assert_eq!(annots.len(), 1, "{annots:?}");
