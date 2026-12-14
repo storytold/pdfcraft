@@ -1,5 +1,5 @@
 use super::area::{MARK_SIDE_SHARE, mark_anchor, verdict_mark_rect};
-use super::cache::grayscale;
+use super::cache::{PageAppearance, apply_appearance, grayscale};
 use super::*;
 use craft::pages::ui::PlacedPage;
 use craft::ui::primitives::textures::{LoadFailure, Revision, TextureState, TextureStore, TextureStoreOptions};
@@ -216,6 +216,41 @@ fn black_white_and_transparents_are_preserved_by_grayscale() {
     assert_eq!(gray.pixels[0].to_array(), [0, 0, 0, 255]);
     assert_eq!(gray.pixels[1].to_array(), [255, 255, 255, 255]);
     assert_eq!(gray.pixels[2].to_array(), [0, 0, 0, 0]);
+}
+
+#[test]
+fn warm_paper_maps_luminance_to_preset_palette_and_preserves_order() {
+    let dark_gray = Color32::from_rgb(64, 64, 64);
+    let light_gray = Color32::from_rgb(192, 192, 192);
+    let translucent = Color32::from_rgba_premultiplied(255, 255, 255, 128);
+    let img = egui::ColorImage::new([6, 1], vec![Color32::BLACK, dark_gray, light_gray, Color32::WHITE, Color32::TRANSPARENT, translucent]);
+    let original = apply_appearance(img.clone(), PageAppearance::Original);
+    assert_eq!(original.pixels, img.pixels);
+
+    for &preset in PageAppearance::ALL {
+        let mapped = apply_appearance(img.clone(), preset);
+        if let Some((fg, bg)) = preset.palette() {
+            assert_eq!(mapped.pixels[0], Color32::from_rgb(fg[0], fg[1], fg[2]), "{preset:?}");
+            assert_eq!(mapped.pixels[3], Color32::from_rgb(bg[0], bg[1], bg[2]), "{preset:?}");
+        } else {
+            assert_eq!(mapped.pixels, img.pixels);
+        }
+    }
+
+    let mapped = apply_appearance(img, PageAppearance::WarmPaper);
+    // Endpoints match foreground #212125 and background #E8E0CE.
+    assert_eq!(mapped.pixels[0].to_array(), [0x21, 0x21, 0x25, 255]);
+    assert_eq!(mapped.pixels[3].to_array(), [0xE8, 0xE0, 0xCE, 255]);
+    // Transparent stays transparent.
+    assert_eq!(mapped.pixels[4].to_array(), [0, 0, 0, 0]);
+    // Intermediate luminance order is preserved.
+    assert!(mapped.pixels[0].r() < mapped.pixels[1].r());
+    assert!(mapped.pixels[1].r() < mapped.pixels[2].r());
+    assert!(mapped.pixels[2].r() < mapped.pixels[3].r());
+    // Translucent white keeps its alpha and scales premultiplied RGB to half of #E8E0CE.
+    assert_eq!(mapped.pixels[5].a(), 128);
+    assert!(mapped.pixels[5].r() < mapped.pixels[3].r());
+    assert!(mapped.pixels[5].r() > 0);
 }
 
 #[test]

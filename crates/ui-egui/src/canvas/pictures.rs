@@ -12,7 +12,7 @@ use pdfcraft_engine::{DocId, Session};
 use pdfcraft_render::DocInfo;
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
 
-use super::cache::{grayscale, texture_image};
+use super::cache::{PageAppearance, apply_appearance, grayscale, texture_image};
 
 /// A print preview picture: the page, in colour or as the monochrome print will be.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -131,6 +131,7 @@ pub struct DocPages<'a> {
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
     rotation: u16,
+    page_appearance: PageAppearance,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
 }
@@ -146,6 +147,7 @@ impl<'a> DocPages<'a> {
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
             rotation: 0,
+            page_appearance: PageAppearance::Original,
             revisions: None,
             reports: None,
         }
@@ -155,6 +157,13 @@ impl<'a> DocPages<'a> {
     #[must_use]
     pub fn rotated(mut self, degrees: u16) -> Self {
         self.rotation = degrees % 360;
+        self
+    }
+
+    /// Applies a page appearance preset to rendered pages.
+    #[must_use]
+    pub fn page_appearance(mut self, appearance: PageAppearance) -> Self {
+        self.page_appearance = appearance;
         self
     }
 
@@ -175,7 +184,8 @@ impl<'a> DocPages<'a> {
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
         let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
+        let appearance = if print.is_some() { PageAppearance::Original } else { self.page_appearance };
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print, appearance))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -198,7 +208,7 @@ impl<'a> DocPages<'a> {
             w: (part.0 * f64::from(scale)).ceil().max(1.0) as u32,
             h: (part.1 * f64::from(scale)).ceil().max(1.0) as u32,
         });
-        let (bytes, rotation) = (self.bytes.clone(), self.rotation);
+        let (bytes, rotation, appearance) = (self.bytes.clone(), self.rotation, self.page_appearance);
         // Installed faces draw on screen only: a print preview must match the printout.
         let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
@@ -237,7 +247,12 @@ impl<'a> DocPages<'a> {
                 return Err(LoadFailure::Unreadable);
             }
             let image = turned(texture_image(size, out.rgba), rotation);
-            Ok(LoadedPicture::Image(if print == Some(true) { grayscale(image) } else { image }))
+            let image = match print {
+                Some(true) => grayscale(image),
+                Some(false) => image,
+                None => apply_appearance(image, appearance),
+            };
+            Ok(LoadedPicture::Image(image))
         }))
     }
 }

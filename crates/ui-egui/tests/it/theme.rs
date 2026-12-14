@@ -267,3 +267,51 @@ fn preferences_theme_cards_and_use_system_setting_stay_in_sync() {
     assert_theme(&mut h, &c, "Dark", "Dark");
     assert_eq!(mode_shown(&h), "Dark");
 }
+
+#[test]
+fn page_appearance_menu_commands_and_persistence_are_independent_of_theme() {
+    let (mut h, c) = harness();
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["page_appearance"], "original");
+
+    // View ▸ Page appearance sits below Display theme and offers Original and Warm Paper.
+    crate::support::open_menu(&mut h, "View");
+    let theme_row = crate::support::menu_row(&h, "Display theme").rect();
+    let appearance_row = crate::support::menu_row(&h, "Page appearance").rect();
+    assert!(appearance_row.top() > theme_row.top(), "Page appearance should sit below Display theme");
+    crate::support::menu_row(&h, "Page appearance").hover();
+    h.run_steps(3);
+    h.get_by_label("Original");
+    h.get_by_label("Warm Paper").click();
+    h.run_steps(3);
+
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["page_appearance"], "warm-paper");
+    // Independent of the application theme.
+    assert_theme(&mut h, &c, "System", "Dark");
+    ok(&mut h, &c, "ui.command", json!({"id": "view.theme.light"}));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["page_appearance"], "warm-paper");
+
+    // Persisted in settings_snapshot and restored by apply_settings.
+    let snapshot = h.state().settings_snapshot();
+    assert_eq!(snapshot.view.page_appearance.as_deref(), Some("warm-paper"));
+    let (mut restored, rc) = harness_with(None, None, true);
+    restored.state_mut().apply_settings(&snapshot);
+    restored.run_steps(2);
+    assert_eq!(ok(&mut restored, &rc, "ui.state", json!({}))["page_appearance"], "warm-paper");
+
+    // A dark page palette also leaves the display theme unchanged and persists.
+    ok(&mut restored, &rc, "ui.command", json!({"id": "view.page_appearance.nord"}));
+    assert_eq!(ok(&mut restored, &rc, "ui.state", json!({}))["page_appearance"], "nord");
+    assert_theme(&mut restored, &rc, "Light", "Light");
+    let dark_snapshot = restored.state().settings_snapshot();
+    assert_eq!(dark_snapshot.view.page_appearance.as_deref(), Some("nord"));
+    h.state_mut().apply_settings(&dark_snapshot);
+    h.run_steps(2);
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["page_appearance"], "nord");
+    assert_theme(&mut h, &c, "Light", "Light");
+
+    // Switching back via command and option works.
+    ok(&mut restored, &rc, "ui.command", json!({"id": "view.page_appearance.original"}));
+    assert_eq!(ok(&mut restored, &rc, "ui.state", json!({}))["page_appearance"], "original");
+    ok(&mut restored, &rc, "ui.set", json!({"key": "page_appearance", "value": "warm-paper"}));
+    assert_eq!(ok(&mut restored, &rc, "ui.state", json!({}))["page_appearance"], "warm-paper");
+}
