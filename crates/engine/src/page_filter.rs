@@ -39,3 +39,19 @@ pub fn filter_pages(info: &pdfcraft_render::DocInfo, pages: &[usize], parity: Pa
         })
         .collect()
 }
+
+/// Resolve a typed extraction range into physical pages in the order entered, each once.
+pub fn extract_page_range(count: usize, range: &str, subset: crate::print::Subset) -> Result<Vec<usize>, crate::print::PrintError> {
+    use crate::print::{PrintError, select_pages};
+
+    if range.trim().is_empty() {
+        return Err(PrintError::NoPages);
+    }
+    if range.len() > 16_384 {
+        return Err(PrintError::Invalid("Page range exceeds 16384 bytes".into()));
+    }
+    let mut pages = select_pages(count, Some(range), &[], subset, false)?;
+    let mut seen = std::collections::HashSet::new();
+    pages.retain(|page| seen.insert(*page));
+    Ok(pages)
+}
