@@ -72,6 +72,8 @@ pub struct FormView {
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,
+    /// The menu of the field's text closed: the editor takes the key focus back from it, then does what was picked.
+    pub(crate) after_menu: Option<Option<TextCommand>>,
     /// Fields modified by the user whose appearance stream has not been rasterized by the render worker yet.
     /// Tracked as (field_name, page_index) so committed edits stay immediately visible without flicker.
     pub unbaked: HashSet<(String, usize)>,
@@ -235,6 +237,52 @@ pub(crate) fn focus_owner(forms: &FormView, form: &[FormField]) -> Option<Owner>
     let focus = forms.focus.as_ref()?;
     let field = form.iter().position(|f| f.name == focus.name && focus.obj.is_none_or(|o| o == f.obj))?;
     Some(Owner::Field { field, widget: focus.widget })
+}
+
+/// What the menu of a field's text asks its editor for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextCommand {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// After the menu of the open field's text: runs the command picked there, once the field's `editor` has the keys back.
+/// Cut, Copy and Paste are asked of the window, which answers with the event their keys make: the editor takes it as it
+/// takes the keys, within the field's limits.
+pub(crate) fn after_text_menu(ctx: &egui::Context, forms: &mut FormView, editor: Option<egui::Id>) {
+    let (Some(editor), Some(focus)) = (editor, forms.focus.as_mut()) else {
+        forms.after_menu = None;
+        return;
+    };
+    if !craft::ui::runtime::focus::is_focused(ctx, editor) {
+        return;
+    }
+    match forms.after_menu.take().flatten() {
+        Some(TextCommand::Cut) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
+        Some(TextCommand::Copy) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
+        Some(TextCommand::Paste) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        Some(TextCommand::SelectAll) => focus.selection = TextSelection::new(0, focus.text.chars().count()),
+        None => {}
+    }
+}
+
+/// [`focus_owner`] when the field is typed in: a Text field or an editable combo box that can be filled in.
+pub(crate) fn typed_field(forms: &FormView, form: &[FormField]) -> Option<Owner> {
+    let f = focused_field(forms.focus.as_ref()?, form)?;
+    let types = fillable(f) && (f.kind == FormFieldKind::Text || editable_combo(f));
+    types.then(|| focus_owner(forms, form)).flatten()
+}
+
+/// The field being typed in, with its page, when the screen point `at` is on it.
+pub(crate) fn typed_field_at(session: &PageSession, info: &DocInfo, form: &[FormField], at: Pos2, geo: PageGeometry<'_>) -> Option<(usize, Owner)> {
+    let owner = typed_field(&session.forms, form)?;
+    let Owner::Field { field, widget } = owner else { return None };
+    let w = form.get(field)?.widgets.get(widget)?;
+    let page = w.page?;
+    let xf = session.page_xform(page, geo)?;
+    widget_rect(&xf, info, page, w.rect).contains(at).then_some((page, owner))
 }
 
 /// Focus arrived on a field's part (Tab, a focus request or a click): the field opens, unless it is open already,
