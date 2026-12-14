@@ -375,6 +375,10 @@ pub(crate) struct DockSpecs {
     side_labels: Vec<String>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
+    /// Document totals shown alongside their inspector titles.
+    pages: Option<usize>,
+    attachments: Option<usize>,
+    signed: Option<usize>,
     /// The Comments panel's reply count caption, when the document has replies.
     replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
@@ -394,7 +398,8 @@ pub(crate) struct DockSpecs {
 impl DockSpecs {
     /// The specs' inputs as `app` stands.
     fn of(app: &PdfCraftApp) -> Self {
-        let info = app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| &doc.info);
+        let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
+        let info = doc.map(|doc| &doc.info);
         let replies = info.map(crate::comments_panel::reply_count).filter(|replies| *replies > 0);
         let calc_order = app.left == LeftPanel::CalculationOrder;
         let tools_title = if calc_order {
@@ -409,6 +414,9 @@ impl DockSpecs {
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
             comments: info.map(crate::comments_panel::count),
+            pages: info.map(|info| info.pages.len()),
+            attachments: info.map(|info| info.attachments.len()),
+            signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
             replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
@@ -422,7 +430,6 @@ impl DockSpecs {
 
 impl PanelSpecs<PanelId> for DockSpecs {
     fn spec(&self, panel: &PanelId) -> PanelSpec {
-        let command = CommandRef::with_params("view.panel", json!({ "panel": panel.name() }));
         match panel {
             PanelId::Toolbar => {
                 let spec = crate::hotbar::panel_spec(&self.toolbar_title, self.toolbar_cells);
@@ -433,20 +440,28 @@ impl PanelSpecs<PanelId> for DockSpecs {
             }
             PanelId::Document => PanelSpec::new(self.document_title.clone()).canvas(),
             PanelId::Tools => {
-                let spec = PanelSpec::new(self.tools_title.clone()).command(command);
+                let spec =
+                    PanelSpec::new(self.tools_title.clone()).command(CommandRef::with_params(crate::menus::PANEL, json!({ "panel": panel.name() })));
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
-                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(command);
-                if *side == PanelId::Comments {
-                    if let Some(count) = self.comments {
-                        spec = spec.count(count);
-                    }
-                    if let Some(replies) = &self.replies {
-                        spec = spec.caption(replies.clone());
-                    }
+                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
+                let count = match side {
+                    PanelId::Comments => self.comments,
+                    PanelId::Pages => self.pages,
+                    PanelId::Attachments => self.attachments,
+                    PanelId::Signatures => self.signed,
+                    _ => None,
+                };
+                if let Some(count) = count {
+                    spec = spec.count(count);
+                }
+                if *side == PanelId::Comments
+                    && let Some(replies) = &self.replies
+                {
+                    spec = spec.caption(replies.clone());
                 }
                 spec
             }
