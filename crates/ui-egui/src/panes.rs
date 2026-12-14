@@ -83,7 +83,7 @@ pub struct Panes {
     focus: Place,
     /// The tab (by view key) whose context menu is open, and the strip it was opened on.
     pub(crate) tab_menu: Option<(Place, u64)>,
-    /// The tab (by view key) last seen active, whose open text may be applied once another is.
+    /// The tab (by view key) last seen active, to apply the text open in its document's other view when that changes.
     pub(crate) typing: Option<u64>,
     /// Each open document's edit generation as last seen.
     generations: HashMap<DocId, u64>,

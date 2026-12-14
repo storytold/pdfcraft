@@ -90,6 +90,8 @@ pub struct TextDraft {
     /// The box's formatting; its `text` and `rect` are what the page has (empty for new text), and
     /// its `aligns` follow `text` as it is typed.
     pub style: AddedText,
+    /// The item as the page has it, to find it again after another view changed the document.
+    pub(crate) source: AddedText,
     pub focus: bool,
     /// The selection in chars with its caret end, the value the box's `TextEditor` binds; it also
     /// says which lines an alignment touches. `None` until the editor reports one.
@@ -117,7 +119,7 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
+        TextDraft { page, index, rect, text, source: style.clone(), style, focus: false, selection: None, history }
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
@@ -131,7 +133,7 @@ impl TextDraft {
     pub(crate) fn followed(mut self, added: &[Added]) -> TextDraft {
         let Some(index) = self.index else { return self };
         let items = on_page(added, self.page);
-        let same = |a: &Added| matches!(&a.content, AddedContent::Text(t) if t.text == self.style.text && t.rect == self.style.rect);
+        let same = |a: &Added| matches!(&a.content, AddedContent::Text(t) if *t == self.source);
         let here = items.iter().find(|(k, a)| *k == index && same(a));
         self.index = here.or_else(|| items.iter().find(|(_, a)| same(a))).map(|(k, _)| *k);
         if self.index.is_none() {
@@ -1766,6 +1768,27 @@ mod tests {
         let kept = draft.followed(&added(&app));
         assert_eq!((kept.index, kept.text.as_str()), (None, "Typed"), "new text, not Third");
         assert!(kept.has_unapplied_typing());
+    }
+
+    /// An item another view restyled is not the one the box was opened on: the kept box is new text, so
+    /// applying it doesn't put the old look back. A style picked in the box itself changes nothing here.
+    #[test]
+    fn kept_retyping_never_undoes_a_restyle_in_another_view() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        let text = AddedText { text: "First".into(), rect: [40.0, 100.0, 200.0, 120.0], ..default_style() };
+        assert!(app.apply_edit(&ctx, Edit::AddText { page: 0, text }));
+        let added = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().added().to_vec();
+        let AddedContent::Text(first) = added(&app)[0].content.clone() else { panic!("text") };
+        let mut draft = TextDraft::new(0, Some(0), first.rect, "Typed".into(), first.clone());
+        draft.style.bold = true;
+        assert_eq!(draft.clone().followed(&added(&app)).index, Some(0), "its own style is still to apply");
+
+        let mut red = first;
+        red.set_color([1.0, 0.0, 0.0]);
+        assert!(app.apply_edit(&ctx, Edit::UpdateContent { page: 0, index: 0, content: AddedContent::Text(red) }));
+        assert_eq!(draft.followed(&added(&app)).index, None, "new text beside the red item");
     }
 
     // PLAN: these fixtures still build `PdfCraftApp::for_unit_tests()`; moving them onto `with_host` with an

@@ -420,6 +420,7 @@ impl PdfCraftApp {
         ) && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
         {
             // What the page has now. The aligns stay those of the text in the box.
+            d.source = updated.clone();
             d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..updated };
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.

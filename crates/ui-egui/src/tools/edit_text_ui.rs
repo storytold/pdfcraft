@@ -489,22 +489,32 @@ impl LineEditor {
         self.history.restart(self.typed());
     }
 
-    /// The editor after another view changed the document to `doc`: on its paragraph, wherever that
-    /// is now, with what was typed. A paragraph rewritten there is found by its place on the page;
-    /// `None` when it is gone.
+    /// The editor after another view changed the document to `doc`: on the paragraph that is now where
+    /// its own was, with what was typed and its Undo. By place, not by text, which another paragraph can
+    /// have too. `None` when the paragraph is gone.
     pub(crate) fn followed(mut self, doc: &pdfcraft_engine::Document) -> Option<LineEditor> {
-        let blocks = doc.text_blocks(self.page);
-        let same = |b: &pdfcraft_engine::TextBlock| b.editor_text == self.original;
-        let over = |b: &pdfcraft_engine::TextBlock| {
-            let ([x0, y0, x1, y1], s) = (b.rect, self.source_rect.map(f64::from));
-            x0 < s[2] && s[0] < x1 && y0 < s[3] && s[1] < y1
+        let rect = |[x0, y0, x1, y1]: [f32; 4]| Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+        let was = rect(self.source_rect);
+        // The share of the smaller box the two have in common: a rewrite can grow or shrink the
+        // paragraph, while the boxes of neighbours only touch.
+        let shared = |b: &pdfcraft_engine::TextBlock| {
+            let now = rect(b.rect.map(|v| v as f32));
+            let both = now.intersect(was);
+            if both.is_positive() { both.area() / now.area().min(was.area()) } else { 0.0 }
         };
-        let here = blocks.get(self.block).is_some_and(same).then_some(self.block);
-        let block = here.or_else(|| blocks.iter().position(same)).or_else(|| blocks.iter().position(over))?;
-        let typed = self.typed();
-        self.block = block;
-        self.refresh_source(blocks.get(block)?, doc.text_lines(self.page));
-        (self.text, self.selection, self.look.aligns) = (typed.text, typed.selection, typed.aligns);
+        let blocks = doc.text_blocks(self.page);
+        let (index, block) = blocks.iter().enumerate().max_by(|(_, a), (_, b)| shared(a).total_cmp(&shared(b))).filter(|(_, b)| shared(b) > 0.5)?;
+        let (typed, history) = (self.typed(), self.history.clone());
+        let same = block.editor_text == self.original;
+        self.block = index;
+        self.refresh_source(block, doc.text_lines(self.page));
+        (self.text, self.selection, self.look.aligns) = (typed.text.clone(), typed.selection, typed.aligns.clone());
+        if same {
+            self.history = history;
+        } else {
+            // Undo goes back to the paragraph as it is now, not as it was before the other view's change.
+            self.history.record(EditKind::Typed, typed);
+        }
         Some(self)
     }
 
@@ -1711,22 +1721,30 @@ mod tests {
     }
 
     /// Typing a paragraph kept (its edit was refused) while another view changed the document: it
-    /// stays on that paragraph, found by its text or its place, and goes only when the paragraph does.
+    /// stays on that paragraph, found by its place, with its own Undo, and goes only when the paragraph does.
     #[test]
     fn kept_paragraph_typing_follows_its_paragraph() {
         let (mut app, mut ed) = preview_app();
         let (ctx, id) = (egui::Context::default(), app.views[0].id);
         let block = ed.block;
-        ed.text = "Typed here".into();
+        let mut now = ed.typed();
+        edit(&mut ed.history, &mut now, EditKind::Typed, "Typed here");
+        ed.text = now.text;
 
-        let moved = LineEditor { block: 7, ..ed.clone() }.followed(app.session.get(id).unwrap()).expect("found by its text");
+        let moved = LineEditor { block: 7, ..ed.clone() }.followed(app.session.get(id).unwrap()).expect("found by its place");
         assert_eq!((moved.block, moved.text.as_str()), (block, "Typed here"));
+        assert!(moved.history.can_undo(), "Undo still takes the typing back");
+        let elsewhere = LineEditor { source_rect: ed.source_rect.map(|v| v + 900.0), ..ed.clone() };
+        assert_eq!(elsewhere.followed(app.session.get(id).unwrap()), None, "equal text in another place is another paragraph");
 
         let rewrite = |text: &str| Edit::EditTextBlock { page: 0, block, text: text.into(), style: Default::default() };
         assert!(app.apply_edit(&ctx, rewrite("Other text")));
         let mut kept = ed.clone().followed(app.session.get(id).unwrap()).expect("found by its place");
         assert_eq!((kept.block, kept.text.as_str()), (block, "Typed here"));
         assert!(kept.has_unsaved_text(), "still to apply");
+        let (mut history, mut now) = (kept.history.clone(), kept.typed());
+        assert!(history.step(&mut now, Step::Undo));
+        assert_eq!(now.text, "Other text", "Undo goes back to the paragraph as it is now");
         kept.text = "Other text".into();
         assert!(!kept.has_unsaved_text(), "over the paragraph as it is now");
 

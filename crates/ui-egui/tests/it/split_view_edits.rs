@@ -170,6 +170,28 @@ fn a_box_typed_in_one_pane_survives_an_edit_in_the_other() {
     assert_eq!(added(&h, 0), ["Live"]);
 }
 
+/// One document in both panes, and another document's tab brought forward: the box stays open for the
+/// way back, and is applied once the document's other view is brought forward.
+#[test]
+fn a_box_stays_open_until_its_documents_other_view_comes_forward() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    h.run_steps(3);
+    let own = h.state().views[0].id;
+    assert!(h.state().active_ids().is_some_and(|(_, id)| id != own), "another document is in use");
+    assert!(h.state().views[0].session.content.draft.is_some(), "the box is open for the way back");
+    h.state_mut().activate_place(Place::Second);
+    h.run_steps(2);
+    assert!(h.state().active_ids().is_some_and(|(i, id)| i != 0 && id == own), "its document's other view is in use");
+    assert_eq!(added(&h, 0), ["Live"]);
+}
+
 /// Text that can't be applied (the PDF fonts have no shade block, the UI font does) stays open in its pane with its warning
 /// when the other pane changes the document, which starts the pane's view afresh.
 #[test]

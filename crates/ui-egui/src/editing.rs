@@ -467,17 +467,21 @@ impl PdfCraftApp {
         closed
     }
 
-    /// Another tab was brought forward (a click in the other pane, the tab strip, a key), and the one
-    /// left has its document in another view too: the text being typed on its page is applied, as a
-    /// click away from it does, before any edit through the other view. That edit could move what the
-    /// text belongs to, and the tab left starts afresh after it (`settle_panes`). Text that can't be
-    /// applied stays open there. The only view of a document keeps its box open for the way back.
-    fn apply_text_of_left_tab(&mut self, ctx: &egui::Context) {
+    /// A tab was brought forward (a click in the other pane, the tab strip, a key): text being typed in
+    /// another view of its document (split view) is applied, as a click away from it does, before any
+    /// edit through this one. That edit could move what the text belongs to, and the other view starts
+    /// afresh after it (`settle_panes`). Text that can't be applied stays open there, and so does the
+    /// text of other documents, for the way back.
+    fn apply_text_of_other_views(&mut self, ctx: &egui::Context) {
         let now = self.active_key();
-        let left = std::mem::replace(&mut self.panes.typing, now);
-        let Some(i) = left.filter(|_| left != now).and_then(|key| self.tab_with_key(key)).filter(|&i| self.has_twin(i)) else { return };
-        let Some(id) = self.views.get(i).map(|v| v.id) else { return };
-        self.close_text_editors(ctx, i, id);
+        if std::mem::replace(&mut self.panes.typing, now) == now {
+            return;
+        }
+        let Some((active, id)) = self.active_ids() else { return };
+        let others: Vec<usize> = (0..self.views.len()).filter(|&i| i != active && self.views.get(i).is_some_and(|v| v.id == id)).collect();
+        for i in others {
+            self.close_text_editors(ctx, i, id);
+        }
     }
 
     /// Tab `i` changed document `id` while another tab was active: the document's other tabs catch
@@ -546,7 +550,7 @@ impl PdfCraftApp {
     /// Apply any edit a view queued this frame (organize toolbar, keys).
     /// Returns false when a field refused the typing queued for it (see [`Self::apply_queued_edit`]).
     pub(crate) fn process_pending_edits(&mut self, ctx: &egui::Context) -> bool {
-        self.apply_text_of_left_tab(ctx);
+        self.apply_text_of_other_views(ctx);
         let Some(i) = self.active else { return true };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
