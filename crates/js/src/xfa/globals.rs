@@ -24,6 +24,39 @@ fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     Ok(JsValue::undefined())
 }
 
+/// `xfa.host.exportData()`: asks to save the form's data to a file; the viewer asks where.
+fn export_data(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    effect(ctx, XfaEffect::ExportData { xdp: false })?;
+    Ok(JsValue::undefined())
+}
+
+/// `xfa.host.importData()`: asks to merge a data file into the form; the viewer asks which.
+fn import_data(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    effect(ctx, XfaEffect::ImportData)?;
+    Ok(JsValue::undefined())
+}
+
+/// `event.target.submitForm(url)`: the form's data to `url`, as a string or a `{cURL}` object;
+/// the viewer reports it, never sends it.
+fn submit_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let a = arg(args, 0);
+    let url = match a.as_object() {
+        Some(o) if !o.is_array() => {
+            let u = o.get(js_string!("cURL"), ctx)?;
+            text(&u, ctx)?
+        }
+        _ => text(&a, ctx)?,
+    };
+    effect(ctx, XfaEffect::SubmitForm(url))?;
+    Ok(JsValue::undefined())
+}
+
+/// `event.target.mailDoc()`: the form's data by mail; the viewer reports it, never sends it.
+fn mail_doc(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    effect(ctx, XfaEffect::MailDoc)?;
+    Ok(JsValue::undefined())
+}
+
 /// `app.runtimeHighlight`: whether the viewer highlights form fields.
 fn runtime_highlight(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(host(ctx)?.borrow().doc.highlight))
@@ -180,8 +213,9 @@ fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
 
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node), a separate global `event` whose
-/// target is a document offering `exportDataObject`, `app`, `console`, `util`, and the nodes in
-/// scope by name, with `_name` for each repeatable one's instance manager.
+/// target is a document offering `exportDataObject`, `submitForm` and `mailDoc`, `app`,
+/// `console`, `util`, and the nodes in scope by name, with `_name` for each repeatable one's
+/// instance manager.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
@@ -195,8 +229,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(set_focus), js_string!("setFocus"), 1)
         .function(NativeFunction::from_fn_ptr(response), js_string!("response"), 4)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("openList"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("exportData"), 2)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("importData"), 1)
+        .function(NativeFunction::from_fn_ptr(export_data), js_string!("exportData"), 2)
+        .function(NativeFunction::from_fn_ptr(import_data), js_string!("importData"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("pageDown"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("pageUp"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("getFocus"), 0)
@@ -233,9 +267,13 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .build();
     // Two event objects, as in Acrobat's XFA scripting: `xfa.event`, whose target is the form
     // node the event happened on, and Acrobat's own `event`, whose target is the document
-    // (`event.target.exportDataObject(…)` is how forms open their attached files).
-    let acrobat_doc =
-        ObjectInitializer::new(ctx).function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4).build();
+    // (`event.target.exportDataObject(…)` is how forms open their attached files, and
+    // `event.target.submitForm(…)` / `mailDoc(…)` how they send their data).
+    let acrobat_doc = ObjectInitializer::new(ctx)
+        .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
+        .function(NativeFunction::from_fn_ptr(submit_form), js_string!("submitForm"), 1)
+        .function(NativeFunction::from_fn_ptr(mail_doc), js_string!("mailDoc"), 0)
+        .build();
     let event_object = |ctx: &mut Context, target: JsValue| {
         ObjectInitializer::new(ctx)
             .property(js_string!("name"), s(&event.activity), Attribute::all())

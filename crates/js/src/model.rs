@@ -367,6 +367,14 @@ pub enum Request {
     },
     /// `app.execMenuItem("ShowHide…")`: show the side panel, or hide it when it is showing.
     ShowPanel(Panel),
+    /// `xfa.host.exportData()`: save the form's data to a file the viewer asks for.
+    ExportData {
+        xdp: bool,
+    },
+    /// `xfa.host.importData()`: merge a data file the viewer picks into the form.
+    ImportData,
+    /// `event.target.mailDoc()`: the form's data by mail; never sent on PdfCraft's own.
+    MailDoc,
     /// `template.spawn(nPage, bRename, bOverlay)` or `this.spawnPageFromTemplate(…)`: a page from
     /// template `name` at `page` (0-based), with its fields renamed or not, or laid over `page`.
     SpawnTemplate {

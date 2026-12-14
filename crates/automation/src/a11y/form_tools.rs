@@ -18,6 +18,9 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
         R::SaveAs => json!({ "save_as": true }),
         R::OpenDoc(path) => json!({ "open_doc": path }),
         R::OpenAttachment { name, open } => json!({ "attachment": name, "open": open }),
+        R::ExportData { xdp } => json!({ "export_data": true, "xdp": xdp }),
+        R::ImportData => json!({ "import_data": true }),
+        R::MailDoc => json!({ "mail_doc": true }),
         R::ShowPanel(p) => json!({ "panel": p.id() }),
         // Applied by the engine with the script's field changes; listed only if one is left over.
         R::SpawnTemplate { name, page, rename, overlay } => {

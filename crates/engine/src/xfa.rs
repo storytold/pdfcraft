@@ -54,6 +54,10 @@ fn click_only(e: &XfaEffect) -> Option<&'static str> {
         XfaEffect::SaveAs => Some("save"),
         XfaEffect::LaunchUrl(_) => Some("open a link"),
         XfaEffect::OpenAttachment { .. } => Some("open an attached file"),
+        XfaEffect::ExportData { .. } => Some("save the form's data to a file"),
+        XfaEffect::ImportData => Some("merge a data file into the form"),
+        XfaEffect::SubmitForm(_) => Some("submit the form"),
+        XfaEffect::MailDoc => Some("mail the form's data"),
         XfaEffect::ShowPanel(_) => Some("show a side panel"),
         XfaEffect::SetFocus(_) => Some("move the focus"),
         _ => None,
@@ -1019,6 +1023,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::SaveAs => self.run.out.requests.push(Request::SaveAs),
                 XfaEffect::LaunchUrl(u) => self.run.out.requests.push(Request::LaunchUrl(u.clone())),
                 XfaEffect::OpenAttachment { name, open } => self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open }),
+                XfaEffect::ExportData { xdp } => self.run.out.requests.push(Request::ExportData { xdp: *xdp }),
+                XfaEffect::ImportData => self.run.out.requests.push(Request::ImportData),
+                XfaEffect::SubmitForm(u) => self.run.out.requests.push(Request::Submit(u.clone())),
+                XfaEffect::MailDoc => self.run.out.requests.push(Request::MailDoc),
                 XfaEffect::ShowPanel(p) => self.run.out.requests.push(Request::ShowPanel(*p)),
                 XfaEffect::SetFocus(som) => {
                     self.focus_requests.push((self.run.out.requests.len(), Some(som.clone())));

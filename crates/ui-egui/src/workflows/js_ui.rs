@@ -131,6 +131,19 @@ impl PdfCraftApp {
                         self.save_view(ctx, i, crate::SaveTarget::As);
                     }
                 }
+                Request::ExportData { xdp } => {
+                    if view.is_some() {
+                        self.script_export_data(ctx, id, xdp);
+                    }
+                }
+                Request::ImportData => {
+                    if view.is_some() {
+                        self.script_import_data(id);
+                    }
+                }
+                Request::MailDoc => {
+                    self.notify_fmt("The form asks to be mailed; PdfCraft doesn't send form data. Save the document to keep your entries.", &[])
+                }
                 Request::OpenAttachment { name, open } => self.open_script_attachment(ctx, id, &name, open),
                 Request::ShowPanel(p) => {
                     let panel = match p {
