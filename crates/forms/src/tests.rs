@@ -1895,6 +1895,29 @@ fn moving_a_parentless_kid_keeps_what_the_owner_that_lists_it_gives_it() {
     }
 }
 
+/// A root the form lists in `/Fields` is read as a root even when another root's `/Kids` lists
+/// it, and that listing gives it nothing. Moving it must keep only its own data.
+#[test]
+fn moving_a_root_field_that_another_roots_kids_list_keeps_only_its_own_data() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                 // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 7 0 R] >>".into(),             // 3
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (left) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 root, listed by 6
+        "<< /Fields [4 0 R 6 0 R] >>".into(),                                       // 5
+        "<< /FT /Tx /T (right) /V (secret) /MaxLen 9 /Q 2 /Kids [4 0 R 7 0 R] >>".into(), // 6 root listing 4
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 60 180 90] /P 3 0 R >>".into(), // 7 widget of 6
+    ]);
+    let before = fields(&doc).into_iter().find(|f| f.name == "left").expect("left is a root field");
+    assert_eq!((before.max_len, before.quadding, before.value.is_empty()), (None, 0, true));
+    set_props(&mut doc, "left", &FieldProps { name: Some("g.left".into()), ..FieldProps::default() }).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let moved = fields(doc).into_iter().find(|f| f.name == "g.left").expect("the moved field stays in the form");
+        assert_eq!((moved.max_len, moved.quadding), (None, 0), "nothing from the other root's listing");
+        assert!(moved.value.is_empty(), "no value from the other root");
+    }
+}
+
 /// A parent `MASTER` with kids `a` and `b` (each a field merged with its widget) and `e` (a field
 /// with two widget kids), and the top-level fields `c` and `d`.
 fn dotted_form() -> Document {

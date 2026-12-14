@@ -499,6 +499,13 @@ fn listing_owner(doc: &Document, field: ObjRef) -> Option<ObjRef> {
     None
 }
 
+/// Whether the form's `/Fields` lists `field`: the reader's roots (`read::enumerate`).
+fn fields_root_listed(doc: &Document, field: ObjRef) -> bool {
+    let Some(af) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.get(b"AcroForm").cloned())) else { return false };
+    let Some(fields) = doc.resolve(&af).as_dict().and_then(|d| d.get(b"Fields").cloned()) else { return false };
+    doc.resolve(&fields).as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(field)))
+}
+
 /// What a parentless `field` takes from the owner whose `/Kids` lists it, which its own
 /// `/Parent` chain can't supply: the owner's inheritable entries and those above it, resolved
 /// from the owner the way the reader gives them to a kid it lists (`read::walk`). Keys `field`
@@ -506,7 +513,10 @@ fn listing_owner(doc: &Document, field: ObjRef) -> Option<ObjRef> {
 pub(super) fn listed_inherited(doc: &Document, field: ObjRef) -> Dict {
     let own = doc.get(field).as_dict().cloned().unwrap_or_default();
     let mut add = Dict::new();
-    if let Some(owner) = listing_owner(doc, field) {
+    // A root the form lists in `/Fields` is read as a root even when a `/Kids` lists it
+    // (`read::not_a_child`): that listing gives it nothing.
+    let owner = if fields_root_listed(doc, field) { None } else { listing_owner(doc, field) };
+    if let Some(owner) = owner {
         let mut seen = std::collections::HashSet::new();
         let mut at = Some(owner);
         while let Some(r) = at.filter(|r| seen.insert(*r) && seen.len() <= 65) {
