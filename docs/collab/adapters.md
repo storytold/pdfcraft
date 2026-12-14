@@ -1312,7 +1312,8 @@ and gains a second, incremental form:
   `meta` (the write lease). `save_snapshot` replaces the snapshot and clears the journal in one
   readwrite transaction; `append` writes one line and touches the lease. `claim` reads and
   conditionally writes the lease in one readwrite transaction (IndexedDB serialises those), so two
-  tabs cannot both own the room; a lease older than 15 s is taken over.
+  tabs cannot both own the room; a lease nobody has touched for `LEASE_MS` is taken over (the value
+  and the heartbeat are increment 1.40's `lease.rs`).
 - `apps/pdfcraft-web/src/page_room.rs` — a reload reads snapshot + tail and opens
   `Store::from_snapshot_with_tail`; the claiming tab writes, a second tab opens the same state as
   `PageReplica::reader` with a `ReaderCabinet` (its Save is a `403`-shaped refusal) and never
