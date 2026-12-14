@@ -169,6 +169,24 @@ fn a_markup_drag_right_after_a_double_click_marks_what_it_drags_over() {
     assert_eq!(marks, [("Underline", 1), ("Underline", 2)], "the double-clicked word, then the two lines dragged over");
 }
 
+#[test]
+fn footer_margin_applies_to_pages_loaded_by_a_background_copy() {
+    let clipboard = RecordingClipboard::default();
+    let pdf = pages_with_lines(12, |p| format!("BT /F1 14 Tf 20 90 Td (Body {p}) Tj 0 -82 Td (Footer {p}) Tj ET"));
+    let (mut h, _) = harness_clip(pdf, clipboard.clone(), |app| {
+        let ctx = egui::Context::default();
+        app.set_option(&ctx, "layout", "continuous").unwrap();
+        app.set_option(&ctx, "zoom", "200").unwrap();
+        app.set_option(&ctx, "selection_footer_percent", "15").unwrap();
+    });
+    assert!(h.state_mut().views[0].select_all());
+    assert!(!h.state().views[0].selected_text().unwrap().contains("Body 12"), "the last page is still unread");
+    assert!(h.execute("edit.copy"));
+    crate::support::wait_until(&mut h, "the whole-document copy", |_| clipboard.copied().is_some());
+    let expected = (1..=12).map(|p| format!("Body {p}")).collect::<Vec<_>>().join("\n");
+    assert!(copied(&clipboard, &expected), "{:?}", clipboard.copied());
+}
+
 /// Press at `from`, move to `to` and release there.
 fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
     h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -314,6 +332,28 @@ fn selected_text_copy_keeps_the_formatting_as_html() {
     assert_eq!(last.1, "The quick brown fox");
 }
 
+#[test]
+fn footer_margin_filters_the_selection_and_both_clipboard_formats() {
+    let clipboard = RecordingClipboard::default();
+    let pdf = text_pdf("BT /F1 14 Tf 20 52 Td (Body text) Tj 0 -45 Td (Footer) Tj ET");
+    let (mut h, _) = harness_clip(pdf, clipboard.clone(), readable_zoom);
+    assert!(h.state_mut().views[0].select_all());
+    assert!(h.state().views[0].selected_text().unwrap().contains("Footer"));
+    h.set_option("selection_footer_percent", "15").unwrap();
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some("Body text"));
+    let settings = h.state().settings_snapshot();
+    h.set_option("selection_footer_percent", "0").unwrap();
+    h.state_mut().apply_settings(&settings);
+    crate::support::wait_until(&mut h, "restored page text", |app| app.views[0].glyph_screen_pos(0, 5).is_some() && !app.render_pending());
+    assert!(h.state_mut().views[0].select_all());
+    assert!(h.set_option("selection_footer_percent", "101").is_err());
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some("Body text"));
+    assert!(h.execute("edit.copy"));
+    let (html, plain) = html_sets(&clipboard).pop().expect("formatted copy");
+    assert!(html.contains("Body text") && !html.contains("Footer"), "{html}");
+    assert_eq!(plain, "Body text");
+}
+
 /// When the system clipboard refuses the HTML, Copy still copies the plain text.
 #[test]
 fn selected_text_copy_falls_back_to_plain_text_when_html_is_refused() {
@@ -425,12 +465,16 @@ fn selected_text_copy_keeps_focused_input_clipboard_ownership() {
 
 /// `n` pages of 300×200, each ending with one line of Helvetica text near its bottom edge.
 fn bottom_lines(n: usize) -> Vec<u8> {
+    pages_with_lines(n, |page| format!("BT /F1 14 Tf 20 20 Td (Page {page} ends with this line) Tj ET"))
+}
+
+fn pages_with_lines(n: usize, content: impl Fn(usize) -> String) -> Vec<u8> {
     let mut objects = String::new();
     let mut kids = Vec::new();
     for k in 0..n {
         let (page, contents) = (4 + 2 * k, 5 + 2 * k);
         kids.push(format!("{page} 0 R"));
-        let content = format!("BT /F1 14 Tf 20 20 Td (Page {} ends with this line) Tj ET", k + 1);
+        let content = content(k + 1);
         objects.push_str(&format!(
             "{page} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents {contents} 0 R /Resources << /Font << /F1 3 0 R >> >> >> endobj\n\
              {contents} 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n",
