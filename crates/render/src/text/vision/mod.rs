@@ -195,6 +195,38 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_tables_retry_after_first_pass_within_the_crop_budget() -> Result<(), VisionError> {
+        struct Ambiguous(std::sync::Mutex<Vec<(usize, u32)>>);
+        impl TableProvider for Ambiguous {
+            fn revision(&self) -> &'static str {
+                "test"
+            }
+
+            fn recognize(&self, image: VisionImage<'_>, region: usize) -> Result<Option<VisionTable>, VisionError> {
+                self.0.lock().map_err(|_| VisionError::Raster)?.push((region, image.height));
+                Ok(None)
+            }
+        }
+
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 220] /Resources << >> /Contents 4 0 R >>")
+            .stream("", "0 g 20 30 10 20 re f")
+            .build();
+        let mut renderer = PageRenderer::new(Arc::new(pdf), RenderConfig::default());
+        let region = VisionRegion { class: LayoutClass::Table, confidence: 1.0, quad: [[40., 20.], [80., 20.], [80., 40.], [40., 40.]] };
+        let mut layout = VisionLayout { regions: vec![region; 6], tables: vec![] };
+        let provider = Ambiguous(std::sync::Mutex::default());
+        renderer.analyze_tables(0, &mut layout, &provider)?;
+        let calls = provider.0.into_inner().map_err(|_| VisionError::Raster)?;
+        assert_eq!(calls.iter().map(|c| c.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 0, 1]);
+        assert!(calls[6].1 < calls[0].1);
+        assert!(layout.tables.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn detected_pixels_map_to_displayed_crop_after_user_unit_and_rotation() -> Result<(), VisionError> {
         struct DetectBlackRectangle;
 

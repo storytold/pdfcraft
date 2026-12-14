@@ -9,7 +9,7 @@ pub(crate) const MAX_TABLE_COLUMNS: usize = 64;
 pub(crate) const TABLE_EDGE: u32 = 488;
 /// Points of page around a detected table region included in its crop, so ruling and edge text are whole.
 pub(crate) const TABLE_MARGIN: f32 = 5.0;
-/// Table regions recognized on one page at most, the most confident first: each costs one inference.
+/// Maximum crop inferences on one page, including any second attempts.
 pub(crate) const MAX_TABLE_CROPS: usize = 8;
 /// A recognized table in displayed page points.
 #[derive(Clone, Debug, PartialEq)]

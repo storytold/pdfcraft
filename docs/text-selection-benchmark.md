@@ -77,6 +77,22 @@ While the selection remains visible, capture a screenshot with both page corners
 
 A results record should include PDF SHA-256, page, application versions, screen scaling and zoom, press and move coordinates, copied text, highlighted glyph annotations, excluded ambiguous glyphs, and reviewer identity. Use the same geometry annotation for both viewers. No Acrobat measurement was made in the development session.
 
+## Current local models
+
+Windows x64, release, with [these model files](text-selection-model.md). Both native and hybrid passed all 17 checks across 11 verified PDFBox fixtures. The hybrid run retained native layout on page 2 of `polish2.pdf` under the reading-order and table guard. The synthetic held-out set scored macro F1 1.000 and 552/552 successors with no duplicate selections or missed glyphs. The 101-page magazine passed the glyph and geometry checks with 88 pages analyzed and 13 skipped.
+
+The review manifest contains 1,017 distinct pages after removing five duplicates. Comparing native `tables` glyph records with `bccaa3ec2` gave identical text, printed rectangles and order on every page, including 12 empty pages. The comparison covered 4,109,609 non-whitespace characters. This checks preservation against the previous revision. Human review of reading order remains separate.
+
+| Configuration | Combined model bytes | Matched / 44 | GriTS topology | GriTS content |
+|---|---:|---:|---:|---:|
+| Native | 0 | 9 | 0.188 | 0.188 |
+| Earlier V4 + Table Transformer | 252,683,510 | 39 | 0.849 | 0.817 |
+| PP-DocLayout-M + SLANet-plus | 31,281,870 | 39 | 0.836 | 0.768 |
+
+The [same 44 verified tables](#table-structure-end-to-end) were reused for development checks, including testing different crop margins. These figures are exploratory. Unmatched tables score zero. The smaller models preserve the detection count, with lower cell content accuracy than the earlier pair. The content score falls short of the 0.80 target.
+
+Two passes per detector over the 15 strict fixture pages in M, V4, V4, M order gave medians of 275.6 ms and 1,124.9 ms respectively for `rten-inference` (30 samples per detector, 75.5% reduction). This isolates the layout model. Rasterization, table analysis, model loading and interaction are separate. Background build load varied during the runs.
+
 ## Historical checkpoint results
 
 Release builds on Windows x86_64-pc-windows-gnu (rustc 1.100.1), AMD Ryzen 7 PRO 4750G, the six attachments above, the same font configuration (no craft-fonts bundle) for every arm. A, B and C ran the copied harness with the adapters described under Reproduce. D is the published redesign at `ed6a66a8`. E is D plus PP-DocLayoutV4 evidence through `layout_graph_with_vision`. F is the unmeasured Acrobat comparison.
@@ -189,7 +205,7 @@ DocLayNet v1.1 was pinned to `5e89392376049f4d589ea339ed64468310ed5c3f`. List-it
 
 PubTables-1M was pinned to `35b1c097807e0b07ec5313879b85956b7b3890db`. The table above measures detection. A separate structure sample used the first 20 articles with nonexcluded test annotations in the PDF archive order. Of 48 annotated tables, 35 were comparable after checking the original openly licensed PDF version, cell coordinates and native text against the dataset. At table IoU ≥ 0.5, native and guarded hybrid each matched 7 of 35, with mean GriTS topology and content of 0.182 over all 35 (misses score zero) and 0.912 over matched tables. Before the guard, early fusion matched 3 of 35 and scored 0.083 across the sample. The location metric was excluded because glyph quads describe ink and the labels describe complete allocated cells. [PubTables-1M](https://huggingface.co/datasets/bsmock/pubtables-1m) · [GriTS](https://www.microsoft.com/en-us/research/publication/grits-grid-table-similarity-metric-for-table-structure-recognition/)
 
-A separate Table Transformer experiment used the annotated table crop and independent native word extraction on the same 35 tables. Its GriTS was 0.924 topology and 0.923 content, with a 155 ms median CPU analysis per crop. The additional checkpoint was 115,437,156 bytes. This establishes performance with known crop boundaries. At the time of that experiment the application used PP-DocLayoutV4 alone. The current viewer also uses the table checkpoint when configured. [Table Transformer checkpoint](https://huggingface.co/microsoft/table-transformer-structure-recognition-v1.1-all)
+A separate Table Transformer experiment used the annotated table crop and independent native word extraction on the same 35 tables. Its GriTS was 0.924 topology and 0.923 content, with a 155 ms median CPU analysis per crop. The additional checkpoint was 115,437,156 bytes. This establishes performance with known crop boundaries. At the time of that experiment the application used PP-DocLayoutV4 alone. The later V4 experiment used the table checkpoint on detected regions. [Table Transformer checkpoint](https://huggingface.co/microsoft/table-transformer-structure-recognition-v1.1-all)
 
 The pinned PDF.js fixture revision `5d923c9600b1da6772cca2e167356b13b8a9aa9e` provided 989 PDF files. PdfCraft processed 1,835 pages. There were 17 unavailable documents, 17 truncated pages and zero internal graph invariant failures. Of the 1,828 pages shared with PDF.js 6.5.438, 1,597 had equal normalized character multisets and 1,366 had equal sequences. Character Dice was 0.984. Mean sequence similarity was 0.875 over 1,461 nonempty paired pages. Seven pages were available only in the PdfCraft output and 28 only in the PDF.js output. [PDF.js fixtures](https://github.com/mozilla/pdf.js/tree/5d923c9600b1da6772cca2e167356b13b8a9aa9e/test/pdfs)
 

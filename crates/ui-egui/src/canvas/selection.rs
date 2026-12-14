@@ -370,7 +370,7 @@ pub(crate) enum ToolMarks {
 
 /// Reading-order text from glyph `start.1` on page `start.0` to glyph `end.1` on page `end.0`,
 /// both included, `start` first: what a reading-order selection covers, which a copy reads off
-/// the UI thread too ([`crate::DocumentCopyJob::of_selection`]).
+/// the UI thread too ([`crate::state::DocumentCopyJob::of_selection`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextSpan {
     pub(crate) start: (usize, usize),
@@ -536,7 +536,7 @@ impl DocView {
     }
 
     /// A selection missing text or facing-page context. Copy reads it off the UI
-    /// thread ([`crate::DocumentCopyJob::of_selection`]) rather than copying short or nothing.
+    /// thread ([`crate::state::DocumentCopyJob::of_selection`]) rather than copying short or nothing.
     pub(crate) fn selection_waits_for_text(&self) -> Option<TextSpan> {
         let span = reading_span(&self.session.text.selection?)?;
         span.copy_pages(self.page_count()).any(|p| !self.session.texts.contains_key(&p) && !self.session.text_failed.contains(&p)).then_some(span)

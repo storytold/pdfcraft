@@ -705,16 +705,7 @@ impl PageRenderer {
                 let b = r.quad.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, p| {
                     [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
                 });
-                (
-                    i,
-                    r.confidence,
-                    [
-                        (b[0] - TABLE_MARGIN).max(0.0),
-                        (b[1] - TABLE_MARGIN).max(0.0),
-                        (b[2] + TABLE_MARGIN).min(width),
-                        (b[3] + TABLE_MARGIN).min(height),
-                    ],
-                )
+                (i, r.confidence, [b[0].max(0.), b[1].max(0.), b[2].min(width), b[3].min(height)])
             })
             .filter(|(_, _, b)| b.iter().all(|v| v.is_finite()) && b[2] - b[0] >= 1.0 && b[3] - b[1] >= 1.0)
             .collect();
@@ -724,7 +715,15 @@ impl PageRenderer {
         if edge < 1.0 {
             return Err(VisionError::Raster);
         }
-        for (region, _, [x0, y0, x1, y1]) in candidates {
+        // A caption or a neighbouring rule in the margin can spoil the grid. Retry
+        // without padding only after every candidate has had its first crop.
+        let first_pass = candidates.len();
+        for index in 0..MAX_TABLE_CROPS {
+            let Some(&(region, confidence, bounds)) = candidates.get(index) else { break };
+            let margin = if index < first_pass { TABLE_MARGIN } else { 0.0 };
+            let [x0, y0, x1, y1] = bounds;
+            let (x0, y0) = ((x0 - margin).max(0.), (y0 - margin).max(0.));
+            let (x1, y1) = ((x1 + margin).min(width), (y1 + margin).min(height));
             let mut timer = SelectionTimer::start();
             let scale = edge / (x1 - x0).max(y1 - y0);
             let tile = Tile {
@@ -749,6 +748,8 @@ impl PageRenderer {
                 if table.region == region && table.valid_grid() {
                     layout.tables.push(table);
                 }
+            } else if index < first_pass && candidates.len() < MAX_TABLE_CROPS {
+                candidates.push((region, confidence, bounds));
             }
             timer.phase("table-grid");
         }

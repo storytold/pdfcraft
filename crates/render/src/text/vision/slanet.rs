@@ -23,7 +23,7 @@ impl SlanetPlus {
 
 impl TableProvider for SlanetPlus {
     fn revision(&self) -> &'static str {
-        "slanet-plus-7790c0c1-1"
+        "slanet-plus-7790c0c1-2"
     }
 
     fn recognize(&self, image: VisionImage<'_>, region: usize) -> Result<Option<VisionTable>, VisionError> {
