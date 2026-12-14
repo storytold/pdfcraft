@@ -126,7 +126,14 @@ fn main() {
                     if let Some(page) = shell_room {
                         let opened = app.open_bytes(&cc.egui_ctx, &page.name, None, page.bytes);
                         match opened {
-                            Ok(()) => app.attach_page_room(page.replica),
+                            Ok(()) => {
+                                app.attach_page_room(page.replica);
+                                // A reader tab follows the owner's journal (increment 1.37); the
+                                // owner has no feed because its own changes are already applied.
+                                if let Some(relay) = page.relay {
+                                    app.attach_page_relay(relay);
+                                }
+                            }
                             Err(error) => {
                                 eframe::web_sys::console::error_1(&format!("PdfCraft: the room's document did not open: {error}").into());
                             }

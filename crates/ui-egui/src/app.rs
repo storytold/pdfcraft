@@ -577,6 +577,8 @@ impl PdfCraftApp {
             page_cabinet: None,
             #[cfg(feature = "collab")]
             page_room_pending: None,
+            #[cfg(feature = "collab")]
+            page_relay_pending: None,
         }
     }
 
@@ -1061,6 +1063,14 @@ impl PdfCraftApp {
         self.page_room_pending = Some(room);
     }
 
+    /// Attach the owner's journal a reader tab's poll fills (increment 1.37). The shell hands it
+    /// over with the page room; `page_room_attach_tick` moves both onto the document, and
+    /// `page_room_tick` applies each queued change through the room's follow.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_relay(&mut self, relay: pdfcraft_collab_adapter::RelayFeed) {
+        self.page_relay_pending = Some(relay);
+    }
+
     /// Move a page room the shell handed over onto the document it opened. Returns whether a room
     /// is still waiting for a document (a frame keeps coming while the open is in flight).
     #[cfg(feature = "collab")]
@@ -1072,12 +1082,18 @@ impl PdfCraftApp {
             // The shell opens the room's document before it hands the room over; nothing on screen
             // means there is no view to join, and the room is not worth a frame each repaint.
             self.page_room_pending = None;
+            self.page_relay_pending = None;
             return false;
         }
         let index = self.active_ids().map(|(index, _)| index).unwrap_or(0);
         let Some(room) = self.page_room_pending.take() else { return false };
+        let relay = self.page_relay_pending.take();
         if let Some(view) = self.views.get_mut(index) {
             view.attach_page_room(room);
+            // A reader tab's feed joins the same document (increment 1.37); the writer has none.
+            if let Some(relay) = relay {
+                view.attach_page_relay(relay);
+            }
         }
         false
     }
@@ -1196,6 +1212,9 @@ impl PdfCraftApp {
         let mut published = Vec::new();
         let mut refusals = Vec::new();
         let mut edits = Vec::new();
+        // A reader tab's follow of the owner's journal (increment 1.37): the window edits that
+        // show each new change, applied after the loop that borrows the views.
+        let mut followed = Vec::new();
         // This reader's caret per open document (increment 1.33): the head of the text selection in
         // the page's view space, computed before the loop because it reads the document's info.
         let carets: Vec<Option<pdfcraft_collab_adapter::PageCaret>> = self
@@ -1219,6 +1238,21 @@ impl PdfCraftApp {
                 served = true;
                 if let Err(error) = room.tick(now_ms) {
                     failure = Some(error.to_string());
+                }
+                // The owner's journal, as this reader tab's poll collected it: each change is
+                // applied to this copy and becomes the window edit that shows it. A reader never
+                // submits it, so the owner's order is not re-sent and the store is not written.
+                if let Some(relay) = view.relay.as_ref() {
+                    for change in relay.drain() {
+                        match room.follow(&change) {
+                            Ok(Some(edit)) => followed.push((index, edit)),
+                            Ok(None) => {}
+                            Err(error) => {
+                                failure = Some(error.to_string());
+                                break;
+                            }
+                        }
+                    }
                 }
                 // The cabinet's last refusal is the same conflict surface a hosted Save shows.
                 conflict = Some(room.conflict().map(str::to_owned));
@@ -1270,6 +1304,9 @@ impl PdfCraftApp {
             }
         }
         for (index, edit) in edits {
+            self.apply_remote_edit(ctx, index, edit);
+        }
+        for (index, edit) in followed {
             self.apply_remote_edit(ctx, index, edit);
         }
         for (index, answer, base) in answers {

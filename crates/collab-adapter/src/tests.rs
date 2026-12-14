@@ -3363,6 +3363,75 @@ fn a_second_tab_reads_the_page_room_without_writing_its_store() {
     );
 }
 
+/// A reader tab follows the owner's incremental journal (increment 1.37): the lines the owner
+/// appended after the reader opened are decoded from its cursor and applied to the reader's copy
+/// as window edits, with no reopen. A repeated poll applies nothing twice, a line that skips a
+/// version is refused (the shell reloads), and the reader still refuses its own writes.
+#[test]
+fn a_reader_tab_follows_the_owner_journal_without_a_reload() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::relay::JournalFollow;
+    use crate::replica::Replica;
+
+    let sink = RecordingSink::default();
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the owner's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut owner = PageReplica::new(bridge, "file-1", "owner").expect("the owner's window binds");
+    owner.tick(1_000).expect("the seed is stored");
+    owner.submit(&note_edit("one", "owner")).expect("the owner's first edit is queued");
+    owner.tick(1_100).expect("the owner journals its first edit");
+
+    // The second tab opens the same store as a reader, at the version the owner has written.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let mut reader = PageReplica::reader(
+        BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the reader's room opens")),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the reader binds");
+    assert_eq!(reader.version(), 1, "the reader opens at the owner's version");
+    assert_eq!(reader.view().annotations.len(), 1, "the reader opens on the owner's document");
+    let mut follow = JournalFollow::after(reader.version());
+
+    // The owner edits twice; each accepted change is one appended line.
+    owner.submit(&note_edit("two", "owner")).expect("the owner's second edit is queued");
+    owner.tick(2_000).expect("the owner journals its second edit");
+    owner.submit(&note_edit("three", "owner")).expect("the owner's third edit is queued");
+    owner.tick(2_100).expect("the owner journals its third edit");
+
+    let (_, tail) = sink.state();
+    let changes = follow.take(&tail).expect("the reader decodes the owner's new lines");
+    assert_eq!(changes.len(), 2, "only the lines past the reader's cursor");
+    let mut edits = Vec::new();
+    for change in &changes {
+        if let Some(edit) = reader.follow(change).expect("the reader applies the owner's change") {
+            edits.push(edit);
+        }
+    }
+    assert_eq!(edits.len(), 2, "each followed change is the window edit that shows it");
+    assert_eq!(reader.view().annotations.len(), 3, "the reader follows without reopening");
+    assert_eq!(follow.version(), 3, "the cursor stands at the owner's last line");
+
+    // A poll that repeats the same lines applies nothing twice.
+    assert!(follow.take(&tail).expect("a repeated poll is quiet").is_empty());
+    assert_eq!(reader.view().annotations.len(), 3);
+
+    // A line that skips a version is refused: the shell reloads rather than applying out of order.
+    let skipped = crate::store::JournalRecord {
+        version: follow.version() + 2,
+        actor: "owner".to_owned(),
+        body: note("four", "skipped", "owner").to_value(),
+        ms: 9_000,
+    };
+    let skipped = serde_json::to_vec(&skipped).expect("the crafted line writes");
+    assert!(matches!(follow.take(&[skipped]), Err(AdapterError::Invalid(_))), "a gap is refused");
+
+    // The reader is still a reader: following never makes it a writer.
+    assert!(matches!(reader.submit(&note_edit("mine", "tab-2")), Err(AdapterError::ReadOnly)));
+}
+
 /// The shell's half in these tests: a sink that keeps the snapshot and the lines after it, as a
 /// browser store would (`store` replaces both, `append` adds one).
 #[derive(Clone, Default)]
@@ -3392,7 +3461,7 @@ impl RecordingSink {
 }
 
 impl crate::bridge::SnapshotSink for RecordingSink {
-    fn store(&mut self, snapshot: &[u8]) {
+    fn store(&mut self, _version: u64, snapshot: &[u8]) {
         let mut state = self.state.lock().expect("the recording sink's lock");
         state.snapshot = Some(snapshot.to_vec());
         state.tail.clear();

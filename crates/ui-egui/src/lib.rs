@@ -890,6 +890,11 @@ pub struct PdfCraftApp {
     /// page without `?page-room=` has none, so the single-user app is unchanged.
     #[cfg(feature = "collab")]
     pub(crate) page_room_pending: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
+    /// The owner's journal a reader tab's poll fills, from the moment the shell hands it over
+    /// until the page room it belongs to attaches to a document (increment 1.37). A writer tab and
+    /// a page without `?page-room=` have none.
+    #[cfg(feature = "collab")]
+    pub(crate) page_relay_pending: Option<pdfcraft_collab_adapter::RelayFeed>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.

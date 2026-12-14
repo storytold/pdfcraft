@@ -11,12 +11,14 @@
 //!   room     "snapshot" → the adapter's portable snapshot at some version
 //!   journal  <version>  → one JournalRecord line, exactly as `Store::journal_wire_after` writes it
 //!   meta     "owner"    → "<token>:<milliseconds>" of the tab that may write the room
+//!   meta     "version"  → the version the stored snapshot stands at
 //! ```
 //!
 //! The adapter decides when the snapshot is due ([`RoomPersistence`]); this module only writes
 //! what it is handed: `store` replaces the snapshot and drops the lines it now contains, `append`
 //! adds one line. A reload reads the snapshot and the lines, and the room opens from
-//! `Store::from_snapshot_with_tail`.
+//! `Store::from_snapshot_with_tail`. The `version` marker is the cheap cursor a reader tab checks
+//! before it reads the lines: a snapshot ahead of it means the owner compacted past it.
 //!
 //! The owner record is the tab lease: a readwrite transaction on `meta` both reads and conditionally
 //! writes it, so two tabs opening the same `?page-room=` cannot both claim it — IndexedDB
@@ -46,6 +48,8 @@ const JOURNAL: &str = "journal";
 const META: &str = "meta";
 /// The one key the lease store holds.
 const OWNER: &str = "owner";
+/// The key the stored snapshot's version is kept under, for a reader tab's cursor.
+const VERSION_KEY: &str = "version";
 /// The second schema: `journal` and `meta` join the 1.35 `room` store.
 const VERSION: u32 = 2;
 /// How long a writer's lease holds after its last write. A closed tab stops writing, and the next
@@ -55,6 +59,13 @@ const LEASE_MS: f64 = 15_000.0;
 /// What the room's browser store held: the last snapshot and the journal lines after it.
 pub struct Stored {
     pub snapshot: Option<Vec<u8>>,
+    pub tail: Vec<Vec<u8>>,
+}
+
+/// What a reader tab reads from the store on each poll: the version the snapshot stands at and the
+/// journal lines after it. A snapshot ahead of the reader's cursor means it missed a compaction.
+pub struct Relayed {
+    pub snapshot: u64,
     pub tail: Vec<Vec<u8>>,
 }
 
@@ -122,20 +133,38 @@ impl BrowserStore {
 
     /// Write the room's next snapshot and drop the journal lines it now contains. The page does
     /// not wait for it: the store is a cache of the room's state, and a write the browser refuses
-    /// costs the next reload, not the edit.
-    pub fn save_snapshot(&self, snapshot: &[u8]) {
+    /// costs the next reload, not the edit. `version` is the state the snapshot holds; a reader
+    /// tab checks it before it reads lines, so a compaction past its cursor is noticed.
+    pub fn save_snapshot(&self, version: u64, snapshot: &[u8]) {
         let written = self.transaction(&[ROOM, JOURNAL, META], IdbTransactionMode::Readwrite).and_then(|transaction| {
             let room = transaction.object_store(ROOM).map_err(describe)?;
             let journal = transaction.object_store(JOURNAL).map_err(describe)?;
             let meta = transaction.object_store(META).map_err(describe)?;
             room.put_with_key(&js_sys::Uint8Array::from(snapshot), &JsValue::from_str(SNAPSHOT)).map_err(describe)?;
             journal.clear().map_err(describe)?;
+            meta.put_with_key(&JsValue::from_f64(version as f64), &JsValue::from_str(VERSION_KEY)).map_err(describe)?;
             write_lease(&meta, &self.token)?;
             Ok(())
         });
         if let Err(error) = written {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's browser store did not take the snapshot: {error}").into());
         }
+    }
+
+    /// The snapshot's version and the journal lines after it, in one readonly transaction, for a
+    /// reader tab's poll. Only the small values are read: the snapshot's base never travels just to
+    /// learn its version.
+    pub async fn relay(&self) -> Result<Relayed, String> {
+        let transaction = self.transaction(&[META, JOURNAL], IdbTransactionMode::Readonly)?;
+        let meta = transaction.object_store(META).map_err(describe)?;
+        let journal = transaction.object_store(JOURNAL).map_err(describe)?;
+        let version = meta.get(&JsValue::from_str(VERSION_KEY)).map_err(describe)?;
+        let tail = journal.get_all().map_err(describe)?;
+        let version = JsFuture::from(await_request(&version)).await.map_err(describe)?;
+        let tail = JsFuture::from(await_request(&tail)).await.map_err(describe)?;
+        let snapshot = version.as_f64().map_or(0, |value| value.max(0.0) as u64);
+        let tail = js_sys::Array::from(&tail).iter().map(|value| js_sys::Uint8Array::new(&value).to_vec()).collect();
+        Ok(Relayed { snapshot, tail })
     }
 
     /// Append one journal line after the snapshot, keyed by its version so a repeated write of the

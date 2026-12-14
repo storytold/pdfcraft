@@ -201,6 +201,11 @@ pub struct DocView {
     /// through it first. `None` for a single-user document and for the desktop's socket room.
     #[cfg(feature = "collab")]
     pub(crate) page: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
+    /// The owner's journal a reader tab's poll fills (increment 1.37): `room_tick` applies each
+    /// queued change to this document through the page room's follow, so a second tab on the same
+    /// `?page-room=` shows the owner's edits without a reload. `None` for the writer tab.
+    #[cfg(feature = "collab")]
+    pub(crate) relay: Option<pdfcraft_collab_adapter::RelayFeed>,
     /// The page's client of a room somebody else hosts (increment 1.32): the joined
     /// [`pdfcraft_collab_adapter::ClientRoom`] the web shell attached. `room_tick` ticks it, a
     /// peer's `Applied` change becomes the window edit that shows it, and File › Save is the
@@ -775,6 +780,20 @@ impl DocView {
         self.page.as_ref()
     }
 
+    /// Attach the owner's journal feed a reader tab's poll fills (increment 1.37): `room_tick`
+    /// applies each queued change through the page room's follow, so this document follows the
+    /// tab that owns the room without reopening. A writer tab never attaches one.
+    #[cfg(feature = "collab")]
+    pub fn attach_page_relay(&mut self, relay: pdfcraft_collab_adapter::RelayFeed) {
+        self.relay = Some(relay);
+    }
+
+    /// The journal feed this view follows, when it is a reader tab.
+    #[cfg(feature = "collab")]
+    pub fn page_relay(&self) -> Option<&pdfcraft_collab_adapter::RelayFeed> {
+        self.relay.as_ref()
+    }
+
     /// Attach the page's client of a room somebody else hosts (increment 1.32): the web shell
     /// hands the joined client, `room_tick` ticks it, a peer's change becomes the window edit that
     /// shows it, and File › Save is the room's commit. The participants row shows the role the
@@ -854,6 +873,8 @@ impl DocView {
             hosted: None,
             #[cfg(feature = "collab")]
             page: None,
+            #[cfg(feature = "collab")]
+            relay: None,
             #[cfg(feature = "collab")]
             client: None,
             replica_ticks: 0,

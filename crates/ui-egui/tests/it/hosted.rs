@@ -553,7 +553,7 @@ fn a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window() {
     let room =
         RoomLoop::open_with(Box::new(cabinet.clone()) as Box<dyn Cabinet>, "file-1", Store::in_memory(), Some(seed)).expect("the page's room opens");
     let mut bridge = BridgeRoom::new(room);
-    let sink: Box<dyn SnapshotSink> = Box::new(move |snapshot: &[u8]| {
+    let sink: Box<dyn SnapshotSink> = Box::new(move |_version: u64, snapshot: &[u8]| {
         *recorded.lock().expect("the shell's store") = Some(snapshot.to_vec());
     });
     bridge.set_snapshot_sink(sink);
@@ -572,7 +572,7 @@ fn a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window() {
     let store = Store::from_snapshot(&snapshot).expect("the snapshot restores");
     let room = RoomLoop::open_with(Box::new(cabinet) as Box<dyn Cabinet>, "file-1", store, None).expect("the room reopens from the store");
     let mut bridge = BridgeRoom::new(room);
-    bridge.set_snapshot_sink(Box::new(|_: &[u8]| {}));
+    bridge.set_snapshot_sink(Box::new(|_: u64, _: &[u8]| {}));
     let replica = PageReplica::new(bridge, "file-1", "page").expect("the reloaded page binds");
     let room_bytes = replica.base().expect("the room's document saves");
     assert_eq!(replica.version(), 1, "the reload continued the room's version");
@@ -592,4 +592,113 @@ fn a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window() {
         1,
         "the reloaded document carries the room's note"
     );
+}
+
+// ── increment 1.37: a reader tab follows the owner's journal ───────────────
+
+/// The owner tab and a reader tab on the same browser store: the reader opens at the owner's
+/// state, then the owner's next changes arrive as appended journal lines. The shell's poll decodes
+/// them and the window applies each one through the page room's follow, so the reader's document
+/// grows without reopening while its own writes stay refused.
+#[test]
+fn a_reader_tab_follows_the_owner_journal_without_reopening() {
+    use pdfcraft_collab_adapter::replica::Replica;
+    use pdfcraft_collab_adapter::{BridgeRoom, Cabinet, JournalFollow, PageReplica, RelayFeed, RoomLoop, Seed, SnapshotSink, Store};
+
+    /// The owner's browser store: the snapshot and the lines after it, as IndexedDB keeps them.
+    #[derive(Clone, Default)]
+    struct Sink {
+        state: Arc<std::sync::Mutex<Journal>>,
+    }
+
+    #[derive(Default, Clone)]
+    struct Journal {
+        snapshot: Option<Vec<u8>>,
+        tail: Vec<Vec<u8>>,
+    }
+
+    impl Sink {
+        fn state(&self) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
+            let state = self.state.lock().expect("the owner's store");
+            (state.snapshot.clone(), state.tail.clone())
+        }
+    }
+
+    impl SnapshotSink for Sink {
+        fn store(&mut self, _version: u64, snapshot: &[u8]) {
+            let mut state = self.state.lock().expect("the owner's store");
+            state.snapshot = Some(snapshot.to_vec());
+            state.tail.clear();
+        }
+
+        fn append(&mut self, _version: u64, record: &[u8]) {
+            self.state.lock().expect("the owner's store").tail.push(record.to_vec());
+        }
+
+        fn incremental(&self) -> bool {
+            true
+        }
+    }
+
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let seed = Seed { bytes: bytes.clone(), etag: None, cabinet_version: None };
+    let sink = Sink::default();
+    let room = RoomLoop::open_with(Box::new(PageCabinet::default()) as Box<dyn Cabinet>, "file-1", Store::in_memory(), Some(seed))
+        .expect("the owner's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut owner = PageReplica::new(bridge, "file-1", "owner").expect("the owner's window binds");
+    owner.tick(1_000).expect("the seed is stored");
+    owner.submit(&note_edit("one", "owner")).expect("the owner's first edit is queued");
+    owner.tick(1_100).expect("the owner journals its first edit");
+
+    // The reader tab opens the same store, at the owner's version, and a page-room window shows it.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.clone().expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let reader = PageReplica::reader(
+        BridgeRoom::new(
+            RoomLoop::open_with(Box::new(PageCabinet::default()) as Box<dyn Cabinet>, "file-1", store, None).expect("the reader's room opens"),
+        ),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the reader binds");
+    let mut follow = JournalFollow::after(reader.version());
+    let room_bytes = reader.base().expect("the reader's document saves");
+    let feed = RelayFeed::new();
+    let shell_feed = feed.clone();
+
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "page.pdf", None, room_bytes.clone()).expect("the reader's document opens");
+        app.attach_page_room(reader);
+        app.attach_page_relay(shell_feed);
+        app
+    });
+    h.run_steps(3);
+    let id = h.state().views[0].id;
+    assert!(h.state().views[0].page_relay().is_some(), "the reader tab follows the owner's journal");
+    assert_eq!(h.state().session.get(id).expect("the reader's document").info.annotations.len(), 1, "the reader opens at the owner's state");
+
+    // The owner edits twice; the shell's poll reads the lines and queues the changes.
+    owner.submit(&note_edit("two", "owner")).expect("the owner's second edit is queued");
+    owner.tick(2_000).expect("the owner journals its second edit");
+    owner.submit(&note_edit("three", "owner")).expect("the owner's third edit is queued");
+    owner.tick(2_100).expect("the owner journals its third edit");
+    let (_, tail) = sink.state();
+    let changes = follow.take(&tail).expect("the shell decodes the owner's lines");
+    assert_eq!(changes.len(), 2, "two new lines after the reader's cursor");
+    feed.push_changes(changes);
+
+    // The next frame applies each followed change to the reader's window.
+    h.run_steps(2);
+    assert_eq!(
+        h.state().session.get(id).expect("the reader's document").info.annotations.len(),
+        3,
+        "the owner's later changes reach the reader without reopening"
+    );
+    // The reader's window still refuses its own writes.
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().apply_edit(&ctx, note_edit("mine", "tab-2")), "a reader tab does not write the room");
 }

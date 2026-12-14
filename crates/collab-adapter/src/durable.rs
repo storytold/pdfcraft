@@ -32,8 +32,10 @@ pub enum Persist {
     Unchanged,
     /// The journal records after the snapshot, oldest first, each ready to be written as one line.
     Append(Vec<(u64, Vec<u8>)>),
-    /// The whole room as one snapshot; the records appended before it are inside it now.
-    Compact(Vec<u8>),
+    /// The version the snapshot stands at, then the whole room as one snapshot; the records
+    /// appended before it are inside it now. The version travels with it, so a shell keeps a cheap
+    /// marker for a reader tab instead of parsing a base it never applies.
+    Compact(u64, Vec<u8>),
 }
 
 /// The position a shell's store has reached: the snapshot it holds and the journal records after
@@ -107,11 +109,12 @@ impl RoomPersistence {
 
     fn compact(&mut self, store: &Store) -> Result<Persist, AdapterError> {
         let snapshot = store.snapshot()?;
+        let version = store.journal_version()?;
         self.base = Some(store.base_state());
-        self.last_version = store.journal_version()?;
+        self.last_version = version;
         self.since_compact = 0;
         self.generation = Some(store.generation());
-        Ok(Persist::Compact(snapshot))
+        Ok(Persist::Compact(version, snapshot))
     }
 
     /// The cadence this shell writes at, for a shell that reports its own scheduling.
