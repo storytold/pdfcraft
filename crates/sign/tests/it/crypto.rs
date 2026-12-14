@@ -372,6 +372,48 @@ fn signed_ocsp(key: &pdfcraft_sign::PrivateKey, responder_id: &[u8], certs: Opti
     der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&basic_type, &der::octets(&basic)]))])
 }
 
+/// A self-issued CRL from `issuer` whose single revocation entry carries `reason` as its
+/// `reasonCode` (RFC 5280 §5.3.1) when given.
+fn crl_with_reason(issuer: &pkcs12::DigitalId, entry: Option<(&[u8], Time, u8)>, this: Time, next: Time) -> Vec<u8> {
+    let alg = issuer.key.signature_algorithm(DigestAlg::Sha256);
+    let mut tbs = vec![der::int(1), alg.clone(), issuer.certificate.subject.raw.clone(), this.encode(), next.encode()];
+    if let Some((serial, at, reason)) = entry {
+        // `crlEntryExtensions [1]` holds the Extensions' own contents: the Extension
+        // itself (the `critical` BOOLEAN defaults to FALSE and is omitted).
+        let reason_code = der::seq(&[&der::oid("1.3.6.1.5.5.7.48.2"), &der::octets(&der::tlv(tag::ENUMERATED, &[reason]))]);
+        let entry = der::seq(&[&der::uint(serial), &at.encode(), &der::tlv(tag::ctx(1), &reason_code)]);
+        tbs.push(der::seq(&[&entry]));
+    }
+    let refs: Vec<&[u8]> = tbs.iter().map(Vec::as_slice).collect();
+    let tbs = der::seq(&refs);
+    let sig = issuer.key.sign(DigestAlg::Sha256, &tbs).unwrap();
+    der::seq(&[&tbs, &alg, &der::bit_string(&sig)])
+}
+
+/// A self-issued OCSP response from `issuer` answering for its own serial, where a revoked
+/// status may carry a `revocationReason` (RFC 6960 §4.1.2).
+fn ocsp_with_reason(issuer: &pkcs12::DigitalId, at: Time, reason: Option<u8>, this: Time, next: Time) -> Vec<u8> {
+    let cert_id = der::seq(&[
+        &DigestAlg::Sha1.algorithm(),
+        &der::octets(&DigestAlg::Sha1.digest(&[&issuer.certificate.issuer.raw])),
+        &der::octets(&DigestAlg::Sha1.digest(&[&issuer.certificate.public_key.key_bits()])),
+        &der::uint(&issuer.certificate.serial),
+    ]);
+    // The `RevokedInfo`'s own contents: [Time, [1] EXPLICIT CRLReason?].
+    let info = match reason {
+        Some(reason) => {
+            let mut b = at.encode();
+            b.extend_from_slice(&der::tlv(tag::ctx(1), &der::tlv(tag::ENUMERATED, &[reason])));
+            b
+        }
+        None => at.encode(),
+    };
+    let status = der::tlv(tag::ctx(1), &info);
+    let single = der::seq(&[&cert_id, &status, &this.encode(), &der::tlv(tag::ctx(0), &next.encode())]);
+    let responder_id = der::tlv(tag::ctx(1), &issuer.certificate.subject.raw);
+    signed_ocsp(&issuer.key, &responder_id, None, &single, this)
+}
+
 fn mid_june() -> Time {
     Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 }
 }
@@ -407,6 +449,27 @@ fn crls_verify_and_report_revocation() {
         CertificateList::parse(&crl(&id, None, this, next)).unwrap().check(&other.certificate, &other.certificate, at),
         RevocationStatus::Unknown
     );
+}
+
+/// Issue #8298: an in-window CRL entry whose `reasonCode` is `removeFromCRL`
+/// (RFC 5280 §5.3.1) was taken off the base CRL, for example because a hold was
+/// lifted: without base and delta CRL processing that is not a revocation.
+#[test]
+fn an_in_window_remove_from_crl_entry_is_not_a_revocation() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let (this, next) = (mid_june(), Time { year: 2026, month: 7, day: 15, hour: 12, minute: 0, second: 0 });
+    let issuer = &id.certificate;
+    let at = mid_june();
+    let revoked_at = Time { year: 2026, month: 6, day: 1, hour: 8, minute: 0, second: 0 };
+    // reasonCode 8 (removeFromCRL): not a revocation.
+    let removed = CertificateList::parse(&crl_with_reason(&id, Some((&issuer.serial, revoked_at, 8)), this, next)).unwrap();
+    assert_eq!(removed.check(issuer, issuer, at), RevocationStatus::Unknown);
+    // A real reason (1, keyCompromise) still revokes.
+    let revoked = CertificateList::parse(&crl_with_reason(&id, Some((&issuer.serial, revoked_at, 1)), this, next)).unwrap();
+    assert_eq!(revoked.check(issuer, issuer, at), RevocationStatus::Revoked { at: revoked_at });
+    // No reason at all still revokes.
+    let plain = CertificateList::parse(&crl(&id, Some((&issuer.serial, revoked_at)), this, next)).unwrap();
+    assert_eq!(plain.check(issuer, issuer, at), RevocationStatus::Revoked { at: revoked_at });
 }
 
 /// Issue #159: `.p12` files that aren't clean DER still open — trailing
@@ -475,6 +538,27 @@ fn ocsp_responses_verify_and_match_the_certificate() {
     // responseStatus is an ENUMERATED (RFC 6960); an INTEGER is not one.
     let error = der::seq(&[&der::int(6)]);
     assert!(OcspResponse::parse(&error).is_err());
+}
+
+/// Issue #8298: a `revocationReason` of `removeFromCRL` (RFC 5280 §5.3.1) in a revoked
+/// OCSP status was taken off the base CRL, for example because a hold was lifted: without
+/// base and delta CRL processing that is not a revocation.
+#[test]
+fn an_ocsp_remove_from_crl_reason_is_not_a_revocation() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let (this, next) = (mid_june(), Time { year: 2026, month: 7, day: 15, hour: 12, minute: 0, second: 0 });
+    let issuer = &id.certificate;
+    let at = mid_june();
+    let revoked_at = Time { year: 2026, month: 6, day: 2, hour: 9, minute: 0, second: 0 };
+    // revocationReason 8 (removeFromCRL): not a revocation.
+    let removed = OcspResponse::parse(&ocsp_with_reason(&id, revoked_at, Some(8), this, next)).unwrap();
+    assert_eq!(removed.check(issuer, issuer, at), RevocationStatus::Unknown);
+    // A real reason (1, keyCompromise) still revokes.
+    let revoked = OcspResponse::parse(&ocsp_with_reason(&id, revoked_at, Some(1), this, next)).unwrap();
+    assert_eq!(revoked.check(issuer, issuer, at), RevocationStatus::Revoked { at: revoked_at });
+    // No reason at all still revokes.
+    let plain = OcspResponse::parse(&ocsp(&id, RevocationStatus::Revoked { at: revoked_at }, this, next)).unwrap();
+    assert_eq!(plain.check(issuer, issuer, at), RevocationStatus::Revoked { at: revoked_at });
 }
 
 /// An embedded responder certificate answers for an issuer only when the issuer signed it for
