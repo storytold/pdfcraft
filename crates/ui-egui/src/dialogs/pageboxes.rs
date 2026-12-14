@@ -72,9 +72,13 @@ pub struct BoxesDraft {
 
 /// Where a crop rectangle was drawn: the dialog it opens is for that page of that document as it was then. Its margins
 /// are measured on that page, so another document coming forward, or any edit to this one (pages moved, deleted or
-/// inserted, the page's boxes changed), closes the dialog: OK never crops a different page to them.
+/// inserted, the page's boxes changed), closes the dialog: OK never crops a different page to them. Its Selected pages
+/// are the thumbnails selected in the view it was drawn in, so another view coming forward, even one of the same
+/// document in a split, closes it too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrawnCrop {
+    /// The view (index into the app's views) the rectangle was drawn in.
+    pub view: usize,
     pub doc: DocId,
     /// The page (0-based) the rectangle was drawn on.
     pub page: usize,
@@ -324,24 +328,27 @@ impl PdfCraftApp {
         self.show_page_boxes(ctx, id, current);
     }
 
-    /// Opens Set Page Boxes on a rectangle drawn with the Crop tool on `page` of `doc` (`rect` in that page's user
+    /// Opens Set Page Boxes on a rectangle drawn with the Crop tool on `page` in view `view` (`rect` in that page's user
     /// space): the crop box of that page, with the margins the rectangle makes, to adjust before OK crops it (#5695).
-    /// The dialog is for that page of that document as it is now; [`page_boxes_pass`](Self::page_boxes_pass) closes it
-    /// once either changes. Nothing opens when the page is not there.
-    pub(crate) fn open_page_boxes_for_rect(&mut self, ctx: &egui::Context, doc: DocId, page: usize, rect: [f64; 4]) {
+    /// The dialog is for that page of that view's document as it is now, and its Selected pages are that view's;
+    /// [`page_boxes_pass`](Self::page_boxes_pass) closes it once any of them changes. Nothing opens when the page is
+    /// not there.
+    pub(crate) fn open_page_boxes_for_rect(&mut self, ctx: &egui::Context, view: usize, page: usize, rect: [f64; 4]) {
+        let Some(v) = self.views.get(view) else { return };
+        let (doc, selected) = (v.id, v.selected.items.clone());
         let Some(d) = self.session.get(doc) else { return };
         let Some(media) = d.page_boxes().get(page).map(|b| b[0]) else { return };
         let (user_unit, generation) = (d.page_user_unit(page), d.edit_generation());
         let units = self.units;
-        let selected = self.views.iter().find(|v| v.id == doc).map(|v| v.selected.items.clone()).unwrap_or_default();
         self.boxes_draft.seed_crop_rect(page, media, rect, user_unit, units, &selected);
-        self.boxes_draft.drawn = Some(DrawnCrop { doc, page, generation });
+        self.boxes_draft.drawn = Some(DrawnCrop { view, doc, page, generation });
         self.show_page_boxes(ctx, doc, page);
     }
 
-    /// Whether a crop rectangle's dialog still has its page: its document is the active one and unedited since.
+    /// Whether a crop rectangle's dialog still has its page: the view it was drawn in is the active one, still on its
+    /// document, and that document is unedited since.
     fn drawn_crop_holds(&self, drawn: DrawnCrop) -> bool {
-        self.active_ids().map(|(_, id)| id) == Some(drawn.doc)
+        self.active_ids() == Some((drawn.view, drawn.doc))
             && self.session.get(drawn.doc).is_some_and(|d| d.edit_generation() == drawn.generation && drawn.page < d.info.pages.len())
     }
 
