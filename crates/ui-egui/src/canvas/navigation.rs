@@ -20,6 +20,14 @@ fn displayed(p: &pdfcraft_render::PageInfo, rotation: u16) -> (f32, f32) {
     if rotation % 180 == 90 { (p.height, p.width) } else { (p.width, p.height) }
 }
 
+/// Aligns a companion place list to a public `back`/`forward` stack after external mutation.
+fn align_places(stack: &[usize], places: &mut Vec<Option<GoTo>>) {
+    if places.len() != stack.len() {
+        places.clear();
+        places.resize(stack.len(), None);
+    }
+}
+
 impl DocView {
     /// Where a bookmark made now should go: the page and the `/XYZ` position `[left, top]` in user
     /// space. With text selected it is the corner of the selection that shows at its top-left
@@ -87,15 +95,54 @@ impl DocView {
         Some((*page, at))
     }
 
-    /// Records `from` as the place the reader leaves, for Previous view / Next view.
-    fn remember_place(&mut self, from: usize) {
-        if self.back.last() != Some(&from) {
-            self.back.push(from);
-            if self.back.len() > 200 {
-                self.back.remove(0);
+    /// Captures the reader's current place on `page` for Previous view / Next view (#6848).
+    ///
+    /// Preserves any pending [`GoTo`] targeting `page` (so unrendered `/XYZ`, `/FitR`, or `reveal_rect`
+    /// jumps keep their exact destination across view-history hops even if zoom changes), otherwise
+    /// computes the signed `GoTo::Top` scroll fraction from the last laid-out placement without
+    /// clamping finite values outside `-1..=1`.
+    fn current_history_place(&self, page: usize) -> GoTo {
+        if let Some(gt) = self.view.go_to
+            && gt.page() == page
+        {
+            return match gt {
+                GoTo::Top { page, fraction } => GoTo::Top { page, fraction: if fraction.is_finite() { fraction } else { 0.0 } },
+                other => other,
+            };
+        }
+        if self.viewport.is_positive()
+            && let Some(placed) = self.session.placed.iter().find(|p| p.page == page)
+        {
+            let band_h = placed.band.1 - placed.band.0;
+            let (start, h) = if band_h > 0.0 { (placed.rect.top() + placed.band.0, band_h) } else { (placed.rect.top(), placed.rect.height()) };
+            if h > 0.0 {
+                let gap = self.spacing.as_ref().map_or(0.0, |s| s.gap as f32);
+                let frac = f64::from(self.viewport.top() + gap - start) / f64::from(h);
+                if frac.is_finite() {
+                    return GoTo::Top { page, fraction: frac };
+                }
             }
         }
+        GoTo::Top { page, fraction: 0.0 }
+    }
+
+    /// Records `from` as the place the reader leaves, for Previous view / Next view.
+    fn remember_place(&mut self, from: usize) {
+        let place = self.current_history_place(from);
+        align_places(&self.back, &mut self.back_places);
+        if self.back.last() != Some(&from) {
+            self.back.push(from);
+            self.back_places.push(Some(place));
+            let excess = self.back.len().saturating_sub(200);
+            if excess > 0 {
+                self.back.drain(..excess);
+                self.back_places.drain(..excess);
+            }
+        } else if let Some(last) = self.back_places.last_mut() {
+            *last = Some(place);
+        }
         self.forward.clear();
+        self.forward_places.clear();
     }
 
     pub fn go_to_page(&mut self, page: usize) {
@@ -274,11 +321,22 @@ impl DocView {
             return false;
         }
         self.end_find_following();
-        let (from, to) = if forward { (&mut self.forward, &mut self.back) } else { (&mut self.back, &mut self.forward) };
+        let leave = self.current_history_place(self.view.current);
+        let (from, to, from_places, to_places) = if forward {
+            (&mut self.forward, &mut self.back, &mut self.forward_places, &mut self.back_places)
+        } else {
+            (&mut self.back, &mut self.forward, &mut self.back_places, &mut self.forward_places)
+        };
+        align_places(from, from_places);
+        align_places(to, to_places);
         let Some(page) = from.pop() else { return false };
+        let target_place = from_places.pop().flatten();
         to.push(self.view.current);
-        let page = page.min(self.page_count.saturating_sub(1));
-        self.view.go_to(page);
+        to_places.push(Some(leave));
+        let clamped = page.min(self.page_count.saturating_sub(1));
+        let restored = target_place.filter(|g| g.page() == clamped).unwrap_or(GoTo::Top { page: clamped, fraction: 0.0 });
+        self.view.current = clamped;
+        self.view.go_to = Some(restored);
         true
     }
 }
