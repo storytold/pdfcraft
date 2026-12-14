@@ -7217,3 +7217,31 @@ Drift `origin/main` is 0 behind on this head; the `83724dbd` pin and `.github` a
 Next: a reader tab claims the store lease when the writer's tab goes away (1.36 takes a lease over
 only when a tab opens), and the pin drops to the `craft-libs#8139`/`#8201` merge commit when they
 land (both OPEN).
+
+## Increment 1.40: the room's lease passes to the tab still open (2026-12-14)
+
+A reader tab no longer stays one for good. The store's owner record is now a claim both halves of the
+tab keep asking about: `crates/collab-adapter/src/lease.rs` holds the policy — a record
+`<token>:<milliseconds>`, `free` for no record, this tab's own (a reloaded owner is still the owner)
+or one nobody touched for `LEASE_MS` (90 s), and `claim` answering the record to write or `None`.
+`apps/pdfcraft-web/src/store.rs` keeps the token in the tab's session storage, so a reload no longer
+costs the owner its room; `save_snapshot`/`append` read the record in their own transaction and write
+only while it is free, so a tab that lost the room writes nothing and reopens as a reader.
+`page_room.rs` adds `watch_lease` (5 s): the writer refreshes its record, the reader takes the room
+once it has stood untouched past the lease, and a tab whose answer differs from its half reloads into
+the other half.
+
+Tests: adapter 138/138 (`a_lease_holds_the_room_for_one_live_tab_and_frees_it_when_that_tab_goes`,
+`a_reader_tab_takes_the_room_when_the_writer_leaves`: two owner lines followed, the lease stale, the
+reader becomes the room's writer on the same store, its edit is version 3 with no line repeated and
+none skipped, and the old owner's record is refused), `pdfcraft-web` native 10/10 and ui-egui `it`
+1749/1749 (9 ignored, `--features collab`) unchanged. Gate on `agents` (gate env,
+`CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean, clippy adapter and wasm32
+`pdfcraft-web --features collab` `-D warnings`, layers 41 OK; the ui-egui lib run keeps the known
+LibreOffice `open_worker` env red (`pdfcraft-host-gate-env-20261211`), not this change.
+
+Limits: a takeover costs a reload (scroll and undo history only; the room's state is the store's);
+the lease outlasts a hidden tab's coalesced timers, so a closed tab's room passes after that silence;
+a browser without session storage gives a token per page load, and a duplicated tab shares it.
+Drift `origin/main` is 0 behind on this head; the `83724dbd` pin and `.github` are untouched.
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
