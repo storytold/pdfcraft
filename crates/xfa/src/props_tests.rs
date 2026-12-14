@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::model::{Node, Prop};
-use crate::parse::{MAX_OBJECT_PROP_BYTES, MAX_OBJECT_PROPS, PROPS_CUT_WARNING};
+use crate::parse::{MAX_OBJECT_EVENTS, MAX_OBJECT_PROP_BYTES, MAX_OBJECT_PROPS, PROPS_CUT_WARNING};
 use crate::{Overrides, form_tree, parse};
 
 fn template(body: &str) -> String {
@@ -43,9 +43,9 @@ fn a_fields_property_elements_are_kept_for_scripts() {
     let mut props = (*f.common.props).clone();
     assert!(props.attrs.contains(&("w".into(), "2in".into())) && props.attrs.contains(&("access".into(), "readOnly".into())), "{props:?}");
     let tags: Vec<&str> = props.elements.iter().map(|p| p.tag.as_str()).collect();
-    // Not events. The caption is read whole (its label's text), the object's own value only
+    // Events last. The caption is read whole (its label's text), the object's own value only
     // as its content element's tag.
-    assert_eq!(tags, ["ui", "border", "caption", "validate", "assist", "format", "value", "keep"]);
+    assert_eq!(tags, ["ui", "border", "caption", "validate", "assist", "format", "value", "keep", "event"]);
     let caption = props.elements.remove(2);
     assert_eq!(caption.children[0].children[0].text.as_deref(), Some("Label"));
     let ui = &props.elements[0];
@@ -54,9 +54,12 @@ fn a_fields_property_elements_are_kept_for_scripts() {
     assert_eq!(ui.children[0].children[0].children[0].children[0].attrs, [("value".to_string(), "9,9,9".to_string())]);
     let validate = &props.elements[2];
     assert_eq!(validate.children[0].children[0].text.as_deref(), Some("Required"));
-    // A validation's script is kept (forms check whether there is one); event scripts are not.
+    // A validation's script is kept (forms check whether there is one), and so is an event's
+    // (scripts read it, and `execEvent` runs it).
     assert_eq!((validate.children[1].tag.as_str(), validate.children[1].text.as_deref()), ("script", Some("true")));
-    assert!(props.elements.iter().all(|p| p.tag != "event"));
+    let event = props.elements.last().expect("the event");
+    assert_eq!(event.attrs, [("activity".to_string(), "click".to_string())]);
+    assert_eq!((event.children[0].tag.as_str(), event.children[0].text.as_deref()), ("script", Some("1")));
     assert_eq!(props.elements[3].children[0].text.as_deref(), Some("Tip"));
     assert_eq!(props.elements[4].children[0].text.as_deref(), Some("num{z9}"));
     // The value's content element, not its data.
@@ -116,6 +119,30 @@ fn hostile_property_trees_are_cut_to_the_limits() {
         assert!(total <= MAX_OBJECT_PROP_BYTES, "{total}");
         assert!(flat.iter().all(|p| p.attrs.len() <= 64) && props.attrs.len() <= 64);
     }
+}
+
+/// A hostile template's handlers: thousands of events, each with a script and attributes. At
+/// most [`MAX_OBJECT_EVENTS`] are kept, on their own budget, so the appearance properties before
+/// them are all kept, and a warning says once that the rest were left out.
+#[test]
+fn an_objects_events_are_kept_on_their_own_budget() {
+    let attrs: String = (0..40).map(|i| format!(" a{i}=\"{i}\"")).collect();
+    let events = format!("<event activity=\"click\"{attrs}><script contentType=\"application/x-javascript\">this.rawValue = 1;</script></event>")
+        .repeat(5_000);
+    let body = format!("<field name=\"f\"><border><edge/><edge/><edge/><edge/></border><font typeface=\"Arial\"/>{events}</field>");
+    let (f, warnings) = first_field(&template(&body));
+    assert_eq!(warnings.iter().filter(|w| *w == PROPS_CUT_WARNING).count(), 1, "once: {warnings:?}");
+    let props = &f.common.props;
+    let tags: Vec<&str> = props.elements.iter().map(|p| p.tag.as_str()).collect();
+    assert_eq!(tags.get(..2), Some(&["border", "font"][..]), "the properties come first and whole");
+    assert_eq!(props.elements[0].children.len(), 4);
+    let kept = tags.iter().filter(|t| **t == "event").count();
+    assert!(kept > 0 && kept <= MAX_OBJECT_EVENTS, "{kept}");
+    let elements: usize = props.elements.iter().filter(|p| p.tag == "event").map(count).sum();
+    assert!(elements <= MAX_OBJECT_PROPS, "{elements}");
+    // A kept handler is whole: its script's text comes with it.
+    let script = &props.elements[2].children[0];
+    assert_eq!((script.tag.as_str(), script.text.as_deref()), ("script", Some("this.rawValue = 1;")));
 }
 
 /// Every instance of a repeating subform, and every live form built, points at the template's

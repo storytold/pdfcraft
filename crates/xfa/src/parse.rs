@@ -334,6 +334,9 @@ const PROP_TAGS: &[&str] = &[
 /// designer holds about 40 (four edges and corners with their colours, a fill, a font, a widget
 /// with its own border); past this the rest are left out and a warning says so.
 pub const MAX_OBJECT_PROPS: usize = 256;
+/// Most `<event>` elements kept for one object's scripts: as many as the object's handlers are
+/// run for (the parser's event limit).
+pub const MAX_OBJECT_EVENTS: usize = 64;
 /// Most bytes of tags, attribute names, values and text kept for one object's properties: a
 /// designer's field holds well under 2 KiB.
 pub const MAX_OBJECT_PROP_BYTES: usize = 16 << 10;
@@ -420,8 +423,9 @@ fn items_prop(n: XmlNode, b: &mut PropBudget) -> Option<Prop> {
 /// elements with what they hold, within [`MAX_OBJECT_PROPS`] elements,
 /// [`MAX_OBJECT_PROP_BYTES`] of text, [`MAX_PROP_DEPTH`] levels and [`MAX_PROP_ATTRS`]
 /// attributes an element; past them the rest is left out and [`PROPS_CUT_WARNING`] is added
-/// once. Only elements in the object's namespace are properties (XFA 3.3 p. 598); a `script` is
-/// read only in a `validate` or a `calculate`, and only its first (forms read its text, which
+/// once; its `<event>` children follow, on a budget of their own. Only elements in the object's
+/// namespace are properties (XFA 3.3 p. 598); a `script` is read only in a `validate`, a
+/// `calculate` or an `event`, and only its first (forms read its text, which
 /// is not charged to the budget but kept within [`MAX_VALIDATE_SCRIPT_BYTES`]), the first
 /// [`MAX_ITEM_LISTS`] `items` as lists (see [`items_prop`]), `extras` only as the object's own, the XHTML
 /// of `exData` not at all, and of `value` only its content element's tag and attributes (the
@@ -429,9 +433,9 @@ fn items_prop(n: XmlNode, b: &mut PropBudget) -> Option<Prop> {
 fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     /// The property elements under `n`, whose tag is `within` (empty for the object itself):
     /// `extras` in the object and inside one (forms keep named values there), `script` in a
-    /// `validate` or a `calculate` (XFA 3.3 p. 880, p. 641, p. 827).
+    /// `validate`, a `calculate` or an `event` (XFA 3.3 p. 880, p. 641, p. 703, p. 827).
     fn elements<'a>(n: XmlNode<'a>, within: &str) -> impl Iterator<Item = XmlNode<'a>> + use<'a> {
-        let (extras, script) = (within.is_empty() || within == "extras", matches!(within, "validate" | "calculate"));
+        let (extras, script) = (within.is_empty() || within == "extras", matches!(within, "validate" | "calculate" | "event"));
         let ns = n.tag_name().namespace();
         n.children().filter(move |c| {
             c.is_element()
@@ -466,7 +470,7 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
             return Some(p);
         }
         if p.tag == "script" {
-            // A validation's or calculation's script: its text is not charged to the budget, so a long script
+            // A validation's, calculation's or event's script: its text is not charged to the budget, so a long script
             // leaves the other properties their room, but it is kept only within the script
             // engine's own limit on a script, past which it would not run anyway.
             let t = text_of(n);
@@ -538,7 +542,24 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
             None => break,
         }
     }
-    if b.cut && !warnings.iter().any(|w| w == PROPS_CUT_WARNING) {
+    // The object's `<event>` children (XFA 3.3 p. 703: `[0..n]`, each with one of `script`,
+    // `submit`, `execute`, `signData` or `encryptData`), after the properties and on a budget of
+    // their own, so a form's many empty Designer handlers never crowd out the appearance
+    // properties, nor those a handler that `execEvent` runs: scripts reach them by
+    // `#event[*]`, by name (`event__click`) and through `execEvent`.
+    let mut eb = PropBudget { elements: MAX_OBJECT_PROPS, bytes: MAX_OBJECT_PROP_BYTES, cut: false };
+    let events = elements(n, "").filter(|c| c.tag_name().name() == "event");
+    for (k, c) in events.enumerate() {
+        if k >= MAX_OBJECT_EVENTS {
+            eb.cut = true;
+            break;
+        }
+        match prop(c, 1, false, &mut eb) {
+            Some(p) => out.push(p),
+            None => break,
+        }
+    }
+    if (b.cut || eb.cut) && !warnings.iter().any(|w| w == PROPS_CUT_WARNING) {
         warnings.push(PROPS_CUT_WARNING.into());
     }
     Props { attrs, elements: out }
@@ -897,7 +918,7 @@ fn parse_script(s: XmlNode, activity: &str) -> Script {
 /// `<event activity="…"><script>…</script></event>` children.
 fn parse_events(n: XmlNode) -> Vec<Script> {
     let mut scripts = Vec::new();
-    for ev in children(n, "event").take(64) {
+    for ev in children(n, "event").take(MAX_OBJECT_EVENTS) {
         if let Some(s) = child(ev, "script") {
             let activity = ev.attribute("activity").unwrap_or("click");
             // `ready` is two events, told apart by `ref`: layout:ready (`$layout`, once the form

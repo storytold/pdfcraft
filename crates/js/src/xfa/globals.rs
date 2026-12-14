@@ -3,10 +3,10 @@ use std::collections::HashSet;
 use super::host::host;
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
-use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use super::nodes::{node_index, node_object, noop, resolve_from, resolve_som, sink};
 use super::{
-    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
-    printf, printx, s, scand, text,
+    Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, Source, arg, data_object, function, js_string, platform,
+    printd, printf, printx, s, scand, text,
 };
 
 // ── xfa.host, xfa.layout, xfa.event, app, console ───────────────────────────────────────────
@@ -172,10 +172,17 @@ fn zero(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 }
 
 /// `xfa.resolveNode(som)`, or `xfa.resolveNodes(som)` when `many`, resolving from the node the
-/// script runs on.
+/// script runs on when it is called: a handler `execEvent` runs resolves from its own node.
 fn xfa_resolve(ctx: &mut Context, many: bool) -> JsResult<JsValue> {
-    let current = host(ctx)?.borrow().current;
-    resolver(ctx, current, many)
+    fn one(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let current = host(ctx)?.borrow().current;
+        resolve_from(ctx, current, false, args)
+    }
+    fn all(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        let current = host(ctx)?.borrow().current;
+        resolve_from(ctx, current, true, args)
+    }
+    Ok(function(ctx, NativeFunction::from_fn_ptr(if many { all } else { one })).into())
 }
 
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
@@ -328,62 +335,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         }
         out
     };
-    // Names that stay what JavaScript (or this host) means by them: a field called `Date`
-    // is reached as `this.parent.Date` or by resolveNode.
-    const RESERVED: &[&str] = &[
-        "xfa",
-        "event",
-        "app",
-        "console",
-        "util",
-        "this",
-        "__xfa_this",
-        "__xfa_src",
-        "eval",
-        "arguments",
-        "globalThis",
-        "window",
-        "undefined",
-        "NaN",
-        "Infinity",
-        "Object",
-        "Function",
-        "Array",
-        "Number",
-        "String",
-        "Boolean",
-        "Symbol",
-        "Date",
-        "RegExp",
-        "Error",
-        "TypeError",
-        "RangeError",
-        "SyntaxError",
-        "Math",
-        "JSON",
-        "Map",
-        "Set",
-        "WeakMap",
-        "WeakSet",
-        "Promise",
-        "Proxy",
-        "Reflect",
-        "parseInt",
-        "parseFloat",
-        "isNaN",
-        "isFinite",
-        "encodeURIComponent",
-        "decodeURIComponent",
-        "encodeURI",
-        "decodeURI",
-        "escape",
-        "unescape",
-        "BigInt",
-        "ArrayBuffer",
-        "DataView",
-        "Intl",
-    ];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
+    let mut named: HashSet<String> = HashSet::new();
     for scope in scopes {
         let kids: Vec<(usize, String, bool)> = {
             let h = host(ctx)?.borrow();
@@ -406,11 +359,77 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
                 defined.insert(alias);
             }
+            if repeatable {
+                named.insert(format!("_{name}"));
+            }
+            named.insert(name.clone());
             defined.insert(name);
         }
     }
+    // What `execEvent` runs a JavaScript handler with, and the names given above, which a
+    // handler on another node sees only where its own scope has them.
+    let exec = ctx.eval(Source::from_bytes(super::events::EXEC_SOURCE))?;
+    ctx.register_global_property(JsString::from(super::events::EXEC), exec, Attribute::CONFIGURABLE)?;
+    host(ctx)?.borrow_mut().exec.globals = named;
     Ok(())
 }
+
+/// Names that stay what JavaScript (or this host) means by them: a field called `Date` is reached
+/// as `this.parent.Date` or by resolveNode. A handler `execEvent` runs keeps them too.
+pub(super) const RESERVED: &[&str] = &[
+    "xfa",
+    "event",
+    "app",
+    "console",
+    "util",
+    "this",
+    "__xfa_this",
+    "__xfa_src",
+    super::events::EXEC,
+    "eval",
+    "arguments",
+    "globalThis",
+    "window",
+    "undefined",
+    "NaN",
+    "Infinity",
+    "Object",
+    "Function",
+    "Array",
+    "Number",
+    "String",
+    "Boolean",
+    "Symbol",
+    "Date",
+    "RegExp",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "Math",
+    "JSON",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "Promise",
+    "Proxy",
+    "Reflect",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "escape",
+    "unescape",
+    "BigInt",
+    "ArrayBuffer",
+    "DataView",
+    "Intl",
+];
 
 /// A name a script can write bare. JavaScript names take any Unicode letter, and forms name
 /// fields in their own language (`Prénom`); these are the letters the FormCalc lexer accepts.
