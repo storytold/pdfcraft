@@ -629,7 +629,7 @@ impl DockPanels<PanelId> for Panels<'_> {
                 let height = rect.intersect(ui.clip_rect()).intersect(ui.ctx().content_rect()).height().max(0.0);
                 ui.set_max_height(height);
                 crate::hotbar::show_rail(self.app, ui);
-                Some(height)
+                Some(rect.height())
             }
             GroupAt::Show(rect) if panels.contains(&PanelId::Document) => {
                 document_view(self.app, ui, rect);
