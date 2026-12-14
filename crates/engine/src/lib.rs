@@ -111,7 +111,8 @@ pub use pdfcraft_edit::added::{
 pub use pdfcraft_edit::paragraph_align;
 pub use pdfcraft_edit::{
     Added, AddedImage, AddedText, Align as TextAlign, Background, ColourTarget, ColoursConverted, Content as AddedContent, ConvertColours,
-    Family as FontFamily, Hairlines, HairlinesFixed, HeaderFooter, HeaderFooterMark, Ink as TextInk, MarkKind, PrinterMarks, Watermark,
+    Family as FontFamily, Hairlines, HairlinesFixed, HeaderFooter, HeaderFooterMark, Ink as TextInk, InkRenamed, MarkKind, PrinterMarks, SpotRefusal,
+    SpotsConverted, Watermark, ink_rename_refusal, spot_selection_refusal,
 };
 pub use pdfcraft_forms::{
     BorderStyle, CalculatedField, CalculationIssue, CalculationOrder, CheckStyle, Field as FormField, FieldAction, FieldChange, FieldFont,
@@ -178,7 +179,7 @@ use protection::unrestricted;
 pub use protection::{Changes, Printing, Protection, SecuritySummary};
 pub use rename::{RenameError, new_file_name, rename_target};
 pub use session::Session;
-pub use sources::{CombineSource, Combined, combine_source_check, office_to_pdf, source_page_count};
+pub use sources::{CombineSource, Combined, combine_source_check, mark_source_check, office_to_pdf, source_page_count};
 use sources::{open_source, open_source_with};
 #[cfg(test)]
 use test_hooks::{
@@ -214,5 +215,7 @@ pub const MAX_STAMP_LINE: usize = 200;
 mod document_actions_tests;
 #[cfg(test)]
 mod link_javascript_tests;
+#[cfg(test)]
+mod measurement_group_tests;
 #[cfg(test)]
 mod tests;
