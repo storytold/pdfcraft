@@ -41,6 +41,13 @@ fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn set_selection_footer_percent(&mut self, percent: u8) {
+        self.selection_footer_percent = percent.min(100);
+        for view in &mut self.views {
+            view.session.selection_footer_percent = self.selection_footer_percent;
+        }
+    }
+
     /// The canvas's navigation choices: the scroll speed, the middle-button direction and whether zooms and wheel
     /// notches ease. The rest keep the framework's defaults.
     pub(crate) fn navigation_options(&self) -> craft::ui::canvas::NavigationOptions {
@@ -140,8 +147,10 @@ impl PdfCraftApp {
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
+            last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
             text_links: Some(self.text_links),
+            selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
@@ -172,6 +181,7 @@ impl PdfCraftApp {
             comments_forms: Some(print_names::content(d.content).to_string()),
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
+            black_only: Some(d.black_only),
             dpi: Some(d.dpi),
         };
         let behavior = settings::Behavior {
@@ -352,11 +362,15 @@ impl PdfCraftApp {
         if let Some(on) = s.reload_changed_files {
             self.reload_changed_files = on;
         }
+        self.last_update_prompt_day = s.last_update_prompt_day;
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
+        }
+        if let Some(percent) = s.selection_footer_percent {
+            self.set_selection_footer_percent(percent);
         }
         if let Some(on) = s.text_links {
             self.text_links = on;
@@ -463,6 +477,9 @@ impl PdfCraftApp {
         // them; a resolution the dialog doesn't offer keeps the default.
         if let Some(on) = p.as_image {
             draft.as_image = on;
+        }
+        if let Some(on) = p.black_only {
+            draft.black_only = on;
         }
         if let Some(dpi) = p.dpi.filter(|d| print_ui::IMAGE_DPI.contains(d)) {
             draft.dpi = dpi;
