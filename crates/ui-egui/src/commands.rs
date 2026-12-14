@@ -388,13 +388,22 @@ impl PdfCraftApp {
     }
 
     /// Why the command can't run right now, for the user.
-    fn disabled_reason(&self, spec: &CommandSpec) -> String {
+    pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
             commands::Needs::FillForms if self.active.is_some() => tl!("This document has no form fields you can fill in").to_string(),
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
             commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
+            // Exporting needs changes and copying allowed, then something to export (#9832).
+            commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
+                match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                    Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+                    Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
+                    _ if spec.needs == commands::Needs::HasCommentsCopying => tl!("This document has no comments to export").to_string(),
+                    _ => tl!("This document has no form fields to export").to_string(),
+                }
+            }
             commands::Needs::HasRedactions if self.active.is_some() => {
                 tl!("There are no redaction marks (mark text, areas or pages first)").to_string()
             }

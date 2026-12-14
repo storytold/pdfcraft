@@ -124,6 +124,39 @@ fn no_changes_pdf() -> Vec<u8> {
     pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
 }
 
+/// `one_page_pdf`, opening without a password, whose permissions allow changes but refuse copying.
+fn no_copying_pdf() -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
+    let encryption = pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 16,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    };
+    doc.set_encryption(&encryption).unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+/// #9832: a disabled Export comments or Export form data says why while a document is open:
+/// changes or copying refused, or nothing to export, never "Open a document first".
+#[test]
+fn a_disabled_export_says_why_while_a_document_is_open() {
+    let reasons = |pdf: Option<Vec<u8>>| {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        if let Some(pdf) = pdf {
+            app.open_bytes(&egui::Context::default(), "a.pdf", None, pdf).unwrap();
+        }
+        ["comment.export", "form.export_data"].map(|id| app.disabled_reason(pdfcraft_engine::commands::command(id).unwrap()))
+    };
+    assert_eq!(reasons(None), ["Open a document first"; 2]);
+    assert_eq!(reasons(Some(one_page_pdf())), ["This document has no comments to export", "This document has no form fields to export"]);
+    assert_eq!(reasons(Some(no_copying_pdf())), [crate::copy_refused().to_string(), crate::copy_refused().to_string()]);
+    assert_eq!(reasons(Some(no_changes_pdf())), ["The document's security settings don't allow this change"; 2]);
+}
+
 /// Undo with a new text box open on a document that refuses changes: the box is put back as
 /// it was. Finishing it had asked for the new item to be selected, and that request stayed
 /// behind once the add was refused.
