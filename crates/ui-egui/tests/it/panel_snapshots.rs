@@ -19,14 +19,14 @@ use crate::support::AppHarness as _;
 /// Two pages with something for every panel: bookmarks, a layer, an attachment, a text field, an
 /// unsigned signature field, a comment and a structure tree.
 fn fixture() -> Vec<u8> {
-    let page1 = "/P << /MCID 0 >> BDC BT /F1 18 Tf 72 720 Td (Panel sample) Tj ET EMC\n\
+    let page1 = "/P << /MCID 0 >> BDC BT /F1 18 Tf 72 720 Td (Panel sample) Tj ET 72 650 12 12 re f EMC\n\
                  /OC /L1 BDC BT /F1 10 Tf 72 690 Td (Draft notes) Tj ET EMC\n";
     let page2 = "BT /F1 12 Tf 72 720 Td (Second page sample text) Tj ET\n";
     let objs: Vec<String> = vec![
         // 1 catalog
         "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OCProperties << /OCGs [9 0 R] /D << /ON [9 0 R] /Order [9 0 R] >> >> \
          /Names << /EmbeddedFiles << /Names [(notes.txt) 11 0 R] >> >> /AcroForm << /Fields [12 0 R 13 0 R] >> \
-         /MarkInfo << /Marked true >> /StructTreeRoot 15 0 R >>"
+         /MarkInfo << /Marked true /UserProperties true >> /StructTreeRoot 15 0 R >>"
             .into(),
         // 2 page tree, 3 and 4 its pages
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>".into(),
@@ -53,7 +53,7 @@ fn fixture() -> Vec<u8> {
             .into(),
         // 15 structure tree root, 16 its paragraph
         "<< /Type /StructTreeRoot /K [16 0 R] /ParentTree << /Nums [0 [16 0 R]] >> >>".into(),
-        "<< /S /P /P 15 0 R /Pg 3 0 R /K 0 >>".into(),
+        "<< /S /P /P 15 0 R /Pg 3 0 R /K 0 /A << /O /UserProperties /P [<< /N (Material) /V (Brass) >>] >> >>".into(),
         // 17 and 18 page contents
         format!("<< /Length {} >>\nstream\n{page1}endstream", page1.len()),
         format!("<< /Length {} >>\nstream\n{page2}endstream", page2.len()),
@@ -165,7 +165,7 @@ fn check(h: &Harness<'static, PdfCraftApp>, name: &str, label: &'static str) -> 
 }
 
 /// Every panel, in the order of the rail.
-const ALL: [RightPanel; 11] = [
+const ALL: [RightPanel; 12] = [
     RightPanel::Comments,
     RightPanel::Bookmarks,
     RightPanel::Pages,
@@ -174,6 +174,7 @@ const ALL: [RightPanel; 11] = [
     RightPanel::Attachments,
     RightPanel::Signatures,
     RightPanel::Accessibility,
+    RightPanel::ObjectData,
     RightPanel::Tags,
     RightPanel::Search,
     RightPanel::Compare,
@@ -190,6 +191,15 @@ fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
         RightPanel::Layers => "layers",
         RightPanel::Attachments => "attachments",
         RightPanel::Signatures => "signatures",
+        RightPanel::ObjectData => {
+            let mut h = harness("object-data");
+            assert!(support::step_until(&mut h, |h| h.query_by_label("Next object").is_some()));
+            h.get_by_label("Next object").focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Enter);
+            assert!(support::step_until(&mut h, |h| h.query_by_label("Brass").is_some()));
+            return (h, "object-data");
+        }
         RightPanel::Tags => "tags",
         RightPanel::Accessibility => {
             let mut h = harness("none");
@@ -237,6 +247,13 @@ fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
     (harness(name), name)
 }
 
+/// Keyboard selection exposes the inspected symbol's visible properties through AccessKit.
+#[test]
+fn object_data_panel_reads_properties_from_the_keyboard() {
+    let (h, name) = open(RightPanel::ObjectData);
+    check(&h, name, "Object data").unwrap();
+}
+
 /// Every panel matches its snapshot. All of them are checked before failing, so one run shows
 /// every panel a change touched.
 #[ignore = "known gap of the egui-to-craft port: see docs/port-known-gaps.md"]
@@ -255,6 +272,7 @@ fn every_panel_matches_its_snapshot() {
             RightPanel::Attachments => "Attachments",
             RightPanel::Signatures => "Signatures",
             RightPanel::Accessibility => "Accessibility Checker",
+            RightPanel::ObjectData => "Object data",
             RightPanel::Tags => "Tags",
             RightPanel::Search => "Search",
             RightPanel::Compare => "Compare",

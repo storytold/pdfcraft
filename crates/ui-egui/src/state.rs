@@ -48,6 +48,8 @@ pub enum RightPanel {
     Signatures,
     /// Accessibility Checker results.
     Accessibility,
+    /// Read-only attributes of marked vector artwork.
+    ObjectData,
     /// Reachable PDF structure tags and their properties.
     Tags,
     /// Advanced Search results.

@@ -370,3 +370,10 @@ updates the same one-word-per-UTF-8-line format OCR Verify uses. Omit add/remove
 The explicit path honors `--root`, including symlink confinement; choose the appropriate
 per-language file used by the UI. Entries are case-insensitive and duplicate-free. Invalid
 or oversized inputs fail before writing (65,536 words, 4 MiB, at most 1,024 bytes per word).
+
+## Reading object data on vector plans
+
+Call `page_object_data` with `doc` and a one-based `page` to list tagged objects with
+their titles, bounds and visible name/value pairs. Supply both `x` and `y` in PDF
+user space to pick a shape. The `selected` field gives its zero-based index in
+`objects`, or `null` if the point misses. This read-only tool requires copying permission.

@@ -1,0 +1,10 @@
+TabPanel "Object data"
+  Button "Move tab group"
+  Label "Object data"
+  Button "Close Object data"
+  Button "Previous object" [disabled]
+  Button "Next object" [disabled]
+  Label "Unnamed object"
+  Button "Copy values"
+  Label "Material"
+  Label "Brass"

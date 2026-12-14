@@ -737,6 +737,18 @@ notes = "preserve only. A dynamic XFA form PdfCraft lays out loses them: the lay
 # ==================================================================================================
 
 [[feature]]
+id = "view.object-data"
+title = "Inspect user properties of tagged vector artwork"
+area = "B"
+tier = "P2"
+milestone = "M2"
+status = "shipped"
+commands = []
+tools = ["page_object_data"]
+evidence = ["crates/edit/src/tests.rs::object_data_hits_painted_vectors_and_reads_inherited_properties", "crates/automation/tests/it/automation.rs::object_data_tool_selects_a_vector_without_changing_the_document", "crates/ui-egui/tests/it/panel_snapshots.rs::object_data_panel_reads_properties_from_the_keyboard"]
+notes = "Object data shows titles and visible property values on marked vector artwork. Click a shape or use the panel navigation buttons. See docs/page-display.md."
+
+[[feature]]
 id = "view.render-pages"
 title = "Render pages (text, vectors, images)"
 area = "B"

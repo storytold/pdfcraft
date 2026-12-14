@@ -13,6 +13,7 @@ mod edit;
 mod fields;
 pub(super) mod format_text_ui;
 mod layers;
+pub(crate) mod object_data;
 pub(super) mod organize_panel;
 mod pages;
 mod right;

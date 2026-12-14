@@ -21,6 +21,8 @@ use egui::{Rect, Response, Vec2};
 pub(crate) enum Owner {
     /// A comment (or a Fill & Sign mark), by its `/Annots` index on its page.
     Comment { index: usize },
+    /// The page surface while inspecting a tagged vector.
+    ObjectData,
     /// A link, by its index in its page's `/Annots`.
     Link { index: usize },
     /// A web or email address written as plain page text (#4207), by its index among the page's.
@@ -45,6 +47,7 @@ pub(crate) enum Owner {
     Badge { index: usize },
 }
 
+const OBJECT_DATA: PartKey = PartKey::new("object-data");
 const COMMENT: PartKey = PartKey::new("comment");
 const LINK: PartKey = PartKey::new("link");
 const TEXT_LINK: PartKey = PartKey::new("text_link");
@@ -83,6 +86,7 @@ impl Owner {
     /// is not registered.
     pub(crate) fn part_ref(self, page: usize) -> Option<PartRef> {
         let (key, index) = match self {
+            Owner::ObjectData => (OBJECT_DATA, pack(page, 0)?),
             Owner::Comment { index } => (COMMENT, pack(page, index)?),
             Owner::Link { index } => (LINK, pack(page, index)?),
             Owner::TextLink { index } => (TEXT_LINK, pack(page, index)?),
@@ -106,6 +110,7 @@ impl Owner {
         let (high, low) = unpack(part.index?)?;
         let paged = |owner: Owner| Some((owner, Some(high)));
         match part.key {
+            OBJECT_DATA => paged(Owner::ObjectData),
             COMMENT => paged(Owner::Comment { index: low }),
             LINK => paged(Owner::Link { index: low }),
             TEXT_LINK => paged(Owner::TextLink { index: low }),
