@@ -394,12 +394,18 @@ fn widest_glyph(w: &Word) -> f64 {
 }
 
 /// `s` split where a line may break inside a word: before each character but a Thai vowel or
-/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]).
+/// tone mark drawn on the letter before it ([`shaped_text::joins_previous`]), and not after a
+/// Thai leading vowel (U+0E40..U+0E44), which is written before its consonant.
 fn char_clusters(s: &str) -> impl Iterator<Item = &str> {
     let mut rest = s;
     std::iter::from_fn(move || {
-        let mut chars = rest.char_indices();
-        chars.next()?;
+        let mut chars = rest.char_indices().peekable();
+        // Leading vowels stay with the consonant that follows them.
+        while chars.next_if(|(_, c)| matches!(u32::from(*c), 0x0E40..=0x0E44)).is_some() {}
+        if rest.is_empty() {
+            return None;
+        }
+        chars.next();
         let end = chars.find(|(_, c)| !shaped_text::joins_previous(*c)).map_or(rest.len(), |(i, _)| i);
         let (cluster, tail) = rest.split_at(end);
         rest = tail;

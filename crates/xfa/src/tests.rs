@@ -819,6 +819,8 @@ fn thai_form_text_is_drawn_from_the_thai_face() {
     assert!(lines.len() > 1, "{lines:?}");
     assert_eq!(lines.concat(), sentence);
     assert!(lines.iter().all(|l| !l.starts_with(pdfcraft_fonts::shaped_text::joins_previous)), "{lines:?}");
+    // Nor does one end on a leading vowel (เ แ โ ใ ไ), which is written before its consonant.
+    assert!(lines.iter().all(|l| !l.ends_with(|c: char| ('\u{0E40}'..='\u{0E44}').contains(&c))), "{lines:?}");
 }
 
 /// A template whose page shows objects only on screen (`relevant="-print"`), only in print
