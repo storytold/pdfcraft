@@ -7291,30 +7291,31 @@ when they land (both OPEN).
 
 ## Browser acceptance of the page's room; the Save that waited for the retry (2026-12-14)
 
-The web half ran end to end in headless Chromium against the head's own bundle: `trunk build --release` of
-`apps/pdfcraft-web` with `data-cargo-features="collab"` on the app asset (the page's room stays behind `collab`
-and the shipped `index.html` keeps it off, so the build input was patched in the host tree and never committed),
-a loopback `node` server serving the bundle and a mock cabinet (`/commit`: `Bearer` ticket, etag compare, `200
-{version,etag}` / `409`), a two-page fixture and Playwright's `chromium-1255`, two tabs at a time on one origin
-(7 GB here, 129 MB of wasm).
+The web half ran end to end in headless Chromium against the head's own wasm bundle (`trunk build
+--release` of `apps/pdfcraft-web` with `data-cargo-features="collab"`, patched in the host tree and
+never committed), a loopback `node` server serving the bundle and a mock cabinet, a two-page fixture
+and Playwright's `chromium-1255`: two tabs at a time on one origin (7 GB here, 129 MB of wasm); the
+cabinet checks the `Bearer` ticket and the etag and answers `{version, etag}` or `409`.
 
 | Check | Observed |
 |---|---|
 | lease (1.40) | tab 1 writes `meta.owner = <token>:<ms>` and refreshes it 5 s later under the same token; tab 2 opens as a reader (`is open in another tab; this tab is a reader`), holds its own token, and its `page.duplicate` appends no line |
-| channel (1.38) | three writer edits posted three beats, each beat's `line` byte-identical to the journal line in the store; the reader tab heard all three (median 681 ms here — the app's apply and frame cost, not the channel's; the poll-only tab measured 1083 ms) |
+| channel (1.38) | three writer edits posted three beats, each beat's `line` byte-identical to the journal line in the store; the reader tab heard all three (median 681 ms here — the app's apply cost, not the channel's; the poll-only tab 1083 ms) |
 | relay (1.37) | a tab with `BroadcastChannel` removed opens the same version, follows an edit through the 400 ms poll alone, and hears no beat |
 | commit (1.29/1.34) | File › Save sends `{fileId: acc.pdf, expectedVersion: e0, 1905 bytes, %PDF-}`; the store compacts to the room's version and drops the journal |
 | takeover (1.40) | writer tab closed: the tab still open logs `owner tab is gone; this tab takes the room and reopens as its writer` after the 90 s lease, reloads, keeps the document and appends the room's next line |
 
-**Found and fixed (increment 1.41).** File › Save in a page room committed and published ("Published the room as
-version 1") but left the document **dirty**: the queued `PageSave` was only finished from `take_commits`, while
-a page's `fetch` answers on the room's 5 s retry, and that answer arrives as `take_published`. `page_room_tick`
-now finishes a waiting Save from that publication with the room's base as the saved bytes. Test
-`hosted::a_page_rooms_save_finishes_when_its_cabinet_answers_ on_the_retry` (a cabinet answering `InFlight`
-once): 20 s still dirty before the fix, clean plus `Committed page.pdf as version 1` after it.
+**Found and fixed (increment 1.41).** File › Save in a page room committed and published
+("Published the room as version 1") but left the document **dirty**: the queued `PageSave` was only
+finished from `take_commits`, while a page's `fetch` answers on the room's 5 s retry, and that answer
+arrives as `take_published`. `page_room_tick` now finishes a waiting Save from that publication with
+the room's base as the saved bytes. Test
+`hosted::a_page_rooms_save_finishes_when_its_cabinet_answers_on_the_retry` (a cabinet answering
+`InFlight` once): 20 s still dirty before the fix, clean plus `Committed page.pdf as version 1` after.
 
-Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean; ui-egui `it` 1750/1750 (9
-ignored, `--features collab`), clippy ui-egui `--all-targets -D warnings`; adapter 138/138; `xtask layers` 41 OK
-(the known LibreOffice `open_worker` lib red is the host environment). Drift `origin/main` `fcf423fc1` (+5, `crates/xfa/src/linked_images.rs` only, +151/−9, merge-tree rc 0)
-merged as `d3df8bb87`; `.github`, the pin and `Cargo.lock` untouched. Next: the pin drops to the
-`craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`): fmt and `metadata --locked` clean; ui-egui `it`
+1753/1753 (9 ignored, `--features collab`), clippy ui-egui `--all-targets -D warnings`, adapter
+138/138, `xtask layers` 41 OK (the LibreOffice `open_worker` lib red is the host). Drift `fcf423fc1`
+(+5, xfa) as `d3df8bb87`, then `52ba155a1` (+59, 21 files, +654/−49) as `0d8ea254e`; `.github`, the
+pin and `Cargo.lock` untouched. Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit
+when they land (OPEN).
