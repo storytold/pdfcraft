@@ -72,8 +72,8 @@ pub struct FormView {
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,
-    /// The menu of the field's text closed: the editor takes the key focus back from it, then does what was picked.
-    pub(crate) after_menu: Option<Option<TextCommand>>,
+    /// The menu of this field's text closed: its editor takes the key focus back from it, then does what was picked.
+    pub(crate) after_menu: Option<(Owner, Option<TextCommand>)>,
     /// Fields modified by the user whose appearance stream has not been rasterized by the render worker yet.
     /// Tracked as (field_name, page_index) so committed edits stay immediately visible without flicker.
     pub unbaked: HashSet<(String, usize)>,
@@ -251,7 +251,11 @@ pub(crate) enum TextCommand {
 /// After the menu of the open field's text: runs the command picked there, once the field's `editor` has the keys back.
 /// Cut, Copy and Paste are asked of the window, which answers with the event their keys make: the editor takes it as it
 /// takes the keys, within the field's limits.
-pub(crate) fn after_text_menu(ctx: &egui::Context, forms: &mut FormView, editor: Option<egui::Id>) {
+pub(crate) fn after_text_menu(ctx: &egui::Context, forms: &mut FormView, form: &[FormField], editor: Option<egui::Id>) {
+    // Another field was opened meanwhile: what was picked was for the first one's text.
+    if forms.after_menu.is_some_and(|(owner, _)| typed_field(forms, form) != Some(owner)) {
+        forms.after_menu = None;
+    }
     let (Some(editor), Some(focus)) = (editor, forms.focus.as_mut()) else {
         forms.after_menu = None;
         return;
@@ -259,7 +263,7 @@ pub(crate) fn after_text_menu(ctx: &egui::Context, forms: &mut FormView, editor:
     if !craft::ui::runtime::focus::is_focused(ctx, editor) {
         return;
     }
-    match forms.after_menu.take().flatten() {
+    match forms.after_menu.take().and_then(|(_, command)| command) {
         Some(TextCommand::Cut) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
         Some(TextCommand::Copy) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
         Some(TextCommand::Paste) => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
@@ -1064,6 +1068,24 @@ mod tests {
     }
 
     /// An untouched draft takes the value a script gave the field; typing is kept.
+    /// What was picked from one field's menu is dropped once another field is open, and waits for its own field's keys.
+    #[test]
+    fn a_picked_text_command_is_only_for_its_own_field() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        let form = app.session.get(app.views[0].id).unwrap().form.clone();
+        let at = |name: &str| form.iter().position(|f| f.name == name).unwrap();
+        let picked = Some((Owner::Field { field: at("name"), widget: 0 }, Some(TextCommand::Cut)));
+        let forms = &mut app.views[0].session.forms;
+        for (open, left) in [("name", picked), ("city", None)] {
+            forms.focus = Some(open_focus(&form[at(open)], 0));
+            forms.after_menu = picked;
+            after_text_menu(&ctx, forms, &form, Some(egui::Id::unique("editor without the keys")));
+            assert_eq!(forms.after_menu, left, "{open} is open");
+        }
+    }
+
     #[test]
     fn a_draft_follows_a_scripts_change_until_something_is_typed() {
         let before = vec!["Type here".to_string()];

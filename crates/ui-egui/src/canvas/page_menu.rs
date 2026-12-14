@@ -350,8 +350,9 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         field_rows(ui, view, cx.form, can_modify, name, widget, pick);
         return;
     }
-    // A form field being typed in has the menu any text box has.
-    if menu_for.is_some() && menu_for == crate::forms_ui::typed_field(&view.session.forms, cx.form) {
+    // A form field being typed in has the menu any text box has. The web build has no way yet to ask the browser for the
+    // clipboard from a menu, so the page's menu stays there.
+    if cfg!(not(target_arch = "wasm32")) && menu_for.is_some() && menu_for == crate::forms_ui::typed_field(&view.session.forms, cx.form) {
         text_rows(ui, view, cx.form, pick);
         return;
     }

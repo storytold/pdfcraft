@@ -1513,7 +1513,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         focus::request(ui.ctx(), FocusTarget::Id(editor));
     }
     if body.pass.is_some() {
-        crate::forms_ui::after_text_menu(ui.ctx(), &mut session.forms, editor);
+        crate::forms_ui::after_text_menu(ui.ctx(), &mut session.forms, cx.form, editor);
     }
     if let Some(e) = crate::fill_sign::type_box::show(ui, body, session, cx.info, &cx.prefs.author) {
         session.pending_edit = Some(e);
@@ -2093,8 +2093,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     };
     // The menu of a field's text closed: the field takes the keys back, and runs what was picked once it has them.
     let forms = &mut app.views[index].session.forms;
-    if pick.closed && menu_for.is_some() && menu_for == crate::forms_ui::typed_field(forms, &form) {
-        forms.after_menu = Some(pick.text);
+    if pick.closed
+        && let Some(owner) = menu_for
+        && crate::forms_ui::typed_field(forms, &form) == Some(owner)
+    {
+        forms.after_menu = Some((owner, pick.text));
     }
     let mut open_props: Option<(usize, usize)> = None;
     let mut recolour: Option<pdfcraft_engine::Rgb> = None;
