@@ -5281,14 +5281,16 @@ fn jbig2_new_symbols_count_towards_a_pages_bound() {
 }
 
 /// New symbols are held to what the page has left, headers included, not to the whole bound. These
-/// two regions leave it 512 words, and the dictionary after them exports nothing, so only that
-/// check can refuse it.
+/// two regions leave it 548 words, and the dictionary after them exports nothing, so only that
+/// check can refuse it. The bound counts up to 31 bits of padding for each row a bitmap may have,
+/// so the regions are 4,097 wide (129 words a row, 31 bits of them padding) and as tall as 2^28
+/// pixels allow: one 4 rows shorter leaves the 548 words.
 #[test]
 fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
     let stream = |dictionary: &[u8]| {
         let mut stream = black_jbig2_page();
-        jbig2_segment(&mut stream, 1, 36, &[], &jbig2_white_region(16384, 16384));
-        jbig2_segment(&mut stream, 2, 36, &[], &jbig2_white_region(16384, 16383));
+        jbig2_segment(&mut stream, 1, 36, &[], &jbig2_white_region(4097, 65520));
+        jbig2_segment(&mut stream, 2, 36, &[], &jbig2_white_region(4097, 65516));
         jbig2_segment(&mut stream, 3, 0, &[], dictionary);
         stream
     };
