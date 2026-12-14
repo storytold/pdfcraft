@@ -86,6 +86,14 @@ fn is_paint(op: &Op) -> bool {
     matches!(op.op.as_slice(), b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"Do" | b"sh" | b"BI" | b"Tj" | b"TJ" | b"'" | b"\"")
 }
 
+/// Whether `op` builds or consumes the current path.
+fn is_path_op(op: &Op) -> bool {
+    matches!(
+        op.op.as_slice(),
+        b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n"
+    )
+}
+
 /// A balanced enclosing scope: a `q … Q` or a `BT … ET` text object.
 #[derive(Clone, Debug)]
 struct Scope {
@@ -907,6 +915,72 @@ impl Sheet {
         false
     }
 
+    /// Whether moving `ranges` would separate a path from what consumes it. The current path is not
+    /// part of the graphics state: `Q` does not restore it, so it is tracked apart from the `q … Q`
+    /// scopes. A path built on one side of a moved range's boundary and painted (or ended by `n`,
+    /// after `W`) on the other would paint a different shape, or nothing. A moved range that leaves
+    /// a path open would extend the next path where it lands.
+    fn splits_path(&self, ranges: &[Range<usize>]) -> bool {
+        let mut mask = vec![false; self.ops.len()];
+        for range in ranges {
+            if let Some(chosen) = mask.get_mut(range.start.min(range.end)..range.end.min(self.ops.len())) {
+                chosen.fill(true);
+            }
+        }
+        // Which sides (moved, kept) have touched the path that is open now.
+        let (mut moved, mut kept) = (false, false);
+        let mut previous = false;
+        for (i, op) in self.ops.iter().enumerate() {
+            let side = mask[i];
+            match op.op.as_slice() {
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => {
+                    if side {
+                        moved = true;
+                    } else {
+                        kept = true;
+                    }
+                }
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                    if side {
+                        moved = true;
+                    } else {
+                        kept = true;
+                    }
+                    if moved && kept {
+                        return true;
+                    }
+                    (moved, kept) = (false, false);
+                }
+                _ => {
+                    // A range boundary with a moved path still open: it would join the next path.
+                    if side != previous && moved {
+                        return true;
+                    }
+                }
+            }
+            previous = side;
+        }
+        moved
+    }
+
+    /// Whether a path built by the operators of this sheet that are not in `ranges` is still open
+    /// just before operator `at`.
+    fn kept_path_open_before(&self, ranges: &[Range<usize>], at: usize) -> bool {
+        let moved = |i: usize| ranges.iter().any(|r| r.contains(&i));
+        let mut open = false;
+        for (i, op) in self.ops.iter().enumerate().take(at) {
+            if moved(i) {
+                continue;
+            }
+            match op.op.as_slice() {
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => open = true,
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => open = false,
+                _ => {}
+            }
+        }
+        open
+    }
+
     /// `ranges` widened to the marked-content sequences around them whose only paint is `owned`,
     /// so the object travels with its tag. An optional-content sequence that can't be taken whole
     /// is refused: moving part of it would change what a viewer shows or hides with its layer.
@@ -1556,6 +1630,13 @@ fn restack_inner(
             "moving this object would take away a font, colour or graphics state that later paint inherits; it can't be restacked alone".into(),
         ));
     }
+    // The current path outlives `Q`: a path built on one side of a moved range and consumed on the
+    // other would paint a different shape, or nothing.
+    if sheet.splits_path(&moved_ranges) {
+        return Err(EditError::Invalid(
+            "moving this object would separate a path from the operator that paints it; it can't be restacked alone".into(),
+        ));
+    }
     let mut keep = BTreeSet::new();
     for level in &selected {
         keep.extend(sheet.active(level.first));
@@ -1607,6 +1688,14 @@ fn restack_inner(
             (op, op)
         }
     };
+    // A path left open where the object lands would be consumed by the clip or paint it brings: only
+    // a bare move of path-free scopes leaves it alone.
+    let leaves_path_alone = moved_ranges.iter().all(|r| sheet.self_contained(r) && !sheet.ops[r.clone()].iter().any(is_path_op));
+    if !leaves_path_alone && sheet.kept_path_open_before(&moved_ranges, insert_op) {
+        return Err(EditError::Invalid(
+            "moving this object would separate a path from the operator that paints it; it can't be restacked alone".into(),
+        ));
+    }
     let (place, at_entry) = if pos >= sheet.ops.len() {
         (Place::Offset(sheet.data().len()), sheet.entries.len())
     } else {

@@ -569,3 +569,22 @@ fn a_restack_reports_where_a_picture_that_looks_like_another_went() {
     let at = |objects: &[EditableObject], t| objects.iter().find(|o| o.target == t).unwrap().rect;
     assert_eq!(at(&after, to), at(&before, image(2)));
 }
+
+/// The current path is not restored by `Q`: a path built in the picture's scope and filled after it
+/// would lose its rectangle if the scope moved.
+#[test]
+fn moving_a_scope_whose_path_is_painted_after_it_is_refused() {
+    let mut doc = image_page_with("1 0 0 rg q 200 0 0 100 100 100 cm /Im0 Do 0 0 1 1 re Q f q 200 0 0 100 300 100 cm /Im0 Do Q");
+    assert_eq!(images::page_images(&doc, 0).unwrap().len(), 2);
+    let before = page_content_bytes(&doc, 0);
+    let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Front).unwrap_err();
+    assert!(error.to_string().contains("separate a path"), "{error}");
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// A clip closed inside the picture's own scope goes with it.
+#[test]
+fn a_scope_with_its_own_closed_clip_still_moves() {
+    let mut doc = image_page_with("q 0 0 300 300 re W n 200 0 0 100 100 100 cm /Im0 Do Q 1 0 0 rg 0 0 10 10 re f q 200 0 0 100 300 100 cm /Im0 Do Q");
+    assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Front).unwrap());
+}
