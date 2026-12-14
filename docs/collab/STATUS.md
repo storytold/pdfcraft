@@ -7492,3 +7492,28 @@ stand. Known host-env reds (`open_worker` LibreOffice, Tesseract pack test, upst
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
 reloads; a duplicated tab shares the lease token).
+
+## Drift `origin/main` `c1d1bf999` merged (2026-12-14)
+
+`origin/main` moved 14 commits ahead of the truth head `f21859b73` (merge base `66d7b21c7`),
+10 files +493/−20: a moved text paragraph and a nested field clip keep their own clip (#9276
+`crates/edit/src/text/rewrite.rs` + tests), audit join of touching small fills (`crates/audit/src/cover.rs`
++ tests), the page size stays visible on hover (#9351 `crates/ui-egui/src/canvas/bars.rs`), a fill chosen
+in Comment Properties takes its opacity in the same dialog (#9480
+`crates/ui-egui/src/dialogs/comment_props.rs` + comments tests), docs `editing-multiple-objects.md` and
+`parity/acrobat-features.toml`. `git merge-tree` rc 0 on both branches, merged `--no-ff` as `3fbd866e3`
+(truth `collab/integration`) and `83ec4ffe0` (`feat/collab-adapter-projection`), 0 behind; `.github`
+(fork base) tree, the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged (same hashes before
+and after).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) on the merged tree: fmt and `metadata --locked` clean; audit 86
+passed; edit 772 passed (1 ignored) + it 107; ui-egui `--features collab` lib 515 passed (1 ignored)
++ 1, it 1792/1792 (9 ignored); clippy audit/edit/adapter/ui-egui `--all-targets --no-deps -D warnings`
+clean; adapter 138/138; `cargo xtask layers` 41 crates, no violations. Known host-env reds
+(`open_worker` LibreOffice, Tesseract pack test, upstream `crates/render` clippy) are not part of
+this gate.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind reloads;
+a duplicated tab shares the lease token).
