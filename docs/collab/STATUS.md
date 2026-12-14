@@ -7517,3 +7517,29 @@ this gate.
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind reloads;
 a duplicated tab shares the lease token).
+
+## Drift `origin/main` `342fe2ec0` merged (2026-12-14)
+
+`origin/main` moved 14 commits ahead of the truth head `d070c1c2f` (merge base `c1d1bf999`),
+14 files +1140/−16: audit `reported()` clamps an overflowing cover edge to the page's crop edge
+(#9530, `crates/audit/src/lib.rs` + tests), an XFA caption with its own font but no colour is drawn
+black (`crates/xfa/src/parse.rs` + tests), macOS UI glyph proportions and the native font policy
+test (#4002, `crates/ui-egui/src/theme.rs` + `theme/tests.rs`), the quick bar pin keeps Add text
+after Done (#4863, `hotbar.rs`/`canvas.rs`), the comments menu and copy
+(`crates/ui-egui/src/tools/comments.rs`/`menu.rs`), `tests/it/content.rs`, parity and ROADMAP.
+`git merge-tree` rc 0 on both branches, only `crates/ui-egui/src/canvas.rs` auto-merged; merged
+`--no-ff` as `8ad9fc219` (truth `collab/integration`) and `040ea224c`
+(`feat/collab-adapter-projection`), 0 behind; `.github` (fork base), the `craft-live` pin
+`83724dbd` and `Cargo.lock` are unchanged (same hashes before and after).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) on the merged tree: fmt and `metadata --locked` clean; audit 88
+passed; xfa 389 passed; ui-egui `--features collab` lib 515 passed (1 ignored) + 1, it
+1793/1793 (9 ignored); clippy audit/xfa and ui-egui `--features collab --all-targets --no-deps
+-D warnings` clean; adapter 138/138; `cargo xtask layers` 41 crates, no violations. Known
+host-env reds (`open_worker` LibreOffice, Tesseract pack test, upstream `crates/render` clippy)
+are not part of this gate.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
+reloads; a duplicated tab shares the lease token).
