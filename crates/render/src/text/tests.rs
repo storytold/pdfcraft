@@ -614,6 +614,16 @@ fn filled_and_stroked_text_is_read_once() {
     assert_eq!(marked_text(&pdf, 4).plain_text(), "office\nwindow");
 }
 
+/// A stroke is compared with painted glyphs, not with the glyph standing for an /ActualText
+/// replacement: here that one is an "a" in the box of the stroked "a". The unmarked stroke of both
+/// glyphs then still takes the replacement as a whole, and no "b" is left over.
+#[test]
+fn a_stroked_redraw_of_an_actual_text_span_takes_its_replacement() {
+    let both = "1 0 0 1 30 200 Tm (a) Tj 1 0 0 1 30 200 Tm (b) Tj";
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (a)>> BDC BT /F1 10 Tf {both} ET EMC BT /F1 10 Tf 1 Tr {both} ET")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "a");
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {

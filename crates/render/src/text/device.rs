@@ -61,17 +61,21 @@ struct StrokePass {
     after_fill: bool,
     /// Where the glyph the next stroke would repeat is, while a pass is followed.
     next: Option<usize>,
+    /// Where the glyphs painted after the page's last `/ActualText` replacement begin. The glyph
+    /// standing for a replacement is not painted text, so no stroke repeats it.
+    from: usize,
     /// What is left of [`MAX_STROKE_WORK`] for this page.
     budget: usize,
 }
 
 impl StrokePass {
-    /// Whether the stroked `glyph` repeats one in `drawn`: the same text in exactly the same box.
-    fn repeats(&mut self, drawn: &[Drawn], glyph: &TextGlyph) -> bool {
+    /// Whether the stroked `glyph` repeats one in `drawn` at or after `from`: the same text in
+    /// exactly the same box.
+    fn repeats(&mut self, drawn: &[Drawn], from: usize, glyph: &TextGlyph) -> bool {
         let at = if std::mem::take(&mut self.after_fill) {
             // The first stroke looks back for its fill, where the run begins; the rest follow in order.
             let mut left = self.budget;
-            let at = drawn.iter().enumerate().rev().find_map(|(i, d)| match left.checked_sub(1) {
+            let at = drawn.iter().enumerate().skip(from).rev().find_map(|(i, d)| match left.checked_sub(1) {
                 Some(rest) => {
                     left = rest;
                     (d.2 == *glyph).then_some(Some(i))
@@ -81,7 +85,7 @@ impl StrokePass {
             self.budget = left;
             at.flatten()
         } else {
-            self.next.filter(|&i| drawn.get(i).is_some_and(|d| d.2 == *glyph))
+            self.next.filter(|&i| i >= from && drawn.get(i).is_some_and(|d| d.2 == *glyph))
         };
         self.next = at.and_then(|i| i.checked_add(1));
         at.is_some()
@@ -279,7 +283,7 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
-            strokes: StrokePass { after_fill: false, next: None, budget: MAX_STROKE_WORK },
+            strokes: StrokePass { after_fill: false, next: None, from: 0, budget: MAX_STROKE_WORK },
         }
     }
 
@@ -335,6 +339,7 @@ impl TextDevice {
             None
         } else {
             self.glyphs.push(glyph);
+            self.strokes.from = self.glyphs.len();
             Some(self.glyphs.len() - 1)
         };
         self.replaced.push(Replaced { at, text, originals });
@@ -595,10 +600,10 @@ impl<'a> Device<'a> for TextDevice {
             quad: corners.map(|p| [p.x as f32, p.y as f32]),
             direction: direction.map(|d| d as f32),
         };
-        let drawn = self.actual.as_mut().map_or(&mut self.glyphs, |(_, _, drawn)| drawn);
+        let (drawn, from) = self.actual.as_mut().map_or((&mut self.glyphs, self.strokes.from), |(_, _, drawn)| (drawn, 0));
         if !matches!(mode, GlyphDrawMode::Stroke(_)) {
             self.strokes.after_fill = true;
-        } else if self.strokes.repeats(drawn, &glyph) {
+        } else if self.strokes.repeats(drawn, from, &glyph) {
             return;
         }
         drawn.push((dir, direction, glyph));
