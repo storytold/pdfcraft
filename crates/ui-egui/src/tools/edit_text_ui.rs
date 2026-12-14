@@ -653,9 +653,14 @@ const EDGE_REACH: f32 = 8.0;
 /// the frame's Move cursor shows, and a press there takes hold of the box (`object_ui`).
 pub(crate) const FRAME_REACH: f32 = 8.0;
 
-/// A paragraph's box on screen: its text rect (user space), with a little room around it.
-fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, rect: [f64; 4]) -> Rect {
-    xf.user_rect(info, page, rect.map(|v| v as f32)).expand(2.0)
+/// A paragraph's box on screen: its text rect (user space), with a little room around it. A
+/// paragraph drawn as a clipping path can't be rewritten or moved (#3447), so it gets no box: it
+/// is neither outlined, hit nor opened, rather than refused after the click (#4786).
+fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
+    if block.clips {
+        return Rect::NOTHING;
+    }
+    xf.user_rect(info, page, block.rect.map(|v| v as f32)).expand(2.0)
 }
 
 /// The width handles need the page upright (or upside down): on a quarter-turned page the
@@ -734,7 +739,7 @@ pub(crate) fn page_parts(
     let Some(xf) = session.page_xform(page, geo) else { return Vec::new() };
     let info = &doc.info;
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l.rect)).collect();
+    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
     boxes
@@ -803,7 +808,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     let xf = session.page_xform(page, geo)?;
     doc.info.pages.get(page)?;
     let blocks = blocks_of(session, doc, page);
-    let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?.rect);
+    let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?);
     // A paragraph index belongs to the document where the press began: after an edit it may name
     // another paragraph, which the press did not start on.
     if !b.expand(EDGE_REACH).contains(start.origin) {
@@ -855,7 +860,11 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     if doc.info.pages.get(page).is_none() {
         return;
     }
-    let b = paragraph_box(&xf, &doc.info, page, l.rect);
+    let b = paragraph_box(&xf, &doc.info, page, l);
+    // No box: a clipping-path paragraph, which isn't offered for editing (#4786).
+    if !b.is_positive() {
+        return;
+    }
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();
@@ -927,7 +936,7 @@ pub(crate) fn paragraph_controls(
         let page = placed.page;
         let xf = geo.xform_of(placed);
         let blocks = page_blocks(session, doc, page);
-        let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l.rect)).collect();
+        let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l)).collect();
         open_waiting(session, doc, page, &blocks, &boxes, geo);
         outline_closed(ui, body, session, page, &boxes, xf.rect.intersect(geo.viewport));
         draw_move(ui, body, session, page, &boxes, press);
@@ -998,8 +1007,13 @@ fn open_waiting(
 /// The faint outline of every closed paragraph on `page`, one control with every path.
 fn outline_closed(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, page: usize, boxes: &[Rect], clip: Rect) {
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let paths: Vec<BezPath> =
-        boxes.iter().enumerate().filter(|(i, _)| Some(*i) != open).take(MAX_OUTLINES).map(|(_, b)| rect_path(doc_rect(&body.view, *b))).collect();
+    let paths: Vec<BezPath> = boxes
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| Some(*i) != open && b.is_positive())
+        .take(MAX_OUTLINES)
+        .map(|(_, b)| rect_path(doc_rect(&body.view, *b)))
+        .collect();
     if !paths.is_empty() {
         let _ = SelectionOutline::faint(tl!("Edit text & images").to_string(), &paths).color(crate::object_ui::accent_ink(ui, 0.9)).show_at(ui, clip);
     }
