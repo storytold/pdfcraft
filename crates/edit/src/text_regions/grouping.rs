@@ -236,7 +236,8 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
 }
 
 /// Whether `row` opens a body paragraph under a larger heading `above`: `row` is set distinctly
-/// smaller, the `next` row continues it in the same size from the same left edge, and the step
+/// smaller, the `next` row continues it in the same size from the same left edge (give or take a
+/// first-line indent, up to the heading's size, which `aligned` accepts too), and the step
 /// between those two (the body's leading) differs from `gap`, the step down from the heading.
 fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, gap: f64, lines: &[TextLine]) -> bool {
     let dominant = |row: &[usize]| super::super::row_style::dominant_size(row, lines);
@@ -249,7 +250,7 @@ fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, 
     body < heading * 0.9
         && body.min(following) >= body.max(following) * 0.9
         && same_plane(first, nfirst)
-        && (nframe[0] - frame[0]).abs() < body.max(1.0)
+        && (nframe[0] - frame[0]).abs() < heading.max(1.0)
         && leading > body * 0.8
         && leading < body * 2.05
         && (leading - gap).abs() > scale * 0.08 + 0.5

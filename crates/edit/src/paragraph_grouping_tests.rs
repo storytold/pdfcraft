@@ -365,3 +365,17 @@ fn separates_a_heading_from_the_smaller_body_under_it() {
         assert!(after.iter().any(|l| l.text.contains(body)), "{body:?} survives an edit of the heading: {after:?}");
     }
 }
+
+/// The same heading over body rows whose first row has a small first-line indent (0.5 cm): the
+/// indent is within what aligns the row with the heading, so it must not hide the body's leading.
+#[test]
+fn separates_a_heading_from_a_body_with_a_first_line_indent() {
+    let doc = text_page(
+        "BT /F1 16 Tf 72 700 Td (Public notice) Tj /F1 11 Tf 14.17 -18 Td (Deadline: 4 March 2026) Tj \
+         -14.17 -13.4 Td (Fund A - small productions) Tj 0 -13.4 Td (Fund B - large productions) Tj ET",
+    );
+
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+
+    assert_eq!(blocks.first().map(|b| b.text.as_str()), Some("Public notice"));
+}
