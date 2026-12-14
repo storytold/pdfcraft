@@ -121,11 +121,12 @@ pub(crate) fn child(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// `<stem>.pdf` in `dir`, or `<stem> (2).pdf` and so on when that name is taken; an error when
-/// every one of them is (never a name that is taken: writing there would replace that file).
+/// every one of them is (never a name that is taken: writing there would replace that file). A name
+/// is taken by any entry, a link that leads nowhere included, which `exists()` misses (#9430).
 pub(crate) fn unused(dir: &Path, stem: &str) -> Result<PathBuf> {
     std::iter::once(child(dir, &format!("{stem}.pdf")))
         .chain((2..10_000u32).map(|n| child(dir, &format!("{stem} ({n}).pdf"))))
-        .find(|p| !p.exists())
+        .find(|p| p.symlink_metadata().is_err())
         .ok_or_else(|| failed(format!("{}: no unused output name available for {stem}", dir.display())))
 }
 
@@ -188,6 +189,34 @@ mod unused_name_tests {
         }
         assert!(unused(&dir, "a").is_err());
         assert_eq!(std::fs::read_to_string(dir.join("a.pdf")).unwrap(), "keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A link that leads nowhere is an entry all the same: writing there would replace it, so the
+    /// next name is the unused one.
+    #[test]
+    fn a_dangling_link_takes_its_name() {
+        let dir = std::env::temp_dir().join(format!("pc-unused-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(dir.join("nowhere.pdf"), dir.join("a.pdf")).is_ok();
+        // A junction, which Windows makes without Developer Mode or elevation; its separators
+        // rebuilt as `\` (cmd reads `/x` as a switch).
+        #[cfg(windows)]
+        let linked = {
+            let (link, target): (std::path::PathBuf, std::path::PathBuf) =
+                (dir.join("a.pdf").components().collect(), dir.join("nowhere").components().collect());
+            std::process::Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).output().is_ok_and(|o| o.status.success())
+        };
+        #[cfg(not(any(unix, windows)))]
+        let linked = false;
+        if !linked {
+            eprintln!("skipped: symbolic links can't be made here");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        assert_eq!(unused(&dir, "a").unwrap(), dir.join("a (2).pdf"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

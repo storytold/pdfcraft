@@ -213,7 +213,7 @@ struct PendingOpen {
     /// Reopen Closed Tab asked for it: its closed-tab entry goes once it has opened, and stays when it fails.
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
-    target_group: Option<(tab_group::TabGroupId, panes::Place)>,
+    target_group: Option<last_session::OpenGroup>,
 }
 
 /// A named destination being looked up in a document.
@@ -380,6 +380,8 @@ pub struct PdfCraftApp {
     pub language: String,
     /// Preferences ▸ Interface size as a factor, or `None` for the usual size.
     pub ui_scale: Option<f32>,
+    /// The current graphics driver requires native decorations to keep pointer and paint coordinates aligned.
+    pub requires_native_frame: bool,
     /// Preferences ▸ Use system title bar.
     pub title_bar_choice: craft::window::policy::TitleBarPref,
     /// The title-bar choice last handed to the window host, so the frame policy runs only when the
@@ -836,7 +838,7 @@ pub struct PdfCraftApp {
     /// A document just opened asks for its window to fit its first page or to be centred
     /// (`FitWindow`, `CenterWindow`): done once the page is laid out.
     pub pending_window: Option<viewer_prefs::PendingWindow>,
-    /// An absolute GoToR target waiting for approval, before any target-file I/O (#1364).
+    /// A local GoToR or Launch target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
 }
 

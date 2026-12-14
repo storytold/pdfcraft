@@ -168,6 +168,8 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Add, rename or delete a measurement group, or move measurements into one.
+    MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).
     AddAnnotation(NewAnnotation),
     /// A custom stamp from a picture file (a PDF page or an image) on `page`. A zero-size
@@ -416,6 +418,12 @@ pub enum Edit {
         pages: Vec<usize>,
         settings: Hairlines,
     },
+    /// Print production ▸ Rename ink: every colour space naming spot ink `from` names `to`
+    /// instead; renaming onto an ink the file already names prints the two on one plate.
+    RenameInk {
+        from: String,
+        to: String,
+    },
     /// Edit ▸ Attach a file: a document-level attachment (`/Names /EmbeddedFiles`) under
     /// `name`, made unique; `mime` is the embedded file's `/Subtype` when known.
     AddAttachment {
@@ -432,6 +440,11 @@ pub enum Edit {
     ConvertColours {
         pages: Vec<usize>,
         settings: pdfcraft_edit::ConvertColours,
+    },
+    /// Print production ▸ Convert spots to process: the named spot inks (every spot ink when
+    /// `inks` is empty) become the CMYK their tint transforms give, across the whole document.
+    ConvertSpotsToProcess {
+        inks: Vec<String>,
     },
     /// Change or clear only `/Desc` on a document-level attachment's file specification.
     EditAttachmentDescription {
@@ -609,6 +622,8 @@ pub enum Edit {
     RemoveMarks {
         kind: MarkKind,
     },
+    /// Remove every header and footer that draws Bates numbers from every page, leaving the rest.
+    RemoveBates,
     /// Edit a PDF ▸ Add content ▸ Text (`text.rect` in display space).
     AddText {
         page: usize,
