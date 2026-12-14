@@ -212,6 +212,8 @@ struct PendingOpen {
     ready: Option<open_worker::ResultKind>,
     /// Reopen Closed Tab asked for it: its closed-tab entry goes once it has opened, and stays when it fails.
     reopen: bool,
+    /// Shown once the tab has opened, and not when the open fails (Unlock for editing's notice).
+    notice_on_open: Option<String>,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
     target_group: Option<last_session::OpenGroup>,
 }
