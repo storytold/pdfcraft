@@ -214,7 +214,7 @@ impl PathSegs {
 
     /// Record a path operator. Malformed operands are flagged by the caller's own scan.
     fn record(&mut self, op: &Op, keyword: &[u8], matrix: &Matrix) {
-        let mut place = |this: &mut Self, x: f64, y: f64| -> P {
+        let place = |this: &mut Self, x: f64, y: f64| -> P {
             let (x, y) = matrix.apply(x, y);
             if !(x.is_finite() && y.is_finite() && x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE) {
                 this.bad = true;
@@ -595,6 +595,31 @@ fn stroke_reach(width: f64, matrix: &Matrix) -> [f64; 2] {
     [r * (ux - ox).hypot(vx - ox), r * (uy - oy).hypot(vy - oy)]
 }
 
+/// Close the innermost scope at the `Q` at `index`: its end and purity feed the scope around it.
+/// Returns the graphics state its `q` saved, for the caller to restore.
+fn close_scope(scopes: &mut [Scope], stack: &mut Vec<usize>, saved: &mut Vec<Saved>, index: usize) -> Option<Saved> {
+    let state = saved.pop();
+    if let Some(id) = stack.pop().filter(|id| *id != 0) {
+        let (painted, graphics_only, parent) = {
+            let scope = &mut scopes[id];
+            scope.end = index + 1;
+            scope.closed = true;
+            (scope.painted, !scope.other && !scope.impure_child, scope.parent)
+        };
+        if let Some(parent) = parent {
+            if painted {
+                scopes[parent].painted = true;
+            }
+            // A nested scope that only sets a clip paints nothing, and its clip ends at its own
+            // `Q`: it does not affect its siblings, so it keeps the parent whole.
+            if !graphics_only {
+                scopes[parent].impure_child = true;
+            }
+        }
+    }
+    state
+}
+
 /// The page's visible vector artwork, in drawing order. A whole pure-graphics `q … Q` scope is
 /// one item, including the separate fill operators of a multi-part icon; paths painted in a
 /// scope shared with text, images or Forms are one item each. Clip-only paths and filled
@@ -672,25 +697,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 continue;
             }
             b"Q" => {
-                let state = saved.pop();
-                if let Some(id) = stack.pop().filter(|id| *id != 0) {
-                    let (painted, graphics_only, parent) = {
-                        let scope = &mut scopes[id];
-                        scope.end = index + 1;
-                        scope.closed = true;
-                        (scope.painted, !scope.other && !scope.impure_child, scope.parent)
-                    };
-                    if let Some(parent) = parent {
-                        if painted {
-                            scopes[parent].painted = true;
-                        }
-                        // A nested scope that only sets a clip paints nothing, and its clip ends at
-                        // its own `Q`: it does not affect its siblings, so it keeps the parent whole.
-                        if !graphics_only {
-                            scopes[parent].impure_child = true;
-                        }
-                    }
-                }
+                let state = close_scope(&mut scopes, &mut stack, &mut saved, index);
                 if let Some(s) = state {
                     matrix = s.matrix;
                     matrix_ok = s.matrix_ok;
