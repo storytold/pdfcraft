@@ -47,6 +47,11 @@ impl Session {
         self.write_new(&pdfcraft_create::from_images_with(images, resolution, page)?)
     }
 
+    /// Create image pages where each image specifies its own resolution rule, without resampling.
+    pub fn create_from_images_with_resolutions(&self, images: &[(String, Vec<u8>, ImageResolution)]) -> Result<Arc<Vec<u8>>, EditError> {
+        self.write_new(&pdfcraft_create::from_images_with_resolutions(images)?)
+    }
+
     /// A new document from plain text (US Letter, 11 pt Helvetica, or the bundled Inter face for
     /// text with Latin, Greek or Cyrillic letters Helvetica can't draw). Text neither can draw is
     /// refused, naming the line and the character (never set as `?`).

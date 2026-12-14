@@ -104,6 +104,30 @@ fn image_resolution_override_changes_size_without_resampling() {
 }
 
 #[test]
+fn per_image_non_square_dpi_sizes_each_page_independently() {
+    let bmp_img = craft_image_codecs::Image::from_u8(4, 8, craft_image_codecs::ChannelLayout::Rgb, [120, 140, 160].repeat(32)).unwrap();
+    let bmp = craft_image_codecs::encode(&bmp_img, craft_image_codecs::Format::Bmp, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    // Page 1: 4×8 px at 300×600 DPI -> 0.96×0.96 pt (square physical page, not twice as tall).
+    // Page 2: 4×8 px at 600×300 DPI -> 0.48×1.92 pt.
+    let doc = reopen(
+        &from_images_with_resolutions(&[
+            ("scan-1.bmp".into(), bmp.clone(), ImageResolution::DpiXY(300.0, 600.0)),
+            ("scan-2.bmp".into(), bmp.clone(), ImageResolution::DpiXY(600.0, 300.0)),
+        ])
+        .unwrap(),
+    );
+    let p = pages(&doc);
+    assert_eq!(p.len(), 2);
+    let m0 = media(&p[0]);
+    assert!((m0[2] - 0.96).abs() < 0.001 && (m0[3] - 0.96).abs() < 0.001, "page 1: {m0:?}");
+    let m1 = media(&p[1]);
+    assert!((m1[2] - 0.48).abs() < 0.001 && (m1[3] - 1.92).abs() < 0.001, "page 2: {m1:?}");
+    for bad in [ImageResolution::DpiXY(0.0, 300.0), ImageResolution::DpiXY(300.0, 1201.0), ImageResolution::DpiXY(f64::NAN, 300.0)] {
+        assert!(matches!(from_images_with_resolutions(&[("scan-1.bmp".into(), bmp.clone(), bad)]), Err(CreateError::Invalid(_))));
+    }
+}
+
+#[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
     let doc = reopen(&from_text("notes", &format!("{long}\u{c}After a form feed"), LETTER, 11.0).unwrap());

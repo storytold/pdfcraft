@@ -687,6 +687,18 @@ pub enum ImageResolution {
     Embedded,
     /// Override both axes with a finite resolution between 1 and 1200 dpi.
     Dpi(f64),
+    /// Override X and Y axes independently with finite resolutions between 1 and 1200 dpi.
+    DpiXY(f64, f64),
+}
+
+fn validate_resolution(resolution: ImageResolution) -> Result<(), CreateError> {
+    let valid = |dpi: f64| dpi.is_finite() && (1.0..=1200.0).contains(&dpi);
+    match resolution {
+        ImageResolution::Embedded => Ok(()),
+        ImageResolution::Dpi(dpi) if valid(dpi) => Ok(()),
+        ImageResolution::DpiXY(x, y) if valid(x) && valid(y) => Ok(()),
+        _ => Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into())),
+    }
 }
 
 /// How the page an image is placed on is sized.
@@ -760,40 +772,56 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
 
 /// Create image pages at a resolution, each on a page of its own size or on a fixed sheet.
 pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolution, page: ImagePage) -> Result<Document, CreateError> {
-    if let ImageResolution::Dpi(dpi) = resolution
-        && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
-    {
-        return Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into()));
-    }
+    validate_resolution(resolution)?;
+    from_image_entries(images.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice(), resolution)), page)
+}
+
+/// Create image pages where each image specifies its own resolution rule (`Embedded`, `Dpi`, or `DpiXY`).
+pub fn from_images_with_resolutions(images: &[(String, Vec<u8>, ImageResolution)]) -> Result<Document, CreateError> {
+    from_image_entries(images.iter().map(|(name, bytes, res)| (name.as_str(), bytes.as_slice(), *res)), ImagePage::Image)
+}
+
+fn from_image_entries<'a>(
+    entries: impl ExactSizeIterator<Item = (&'a str, &'a [u8], ImageResolution)>,
+    page: ImagePage,
+) -> Result<Document, CreateError> {
     page.check()?;
-    if images.is_empty() {
+    if entries.len() == 0 {
         return Err(CreateError::Invalid("no images".into()));
     }
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
-        let xr = add_image(&mut doc, img, &mut profiles);
-        let mut xobj = Dict::new();
-        xobj.set(b"Im0".to_vec(), Object::Ref(xr));
-        let mut res = Dict::new();
-        res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, pw, ph, res, Some(content));
+    let mut first_name: Option<&'a str> = None;
+    for (name, bytes, resolution) in entries {
+        validate_resolution(resolution)?;
+        if first_name.is_none() {
+            first_name = Some(name);
+        }
+        for img in embed(name, bytes, usize::MAX)? {
+            let dpi = match resolution {
+                ImageResolution::Embedded => img.dpi,
+                ImageResolution::Dpi(dpi) => (dpi, dpi),
+                ImageResolution::DpiXY(x, y) => (x, y),
+            };
+            let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+            // Keep huge images within the largest page PDF allows.
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            w *= k;
+            h *= k;
+            let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
+            let xr = add_image(&mut doc, img, &mut profiles);
+            let mut xobj = Dict::new();
+            xobj.set(b"Im0".to_vec(), Object::Ref(xr));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobj));
+            let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
+            tree.add(&mut doc, pw, ph, res, Some(content));
+        }
     }
     tree.finish(&mut doc)?;
-    if let Some((name, _)) = images.first() {
-        set_title(&mut doc, name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s));
+    if let Some(name) = first_name {
+        set_title(&mut doc, name.rsplit_once('.').map_or(name, |(s, _)| s));
     }
     Ok(doc)
 }
