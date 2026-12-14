@@ -224,7 +224,8 @@ fn group_minimized(workspace: &Workspace<PanelId>, panel: &PanelId) -> bool {
 /// The side panel whose tab is selected in the side group, open or collapsed to icons.
 fn active_side_tab(workspace: &Workspace<PanelId>) -> Option<PanelId> {
     let layout = workspace.layout();
-    SIDE.into_iter().find_map(|panel| layout.place(&panel).and_then(|place| layout.group(&place)?.active_panel().cloned()))
+    SIDE.into_iter()
+        .find_map(|panel| layout.place(&panel).and_then(|place| layout.group(&place)?.active_panel().cloned()).filter(|active| SIDE.contains(active)))
 }
 
 /// The floating quick toolbar sits in the left margin of the page area, as production's does. The page area starts where
@@ -1143,6 +1144,15 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    /// A group whose selected tab is not a side panel is passed over for the next group that holds one.
+    #[test]
+    fn the_active_side_tab_is_a_side_panel_when_side_panels_share_groups() {
+        let mixed = Column::new(vec![Group::new(vec![PanelId::Tools, SIDE[0]], 0), Group::new(SIDE[1..].to_vec(), 2)]);
+        let root = Node::split(Axis::X, SplitSize::Ratio(PAGE_SHARE), Node::tabs(vec![PanelId::Document], 0), Node::dock(DockEdge::End, vec![mixed]));
+        let workspace = Workspace::new(Layout::new(Some(root), Vec::new()));
+        assert_eq!(active_side_tab(&workspace), Some(SIDE[3]));
+    }
 
     #[test]
     fn new_workspace_floats_the_toolbar() {

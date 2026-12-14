@@ -184,12 +184,16 @@ fn frame_rows(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img: &P
 }
 
 /// The edited side and its partner when the aspect is locked: the edit is held where the partner stays within `SIDE`.
+/// `None` when no edited side keeps both within `SIDE` at this aspect; the caller then lets the aspect give.
 fn locked_sides(edited: f64, partner: f64, v: f64) -> Option<(f64, f64)> {
     if edited <= 1e-9 || partner <= 1e-9 {
         return None;
     }
     let ratio = partner / edited;
     let (lo, hi) = ((*SIDE.start()).max(SIDE.start() / ratio), (*SIDE.end()).min(SIDE.end() / ratio));
+    if lo > hi {
+        return None;
+    }
     let held = v.max(lo).min(hi);
     Some((held, held * ratio)).filter(|(a, b)| a.is_finite() && b.is_finite())
 }
@@ -291,6 +295,18 @@ mod tests {
         assert_eq!(locked_sides(200.0, 100.0, 100.0), Some((100.0, 50.0)));
         let (w, h) = locked_sides(200.0, 100.0, 20_000.0).unwrap();
         assert!((w / h - 2.0).abs() < 1e-9 && w <= *SIDE.end(), "{w} x {h}");
+    }
+
+    #[test]
+    fn an_aspect_no_side_pair_can_hold_is_not_locked() {
+        for (edited, partner) in [(1.0, 20_000.0), (20_000.0, 1.0), (1.0, 1e9), (1e9, 1.0)] {
+            for v in [1.0, 50.0, 14_400.0] {
+                if let Some((a, b)) = locked_sides(edited, partner, v) {
+                    assert!(SIDE.contains(&a) && SIDE.contains(&b), "{edited}:{partner} at {v} gave {a} x {b}");
+                }
+            }
+        }
+        assert_eq!(locked_sides(1.0, 20_000.0, 50.0), None);
     }
 
     #[test]
