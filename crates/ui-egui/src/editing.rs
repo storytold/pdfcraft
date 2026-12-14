@@ -301,6 +301,15 @@ impl PdfCraftApp {
                         pdfcraft_engine::EditNotice::ImportedAttachments(names) => imported_attachments_message(names),
                     });
                 }
+                // The attachments an inserted file brought are said too when a warning comes first.
+                if let Some(names) = self.session.get(id).and_then(|d| {
+                    d.edit_notices.iter().skip(1).find_map(|n| match n {
+                        pdfcraft_engine::EditNotice::ImportedAttachments(names) => Some(names.clone()),
+                        _ => None,
+                    })
+                }) {
+                    self.notify(imported_attachments_message(&names));
+                }
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);
                 Ok(())
