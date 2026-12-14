@@ -3525,6 +3525,120 @@ fn a_broadcast_beat_reaches_the_reader_before_its_poll() {
     assert!(matches!(reader.submit(&note_edit("mine", "tab-2")), Err(AdapterError::ReadOnly)));
 }
 
+// ── increment 1.40: the room's lease passes to the tab still open ──
+
+/// The lease both halves of the shell ask about: a fresh foreign record refuses the room, the tab's
+/// own record keeps it (a reload of the owner is still the owner), a record older than the lease is
+/// free (the owner's tab is gone), and a record this build did not write does not freeze the room.
+#[test]
+fn a_lease_holds_the_room_for_one_live_tab_and_frees_it_when_that_tab_goes() {
+    use crate::lease::{LEASE_MS, Lease};
+
+    let owner = Lease::new("tab-1");
+    let reader = Lease::new("tab-2");
+    let record = owner.record(1_000.0);
+    assert_eq!(Lease::time(&record), Some(1_000.0), "the record names the millisecond it was written");
+    assert!(owner.mine(&record), "the owner reads its own record back");
+    assert!(!reader.mine(&record), "a different token is a different tab");
+
+    // The owner reloaded: same token, so the room is still its own and the record moves with it.
+    assert!(owner.free(Some(&record), 1_000.0), "the owner keeps the room across a reload");
+    assert_eq!(owner.claim(Some(&record), 1_100.0), Some(owner.record(1_100.0)));
+
+    // A second tab is refused while the owner's record is fresh…
+    assert!(!reader.free(Some(&record), 1_000.0 + LEASE_MS / 2.0), "a live owner keeps the room");
+    assert_eq!(reader.claim(Some(&record), 1_000.0 + LEASE_MS / 2.0), None);
+    // …and takes it once the record has stood untouched for longer than the lease: the owner went away.
+    let gone = 1_000.0 + LEASE_MS + 1.0;
+    assert!(reader.free(Some(&record), gone), "a lease nobody touched is a tab nobody is in");
+    assert_eq!(reader.claim(Some(&record), gone), Some(reader.record(gone)));
+
+    // An empty store is free, and a value this build cannot read is taken rather than leaving the
+    // room writerless for every tab after the one that wrote it.
+    assert!(reader.free(None, 5.0));
+    assert!(reader.free(Some("a value this build did not write"), 5.0));
+}
+
+/// A reader tab takes the room when the writer's tab goes away (increment 1.40). The owner appends
+/// its changes and then stops touching its lease; the reader, which followed the journal, finds the
+/// record older than the lease and claims it, then rebuilds its window as the room's writer on the
+/// store it had followed. Its edit continues the journal at the owner's next version — no line
+/// repeated, none skipped — and the owner's record is refused from then on, so the room has one
+/// writer again.
+#[test]
+fn a_reader_tab_takes_the_room_when_the_writer_leaves() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::lease::{LEASE_MS, Lease};
+    use crate::relay::JournalFollow;
+    use crate::replica::Replica;
+
+    let owner_lease = Lease::new("tab-1");
+    let reader_lease = Lease::new("tab-2");
+    // The owner's last touch of the lease, and the moment its tab is gone.
+    let owner_touched = 1_000.0;
+    let owner_gone = owner_touched + LEASE_MS + 1.0;
+
+    let sink = RecordingSink::default();
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the owner's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut owner = PageReplica::new(bridge, "file-1", "owner").expect("the owner's window binds");
+    owner.tick(1_000).expect("the seed is stored");
+    owner.submit(&note_edit("one", "owner")).expect("the owner's first edit is queued");
+    owner.tick(1_100).expect("the owner journals its first edit");
+    owner.submit(&note_edit("two", "owner")).expect("the owner's second edit is queued");
+    owner.tick(1_200).expect("the owner journals its second edit");
+
+    // The reader tab opens the same store and follows the two lines the owner appended.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let mut reader = PageReplica::reader(
+        BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the reader's room opens")),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the reader binds");
+    let mut follow = JournalFollow::after(reader.version());
+    for change in follow.take(&tail).expect("the reader follows the owner's lines") {
+        reader.follow(&change).expect("the reader applies the owner's change");
+    }
+    assert_eq!((follow.version(), reader.view().annotations.len()), (2, 2), "the reader stands where the owner left the room");
+
+    // The owner's lease is untouched past its lifetime: the reader may take the room, and while the
+    // owner's record is fresh it may not.
+    assert!(!reader_lease.free(Some(&owner_lease.record(owner_touched)), owner_touched + LEASE_MS / 2.0));
+    let taken = reader_lease.claim(Some(&owner_lease.record(owner_touched)), owner_gone).expect("the owner's lease ran out");
+    assert_eq!(taken, reader_lease.record(owner_gone));
+
+    // The tab reloads into its writer half on the store it followed: the same state, no base lost.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let mut bridge = BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the room reopens"));
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    bridge.adopt_persisted();
+    let mut promoted = PageReplica::new(bridge, "file-1", "tab-2").expect("the promoted tab's window binds");
+    assert!(!promoted.read_only(), "the tab that took the lease writes the room");
+    promoted.tick(owner_gone as u64).expect("the promoted page pumps");
+    assert_eq!(promoted.version(), 2, "the promoted tab opens at the owner's last version");
+    let (snapshots, appends) = sink.written();
+
+    // Its edit continues the journal at the next version, and nothing it had followed is written again.
+    promoted.submit(&note_edit("three", "tab-2")).expect("the new owner's edit is queued");
+    promoted.tick(owner_gone as u64 + 100).expect("the new owner journals its edit");
+    assert_eq!(sink.written(), (snapshots, appends + 1), "exactly the new owner's line was appended");
+    let (snapshot, tail) = sink.state();
+    let stored = Store::from_snapshot_with_tail(&snapshot.expect("the store still holds a snapshot"), &tail).expect("the store restores");
+    assert_eq!(
+        (stored.journal_version().expect("the journal reads"), stored.journal().expect("the journal reads").len()),
+        (3, 3),
+        "the owner's two lines and the new owner's one, with no gap and no repeat"
+    );
+
+    // The owner's tab is refused from now on: a live foreign record is not its own, so its shell
+    // writes nothing and reloads into a reader.
+    assert!(!owner_lease.free(Some(&taken), owner_gone + 100.0), "the old owner no longer holds the room");
+}
+
 /// The shell's half in these tests: a sink that keeps the snapshot and the lines after it, as a
 /// browser store would (`store` replaces both, `append` adds one).
 #[derive(Clone, Default)]
