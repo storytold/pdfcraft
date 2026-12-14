@@ -84,8 +84,10 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   corner tapers and the first run that reaches the left side lies inside the thick top
   stroke, the top is found by walking up through the rows that are ink over four fifths of
   the run and run no further than it (a rule or a neighbour the box is glued to stops the
-  walk, and that box is left as before), and the paper above, the stroke's thickness and the
-  sides are measured from it; the paper beside the square is counted over the rows between
+  walk, so the run is the top as before, and the test for paper above it decides: a box under
+  a rule thicker than the ragged margin is left, one under a thinner rule is erased and the
+  rule left whole), and the paper above, the stroke's thickness and the sides are measured
+  from it; the paper beside the square is counted over the rows between
   the strokes, which a thick top's corner overshoots by a column; and a right side or bottom
   thicker than the frame's rim is the frame's own shadow, not a glyph, when its deep ink runs
   to the same depth from corner to corner with the side solid at both corners and nothing
