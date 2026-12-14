@@ -6066,7 +6066,8 @@ const COMPRESSES_WORSE: &str = "2.50 0.50 l\n0.50 1.50 2.50 0.00 re\n1.50 1.50 m
 /// as it would be without compaction. Without that pass the shorter text is kept.
 #[test]
 fn an_unfiltered_stream_is_compared_as_it_is_compressed() {
-    let s = Stream::from_raw(Dict::new(), COMPRESSES_WORSE.as_bytes().to_vec());
+    // Twice over, so that compressing pays for the `/Filter` entry for both texts.
+    let s = Stream::from_raw(Dict::new(), COMPRESSES_WORSE.repeat(2).into_bytes());
     let (mut doc, c) = with_content(s.clone());
     let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
     assert_eq!(r.content_streams, 1);
