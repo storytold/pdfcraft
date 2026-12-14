@@ -613,25 +613,25 @@ fn fold_numbers(text: &[char]) -> Vec<char> {
     folded
 }
 
-/// Character ranges of `text` matching `pattern`.
-pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
-    // The numeric patterns read a copy with dash and digit variants folded, one character for
-    // one, so the ranges they return still index `text` (and so the same glyphs).
-    let folded: Vec<char>;
-    let text = if matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
-        folded = fold_numbers(text);
-        &folded
-    } else {
-        text
-    };
-    let f: fn(&[char], usize) -> Option<usize> = match pattern {
-        Pattern::Phone => phone,
-        Pattern::Email => email,
-        Pattern::CreditCard => credit_card,
-        Pattern::Ssn => ssn,
-        Pattern::Date => date,
-        Pattern::Iban => iban,
-    };
+/// `text` with only the compatibility digits folded: a dash variant stays as it is, so no matcher
+/// takes it as a hyphen, as before #7893.
+fn fold_digits(text: &[char]) -> Vec<char> {
+    text.iter().copied().map(|c| if fold_number_char(c) == '-' { c } else { fold_number_char(c) }).collect()
+}
+
+/// Whether `found`, a phone match of the reading with dash variants left as they are, is a whole
+/// number of its own: a `+` country code, or the North American grouping (3-3-4, with a leading
+/// country digit, or ten digits in one group). A run of digits that only has the length of a phone
+/// number ("43 (1995) 1987") is the head of something else.
+fn whole_phone(found: &[char]) -> bool {
+    if found.first() == Some(&'+') {
+        return true;
+    }
+    let groups: Vec<usize> = found.split(|c| !c.is_ascii_digit()).map(<[char]>::len).filter(|&n| n > 0).collect();
+    matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [10])
+}
+
+fn scan(f: fn(&[char], usize) -> Option<usize>, text: &[char]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < text.len() {
@@ -642,6 +642,40 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
             }
             _ => i += 1,
         }
+    }
+    out
+}
+
+/// Character ranges of `text` matching `pattern`.
+pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
+    let f: fn(&[char], usize) -> Option<usize> = match pattern {
+        Pattern::Phone => phone,
+        Pattern::Email => email,
+        Pattern::CreditCard => credit_card,
+        Pattern::Ssn => ssn,
+        Pattern::Date => date,
+        Pattern::Iban => iban,
+    };
+    if !matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
+        return scan(f, text);
+    }
+    // The numeric patterns read a copy with dash and digit variants folded, one character for
+    // one, so the ranges they return still index `text` (and so the same glyphs).
+    let folded = fold_numbers(text);
+    let mut out = scan(f, &folded);
+    // A dash variant straight after or before a whole number ("555-123-4567—24 hours") is
+    // punctuation or a range sign, and read as a hyphen it joins the number to the digits beside
+    // it, a run too long for any matcher. So a whole number found with the variants left as they
+    // are is kept where the folded reading found nothing covering it.
+    let raw = fold_digits(text);
+    if raw != folded {
+        let overlaps = |a: &Range<usize>, b: &Range<usize>| a.start < b.end && b.start < a.end;
+        let extra: Vec<Range<usize>> = scan(f, &raw)
+            .into_iter()
+            .filter(|r| (pattern != Pattern::Phone || whole_phone(&raw[r.clone()])) && !out.iter().any(|o| overlaps(o, r)))
+            .collect();
+        out.extend(extra);
+        out.sort_by_key(|r| r.start);
     }
     out
 }
@@ -894,6 +928,31 @@ mod tests {
         assert_eq!(found(Pattern::Phone, "Call 800\u{2013}851\u{2013}3420 \u{2013} 5"), ["800\u{2013}851\u{2013}3420"]);
         // A hyphen joins a group to a bracketed one on either side.
         assert_eq!(found(Pattern::Phone, "Call 1\u{2011}(800)\u{2011}555\u{2011}1234"), ["1\u{2011}(800)\u{2011}555\u{2011}1234"]);
+    }
+
+    #[test]
+    fn a_whole_number_beside_a_dash_variant_is_still_found() {
+        for dash in ['\u{2013}', '\u{2014}'] {
+            for (text, want) in [
+                ("Call 555-123-4567{}24 hours a day", vec!["555-123-4567"]),
+                ("(555) 123-4567{}24 hours", vec!["(555) 123-4567"]),
+                ("1-800-555-0199{}7 days", vec!["1-800-555-0199"]),
+                ("555-123-4567{}555-987-6543", vec!["555-123-4567", "555-987-6543"]),
+                ("(555) 123-4567{}(555) 987-6543", vec!["(555) 123-4567", "(555) 987-6543"]),
+                ("555-123-4567{}4570", vec!["555-123-4567"]),
+                ("+44 20 7946 0018{}0020", vec!["+44 20 7946 0018"]),
+                ("2024{}555-123-4567", vec!["555-123-4567"]),
+                ("Call 800\u{2013}851\u{2013}3420 and 800{}851{}3420", vec!["800\u{2013}851\u{2013}3420", "800{}851{}3420"]),
+            ] {
+                let text = text.replace("{}", &dash.to_string());
+                let want: Vec<String> = want.iter().map(|w| w.replace("{}", &dash.to_string())).collect();
+                assert_eq!(found(Pattern::Phone, &text), want, "{text}");
+            }
+            let cards = format!("4111 1111 1111 1111{dash}5500 0000 0000 0004");
+            assert_eq!(found(Pattern::CreditCard, &cards), ["4111 1111 1111 1111", "5500 0000 0000 0004"]);
+            // A reference with the length of a phone number is still not marked.
+            assert_eq!(found(Pattern::Phone, &format!("Vol. 43 (1995) 1987{dash}1999")), Vec::<String>::new());
+        }
     }
 
     #[test]
