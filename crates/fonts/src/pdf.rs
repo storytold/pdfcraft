@@ -239,13 +239,21 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
             loca.as_ref().is_none_or(|loca| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start))
         };
         let mut bits = [0u64; 4];
+        let mut resolved = false;
         for code in 0..=255u32 {
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code) else { continue };
+            resolved = true;
             let blank = encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
-            if simple_glyph(&charmap, cmap.as_ref(), encoding, code).is_some_and(|gid| blank || outlined(gid))
+            if (blank || outlined(gid))
                 && let Some(word) = bits.get_mut(code as usize / 64)
             {
                 *word |= 1u64 << (code % 64);
             }
+        }
+        // No usable cmap, or no code resolves in it: the renderer may still find the glyphs
+        // another way (`post` names, code as glyph id), so the program says nothing about them.
+        if !resolved {
+            continue;
         }
         return Some(bits);
     }

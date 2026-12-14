@@ -2053,8 +2053,12 @@ fn inter_without(dropped: &[usize]) -> Vec<u8> {
 /// dropped glyphs' too (#4038): only its program says which glyphs it kept.
 fn subset_with_full_widths_page() -> Document {
     // Inter's glyph ids: w 984, e 614.
+    subset_page_with_program(&inter_without(&[984, 614]))
+}
+
+fn subset_page_with_program(program: &[u8]) -> Document {
     let mut doc = text_page("BT /F3 20 Tf 72 700 Td (20) Tj ET");
-    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &inter_without(&[984, 614]))));
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), program)));
     let descriptor = Dict::from_iter([
         (b"Type".to_vec(), Object::name("FontDescriptor")),
         (b"FontName".to_vec(), Object::name("ABCDEF+SampleSans")),
@@ -2089,6 +2093,20 @@ fn letters_a_subset_dropped_take_another_font_whatever_its_widths_say() {
     assert!(text::replace_block(&mut grown, 0, 0, "20wwewewe").unwrap().substituted.is_some(), "the new letters need another font");
     let lines = text::text_lines(&reopen(&grown), 0).unwrap();
     assert!(lines.iter().filter(|l| !l.text.trim().is_empty()).all(|l| l.font != "F3"), "{lines:?}");
+}
+
+#[test]
+fn a_subset_with_no_cmap_keeps_its_font_for_what_its_widths_cover() {
+    // The program says nothing about which codes it draws (the renderer finds the glyphs by
+    // other means), so `/Widths` decides, as before: the font stays.
+    let mut bytes = inter_without(&[984, 614]);
+    let tags = (0..usize::from(u16::from_be_bytes([bytes[4], bytes[5]]))).map(|i| 12 + i * 16);
+    let at = tags.into_iter().find(|at| &bytes[*at..*at + 4] == b"cmap").unwrap();
+    bytes[at..at + 4].copy_from_slice(b"xmap");
+    let mut doc = subset_page_with_program(&bytes);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "20wwewewe").unwrap().substituted, None);
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.iter().find(|l| l.text == "20wwewewe").unwrap().font, "F3", "{lines:?}");
 }
 
 #[test]
