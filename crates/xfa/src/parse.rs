@@ -872,12 +872,20 @@ fn must_be_filled(validate: Option<XmlNode>) -> bool {
     validate.is_some_and(|v| v.attribute("nullTest").is_some_and(|t| t.trim() == "error"))
 }
 
-/// Whether a `<script>` is one for this viewer to run (XFA 3.3 §script): `runAt` is `client`
-/// (the default) or `both`, not `server`, which only a forms server runs; and `binding` is
-/// `XFA` (the default), not the name of another kind of application, whose scripts an XFA
-/// processor may ignore.
+/// Whether a `<script>` is one for this viewer to run (XFA 3.3 §script): `runAt` is omitted
+/// (`client`, the default), `client` or `both`, not `server`, which only a forms server runs,
+/// nor a location XFA doesn't define ([`unknown_run_at`]); and `binding` is `XFA` (the
+/// default), not the name of another kind of application, whose scripts an XFA processor may
+/// ignore.
 fn runs_here(s: XmlNode) -> bool {
-    s.attribute("runAt").is_none_or(|r| r.trim() != "server") && s.attribute("binding").is_none_or(|b| b.trim().eq_ignore_ascii_case("XFA"))
+    s.attribute("runAt").is_none_or(|r| matches!(r.trim(), "client" | "both"))
+        && s.attribute("binding").is_none_or(|b| b.trim().eq_ignore_ascii_case("XFA"))
+}
+
+/// A `<script>`'s declared `runAt` when it is none of the locations XFA 3.3 §script defines
+/// (`client`, `server`, `both`).
+fn unknown_run_at<'a>(s: XmlNode<'a>) -> Option<&'a str> {
+    s.attribute("runAt").filter(|r| !matches!(r.trim(), "client" | "server" | "both"))
 }
 
 /// The script `s` for `activity`, or `None` when it isn't one to run here ([`runs_here`]).
@@ -1339,8 +1347,26 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         None => template,
     };
     let sf = children(template, "subform").next().ok_or_else(|| XfaError::Malformed("the template has no root subform".into()))?;
-    if template.descendants().any(|n| n.is_element() && n.tag_name().name() == "script" && !runs_here(n)) {
+    // Scripts not run here, said once each way: those for a forms server or another application,
+    // and those whose declared run location XFA doesn't define, by name (a few, cut short).
+    let mut elsewhere = false;
+    let mut unknown: Vec<String> = Vec::new();
+    for s in template.descendants().filter(|n| n.is_element() && n.tag_name().name() == "script") {
+        if let Some(r) = unknown_run_at(s) {
+            let r: String = r.trim().chars().take(32).collect();
+            if unknown.len() < 3 && !unknown.contains(&r) {
+                unknown.push(r);
+            }
+        } else if !runs_here(s) {
+            elsewhere = true;
+        }
+    }
+    if elsewhere {
         warnings.push("scripts the form marks to run on a forms server or writes for another application are not run".into());
+    }
+    if !unknown.is_empty() {
+        let values = unknown.iter().map(|r| format!("runAt={r:?}")).collect::<Vec<_>>().join(", ");
+        warnings.push(format!("scripts with a run location XFA doesn't define ({values}; only client, server and both are) are not run"));
     }
     let mut root_sf = parse_subform(sf, &mut warnings, 0, None);
     if root_sf.page_set.is_none() {

@@ -5231,6 +5231,40 @@ fn server_scripts_and_scripts_for_other_applications_are_not_run() {
     assert!(!warnings.iter().any(|w| w.contains("forms server")), "{warnings:?}");
 }
 
+/// A script whose `runAt` is none of the locations XFA 3.3 §script defines (`client`, `server`,
+/// `both`), misspelt or wrongly cased, isn't taken for a client script: it isn't read as an
+/// event, calculate or validate script, and the template's warning names the value (#8337).
+#[test]
+fn a_script_with_an_invalid_run_location_is_not_run() {
+    let field = |name: &str, run_at: &str| {
+        let s = format!(r#"<script contentType="application/x-javascript" runAt="{run_at}">this.rawValue = "{name}";</script>"#);
+        format!(
+            r#"<field name="{name}" w="1in" h="0.3in"><ui><textEdit/></ui><event activity="initialize">{s}</event><calculate>{s}</calculate><validate>{s}</validate></field>"#
+        )
+    };
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>{}{}{}</subform></template>"#,
+        field("client", "client"),
+        field("bogus", "bogus"),
+        field("cased", "Server"),
+    );
+    let (tpl, warnings) = parse(&xml).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let activities = |name: &str| {
+        let som = format!("form[0].{name}[0]");
+        live.events.iter().filter(|e| e.som == som).map(|e| e.activity.as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(activities("client"), ["initialize", "calculate", "validate"]);
+    for name in ["bogus", "cased"] {
+        assert!(activities(name).is_empty(), "{name}: {:?}", activities(name));
+    }
+    let invalid: Vec<_> = warnings.iter().filter(|w| w.contains("run location")).collect();
+    assert_eq!(invalid.len(), 1, "{warnings:?}");
+    assert!(invalid[0].contains(r#"runAt="bogus""#) && invalid[0].contains(r#"runAt="Server""#), "{warnings:?}");
+    // Not a forms server's script: the form doesn't say it is one.
+    assert!(!warnings.iter().any(|w| w.contains("forms server")), "{warnings:?}");
+}
+
 /// A script numbers its own field's page when it gives that field a layout page call's result
 /// (`page`, `absPage`, `pageCount`): read from its code, not a comment or a string, by whole
 /// names, over several lines, and in bounded time for a hostile script. Page numbering is what
