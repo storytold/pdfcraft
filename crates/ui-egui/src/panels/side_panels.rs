@@ -825,7 +825,8 @@ pub(crate) fn set_tools_on_right(app: &mut PdfCraftApp, on_right: bool) -> Resul
     if app.dock.layout().contains(&PanelId::Tools) {
         return move_to_edge(app, PanelId::Tools, edge);
     }
-    if tools_edge(&app.dock) == Some(edge) {
+    // A closed pane that floats has no edge and reads as the start edge: leave it alone unless the side changes.
+    if tools_on_right(app) == on_right {
         return Ok(());
     }
     let move_closed = |workspace: &mut Workspace<PanelId>| -> Result<(), DockError> {
