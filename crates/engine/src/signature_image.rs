@@ -127,6 +127,15 @@ pub struct SignatureImage {
 /// 72 points per inch.
 const POINTS_PER_METRE: f64 = 72.0 / 0.0254;
 
+/// The size of `page`'s user-space unit in points (`/UserUnit`): its displayed width over the
+/// side of its crop box that is shown across (the height on a quarter-turned page).
+fn user_unit(page: &PageInfo) -> f64 {
+    let [x0, y0, x1, y1] = page.crop;
+    let across = if page.rotation.is_multiple_of(180) { x1 - x0 } else { y1 - y0 };
+    let unit = f64::from(page.width) / f64::from(across);
+    if unit.is_finite() && unit > 0.0 { unit } else { 1.0 }
+}
+
 /// The physical size in metres a PNG states with `pHYs`, as stored (before any EXIF
 /// orientation). `None` for other formats and for a density in unknown units (aspect only).
 fn stated_size(bytes: &[u8]) -> Option<[f64; 2]> {
@@ -268,7 +277,9 @@ impl SignatureImage {
             Some([x, y]) => {
                 let (w, h) = (w * POINTS_PER_METRE / f64::from(x), h * POINTS_PER_METRE / f64::from(y));
                 let fit = (f64::from(page.width) / w).min(f64::from(page.height) / h).min(1.0);
-                (w * fit, h * fit)
+                // The page's size is in displayed points; the box is in user space.
+                let unit = user_unit(page);
+                (w * fit / unit, h * fit / unit)
             }
             None => {
                 let scale = (150.0 / w).min(if initials { 24.0 } else { 32.0 } / h);
@@ -454,6 +465,33 @@ mod tests {
         let page = PageInfo { width: 600.0, height: 800.0, label: String::new(), crop: [0.0, 0.0, 600.0, 800.0], rotation: 0 };
         let [x0, y0, x1, y1] = saved.rect(&page, [0.0, 400.0], false).unwrap();
         assert!(((x1 - x0) - 72.0).abs() < 0.01 && ((y1 - y0) - 36.0).abs() < 0.01, "{:?}", [x0, y0, x1, y1]);
+    }
+
+    /// A stated size is in points, the box in user space: on a `/UserUnit 2` page it is half as
+    /// many units, and a picture bigger than the page still fits inside the crop box.
+    #[test]
+    fn a_stated_density_is_measured_in_points_on_user_unit_pages() {
+        let image = |w, h, per_metre| {
+            let mut source = Vec::new();
+            let mut encoder = png::Encoder::new(&mut source, w, h);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_pixel_dims(Some(png::PixelDimensions { xppu: per_metre, yppu: per_metre, unit: png::Unit::Meter }));
+            encoder.write_header().unwrap().write_image_data(&vec![0; (w * h * 4) as usize]).unwrap();
+            SignatureImage::from_bytes(&source).unwrap()
+        };
+        let seal = image(300, 300, 11811); // 72 x 72 pt
+        let poster = image(1500, 1000, 2835); // about 1500 x 1000 pt
+        // A 200 x 300 crop, shown as 400 x 600 pt, or 600 x 400 pt when turned.
+        for (rotation, width, height, fitted) in
+            [(0, 400.0, 600.0, [200.0, 133.33]), (90, 600.0, 400.0, [200.0, 300.0]), (270, 600.0, 400.0, [200.0, 300.0])]
+        {
+            let page = PageInfo { width, height, label: String::new(), crop: [0.0, 0.0, 200.0, 300.0], rotation };
+            for (image, want) in [(&seal, [36.0, 36.0]), (&poster, fitted)] {
+                let [x0, y0, x1, y1] = image.rect(&page, [0.0, 150.0], false).unwrap();
+                assert!((x1 - x0 - want[0]).abs() < 0.05 && (y1 - y0 - want[1]).abs() < 0.05, "{rotation}: {:?}, want {want:?}", [x0, y0, x1, y1]);
+            }
+        }
     }
 
     #[test]
