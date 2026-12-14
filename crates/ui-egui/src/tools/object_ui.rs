@@ -172,9 +172,9 @@ impl ObjectSelection {
                             // A move keeps every graphic's drawing order, so with as many graphics
                             // listed as before it the moved one keeps its index; a different count
                             // means one left the list (a clip hid it, or it split or merged) and
-                            // that index may now name another graphic. Its box is the moved one cut
-                            // to the crop box.
-                            return before == Some(graphics_now) && o.target == old.target && near(old.rect);
+                            // that index may now name another graphic. The box is not compared: a
+                            // move can reveal an edge the crop hid, or hide one it did not.
+                            return before == Some(graphics_now) && o.target == old.target;
                         }
                         o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
@@ -195,6 +195,7 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.pending_by_index = false;
             self.pending_move = false;
             self.graphics_before = None;
         }
@@ -226,6 +227,7 @@ impl ObjectSelection {
                 }
             }
         }
+        self.pending_by_index = false;
         self.pending_move = true;
         self.pending = Some(expected);
         Edit::MoveObjects { page, objects: self.selected.iter().map(|o| o.target).collect(), offset }
@@ -305,21 +307,11 @@ fn object_at(xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObj
         .map(|o| o.target)
 }
 
-/// The page's inline vector graphics a press may select: not one covering nearly the whole page,
-/// which is background artwork (a click there should reach the icon or text on top of it, never
-/// select and delete the page's background).
-fn selectable_graphics<'a>(info: &'a DocInfo, page: usize, objects: &'a [EditableObject]) -> impl Iterator<Item = &'a EditableObject> {
-    objects.iter().filter(move |o| o.target.kind == ObjectKind::Graphic && !background_rect(info, page, o.rect))
-}
-
-/// Whether a user-space box covers at least nine tenths of `page`'s visible area.
-fn background_rect(info: &DocInfo, page: usize, rect: [f64; 4]) -> bool {
-    let Some(p) = info.pages.get(page) else { return false };
-    let [x0, y0, x1, y1] = p.crop.map(f64::from);
-    let page_area = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
-    let width = (rect[2].min(x1) - rect[0].max(x0)).max(0.0);
-    let height = (rect[3].min(y1) - rect[1].max(y0)).max(0.0);
-    page_area > 0.0 && width * height >= page_area * 0.9
+/// The page's inline vector graphics a press may select. The engine's inventory already leaves out
+/// solid page-sized backgrounds, so a graphic it lists is selectable even when its box spans the
+/// page (a diagonal rule, say); a click on blank space still reaches nothing.
+fn selectable_graphics<'a>(_info: &'a DocInfo, _page: usize, objects: &'a [EditableObject]) -> impl Iterator<Item = &'a EditableObject> {
+    objects.iter().filter(|o| o.target.kind == ObjectKind::Graphic)
 }
 
 /// A user-space box's area, to pick the smallest graphic under a point.
@@ -913,6 +905,13 @@ mod tests {
         }
         assert_eq!(selection.selected[0].target.index, 0);
         assert!((selection.selected[0].rect[2] - 200.0).abs() < 0.01, "listed cut to the crop box: {:?}", selection.selected[0].rect);
+        // Moving back reveals the edge the crop hid: the selection follows the same graphic by its
+        // identity, not by the clipped box it was listed with.
+        let edit = selection.move_by(session.get(id).unwrap(), 0, [-25.0, 0.0]);
+        session.apply(id, edit).unwrap();
+        selection.prepare(session.get(id).unwrap(), true);
+        assert_eq!(selection.count(), 1, "still selected after moving back: {:?}", selection.selected);
+        assert!((selection.selected[0].rect[2] - 190.0).abs() < 0.01, "the revealed edge is listed whole: {:?}", selection.selected[0].rect);
     }
 
     /// A move that hides the graphic behind a clip that stays put clears the selection: the
