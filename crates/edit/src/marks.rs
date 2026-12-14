@@ -1,4 +1,75 @@
-use super::{Document, EditError, Object, Rgb, added};
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+
+use super::{Dict, Document, EditError, Object, Rgb, added};
+
+/// The Thai of a header, footer or text watermark, drawn from the Thai face as Add text draws it:
+/// Type 3 fonts added to the document once and to each page the mark goes on, beside the page
+/// font that draws the rest.
+#[derive(Default)]
+pub(crate) struct MarkText {
+    shaped: ShapedFonts,
+    /// The fonts, by the resource names the marked pages give them.
+    fonts: Dict,
+}
+
+impl MarkText {
+    /// The fonts for the Thai in `lines` (every line the mark draws, on any page), named so that
+    /// none of `pages` (of `all`) has the name already. Thai this build can't draw (it has no Thai
+    /// face, or the face lacks a character) is refused, saying what to do.
+    pub(crate) fn new<'a>(
+        doc: &mut Document,
+        all: &[pdfcraft_model::Page],
+        pages: &[usize],
+        lines: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, EditError> {
+        let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
+        let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
+        if pieces.is_empty() {
+            return Ok(Self::default());
+        }
+        let mut taken = Dict::new();
+        for page in pages.iter().filter_map(|&i| all.get(i)) {
+            for (name, font) in crate::place::page_fonts(doc, page).iter() {
+                taken.set(name.clone(), font.clone());
+            }
+        }
+        let mut fonts = Dict::new();
+        let shaped =
+            ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
+                Object::Ref(doc.add(o))
+            })
+            .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
+        Ok(Self { shaped, fonts })
+    }
+
+    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
+    /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show(
+        &self,
+        out: &mut Vec<u8>,
+        line: &str,
+        x: f64,
+        y: f64,
+        size: f64,
+        latin: &str,
+        width: impl Fn(&str) -> f64,
+        current: &mut Option<usize>,
+    ) {
+        let plain = || vec![Piece::Latin(line.into())];
+        // `new` shaped every line drawn, so this shapes.
+        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+        self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
+    }
+
+    /// Add the fonts to `page`'s own resources.
+    pub(crate) fn add_to(&self, doc: &mut Document, page: &pdfcraft_model::Page) -> Result<(), EditError> {
+        if self.fonts.is_empty() {
+            return Ok(());
+        }
+        crate::place::add_page_fonts(doc, page, &self.fonts)
+    }
+}
 
 /// The kinds of page marks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6,6 +77,8 @@ pub enum MarkKind {
     HeaderFooter,
     Watermark,
     Background,
+    /// Printer marks: trim, bleed, registration, colour bars, page information.
+    PrinterMarks,
 }
 
 impl MarkKind {
@@ -14,6 +87,7 @@ impl MarkKind {
             MarkKind::HeaderFooter => "HeaderFooter",
             MarkKind::Watermark => "Watermark",
             MarkKind::Background => "Background",
+            MarkKind::PrinterMarks => "PrinterMarks",
         }
     }
 }
@@ -61,13 +135,13 @@ impl Default for HeaderFooter {
 }
 
 impl HeaderFooter {
-    /// The first character [`add_header_footer`] would refuse, because the standard fonts can't
-    /// draw it (#125). Tokens only add ASCII (Bates prefixes and suffixes are part of the
-    /// template), so checking the templates, split as `expand`'s output is, covers every page
-    /// (and a `\r` that would be drawn is refused too). The dialog asks this too, so its preview
-    /// never offers text that applying refuses (#2013).
+    /// The first character [`add_header_footer`] would refuse, because neither the standard
+    /// fonts nor (for Thai) the Thai face can draw it (#125). Tokens only add ASCII (Bates
+    /// prefixes and suffixes are part of the template), so checking the templates, split as
+    /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
+    /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(pdfcraft_fonts::first_non_win_ansi)
+        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:
@@ -84,6 +158,162 @@ impl HeaderFooter {
         let bottom = lines(footer).map_or(0.0, |n| self.margins[1] + size * 0.8 + (n - 1) as f64 * line_h + size / 2.0);
         (top, bottom)
     }
+}
+
+/// One header and footer in a document: its settings and the pages (0-based, ascending) it is on.
+/// Marks with the same settings count as one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeaderFooterMark {
+    pub pages: Vec<usize>,
+    pub settings: HeaderFooter,
+}
+
+/// The entry of a header and footer's content streams that keeps its settings, so Update can tell
+/// several apart and fill the dialog with the one chosen (#5785). Drawn text alone can't say
+/// which tokens made it. Private to PdfCraft (like `/PCMark`); other readers ignore it.
+pub(crate) const SETTINGS_KEY: &[u8] = b"PCHeaderFooter";
+
+/// The most bytes one recorded text box may take. A dialog box never needs more, and it bounds
+/// what listing the headers and footers of a hostile file decodes.
+const MAX_RECORDED_TEXT: usize = 16 * 1024;
+
+/// `f` of `o`, or of what it refers to: a direct value is read in place, never copied, so a large
+/// one costs nothing until it has been checked. (`Document::resolve` copies a direct value whole.)
+pub(crate) fn read<T>(doc: &Document, o: &Object, f: impl FnOnce(&Object) -> Option<T>) -> Option<T> {
+    match o {
+        Object::Ref(_) => f(&doc.resolve(o)),
+        _ => f(o),
+    }
+}
+
+/// An array of exactly `N` numbers, each resolved: a rewriting tool may make any of them indirect.
+fn numbers<const N: usize>(doc: &Document, o: &Object) -> Option<[f64; N]> {
+    read(doc, o, |array| {
+        let items = array.as_array().filter(|a| a.len() == N)?;
+        let values: Vec<f64> = items.iter().map(|v| read(doc, v, Object::as_f64)).collect::<Option<_>>()?;
+        <[f64; N]>::try_from(values).ok()
+    })
+}
+
+impl HeaderFooter {
+    /// Why [`add_header_footer`] refuses these settings, if it does. A recorded header and footer
+    /// is listed only when it passes too, so every one Update offers is one OK can apply.
+    pub(crate) fn check(&self) -> Result<(), EditError> {
+        if self.text.iter().all(|t| t.trim().is_empty()) {
+            return Err(EditError::Invalid("type the header or footer text first".into()));
+        }
+        // Measured as recorded: a box the listing would refuse to decode must not be added, or it
+        // could never be listed and updated, only replaced page-wide.
+        if self.text.iter().any(|t| pdfcraft_cos::PdfString::text(t).bytes.len() > MAX_RECORDED_TEXT) {
+            return Err(EditError::Invalid(format!("a header or footer box can hold at most {} KB of text", MAX_RECORDED_TEXT / 1024)));
+        }
+        if let Some(c) = self.first_undrawable() {
+            return Err(super::place::undrawable(c));
+        }
+        if !(self.font_size.is_finite() && self.font_size > 0.0 && self.font_size <= 200.0 && self.margins.iter().all(|m| m.is_finite() && *m >= 0.0))
+        {
+            return Err(EditError::Invalid("invalid font size or margins".into()));
+        }
+        Ok(())
+    }
+
+    /// These settings as the [`SETTINGS_KEY`] entry. The colour is recorded as drawn (see `rgb`),
+    /// so a header added with an out-of-range colour can still be listed and updated.
+    pub(crate) fn to_object(&self) -> Object {
+        let reals = |v: &[f64]| Object::Array(v.iter().copied().map(Object::Real).collect());
+        let drawn = self.color.map(|c| if c.is_finite() { c.clamp(0.0, 1.0) } else { 0.0 });
+        let mut d = Dict::new();
+        d.set(b"Text".to_vec(), Object::Array(self.text.iter().map(|t| Object::String(pdfcraft_cos::PdfString::text(t))).collect()));
+        d.set(
+            b"Font".to_vec(),
+            Object::name(match self.font {
+                added::Family::Helvetica => "Helvetica",
+                added::Family::Times => "Times",
+                added::Family::Courier => "Courier",
+            }),
+        );
+        d.set(b"Size".to_vec(), Object::Real(self.font_size));
+        d.set(b"Color".to_vec(), reals(&drawn));
+        d.set(b"Underline".to_vec(), Object::Bool(self.underline));
+        d.set(b"Margins".to_vec(), reals(&self.margins));
+        d.set(b"Start".to_vec(), Object::Int(i64::from(self.start_number)));
+        d.set(b"Shrink".to_vec(), Object::Bool(self.shrink));
+        Object::Dict(d)
+    }
+
+    /// Settings back from a [`SETTINGS_KEY`] entry. `None` unless every value is one the dialog
+    /// could have written: a file can say anything here.
+    pub(crate) fn from_object(doc: &Document, o: &Object) -> Option<Self> {
+        let mut unlimited = usize::MAX;
+        Self::from_object_within(doc, o, &mut unlimited)
+    }
+
+    /// [`from_object`](Self::from_object), converting at most `budget` bytes of text, which it
+    /// takes from: `None` once that is spent, leaving it 0 so a scan can tell settings it could not
+    /// afford from ones it could not read. Bounds what one scan of a document converts.
+    pub(crate) fn from_object_within(doc: &Document, o: &Object, budget: &mut usize) -> Option<Self> {
+        #[cfg(test)]
+        DECODED.with(|n| n.set(n.get() + 1));
+        // Every value resolved, as a rewriting tool may make any of them indirect, and read in
+        // place: nothing is copied before it is checked.
+        read(doc, o, |o| {
+            let d = o.as_dict()?;
+            let flag = |key: &[u8]| {
+                read(doc, d.get(key)?, |v| match v {
+                    Object::Bool(b) => Some(*b),
+                    _ => None,
+                })
+            };
+            // The count and each size are checked before anything is decoded.
+            let text: Vec<String> = read(doc, d.get(b"Text")?, |texts| {
+                let texts = texts.as_array().filter(|a| a.len() == 6)?;
+                texts
+                    .iter()
+                    .map(|t| {
+                        read(doc, t, |t| {
+                            let s = t.as_string().filter(|s| s.bytes.len() <= MAX_RECORDED_TEXT)?;
+                            let Some(left) = budget.checked_sub(s.bytes.len()) else {
+                                *budget = 0;
+                                return None;
+                            };
+                            *budget = left;
+                            Some(s.to_text())
+                        })
+                    })
+                    .collect()
+            })?;
+            let hf = Self {
+                text: text.try_into().ok()?,
+                font: read(doc, d.get(b"Font")?, |v| match v.as_name()? {
+                    b"Helvetica" => Some(added::Family::Helvetica),
+                    b"Times" => Some(added::Family::Times),
+                    b"Courier" => Some(added::Family::Courier),
+                    _ => None,
+                })?,
+                font_size: read(doc, d.get(b"Size")?, Object::as_f64)?,
+                color: numbers(doc, d.get(b"Color")?)?,
+                underline: flag(b"Underline")?,
+                margins: numbers(doc, d.get(b"Margins")?)?,
+                start_number: read(doc, d.get(b"Start")?, |v| u32::try_from(v.as_int()?).ok())?,
+                shrink: flag(b"Shrink")?,
+            };
+            let sane = hf.check().is_ok() && hf.color.iter().all(|c| (0.0..=1.0).contains(c));
+            sane.then_some(hf)
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many settings entries [`HeaderFooter::from_object_within`] has read on this thread.
+    pub(crate) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The header and footer settings a [`SETTINGS_KEY`] entry records, if it records ones that
+/// [`add_header_footer`](crate::add_header_footer) would accept: what redaction matches a
+/// header's streams by, however each stores them.
+pub fn recorded_header_footer(doc: &Document, value: &Object) -> Option<HeaderFooter> {
+    HeaderFooter::from_object(doc, value)
 }
 
 /// The `cm` that shrinks a page's original content (user space) into the band `hf` leaves free,
@@ -139,12 +369,13 @@ pub struct Watermark {
 }
 
 impl Watermark {
-    /// The first character of a text watermark [`add_watermark`] would refuse, because the
-    /// standard fonts can't draw it (#125). A picture watermark draws no text.
+    /// The first character of a text watermark [`add_watermark`] would refuse, because neither
+    /// the standard fonts nor (for Thai) the Thai face can draw it (#125). A picture watermark
+    /// draws no text.
     pub fn first_undrawable(&self) -> Option<char> {
         match self.source {
             Some(_) => None,
-            None => self.text.trim().lines().find_map(pdfcraft_fonts::first_non_win_ansi),
+            None => self.text.trim().lines().find_map(first_undrawable_in_line),
         }
     }
 }
@@ -286,7 +517,12 @@ pub fn expand(template: &str, page_number: u32, count: usize, bates: u64, cx: &C
                 let digits = parts.get(1).and_then(|d| d.parse::<usize>().ok()).unwrap_or(6).clamp(1, 15);
                 format!("{}{:0digits$}{}", parts.get(3).unwrap_or(&""), bates, parts.get(4).unwrap_or(&""))
             }
-            _ => format!("<<{token}>>"),
+            _ => {
+                // Not a token: emit one `<` and retry, so a later token is still found.
+                out.push('<');
+                rest = &rest[start + 1..];
+                continue;
+            }
         };
         out.push_str(&value);
         rest = &after[end + 2..];
@@ -301,4 +537,17 @@ pub(crate) fn bates_start(template: &str) -> Option<u64> {
     let t = &template[i + 2..];
     let t = &t[..t.find(">>")?];
     t.split('#').nth(2).and_then(|s| s.parse().ok()).or(Some(1))
+}
+
+#[cfg(test)]
+mod expand_tests {
+    use super::*;
+
+    #[test]
+    fn expand_token_after_extra_angle_brackets() {
+        let cx = Context::default();
+        assert_eq!(expand("<<<1>>>", 3, 9, 1, &cx), "<3>");
+        assert_eq!(expand("<< <<1>>", 3, 9, 1, &cx), "<< 3");
+        assert_eq!(expand("<<x>> <<1>>", 3, 9, 1, &cx), "<<x>> 3");
+    }
 }
