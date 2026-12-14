@@ -7131,6 +7131,7 @@ collab`) with `a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window
 collab`, `xtask layers` 41; `cargo xtask ci` is 9/11 on the two known environment reds (upstream
 `crates/render` clippy at `vendor/lopdf/src/reader.rs:60`; LibreOffice `open_worker` test).
 
-Drift `origin/main` `afc629f3b` (20 commits past `db1058b2a`) is merged into truth next; the
-`83724dbd` pin and `.github` are untouched. Next: a cross-tab relay so a reader tab follows the
+Drift `origin/main` `afc629f3b` (20 commits past `db1058b2a`) is merged as `18221b55c` (0 behind,
+123 ahead; the compatibility-frame work in `ui-egui`, the redact walk and the rest merge cleanly);
+the `83724dbd` pin and `.github` are untouched. Next: a cross-tab relay so a reader tab follows the
 owner's edits, and the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).
