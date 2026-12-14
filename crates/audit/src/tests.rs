@@ -1246,6 +1246,21 @@ fn grid_work_past_the_page_bound_is_refused() {
     assert!(matches!(result, Err(crate::AuditError::TooMuchPathWork)), "{result:?}");
 }
 
+/// A whole fill's union only refines the covers its rectangles already give, so when the page's
+/// allowance is spent it keeps the rectangles instead of failing the audit, and it leaves the rest
+/// of the allowance to the other fills.
+#[test]
+fn a_whole_fill_past_the_page_bound_keeps_its_rectangles() {
+    let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], 1)];
+    let mut work = usize::MAX / 2;
+    let result = crate::cover::painted_whole(rects.clone(), &mut work).expect("no error");
+    assert_eq!(result, vec![[0.0, 0.0, 2.0, 2.0], [1.0, 1.0, 3.0, 3.0]]);
+    assert_eq!(work, usize::MAX / 2);
+    let mut work = 0;
+    crate::cover::painted_whole(rects, &mut work).expect("no error");
+    assert!(work > 0);
+}
+
 /// The renderer takes an operator's operands from the end and ignores surplus ones before them:
 /// `0 1 g` paints white, `1 0 g` black. The audit reads the same operand, so surplus operands do
 /// not turn a black cover white, or a white one black.

@@ -389,10 +389,18 @@ fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Resul
     };
     let (xs, ys) = (edges(0, 2), edges(1, 3));
     let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
-    *work = work.saturating_add(cells.saturating_mul(rects.len()));
-    if *work > MAX_PATH_WORK {
+    let spent = work.saturating_add(cells.saturating_mul(rects.len()));
+    if rule == Rule::Union {
+        // The union only refines covers every rectangle already gives, so a page that has used up
+        // its share of the allowance keeps the rectangles as they are rather than failing, and
+        // whole fills never use the allowance the other fills need.
+        if spent > MAX_PATH_WORK / 2 {
+            return Ok(rects.into_iter().map(|(r, _)| r).collect());
+        }
+    } else if spent > MAX_PATH_WORK {
         return Err(AuditError::TooMuchPathWork);
     }
+    *work = spent;
     let filled = |cx: f64, cy: f64| {
         let inside = rects.iter().filter(|(r, _)| r[0] < cx && cx < r[2] && r[1] < cy && cy < r[3]);
         match rule {
