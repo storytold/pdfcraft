@@ -396,18 +396,25 @@ trailer << /Root 1 0 R >>\n%%EOF",
 fn a_drag_down_small_credits_keeps_only_its_column() {
     let mut stream = String::new();
     for row in 0..20 {
-        let y = 256.0 - 7.2 * row as f32;
+        // The wider prose uses its own leading and ends before the flush-right credits.
+        let baseline = 264 - 11 * row;
+        stream.push_str(&format!("BT /F1 9 Tf 16 {baseline} Td (A prose line {row:02}) Tj ET "));
+        let y = 256.0 - 7.2 * row as f32 - 16.0 * (row / 10) as f32;
+        if row % 10 == 0 {
+            stream.push_str(&format!("BT /F1 7 Tf 156 {} Td (SECTION HEAD) Tj ET ", y + 10.0));
+        }
         let left = format!("Left Name {row:02}{}", "x".repeat(row % 5));
         let x = 181.2 - 3.6 * left.len() as f32 - 15.0;
         stream.push_str(&format!(
-            "BT /F1 9 Tf 16 {y} Td (A line of running prose) Tj ET BT /F1 5 Tf {x} {y} Td (Role ) Tj /F1 6 Tf ({left}) Tj ET              BT /F1 5 Tf 190.6 {y} Td (Role ) Tj /F1 6 Tf (Right Name {row:02}) Tj ET "
+            "BT /F1 5 Tf {x} {y} Td (Role ) Tj /F1 6 Tf ({left}) Tj ET \
+             BT /F1 5 Tf 190.6 {y} Td (Role ) Tj /F1 6 Tf (Right Name {row:02}) Tj ET "
         ));
     }
     let mut h = opened("credits.pdf", courier_page(&stream));
     for (x, own, other) in [(150.0, "Left", "Right"), (210.0, "Right", "Left")] {
         let rect = h.state().views[0].page_screen_rect(0).unwrap();
         let at = |y| rect.min + vec2(rect.width() * x / 400.0, rect.height() * y / 300.0);
-        drag(&mut h, at(41.5), at(178.3), Modifiers::NONE);
+        drag(&mut h, at(41.5), at(194.3), Modifiers::NONE);
         let copied = text(&h).unwrap();
         assert!(copied.matches(own).count() >= 18 && !copied.contains(other) && !copied.contains("prose"), "{copied}");
         h.key_press(egui::Key::Escape);
