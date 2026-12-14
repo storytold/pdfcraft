@@ -320,6 +320,10 @@ pub struct PageSession {
     pub(crate) marks_waiting: Option<(QuickTool, TextSelection)>,
     /// Text layers, extracted in the background on demand (selection, find, copy).
     pub(crate) texts: HashMap<usize, Arc<PageText>>,
+    printed_checks: HashMap<usize, (u64, Vec<PrintedCheckbox>)>,
+    printed_check_press: Option<PrintedCheckPress>,
+    scanned_checks: HashMap<usize, (u64, Vec<[f64; 4]>)>,
+    scanned_check_queue: Option<JobQueue<(usize, u64), Vec<[f64; 4]>>>,
     /// Addresses written as plain text on a page (#4207), with the text layer they were found in.
     pub(crate) text_links: HashMap<usize, (Arc<PageText>, Arc<[TextLink]>)>,
     pub(crate) text_failed: HashSet<usize>,
@@ -448,6 +452,10 @@ impl PageSession {
             marks_waiting: None,
             texts: HashMap::new(),
             selection_footer_percent: 0,
+            printed_checks: HashMap::new(),
+            printed_check_press: None,
+            scanned_checks: HashMap::new(),
+            scanned_check_queue: None,
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
@@ -500,9 +508,15 @@ impl PageSession {
 }
 
 /// Organize-toolbar actions that need the app (file pickers, new tabs, dialogs).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ViewAction {
     InsertFromFile,
+    /// A Select-tool click or keyboard activation on a printed checkbox.
+    TogglePrintedCheck {
+        page: usize,
+        page_ref: pdfcraft_cos::ObjRef,
+        rect: [f64; 4],
+    },
     /// Insert files at a gap of the page grid (0 = before the first page).
     InsertFromFileAt(usize),
     /// Replace the selected pages with pages from another file.
@@ -553,6 +567,10 @@ impl DocView {
 
     /// The tab is off screen: a middle-button gesture its last pass recorded has ended with it, as
     /// production's scroll did when the active view changed.
+    pub(crate) fn cancel_printed_check_press(&mut self) {
+        self.session.printed_check_press = None;
+    }
+
     pub(crate) fn left_screen(&mut self) {
         self.middle_scrolling = false;
     }
@@ -961,6 +979,18 @@ impl PageBodyCx<'_> {
     }
 }
 
+struct PrintedCheckPress {
+    page: usize,
+    index: usize,
+    page_ref: pdfcraft_cos::ObjRef,
+    rect: [f64; 4],
+}
+
+struct PrintedCheckbox {
+    rect: [f64; 4],
+    checked: bool,
+}
+
 /// What a run of the page body reports for the rest of the pass. The body runs twice in a pass (a measuring run with
 /// no tool pass, then the real one): each run starts from the default, so the real run's report is the one read.
 #[derive(Default)]
@@ -1064,6 +1094,63 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
         let can_fill = cx.doc.allows_form_filling();
         for placed in body.pages {
             parts.extend(crate::forms_ui::field_parts(session, cx.info, cx.doc, placed.page, can_fill, badge_tips, geo));
+        }
+    }
+    // Use the asynchronous text already held by the page view. Detect once per page and edit
+    // generation; a hover never starts its own text extraction or scan OCR.
+    if cx.tool == QuickTool::Select && !cx.preparing && !cx.editing_content && cx.unobstructed && cx.allowed {
+        let generation = cx.doc.edit_generation();
+        session.printed_checks.retain(|page, (g, _)| *g == generation && session.texts.contains_key(page));
+        for placed in body.pages {
+            let page = placed.page;
+            let Some(text) = session.texts.get(&page) else { continue };
+            let xf = PageXform::of(placed, cx.rotation, cx.sizes.get(page).copied().unwrap_or_default());
+            let (_, checks) = session.printed_checks.entry(page).or_insert_with(|| {
+                let checks = cx
+                    .doc
+                    .printed_checkboxes(page, text)
+                    .into_iter()
+                    .chain(
+                        session
+                            .scanned_checks
+                            .get(&page)
+                            .filter(|(stamp, _)| *stamp == generation)
+                            .into_iter()
+                            .flat_map(|(_, boxes)| boxes.iter().copied()),
+                    )
+                    .filter_map(|rect| {
+                        let mark = printed_check_stamp(cx.doc, page, rect);
+                        if mark.is_some_and(|(_, locked)| locked) {
+                            return None;
+                        }
+                        Some(PrintedCheckbox { rect, checked: mark.is_some() })
+                    })
+                    .collect();
+                (generation, checks)
+            });
+            for (index, check) in checks.iter().enumerate() {
+                let r = xf.user_rect(cx.info, page, check.rect.map(|v| v as f32));
+                let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+                parts.push(printed_check_part(index, check.checked, page, corners));
+            }
+        }
+        // The press itself can commit a text field and invalidate the text layer before release.
+        // Keep only the part the pointer already claimed alive, not stale candidates elsewhere.
+        if let Some(&PrintedCheckPress { page, index, page_ref, rect }) = session.printed_check_press.as_ref()
+            && cx.doc.printed_check_page_ref(page) == Some(page_ref)
+            && let Some(placed) = body.pages.iter().find(|p| p.page == page)
+        {
+            let xf = PageXform::of(placed, cx.rotation, cx.sizes.get(page).copied().unwrap_or_default());
+            let r = xf.user_rect(cx.info, page, rect.map(|v| v as f32));
+            // A raster job may finish mid-press and change the candidates. The existing
+            // press stays tied to its original rectangle, never the new occupant of its index.
+            parts.retain(|part| part.page != page || part.owner != (Owner::PrintedCheck { index }));
+            parts.push(printed_check_part(
+                index,
+                printed_check_stamp(cx.doc, page, rect).is_some(),
+                page,
+                [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()],
+            ));
         }
     }
     // The sign tabs of each page, after the fields: a tab is painted over its field.
@@ -1234,6 +1321,22 @@ fn route_press(
                 session.sign.field = Some(field.name.clone());
             }
         }
+        Owner::PrintedCheck { index, .. } => {
+            if primary
+                && matches!(press.phase, PressPhase::Down { .. })
+                && let Some(ViewAction::TogglePrintedCheck { page, page_ref, rect }) = printed_check_action(session, cx, press.page, *index)
+            {
+                session.printed_check_press = Some(PrintedCheckPress { page, index: *index, page_ref, rect });
+            } else if primary && matches!(press.phase, PressPhase::Release { .. }) {
+                if let Some(PrintedCheckPress { page, index: held, page_ref, rect }) = session.printed_check_press.take()
+                    && clicked
+                    && page == press.page
+                    && held == *index
+                {
+                    out.action = Some(ViewAction::TogglePrintedCheck { page, page_ref, rect });
+                }
+            }
+        }
         Owner::Badge { .. } => {}
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
@@ -1244,6 +1347,71 @@ fn route_press(
             }
         }
     }
+}
+
+fn printed_check_part(index: usize, checked: bool, page: usize, corners: [Pos2; 4]) -> PagePart {
+    use craft::behavior::{CursorIcon, HitShape};
+    PagePart::new(Owner::PrintedCheck { index }, page, HitShape::Polygon(corners.to_vec()), page_parts::PageLayer::Placed)
+        .cursor(CursorIcon::PointingHand)
+        .focusable()
+        .checked(checked)
+        .tip(tl!("Printed checkbox"))
+}
+
+fn printed_check_action(session: &PageSession, cx: &PageBodyCx<'_>, page: usize, index: usize) -> Option<ViewAction> {
+    if !cx.allowed {
+        return None;
+    }
+    let (generation, boxes) = session.printed_checks.get(&page)?;
+    if *generation != cx.doc.edit_generation() {
+        return None;
+    }
+    Some(ViewAction::TogglePrintedCheck { page, page_ref: cx.doc.printed_check_page_ref(page)?, rect: boxes.get(index)?.rect })
+}
+
+fn printed_check_stamp(doc: &pdfcraft_engine::Document, page: usize, rect: [f64; 4]) -> Option<(usize, bool)> {
+    doc.info
+        .annotations
+        .iter()
+        .filter(|a| a.page == page && a.fill_sign)
+        .find(|a| {
+            let r = a.rect.map(f64::from);
+            r[0] >= rect[0] - 3.0
+                && r[1] >= rect[1] - 3.0
+                && r[2] <= rect[2] + 3.0
+                && r[3] <= rect[3] + 3.0
+                && doc.is_printed_check_mark(page, a.index)
+        })
+        .map(|a| (a.index, a.locked))
+}
+
+pub(crate) fn printed_check_edit(doc: &pdfcraft_engine::Document, page: usize, rect: [f64; 4], author: &str) -> Option<Edit> {
+    use pdfcraft_engine::{FillMark, NewAnnotation, Shape, Style};
+    if let Some((index, locked)) = printed_check_stamp(doc, page, rect) {
+        (!locked).then_some(Edit::DeleteAnnotation { page, index })
+    } else {
+        let shape = Shape::Mark { rect, mark: FillMark::Check };
+        let style = Style::default_for(&shape);
+        Some(Edit::AddAnnotation(NewAnnotation { page, shape, style, contents: String::new(), author: author.to_owned() }))
+    }
+}
+
+fn paint_printed_check_cue(ui: &egui::Ui, body: &PageBody<'_>, session: &PageSession, cx: &PageBodyCx<'_>, page: usize, index: usize) {
+    let Some(placed) = body.pages.iter().find(|p| p.page == page) else { return };
+    let Some(rect) = session.printed_checks.get(&page).and_then(|(_, boxes)| boxes.get(index)) else { return };
+    let xf = PageXform::of(placed, cx.rotation, cx.sizes.get(page).copied().unwrap_or_default());
+    let r = xf.user_rect(cx.info, page, rect.rect.map(|v| v as f32));
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(placed.rect).intersect(body.rect));
+    let visuals = ui.visuals();
+    let outline = egui::Stroke::new(1.5, visuals.selection.stroke.color);
+    painter.rect_stroke(r.expand(2.0), 2.0, outline, egui::StrokeKind::Outside);
+    // Keep the cue separate from the actual check printed in the PDF.
+    let corner = r.right_top();
+    let chip = Rect::from_min_size(corner + vec2(3.0, 0.0), vec2(15.0, 15.0));
+    painter.rect_filled(chip, 3.0, visuals.selection.bg_fill);
+    let at = |x, y| chip.left_top() + vec2(x, y);
+    painter.line_segment([at(3.5, 7.5), at(6.5, 10.5)], outline);
+    painter.line_segment([at(6.5, 10.5), at(11.5, 4.5)], outline);
 }
 
 /// Request the clipboard at a page-space menu point.
@@ -1315,6 +1483,9 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
 
     // 2-3. Every part on the pages, in one control: hit priority ranks parts inside one control only.
     let parts = page_parts_of(ui, body, session, cx);
+    if body.pass.is_some() && ui.input(|i| !i.pointer.primary_down() && !i.pointer.button_released(egui::PointerButton::Primary)) {
+        session.printed_check_press = None;
+    }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it.
     if !session.forms.refocus
@@ -1367,6 +1538,9 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         }
         _ => false,
     };
+    if let Some((Owner::PrintedCheck { index, .. }, page)) = parts_out.activated {
+        out.action = printed_check_action(session, cx, page, index);
+    }
     // Enter on a focused link follows it, as a click does.
     if let Some((owner, page)) = parts_out.activated
         && let Some(LinkEvent::Follow { target, javascript }) = links_of(session, cx, body).activate(owner, page)
@@ -1487,6 +1661,11 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             overlays = overlays.kept_area(area);
         }
         overlays.show_at(ui, body.rect);
+    }
+    if let Some((Owner::PrintedCheck { index, .. }, page)) =
+        parts_out.hovered.filter(|(owner, _)| matches!(owner, Owner::PrintedCheck { .. })).or(parts_out.active_printed_check)
+    {
+        paint_printed_check_cue(ui, body, session, cx, page, index);
     }
     if cx.preparing {
         crate::prepare::tool::show_overlays(ui, body.rect, body.view, session, cx.form, cx.info, body.pages, cx.rotation);
@@ -2032,6 +2211,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);
+    let checks_visible =
+        if tool == QuickTool::Select && allowed && unobstructed && !editing_content && !preparing { visible_pages.as_slice() } else { &[] };
+    view.want_scanned_checks(&app.session, app.host.jobs_shared(), ui.ctx(), checks_visible);
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.

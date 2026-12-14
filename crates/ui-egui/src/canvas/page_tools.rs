@@ -618,6 +618,7 @@ pub(crate) fn edit_text_press(
         | Owner::Field { .. }
         | Owner::PrepareField { .. }
         | Owner::SignTab { .. }
+        | Owner::PrintedCheck { .. }
         | Owner::Badge { .. } => None,
     }
 }

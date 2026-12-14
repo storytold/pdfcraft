@@ -269,6 +269,27 @@ pub(crate) fn undrawn_notices(prev: &pdfcraft_cos::Document, next: &pdfcraft_cos
 }
 
 impl Document {
+    /// Printed checkbox candidates from the already-extracted text and vector shapes, not OCR.
+    pub fn printed_checkboxes(&self, page: usize, text: &pdfcraft_render::PageText) -> Vec<[f64; 4]> {
+        use pdfcraft_forms::detect::{self, Kind, Word};
+        let (Some(editor), Some(info)) = (&self.editor, self.info.pages.get(page)) else { return Vec::new() };
+        let words: Vec<_> = js::page_words(text, info).into_iter().map(|(text, rect)| Word { text, rect }).collect();
+        let shapes = detect::page_shapes(&editor.cos, page);
+        let widgets: Vec<_> = self.form.iter().flat_map(|f| &f.widgets).filter(|w| w.page == Some(page)).map(|w| w.rect).collect();
+        detect::detect(&words, &shapes, &widgets, &[]).into_iter().filter(|c| c.kind == Kind::CheckBox).map(|c| c.rect).collect()
+    }
+
+    /// Working-file identity of a page, independent of its current page index.
+    pub fn printed_check_page_ref(&self, page: usize) -> Option<pdfcraft_cos::ObjRef> {
+        let editor = self.editor.as_ref()?;
+        pdfcraft_annot::page_refs(&editor.cos).ok()?.get(page).copied()
+    }
+
+    /// Resolve annotation identity from the working file rather than author or appearance.
+    pub fn is_printed_check_mark(&self, page: usize, index: usize) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_annot::is_check_stamp(&e.cos, page, index))
+    }
+
     /// The places the last edit's applied redactions left that still hold the removed text
     /// ([`EditNotice::RedactionElsewhere`]), or `None` when there are none or the last edit
     /// applied none.
