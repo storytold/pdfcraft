@@ -81,6 +81,8 @@ pub struct Face {
     pub size: f64,
     pub color: [f64; 3],
     pub underline: bool,
+    /// Lines through the text (0, 1 or 2).
+    pub line_through: u8,
     /// Horizontal scale of the glyphs (`fontHorizontalScale`), as a fraction: widths are
     /// measured at it and the text is written with `Tz`.
     pub h_scale: f64,
@@ -97,6 +99,7 @@ impl Face {
             size: font.size.clamp(1.0, 300.0),
             color: font.color.0,
             underline: font.underline,
+            line_through: font.line_through,
             h_scale: font.h_scale.clamp(0.01, 10.0),
         }
     }
@@ -111,6 +114,7 @@ impl Face {
             size: run.size.unwrap_or(self.size).clamp(1.0, 300.0),
             color: self.color,
             underline: run.underline.unwrap_or(self.underline),
+            line_through: self.line_through,
             h_scale: run.h_scale.unwrap_or(self.h_scale).clamp(0.01, 10.0),
         }
     }
@@ -185,6 +189,10 @@ fn ink_width(w: &Word) -> f64 {
     if ink.len() == w.text.len() { w.width } else { w.face.width(ink) }
 }
 
+/// The text of a tab's word: placed at the next tab stop when the paragraph sets
+/// `tabDefault` (XFA 3.3 p. 802), else as wide as a space; never drawn.
+const TAB: &str = "	";
+
 /// Most bytes of embedded field values one text block shows, as much as a text of its own
 /// holds: a value embedded over and over is expanded only so far.
 pub(crate) const MAX_EMBEDDED: usize = 1 << 20;
@@ -219,7 +227,7 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
                 .text
                 .chars()
                 .filter_map(|c| match c {
-                    '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}' | '\u{2009}' | '\u{202F}' | '\u{3000}' => Some(' '),
+                    '\r' | '\n' | '\u{2028}' | '\u{2029}' | '\u{2009}' | '\u{202F}' | '\u{3000}' => Some(' '),
                     '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' => None,
                     '\u{2010}'..='\u{2013}' => Some('-'),
                     '\u{2018}' | '\u{2019}' => Some('\''),
@@ -229,6 +237,16 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
         };
         let mut cur = String::new();
         for ch in text.chars() {
+            // A tab is a word of its own, as wide as a space until the line places it at a tab
+            // stop (see [`TAB`]).
+            if ch == '\t' {
+                if !cur.is_empty() {
+                    let width = face.width(&cur);
+                    out.push(Word { text: std::mem::take(&mut cur), face: face.clone(), width, link: run.link.clone() });
+                }
+                out.push(Word { text: TAB.into(), face: face.clone(), width: face.width(" "), link: run.link.clone() });
+                continue;
+            }
             cur.push(ch);
             if ch == ' ' {
                 let width = face.width(&cur);
@@ -270,7 +288,17 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true };
         let mut first_in_para = true;
         let indent = |first: bool| if first { first_indent } else { 0.0 };
-        for w in ws {
+        for mut w in ws {
+            if w.text == TAB {
+                // To the next tab stop, counted from the line's start; it always stays on the line.
+                w.width = tab_width(para, &w, line.width + indent(line.first));
+                // Its font size counts in the line's height, as a space's does.
+                line.size = line.size.max(w.face.size);
+                line.width += w.width;
+                line.words.push(w);
+                first_in_para = false;
+                continue;
+            }
             // A word fits when what it draws does: the spaces after it would end the line. Spaces
             // alone draw nothing, so they always stay on the line (keeping their width, so a word
             // after them still starts past them).
@@ -333,10 +361,14 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     let mut y = start_y + para.space_above;
     for ((line, align), lh) in lines.into_iter().zip(heights) {
         let indent = if line.first { first_indent } else { 0.0 };
-        // Trailing spaces don't count for alignment: those of the last word with ink, and any
-        // words of spaces alone after it.
+        // Trailing blanks don't count for alignment: the spaces of the last word with ink, and
+        // any words of spaces alone or tabs (which draw nothing either) after it.
         let mut trailing = 0.0;
         for w in line.words.iter().rev() {
+            if w.text == TAB {
+                trailing += w.width;
+                continue;
+            }
             let ink = ink_width(w);
             trailing += w.width - ink;
             if !w.text.trim_end_matches(' ').is_empty() {
@@ -355,6 +387,15 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         // Words of one face and one link make one span, so a link's text is a span of its own.
         let mut run: Option<Span> = None;
         for w in line.words {
+            if w.text == TAB {
+                // Ends the span before it; the next one starts at the stop.
+                if let Some(s) = run.take() {
+                    x += s.face.width(&s.text);
+                    spans.push(s);
+                }
+                x += w.width;
+                continue;
+            }
             match &mut run {
                 Some(s) if s.face == w.face && s.link == w.link => s.text.push_str(&w.text),
                 _ => {
@@ -381,9 +422,22 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
     // box will be as wide as this.
     let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
-    let widest =
-        rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
+    // Word by word, as `layout` places them: a tab reaches the next tab stop from where the
+    // line has got to.
+    let line_width = |ws: Vec<Word>| ws.iter().fold(0.0, |at, w| at + if w.text == TAB { tab_width(para, w, at + first_indent) } else { w.width });
+    let widest = rich.paragraphs.iter().map(|p| line_width(words(&p.runs, base, embed, &mut embed_left))).fold(0.0, f64::max);
     (margin_left + first_indent + widest + para.margin_right).max(0.0)
+}
+
+/// How wide tab word `w` is when it starts `at` from the start of its line (the first-line
+/// indent included): to the next default tab stop when the paragraph sets `tabDefault`
+/// (XFA 3.3 p. 802), else its own width, a space's. `layout` and [`natural_width`] both
+/// measure tabs through this, so a box sized to its text holds the text laid out in it.
+fn tab_width(para: &Para, w: &Word, at: f64) -> f64 {
+    match para.tab_default.filter(|t| t.is_finite() && *t > 0.0) {
+        Some(td) => ((at / td).floor() + 1.0) * td - at,
+        None => w.width,
+    }
 }
 
 /// The width of the widest glyph `w` draws (spaces draw nothing).
