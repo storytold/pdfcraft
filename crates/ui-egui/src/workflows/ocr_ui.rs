@@ -623,7 +623,7 @@ impl PdfCraftApp {
         }
         let supported = languages_for_engine_cached(settings.engine);
         if !supported.is_empty() && !supported.iter().any(|(c, _)| c == &settings.language) {
-            self.views[scan.view].auto_ocr_tried.insert(scan.page);
+            self.await_ocr_models(&scan);
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
