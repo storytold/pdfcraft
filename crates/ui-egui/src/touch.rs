@@ -1,9 +1,9 @@
 //! Touch gesture handling for the PDF document canvas.
 //!
-//! `egui-winit` emits both `Event::Touch` and emulated mouse events (`PointerMoved` /
-//! `PointerButton::Primary`) for the primary finger, which turns a touch swipe on the document
-//! into a text-selection drag (and turns two-finger pinch in drawing mode into an accidental
-//! stroke). This module disambiguates finger touches inside the active document canvas:
+//! `egui-winit` and the web backend emit both `Event::Touch` and emulated mouse events
+//! (`PointerMoved` / `PointerButton::Primary`) for the primary finger, which turns a touch swipe
+//! on the document into a text-selection drag (and turns two-finger pinch in drawing mode into an
+//! accidental stroke). This module disambiguates finger touches inside active document canvases:
 //! - **Scroll mode** (`Select` / `Hand`):
 //!   - **Tap** (released within [`TOUCH_SLOP`] points before [`LONG_PRESS_DURATION`]): atomic click.
 //!   - **Swipe** (moved beyond [`TOUCH_SLOP`] points before [`LONG_PRESS_DURATION`]): 1:1
@@ -11,9 +11,9 @@
 //!   - **Long-press** (held within [`TOUCH_SLOP`] points for [`LONG_PRESS_DURATION`]): releasing
 //!     triggers a secondary (right) click; dragging selects text until release.
 //! - **Draw mode** (pen, comment, crop, redact, etc.):
-//!   - **Stylus** (`force.is_some()`): passes through immediately with zero latency.
-//!   - **Finger** (`force.is_none()`): briefly waits up to [`MULTI_TOUCH_GRACE`] or [`TOUCH_SLOP`]
-//!     so a second finger landing for pinch-to-zoom does not leave an accidental stroke.
+//!   - **Stylus** (native `force.is_some()`): passes through immediately with zero latency.
+//!   - **Finger**: briefly waits up to [`MULTI_TOUCH_GRACE`] or [`TOUCH_SLOP`] so a second finger
+//!     landing for pinch-to-zoom does not leave an accidental stroke.
 //! - **Multi-touch** (2+ fingers): `Event::Touch` passes through to `egui::multi_touch()` for
 //!   pinch-to-zoom and two-finger pan while suppressing emulated mouse events.
 
@@ -53,16 +53,15 @@ pub(crate) enum CanvasTouchMode {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct TouchCanvasTarget {
-    rect: Option<Rect>,
+struct TouchCanvasRegion {
+    rect: Rect,
     mode: CanvasTouchMode,
     point_factor: f32,
 }
 
-impl Default for TouchCanvasTarget {
-    fn default() -> Self {
-        Self { rect: None, mode: CanvasTouchMode::Scroll, point_factor: 1.0 }
-    }
+#[derive(Clone, Debug, Default)]
+struct TouchCanvasTargets {
+    regions: Vec<TouchCanvasRegion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,7 +72,9 @@ enum TouchMode {
         start_pos: Pos2,
         last_pos: Pos2,
         start_time: f64,
+        last_time: f64,
         modifiers: Modifiers,
+        point_factor: f32,
     },
     DrawPending {
         id: TouchId,
@@ -95,6 +96,7 @@ enum TouchMode {
         last_pos: Pos2,
         last_time: f64,
         velocity: Vec2,
+        point_factor: f32,
     },
     MultiTouch,
 }
@@ -109,17 +111,21 @@ impl Default for TouchMode {
 struct InertiaState {
     velocity: Vec2,
     last_time: f64,
+    pos: Pos2,
+    point_factor: f32,
 }
 
 #[derive(Clone, Debug, Default)]
 struct TouchScrollState {
     active_touches: BTreeMap<TouchId, Pos2>,
     mode: TouchMode,
+    primary_down_forwarded: bool,
+    pass_through_touch: Option<TouchId>,
     inertia: Option<InertiaState>,
 }
 
 fn target_id(viewport_id: ViewportId) -> Id {
-    Id::NULL.with("pdfcraft_touch_canvas_target").with(viewport_id)
+    Id::NULL.with("pdfcraft_touch_canvas_targets").with(viewport_id)
 }
 
 fn state_id(viewport_id: ViewportId) -> Id {
@@ -131,20 +137,27 @@ fn clamp_speed(v: Vec2, max: f32) -> Vec2 {
     if len > max { v * (max / len) } else { v }
 }
 
-/// Clears the touch-scrollable canvas target for the current viewport before painting a frame.
+fn is_stylus_force(force: Option<f32>) -> bool {
+    // Browsers report Touch.force as 0.0 or 1.0 for fingers; only native backends distinguish pens.
+    !cfg!(target_arch = "wasm32") && force.is_some()
+}
+
+/// Clears all touch-scrollable canvas targets for the current viewport before painting a frame.
 pub(crate) fn clear_canvas_target(ctx: &Context) {
     let id = target_id(ctx.viewport_id());
     ctx.data_mut(|d| {
-        d.insert_temp(id, TouchCanvasTarget::default());
+        d.insert_temp(id, TouchCanvasTargets::default());
     });
 }
 
-/// Registers the canvas rectangle, touch mode, and point-scroll factor for the current viewport.
-pub(crate) fn set_canvas_target(ctx: &Context, rect: Option<Rect>, mode: CanvasTouchMode, point_factor: f32) {
+/// Registers an active canvas pane (supporting Split/Compare views with multiple panes).
+pub(crate) fn add_canvas_target(ctx: &Context, rect: Rect, mode: CanvasTouchMode, point_factor: f32) {
     let id = target_id(ctx.viewport_id());
     let factor = if point_factor.is_finite() && point_factor > 0.01 { point_factor } else { 1.0 };
     ctx.data_mut(|d| {
-        d.insert_temp(id, TouchCanvasTarget { rect, mode, point_factor: factor });
+        let mut targets: TouchCanvasTargets = d.get_temp(id).unwrap_or_default();
+        targets.regions.push(TouchCanvasRegion { rect, mode, point_factor: factor });
+        d.insert_temp(id, targets);
     });
 }
 
@@ -164,14 +177,18 @@ fn emit_click(out_events: &mut Vec<Event>, pos: Pos2, button: PointerButton, mod
     out_events.push(Event::PointerButton { pos, button, pressed: false, modifiers });
 }
 
-fn can_intercept_touch(ctx: &Context, target: TouchCanvasTarget, pos: Pos2) -> bool {
-    let Some(rect) = target.rect else {
-        return false;
-    };
-    if !rect.contains(pos) || Popup::is_any_open(ctx) {
-        return false;
+fn target_at(ctx: &Context, targets: &TouchCanvasTargets, pos: Pos2) -> Option<TouchCanvasRegion> {
+    if Popup::is_any_open(ctx) || ctx.layer_id_at(pos).is_some_and(|layer| layer.order != Order::Background) {
+        return None;
     }
-    ctx.layer_id_at(pos).is_none_or(|layer| layer.order == Order::Background)
+    targets.regions.iter().rev().copied().find(|r| r.rect.contains(pos))
+}
+
+fn push_pointer_button(state: &mut TouchScrollState, out_events: &mut Vec<Event>, event: Event) {
+    if let Event::PointerButton { button: PointerButton::Primary, pressed, .. } = &event {
+        state.primary_down_forwarded = *pressed;
+    }
+    out_events.push(event);
 }
 
 /// Processes raw input events for `raw.viewport_id` to convert single-finger canvas swipes into
@@ -179,7 +196,7 @@ fn can_intercept_touch(ctx: &Context, target: TouchCanvasTarget, pos: Pos2) -> b
 /// long-press drag-selection, draw-mode multi-touch pinch, and multi-touch gestures.
 pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
     let viewport_id = raw.viewport_id;
-    let target: TouchCanvasTarget = ctx.data(|d| d.get_temp(target_id(viewport_id))).unwrap_or_default();
+    let targets: TouchCanvasTargets = ctx.data(|d| d.get_temp(target_id(viewport_id))).unwrap_or_default();
     let now = raw.time.unwrap_or_else(|| ctx.input(|i| i.time));
     let current_modifiers = ctx.input(|i| i.modifiers);
     let mut state: TouchScrollState = ctx.data_mut(|d| d.get_temp(state_id(viewport_id))).unwrap_or_default();
@@ -195,21 +212,35 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
             if now - start_time >= MULTI_TOUCH_GRACE =>
         {
             pre_events.push(Event::PointerMoved(start_pos));
-            pre_events.push(Event::PointerButton {
-                pos: start_pos,
-                button: PointerButton::Primary,
-                pressed: true,
-                modifiers,
-            });
+            push_pointer_button(
+                &mut state,
+                &mut pre_events,
+                Event::PointerButton {
+                    pos: start_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+            );
             state.mode = TouchMode::Selecting { id, modifiers };
         }
         _ => {}
     }
 
     let incoming = std::mem::take(&mut raw.events);
-    let mut out_events = Vec::with_capacity(pre_events.len() + incoming.len() + 3);
+    let pre_touch_intercept = matches!(state.mode, TouchMode::Idle)
+        && state.active_touches.is_empty()
+        && incoming.iter().any(|e| {
+            matches!(
+                e,
+                Event::Touch { phase: TouchPhase::Start, pos, force, .. }
+                    if !is_stylus_force(*force) && target_at(ctx, &targets, *pos).is_some()
+            )
+        });
+
+    let mut out_events = Vec::with_capacity(pre_events.len() + incoming.len() + 4);
     out_events.extend(pre_events);
-    let mut suppress_emulated_pointer = !matches!(state.mode, TouchMode::Idle | TouchMode::Selecting { .. });
+    let mut suppress_emulated_pointer = !matches!(state.mode, TouchMode::Idle | TouchMode::Selecting { .. }) || pre_touch_intercept;
 
     for event in incoming {
         match event {
@@ -218,27 +249,43 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                 match phase {
                     TouchPhase::Start => {
                         state.inertia = None;
+                        let prior_first = state.active_touches.iter().next().map(|(tid, p)| (*tid, *p));
                         state.active_touches.insert(id, pos);
                         if state.active_touches.len() >= 2 {
-                            if let TouchMode::Selecting { modifiers, .. } = state.mode {
-                                out_events.push(Event::PointerButton {
-                                    pos,
-                                    button: PointerButton::Primary,
-                                    pressed: false,
-                                    modifiers,
-                                });
+                            if state.pass_through_touch.is_some() {
+                                suppress_emulated_pointer = false;
+                            } else {
+                                if state.primary_down_forwarded
+                                    && let Some((_, first_pos)) = prior_first
+                                {
+                                    push_pointer_button(
+                                        &mut state,
+                                        &mut out_events,
+                                        Event::PointerButton {
+                                            pos: first_pos,
+                                            button: PointerButton::Primary,
+                                            pressed: false,
+                                            modifiers: current_modifiers,
+                                        },
+                                    );
+                                }
+                                state.mode = TouchMode::MultiTouch;
+                                suppress_emulated_pointer = true;
                             }
-                            state.mode = TouchMode::MultiTouch;
-                            suppress_emulated_pointer = true;
-                        } else if force.is_none() && can_intercept_touch(ctx, target, pos) {
-                            match target.mode {
+                        } else if !is_stylus_force(force)
+                            && let Some(region) = target_at(ctx, &targets, pos)
+                        {
+                            state.pass_through_touch = None;
+                            match region.mode {
                                 CanvasTouchMode::Scroll => {
                                     state.mode = TouchMode::Pending {
                                         id,
                                         start_pos: pos,
                                         last_pos: pos,
                                         start_time: now,
+                                        last_time: now,
                                         modifiers: current_modifiers,
+                                        point_factor: region.point_factor,
                                     };
                                     ctx.request_repaint_after(Duration::from_secs_f64(LONG_PRESS_DURATION + 0.01));
                                     suppress_emulated_pointer = true;
@@ -255,22 +302,29 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                 }
                             }
                         } else {
+                            state.pass_through_touch = Some(id);
                             state.mode = TouchMode::Idle;
                             suppress_emulated_pointer = false;
                         }
                     }
                     TouchPhase::Move => {
                         state.active_touches.insert(id, pos);
+                        if state.pass_through_touch == Some(id) {
+                            suppress_emulated_pointer = false;
+                            continue;
+                        }
                         match &mut state.mode {
-                            TouchMode::Pending { id: pid, start_pos, last_pos, start_time, modifiers } if *pid == id => {
+                            TouchMode::Pending { id: pid, start_pos, last_pos, start_time, last_time, modifiers, point_factor } if *pid == id => {
                                 if pos.distance(*start_pos) > TOUCH_SLOP {
                                     let delta = pos - *start_pos;
-                                    let dt = raw.predicted_dt.max(1e-4);
-                                    let velocity = clamp_speed(delta / dt, MAX_INERTIA_SPEED);
+                                    let step = pos - *last_pos;
+                                    let dt = (now - *last_time).max(1e-4) as f32;
+                                    let velocity = clamp_speed(step / dt, MAX_INERTIA_SPEED);
+                                    let factor = *point_factor;
                                     if delta != Vec2::ZERO {
-                                        out_events.push(wheel_event(delta, target.point_factor, MouseWheelSource::Trackpad));
+                                        out_events.push(wheel_event(delta, factor, MouseWheelSource::Trackpad));
                                     }
-                                    state.mode = TouchMode::Scrolling { id, last_pos: pos, last_time: now, velocity };
+                                    state.mode = TouchMode::Scrolling { id, last_pos: pos, last_time: now, velocity, point_factor: factor };
                                 } else if now - *start_time >= LONG_PRESS_DURATION {
                                     state.mode = TouchMode::LongPressArmed {
                                         id,
@@ -279,6 +333,7 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                     };
                                 } else {
                                     *last_pos = pos;
+                                    *last_time = now;
                                 }
                                 suppress_emulated_pointer = true;
                             }
@@ -287,12 +342,16 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                     let start = *start_pos;
                                     let mods = *modifiers;
                                     out_events.push(Event::PointerMoved(start));
-                                    out_events.push(Event::PointerButton {
-                                        pos: start,
-                                        button: PointerButton::Primary,
-                                        pressed: true,
-                                        modifiers: mods,
-                                    });
+                                    push_pointer_button(
+                                        &mut state,
+                                        &mut out_events,
+                                        Event::PointerButton {
+                                            pos: start,
+                                            button: PointerButton::Primary,
+                                            pressed: true,
+                                            modifiers: mods,
+                                        },
+                                    );
                                     out_events.push(Event::PointerMoved(pos));
                                     state.mode = TouchMode::Selecting { id, modifiers: mods };
                                     suppress_emulated_pointer = false;
@@ -305,12 +364,16 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                     let start = *start_pos;
                                     let mods = *modifiers;
                                     out_events.push(Event::PointerMoved(start));
-                                    out_events.push(Event::PointerButton {
-                                        pos: start,
-                                        button: PointerButton::Primary,
-                                        pressed: true,
-                                        modifiers: mods,
-                                    });
+                                    push_pointer_button(
+                                        &mut state,
+                                        &mut out_events,
+                                        Event::PointerButton {
+                                            pos: start,
+                                            button: PointerButton::Primary,
+                                            pressed: true,
+                                            modifiers: mods,
+                                        },
+                                    );
                                     out_events.push(Event::PointerMoved(pos));
                                     state.mode = TouchMode::Selecting { id, modifiers: mods };
                                     suppress_emulated_pointer = false;
@@ -321,11 +384,11 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                             TouchMode::Selecting { id: sid, .. } if *sid == id => {
                                 suppress_emulated_pointer = false;
                             }
-                            TouchMode::Scrolling { id: sid, last_pos, last_time, velocity } if *sid == id => {
+                            TouchMode::Scrolling { id: sid, last_pos, last_time, velocity, point_factor } if *sid == id => {
                                 let delta = pos - *last_pos;
                                 let dt = (now - *last_time).max(1e-4) as f32;
                                 if delta != Vec2::ZERO {
-                                    out_events.push(wheel_event(delta, target.point_factor, MouseWheelSource::Trackpad));
+                                    out_events.push(wheel_event(delta, *point_factor, MouseWheelSource::Trackpad));
                                     let inst = clamp_speed(delta / dt, MAX_INERTIA_SPEED);
                                     *velocity = *velocity * 0.4 + inst * 0.6;
                                 }
@@ -341,6 +404,11 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                     }
                     TouchPhase::End | TouchPhase::Cancel => {
                         state.active_touches.remove(&id);
+                        if state.pass_through_touch == Some(id) {
+                            state.pass_through_touch = None;
+                            suppress_emulated_pointer = false;
+                            continue;
+                        }
                         match state.mode {
                             TouchMode::Pending { id: pid, start_time, modifiers, .. } if pid == id => {
                                 if phase == TouchPhase::End {
@@ -369,18 +437,22 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                 suppress_emulated_pointer = true;
                             }
                             TouchMode::Selecting { id: sid, modifiers } if sid == id => {
-                                if phase == TouchPhase::Cancel {
-                                    out_events.push(Event::PointerButton {
-                                        pos,
-                                        button: PointerButton::Primary,
-                                        pressed: false,
-                                        modifiers,
-                                    });
+                                if phase == TouchPhase::Cancel && state.primary_down_forwarded {
+                                    push_pointer_button(
+                                        &mut state,
+                                        &mut out_events,
+                                        Event::PointerButton {
+                                            pos,
+                                            button: PointerButton::Primary,
+                                            pressed: false,
+                                            modifiers,
+                                        },
+                                    );
                                 }
                                 state.mode = TouchMode::Idle;
                                 suppress_emulated_pointer = false;
                             }
-                            TouchMode::Scrolling { id: sid, last_time, velocity, .. } if sid == id => {
+                            TouchMode::Scrolling { id: sid, last_time, velocity, point_factor, .. } if sid == id => {
                                 if phase == TouchPhase::End
                                     && (now - last_time) < MAX_FLICK_AGE
                                     && velocity.length() > MIN_INERTIA_SPEED
@@ -388,6 +460,8 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                     state.inertia = Some(InertiaState {
                                         velocity: clamp_speed(velocity, MAX_INERTIA_SPEED),
                                         last_time: now,
+                                        pos,
+                                        point_factor,
                                     });
                                     ctx.request_repaint_of(viewport_id);
                                 }
@@ -418,7 +492,7 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                 ) {
                     state.inertia = None;
                 }
-                out_events.push(other);
+                push_pointer_button(&mut state, &mut out_events, other);
             }
         }
     }
@@ -443,7 +517,8 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
         if dt > 0.0 {
             let delta = inertia.velocity * dt;
             if delta != Vec2::ZERO {
-                out_events.push(wheel_event(delta, target.point_factor, MouseWheelSource::Momentum));
+                out_events.push(Event::PointerMoved(inertia.pos));
+                out_events.push(wheel_event(delta, inertia.point_factor, MouseWheelSource::Momentum));
             }
             inertia.velocity *= (-INERTIA_DECAY_RATE * dt).exp();
         }
@@ -476,7 +551,10 @@ mod tests {
 
     fn setup_ctx(rect: Option<Rect>, mode: CanvasTouchMode, point_factor: f32) -> Context {
         let ctx = Context::default();
-        set_canvas_target(&ctx, rect, mode, point_factor);
+        clear_canvas_target(&ctx);
+        if let Some(r) = rect {
+            add_canvas_target(&ctx, r, mode, point_factor);
+        }
         ctx
     }
 
@@ -515,6 +593,88 @@ mod tests {
             })
             .collect();
         assert_eq!(presses, vec![true, false]);
+    }
+
+    #[test]
+    fn split_panes_keep_both_targets_without_overwriting() {
+        let ctx = Context::default();
+        clear_canvas_target(&ctx);
+        add_canvas_target(&ctx, Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 500.0)), CanvasTouchMode::Scroll, 1.0);
+        add_canvas_target(&ctx, Rect::from_min_max(pos2(410.0, 0.0), pos2(800.0, 500.0)), CanvasTouchMode::Scroll, 1.0);
+
+        // Swipe in the first (left) pane.
+        let mut raw1 = RawInput {
+            time: Some(1.0),
+            events: vec![
+                touch_event(1, TouchPhase::Start, pos2(100.0, 200.0)),
+                Event::PointerMoved(pos2(100.0, 200.0)),
+                Event::PointerButton { pos: pos2(100.0, 200.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            ..Default::default()
+        };
+        process_raw_input(&ctx, &mut raw1);
+        assert!(!raw1.events.iter().any(|e| matches!(e, Event::PointerButton { .. })));
+
+        let mut raw2 = RawInput {
+            time: Some(1.02),
+            events: vec![touch_event(1, TouchPhase::Move, pos2(100.0, 150.0)), Event::PointerMoved(pos2(100.0, 150.0))],
+            ..Default::default()
+        };
+        process_raw_input(&ctx, &mut raw2);
+        assert!(raw2.events.iter().any(|e| matches!(e, Event::MouseWheel { .. })));
+    }
+
+    #[test]
+    fn browser_pointer_before_touch_start_is_suppressed_during_swipe() {
+        let ctx = setup_ctx(Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 500.0))), CanvasTouchMode::Scroll, 1.0);
+        let p = pos2(100.0, 200.0);
+
+        let mut raw1 = RawInput {
+            time: Some(1.0),
+            events: vec![
+                Event::PointerMoved(p),
+                Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+                touch_event(1, TouchPhase::Start, p),
+            ],
+            ..Default::default()
+        };
+        process_raw_input(&ctx, &mut raw1);
+        assert!(!raw1.events.iter().any(|e| matches!(e, Event::PointerButton { .. })));
+    }
+
+    #[test]
+    fn draw_mode_releases_first_finger_at_its_own_pos_when_second_finger_lands() {
+        let ctx = setup_ctx(Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 500.0))), CanvasTouchMode::Draw, 1.0);
+        let p1 = pos2(100.0, 200.0);
+        let p1_moved = pos2(130.0, 200.0);
+        let p2 = pos2(300.0, 300.0);
+
+        let mut raw1 = RawInput {
+            time: Some(1.0),
+            events: vec![touch_event(1, TouchPhase::Start, p1)],
+            ..Default::default()
+        };
+        process_raw_input(&ctx, &mut raw1);
+
+        let mut raw2 = RawInput {
+            time: Some(1.02),
+            events: vec![touch_event(1, TouchPhase::Move, p1_moved), Event::PointerMoved(p1_moved)],
+            ..Default::default()
+        };
+        process_raw_input(&ctx, &mut raw2);
+        assert!(raw2.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. })));
+
+        // Second finger lands at p2: release of first finger must be at p1_moved, not p2.
+        let mut raw3 = RawInput {
+            time: Some(1.04),
+            events: vec![touch_event(2, TouchPhase::Start, p2)],
+            ..Default::default()
+        };
+        process_raw_input(&ctx, &mut raw3);
+        assert!(raw3.events.iter().any(|e| matches!(
+            e,
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, .. } if *pos == p1_moved
+        )));
     }
 
     #[test]
@@ -604,7 +764,6 @@ mod tests {
     fn draw_mode_two_finger_pinch_suppresses_accidental_stroke() {
         let ctx = setup_ctx(Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 500.0))), CanvasTouchMode::Draw, 1.0);
 
-        // Finger 1 lands.
         let mut raw1 = RawInput {
             time: Some(1.0),
             events: vec![
@@ -617,7 +776,6 @@ mod tests {
         process_raw_input(&ctx, &mut raw1);
         assert!(!raw1.events.iter().any(|e| matches!(e, Event::PointerButton { .. })));
 
-        // Finger 2 lands 20ms later for pinch-to-zoom.
         let mut raw2 = RawInput {
             time: Some(1.02),
             events: vec![
@@ -664,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn swipe_inside_canvas_emits_scaled_wheel_and_inertia_without_mouse_drag() {
+    fn swipe_inside_canvas_emits_scaled_wheel_and_inertia_with_routing_pos() {
         let ctx = setup_ctx(Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(500.0, 500.0))), CanvasTouchMode::Scroll, 4.0);
 
         let mut raw1 = RawInput {
@@ -703,6 +861,7 @@ mod tests {
             events: vec![
                 touch_event(1, TouchPhase::End, pos2(100.0, 160.0)),
                 Event::PointerButton { pos: pos2(100.0, 160.0), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+                Event::PointerGone,
             ],
             ..Default::default()
         };
@@ -711,6 +870,7 @@ mod tests {
 
         let mut raw4 = RawInput { time: Some(2.05), ..Default::default() };
         process_raw_input(&ctx, &mut raw4);
+        assert!(raw4.events.iter().any(|e| matches!(e, Event::PointerMoved(p) if *p == pos2(100.0, 160.0))));
         assert!(raw4.events.iter().any(|e| matches!(e, Event::MouseWheel { delta, .. } if delta.y < 0.0)));
     }
 
