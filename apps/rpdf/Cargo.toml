@@ -1,6 +1,6 @@
 [package]
-name = "pdfcraft-cpu"
-description = "PdfCraft desktop app drawn on the CPU with cpui"
+name = "rpdf"
+description = "rpdf: a PDF reader and editor drawn on the CPU with cpui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

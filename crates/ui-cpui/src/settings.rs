@@ -41,11 +41,11 @@ impl Default for Settings {
 /// The name to sign comments with when the settings do not say: the name the system knows the
 /// user by.
 fn default_author() -> String {
-    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "PdfCraft".to_string())
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "rpdf".to_string())
 }
 
 impl Settings {
-    /// The file the settings are kept in: %APPDATA%\PdfCraft-CPU\settings.json on Windows.
+    /// The file the settings are kept in: %APPDATA%\rpdf\settings.json on Windows.
     ///
     /// `PDFCRAFT_CPU_NO_SETTINGS` in the environment turns the file off (a headless capture, a
     /// portable run): nothing is read and nothing is written.
@@ -55,7 +55,7 @@ impl Settings {
         }
         let base =
             std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(base.join("PdfCraft-CPU").join("settings.json"))
+        Some(base.join("rpdf").join("settings.json"))
     }
 
     /// The stored settings, or the defaults when there are none (or they cannot be read).

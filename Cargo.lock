@@ -6455,15 +6455,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdfcraft-cpu"
-version = "0.23.1"
-dependencies = [
- "log",
- "pdfcraft-ui-cpui",
- "rfd",
-]
-
-[[package]]
 name = "pdfcraft-create"
 version = "0.23.1"
 dependencies = [
@@ -7962,6 +7953,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rpdf"
+version = "0.23.1"
+dependencies = [
+ "log",
+ "pdfcraft-ui-cpui",
+ "rfd",
 ]
 
 [[package]]

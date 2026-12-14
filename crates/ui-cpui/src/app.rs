@@ -630,10 +630,7 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), cpui::Error> {
     for path in paths {
         shell.open_path(path);
     }
-    let options = Options::new("PdfCraft")
-        .size(1280.0, 860.0)
-        .min_size(720.0, 480.0)
-        .app_id("com.pdfcraft.cpu")
-        .themes(crate::theme::light(), crate::theme::dark());
+    let options =
+        Options::new("rpdf").size(1280.0, 860.0).min_size(720.0, 480.0).app_id("com.rpdf.app").themes(crate::theme::light(), crate::theme::dark());
     cpui::run(options, shell)
 }

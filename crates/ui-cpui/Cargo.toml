@@ -1,6 +1,6 @@
 [package]
 name = "pdfcraft-ui-cpui"
-description = "The cpui shell of PdfCraft: the interface drawn on the CPU"
+description = "The cpui shell of rpdf: the interface drawn on the CPU"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

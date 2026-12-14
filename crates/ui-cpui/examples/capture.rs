@@ -181,9 +181,8 @@ fn point(text: &str) -> Result<(f32, f32), String> {
 /// A document of a few pages of text, made by the engine: something with words to draw, select
 /// and search.
 fn sample() -> Result<Arc<Vec<u8>>, String> {
-    let mut text = String::from(
-        "PdfCraft CPU sample\n\nThis document is made by the engine, so that a capture has pages with words to draw, select and search.\n",
-    );
+    let mut text =
+        String::from("rpdf sample\n\nThis document is made by the engine, so that a capture has pages with words to draw, select and search.\n");
     for section in 1..=6 {
         text.push_str(&format!("\n{section}. Section {section}\n"));
         for line in 1..=12 {
@@ -193,7 +192,7 @@ fn sample() -> Result<Arc<Vec<u8>>, String> {
         }
         text.push('\u{c}');
     }
-    Session::new().create_from_text("PdfCraft CPU sample", &text).map_err(|why| why.to_string())
+    Session::new().create_from_text("rpdf sample", &text).map_err(|why| why.to_string())
 }
 
 /// The shell and what draws it, driven frame by frame.

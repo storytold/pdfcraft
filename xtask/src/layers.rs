@@ -89,7 +89,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("oracle", Class::Testkit),
     // L8 apps + tooling
     ("pdfcraft", Class::Exempt),
-    ("cpu", Class::Exempt),
+    ("rpdf", Class::Exempt),
     ("cli", Class::Exempt),
     ("web", Class::Exempt),
     ("ocr-worker", Class::Exempt),

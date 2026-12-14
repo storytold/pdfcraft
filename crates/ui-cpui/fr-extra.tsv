@@ -399,3 +399,5 @@ chrome	Hide the tools	Masquer les outils
 chrome	Show the fields	Afficher les champs
 chrome	This document has {} interactive form fields.	Ce document contient {} champs de formulaire interactifs.
 forms	Field actions	Actions du champ
+dialogs	About rpdf	À propos de rpdf
+dialogs	rpdf {}	rpdf {}

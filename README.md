@@ -1,10 +1,10 @@
-# PdfCraft CPU
+# rpdf
 
 A PDF reader and editor drawn entirely on the CPU: no GPU, no web view. The window, the menus,
 the panels and the page view are painted by [`cpui`](https://crates.io/crates/cpui) 0.3, and the
 pages are rasterized by the document's own CPU render pool.
 
-This repository is a modified version of the PdfCraft code base. What it keeps, and what it
+rpdf is a modified version of the PdfCraft code base. What it keeps, and what it
 replaces:
 
 - `crates/engine`, `crates/render` and every crate under them are unchanged: opening, editing,
@@ -22,14 +22,14 @@ Windows only, today: the CPU front end has been built and checked on Windows alo
 Rust 1.95 or newer.
 
 ```sh
-cargo run -p pdfcraft-cpu -- path/to/document.pdf
-cargo run -p pdfcraft-cpu                      # empty window; then "+ Open"
+cargo run -p rpdf -- path/to/document.pdf
+cargo run -p rpdf                      # empty window; then "+ Open"
 ```
 
-A release build is linked as a window application: double-clicking `target/release/pdfcraft-cpu.exe`
+A release build is linked as a window application: double-clicking `target/release/rpdf.exe`
 opens the window and no console. A debug build keeps the console, where the log and a startup error
 are readable; the release build reports such an error in a native dialog instead.
-Build it with `cargo build --release -p pdfcraft-cpu`.
+Build it with `cargo build --release -p rpdf`.
 
 The Latin UI fonts in `assets/fonts/` are used as they are. The extra font set is optional: point
 `CRAFT_FONTS_DIR` at a checkout of `storytold/craft-fonts` to build with it, and everything works
@@ -86,6 +86,15 @@ audit and the word count all run on a worker and report back through the shell's
 - Both dialogs and menus are still young: a command this build does not have says so in the
   status bar instead of doing something silently different.
 
+## Releases
+
+A tag pushed as `v*` (for example `git tag v0.23.1 && git push origin v0.23.1`) runs
+[`.github/workflows/rpdf-release.yml`](.github/workflows/rpdf-release.yml) on a Windows runner: it
+tests the interface, builds `rpdf.exe` in release mode, and publishes a release holding
+`rpdf-<tag>-windows-x64.zip` (the program, the README, both licences and the attribution). Running
+the workflow by hand builds the same archive and keeps it as a workflow artifact, without
+publishing anything.
+
 ## Checks
 
 ```sh
@@ -114,7 +123,7 @@ zoom, layout, tool, drag, commands, clicks and typing.
 |---|---|
 | `crates/` | One crate per concern, in layers; nothing below the UI layer depends on cpui, egui, winit, eframe or rfd. |
 | `crates/ui-cpui` | The interface: shell, page view, chrome, rail, theme, panels, dialogs and the tool modules. |
-| `apps/pdfcraft-cpu` | The desktop binary: a window around `crates/ui-cpui`. |
+| `apps/rpdf` | The desktop binary: a window around `crates/ui-cpui`. |
 | `apps/pdfcraft-cli` | The CLI and MCP server over the same commands, unchanged. |
 | `crates/ui-egui` | The egui front end, kept as the behaviour reference; not in the default build. |
 | `parity/`, `docs/`, `xtask/` | Feature parity entries, documentation, and the repository checks. |

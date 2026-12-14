@@ -1,4 +1,4 @@
-# Passation — PdfCraft CPU (interface cpui)
+# Passation — rpdf (anciennement rpdf) : interface cpui
 
 Écrit le 13 décembre 2026 pour reprendre le travail. Tout ce qui suit a été vérifié dans le dépôt
 `C:\Users\Romain\Documents\MiniMax\PDFCraft-CPU` (Windows, PowerShell, Rust edition 2024).
@@ -11,11 +11,11 @@ Le moteur (`crates/engine`) et le rendu (`crates/render`) ne sont pas modifiés 
 fixe. Windows uniquement.
 
 - Nouvelle crate : `crates/ui-cpui` (l'interface).
-- Nouveau binaire : `apps/pdfcraft-cpu` (`cargo run -p pdfcraft-cpu -- fichier.pdf`).
+- Nouveau binaire : `apps/rpdf` (`cargo run -p rpdf -- fichier.pdf`).
 - `crates/ui-egui` est conservé comme référence de comportement, hors `default-members`, et ne
   porte plus la marque amont (voir §2).
 - Rien n'est commité. `Cargo.toml` et `Cargo.lock` sont modifiés, `crates/ui-cpui/` et
-  `apps/pdfcraft-cpu/` sont non suivis, `docs/brand/` est supprimé dans l'arbre de travail.
+  `apps/rpdf/` sont non suivis, `docs/brand/` est supprimé dans l'arbre de travail.
 
 ## 2. État actuel
 
@@ -29,7 +29,7 @@ fixe. Windows uniquement.
 - `CRAFT_I18N_DIR=… cargo xtask french` : « 634 sentence(s), all translated ». La table
   `crates/ui-cpui/src/text/fr.rs` (634 phrases, 244 reprises du catalogue amont) est écrite par cette
   commande ; `--check` n'écrit rien et échoue s'il manque du français ou si la table est périmée.
-- `cargo build -p pdfcraft-cpu` et `cargo build --release -p pdfcraft-cpu` : sans erreur. Le binaire
+- `cargo build -p rpdf` et `cargo build --release -p rpdf` : sans erreur. Le binaire
   release est lié en application fenêtrée (`windows_subsystem = "windows"`, seulement hors debug) :
   un double-clic n'ouvre plus de fenêtre CMD. Une erreur au démarrage n'ayant alors plus de console,
   elle s'affiche dans une boîte de dialogue native (`rfd`, déjà dans l'arbre pour l'interface egui).
@@ -64,7 +64,7 @@ fixe. Windows uniquement.
 ### 3.1 Fait dans la session du 13 décembre 2026
 
 - Compilation, tests (76) et `clippy -D warnings` de `pdfcraft-ui-cpui`, plus `cargo fmt --all`.
-- `cargo build -p pdfcraft-cpu`.
+- `cargo build -p rpdf`.
 - `README.md` réécrit (§3.4 d'alors).
 - Défauts 1 à 4 d'alors corrigés et vérifiés par capture :
   1. bouton **Close** ajouté au dialogue Organize pages (refermé par clic dans une capture) ;
@@ -292,8 +292,8 @@ Le shell traite lui-même : `file.*`, `create.blank`, `edit.undo`, `edit.redo`, 
 cargo check -p pdfcraft-ui-cpui --message-format short
 cargo test -p pdfcraft-ui-cpui
 cargo clippy -p pdfcraft-ui-cpui --all-targets --message-format short
-cargo build -p pdfcraft-cpu
-cargo run -p pdfcraft-cpu -- crates/ui-egui/tests/data/form.pdf
+cargo build -p rpdf
+cargo run -p rpdf -- crates/ui-egui/tests/data/form.pdf
 ~~~
 
 Table française. Sans `CRAFT_I18N_DIR`, la commande cherche `target/craft-i18n` (clone du dépôt de

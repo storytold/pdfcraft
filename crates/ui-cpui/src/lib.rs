@@ -1,4 +1,4 @@
-//! pdfcraft-ui-cpui — the PdfCraft interface drawn on the CPU with cpui.
+//! pdfcraft-ui-cpui - the rpdf interface drawn on the CPU with cpui.
 //!
 //! The engine (pdfcraft-engine) and the renderer (pdfcraft-render) already work without a GPU:
 //! pages are rasterized on the CPU by the document's render pool. This crate is the shell around
