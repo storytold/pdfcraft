@@ -35,6 +35,12 @@ pub struct FieldPropsDialog {
 }
 
 impl FieldPropsDialog {
+    /// The names of the document's other fields, which tell which document the dialog edits.
+    #[cfg(test)]
+    pub(crate) fn others(&self) -> &[String] {
+        &self.draft.others
+    }
+
     fn new(draft: FieldDraft, recent: RecentColours) -> Self {
         FieldPropsDialog { id: dialog_id("field-properties"), draft, held: HeldAnswer::new(), recent, pending_colour: None }
     }

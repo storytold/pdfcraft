@@ -1042,6 +1042,28 @@ fn duplicating_a_field_onto_every_page() {
     assert_eq!(doc.can_undo(), Some("Duplicate field"));
 }
 
+/// Properties… on a field's right-click menu opens the field's properties, as a double click does (#9482).
+#[test]
+fn properties_from_a_fields_context_menu_opens_its_dialog() {
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(3);
+    let p = {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let f = doc.form.iter().find(|f| f.name == "city").unwrap();
+        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center()
+    };
+    h.hover_at(p);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::MenuItem, "Properties…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Text Field Properties");
+}
+
 /// Copy into Grid from a field's menu: a calendar day styled once (multi-line, no background, no
 /// border) is repeated, and every copy looks and behaves as the day does.
 #[test]
