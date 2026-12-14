@@ -110,6 +110,8 @@ pub(crate) struct XHost {
     /// Bytes of edges and corners copied when a script reached sides a border doesn't list,
     /// against [`super::props::MAX_COPIED`].
     pub(super) copied: usize,
+    /// Property elements the script made, added and took out ([`super::props::Structure`]).
+    pub(super) structure: super::props::Structure,
     /// The answers to the script's message boxes ([`super::XfaEvent::answers`]).
     pub(crate) answers: Vec<Option<String>>,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
@@ -157,6 +159,7 @@ impl XHost {
             prop_writes: super::props::PropWrites::new(),
             dropped_prop_writes: 0,
             copied: 0,
+            structure: super::props::Structure::default(),
             answers: Vec::new(),
             messages: 0,
         }
