@@ -167,9 +167,14 @@ mod tests {
         // the paragraph colour or emit emphasis/colour wrappers.
         let ws_block = Block { bold: true, italic: true, color: [1.0, 0.0, 0.0], ..block("   ", 72.0, 700.0, 80.0, 712.0) };
         let vis_block = Block { color: [0.0, 0.5, 0.0], ..block("Visible", 80.0, 700.0, 120.0, 712.0) };
-        assert_eq!(para_html(&[Run { text: "   \t\n".into(), block: &ws_block }], 0, false), None);
+        assert_eq!(para_html(&[Run { line_rtl: false, text: "   \t\n".into(), block: &ws_block }], 0, false), None);
         assert_eq!(
-            para_html(&[Run { text: " ".into(), block: &ws_block }, Run { text: "Visible".into(), block: &vis_block }], 0, false).as_deref(),
+            para_html(
+                &[Run { line_rtl: false, text: " ".into(), block: &ws_block }, Run { line_rtl: false, text: "Visible".into(), block: &vis_block }],
+                0,
+                false
+            )
+            .as_deref(),
             Some("<p style=\"color:#008000\"> Visible</p>\n")
         );
     }
@@ -177,7 +182,7 @@ mod tests {
     #[test]
     fn heading_level_is_clamped_and_empty_styled_cells_stay_clean() {
         let b = block("Deep Heading", 72.0, 700.0, 200.0, 712.0);
-        let runs = [Run { text: "Deep Heading".into(), block: &b }];
+        let runs = [Run { line_rtl: false, text: "Deep Heading".into(), block: &b }];
         assert_eq!(para_html(&runs, 9, true).as_deref(), Some("<h6>Deep Heading</h6>\n"));
 
         let table = Table {

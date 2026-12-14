@@ -8,7 +8,7 @@ mod pictures;
 
 use super::as_docx::{rgb8, room_for};
 use super::as_html::{allowed, language_tag};
-use super::layout::{Image, Item, Page, Table, body_size, is_rtl, items, paragraph_rtl, reading_order};
+use super::layout::{Image, Item, Page, Table, body_size, is_rtl, reading_order, word_items as items};
 use craft_wordmodel::para::{Anchor, Float, ShapeKind, Wrap};
 use craft_wordmodel::props::{Border, BorderStyle, Borders, CellProps, LineSpacing, TableProps};
 use craft_wordmodel::{Block, CharProps, Document, InlineObject, ParaProps, Paragraph, PartKind, Rgb, SectionProps, Style, StyleSheet, TextColor};
@@ -239,7 +239,7 @@ impl<'a> Builder<'a> {
                 }
                 // A paragraph that reads right to left says so: Word aligns and orders it so, and
                 // the writer marks its right-to-left pieces `w:rtl` by the Unicode bidi algorithm.
-                p.props.bidi = paragraph_rtl(&runs).then_some(true);
+                p.props.bidi = runs.first().is_some_and(|r| r.line_rtl).then_some(true);
                 for r in &runs {
                     push_text(&mut p, &r.text, chr(r.block.size, r.block.bold, r.block.italic, r.block.color));
                 }

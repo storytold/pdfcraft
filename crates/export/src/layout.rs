@@ -228,21 +228,18 @@ const WORD_GAP: f64 = 0.12;
 /// before the next run when the source had one there or the page shows a gap, but the text has
 /// none).
 pub(crate) struct Run<'a> {
+    /// Direction chosen before ordering this line. The first run keeps it across wraps.
+    pub(crate) line_rtl: bool,
     pub(crate) block: &'a Block,
     pub(crate) text: String,
 }
 
-/// Whether a paragraph's runs read right to left: its first strong character, across the runs.
-pub(crate) fn paragraph_rtl(runs: &[Run]) -> bool {
-    runs.iter().flat_map(|r| r.text.chars()).find_map(strong_direction).unwrap_or(false)
-}
-
-/// A page's paragraphs, each a list of runs from left to right along its line. A block that
+/// A page's paragraphs, with runs in reading order for bidi writers. A block that
 /// continues another on the same line ([`continued_from`]: an italic case name, a link, a
 /// superscript) is a run in its own style inside that block's paragraph, not a paragraph of its
 /// own (#4158). Blocks marked in `skip` (table cells, a slide title) are left out and join
 /// nothing. Paragraphs come in the order of their first runs in `blocks`.
-pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<'a>>> {
+pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool], bidi: bool) -> Vec<Vec<Run<'a>>> {
     let skipped = |i: usize| skip.get(i).copied().unwrap_or(false);
     let from = continued_from(blocks);
     // Left to right. A block joins only one that starts strictly further left (in `total_cmp`'s
@@ -252,7 +249,7 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Each block's paragraph, named by its first block, and each paragraph's blocks in order.
     let mut head: Vec<usize> = (0..blocks.len()).collect();
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    let mut members: Vec<Vec<&Block>> = vec![Vec::new(); blocks.len()];
     for &(x0, bi) in &order {
         let Some(b) = blocks.get(bi) else { continue };
         let joined = from
@@ -267,23 +264,41 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             *slot = h;
         }
         if let Some(m) = members.get_mut(h) {
-            m.push(bi);
+            m.push(b);
         }
     }
     members
         .into_iter()
         .filter(|m| !m.is_empty())
-        .map(|m| {
-            let mut runs: Vec<Run<'a>> = Vec::with_capacity(m.len());
-            for b in m.into_iter().filter_map(|bi| blocks.get(bi)) {
+        .map(|line| {
+            let mut runs: Vec<Run<'a>> = Vec::with_capacity(line.len());
+            // For Word and RTF the rightmost strong run decides the line's direction.
+            let rtl = bidi && line.iter().rev().find_map(|b| b.text.chars().find_map(strong_direction)) == Some(true);
+            let mut append = |b: &'a Block, gap: bool| {
                 if let Some(prev) = runs.last_mut()
+                    && gap
                     && !prev.text.ends_with(char::is_whitespace)
                     && !b.text.starts_with(char::is_whitespace)
-                    && (prev.block.space_around[1] || b.space_around[0] || b.rect[0] - prev.block.rect[2] > b.size * WORD_GAP)
                 {
                     prev.text.push(' ');
                 }
-                runs.push(Run { block: b, text: b.text.clone() });
+                runs.push(Run { block: b, text: b.text.clone(), line_rtl: rtl });
+            };
+            // Visit groups right to left, but keep a Latin phrase and its numbers
+            // together. Measure each gap at the adjacent physical edges of the groups.
+            let gap =
+                |left: &Block, right: &Block| left.space_around[1] || right.space_around[0] || right.rect[0] - left.rect[2] > right.size * WORD_GAP;
+            let mut right = None;
+            let groups = line.chunk_by(|a, b| !rtl || (!is_rtl(&a.text) && !is_rtl(&b.text)));
+            for group in groups.rev() {
+                let mut space = group.last().zip(right).is_some_and(|(l, r)| gap(l, r));
+                let mut prev = None;
+                for &b in group {
+                    append(b, space || prev.is_some_and(|l| gap(l, b)));
+                    space = false;
+                    prev = Some(b);
+                }
+                right = group.first().copied();
             }
             runs
         })
@@ -293,7 +308,11 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
 /// [`paragraphs`] as the flowing writers lay them out, top to bottom: a paragraph that wraps onto
 /// the next line is joined to it (`flow::join_wrapped`). `body` is the body text size.
 pub(crate) fn flowing_paragraphs<'a>(blocks: &'a [Block], skip: &[bool], body: f64) -> Vec<Vec<Run<'a>>> {
-    super::flow::join_wrapped(paragraphs(blocks, skip), |runs| para_level(runs, body))
+    joined_lines(blocks, skip, body, false)
+}
+
+fn joined_lines<'a>(blocks: &'a [Block], skip: &[bool], body: f64, bidi: bool) -> Vec<Vec<Run<'a>>> {
+    super::flow::join_wrapped(paragraphs(blocks, skip, bidi), |runs| para_level(runs, body))
 }
 
 /// A paragraph's heading level: the lowest of its runs', so body text that runs on after a bold
@@ -721,6 +740,14 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
 }
 
 pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
+    ordered_items(pages, false)
+}
+
+pub(crate) fn word_items(pages: &[Page]) -> Vec<Item<'_>> {
+    ordered_items(pages, true)
+}
+
+fn ordered_items(pages: &[Page], bidi: bool) -> Vec<Item<'_>> {
     let body = body_size(pages);
     let mut out = Vec::new();
     for (i, p) in pages.iter().enumerate() {
@@ -730,13 +757,15 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         let (tables, consumed) = tables(&p.blocks, &p.rules);
         // A paragraph sits where its first run does: its other runs follow along its line and the
         // lines it wraps onto.
-        let mut parts: Vec<([f64; 4], f64, Item)> = flowing_paragraphs(&p.blocks, &consumed, body)
+        let mut parts: Vec<([f64; 4], f64, Item)> = joined_lines(&p.blocks, &consumed, body, bidi)
             .into_iter()
             .filter_map(|runs| {
-                let first = runs.first()?.block;
+                let first_run = runs.first()?;
+                let first = first_run.block;
+                let x0 = if first_run.line_rtl { runs.iter().map(|r| r.block.rect[0]).fold(first.rect[0], f64::min) } else { first.rect[0] };
                 let x1 = runs.iter().map(|r| r.block.rect[2]).fold(first.rect[2], f64::max);
                 let lvl = para_level(&runs, body);
-                Some(([first.rect[0], first.rect[1], x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
+                Some(([x0, first.rect[1], x1, first.rect[3]], first.size, Item::Para(runs, lvl)))
             })
             .collect();
         parts.extend(tables.into_iter().map(|t| (t.rect, body, Item::Table(t))));

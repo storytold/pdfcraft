@@ -1819,15 +1819,6 @@ fn text_reads_right_to_left_by_its_first_strong_character() {
     ] {
         assert!(!is_rtl(ltr), "{ltr:?}");
     }
-    // Across a paragraph's runs: the first strong character, in whichever run it is.
-    let runs = |texts: &[&str]| -> Vec<Run<'static>> {
-        let b: &'static Block = Box::leak(Box::new(block("x", 0.0, 0.0, 1.0, 1.0)));
-        texts.iter().map(|t| Run { block: b, text: (*t).into() }).collect()
-    };
-    assert!(!paragraph_rtl(&runs(&["\u{200e}", "\u{0645}\u{0631}"])), "LRM in the first run");
-    assert!(paragraph_rtl(&runs(&["12 ", ", ", "\u{05be}x"])), "weak runs, then the maqaf");
-    assert!(!paragraph_rtl(&runs(&["12", "\u{0661}"])));
-    assert!(!paragraph_rtl(&runs(&[])));
 }
 
 /// #4653: the shared word model also gives RTF each paragraph's direction.
@@ -1894,4 +1885,36 @@ fn word_marks_right_to_left_paragraphs_cells_and_text_boxes() {
     let in_box = |needle: &str| *boxes.iter().find(|b| b.contains(needle)).unwrap_or_else(|| panic!("no box with {needle}: {xml}"));
     assert!(in_box("\u{0645}\u{0646}\u{0630}").split("</w:p>").next().unwrap_or_default().contains("<w:bidi/>"), "{xml}");
     assert!(!in_box("written in English").split("</w:p>").next().unwrap_or_default().contains("<w:bidi/>"), "{xml}");
+}
+
+#[test]
+fn mixed_visual_runs_export_in_reading_order() {
+    let mut page = bidi_page();
+    page.blocks = vec![
+        block("ב", 70., 600., 78., 612.),
+        Block { bold: true, ..block("PDF", 81., 600., 104., 612.) },
+        block("12", 107., 600., 121., 612.),
+        block("א", 124., 600., 132., 612.),
+        block("Latin", 70., 500., 98., 512.),
+        block("שלום", 101., 500., 130., 512.),
+        block("עברית", 70., 400., 106., 412.),
+        block("Word", 109., 400., 138., 412.),
+    ];
+    let xml = part(&docx(std::slice::from_ref(&page), "Mixed"), "word/document.xml");
+    let text = rtf(&[page]);
+    let word: Vec<String> = word_paragraphs(&xml).into_iter().map(|runs| runs.into_iter().map(|r| r.0).collect()).collect();
+    let rich: Vec<String> = rtf_paras(&text).into_iter().map(|runs| runs.into_iter().map(|r| r.0).collect()).collect();
+    for (needle, left, right) in [("PDF", "ב", "א"), ("Latin", "Latin", "שלום"), ("Word", "עברית", "Word")] {
+        let w = paragraph_xml(&xml).into_iter().find(|p| p.contains(needle)).unwrap();
+        let r = text.split(r"\pard\plain").find(|p| p.contains(needle)).unwrap();
+        for (lines, marked) in [(&word, w.contains("<w:bidi/>")), (&rich, r.contains(r"\rtlpar"))] {
+            let line = lines.iter().find(|s| s.contains(needle)).unwrap();
+            let reversed = line.find(right).unwrap() < line.find(left).unwrap();
+            assert_eq!(marked, reversed, "{line}");
+            assert_eq!(reversed, needle != "Word", "{line}");
+            if needle == "PDF" {
+                assert!(line.contains("א PDF 12 ב"), "{line}");
+            }
+        }
+    }
 }

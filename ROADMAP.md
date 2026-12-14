@@ -267,6 +267,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 ## Progress log
 
+- **2026-12-14 (M10, #4653):** Word and RTF export right-to-left lines in reading order, keeping Latin words and numbers together from left to right. The rightmost strong run determines each line’s direction.
 - **2026-11-20 (M10, #4653):** Word and RTF mark right-to-left paragraphs, headings and table cells by their first strong Unicode bidi class. Word also marks positioned text boxes and uses complex-script size, bold and italic. Its writer applies `w:rtl` to the right-to-left parts of runs, so numbers inside Arabic keep their order. The RTF writer emits `\rtlpar` for right-to-left paragraphs and keeps its existing run formatting. HTML direction waits on the shared HTML writer. Extracted character order, table column order and PowerPoint direction remain outside this change.
 - **2026-11-16 (M5, #3741):** Ctrl+M opens Comments on Windows/Linux and repeated activation keeps it open. macOS leaves Command+M unbound for Minimize. Dispatch, menus, palette, shortcut help and control/headless metadata resolve the platform-specific registry binding. Mapping and real-input regressions are retained through the rebase; estimates unchanged.
 - **2026-11-03 (M3, #3669):** A drag across a table selects its rows, as Preview does, instead of reading order's detour down each column; a cell padded with spaces reads with the next cell of its row. Synthetic render and UI drag regressions; estimates unchanged.
@@ -915,6 +916,7 @@ Estimates unchanged.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-14 | patch | M10 #4653: Word and RTF export right-to-left lines in reading order, keeping Latin words and numbers together from left to right. The rightmost strong run determines each line’s direction. Estimates unchanged. |
 | 2026-11-20 | patch | M10 #4653: Word and RTF mark right-to-left paragraphs, headings and table cells on the shared word model, with positioned text boxes and complex-script formatting in Word; HTML direction waits on the shared HTML writer; estimates unchanged. |
 | 2026-11-16 | patch | M5 #3741: Ctrl+M opens Comments on Windows/Linux without toggling it closed; macOS leaves Command+M for Minimize; platform-specific shortcut surfaces and regressions retained; estimates unchanged. |
 | 2026-11-09 | patch | M10 #5130: Windows Printer default sends native two-sided bindings only when automatic duplex support is confirmed, preserving manual driver defaults (#5130/#5772); physical output remains unqualified. Estimates unchanged. |
