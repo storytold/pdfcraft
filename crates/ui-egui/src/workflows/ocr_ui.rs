@@ -615,6 +615,8 @@ impl PdfCraftApp {
         if self.run_inline {
             work();
         } else {
+            // Still open (#1819): a spawn failure is discarded here and leaves the run pending;
+            // #3919 only covers a worker that panics.
             std::thread::Builder::new().name("pdfcraft-ocr".into()).spawn(work).ok();
         }
         self.ocr_run = Some(OcrRun { doc: id, progress, guard, automatic: auto, editable });
@@ -777,6 +779,8 @@ impl PdfCraftApp {
         if self.run_inline {
             work();
         } else {
+            // Still open (#1819): a spawn failure is discarded here and leaves the batch pending;
+            // #3919 only covers a worker that panics.
             std::thread::Builder::new().name("pdfcraft-ocr-files".into()).spawn(work).ok();
         }
         self.ocr_batch = Some(progress);

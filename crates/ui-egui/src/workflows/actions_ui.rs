@@ -62,6 +62,11 @@ fn write_result(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Res
     Err(Error::from(ErrorKind::AlreadyExists))
 }
 
+/// "{label} failed: {e}", in the current language: a run whose worker stopped or never started.
+fn run_failed(label: &str, e: &str) -> String {
+    crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", label), ("e", e)])
+}
+
 impl PdfCraftApp {
     /// Built-in actions, then the user's.
     pub fn all_actions(&self) -> Vec<Action> {
@@ -145,7 +150,7 @@ impl PdfCraftApp {
                 && let Ok(mut s) = p.lock()
             {
                 s.done = s.total;
-                s.message = Some(format!("{}: failed: {}", action_name, e));
+                s.message = Some(run_failed(&action_name, &e));
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -155,7 +160,7 @@ impl PdfCraftApp {
             // No worker: report the failure instead of waiting for a result that never comes.
             if let Ok(mut s) = progress.lock() {
                 s.done = s.total;
-                s.message = Some(format!("{}: failed: {}", spawn_action_name, e));
+                s.message = Some(run_failed(&spawn_action_name, &e.to_string()));
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -175,7 +180,7 @@ impl PdfCraftApp {
             // The worker stopped while holding the lock: it will never report back (#3919).
             Err(e) => {
                 self.action_run = None;
-                self.notify(format!("failed: {e}"));
+                self.notify(run_failed(tl!("Action Wizard"), &e.to_string()));
                 return;
             }
         };

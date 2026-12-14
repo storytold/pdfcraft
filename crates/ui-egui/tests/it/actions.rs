@@ -157,9 +157,11 @@ fn test_action_spawn_non_wasm() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A worker that dies while holding the run's progress never writes a result: the run must end
+/// with an error instead of staying pending, and the next action must be able to start (#3919).
 #[test]
 fn test_action_spawn_non_wasm_review_regression_1() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-action-spawn-review-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("pdfcraft-action-dead-worker-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("out")).unwrap();
     let src = Session::new().create_from_text("t", "Draft report").unwrap();
@@ -174,6 +176,22 @@ fn test_action_spawn_non_wasm_review_regression_1() {
         app
     });
     h.run_steps(2);
+
+    // A run whose worker panics part way through, holding the progress lock.
+    h.state_mut().action_run = Some(Default::default());
+    let progress = h.state().action_run.clone().unwrap();
+    let worker = std::thread::spawn(move || {
+        let mut s = progress.lock().unwrap();
+        s.total = 1;
+        panic!("the action worker died");
+    });
+    assert!(worker.join().is_err(), "the stand-in worker panicked");
+    h.run_steps(2);
+    assert!(h.state().action_run.is_none(), "the dead run is cleared, not left pending");
+    let toast = h.state().toast.clone().map(|t| t.0).unwrap_or_default();
+    assert!(toast.starts_with("Action Wizard failed:"), "the failure is shown: {toast}");
+
+    // The next action is not refused as "already running" and completes.
     assert!(h.state_mut().execute("actions.distribution"));
     h.run_steps(2);
     h.get_by_label("Action Wizard");
