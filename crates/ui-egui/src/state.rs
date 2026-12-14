@@ -134,7 +134,7 @@ pub struct PageClip {
     pub bytes: std::sync::Arc<Vec<u8>>,
     pub password: Option<String>,
     pub pages: Vec<usize>,
-    /// Snapshot of the system clipboard when the pages were copied, so Create ▸ Clipboard can
+    /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
     /// detect when newer text or image content was copied afterwards.
     pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
     /// System-clipboard marker line naming the copied pages (e.g. `"1 page from b.pdf"`), so
@@ -147,7 +147,7 @@ pub struct PageClip {
 
 impl PageClip {
     /// Whether `clip` matches the system-clipboard state from when these pages were copied
-    /// (the unchanged pre-copy clipboard, an empty or unreadable clipboard read, or the
+    /// (the clipboard as the page copy left it, an empty or unreadable clipboard read, or the
     /// page-copy marker line).
     pub(crate) fn matches_system_clip(&self, clip: &Option<crate::create_ui::Clip>) -> bool {
         clip.is_none() || clip == &self.system_clip_at_copy || matches!(clip, Some(crate::create_ui::Clip::Text(t)) if t == &self.clipboard_marker)

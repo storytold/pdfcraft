@@ -196,6 +196,13 @@ mod tests {
         let text_doc = app.session.get(app.views[3].id).ok_or("missing text PDF")?;
         assert!((text_doc.info.pages[0].width - 612.0).abs() < 0.5, "newer text clipboard creates US Letter page");
 
+        // So is the text held before the pages were copied, when it is copied again.
+        let _ = app.clipboard.write_text("Prior clipboard text")?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 5);
+        let again_doc = app.session.get(app.views[4].id).ok_or("missing recopied text PDF")?;
+        assert!((again_doc.info.pages[0].width - 612.0).abs() < 0.5, "text copied again is newer than the pages");
+
         // Authenticated snapshots preserve credentials and enforce assembly permissions.
         let _ = app.clipboard.write(&[])?;
         let src_id = app.views[0].id;

@@ -786,10 +786,14 @@ impl PdfCraftApp {
         }
         // A newer copy wins over a whole-document copy still reading its pages.
         self.cancel_text_copies();
-        let system_clip_at_copy = self.read_clipboard();
-        let Some(doc) = self.session.get(id) else { return };
         let what = if pages.len() == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &pages.len().to_string())]) };
         let clipboard_marker = crate::i18n::fmt(tl!("{what} from {name}"), &[("what", &what), ("name", &doc.name)]);
+        // Like any copy, this replaces the system clipboard, so whatever is copied afterwards
+        // differs from it, even when it is what the clipboard held before. Where the write
+        // fails or is fenced off, the snapshot is what the clipboard still holds.
+        self.put_text(&clipboard_marker);
+        let system_clip_at_copy = self.read_clipboard();
+        let Some(doc) = self.session.get(id) else { return };
         self.page_clipboard = Some(crate::PageClip {
             from: id,
             name: doc.name.clone(),
