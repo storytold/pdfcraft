@@ -3432,6 +3432,99 @@ fn a_reader_tab_follows_the_owner_journal_without_a_reload() {
     assert!(matches!(reader.submit(&note_edit("mine", "tab-2")), Err(AdapterError::ReadOnly)));
 }
 
+// ── increment 1.38: the owner's broadcast wakes the reader beside its poll ──
+
+/// The same two tabs as 1.37, with the owner's sink also posting each appended line as the channel
+/// message a browser sends. One beat carries the owner's change with no store read; a beat the
+/// channel dropped is still recovered by the next poll; a repeated beat is quiet; and a beat that
+/// lies about its version, or skips one, is refused exactly as the line it carries would be.
+#[test]
+fn a_broadcast_beat_reaches_the_reader_before_its_poll() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::relay::{JournalFollow, RelayBeat, journal_change};
+    use crate::replica::Replica;
+
+    /// The owner's beats as its sink would post them, read back from the lines it appended.
+    fn beats_after(tail: &[Vec<u8>], version: u64) -> Vec<String> {
+        tail.iter()
+            .filter(|line| journal_change(line).is_ok_and(|(line_version, _)| line_version == version))
+            .map(|line| RelayBeat::of_line(line).expect("the owner's line is a beat").wire().expect("the beat encodes"))
+            .collect()
+    }
+
+    let sink = RecordingSink::default();
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the owner's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut owner = PageReplica::new(bridge, "file-1", "owner").expect("the owner's window binds");
+    owner.tick(1_000).expect("the seed is stored");
+    owner.submit(&note_edit("one", "owner")).expect("the owner's first edit is queued");
+    owner.tick(1_100).expect("the owner journals its first edit");
+
+    // The reader tab opens the same store, at the owner's version.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let mut reader = PageReplica::reader(
+        BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the reader's room opens")),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the reader binds");
+    let mut follow = JournalFollow::after(reader.version());
+    let opened_at = follow.version();
+
+    // The owner's next change: the channel carries the line the store just appended.
+    owner.submit(&note_edit("two", "owner")).expect("the owner's second edit is queued");
+    owner.tick(2_000).expect("the owner journals its second edit");
+    let (_, tail) = sink.state();
+    let beats = beats_after(&tail, opened_at + 1);
+    assert_eq!(beats.len(), 1, "one beat for the line the owner appended");
+
+    // The beat alone moves the reader: no store read and no poll.
+    let changes = follow.beat(&beats[0]).expect("the reader takes the owner's beat");
+    assert_eq!(changes.len(), 1);
+    assert!(reader.follow(&changes[0]).expect("the reader applies the owner's change").is_some());
+    assert_eq!(reader.view().annotations.len(), 2, "the beat carries the change");
+    assert_eq!(follow.version(), opened_at + 1, "the beat moves the cursor like a poll would");
+
+    // A dropped message is the fallback's job: the poll reads the same line and the reader catches up.
+    owner.submit(&note_edit("three", "owner")).expect("the owner's third edit is queued");
+    owner.tick(2_100).expect("the owner journals its third edit");
+    let (_, tail) = sink.state();
+    let changes = follow.take(&tail).expect("the fallback poll catches the line the channel dropped");
+    assert_eq!(changes.len(), 1, "only the line the beat did not carry");
+    for change in &changes {
+        reader.follow(change).expect("the reader applies the polled change");
+    }
+    assert_eq!(reader.view().annotations.len(), 3);
+
+    // The channel repeats a beat the reader already applied: quiet, like a repeated poll.
+    assert!(follow.beat(&beats[0]).expect("a repeated beat is quiet").is_empty());
+    assert_eq!(reader.view().annotations.len(), 3);
+
+    // A beat that names a version its own line did not produce is refused.
+    let (_, tail) = sink.state();
+    let line = tail.last().expect("the owner's last line").clone();
+    let line = String::from_utf8(line).expect("a journal line is text");
+    let lying = RelayBeat { version: follow.version() + 1, line: line.clone() };
+    let lying = serde_json::to_string(&lying).expect("the crafted beat encodes");
+    assert!(matches!(follow.beat(&lying), Err(AdapterError::Invalid(_))), "a beat's version must be its line's");
+
+    // A beat that skips a version is refused, exactly as a skipped line: the shell reloads.
+    let skipped = crate::store::JournalRecord {
+        version: follow.version() + 2,
+        actor: "owner".to_owned(),
+        body: note("four", "skipped", "owner").to_value(),
+        ms: 9_000,
+    };
+    let skipped = RelayBeat::of_line(&serde_json::to_vec(&skipped).expect("the crafted line writes")).expect("the crafted line is a beat");
+    let skipped = skipped.wire().expect("the crafted beat encodes");
+    assert!(matches!(follow.beat(&skipped), Err(AdapterError::Invalid(_))), "a gap is refused on the fast path too");
+
+    // A beat still never makes the reader a writer.
+    assert!(matches!(reader.submit(&note_edit("mine", "tab-2")), Err(AdapterError::ReadOnly)));
+}
+
 /// The shell's half in these tests: a sink that keeps the snapshot and the lines after it, as a
 /// browser store would (`store` replaces both, `append` adds one).
 #[derive(Clone, Default)]

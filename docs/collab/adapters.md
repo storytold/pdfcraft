@@ -1387,3 +1387,40 @@ commit, undo or redo until it reloads and claims the store.
 Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN), then a
 `BroadcastChannel` fast path beside the journal poll and the remaining accessibility note on the
 remote caret.
+
+## Increment 1.38: the owner's broadcast beside the reader's poll (2026-12-14)
+
+The reader tab of 1.37 follows the owner through a 400 ms timer, so every owner edit is seen up to
+a poll late. The room now also has a browser channel, and the poll stays the fallback:
+
+- `relay.rs` — `RelayBeat { version, line }` is the message the owner posts for one appended line:
+  the journal line verbatim plus the version it produced, read from the line on the way in so the
+  owner cannot name a different one. `JournalFollow::beat(message)` decodes a beat and runs it
+  through the very same cursor as `take`: a repeated version is quiet, a gap is refused, and a beat
+  whose version is not its line's is refused — the channel is a faster way to see lines, not a
+  second source of truth.
+- `apps/pdfcraft-web/src/page_room.rs` — the writer's `BrowserSink::append` posts the beat on
+  `BroadcastChannel("pdfcraft-relay-<room>")` after the store write; the reader subscribes with
+  `onmessage`, applies each beat through its `JournalFollow` (shared with the poll behind an
+  `Rc<RefCell<…>>`, since both run on the page's task) and wakes the frame. A browser without the
+  channel, or a channel that fails to open, keeps the poll alone; a beat that reports a gap
+  reloads, exactly as the poll does.
+- The poll is unchanged (`RELAY_POLL_MS` 400): a dropped message, a reader that opened after the
+  owner's change, and a compaction the beats never carried are all still recovered from the store.
+
+Tests: adapter 136/136 — `a_broadcast_beat_reaches_the_reader_before_its_poll` drives the same two
+tabs as 1.37 with the owner's line turned into the channel message: one beat carries the change
+with no store read, the next line is delivered by the poll (a dropped beat), a repeated beat is
+quiet, a beat that names the wrong version and a beat that skips one are both refused, and the
+reader's own edit is still `ReadOnly`. ui-egui `it` 1749/1749 (9 ignored, `--features collab`) and
+`pdfcraft-web` native 10/10 are unchanged — the app-side feed and the window's follow did not
+move. fmt, `metadata --locked`, clippy adapter `-D warnings`, wasm32 check/clippy of
+`pdfcraft-web --features collab`, `xtask layers` 41 OK; the workspace clippy keeps the known
+upstream `crates/render` env red (`pdfcraft-host-gate-env-20261211`).
+
+Limits: the channel only carries appended lines; a compaction or a commit still reaches the reader
+through the poll's version check, which reloads. Two tabs on the same room in different browser
+profiles are still the journal's problem, not the channel's.
+
+Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN); then the
+remaining accessibility note on the remote caret.

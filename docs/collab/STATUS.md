@@ -7132,11 +7132,11 @@ collab`, `xtask layers` 41; `cargo xtask ci` is 9/11 on the two known environmen
 `crates/render` clippy at `vendor/lopdf/src/reader.rs:60`; LibreOffice `open_worker` test).
 
 Drift `origin/main` `bab0eb014` (past `db1058b2a`: the compatibility-frame work in `ui-egui`, the
-redact walk, the console-check commits and the text-state tests) is merged as `bb1e0fe41` after
+redact walk, the console-check commits and the text-state tests) is merged as `15b32e058` after
 `18221b55c`; concurrent fetches moved the ref twice while the pass ran, so the earlier merge
 subject names `afc629f3b`. 0 behind at the merge; the `83724dbd` pin is untouched and `.github`
-stays the fork base so the branch pushes to the fork. Next: a cross-tab relay so a reader tab follows the
-owner's edits, and the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).
+stays the fork base so the branch pushes to the fork. Next: a cross-tab relay so a reader tab
+follows the owner's edits, and the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).
 
 ## Increment 1.37: the reader tab follows the owner's journal (2026-12-14)
 
@@ -7166,3 +7166,32 @@ changes or a commit) reloads instead of applying a base diff, and it still canno
 Drift `origin/main` is 0 behind on this head; the `83724dbd` pin and `.github` are untouched.
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN), then a
 `BroadcastChannel` fast path beside the journal poll.
+
+## Increment 1.38: the owner's broadcast beside the reader's poll (2026-12-14)
+
+A reader tab no longer waits for its timer: the owner posts each appended journal line on the room's
+`BroadcastChannel` and the reader applies it on that message. `relay.rs` gained `RelayBeat`
+(`{version, line}` — the line verbatim, its version read from it) and `JournalFollow::beat`, which
+decodes a beat and runs it through the same cursor as `take`: a repeated version is quiet, a gap is
+refused, and a beat whose version is not its line's is refused. `apps/pdfcraft-web/src/page_room.rs`
+posts the beat from `BrowserSink::append` after the store write and subscribes on the reader side
+(`Rc<RefCell<JournalFollow>>` shared with the poll, since both run on the page's task); a browser
+without the channel keeps the poll, and a beat reporting a gap reloads as the poll does. The
+`RELAY_POLL_MS` 400 poll is unchanged and still recovers a dropped message, a late reader and a
+compaction the beats never carried.
+
+Tests: adapter 136/136 (`a_broadcast_beat_reaches_the_reader_before_its_poll`: two tabs, one beat
+carries the change with no store read, a dropped beat is recovered by the poll, a repeated beat is
+quiet, a wrong-version beat and a skipping beat are refused, the reader's edit is still `ReadOnly`),
+ui-egui `it` 1749/1749 (9 ignored, `--features collab`), `pdfcraft-web` native 10/10 — both
+unchanged, since the app-side feed did not move.
+
+Gate on `agents` (gate-env, `-j 6`): fmt and `metadata --locked` clean, clippy adapter `-D
+warnings`, wasm32 check/clippy `pdfcraft-web --features collab` (`--no-deps`, the dependency lint is
+the known `crates/render` env red), `xtask layers` 41 OK. The host's disk filled mid-run
+(`/` 100%); `pdfcraft` re-ran cleanly once space returned. Drift `origin/main` is 0 behind on this
+head; the `83724dbd` pin and `.github` are untouched.
+
+Limits: the channel carries appended lines only; a compaction or commit still reaches the reader
+through the poll's version check, which reloads. Next: the pin drops to the `craft-libs#8139`/`#8201`
+merge commit when they land (both OPEN), then the accessibility note on the remote caret.

@@ -13,7 +13,9 @@
 //! - a reload reads the snapshot and the lines back and opens the room from them with no seed, so
 //!   the version and the journal continue where the closed page left them — the reconnect path;
 //! - a second tab on the same `?page-room=` does not claim the write lease: it opens the same state
-//!   with `PageReplica::reader`, never appends and cannot overwrite the owner's store;
+//!   with `PageReplica::reader`, never appends and cannot overwrite the owner's store (1.36);
+//! - the owner posts each appended line on the room's `BroadcastChannel` and the reader applies it on
+//!   that message, with the journal poll kept as the fallback (1.38);
 //! - File › Save is the room's commit lock, published through the cabinet the page already has
 //!   from `?cabinet=` (increment 1.34's `fetch` sink) — the `.pdf` the cabinet receives is the
 //!   room's replica, not the window's build.
@@ -25,8 +27,10 @@
 //! single-user editor and the `?room=` client it was.
 
 use pdfcraft_collab_adapter::commit::{Cabinet, CabinetError, CommitRequest, Committed};
-use pdfcraft_collab_adapter::{AdapterError, BridgeRoom, JournalFollow, PageReplica, RelayFeed, RoomLoop, Seed, SnapshotSink, Store};
+use pdfcraft_collab_adapter::{AdapterError, BridgeRoom, JournalFollow, PageReplica, RelayBeat, RelayFeed, RoomLoop, Seed, SnapshotSink, Store};
 
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
 #[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
@@ -97,10 +101,12 @@ pub fn requested() -> bool {
 
 /// The browser's half of the room's durability: the adapter's compaction plan decides, this sink
 /// writes what it names. `store` replaces the snapshot and drops the lines it now contains,
-/// `append` adds one line.
+/// `append` adds one line and posts it on the room's channel for the reader tabs (increment 1.38).
 #[cfg(target_arch = "wasm32")]
 struct BrowserSink {
     store: Rc<crate::store::BrowserStore>,
+    /// The room's channel; `None` when the browser has none, and the readers poll instead.
+    channel: Option<Rc<web_sys::BroadcastChannel>>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -111,6 +117,20 @@ impl SnapshotSink for BrowserSink {
 
     fn append(&mut self, version: u64, record: &[u8]) {
         self.store.append(version, record);
+        // The fast path travels beside the durable one: a message the channel drops is still in the
+        // store, where the reader's poll reads it.
+        if let Some(channel) = &self.channel {
+            match RelayBeat::of_line(record).and_then(|beat| beat.wire()) {
+                Ok(message) => {
+                    if let Err(error) = channel.post_message(&wasm_bindgen::JsValue::from_str(&message)) {
+                        eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's beat was not posted: {error:?}").into());
+                    }
+                }
+                Err(error) => {
+                    eframe::web_sys::console::warn_1(&format!("PdfCraft: the appended line is not a beat: {error}").into());
+                }
+            }
+        }
     }
 
     fn incremental(&self) -> bool {
@@ -198,16 +218,21 @@ pub async fn open_from_window(wake: craft::host::Wake) -> Option<PageRoom> {
     let file = cabinet.as_ref().and_then(|cabinet| cabinet.file.clone()).unwrap_or_else(|| name.clone());
     let cabinet: Box<dyn Cabinet> =
         if writer { cabinet.map_or_else(|| Box::new(NoCabinet) as Box<dyn Cabinet>, |cabinet| cabinet.cabinet) } else { Box::new(ReaderCabinet) };
-    let sink: Box<dyn SnapshotSink> = if writer { Box::new(BrowserSink { store: Rc::clone(&browser) }) } else { Box::new(|_: u64, _: &[u8]| {}) };
+    // The room's channel (increment 1.38): the writer posts every appended line, the reader wakes
+    // on it. A browser without one keeps the poll for both.
+    let channel = relay_channel(&format!("pdfcraft-relay-{id}"));
+    let sink: Box<dyn SnapshotSink> =
+        if writer { Box::new(BrowserSink { store: Rc::clone(&browser), channel: channel.clone() }) } else { Box::new(|_: u64, _: &[u8]| {}) };
     match open(cabinet, &file, store, seed, &actor, sink, !writer) {
         Ok(mut room) => {
             if !writer {
                 eframe::web_sys::console::warn_1(&format!("PdfCraft: ?page-room={id} is open in another tab; this tab is a reader").into());
                 // The reader follows the owner's journal from the version it opened at
-                // (increment 1.37): the poll queues each new change for the window's frame.
+                // (increments 1.37–1.38): the channel wakes it on each new line and the poll queues
+                // anything the channel missed.
                 let feed = RelayFeed::new();
                 let follow = JournalFollow::after(room.replica.version());
-                spawn_relay(Rc::clone(&browser), feed.clone(), follow, wake);
+                spawn_relay(Rc::clone(&browser), feed.clone(), follow, channel, wake);
                 room.relay = Some(feed);
             }
             Some(PageRoom { name, ..room })
@@ -219,16 +244,67 @@ pub async fn open_from_window(wake: craft::host::Wake) -> Option<PageRoom> {
     }
 }
 
-/// How often a reader tab looks for the owner's new journal lines.
+/// The room's broadcast channel, when the browser has one. The channel's name carries the room id,
+/// so two rooms on one origin never hear each other; `None` leaves both tabs on the poll.
+#[cfg(target_arch = "wasm32")]
+fn relay_channel(name: &str) -> Option<Rc<web_sys::BroadcastChannel>> {
+    match web_sys::BroadcastChannel::new(name) {
+        Ok(channel) => Some(Rc::new(channel)),
+        Err(error) => {
+            eframe::web_sys::console::warn_1(
+                &format!("PdfCraft: the room's broadcast channel did not open: {error:?}; the reader polls its journal").into(),
+            );
+            None
+        }
+    }
+}
+
+/// How often a reader tab also looks for the owner's new journal lines.
 #[cfg(target_arch = "wasm32")]
 const RELAY_POLL_MS: i32 = 400;
 
-/// Start the reader's follow (increment 1.37): every [`RELAY_POLL_MS`] it reads the owner's
-/// journal after the cursor and queues the decoded changes for the window. A snapshot ahead of the
-/// cursor — a compaction or a commit the reader did not see — is answered by reopening the page:
-/// a reader cannot take a new base without replacing the document, and a reload does exactly that.
+/// Start the reader's follow (increments 1.37–1.38). Two paths share one cursor: the room's channel
+/// delivers a message per owner's line and the reader applies it at once, and every
+/// [`RELAY_POLL_MS`] the reader also reads the journal after the cursor, so a dropped message, a
+/// missed compaction or a page that opened late still reaches it. A snapshot ahead of the cursor — a
+/// compaction or a commit the reader did not see — is answered by reopening the page: a reader
+/// cannot take a new base without replacing the document, and a reload does exactly that.
 #[cfg(target_arch = "wasm32")]
-fn spawn_relay(store: Rc<crate::store::BrowserStore>, feed: RelayFeed, mut follow: JournalFollow, wake: craft::host::Wake) {
+fn spawn_relay(
+    store: Rc<crate::store::BrowserStore>,
+    feed: RelayFeed,
+    follow: JournalFollow,
+    channel: Option<Rc<web_sys::BroadcastChannel>>,
+    wake: craft::host::Wake,
+) {
+    let follow = Rc::new(RefCell::new(follow));
+
+    // The fast path: the owner's beat is applied on the channel's callback, on the page's own task.
+    if let Some(channel) = &channel {
+        use wasm_bindgen::JsCast as _;
+
+        let heard = Rc::clone(&follow);
+        let heard_feed = feed.clone();
+        let heard_wake = wake.clone();
+        let on_message = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+            let Some(message) = event.data().as_string() else { return };
+            match heard.borrow_mut().beat(&message) {
+                Ok(changes) if !changes.is_empty() => {
+                    heard_feed.push_changes(changes);
+                    heard_wake.wake();
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eframe::web_sys::console::warn_1(&format!("PdfCraft: this reader fell behind the room's beats: {error}; reloading").into());
+                    reload_page();
+                }
+            }
+        });
+        channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        // The callback lives on the channel, which lives with the page; nothing else owns it.
+        on_message.forget();
+    }
+
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             sleep_ms(RELAY_POLL_MS).await;
@@ -239,19 +315,19 @@ fn spawn_relay(store: Rc<crate::store::BrowserStore>, feed: RelayFeed, mut follo
                     continue;
                 }
             };
-            if state.snapshot > follow.version() {
+            if state.snapshot > follow.borrow().version() {
                 eframe::web_sys::console::warn_1(
                     &format!(
                         "PdfCraft: the room's store stands at version {} past this reader's {}; reloading to its base",
                         state.snapshot,
-                        follow.version()
+                        follow.borrow().version()
                     )
                     .into(),
                 );
                 reload_page();
                 return;
             }
-            match follow.take(&state.tail) {
+            match follow.borrow_mut().take(&state.tail) {
                 Ok(changes) if !changes.is_empty() => {
                     feed.push_changes(changes);
                     wake.wake();

@@ -15,8 +15,16 @@
 //!
 //! Nothing here reads IndexedDB, a clock or a socket: the shell supplies the lines and the window
 //! supplies the replica, so a headless test drives the same follow a browser does.
+//!
+//! Increment 1.38 adds a fast path beside the poll: the owner tab posts each appended line as a
+//! [`RelayBeat`] on the room's broadcast channel, and a reader that receives it applies through the
+//! same [`JournalFollow`] cursor. The poll stays the fallback — a channel message can be lost, and a
+//! reader that opens after the owner's change has nothing to receive — so neither path is trusted
+//! over the store; they only differ in latency.
 
 use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
 
 use crate::apply::AdapterError;
 use crate::change::PdfChange;
@@ -28,6 +36,49 @@ pub fn journal_change(line: &[u8]) -> Result<(u64, PdfChange), AdapterError> {
     let record: JournalRecord =
         serde_json::from_slice(line).map_err(|error| AdapterError::Invalid(format!("a relayed journal line is invalid: {error}")))?;
     Ok((record.version, record.change()?))
+}
+
+/// One owner's message on the room's broadcast channel (increment 1.38): the version the line
+/// produced and the journal line itself, verbatim. The line is the store's value, so a beat and a
+/// poll carry the same bytes and go through the same cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayBeat {
+    /// The version the line stands at — the line's own, re-read on the way in.
+    pub version: u64,
+    /// The journal line, exactly as the owner appended it.
+    pub line: String,
+}
+
+impl RelayBeat {
+    /// The beat for a line the owner just appended. The version is read from the line, not supplied
+    /// beside it, so the two cannot disagree on the owner's side.
+    pub fn of_line(line: &[u8]) -> Result<Self, AdapterError> {
+        let (version, _) = journal_change(line)?;
+        let line =
+            std::str::from_utf8(line).map_err(|error| AdapterError::Invalid(format!("a relayed journal line is not text: {error}")))?.to_owned();
+        Ok(Self { version, line })
+    }
+
+    /// The message the channel carries.
+    pub fn wire(&self) -> Result<String, AdapterError> {
+        serde_json::to_string(self).map_err(|error| AdapterError::Invalid(format!("could not encode a relayed beat: {error}")))
+    }
+
+    /// Decode a message the channel delivered. A beat whose named version is not its line's is
+    /// refused: the channel is the owner's, but a message is data like any other.
+    pub fn parse(message: &str) -> Result<Self, AdapterError> {
+        let beat: Self = serde_json::from_str(message).map_err(|error| AdapterError::Invalid(format!("a relayed beat is invalid: {error}")))?;
+        let (version, _) = journal_change(beat.line())?;
+        if version != beat.version {
+            return Err(AdapterError::Invalid(format!("a relayed beat names version {} for the line that produced {version}", beat.version)));
+        }
+        Ok(beat)
+    }
+
+    /// The line, as the store holds it.
+    pub fn line(&self) -> &[u8] {
+        self.line.as_bytes()
+    }
 }
 
 /// A reader tab's cursor over the owner's journal: the last version it applied, and the changes the
@@ -47,6 +98,15 @@ impl JournalFollow {
     /// The last version this reader has applied; the shell aims its poll after it.
     pub fn version(&self) -> u64 {
         self.last
+    }
+
+    /// One beat off the room's broadcast channel: the same cursor rules as a poll, so the fast path
+    /// and the fallback cannot disagree. A beat that repeats an applied version is quiet, and a beat
+    /// that skips a version is refused exactly as a skipped journal line is — the channel is only a
+    /// faster way to see lines, never a second source of truth.
+    pub fn beat(&mut self, message: &str) -> Result<Vec<PdfChange>, AdapterError> {
+        let beat = RelayBeat::parse(message)?;
+        self.take(&[beat.line().to_vec()])
     }
 
     /// The changes the lines add after the cursor, oldest first. A line the cursor already passed is
