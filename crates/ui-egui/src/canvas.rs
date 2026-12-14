@@ -2412,6 +2412,10 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     if let Some((name, identity, action)) = app.views[index].session.forms.button.take() {
         run_button(app, ctx, index, &name, identity, action);
     }
+    if let Some((name, identity, scripts)) = app.views[index].session.forms.mouse_up.take() {
+        let id = app.views[index].id;
+        app.run_mouse_up_scripts(ctx, id, &name, identity, scripts);
+    }
     if copy_selected {
         app.execute(ctx, "edit.copy");
     }

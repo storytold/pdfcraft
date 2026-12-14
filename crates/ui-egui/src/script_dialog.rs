@@ -39,7 +39,14 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
+    /// What runs once the script has finished (#8685); dropped with a run that is discarded,
+    /// times out or stops.
+    then: Option<ScriptThen>,
 }
+
+/// What runs once a script started on a worker has finished: the rest of a text field's Mouse Up
+/// scripts (#8685).
+pub(crate) type ScriptThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 
 /// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
 fn document_name(name: &str) -> String {
@@ -312,17 +319,22 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
 impl PdfCraftApp {
     /// Start one explicit button interaction with captured document/view state and leave egui responsive.
     pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
-        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity));
+        self.start_ui_script_then(id, script, field, identity, None);
+    }
+    /// [`Self::start_ui_script`], and `then` once the script has finished (#8685).
+    pub(crate) fn start_ui_script_then(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>, then: Option<ScriptThen>) {
+        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity), then);
     }
     /// Start link `index` on page `page`'s JavaScript action (0-based) as a button's runs: its
     /// menus and questions are asked without blocking the window (#2081).
     pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
-        self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
+        self.start_script_with(id, |s| s.start_link_javascript(id, page, index), None);
     }
     fn start_script_with(
         &mut self,
         id: DocId,
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,
+        then: Option<ScriptThen>,
     ) {
         if self.script_pending.is_some() {
             self.notify("Another form script is active; this click was not run");
@@ -333,7 +345,7 @@ impl PdfCraftApp {
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page });
+                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -432,6 +444,7 @@ impl PdfCraftApp {
                 },
                 Ok(InteractiveEvent::Complete(out)) => {
                     let id = pending.run.id;
+                    let then = pending.then.take();
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
                             if let Some(i) = self.views.iter().position(|v| v.id == id)
@@ -452,6 +465,13 @@ impl PdfCraftApp {
                             );
                         }
                         Err(e) => self.notify(e.to_string()),
+                    }
+                    // Whatever the script's result: one that fails doesn't stop the next, as in the
+                    // field's Mouse Up event. A script `then` starts is polled from the next frame,
+                    // which no input may bring.
+                    if let Some(then) = then {
+                        then(self, ctx);
+                        frame::request_repaint_after(ctx, 0.0);
                     }
                     return;
                 }
