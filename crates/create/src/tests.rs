@@ -2635,6 +2635,84 @@ fn image_export_resolves_indirect_subtype_dimensions_bpc_and_filters() {
     let bad_filter_out = extract_images(&bad_filter_doc, &[0], 0);
     assert!(bad_filter_out.images.is_empty());
     assert_eq!(bad_filter_out.skipped.len(), 1);
+
+    // Flate-wrapped JPEGs with indirect filters or indirect filter arrays unwrap to valid JPEGs.
+    for mode in 0..3 {
+        let mut flate_jpg = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut flate_jpg, |doc| {
+            let flate = doc.add(Object::name("FlateDecode"));
+            let dct = doc.add(Object::name("DCTDecode"));
+            let filter = match mode {
+                0 => Object::Array(vec![Object::Ref(flate), Object::name("DCTDecode")]),
+                1 => Object::Array(vec![Object::name("FlateDecode"), Object::Ref(dct)]),
+                _ => {
+                    let arr = doc.add(Object::Array(vec![Object::Ref(flate), Object::Ref(dct)]));
+                    Object::Ref(arr)
+                }
+            };
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Image"));
+            d.set(b"Width".to_vec(), Object::Int(4));
+            d.set(b"Height".to_vec(), Object::Int(2));
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            let mut s = Stream::flate(d, &real_jpeg());
+            s.dict.set(b"Filter".to_vec(), filter);
+            s
+        });
+        let flate_jpg = reopen(&flate_jpg);
+        let out = extract_images(&flate_jpg, &[0], 0);
+        assert!(out.skipped.is_empty(), "mode {mode}: {:?}", out.skipped);
+        assert_eq!(out.images.len(), 1, "mode {mode}");
+        assert_eq!(out.images[0].extension, "jpg", "mode {mode}");
+        assert_eq!(out.images[0].data, real_jpeg(), "mode {mode}: expected raw JPEG bytes");
+    }
+
+    // Indexed image whose lookup table stream uses an indirect /Filter exports cleanly.
+    let mut idx_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut idx_doc, |doc| {
+        let flate = doc.add(Object::name("FlateDecode"));
+        let mut lut = Stream::flate(Dict::new(), &[10, 20, 30, 40, 50, 60]);
+        lut.dict.set(b"Filter".to_vec(), Object::Ref(flate));
+        let lut_ref = doc.add(Object::Stream(lut));
+
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(2));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::Ref(lut_ref)]));
+        Stream::from_raw(d, vec![0, 1])
+    });
+    let idx_doc = reopen(&idx_doc);
+    let idx_out = extract_images(&idx_doc, &[0], 0);
+    assert!(idx_out.skipped.is_empty(), "{:?}", idx_out.skipped);
+    assert_eq!(idx_out.images.len(), 1);
+    let decoded_idx = craft_image_codecs::decode(&idx_out.images[0].data).unwrap().to_rgba8();
+    assert_eq!(&decoded_idx[..8], &[10, 20, 30, 255, 40, 50, 60, 255]);
+
+    // Deep (> 32-hop) indirect chain on /Mask terminates immediately under doc.resolve's hop cap.
+    let mut deep_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut deep_doc, |doc| {
+        let mut tail = doc.add(Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        for _ in 0..45 {
+            tail = doc.add(Object::Ref(tail));
+        }
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"Mask".to_vec(), Object::Ref(tail));
+        Stream::from_raw(d, vec![128])
+    });
+    let deep_doc = reopen(&deep_doc);
+    let deep_out = extract_images(&deep_doc, &[0], 0);
+    assert_eq!(deep_out.images.len(), 1);
 }
 
 /// One allowance for all the images of an export: an image past it is left out, saying so.
