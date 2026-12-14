@@ -222,8 +222,7 @@ impl PdfCraftApp {
     /// the request. Match the regular native menu's text-first priority.
     pub(crate) fn paste_from_document_menu(&mut self, ctx: &egui::Context, i: usize, at: Option<egui::Pos2>) {
         let mut content = craft::ui::runtime::commands::ClipContent::default();
-        match self.clipboard.read_text().ok().flatten() {
-            Some(text) if text.is_empty() => return,
+        match self.clipboard.read_text().ok().flatten().filter(|text| !text.is_empty()) {
             Some(text) => content.text = Some(text.replace("\r\n", "\n").into()),
             None => {
                 let Some(image) = self.clipboard.read_image().ok().flatten().as_ref().and_then(color_image) else { return };
@@ -609,12 +608,18 @@ mod review_tests {
 
     #[test]
     fn a_managed_canvas_menu_paste_is_not_waiting_for_a_later_input_event() {
+        use craft::platform::clipboard::{MemoryClipboard, Written};
         use craft::ui::runtime::commands::{FireSource, fire};
         use craft::ui::runtime::frame::take_output;
 
-        let (mut app, _) = app_with_clipboard();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.create_blank();
         app.managed_windows = true;
         app.detached_document_window = true;
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        // Screenshot tools may also advertise a text flavor with no contents.
+        let image = ClipboardImage { width: 1, height: 1, rgba: vec![0, 255, 0, 255] };
+        assert!(matches!(app.clipboard.write(&[Flavor::text(""), Flavor::rgba8(&image)]).unwrap(), Written::Written));
         let ctx = egui::Context::default();
         PdfCraftApp::install_runtime(&ctx);
         let mut input = egui::RawInput::default();
@@ -622,9 +627,13 @@ mod review_tests {
         let mut frame = ctx.run_ui(input, |ui| {
             assert!(fire(ui.ctx(), craft::keymap::CommandRef::new(crate::menus::PASTE), FireSource::Menu));
             let output = take_output(ui.ctx());
-            assert!(output.fired.iter().any(|fired| fired.command.id == crate::menus::PASTE && fired.pasted.is_none()));
+            let paste = output.fired.iter().find(|fired| fired.command.id == crate::menus::PASTE).unwrap();
+            assert!(paste.pasted.is_none());
+            app.run_fired(ui.ctx(), paste, egui::ViewportId::from_hash_of("detached"));
         });
         frame.textures_delta.clear();
+        assert_eq!(app.session.get(app.views[0].id).unwrap().page_images(0).len(), 1);
+        assert_eq!(app.last_copied_image.unwrap().2, image.rgba);
     }
 
     #[test]

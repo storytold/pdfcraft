@@ -97,22 +97,24 @@ impl PdfCraftApp {
     /// Only reload a complete, stable snapshot read by the watcher. A newer write may
     /// have superseded a notice while it waited for the document's owning window.
     fn file_changed(&mut self, ctx: &egui::Context, change: Changed<DocId>) {
-        let Some(i) = self.views.iter().position(|v| v.id == change.key) else { return };
         let Some(bytes) = change.bytes else { return };
         if FileStamp::at(&change.path) != Some(change.stamp) {
             return;
         }
         if self.session.get(change.key).is_some_and(|d| d.saved_bytes().as_slice() == bytes.as_slice()) {
             self.watch.known_as(change.key, &change.path, Some(change.stamp));
+            for view in self.views.iter_mut().filter(|view| view.id == change.key) {
+                view.disk_changed = false;
+            }
             return;
         }
         if self.views.iter().enumerate().any(|(index, view)| view.id == change.key && self.has_unsaved_work(index)) {
-            if let Some(view) = self.views.get_mut(i) {
+            for view in self.views.iter_mut().filter(|view| view.id == change.key) {
                 view.disk_changed = true;
             }
             return;
         }
-        if self.reload_view(ctx, i, bytes) {
+        if self.reload_views(ctx, change.key, bytes) {
             self.watch.known_as(change.key, &change.path, Some(change.stamp));
         }
     }
@@ -120,11 +122,13 @@ impl PdfCraftApp {
     /// The notice bar's Reload: read the file now and replace the document, unsaved changes and
     /// all.
     fn reload_from_disk(&mut self, ctx: &egui::Context, doc: DocId) {
-        let Some(i) = self.views.iter().position(|v| v.id == doc) else { return };
+        if !self.views.iter().any(|view| view.id == doc) {
+            return;
+        }
         let Some(path) = self.session.get(doc).and_then(|d| d.path.clone()) else { return };
         let path = Path::new(&path);
         let Some((bytes, stamp)) = self.read_disk_version(doc, path) else { return };
-        if self.reload_view(ctx, i, bytes) {
+        if self.reload_views(ctx, doc, bytes) {
             self.watch.known_as(doc, path, stamp);
             self.watch_changes.retain(|change| change.key != doc);
         }
@@ -145,19 +149,19 @@ impl PdfCraftApp {
         }
     }
 
-    /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
-    /// version that can't be opened leaves the document as it was, and says so. The one place a
-    /// reload resets what the view holds about the old version.
-    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) -> bool {
-        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
+    /// Replace the shared document once, then reset every view of it. Pane synchronization
+    /// assumes the active view was already updated, but a reload can arrive in either pane.
+    fn reload_views(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>) -> bool {
         match self.session.reload(id, bytes) {
             Ok(()) => {
                 // Whatever was unsaved is gone, so there is nothing left to recover, and no
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
-                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
-                    view.document_replaced(ctx, &doc.info);
+                if let Some(doc) = self.session.get(id) {
+                    for view in self.views.iter_mut().filter(|view| view.id == id) {
+                        view.document_replaced(ctx, &doc.info);
+                    }
                 }
                 // What the form's scripts said while it opened, as on opening.
                 let out = self.session.take_js_output(id);
@@ -304,6 +308,35 @@ mod tests {
         r.steps(4);
         assert_eq!(r.doc().info.pages.len(), 2, "the new version was reloaded");
         assert!(!r.app().placed_signatures.contains(&id), "the reloaded document has no placed signature");
+    }
+
+    #[test]
+    fn both_split_views_follow_disk_changes_and_the_return_to_saved_content() {
+        let saved = fixture(3);
+        let (_dir, path) = TempDir::new("split-disk-change", &saved);
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        let app = r.app();
+        app.split_tab(&ctx, 0, false);
+        app.settle_panes(&ctx);
+        assert_eq!(app.views.len(), 2);
+        assert_eq!(app.active, Some(1));
+        app.views[1].go_to_page(2);
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+
+        rebuild(&path, &fixture(1), 1);
+        for _ in 0..2 {
+            app.watch_files(&ctx);
+        }
+        assert!(app.views.iter().all(|view| view.disk_changed));
+        assert_eq!(app.views[1].current(), 2);
+
+        rebuild(&path, &saved, 2);
+        for _ in 0..2 {
+            app.watch_files(&ctx);
+        }
+        assert!(app.views.iter().all(|view| !view.disk_changed));
+        assert!(app.session.get(app.views[0].id).unwrap().dirty);
     }
 
     #[test]

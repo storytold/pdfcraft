@@ -6,7 +6,7 @@ use super::{
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
 };
-use crate::document::{DirectAttachmentReferences, attachment_numbers_may_change, promote_direct_attachments, sync_attachment_objects};
+use crate::document::{attachment_numbers_may_change, direct_attachment_slots, sync_attachment_objects};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
@@ -76,12 +76,21 @@ fn affects_annotation_attachments(edit: &Edit, cos: &pdfcraft_cos::Document, att
     }
 }
 
-/// Only edits that may move, remove or promote an annotation need indirect attachment references.
-fn needs_attachment_promotion(edit: &Edit) -> bool {
+/// A batch takes the earliest point at which any part may move a direct attachment.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Promotion {
+    Never,
+    BeforeImportedComments,
+    BeforeEdit,
+}
+
+fn attachment_promotion(edit: &Edit) -> Promotion {
     match edit {
-        Edit::Batch { edits, .. } => edits.iter().any(needs_attachment_promotion),
-        Edit::XfaEvent { .. } => false,
-        _ => !matches!(scope_of(edit), Scope::Form | Scope::Metadata | Scope::Content),
+        Edit::Batch { edits, .. } => edits.iter().map(attachment_promotion).max().unwrap_or(Promotion::Never),
+        Edit::ImportData { .. } => Promotion::BeforeImportedComments,
+        Edit::XfaEvent { .. } => Promotion::Never,
+        _ if matches!(scope_of(edit), Scope::Form | Scope::Metadata | Scope::Content) => Promotion::Never,
+        _ => Promotion::BeforeEdit,
     }
 }
 
@@ -172,7 +181,6 @@ pub(crate) struct BegunEdit {
     scope: Scope,
     is_xfa: bool,
     signed: bool,
-    promoted_attachments: DirectAttachmentReferences,
     /// The document's generation it was made from: a changed document doesn't take it.
     generation: u64,
 }
@@ -254,19 +262,19 @@ impl Session {
         }
         let mut next = editor.cos.clone();
         // Keep ordinary form edits (especially DocMDP P=2) from rewriting the page's comments.
-        // An unreadable attachment must not stop another edit from reaching its own checks.
-        let mut promoted_attachments = DirectAttachmentReferences::new();
-        if needs_attachment_promotion(&edit) {
-            match promote_direct_attachments(&mut next, &doc.info.attachments) {
-                Ok(promoted) if !promoted.is_empty() => {
-                    promoted_attachments = promoted;
-                    scope = match scope {
-                        Scope::Comments | Scope::CommentsAndAttachments => Scope::CommentsAndAttachments,
-                        _ => Scope::Full,
-                    };
-                }
-                Ok(_) => {}
-                Err(_) => next.clone_from(&editor.cos),
+        // Imports have full refresh scope but may contain only field values. Wait for
+        // the importer to identify a real comment before touching their /Annots.
+        let promotion = attachment_promotion(&edit);
+        if promotion != Promotion::Never {
+            cx.attachment_slots = direct_attachment_slots(&doc.info.attachments);
+        }
+        if promotion == Promotion::BeforeEdit {
+            cx.prepare_attachments(&mut next);
+            if !cx.promoted_attachments.is_empty() {
+                scope = match scope {
+                    Scope::Comments | Scope::CommentsAndAttachments => Scope::CommentsAndAttachments,
+                    _ => Scope::Full,
+                };
             }
         }
         if !js_off && uses_scripts(&edit) {
@@ -280,7 +288,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, promoted_attachments, generation: doc.generation }))
+        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -292,7 +300,7 @@ impl Session {
         begun: BegunEdit,
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, promoted_attachments, generation } = begun;
+        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -484,7 +492,7 @@ impl Session {
             }
             return Err(e);
         }
-        doc.retain_attachment_identities_after_edit(promoted_attachments);
+        doc.retain_attachment_identities_after_edit(cx.promoted_attachments);
         if let Some(editor) = doc.editor.as_mut() {
             if editor.undo.len() > MAX_UNDO {
                 editor.undo.remove(0);

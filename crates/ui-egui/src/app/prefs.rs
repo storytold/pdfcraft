@@ -4,6 +4,9 @@ use craft::theme::ModeChoice;
 use craft::window::policy::TitleBarPref;
 use pdfcraft_engine::print::names as print_names;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod windows;
+
 /// [`PdfCraftApp::date_text`] for callers that already borrow other parts of the app.
 pub(crate) fn date_text(session: &Session, fmt: Option<&str>) -> Result<String, String> {
     let lang = session.date_language().unwrap_or(i18n::current().code());
@@ -130,13 +133,14 @@ impl PdfCraftApp {
 
     /// The user's persistent state as the typed settings the store writes. Local only.
     pub fn settings_snapshot(&self) -> PdfCraftSettings {
-        let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
-        let d = &self.print_draft;
-        let size = d.paper_size();
-        let layout = settings::Layout {
+        self.preferences(true)
+    }
+
+    fn layout_preferences(&self, persist: bool) -> settings::Layout {
+        settings::Layout {
             reopen_last_session: Some(self.reopen_last_session),
             restore_last_view: Some(self.restore_last_view),
-            last_views: json_text(&self.last_views_to_save()),
+            last_views: persist.then(|| json_text(&self.last_views_to_save())).flatten(),
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
@@ -155,12 +159,18 @@ impl PdfCraftApp {
             combine_view: Some(self.combine_view.as_str().to_string()),
             combine_zoom: Some(self.combine_zoom),
             organize_zoom: Some(self.organize_zoom),
-        };
-        let print = settings::Print {
+        }
+    }
+
+    fn print_preferences(&self) -> settings::Print {
+        let d = &self.print_draft;
+        let paper = d.saved_paper();
+        let size = d.paper_size_at(paper);
+        settings::Print {
             print_custom_papers: json_text(&d.custom_papers),
             // Canonical names survive changes to the order of PAPERS and do not depend on UI
             // language; a custom paper is stored by the name it was given.
-            print_paper: (d.paper < d.paper_count()).then(|| d.paper_name().to_string()),
+            print_paper: (paper < d.paper_count()).then(|| d.paper_name_at(paper)),
             print_paper_size: Some([size.0, size.1]),
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),
@@ -173,7 +183,14 @@ impl PdfCraftApp {
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
             dpi: Some(d.dpi),
-        };
+        }
+    }
+
+    /// The same schema supplies window defaults. The live engine, reopen list and stamp
+    /// library never need to be serialized to give a document window its preferences.
+    fn preferences(&self, persist: bool) -> PdfCraftSettings {
+        let layout = self.layout_preferences(persist);
+        let print = self.print_preferences();
         let behavior = settings::Behavior {
             default_page_gaps: Some(self.view_defaults.page_gaps),
             full_screen_fill: Some(self.full_screen_fill),
@@ -203,8 +220,8 @@ impl PdfCraftApp {
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
             ui_scale: self.ui_scale.map(f64::from),
-            date_format: Some(self.session.date_format().to_string()),
-            date_language: self.session.date_language().map(str::to_string),
+            date_format: persist.then(|| self.session.date_format().to_string()),
+            date_language: self.session.date_language().filter(|_| persist).map(str::to_string),
             author: Some(self.comment_prefs.author.clone()),
             hide_empty_highlight_hover: Some(self.comment_prefs.hide_empty_highlight_hover),
             comment_tool_pinned: Some(self.comment_prefs.pinned),
@@ -242,10 +259,10 @@ impl PdfCraftApp {
             digital_ids: Some(
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
             ),
-            trusted: Some(trusted),
-            custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
+            trusted: persist.then(|| self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect()),
+            custom_stamps: persist.then(|| json_text(&stamps_ui::encode(&self.custom_stamps))).flatten(),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),
-            javascript: Some(self.session.javascript()),
+            javascript: persist.then(|| self.session.javascript()),
         };
         // PLAN: assumed app fields `dock`, `rail_side`, `recent_view`, `recent_sort` (chrome-w13, chrome-w16)
         let dock =
@@ -258,7 +275,7 @@ impl PdfCraftApp {
         };
         let hotbar = settings::Hotbar { tools: Some(self.hotbar.tools.clone()) };
         // Kept only while the preference is on.
-        let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
+        let session = settings::Session { last_session: (persist && self.reopen_last_session).then(|| json_text(&self.session_to_save())).flatten() };
         PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }
     }
 
