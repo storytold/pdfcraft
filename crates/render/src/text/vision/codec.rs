@@ -2,15 +2,15 @@
 //! decoding checks every count, index, boundary and value, and anything out of bounds reads as no cache entry.
 
 use super::table::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
-use super::{LayoutClass, MAX_REGIONS, MAX_TABLE_CROPS, TableSpan, VisionLayout, VisionRegion, VisionSuccessor, VisionTable};
+use super::{LayoutClass, MAX_REGIONS, MAX_TABLE_CROPS, TableSpan, VisionLayout, VisionRegion, VisionTable};
 
 const MAGIC: &[u8; 4] = b"PCVL";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 impl VisionLayout {
     /// The layout as cache bytes ([`Self::from_bytes`] reads them back).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.regions.len() * 37 + self.successors.len() * 12);
+        let mut out = Vec::with_capacity(64 + self.regions.len() * 37);
         out.extend_from_slice(MAGIC);
         out.push(VERSION);
         let count = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u32).to_le_bytes());
@@ -21,14 +21,6 @@ impl VisionLayout {
             float(&mut out, region.confidence);
             region.quad.iter().flatten().for_each(|&v| float(&mut out, v));
         }
-        count(&mut out, self.successors.len());
-        for edge in &self.successors {
-            count(&mut out, edge.from);
-            count(&mut out, edge.to);
-            float(&mut out, edge.probability);
-        }
-        out.push(u8::from(self.deformation.is_some()));
-        self.deformation.unwrap_or_default().iter().for_each(|&v| float(&mut out, v));
         count(&mut out, self.tables.len());
         for table in &self.tables {
             count(&mut out, table.region);
@@ -62,23 +54,6 @@ impl VisionLayout {
             }
             regions.push(VisionRegion { class, confidence, quad });
         }
-        let edges = read.count(MAX_REGIONS * MAX_REGIONS)?;
-        let mut successors = Vec::with_capacity(edges.min(MAX_REGIONS));
-        for _ in 0..edges {
-            let (from, to) = (read.count(regions_len.checked_sub(1)?)?, read.count(regions_len.checked_sub(1)?)?);
-            let probability = read.float().filter(|p| (0.0..=1.0).contains(p))?;
-            successors.push(VisionSuccessor { from, to, probability });
-        }
-        let deformed = read.byte()?;
-        let mut deformation = [0.0; 5];
-        for v in &mut deformation {
-            *v = read.float()?;
-        }
-        let deformation = match deformed {
-            0 => None,
-            1 => Some(deformation),
-            _ => return None,
-        };
         let tables_len = read.count(MAX_TABLE_CROPS)?;
         let mut tables = Vec::with_capacity(tables_len);
         for _ in 0..tables_len {
@@ -102,7 +77,7 @@ impl VisionLayout {
             let header = read.take(rows.len() - 1)?.iter().map(|&b| (b <= 1).then_some(b == 1)).collect::<Option<Vec<bool>>>()?;
             tables.push(VisionTable { region, rows, columns, spans, header });
         }
-        read.0.is_empty().then_some(Self { regions, successors, deformation, tables })
+        read.0.is_empty().then_some(Self { regions, tables })
     }
 }
 
@@ -160,8 +135,6 @@ mod tests {
                 VisionRegion { class: LayoutClass::Table, confidence: 0.9, quad: [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]] },
                 VisionRegion { class: LayoutClass::VisionFootnote, confidence: 0.6, quad: [[5.0, 6.0], [7.0, 6.0], [7.0, 8.0], [5.0, 8.0]] },
             ],
-            successors: vec![VisionSuccessor { from: 0, to: 1, probability: 0.75 }],
-            deformation: Some([0.1, 0.9, 0.0, 0.0, 0.0]),
             tables: vec![VisionTable {
                 region: 0,
                 rows: vec![0.0, 10.0, 20.0],
@@ -173,12 +146,12 @@ mod tests {
         let bytes = layout.to_bytes();
         assert_eq!(VisionLayout::from_bytes(&bytes).as_ref(), Some(&layout));
         assert_eq!(VisionLayout::from_bytes(&VisionLayout::default().to_bytes()), Some(VisionLayout::default()));
-        // Every truncation, a trailing byte, and a successor pointing past the regions are all rejected.
+        // Every truncation, a trailing byte, and a table pointing past the regions are all rejected.
         assert!((0..bytes.len()).all(|n| VisionLayout::from_bytes(&bytes[..n]).is_none()));
         assert!(VisionLayout::from_bytes(&[bytes.as_slice(), &[0]].concat()).is_none());
         let mut bad = bytes.clone();
-        let edge = 4 + 1 + 4 + 2 * 37 + 4;
-        bad[edge] = 9;
+        let table = 4 + 1 + 4 + 2 * 37 + 4;
+        bad[table] = 9;
         assert!(VisionLayout::from_bytes(&bad).is_none());
     }
 }

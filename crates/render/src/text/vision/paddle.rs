@@ -1,6 +1,4 @@
-//! Pinned PP-DocLayoutV4 export. The publisher's inference.yml defines the input resize and
-//! class map. The model postprocess exports geometry in source raster pixels.
-
+//! Local RTen sessions for pinned PaddleOCR exports. A session runs one job at a time.
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -9,146 +7,56 @@ use std::sync::{Arc, Mutex};
 use rten::{Model, NodeId, RunOptions, ThreadPool, Value};
 use sha2::{Digest, Sha256};
 
-use super::{LayoutClass, LayoutProvider, MAX_REGIONS, VisionError, VisionImage, VisionLayout, VisionRegion, raster_pixels, reading_order};
+use super::{LayoutClass, LayoutProvider, MAX_REGIONS, VisionError, VisionImage, VisionRegion, raster_pixels};
 
+const EDGE: usize = 640;
 const MODEL_SHA256: [u8; 32] = [
-    0x88, 0x72, 0x90, 0x81, 0xd0, 0x54, 0x08, 0xc7, 0x43, 0x5a, 0x0c, 0x87, 0x66, 0xdc, 0x62, 0xf0, 0x3d, 0x65, 0x57, 0x67, 0xcc, 0xa2, 0x20, 0xba,
-    0xe0, 0x07, 0x42, 0xe7, 0xa0, 0xcd, 0xf4, 0x9a,
+    0x1c, 0xfe, 0xd2, 0x01, 0x15, 0x0a, 0x3e, 0x29, 0x2e, 0x69, 0x59, 0x6e, 0x49, 0xf0, 0xf4, 0xde, 0xb0, 0x51, 0x3a, 0x28, 0x9d, 0xb4, 0xf3, 0x8e,
+    0x46, 0xc5, 0xa0, 0x1a, 0x39, 0x41, 0xe1, 0xb4,
 ];
-const MODEL_BYTES: usize = 136_864_450;
-const EDGE: usize = 800;
-const FIELDS_PER_DETECTION: usize = 10;
-const MIN_CONFIDENCE: f32 = 0.5;
 
-/// The supported PP-DocLayoutV4 model in a local RTen session. Keep one session per process
-/// and share it across background jobs. One inference at a time bounds scratch memory.
-pub struct PpDocLayoutV4 {
+pub(super) struct Session {
     model: Model,
-    input: [NodeId; 3],
-    output: [NodeId; 6],
+    image: NodeId,
+    output: [NodeId; 2],
     thread_pool: Arc<ThreadPool>,
     active: Mutex<()>,
 }
 
-impl PpDocLayoutV4 {
-    /// Load only the pinned release. Check the exact bytes before passing the model to RTen.
-    /// This does filesystem and model initialization work and belongs on a background worker.
-    pub fn load(path: &Path) -> Result<Self, VisionError> {
+impl Session {
+    pub(super) fn load(path: &Path, size: usize, digest: [u8; 32], input: &str) -> Result<Self, VisionError> {
         let mut timer = crate::raster::SelectionTimer::start();
         if !path.metadata()?.is_file() {
             return Err(VisionError::Integrity);
         }
         let file = File::open(path)?;
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() != MODEL_BYTES as u64 {
+        if !metadata.is_file() || metadata.len() != size as u64 {
             return Err(VisionError::Integrity);
         }
-        let mut bytes = Vec::with_capacity(MODEL_BYTES + 1);
-        file.take(MODEL_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        let mut bytes = Vec::with_capacity(size + 1);
+        file.take(size as u64 + 1).read_to_end(&mut bytes)?;
         timer.phase("model-read");
-        if bytes.len() != MODEL_BYTES || Sha256::digest(&bytes).as_slice() != MODEL_SHA256 {
+        if bytes.len() != size || Sha256::digest(&bytes).as_slice() != digest {
             return Err(VisionError::Integrity);
         }
         timer.phase("model-sha256");
         let model = Model::load(bytes).map_err(runtime_error)?;
-        let input = [
-            model.node_id("im_shape").map_err(runtime_error)?,
-            model.node_id("image").map_err(runtime_error)?,
-            model.node_id("scale_factor").map_err(runtime_error)?,
-        ];
-        let output = [
-            model.node_id("fetch_name_0").map_err(runtime_error)?,
-            model.node_id("fetch_name_1").map_err(runtime_error)?,
-            model.node_id("fetch_name_2").map_err(runtime_error)?,
-            model.node_id("fetch_name_3").map_err(runtime_error)?,
-            model.node_id("fetch_name_4").map_err(runtime_error)?,
-            model.node_id("fetch_name_5").map_err(runtime_error)?,
-        ];
+        let image = model.node_id(input).map_err(runtime_error)?;
+        let output = [model.node_id("fetch_name_0").map_err(runtime_error)?, model.node_id("fetch_name_1").map_err(runtime_error)?];
         let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
-        let thread_pool = Arc::new(ThreadPool::with_num_threads(threads));
         timer.phase("rten-load");
-        Ok(Self { model, input, output, thread_pool, active: Mutex::new(()) })
-    }
-}
-
-impl LayoutProvider for PpDocLayoutV4 {
-    fn revision(&self) -> &'static str {
-        "70eac53301e3c064b848e7c9ec89b30a6f8d65ff+d2ro-1"
+        Ok(Self { model, image, output, thread_pool: Arc::new(ThreadPool::with_num_threads(threads)), active: Mutex::new(()) })
     }
 
-    fn detect(&self, image: VisionImage<'_>) -> Result<Vec<VisionRegion>, VisionError> {
-        Ok(self.analyze(image)?.regions)
-    }
-
-    fn analyze(&self, image: VisionImage<'_>) -> Result<VisionLayout, VisionError> {
-        let pixels = raster_pixels(image.width, image.height)?;
-        if image.rgb.len() != 3 * pixels {
-            return Err(VisionError::Raster);
-        }
+    pub(super) fn run(&self, image: Value, scale: Option<[f32; 2]>) -> Result<[Value; 2], VisionError> {
         let _active = self.active.try_lock().map_err(|_| VisionError::Busy)?;
-        let mut timer = crate::raster::SelectionTimer::start();
-        let pixels = resize_rgb(&image);
-        timer.phase("image-preprocess");
-        let im_shape = Value::from_shape([1, 2], vec![EDGE as f32; 2]).map_err(runtime_error)?;
-        let scale = Value::from_shape([1, 2], vec![EDGE as f32 / image.height as f32, EDGE as f32 / image.width as f32]).map_err(runtime_error)?;
-        let tensor = Value::from_shape([1, 3, EDGE, EDGE], pixels).map_err(runtime_error)?;
-        timer.phase("input-tensor-wrap");
-        let [boxes, count, queries, relative, successor, deform] = self
-            .model
-            .run_n(
-                self.input.into_iter().zip([im_shape.into(), tensor.into(), scale.into()]).collect(),
-                self.output,
-                Some(RunOptions::default().with_thread_pool(Some(self.thread_pool.clone()))),
-            )
-            .map_err(runtime_error)?;
-        timer.phase("rten-inference");
-        let ([rows, fields], boxes) = boxes.into_shape_vec::<f32, 2>().map_err(|_| VisionError::Output)?;
-        let ([count_shape], count) = count.into_shape_vec::<i32, 1>().map_err(|_| VisionError::Output)?;
-        // RTen represents integral ONNX tensors as i32. Query IDs are in 0..300.
-        let (query_shape, queries) = queries.into_shape_vec::<i32, 2>().map_err(|_| VisionError::Output)?;
-        let (relative_shape, relative) = relative.into_shape_vec::<f32, 3>().map_err(|_| VisionError::Output)?;
-        let (successor_shape, successor) = successor.into_shape_vec::<f32, 3>().map_err(|_| VisionError::Output)?;
-        let (deform_shape, deform) = deform.into_shape_vec::<f32, 2>().map_err(|_| VisionError::Output)?;
-        if rows != MAX_REGIONS
-            || fields != FIELDS_PER_DETECTION
-            || count_shape != 1
-            || count.as_slice() != [MAX_REGIONS as i32]
-            || query_shape != [1, rows]
-            || relative_shape != [1, MAX_REGIONS, MAX_REGIONS]
-            || successor_shape != relative_shape
-            || deform_shape != [1, 5]
-        {
-            return Err(VisionError::Output);
+        let mut inputs = vec![(self.image, image.into())];
+        if let Some(scale) = scale {
+            let id = self.model.node_id("scale_factor").map_err(runtime_error)?;
+            inputs.push((id, Value::from_shape([1, 2], scale.to_vec()).map_err(runtime_error)?.into()));
         }
-        let deformation: [f32; 5] = deform.try_into().map_err(|_| VisionError::Output)?;
-        if !deformation.iter().all(|n| n.is_finite()) {
-            return Err(VisionError::Output);
-        }
-        let mut selected: [Option<usize>; MAX_REGIONS] = [None; MAX_REGIONS];
-        let mut regions: Vec<VisionRegion> = Vec::new();
-        let mut ids = Vec::new();
-        for (row, query) in boxes.as_chunks::<FIELDS_PER_DETECTION>().0.iter().zip(queries) {
-            let query = usize::try_from(query).map_err(|_| VisionError::Output)?;
-            let slot = selected.get_mut(query).ok_or(VisionError::Output)?;
-            let Some(region) = detection(row, image.width, image.height) else { continue };
-            // Multiple labels can be proposed for the same query. Keep the highest-confidence
-            // valid one so query-level relations have a single endpoint.
-            if let Some(index) = *slot {
-                if region.confidence > regions[index].confidence {
-                    regions[index] = region;
-                }
-            } else {
-                *slot = Some(regions.len());
-                regions.push(region);
-                ids.push(query);
-            }
-        }
-        timer.phase("detector-postprocess");
-        let (order, successors) = reading_order::decode(&ids, &relative, &successor)?;
-        let mut detected: Vec<_> = regions.into_iter().map(Some).collect();
-        let regions = order.into_iter().filter_map(|i| detected[i].take()).collect();
-        timer.phase("d2ro-decode");
-        Ok(VisionLayout { regions, successors, deformation: Some(deformation), tables: Vec::new() })
+        self.model.run_n(inputs, self.output, Some(RunOptions::default().with_thread_pool(Some(self.thread_pool.clone())))).map_err(runtime_error)
     }
 }
 
@@ -156,33 +64,86 @@ fn runtime_error(error: impl std::fmt::Display) -> VisionError {
     VisionError::Runtime(error.to_string())
 }
 
-fn detection(row: &[f32; FIELDS_PER_DETECTION], width: u32, height: u32) -> Option<VisionRegion> {
-    let &[label, confidence, x0, y0, x1, y1, x2, y2, x3, y3] = row;
-    if !(MIN_CONFIDENCE..=1.0).contains(&confidence) || !(0.0..LayoutClass::ALL.len() as f32).contains(&label) || label.fract() != 0.0 {
-        return None;
-    }
-    let quad = [[x0, y0], [x1, y1], [x2, y2], [x3, y3]];
-    let width = width as f32;
-    let height = height as f32;
-    // A trained box may straddle a page edge. Keep its polygon, but discard extreme coordinates.
-    if quad.iter().any(|[x, y]| !(-width..=2.0 * width).contains(x) || !(-height..=2.0 * height).contains(y)) {
-        return None;
-    }
-    let turns = std::array::from_fn::<_, 4, _>(|index| {
-        let [ax, ay] = quad[index];
-        let [bx, by] = quad[(index + 1) % 4];
-        let [cx, cy] = quad[(index + 2) % 4];
-        (bx - ax) * (cy - by) - (by - ay) * (cx - bx)
-    });
-    if !turns.iter().all(|turn| *turn > 0.0) && !turns.iter().all(|turn| *turn < 0.0) {
-        return None;
-    }
-    Some(VisionRegion { class: *LayoutClass::ALL.get(label as usize)?, confidence, quad })
+pub(super) fn normalize(channel: usize, sample: f32) -> f32 {
+    (sample / 255.0 - [0.485, 0.456, 0.406][channel]) / [0.229, 0.224, 0.225][channel]
 }
 
-/// The export uses an 800×800 bicubic resize, regardless of the raster's aspect ratio.
+/// PP-DocLayout-M detects regions. The native layout determines their reading order.
+pub struct PpDocLayoutM(Session);
+
+impl PpDocLayoutM {
+    pub fn load(path: &Path) -> Result<Self, VisionError> {
+        Session::load(path, 23_499_732, MODEL_SHA256, "image").map(Self)
+    }
+}
+
+impl LayoutProvider for PpDocLayoutM {
+    fn revision(&self) -> &'static str {
+        "pp-doclayout-m-1cfed201-1"
+    }
+    fn detect(&self, image: VisionImage<'_>) -> Result<Vec<VisionRegion>, VisionError> {
+        if image.rgb.len() != 3 * raster_pixels(image.width, image.height)? {
+            return Err(VisionError::Raster);
+        }
+        let mut timer = crate::raster::SelectionTimer::start();
+        let pixels = Value::from_shape([1, 3, EDGE, EDGE], resize_rgb(&image)).map_err(runtime_error)?;
+        timer.phase("image-preprocess");
+        let scale = [EDGE as f32 / image.height as f32, EDGE as f32 / image.width as f32];
+        let [boxes, _] = self.0.run(pixels, Some(scale))?;
+        timer.phase("rten-inference");
+        let ([count, fields], data) = boxes.into_shape_vec::<f32, 2>().map_err(|_| VisionError::Output)?;
+        if fields != 6 || count > MAX_REGIONS {
+            return Err(VisionError::Output);
+        }
+        let regions = data.as_chunks::<6>().0.iter().filter_map(|row| detection(row, image.width, image.height)).collect();
+        timer.phase("detector-postprocess");
+        Ok(regions)
+    }
+}
+
+fn detection(row: &[f32; 6], width: u32, height: u32) -> Option<VisionRegion> {
+    use LayoutClass::{
+        Abstract, Algorithm, AsideText, Chart, Content, DisplayFormula, DocumentTitle, FigureTitle, Footer, FooterImage, Footnote, FormulaNumber,
+        Header, HeaderImage, Image, Number, ParagraphTitle, Reference, Seal, Table, Text,
+    };
+    // inference.yml label_list. Table, chart and figure titles have the same caption role.
+    const LABELS: [LayoutClass; 23] = [
+        ParagraphTitle,
+        Image,
+        Text,
+        Number,
+        Abstract,
+        Content,
+        FigureTitle,
+        DisplayFormula,
+        Table,
+        FigureTitle,
+        Reference,
+        DocumentTitle,
+        Footnote,
+        Header,
+        Algorithm,
+        Footer,
+        Seal,
+        FigureTitle,
+        Chart,
+        FormulaNumber,
+        HeaderImage,
+        FooterImage,
+        AsideText,
+    ];
+    let [label, confidence, x0, y0, x1, y1] = *row;
+    if !row.iter().all(|n| n.is_finite()) || label < 0. || label.fract() != 0. || !(0.5..=1.).contains(&confidence) {
+        return None;
+    }
+    let class = *LABELS.get(label as usize)?;
+    let (x0, y0, x1, y1) = (x0.max(0.), y0.max(0.), x1.min(width as f32), y1.min(height as f32));
+    (x0 < x1 && y0 < y1).then_some(VisionRegion { class, confidence, quad: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] })
+}
+
+/// The export uses an 640×640 bicubic resize, regardless of the raster's aspect ratio.
 /// Apply separable cubic interpolation with the OpenCV cubic parameter, edge replication,
-/// and half-pixel sample positions. Normalize the resulting RGB channel planes to [0, 1].
+/// and half-pixel sample positions. Normalize the resulting RGB channel planes with the ImageNet mean and deviation.
 fn resize_rgb(image: &VisionImage<'_>) -> Vec<f32> {
     let xs = samples(image.width);
     let ys = samples(image.height);
@@ -201,7 +162,7 @@ fn resize_rgb(image: &VisionImage<'_>) -> Vec<f32> {
                 }
             }
             for (ch, value) in rgb.into_iter().enumerate() {
-                normalized[ch * EDGE * EDGE + y * EDGE + x] = value.round().clamp(0.0, 255.0) / 255.0;
+                normalized[ch * EDGE * EDGE + y * EDGE + x] = normalize(ch, value.round().clamp(0.0, 255.0));
             }
         }
     }
@@ -234,16 +195,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_cyclic_valid_quads_and_disregards_invalid_model_rows() {
-        let mut row = [22.0, 0.7, 0.0, 0.0, 10.0, 0.0, 10.0, 20.0, 0.0, 20.0];
-        assert_eq!(detection(&row, 100, 100).map(|region| region.class), Some(LayoutClass::Text));
-        row[0] = 22.5;
-        assert!(detection(&row, 100, 100).is_none());
-        row[0] = 22.0;
-        row[2] = f32::NAN;
-        assert!(detection(&row, 100, 100).is_none());
-        row[2] = 0.0;
-        row.swap(6, 8);
+    fn labels_use_the_medium_model_map_and_reject_invalid_boxes() {
+        let mut row = [8., 0.9, 1., 2., 11., 22.];
+        assert_eq!(detection(&row, 100, 100).unwrap().class, LayoutClass::Table);
+        for label in [-1., 1.5, 23., f32::NAN] {
+            row[0] = label;
+            assert!(detection(&row, 100, 100).is_none());
+        }
+        row[0] = 2.;
+        row[2] = 12.;
         assert!(detection(&row, 100, 100).is_none());
     }
 
@@ -254,7 +214,7 @@ mod tests {
         let plane = EDGE * EDGE;
         assert!(tensor[0] > tensor[EDGE - 1]);
         assert!(tensor[plane] < tensor[plane + EDGE - 1]);
-        assert_eq!(tensor[2 * plane], 50.0 / 255.0);
-        assert_eq!(tensor[3 * plane - 1], 50.0 / 255.0);
+        assert_eq!(tensor[2 * plane], normalize(2, 50.));
+        assert_eq!(tensor[3 * plane - 1], normalize(2, 50.));
     }
 }

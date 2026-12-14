@@ -1,8 +1,7 @@
 //! Match layout boundaries and roles against native glyph quadrilaterals.
 //!
 //! Confident, distinct regions can part native fragments before they merge. Independent
-//! geometry still determines the native bands and columns. A direct successor chain
-//! can put complete, assigned blocks in order within one native region.
+//! geometry determines the bands, columns and reading order.
 
 use super::graph::Zone;
 use super::{LayoutLine, NativePageText, PageLayout, PageText, RegionKind};
@@ -198,7 +197,7 @@ impl PageText {
 }
 
 /// Region membership in native draw order. Only unambiguous, confident glyph assignments
-/// participate in reconstruction. Model indices remain the endpoints for direct successors.
+/// participate in reconstruction.
 pub(super) fn glyph_zones(glyphs: &[Drawn], vision: &VisionLayout) -> Vec<Option<usize>> {
     const GLYPH_COMPARISONS: usize = 4_000_000;
     if vision.regions.len() < 2 || vision.regions.len() > MAX_PREDICTIONS || glyphs.len().saturating_mul(vision.regions.len()) > GLYPH_COMPARISONS {

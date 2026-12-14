@@ -6,7 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     use pdfcraft_render::{
         PageRenderer, RenderConfig, RenderRequest, RequestKind,
-        vision::{LayoutProvider, PpDocLayoutV4},
+        vision::{LayoutProvider, PpDocLayoutM},
     };
 
     const USAGE: &str = "layout_model <inference.onnx> <document.pdf|--synthetic> [zero-based page] [runs]";
@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(USAGE.into());
     }
     let start = Instant::now();
-    let detector = PpDocLayoutV4::load(&model_path)?;
+    let detector = PpDocLayoutM::load(&model_path)?;
     println!("revision {} model_load_ms {}", detector.revision(), start.elapsed().as_millis());
     let pdf = if pdf_path.as_os_str() == "--synthetic" { synthetic() } else { fs::read(pdf_path)? };
     let mut renderer = PageRenderer::new(Arc::new(pdf), RenderConfig::default());

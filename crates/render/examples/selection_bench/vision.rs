@@ -29,16 +29,13 @@ pub(super) fn images(manifest: &Path, provider: &dyn LayoutProvider) -> Result<(
         let rgb = std::fs::read(path)?;
         let start = Instant::now();
         let layout = provider.analyze(VisionImage { width, height, rgb: &rgb })?;
-        println!("image\t{id}\t{width}\t{height}\t{}\t{:.3}\t{:?}", sha256(&rgb), millis(start.elapsed()), layout.deformation);
+        println!("image\t{id}\t{width}\t{height}\t{}\t{:.3}", sha256(&rgb), millis(start.elapsed()));
         for (i, region) in layout.regions.iter().enumerate() {
             let [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = region.quad;
             println!(
                 "region\t{id}\t{i}\t{:?}\t{:.7}\t{x0:.4}\t{y0:.4}\t{x1:.4}\t{y1:.4}\t{x2:.4}\t{y2:.4}\t{x3:.4}\t{y3:.4}",
                 region.class, region.confidence
             );
-        }
-        for edge in layout.successors {
-            println!("edge\t{id}\t{}\t{}\t{:.7}", edge.from, edge.to, edge.probability);
         }
     }
     if ids.is_empty() {

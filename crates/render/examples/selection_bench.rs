@@ -58,13 +58,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         [mode, file, page] if mode == "tables" => inspect_tables(Path::new(file), page.parse()?, None),
         #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
         [mode, file, page, model] if mode == "tables" => {
-            let provider = pdfcraft_render::vision::PpDocLayoutV4::load(Path::new(model))?;
+            let provider = pdfcraft_render::vision::PpDocLayoutM::load(Path::new(model))?;
             inspect_tables(Path::new(file), page.parse()?, Some(&provider))
         }
         #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
         [mode, input, model, rest @ ..] if matches!(mode.as_str(), "hybrid" | "document-hybrid" | "vision-images") => {
             let start = Instant::now();
-            let provider = pdfcraft_render::vision::PpDocLayoutV4::load(Path::new(model))?;
+            let provider = pdfcraft_render::vision::PpDocLayoutM::load(Path::new(model))?;
             println!("model\t{}\t{:.3}", provider.revision(), millis(start.elapsed()));
             match (mode.as_str(), rest) {
                 ("hybrid", []) => regressions(Path::new(input), Some(&provider), false),
@@ -127,14 +127,14 @@ fn analyze(renderer: &mut PageRenderer, page: usize, provider: &dyn LayoutProvid
 }
 
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-fn table_model() -> Option<&'static pdfcraft_render::vision::TableTransformer> {
+fn table_model() -> Option<&'static pdfcraft_render::vision::SlanetPlus> {
     use pdfcraft_render::vision::TableProvider;
-    static MODEL: std::sync::OnceLock<Option<pdfcraft_render::vision::TableTransformer>> = std::sync::OnceLock::new();
+    static MODEL: std::sync::OnceLock<Option<pdfcraft_render::vision::SlanetPlus>> = std::sync::OnceLock::new();
     MODEL
         .get_or_init(|| {
             let path = std::env::var_os("PDFCRAFT_TABLE_MODEL").filter(|p| !p.is_empty())?;
             let start = Instant::now();
-            match pdfcraft_render::vision::TableTransformer::load(Path::new(&path)) {
+            match pdfcraft_render::vision::SlanetPlus::load(Path::new(&path)) {
                 Ok(model) => {
                     println!("table-model\t{}\t{:.3}", model.revision(), millis(start.elapsed()));
                     Some(model)
@@ -265,15 +265,12 @@ fn ablate(file: &Path, provider: &dyn LayoutProvider) -> Result<(), Box<dyn Erro
         let late_graph = geometry.layout_graph_with_vision(&vision.regions);
         let (full, full_graph) = renderer.selection_page(page, Some(&vision))?;
         vision.tables.clear();
-        let (hybrid, hybrid_graph) = renderer.selection_page(page, Some(&vision))?;
-        vision.successors.clear();
         let (early, early_graph) = renderer.selection_page(page, Some(&vision))?;
         for (arm, layer, graph) in [
             ("geometry", &*geometry, &geometry.layout_graph()),
             ("native", &native, &native_graph),
             ("late", &geometry, &late_graph),
             ("early", &early, &early_graph),
-            ("d2ro", &hybrid, &hybrid_graph),
             ("tables", &full, &full_graph),
         ] {
             if layer.truncated || !layer.has_same_glyphs(&native) || !valid_graph(layer, graph) {
@@ -415,7 +412,7 @@ fn audit_page(
         let start = Instant::now();
         match analyze(renderer, page - 1, provider) {
             Ok(vision) => {
-                println!("vision\t{name}\t{page}\t{}\t{:.3}\t{}", vision.regions.len(), millis(start.elapsed()), vision.successors.len());
+                println!("vision\t{name}\t{page}\t{}\t{:.3}", vision.regions.len(), millis(start.elapsed()));
                 let start = Instant::now();
                 match renderer.selection_page(page - 1, Some(&vision)) {
                     Ok((fused, fused_graph)) if fused.has_same_glyphs(&layer) && fused.truncated == layer.truncated => {

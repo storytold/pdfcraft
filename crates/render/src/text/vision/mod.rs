@@ -8,22 +8,19 @@
 mod paddle;
 
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-mod reading_order;
+mod slanet;
 
 mod codec;
 mod table;
 
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-mod tatr;
-
-#[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
 pub use codec::{cache_key, document_digest};
 #[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-pub use paddle::PpDocLayoutV4;
+pub use paddle::PpDocLayoutM;
+#[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
+pub use slanet::SlanetPlus;
 pub(crate) use table::{MAX_TABLE_CROPS, TABLE_EDGE, TABLE_MARGIN};
 pub use table::{TableSpan, VisionTable};
-#[cfg(all(feature = "layout-model", not(target_arch = "wasm32")))]
-pub use tatr::TableTransformer;
 
 /// Largest width or height accepted by the layout detector or its render bridge.
 pub(crate) const MAX_RASTER_SIDE: u32 = 1200;
@@ -32,7 +29,7 @@ pub(crate) const MAX_REGIONS: usize = 300;
 /// table; body text, which parts nothing, keeps the model's own threshold.
 pub(crate) const STRUCTURAL_CONFIDENCE: f32 = 0.8;
 
-/// Region classes in the pinned PP-DocLayoutV4 label map.
+/// Region classes used by the layout graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutClass {
     Abstract,
@@ -63,7 +60,7 @@ pub enum LayoutClass {
 }
 
 impl LayoutClass {
-    /// Every class, in the order of the pinned model's label map (and of the cache codec).
+    /// Every class, in the order of the cache codec.
     pub(crate) const ALL: [Self; 25] = [
         Self::Abstract,
         Self::Algorithm,
@@ -108,43 +105,11 @@ pub struct VisionRegion {
     pub quad: [[f32; 2]; 4],
 }
 
-/// Immediate successor evidence. Indices address the regions in this prediction.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct VisionSuccessor {
-    pub from: usize,
-    pub to: usize,
-    pub probability: f32,
-}
-
-/// Regions in decoded reading order, with the direct edges retained after cycle removal.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VisionLayout {
     pub regions: Vec<VisionRegion>,
-    pub successors: Vec<VisionSuccessor>,
-    /// Rectifying roll, quadrant confidence, shear, and two perspective coefficients.
-    /// The raster and the returned quadrilaterals are in the original coordinates.
-    pub deformation: Option<[f32; 5]>,
     /// Grids recognized in table regions ([`TableProvider`]), in displayed page points.
     pub tables: Vec<VisionTable>,
-}
-
-/// Object classes of a PubTables-1M structure recognizer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TableClass {
-    Table,
-    Column,
-    Row,
-    ColumnHeader,
-    ProjectedRowHeader,
-    SpanningCell,
-}
-
-/// A structure object with confidence between 0 and 1 and its box `[x0, y0, x1, y1]` in the crop's pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TableObject {
-    pub class: TableClass,
-    pub confidence: f32,
-    pub bounds: [f32; 4],
 }
 
 /// Synchronous table structure recognition on one table crop, for a background worker. Text and its cells' contents
@@ -158,8 +123,8 @@ pub trait TableProvider: Send + Sync {
     /// Change this key when the model or decoding policy changes so cached hints can be revised.
     fn revision(&self) -> &'static str;
 
-    /// Rows, columns, spanning cells and headers on a crop whose longer side is at most the provider's input size.
-    fn recognize(&self, image: VisionImage<'_>) -> Result<Vec<TableObject>, VisionError>;
+    /// Grid in crop pixels. An ambiguous structure returns no grid.
+    fn recognize(&self, image: VisionImage<'_>, region: usize) -> Result<Option<VisionTable>, VisionError>;
 }
 
 #[derive(Debug, thiserror::Error)]

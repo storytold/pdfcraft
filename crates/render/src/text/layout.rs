@@ -5,7 +5,6 @@ use super::order::{
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
 };
 use super::{HashMap, PageText, TextGlyph};
-use crate::vision::VisionSuccessor;
 
 /// Glyphs in reading order, as indices into the page's glyphs, with their lines and word gaps.
 pub(super) struct Flow {
@@ -19,18 +18,11 @@ pub(super) struct Flow {
 }
 
 /// Lay out the page's glyphs `ids`, giving each the box at the same position in `rects`.
-pub(super) fn arrange_flow(
-    glyphs: &[Drawn],
-    ids: Vec<usize>,
-    rects: Vec<[f32; 4]>,
-    quarter: Option<u8>,
-    draw_zones: &[Option<usize>],
-    successors: &[VisionSuccessor],
-) -> Flow {
+pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4]>, quarter: Option<u8>, draw_zones: &[Option<usize>]) -> Flow {
     let top = ids.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.2.rect[1]).fold(f32::INFINITY, f32::min);
     let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
     let zones: Vec<_> = if draw_zones.is_empty() { Vec::new() } else { ids.iter().map(|&i| draw_zones[i]).collect() };
-    let (order, line_of, space_before) = arrange(&framed, &zones, successors);
+    let (order, line_of, space_before) = arrange(&framed, &zones);
     let ids = order.into_iter().filter_map(|k| ids.get(k).copied()).collect();
     Flow { top, quarter, ids, line_of, space_before }
 }
@@ -215,7 +207,7 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    several lines does so only after a one-line block narrower than [`SAME_LINE_GAP`] heights (a
 ///    label): beside a wider one, or the last line of a column, it is the next column.
 pub fn layout(glyphs: Vec<TextGlyph>) -> PageText {
-    let (order, line_of, space_before) = arrange(&glyphs, &[], &[]);
+    let (order, line_of, space_before) = arrange(&glyphs, &[]);
     let mut slots: Vec<Option<TextGlyph>> = glyphs.into_iter().map(Some).collect();
     // Each glyph is emitted exactly once.
     let glyphs = order.iter().filter_map(|i| slots.get_mut(*i).and_then(Option::take)).collect();
@@ -341,7 +333,7 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
-fn arrange(glyphs: &[TextGlyph], zones: &[Option<usize>], successors: &[VisionSuccessor]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
+fn arrange(glyphs: &[TextGlyph], zones: &[Option<usize>]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let keep = glyphs_without_redraws(glyphs);
     let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep[*i]).collect();
     let zones: Vec<_> = if zones.is_empty() { Vec::new() } else { kept.iter().map(|&i| zones[i]).collect() };
@@ -444,7 +436,7 @@ fn arrange(glyphs: &[TextGlyph], zones: &[Option<usize>], successors: &[VisionSu
     mark_barcode_rows(&mut segs);
     let segs = join_grid_rows(join_fragments(placed_segments(&glyphs, &height, segs, &zones)));
     let blocks = group_blocks(&segs);
-    let block_order = order_blocks(&segs, &blocks, successors);
+    let block_order = order_blocks(&segs, &blocks);
 
     // 4. Emit each segment in block order. Its glyphs are placed here, into scratch that every segment reuses, and
     // appended straight to the output. Blocks and their order use only segment boxes, so placement can wait until now.

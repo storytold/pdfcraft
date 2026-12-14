@@ -5245,8 +5245,9 @@ fn a_recognized_grid_addresses_a_borderless_table() {
     let vision = VisionLayout { tables: vec![grid], ..VisionLayout::default() };
     assert!(native_graph.needs_layout_evidence(&native));
     let mut partial = vision.clone();
-    partial.tables[0].rows.pop();
-    partial.tables[0].header.pop();
+    // The inferred table is Alpha through Charlie. A crop ending after Alpha cuts through it.
+    partial.tables[0].rows.truncate(3);
+    partial.tables[0].header.truncate(2);
     let (_, incomplete) = extract_selection_page(&pdf, 0, &settings, Some(&partial)).unwrap();
     assert!(!incomplete.preserves_native_tables(&native_graph));
     let mut duplicate = vision.clone();

@@ -668,7 +668,7 @@ impl PageRenderer {
         let rgb = opaque_rgb(raster.width, raster.height, &raster.rgba)?;
         timer.phase("raster-rgb");
         let mut layout = provider.analyze(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
-        if layout.regions.len() > MAX_REGIONS || layout.successors.len() > MAX_REGIONS * MAX_REGIONS {
+        if layout.regions.len() > MAX_REGIONS {
             return Err(VisionError::Output);
         }
         for region in &mut layout.regions {
@@ -684,16 +684,14 @@ impl PageRenderer {
     /// Recognize the grid of each confident table region of `layout` ([`Self::analyze_layout`]) on a crop of its own,
     /// rendered with its longer side at the recognizer's input size, and add it to `layout.tables` in displayed page
     /// points. Only the eight most confident table regions are looked at. A crop that renders incompletely, or whose
-    /// objects make no grid, adds nothing. Call on a background worker.
+    /// structure is ambiguous, adds nothing. Call on a background worker.
     pub fn analyze_tables(
         &mut self,
         page: usize,
         layout: &mut crate::vision::VisionLayout,
         provider: &(impl crate::vision::TableProvider + ?Sized),
     ) -> Result<(), crate::vision::VisionError> {
-        use crate::vision::{
-            LayoutClass, MAX_TABLE_CROPS, STRUCTURAL_CONFIDENCE, TABLE_EDGE, TABLE_MARGIN, VisionError, VisionImage, VisionTable, opaque_rgb,
-        };
+        use crate::vision::{LayoutClass, MAX_TABLE_CROPS, STRUCTURAL_CONFIDENCE, TABLE_EDGE, TABLE_MARGIN, VisionError, VisionImage, opaque_rgb};
 
         let pdf = self.pdf.as_ref().ok_or(VisionError::Raster)?;
         let dimensions = catch_unwind(AssertUnwindSafe(|| pdf.pages().get(page).map(|p| p.render_dimensions())));
@@ -741,20 +739,16 @@ impl PageRenderer {
                 continue;
             }
             let Ok(rgb) = opaque_rgb(raster.width, raster.height, &raster.rgba) else { continue };
-            let objects = provider.recognize(VisionImage { width: raster.width, height: raster.height, rgb: &rgb })?;
-            // Crop pixels to displayed page points.
-            let to_page = |o: crate::vision::TableObject| crate::vision::TableObject {
-                bounds: [
-                    (o.bounds[0] + tile.x as f32) / scale,
-                    (o.bounds[1] + tile.y as f32) / scale,
-                    (o.bounds[2] + tile.x as f32) / scale,
-                    (o.bounds[3] + tile.y as f32) / scale,
-                ],
-                ..o
-            };
-            let objects: Vec<_> = objects.into_iter().map(to_page).collect();
-            if let Some(table) = VisionTable::from_objects(region, &objects) {
-                layout.tables.push(table);
+            let image = VisionImage { width: raster.width, height: raster.height, rgb: &rgb };
+            if let Some(mut table) = provider.recognize(image, region)? {
+                for (lines, origin) in [(&mut table.columns, tile.x), (&mut table.rows, tile.y)] {
+                    for edge in lines {
+                        *edge = (*edge + origin as f32) / scale;
+                    }
+                }
+                if table.region == region && table.valid_grid() {
+                    layout.tables.push(table);
+                }
             }
             timer.phase("table-grid");
         }

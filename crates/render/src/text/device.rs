@@ -759,7 +759,6 @@ fn extract(
     if vision.is_some() {
         timer.phase("early-semantic-fusion");
     }
-    let successors = vision.map_or(&[][..], |prediction| prediction.successors.as_slice());
     // Text on a curved path: glyphs that each continue the previous one's line while the
     // direction turns. Each such run is one line.
     let turned = |u: [f64; 2]| u[0].abs().min(u[1].abs()) > DIRECTION_TOLERANCE;
@@ -805,7 +804,7 @@ fn extract(
             .filter(|(_, ids)| !ids.is_empty())
             .map(|(quarter, ids)| {
                 let rects = ids.iter().map(|&i| to_upright(glyphs[i].2.rect, quarter as u8, w, h)).collect();
-                arrange_flow(&glyphs, ids, rects, Some(quarter as u8), &zones, successors)
+                arrange_flow(&glyphs, ids, rects, Some(quarter as u8), &zones)
             })
             .collect();
         flows.sort_by(|a, b| a.top.total_cmp(&b.top));
@@ -823,7 +822,7 @@ fn extract(
                 Some(u) => ids.iter().map(|&i| along_baseline(&glyphs[i].2.quad, u).map(|c| c as f32)).collect(),
                 None => unrolled(ids.iter().map(|&i| &glyphs[i])),
             };
-            arrange_flow(&glyphs, ids, rects, None, &[], &[])
+            arrange_flow(&glyphs, ids, rects, None, &[])
         })
         .collect();
     // Turned text takes the place in the reading order where laying it out among the nearest
@@ -961,7 +960,7 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
         flows.get(main).map_or(&[][..], |f| &f.ids[..]).iter().copied().chain(lines.iter().flat_map(|l| l.ids.iter().copied())).collect();
     let rects = ids.iter().map(|&i| rect(i)).collect();
     let mut place = vec![usize::MAX; glyphs.len()];
-    for (r, i) in arrange_flow(glyphs, ids, rects, Some(0), &[], &[]).ids.into_iter().enumerate() {
+    for (r, i) in arrange_flow(glyphs, ids, rects, Some(0), &[]).ids.into_iter().enumerate() {
         if let Some(p) = place.get_mut(i) {
             *p = r;
         }

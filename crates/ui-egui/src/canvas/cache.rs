@@ -33,7 +33,7 @@ mod semantic {
 
     use craft::host::queue::JobQueue;
     use pdfcraft_render::PageRenderer;
-    use pdfcraft_render::vision::{LayoutProvider, PpDocLayoutV4, TableProvider, TableTransformer, VisionError};
+    use pdfcraft_render::vision::{LayoutProvider, PpDocLayoutM, SlanetPlus, TableProvider, VisionError};
 
     /// Page analyses kept across sessions, keyed by the document's bytes, the page, the settings that change its
     /// picture and the models' revisions: a document opened again is not analyzed again. Entries are checked when
@@ -127,12 +127,12 @@ mod semantic {
         PATH.get_or_init(|| std::env::var_os("PDFCRAFT_LAYOUT_MODEL").filter(|p| !p.is_empty()).map(PathBuf::from)).as_deref()
     }
 
-    fn model() -> Option<&'static PpDocLayoutV4> {
-        static MODEL: OnceLock<Option<PpDocLayoutV4>> = OnceLock::new();
+    fn model() -> Option<&'static PpDocLayoutM> {
+        static MODEL: OnceLock<Option<PpDocLayoutM>> = OnceLock::new();
         MODEL
             .get_or_init(|| {
                 let path = model_path()?;
-                match PpDocLayoutV4::load(path) {
+                match PpDocLayoutM::load(path) {
                     Ok(model) => Some(model),
                     Err(error) => {
                         log::warn!("layout model unavailable: {error}");
@@ -144,12 +144,12 @@ mod semantic {
     }
 
     /// The optional table structure model, named by `PDFCRAFT_TABLE_MODEL`; it reads the layout model's table regions.
-    fn table_model() -> Option<&'static TableTransformer> {
-        static MODEL: OnceLock<Option<TableTransformer>> = OnceLock::new();
+    fn table_model() -> Option<&'static SlanetPlus> {
+        static MODEL: OnceLock<Option<SlanetPlus>> = OnceLock::new();
         MODEL
             .get_or_init(|| {
                 let path = std::env::var_os("PDFCRAFT_TABLE_MODEL").filter(|p| !p.is_empty())?;
-                match TableTransformer::load(Path::new(&path)) {
+                match SlanetPlus::load(Path::new(&path)) {
                     Ok(model) => Some(model),
                     Err(error) => {
                         log::warn!("table model unavailable: {error}");

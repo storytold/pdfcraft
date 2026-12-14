@@ -28,7 +28,7 @@ Coordinates are top-left display-page points at native scale and default viewer 
 
 The checked-in harness adapter matches the engine alongside it. To compare older revisions, port the relevant subcommand and its adapter to the target revision. Older trees lack the shared graph, model APIs and some benchmark modes. On main `dc3ad35f` and PR #9325 `272f664a`, use `PageText::nearest` for both press and move, then query `visual_between` with the pointer x. On PR #7745 `46880118`, use `nearest` for press and `nearest_from` for moves. Pass the head center x into `visual_between` when `beside_column(head, x, head_y)` is true or when `nearest(x, head_y)` is outside the head's line. Otherwise use the pointer x. For those three baselines, `visual_between` returning no row selection means an inclusive anchor–head reading-order range. Each tracks the respective `crates/ui-egui/src/canvas/selection.rs` implementation, limited to a single page with default viewer rotation.
 
-The strict fixture modes check source hashes, readable complete pages, annotated results and glyph invariants. The raster manifest has four tab-separated columns, image ID, pixel width, pixel height and a relative path to interleaved RGB bytes. Its output includes the raster SHA-256, ranked regions, successor edges and deformation values.
+The strict fixture modes check source hashes, readable complete pages, annotated results and glyph invariants. The raster manifest has four tab-separated columns, image ID, pixel width, pixel height and a relative path to interleaved RGB bytes. Its output includes the raster SHA-256, region labels, confidences and coordinates.
 
 Set `SELECTION_BENCH_TIMING=1` for per-stage durations with the model and `SELECTION_BENCH_TEXT=1` for escaped page text in the document and corpus reports. The latter is intended for local differential comparisons. The `tables` command prints reconstructed row and column spans, cell text and geometry for a page, and with a model each detected table region with the grid recognized in it. Set `PDFCRAFT_TABLE_MODEL` to the verified table model for every model mode to recognize table grids as the viewer does; `--ablate` then adds a `tables` arm. The hybrid modes apply the viewer's inference scheduler and report `vision-skipped` for pages left native.
 
@@ -124,7 +124,9 @@ The geometry rows isolate one change each. The two pointer strategies also diffe
 | Running text holds the drag (policy `rows`) | 0.940 / 0.940 | 552/552 | 5/6 | Drags into the gutter take the next column (PDFBOX-2000) |
 | Rows from short lines (policy `flow`) | 1.000 / 1.000 | 552/552 | 5/6 | Table row drag (PDFBOX-980) |
 
-## Early fusion and viewer snapshots
+## Historical V4 and Table Transformer runs
+
+These runs used the earlier providers. To reproduce them, use the matching code and weights from the history of this branch. Current builds use the two [lightweight models](text-selection-model.md).
 
 ### PDFBox and generated cases
 

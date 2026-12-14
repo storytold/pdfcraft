@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
-use crate::vision::VisionSuccessor;
-
 use super::{
     HashMap,
     layout::union,
@@ -358,7 +356,7 @@ fn beside_left(a: &[f32; 4], b: &[f32; 4]) -> bool {
 /// Resolve conflicting row and column continuations inside each region. Candidate
 /// edges are generated within a bounded frontier in stable top order. Once a block
 /// is emitted, it is removed from the frontier, so cycles cannot force a retry.
-pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block], successors: &[VisionSuccessor]) -> Vec<usize> {
+pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block]) -> Vec<usize> {
     let first = |b: usize| blocks[b].lines.first().and_then(|&s| segs.get(s));
     let (mut text, barcodes): (Vec<usize>, Vec<usize>) = (0..blocks.len()).partition(|&b| first(b).is_none_or(|s| !s.barcode));
     let region_of = |b: usize| first(b).map_or(0, |s| s.region);
@@ -367,7 +365,6 @@ pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block], successors: &[VisionS
     let first_line = |b: usize| first(b).map_or(blocks[b].bounds, |s| s.bbox);
     let top_index = |y: f32| blocks.partition_point(|block| block.bounds[1] < y);
     for region in text.chunk_by(|&a, &b| region_of(a) == region_of(b)) {
-        let from = order.len();
         // Blocks have already been created in stable top order.
         let mut remaining: BTreeSet<usize> = region.iter().copied().collect();
         let mut previous: Option<usize> = None;
@@ -406,21 +403,6 @@ pub(super) fn order_blocks(segs: &[Seg], blocks: &[Block], successors: &[VisionS
             remaining.remove(&pick);
             order.push(pick);
             previous = Some(pick);
-        }
-        if !successors.is_empty() {
-            let zone = |b| first(b).and_then(|s| s.zone);
-            let ids: Option<BTreeSet<_>> = order[from..].iter().map(|&b| zone(b)).collect();
-            // The vision head can keep column blocks together within one native region
-            // when every block is assigned and each consecutive zone has a direct edge.
-            if ids.is_some_and(|ids| {
-                ids.len() >= 2
-                    && ids
-                        .iter()
-                        .zip(ids.iter().skip(1))
-                        .all(|(&from, &to)| successors.iter().any(|edge| edge.from == from && edge.to == to && edge.probability >= 0.8))
-            }) {
-                order[from..].sort_by_key(|&b| zone(b));
-            }
         }
     }
     order.extend(barcodes);
