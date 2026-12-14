@@ -416,8 +416,9 @@ fn many_fields_added_to_a_long_signed_list_are_judged_in_bounded_time() {
     let now = signed.clone().revision(&[(3, Row::Obj(0, 0, &grown)), (6, Row::Obj(0, 0, "<< /FT /Tx /T (b) >>"))]);
     let (doc, old) = (now.open(), signed.open());
     let started = std::time::Instant::now();
-    let _ = verdict(&doc, old, Some(2));
+    let v = verdict(&doc, old, Some(2));
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert_eq!(v, Modification::Allowed(vec![super::kind::FORM_FILL]), "a new text field is a form fill");
 }
 
 /// #9797: a page object outside the signed page tree whose /Annots lists one comment many times,
@@ -438,6 +439,7 @@ fn many_annotations_added_to_a_long_signed_list_are_judged_in_bounded_time() {
     let now = signed.clone().revision(&[(7, Row::Obj(0, 0, &grown)), (6, Row::Obj(0, 0, COMMENT))]);
     let (doc, old) = (now.open(), signed.open());
     let started = std::time::Instant::now();
-    let _ = verdict(&doc, old, Some(3));
+    let v = verdict(&doc, old, Some(3));
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert_eq!(v, Modification::Allowed(vec![super::kind::COMMENTS]), "new comments are a comment change");
 }
