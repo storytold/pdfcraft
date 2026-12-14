@@ -283,6 +283,7 @@ fn retyping_added_text_beside_selected_page_text_shows_both_bars() {
     h.run_steps(2);
     h.set_option("quick", "select").unwrap();
     h.run_steps(3);
+    crate::support::wait_until(&mut h, "the page's text layer", |app| app.views[0].has_page_text(0));
     let (from, to) = (at(&h, 30.0, 96.0), at(&h, 200.0, 104.0));
     drag(&mut h, from, to);
     assert!(h.query_by_label("Add comment").is_some(), "the selected text has its Selection bar");
