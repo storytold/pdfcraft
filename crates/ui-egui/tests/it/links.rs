@@ -1,5 +1,5 @@
-//! Community links: the About dialog shows the credits, and the home screen's community card
-//! closes for the run.
+//! Links and credits: the About dialog shows the credits, and the home screen's links card closes
+//! for the run.
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -22,7 +22,7 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 #[test]
 fn home_community_card_closes_for_this_run() {
     let mut h = harness(|_| {});
-    let card = h.get_by_role_and_label(egui::accesskit::Role::Group, "Join the ArtCraft community");
+    let card = h.get_by_role_and_label(egui::accesskit::Role::Group, "Where PdfCraft lives");
     let close = card.get_by_label("Close");
     let close_rect = close.rect();
     let end_gap = card.rect().right() - close_rect.right();
@@ -30,8 +30,8 @@ fn home_community_card_closes_for_this_run() {
     close.click();
     h.run_steps(2);
     assert!(h.state().community_card_closed);
-    assert!(h.query_by_label("Join the ArtCraft community").is_none());
-    assert!(h.query_by_label("Join our Discord").is_none());
+    assert!(h.query_by_label("Where PdfCraft lives").is_none());
+    assert!(h.query_by_label("Source on GitHub").is_none());
     // Not remembered: a fresh app shows the card again.
     assert!(!crate::control::new_app().community_card_closed);
 }
@@ -73,16 +73,12 @@ fn about_dialog_has_contributors_and_models_tabs() {
 }
 
 #[test]
-fn embedded_mode_hides_community_links_and_discord_button() {
+fn embedded_mode_hides_the_links_card() {
     let h = harness(|app| {
         app.embedded = true;
     });
-    assert!(h.query_by_label("Join the ArtCraft community").is_none());
-    assert!(h.query_by_label("Join our Discord").is_none());
-    assert!(h.query_by_label("PdfCraft web page").is_none());
-    assert!(h.query_by_label("PdfCraft on GitHub").is_none());
-    assert!(h.query_by_label("ArtCraft website").is_none());
-    assert!(h.query_by_label("Discord").is_none());
+    assert!(h.query_by_label("Where PdfCraft lives").is_none());
+    assert!(h.query_by_label("Source on GitHub").is_none());
 }
 
 #[test]

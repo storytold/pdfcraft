@@ -1,0 +1,16 @@
+[package]
+name = "pdfcraft-cpu"
+description = "PdfCraft desktop app drawn on the CPU with cpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-ui-cpui = { workspace = true }
+log = { workspace = true }
+# The native dialog that reports a startup failure: a window application has no console to print
+# it to. The same crate the egui front end reports its own launch errors with.
+rfd = { workspace = true }

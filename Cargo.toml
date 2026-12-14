@@ -2,7 +2,14 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 exclude = ["vendor"]
-default-members = ["crates/*", "apps/pdfcraft", "apps/pdfcraft-cli", "xtask"]
+default-members = [
+    "crates/geom", "crates/filters", "crates/crypt", "crates/cos", "crates/content", "crates/model", "crates/fonts",
+    "crates/render", "crates/annot", "crates/forms", "crates/js", "crates/xfa",
+    "crates/edit", "crates/organize", "crates/redact", "crates/xfdf", "crates/sign", "crates/ocr", "crates/create",
+    "crates/export", "crates/optimize", "crates/preflight", "crates/a11y", "crates/compare", "crates/measure", "crates/print",
+    "crates/engine", "crates/platform", "crates/automation", "crates/prc-render", "crates/audit", "crates/oracle", "crates/testkit",
+    "crates/ui-cpui", "apps/pdfcraft-cpu", "apps/pdfcraft-cli", "xtask",
+]
 
 [workspace.package]
 version = "0.23.1"
@@ -97,6 +104,7 @@ pdfcraft-render = { path = "crates/render", version = "0.23.1" }
 pdfcraft-engine = { path = "crates/engine", version = "0.23.1" }
 pdfcraft-platform = { path = "crates/platform", version = "0.23.1" }
 pdfcraft-ui-egui = { path = "crates/ui-egui", version = "0.23.1" }
+pdfcraft-ui-cpui = { path = "crates/ui-cpui", version = "0.23.1" }
 pdfcraft-automation = { path = "crates/automation", version = "0.23.1", default-features = false }
 pdfcraft-prc = { package = "craft-prc", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 craft-prc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
@@ -135,6 +143,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 proptest = "1"
 
 # ui
+# The CPU-rendered interface (cpui); an immediate-mode toolkit that draws without a GPU context.
+cpui = "0.3"
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 eframe = { version = "0.37", default-features = false }
