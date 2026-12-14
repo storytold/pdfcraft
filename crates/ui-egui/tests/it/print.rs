@@ -451,6 +451,59 @@ fn invalid_ranges_are_explained_in_the_preview() {
     assert!(h.preview_says_why(1), "the preview says why");
 }
 
+/// A range typed into the Pages field is what prints: the field takes the keyboard while All is chosen
+/// and typing in it chooses Pages (it was disabled then, so it took no typing and the whole document printed).
+#[test]
+fn a_range_typed_into_the_pages_field_is_what_prints() {
+    use pdfcraft_ui_egui::PrintWhich;
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(200.0, 300.0, 10).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "ten.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.pick(None);
+    assert_eq!(h.state().print_draft.which, PrintWhich::All);
+    h.get_by_role_and_label(Role::TextInput, "Pages").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Pages").type_text("5-6");
+    h.run_steps(3);
+    assert_eq!(h.state().print_draft.which, PrintWhich::Range);
+    assert_eq!(h.state().print_draft.range, "5-6");
+    h.ok();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 2);
+}
+
+/// Tabbing onto and past the Pages field is not choosing Pages: an empty range would print every
+/// page instead of the Selected pages or Current page that was picked.
+#[test]
+fn tabbing_past_the_pages_field_keeps_the_earlier_choice() {
+    use pdfcraft_ui_egui::PrintWhich;
+    for (start, id) in [(PrintWhich::Selected, "selected"), (PrintWhich::Current, "current")] {
+        let mut h = harness();
+        let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx_h, "five.pdf", None, bytes.as_ref().clone()).unwrap();
+        h.run_steps(3);
+        let tab = h.state().views.len() - 1;
+        h.state_mut().views[tab].select_pages(&[1, 3]);
+        h.open();
+        h.set("which", json!(id));
+        assert_eq!(h.state().print_draft.which, start);
+        let mut reached = false;
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            reached |= h.get_by_role_and_label(Role::TextInput, "Pages").accesskit_node().is_focused();
+            assert_eq!(h.state().print_draft.which, start);
+        }
+        assert!(reached, "Tab never reached the Pages field");
+        assert_eq!(h.state().print_draft.range, "");
+    }
+}
+
 #[test]
 fn print_is_disabled_while_the_page_range_is_invalid() {
     let mut h = harness();
@@ -840,6 +893,22 @@ fn print_as_image_is_an_advanced_choice_that_saves_pictures() {
     let pictures =
         doc.scan_objects().filter(|(_, o)| matches!(&**o, pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image"))).count();
     assert_eq!(pictures, 1, "the page is one picture");
+}
+
+/// Print colours as black is a choice in the dialog's Advanced section, and it keeps the resolution enabled.
+#[test]
+fn print_colours_as_black_is_an_advanced_choice() {
+    let mut h = harness();
+    // Print as image opens the Advanced section; turning it off leaves the section open.
+    h.state_mut().print_draft.as_image = true;
+    h.open();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Print colours as black").is_some(), "the choice is in the Advanced section");
+    h.set("as_image", json!(false));
+    let resolution = |h: &Rig| h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Resolution")) && !n.is_disabled()).next().is_some();
+    assert!(!resolution(&h), "the resolution is off while nothing prints as pictures");
+    h.set("black_only", json!(true));
+    assert!(resolution(&h), "Print colours as black prints pictures at the chosen resolution");
 }
 
 /// The spooler answering with no printers at all says so (#160), and Save as PDF still works.
@@ -1631,6 +1700,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     d.content = Content::Document;
     d.binding = Binding::Right;
     d.as_image = true;
+    d.black_only = true;
     d.dpi = 600.0;
     d.copies = 5;
     d.which = PrintWhich::Range;
@@ -1675,6 +1745,7 @@ fn print_preferences_survive_a_restart_but_the_jobs_own_choices_reset() {
     assert_eq!(d.binding, Binding::Right, "a booklet's binding side is kept (#2707)");
     assert!(d.as_image, "Print as image is kept, for a printer that needs pictures (#6392)");
     assert_eq!(d.dpi, 600.0, "and its resolution");
+    assert!(d.black_only, "and Print colours as black");
     assert_eq!(d.copies, 1, "copies are this job's");
     assert_eq!(d.which, PrintWhich::All, "the page choice is this job's");
     assert_eq!(d.range, "");
