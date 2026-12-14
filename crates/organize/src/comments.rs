@@ -107,12 +107,28 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             }
             if let Some(popup) = dict.reference(b"Popup")
                 && !copier.map.contains_key(&popup)
-                && let Some(mut popup_dict) = src.get(final_ref(src, popup)).as_dict().cloned()
             {
-                had |= drop_actions(&mut popup_dict);
-                let r = dst.add(Object::Null);
-                copier.map.insert(popup, r);
-                popups.push((r, popup_dict));
+                match final_ref(src, popup) {
+                    // A pop-up past the reference limit is left out: its actions can't be checked.
+                    None => {
+                        dict.remove(b"Popup");
+                    }
+                    // The pop-up and the reference to it become one object (CodeRabbit on #9846).
+                    Some(end) => match copier.map.get(&end).copied() {
+                        Some(r) => {
+                            copier.map.insert(popup, r);
+                        }
+                        None => {
+                            if let Some(mut popup_dict) = src.get(end).as_dict().cloned() {
+                                had |= drop_actions(&mut popup_dict);
+                                let r = dst.add(Object::Null);
+                                copier.map.insert(popup, r);
+                                copier.map.insert(end, r);
+                                popups.push((r, popup_dict));
+                            }
+                        }
+                    },
+                }
             }
             if had {
                 if let Some(r) = entry.as_ref() {
@@ -154,9 +170,17 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             if copier.map.contains_key(&popup) || !copier.map.contains_key(&parent) {
                 continue;
             }
+            // A pop-up past the reference limit is left out; one already copied under another
+            // reference is not copied again.
+            let Some(end) = final_ref(src, popup) else { continue };
+            if let Some(r) = copier.map.get(&end).copied() {
+                copier.map.insert(popup, r);
+                continue;
+            }
             let r = dst.add(Object::Null);
             copier.map.insert(popup, r);
-            let mut popup_dict = (*src.get(final_ref(src, popup))).clone();
+            copier.map.insert(end, r);
+            let mut popup_dict = (*src.get(end)).clone();
             if let Object::Dict(d) = &mut popup_dict
                 && drop_actions(d)
                 && reported.insert(parent)
@@ -246,15 +270,16 @@ fn irt_parent(src: &Document, dict: &Dict) -> Option<Option<ObjRef>> {
 }
 
 /// The object `r` leads to: an object that is only a reference to another one is followed, up to
-/// eight steps, as `/IRT` is (autocraft-bot on #9846: a `/Popup` naming such an object).
-fn final_ref(src: &Document, mut r: ObjRef) -> ObjRef {
+/// eight steps, as `/IRT` is (autocraft-bot on #9846: a `/Popup` naming such an object). `None`
+/// when the eighth step is still a reference.
+fn final_ref(src: &Document, mut r: ObjRef) -> Option<ObjRef> {
     for _ in 0..8 {
         match *src.get(r) {
             Object::Ref(next) => r = next,
-            _ => break,
+            _ => return Some(r),
         }
     }
-    r
+    (!matches!(*src.get(r), Object::Ref(_))).then_some(r)
 }
 
 /// The comments of `incoming` that go: a reply goes only with the comment it answers, and that one
@@ -841,6 +866,59 @@ mod tests {
         let popup = doc.resolve(note.get(b"Popup").unwrap()).as_dict().cloned().unwrap();
         assert_eq!(popup.name(b"Subtype"), Some(b"Popup".as_slice()));
         assert!(popup.get(b"A").is_none() && popup.get(b"AA").is_none(), "{popup:?}");
+    }
+
+    /// CodeRabbit on #9846: a `/Popup` whose references go on past the limit is left out, so no
+    /// action behind it is copied unchecked.
+    #[test]
+    fn a_pop_up_past_the_reference_limit_is_left_out() {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_string(),
+            "<< /Type /Annot /Subtype /Text /NM (far) /Contents (note) /Rect [10 10 30 30] /Popup 5 0 R /P 3 0 R >>".to_string(),
+        ];
+        // Objects 5 to 14 are each a reference to the next; 15 is the pop-up.
+        objects.extend((6..=15).map(|n| format!("{n} 0 R")));
+        objects.push("<< /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /A << /S /JavaScript /JS (app.alert(1)) >> /P 3 0 R >>".to_string());
+        let src = build(&objects.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let imported = import_comments_reported(&mut doc, &src).unwrap();
+        assert_eq!(imported.count, 1);
+        let annots = page_annots(&doc, 0);
+        let note = &by_contents(&annots, "note").1;
+        assert!(note.get(b"Popup").is_none(), "{note:?}");
+        assert_eq!(annots.len(), 1, "{annots:?}");
+    }
+
+    /// CodeRabbit on #9846: a pop-up the comment names through a reference object, and that the
+    /// page lists itself, is copied once.
+    #[test]
+    fn a_pop_up_named_through_a_reference_object_is_copied_once() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /NM (alias) /Contents (note) /Rect [10 10 30 30] /Popup 5 0 R /P 3 0 R >>",
+            "6 0 R",
+            "<< /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /Parent 4 0 R /AA << /O << /S /JavaScript /JS (app.alert(1)) >> >> /P 3 0 R >>",
+        ]);
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let imported = import_comments_reported(&mut doc, &src).unwrap();
+        assert_eq!(imported.count, 1);
+        assert_eq!(imported.actions_dropped, ["alias"]);
+        let annots = page_annots(&doc, 0);
+        let popups: Vec<_> = annots.iter().filter(|(_, d)| d.name(b"Subtype") == Some(b"Popup".as_slice())).collect();
+        assert_eq!(popups.len(), 1, "{annots:?}");
+        assert!(popups[0].1.get(b"A").is_none() && popups[0].1.get(b"AA").is_none());
     }
 
     #[test]
