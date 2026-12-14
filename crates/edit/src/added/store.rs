@@ -1,5 +1,5 @@
 use super::draw::{draw, params};
-use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
+use super::layout::{first_undrawable, is_bidi_control, is_thai, needs_inter_face, nums, shaped_arabic, thai_error, undrawable_char};
 use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
 use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
@@ -189,11 +189,13 @@ fn validate(c: &Content) -> Result<(), EditError> {
                 }
                 // Without the Arabic face, `draw` decides for the Arabic letters themselves (#403): a new
                 // item is refused with what's missing, and one that already holds Arabic stays movable.
-                // Everything else in it is drawn in the standard font, so it still has to fit.
+                // Everything else must still fit a standard font, Inter or the Thai face.
                 let undrawable = if t.text.chars().any(shaped_arabic) && pdfcraft_fonts::document_arabic_font().is_none() {
+                    let inter = needs_inter_face(&t.text);
                     t.text.split('\n').find_map(|line| {
-                        line.chars()
-                            .find(|c| !(shaped_arabic(*c) || is_thai(*c) && pdfcraft_fonts::thai_has(*c) || pdfcraft_fonts::win_ansi_encodable(*c)))
+                        line.chars().find(|&c| {
+                            !(shaped_arabic(c) || inter && is_bidi_control(c) || is_thai(c) && pdfcraft_fonts::thai_has(c)) && undrawable_char(c)
+                        })
                     })
                 } else {
                     first_undrawable(t)
@@ -336,8 +338,7 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
     Ok(())
 }
 
-/// The Type 3 fonts an Arabic item's stream shows text with. Each item has its own (`draw_shaped`
-/// names them so), so they go when the item is replaced or deleted.
+/// Shaped font resources owned by an added item's stream. They go when the item is replaced or deleted.
 fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
     let Object::Stream(s) = &*doc.get(obj) else { return Vec::new() };
     // The stream is one this writer put there, so its decode is bounded by the stream itself: the
@@ -345,10 +346,18 @@ fn own_fonts(doc: &Document, obj: ObjRef) -> Vec<Vec<u8>> {
     // on the page's /Font, which `write` and `delete_content` are supposed to take them off.
     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
     let Ok(data) = s.decoded_within(limit) else { return Vec::new() };
-    // Each name once: a stream that repeats a name is not copied out once per use.
-    let names: std::collections::BTreeSet<&[u8]> =
-        data.split(u8::is_ascii_whitespace).filter_map(|w| w.strip_prefix(b"/")).filter(|w| w.starts_with(b"PCAr")).collect();
-    names.into_iter().map(<[u8]>::to_vec).collect()
+    let selected = s.dict.get(b"PCAdded").and_then(Object::as_dict).and_then(|d| d.name(b"FontResource"));
+    let mut names = std::collections::BTreeSet::new();
+    for op in pdfcraft_content::ops(&data).filter(|op| op.is("Tf")) {
+        if let Some(name) = op.name_back(1)
+            && (name.starts_with(b"PCAr") || name.starts_with(b"PCFullInter"))
+            && Some(name) != selected
+            && !names.contains(name)
+        {
+            names.insert(name.to_vec());
+        }
+    }
+    names.into_iter().collect()
 }
 
 fn drop_fonts(doc: &Document, res: &mut Dict, names: &[Vec<u8>]) {

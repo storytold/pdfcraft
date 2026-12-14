@@ -2,6 +2,7 @@
 use harfrust::{BufferClusterLevel, Direction, ShapeOptions, ShaperData, UnicodeBuffer};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId};
+use std::ops::Range;
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 #[derive(Clone, Debug)]
@@ -52,15 +53,72 @@ fn positions_thai_marks(face: &FontRef) -> bool {
 }
 
 pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
-    shape_inner(bytes, text, false)
+    shape_inner(bytes, text, false, bidi_runs)
+}
+
+/// Shape a single run whose direction has already been resolved by its enclosing line.
+pub fn shape_directional(bytes: &[u8], text: &str, rtl: bool) -> Result<ShapedRun, String> {
+    shape_inner(bytes, text, false, |text| vec![(0..text.len(), rtl)])
+}
+
+/// Shape a row of a resolved paragraph. Paint substitutions are applied within the visual runs
+/// so they cannot affect the paragraph direction, embedding levels or run order.
+pub fn shape_paragraph_row(
+    bytes: &[u8],
+    paragraph: &ParagraphBidiInfo<'_>,
+    range: Range<usize>,
+    paint: impl Fn(char) -> Option<char>,
+) -> Result<ShapedRun, String> {
+    let (Some(text), Some(classes), Some(levels)) =
+        (paragraph.text.get(range.clone()), paragraph.original_classes.get(range.clone()), paragraph.levels.get(range))
+    else {
+        return Err("shaping range is outside the paragraph or splits a character".into());
+    };
+    if text.is_empty() {
+        return Ok(ShapedRun { glyphs: Vec::new(), advance: 0.0 });
+    }
+    // visual_runs applies UAX #9 line rules and clones its input levels. Give it only the
+    // already resolved part it needs so laying out many short rows stays linear.
+    let row = ParagraphBidiInfo {
+        text,
+        original_classes: classes.to_vec(),
+        levels: levels.to_vec(),
+        paragraph_level: paragraph.paragraph_level,
+        is_pure_ltr: paragraph.is_pure_ltr,
+    };
+    let mut painted = String::new();
+    let runs = visual_runs(&row)
+        .into_iter()
+        .filter_map(|(range, rtl)| {
+            let start = painted.len();
+            painted.extend(text.get(range)?.chars().filter_map(&paint));
+            (start != painted.len()).then_some((start..painted.len(), rtl))
+        })
+        .collect();
+    shape_inner(bytes, &painted, false, |_| runs)
 }
 
 /// Only used after the PDF adapter has verified legacy Thai PUA glyph mappings.
 pub(crate) fn shape_legacy_thai(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
-    shape_inner(bytes, text, true)
+    shape_inner(bytes, text, true, bidi_runs)
 }
 
-fn shape_inner(bytes: &[u8], text: &str, legacy_thai: bool) -> Result<ShapedRun, String> {
+fn bidi_runs(text: &str) -> Vec<(Range<usize>, bool)> {
+    let base = if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl { Level::rtl() } else { Level::ltr() };
+    visual_runs(&ParagraphBidiInfo::new(text, Some(base)))
+}
+
+fn visual_runs(paragraph: &ParagraphBidiInfo<'_>) -> Vec<(Range<usize>, bool)> {
+    let (levels, runs) = paragraph.visual_runs(0..paragraph.text.len());
+    runs.into_iter()
+        .map(|range| {
+            let rtl = levels.get(range.start).is_some_and(Level::is_rtl);
+            (range, rtl)
+        })
+        .collect()
+}
+
+fn shape_inner(bytes: &[u8], text: &str, legacy_thai: bool, runs: impl FnOnce(&str) -> Vec<(Range<usize>, bool)>) -> Result<ShapedRun, String> {
     if text.len() > 262_144 || text.contains(['\n', '\r']) {
         return Err("shape one bounded text row at a time".into());
     }
@@ -81,14 +139,10 @@ fn shape_inner(bytes: &[u8], text: &str, legacy_thai: bool) -> Result<ShapedRun,
     let data = ShaperData::new(&face);
     let shaper = data.shaper(&face).build();
     let em = f64::from(shaper.units_per_em().max(1));
-    let base = if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl { Level::rtl() } else { Level::ltr() };
-    let bidi = ParagraphBidiInfo::new(text, Some(base));
-    let (levels, runs) = bidi.visual_runs(0..text.len());
     let mut glyphs = Vec::new();
     let mut x = 0.0;
-    for run in runs {
-        let Some(input) = text.get(run.clone()) else { continue };
-        let rtl = levels.get(run.start).is_some_and(Level::is_rtl);
+    for (run, rtl) in runs(text) {
+        let Some(input) = text.get(run) else { continue };
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(input);
         buffer.set_cluster_level(BufferClusterLevel::MonotoneGraphemes);

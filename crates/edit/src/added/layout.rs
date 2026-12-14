@@ -2,6 +2,21 @@ use super::types::{AddedImage, AddedText};
 use super::{
     Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
 };
+use pdfcraft_fonts::{
+    ShapedCluster,
+    source_shaping::{self, ShapedRun},
+};
+
+#[derive(Debug)]
+pub(super) enum Piece {
+    Latin(String),
+    Shaped(Vec<ShapedCluster>),
+    Inter(ShapedRun),
+}
+
+pub(super) fn inter_run_width(t: &AddedText, run: &ShapedRun) -> f64 {
+    run.advance * t.size + t.char_spacing * run.glyphs.iter().filter(|g| !g.text.is_empty()).count() as f64
+}
 
 pub(super) fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect())).unwrap_or_default()
@@ -19,7 +34,7 @@ pub(super) fn latin_width(t: &AddedText, s: &str) -> f64 {
 
 /// The lines of a text item after wrapping to its box width.
 pub fn lines(t: &AddedText) -> Vec<String> {
-    wrapped(t).into_iter().map(|(line, ..)| line).collect()
+    wrapped(t).into_iter().map(|line| line.painted).collect()
 }
 
 #[cfg(test)]
@@ -28,32 +43,44 @@ thread_local! {
     pub(crate) static WRAP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// [`lines`], each with whether its paragraph runs right to left (its first strong character
-/// does) and which paragraph it is in.
-pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
+/// A painted row and the input it represents, including separators consumed by wrapping.
+pub(super) struct WrappedLine {
+    pub(super) painted: String,
+    pub(super) logical: String,
+    pub(super) rtl: bool,
+    pub(super) inter: bool,
+    pub(super) paragraph: usize,
+}
+
+pub(super) fn wrapped(t: &AddedText) -> Vec<WrappedLine> {
     #[cfg(test)]
     WRAP_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     let width = (t.rect[2] - t.rect[0]).max(t.size);
+    let shaped_item = shaped_by_a_face(t) || t.text.chars().any(is_thai);
     let mut out = Vec::new();
     for (index, para) in t.text.split('\n').enumerate() {
         // Arabic or Hebrew: laid out with the bidirectional algorithm and shaped.
         let rtl_script = para.chars().any(|c| is_arabic(c) || is_hebrew(c));
         let thai = para.chars().any(is_thai);
+        let inter = needs_inter_face(para);
         if thai
             && !rtl_script
-            && let Ok(lines) = thai_lines(t, para, width)
+            && let Ok(lines) = thai_lines(t, para, width, inter)
         {
-            out.extend(lines.into_iter().map(|line| (line, false, index)));
+            out.extend(lines.into_iter().map(|(painted, logical)| WrappedLine { painted, logical, rtl: false, inter, paragraph: index }));
             continue;
         }
         let rtl = rtl_script && unicode_bidi::get_base_direction(para) == unicode_bidi::Direction::Rtl;
         // Arabic words are shaped one by one (joining stops at spaces), so a line's width is the
-        // sum of its words' and shaping stays linear in the paragraph's length. The space is the
-        // paragraph's; a space between Latin words is drawn in the item's font, a few hundredths
-        // of an em apart.
-        let measure = |s: &str| if rtl_script || thai { shaped_width(t, s, rtl) } else { latin_width(t, s) };
+        // sum of its words' and shaping stays linear in the paragraph's length. Mixed Inter
+        // paragraphs use the same face for their spaces and Latin text during wrapping and drawing.
+        let shape = rtl_script || thai || shaped_item && inter;
+        let measure = |s: &str| {
+            if shape { shaped_layout(t, s, rtl, inter).map_or_else(|_| latin_width(t, s), |(_, w)| w) } else { latin_width(t, s) }
+        };
         let space = measure(" ");
         let (mut line, mut line_w) = (String::new(), 0.0);
+        let (mut start, mut word_start) = (0usize, 0usize);
         // Widths add up (the standard-14 widths have no kerning), so each word is measured once
         // and appended in place: a line that never fills (negative character spacing) stays
         // linear instead of being copied and measured again for every word.
@@ -61,7 +88,14 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
             let word_w = measure(word);
             let candidate_w = if line.is_empty() { word_w } else { line_w + space + word_w };
             if !line.is_empty() && candidate_w > width {
-                out.push((std::mem::take(&mut line), rtl, index));
+                out.push(WrappedLine {
+                    painted: std::mem::take(&mut line),
+                    logical: para.get(start..word_start).unwrap_or_default().to_owned(),
+                    rtl,
+                    inter,
+                    paragraph: index,
+                });
+                start = word_start;
                 line.push_str(word);
                 line_w = word_w;
             } else {
@@ -71,8 +105,9 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
                 line.push_str(word);
                 line_w = candidate_w;
             }
+            word_start = word_start.saturating_add(word.len()).saturating_add(1);
         }
-        out.push((line, rtl, index));
+        out.push(WrappedLine { painted: line, logical: para.get(start..).unwrap_or_default().to_owned(), rtl, inter, paragraph: index });
     }
     out
 }
@@ -82,12 +117,21 @@ pub(super) fn wrapped(t: &AddedText) -> Vec<(String, bool, usize)> {
 /// spaces where a row ends are dropped, as in the Latin wrapper. Only a word wider than the row is
 /// broken inside, at shaped cluster boundaries, which never detach a tone or vowel mark from its
 /// base.
-fn thai_lines(t: &AddedText, para: &str, width: f64) -> Result<Vec<String>, EditError> {
-    let (pieces, _) = shaped_layout(t, para, false)?;
+fn thai_lines(t: &AddedText, para: &str, width: f64, inter: bool) -> Result<Vec<(String, String)>, EditError> {
+    let (pieces, _) = shaped_layout(t, para, false, inter)?;
     let mut atoms = Vec::new();
     for piece in pieces {
         match piece {
             Piece::Shaped(clusters) => atoms.extend(clusters.into_iter().map(|c| (c.text, c.advance * t.size + t.char_spacing))),
+            Piece::Inter(run) => {
+                let mut glyphs = run.glyphs.into_iter().filter(|g| !g.text.is_empty()).peekable();
+                let mut x = 0.0;
+                while let Some(glyph) = glyphs.next() {
+                    let end = glyphs.peek().map_or(run.advance, |next| next.position[0]);
+                    atoms.push((glyph.text, (end - x) * t.size + t.char_spacing));
+                    x = end;
+                }
+            }
             Piece::Latin(s) => atoms.extend(s.chars().map(|c| {
                 let text = c.to_string();
                 let w = latin_width(t, &text);
@@ -95,19 +139,28 @@ fn thai_lines(t: &AddedText, para: &str, width: f64) -> Result<Vec<String>, Edit
             })),
         }
     }
-    Ok(wrap_words(thai_words(atoms), width))
+    let mut lines = wrap_words(thai_words(atoms), width);
+    // The atoms omit direction marks. Recover their logical spans from the paragraph.
+    let mut offsets = para.char_indices().filter(|&(_, c)| !is_bidi_control(c)).skip(1);
+    let mut start = 0;
+    for (_, logical) in &mut lines {
+        let end = offsets.nth(logical.chars().count().saturating_sub(1)).map_or(para.len(), |(at, _)| at);
+        *logical = para.get(start..end).unwrap_or_default().to_owned();
+        start = end;
+    }
+    Ok(lines)
 }
 
 /// `words` (each a list of text and advance, with the spaces that follow it) laid into rows no
 /// wider than `width`: a word that doesn't fit what is left of a row starts the next one, and only
 /// a word wider than a whole row is split, between its clusters.
-fn wrap_words(words: Vec<Vec<(String, f64)>>, width: f64) -> Vec<String> {
+fn wrap_words(words: Vec<Vec<(String, f64)>>, width: f64) -> Vec<(String, String)> {
     let blank = |s: &str| s.chars().all(char::is_whitespace);
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<(String, String)> = Vec::new();
     let (mut line, mut used) = (String::new(), 0.0);
-    let end_row = |lines: &mut Vec<String>, line: &mut String| {
+    let end_row = |lines: &mut Vec<(String, String)>, line: &mut String| {
         let done = std::mem::take(line);
-        lines.push(done.trim_end().to_string());
+        lines.push((done.trim_end().to_owned(), done));
     };
     for word in words {
         // The word's own width: the spaces after it may hang past the row's end.
@@ -126,13 +179,16 @@ fn wrap_words(words: Vec<Vec<(String, f64)>>, width: f64) -> Vec<String> {
             }
             // A row after a wrap does not begin with the spaces where the last one ended.
             if line.is_empty() && !lines.is_empty() && blank(&text) {
+                if let Some((_, logical)) = lines.last_mut() {
+                    logical.push_str(&text);
+                }
                 continue;
             }
             line.push_str(&text);
             used += advance;
         }
     }
-    lines.push(line);
+    lines.push((line.clone(), line));
     lines
 }
 
@@ -175,7 +231,7 @@ fn thai_words(atoms: Vec<(String, f64)>) -> Vec<Vec<(String, f64)>> {
     words
 }
 
-pub(super) use pdfcraft_fonts::shaped_text::{Piece, is_thai};
+pub(super) use pdfcraft_fonts::shaped_text::is_thai;
 
 /// Arabic letters, marks, digits and punctuation: an item with any of them is shaped with the
 /// craft-fonts Arabic face.
@@ -192,12 +248,18 @@ pub(super) fn is_hebrew(c: char) -> bool {
 /// Whether `c` is drawn by neither the standard font (WinAnsi) nor the bundled Inter face:
 /// the character the Add-text path can't show. `\n` splits lines; other control characters
 /// (a lone `\r`, `\t`'s non-tab siblings) are drawn as `?` and don't count as face coverage.
-fn undrawable_char(c: char) -> bool {
+pub(super) fn undrawable_char(c: char) -> bool {
     if !pdfcraft_fonts::win_ansi_encodable(c) && (0..=0x1f).contains(&u32::from(c)) && c != '\n' {
         return true;
     }
-    !pdfcraft_fonts::win_ansi_encodable(c)
-        && !pdfcraft_fonts::document_latin_fonts(false).into_iter().next().is_some_and(|f| pdfcraft_fonts::embedding::covers(f.bytes, &c.to_string()))
+    !pdfcraft_fonts::win_ansi_encodable(c) && !pdfcraft_fonts::latin_has(c)
+}
+
+/// A glyph outside WinAnsi that is drawn with Inter rather than an optional script face.
+pub(super) fn needs_inter_face(text: &str) -> bool {
+    text.chars().any(|c| {
+        !matches!(c, '\n' | '\r') && !is_bidi_control(c) && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c)
+    })
 }
 
 /// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
@@ -225,23 +287,18 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         // Drawn line by line in the item's standard font or the bundled Inter face (`\n` splits
         // lines). Without the face that is also how `draw` redraws an existing item, so it's
         // checked that way.
-        return t.text.split('\n').find_map(|line| line.chars().find(|c| undrawable_char(*c)));
+        let inter = needs_inter_face(&t.text);
+        return t.text.chars().find(|&c| c != '\n' && !(inter && is_bidi_control(c)) && undrawable_char(c));
     }
     // What `shaped_layout` leaves to the standard font or the bundled Inter face, exactly as
     // `draw_shaped` splits it.
-    wrapped(t).into_iter().find_map(|(line, rtl, _)| {
-        let (pieces, _) = shaped_layout(t, &line, rtl).ok()?;
-        pieces.iter().find_map(|p| match p {
-            Piece::Latin(s) => s.chars().find(|c| undrawable_char(*c)),
-            Piece::Shaped(_) => None,
-        })
-    })
+    t.text.chars().find(|&c| c != '\n' && !is_bidi_control(c) && !is_arabic(c) && !is_hebrew(c) && undrawable_char(c))
 }
 
 /// Whether `t` has Arabic or Hebrew that its craft-fonts face draws (so `draw` lays it out with
 /// [`draw_shaped`]).
 fn shaped_by_a_face(t: &AddedText) -> bool {
-    (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(is_arabic))
+    (pdfcraft_fonts::document_arabic_font().is_some() && t.text.chars().any(shaped_arabic))
         || (pdfcraft_fonts::document_hebrew_font(false).is_some() && t.text.chars().any(is_hebrew))
 }
 
@@ -251,7 +308,7 @@ pub(super) fn shaped_arabic(c: char) -> bool {
 }
 
 /// Direction marks, embeddings, overrides and isolates: they steer the order and are not drawn.
-fn is_bidi_control(c: char) -> bool {
+pub(super) fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -272,8 +329,8 @@ fn mirrored(c: char) -> char {
 }
 
 /// A line of a shaped-text item in drawing order (the Unicode bidirectional algorithm, UAX #9), and
-/// its width at the item's size. `rtl` is its paragraph's direction.
-pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec<Piece>, f64), EditError> {
+/// its width at the item's size. `rtl` and `inter` come from the whole paragraph.
+pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool, inter: bool) -> Result<(Vec<Piece>, f64), EditError> {
     // unicode-bidi indexes the first level of a line, so an empty one would panic.
     if line.is_empty() {
         return Ok((Vec::new(), 0.0));
@@ -292,7 +349,9 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
         let mut segments: Vec<(Option<ShapedScript>, String)> = Vec::new();
         for c in text.chars().filter(|c| !is_bidi_control(*c)) {
             let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(ShapedScript::Hebrew));
-            let script = if is_thai(c) {
+            let script = if inter && c == ' ' {
+                None
+            } else if is_thai(c) {
                 Some(ShapedScript::Thai)
             } else if is_hebrew(c) || (run_rtl && after_hebrew && !c.is_alphanumeric() && pdfcraft_fonts::hebrew_has(c)) {
                 Some(ShapedScript::Hebrew)
@@ -321,6 +380,13 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
                     }
                 };
                 Piece::Shaped(shaped)
+            } else if inter {
+                let face = pdfcraft_fonts::document_latin_fonts(t.bold)
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| EditError::Invalid("missing bundled Inter face".into()))?;
+                let run = source_shaping::shape_directional(face.bytes, &s.replace('\u{ad}', "-"), run_rtl).map_err(EditError::Invalid)?;
+                Piece::Inter(run)
             } else if run_rtl {
                 Piece::Latin(s.chars().rev().map(mirrored).collect())
             } else {
@@ -328,14 +394,21 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
             });
         }
     }
-    let width = pdfcraft_fonts::shaped_text::pieces_width(&pieces, t.size, t.char_spacing, |s, _| latin_width(t, s));
+    let width = pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Latin(s) => latin_width(t, s),
+            Piece::Shaped(clusters) => clusters.iter().map(|c| c.advance * t.size + t.char_spacing).sum(),
+            Piece::Inter(run) => inter_run_width(t, run),
+        })
+        .sum();
     Ok((pieces, width))
 }
 
 /// The width of `s` in a shaped-text item; the item's font's estimate if it can't be shaped (drawing
 /// then reports why).
 pub(crate) fn shaped_width(t: &AddedText, s: &str, rtl: bool) -> f64 {
-    shaped_layout(t, s, rtl).map(|(_, w)| w).unwrap_or_else(|_| latin_width(t, s))
+    shaped_layout(t, s, rtl, needs_inter_face(s)).map_or_else(|_| latin_width(t, s), |(_, w)| w)
 }
 
 pub(super) fn arabic_error(e: GlyphError, text: &str) -> EditError {
@@ -454,14 +527,17 @@ mod thai_wrap_tests {
     #[test]
     fn words_wrap_whole_and_only_an_overlong_word_is_split() {
         let words = || vec![vec![("ab".into(), 2.0), (" ".into(), 1.0)], vec![("cd".into(), 2.0)]];
-        assert_eq!(wrap_words(words(), 10.0), ["ab cd"]);
+        let rows = |words, width| wrap_words(words, width).into_iter().map(|(painted, _)| painted).collect::<Vec<_>>();
+        assert_eq!(rows(words(), 10.0), ["ab cd"]);
         // The space that ends a row hangs past it, and the next row doesn't begin with it.
-        assert_eq!(wrap_words(words(), 3.0), ["ab", "cd"]);
+        assert_eq!(rows(words(), 3.0), ["ab", "cd"]);
+        let logical: String = wrap_words(words(), 3.0).into_iter().map(|(_, logical)| logical).collect();
+        assert_eq!(logical, "ab cd");
         let long = vec![vec![("a".into(), 2.0), ("b".into(), 2.0), ("c".into(), 2.0)]];
-        assert_eq!(wrap_words(long, 3.0), ["a", "b", "c"]);
+        assert_eq!(rows(long, 3.0), ["a", "b", "c"]);
         // Spaces that open a paragraph stay, and a word too wide for the rest of their row is split.
         let opening = vec![vec![(" ".into(), 1.0)], vec![("a".into(), 2.0), ("b".into(), 2.0)]];
-        assert_eq!(wrap_words(opening, 3.0), [" a", "b"]);
-        assert_eq!(wrap_words(Vec::new(), 3.0), [""]);
+        assert_eq!(rows(opening, 3.0), [" a", "b"]);
+        assert_eq!(rows(Vec::new(), 3.0), [""]);
     }
 }
