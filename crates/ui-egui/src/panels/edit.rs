@@ -472,7 +472,20 @@ fn level_targets(app: &PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft_eng
         return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
     }
     if let Some(selection) = &session.image_selection {
-        return Some((selection.page, vec![ObjectTarget { kind: ObjectKind::Image, index: selection.index }]));
+        let page = selection.page;
+        // The picture controller counts every picture on the page; an added one is not an Image
+        // in the inventory, so restacking it takes its Added entry instead.
+        let doc = app.views.get(i).and_then(|view| app.session.get(view.id))?;
+        let objects = doc.editable_objects(page).ok()?;
+        if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index: selection.index }) {
+            return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index: selection.index }]));
+        }
+        let image = doc.page_images(page).get(selection.index)?;
+        let mut added = objects.iter().filter(|o| o.target.kind == ObjectKind::Added && o.rect == image.rect);
+        return match (added.next(), added.next()) {
+            (Some(object), None) => Some((page, vec![object.target])),
+            _ => None,
+        };
     }
     session
         .line_editor
