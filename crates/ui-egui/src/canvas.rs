@@ -1742,6 +1742,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
     let chosen = app.quick_tool;
+    let point_factor = app.scroll_speed.touchpad_gain();
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
     let allowed = doc.allows_annotation();
@@ -1977,6 +1978,17 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    let (touch_rect, touch_mode) = if unobstructed && !calc_order && !presenting {
+        let mode = if matches!(tool, QuickTool::Select | QuickTool::Hand) {
+            crate::touch::CanvasTouchMode::Scroll
+        } else {
+            crate::touch::CanvasTouchMode::Draw
+        };
+        (Some(rect), mode)
+    } else {
+        (None, crate::touch::CanvasTouchMode::Scroll)
+    };
+    crate::touch::set_canvas_target(ui.ctx(), touch_rect, touch_mode, point_factor);
     if let Some(outer) = ruler_outer {
         let pointer =
             if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };
