@@ -827,6 +827,14 @@ mod native {
                 }
             }
             if input.viewport_id == ViewportId::ROOT {
+                // A late OS close belongs to the window we already hid. Consume it before
+                // logic can defer it onto an incoming open. Leave the final process exit intact.
+                if self.root_hidden
+                    && self.root.managed_windows
+                    && let Some(root) = input.viewports.get_mut(&ViewportId::ROOT)
+                {
+                    root.events.retain(|event| !matches!(event, egui::ViewportEvent::Close));
+                }
                 if self.require_native {
                     let fullscreen = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.fullscreen == Some(true));
                     self.set_window_availability(!fullscreen && !self.root.screen_mode.is_full_screen() && WindowHost::of(ctx).opens_windows());
@@ -1404,6 +1412,48 @@ mod native {
             host.route_opens(&ctx);
             assert!(host.root.session.docs().len() > count);
             assert!(host.root.session.get(id).unwrap().dirty);
+        }
+
+        #[test]
+        fn a_portfolio_focuses_an_already_open_initial_attachment_only_once() {
+            for (managed, detached) in [(false, false), (true, false), (true, true)] {
+                let ctx = egui::Context::default();
+                let mut host = NativeWindows::new(app());
+                host.root.managed_windows = managed;
+                let parent = host.root.views[0].id;
+                let bytes = host.root.session.get(parent).unwrap().saved_bytes().as_ref().clone();
+                let name = "initial.pdf".to_string();
+                host.root
+                    .session
+                    .apply(parent, pdfcraft_engine::Edit::AddAttachment { name: name.clone(), bytes, description: None, mime: None })
+                    .unwrap();
+                host.root.attachment_action(&ctx, parent, 0, true);
+                host.route_opens(&ctx);
+                let (index, child) = host.root.active_ids().unwrap();
+                assert_eq!(host.root.views[index].from_attachment.as_ref().unwrap().0, parent);
+                if detached {
+                    assert!(host.root.request_detach_tab(host.root.views[index].view_key(), None));
+                    host.collect(&ctx);
+                    host.windows[0].focus_requested = false;
+                }
+
+                host.root.active = Some(0);
+                host.root.portfolio_initial = Some((parent, name));
+                host.root.present_portfolios(&ctx);
+                host.route_opens(&ctx);
+                if detached {
+                    assert!(host.windows[0].focus_requested);
+                    host.windows[0].focus_requested = false;
+                } else {
+                    assert_eq!(host.root.active_ids().unwrap().1, child);
+                }
+
+                host.root.active = Some(0);
+                host.root.present_portfolios(&ctx);
+                host.route_opens(&ctx);
+                assert_eq!(host.root.active_ids().unwrap().1, parent);
+                assert!(!host.windows.iter().any(|window| window.focus_requested));
+            }
         }
 
         #[test]

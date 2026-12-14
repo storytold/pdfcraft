@@ -180,26 +180,38 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
-    /// Compare saved defaults without serializing printer setups or comparing window-local page selections.
+    /// Label stock belongs to the current job. Keep the paper it replaced as the default.
+    pub(crate) fn saved_paper(&self) -> usize {
+        if self.handling == Handling::Label && self.paper == print::LABEL_PAPER { self.paper_before_label.unwrap_or(self.paper) } else { self.paper }
+    }
+
+    /// Driver media are local to each printer. Match the complete selection, since
+    /// drivers can use the same name for different sizes. Custom sizes follow the
+    /// receiving printer's list and can therefore have different indices.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn same_print_preferences(&self, other: &Self) -> bool {
-        self.custom_papers == other.custom_papers
-            && self.papers.get(self.paper) == other.papers.get(other.paper)
-            && self.paper.checked_sub(self.papers.len()) == other.paper.checked_sub(other.papers.len())
-            && self.paper_size() == other.paper_size()
-            && self.paper_overridden == other.paper_overridden
-            && self.setups == other.setups
-            && self.duplex == other.duplex
-            && self.collate == other.collate
-            && self.custom_scale == other.custom_scale
-            && self.size == other.size
-            && self.content == other.content
-            && self.binding == other.binding
-            // Compare the effective raster mode and the choices retained even when raster printing is off.
-            && self.raster() == other.raster()
-            && self.as_image == other.as_image
-            && self.grayscale == other.grayscale
-            && self.dpi == other.dpi
+    pub(crate) fn sync_paper(&mut self, other: &Self) {
+        if self.custom_papers != other.custom_papers {
+            self.custom_papers.clone_from(&other.custom_papers);
+        }
+        let selected = other.saved_paper();
+        let paper = if let Some(media) = other.papers.get(selected) {
+            if self.papers.get(self.saved_paper()) == Some(media) {
+                return;
+            }
+            self.papers.iter().position(|paper| paper == media).unwrap_or_else(|| {
+                self.papers.push(media.clone());
+                self.papers.len() - 1
+            })
+        } else if selected < other.paper_count() {
+            self.papers.len() + (selected - other.papers.len())
+        } else {
+            return;
+        };
+        if self.handling == Handling::Label && self.paper == print::LABEL_PAPER {
+            self.paper_before_label = Some(paper);
+        } else {
+            self.paper = paper;
+        }
     }
 
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
@@ -409,7 +421,7 @@ impl PrintDraft {
     pub fn remember_setup(&mut self) {
         let Some(printer) = self.printer.clone() else { return };
         // Label's stock is that job's; the printer keeps the paper Label replaced.
-        let paper = if self.handling == Handling::Label { self.paper_before_label.unwrap_or(self.paper) } else { self.paper };
+        let paper = self.saved_paper();
         // By name, so a custom paper is found again however the list changes.
         let setup = PrinterSetup {
             paper: self.paper_name_at(paper).to_string(),

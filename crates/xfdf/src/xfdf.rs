@@ -1122,18 +1122,22 @@ pub fn import_comments(
         fresh,
         offset.filter(|o| o.iter().all(|v| v.is_finite())),
         super::appearance::MAX_IMPORT_APPEARANCE_BYTES,
-        true,
+        ImportMode::CopyComments,
     )?;
     *doc = work;
     Ok(report)
 }
 
-pub(crate) fn import_xfdf(doc: &mut Document, text: &str) -> Result<Report, DataError> {
-    import_xfdf_with(doc, text, None, None, None, super::appearance::MAX_IMPORT_APPEARANCE_BYTES, false)
+pub(crate) fn import_xfdf(doc: &mut Document, text: &str, before_comments: &mut dyn FnMut(&mut Document)) -> Result<Report, DataError> {
+    import_xfdf_with(doc, text, None, None, None, super::appearance::MAX_IMPORT_APPEARANCE_BYTES, ImportMode::Merge(before_comments))
 }
 
-/// The import, with `appearance_budget` decoded bytes of appearance for all of its comments;
-/// `comments_only` leaves the file's field values out (comments placed as copies).
+pub(crate) enum ImportMode<'a> {
+    CopyComments,
+    Merge(&'a mut dyn FnMut(&mut Document)),
+}
+
+/// The import, with `appearance_budget` decoded bytes of appearance for all of its comments.
 pub(crate) fn import_xfdf_with(
     doc: &mut Document,
     text: &str,
@@ -1141,7 +1145,7 @@ pub(crate) fn import_xfdf_with(
     fresh: Option<&str>,
     offset: Option<[f64; 2]>,
     mut appearance_budget: usize,
-    comments_only: bool,
+    mut mode: ImportMode<'_>,
 ) -> Result<Report, DataError> {
     check_form_xml_depth(text)?;
     let root = parse_form_xml(text).map_err(|e| DataError::Malformed(e.to_string()))?;
@@ -1199,6 +1203,11 @@ pub(crate) fn import_xfdf_with(
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
             }
+            if report.comments == 0
+                && let ImportMode::Merge(before_comments) = &mut mode
+            {
+                before_comments(doc);
+            }
             let r = place(doc, page, d)?;
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
@@ -1235,7 +1244,7 @@ pub(crate) fn import_xfdf_with(
         }
     }
     // Comments placed as copies: the file's field values are not part of the paste.
-    if comments_only {
+    if matches!(mode, ImportMode::CopyComments) {
         return Ok(report);
     }
     // Fields.

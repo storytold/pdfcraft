@@ -105,8 +105,11 @@ impl PdfCraftApp {
         copy_fields!(current, other;
             engine, strategy, output_mode, auto_rotate, deskew, denoise, binarize, skip_text_files, skip_text_pages, force_ocr,
         );
-        if !self.print_draft.same_print_preferences(&source.print_draft) {
-            self.apply_print(&source.print_preferences());
-        }
+        let (current, other) = (&mut self.print_draft, &source.print_draft);
+        copy_fields!(current, other;
+            paper_overridden, duplex, collate, custom_scale, size, content, binding, as_image, grayscale, dpi,
+        );
+        update(&mut current.setups, &other.setups);
+        current.sync_paper(other);
     }
 }

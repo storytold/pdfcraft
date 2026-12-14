@@ -3716,8 +3716,8 @@ fn form_with_direct_attachment() -> Vec<u8> {
     let page = pdfcraft_annot::page_refs(&pdf).unwrap()[0];
     let page_object = pdf.get(page);
     let mut annots = pdf.resolve(page_object.as_dict().unwrap().get(b"Annots").unwrap()).as_array().unwrap().clone();
-    let note = Lexer::new(b"<< /Type /Annot /Subtype /Square /Rect [20 120 40 140] >>", 0).object().unwrap();
-    annots.push(note);
+    let note = Lexer::new(b"<< /Type /Annot /Subtype /Square /NM (review) /Rect [20 120 40 140] >>", 0).object().unwrap();
+    annots.push(Object::Ref(pdf.add(note)));
     annots.push(annotation);
     pdfcraft_annot::set_annots(&mut pdf, page, annots).unwrap();
     pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap()
@@ -3748,10 +3748,41 @@ fn filling_a_certified_form_preserves_direct_attachments_and_the_certification()
     assert_eq!(doc.attachment_index(&identity), Some(0));
     assert!(doc.info.attachments[0].object.is_none(), "filling the form did not rewrite the attachment");
 
+    // Field-only imports are form fills too, even though the same API accepts comments.
+    let xfdf = br#"<xfdf><fields><field name="name"><value>Ada</value></field></fields></xfdf>"#;
+    session.apply(id, Edit::ImportData { name: "values.xfdf".into(), bytes: Arc::new(xfdf.to_vec()) }).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    session.mark_saved(id, saved, None).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["Ada"]);
+    assert_eq!(doc.signatures[0].status, SignatureStatus::Valid);
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+    assert!(doc.info.attachments[0].object.is_none(), "importing field values left the attachment direct");
+
     // An explicitly requested comment deletion can shift another attachment's slot even
     // when the document was certified. This must not change its identity.
     let note = doc.info.annotations.iter().find(|annotation| annotation.subtype == "Square").unwrap();
     session.apply(id, Edit::DeleteAnnotation { page: note.page, index: note.index }).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
+}
+
+#[test]
+fn replacing_a_comment_on_import_keeps_the_shifted_attachment_identity() {
+    let mut session = Session::new();
+    let id = session.open("form.pdf", None, Arc::new(form_with_direct_attachment()), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    let original = doc.info.attachments[0].source.clone();
+    let xfdf = br#"<xfdf><fields><field name="name"><value>Ada</value></field></fields>
+        <annots><text page="0" name="review" rect="20,120,40,140"><contents>Updated</contents></text></annots></xfdf>"#;
+    session.apply(id, Edit::ImportData { name: "notes.xfdf".into(), bytes: Arc::new(xfdf.to_vec()) }).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["Ada"]);
+    assert_ne!(doc.info.attachments[0].source, original, "the replaced note moved behind the attachment");
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+    session.undo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
+    session.redo(id).unwrap();
     assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
 }
 

@@ -139,16 +139,10 @@ impl AttachmentIdentity {
 }
 
 pub(crate) type DirectAttachmentReferences = HashMap<AttachmentSource, (u32, u16)>;
+pub(crate) type DirectAttachmentSlots = std::collections::BTreeMap<usize, Vec<usize>>;
 
-/// Reserve one object per direct attachment annotation before an edit can move/delete it.
-/// Existing indirect annotations and their object identities are left alone.
-pub(crate) fn promote_direct_attachments(
-    cos: &mut pdfcraft_cos::Document,
-    attachments: &[Attachment],
-) -> Result<DirectAttachmentReferences, EditError> {
-    use pdfcraft_cos::Object;
-
-    let mut by_page = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+pub(crate) fn direct_attachment_slots(attachments: &[Attachment]) -> DirectAttachmentSlots {
+    let mut by_page = DirectAttachmentSlots::new();
     for attachment in attachments {
         if attachment.object.is_none()
             && let AttachmentSource::Annotation { page, index } = attachment.source
@@ -156,12 +150,20 @@ pub(crate) fn promote_direct_attachments(
             by_page.entry(page).or_default().push(index);
         }
     }
+    by_page
+}
+
+/// Reserve one object per direct attachment annotation before an edit can move/delete it.
+/// Existing indirect annotations and their object identities are left alone.
+pub(crate) fn promote_direct_attachments(
+    cos: &mut pdfcraft_cos::Document,
+    by_page: &DirectAttachmentSlots,
+) -> Result<DirectAttachmentReferences, EditError> {
+    use pdfcraft_cos::Object;
+
     let mut promoted = DirectAttachmentReferences::new();
-    if by_page.is_empty() {
-        return Ok(promoted);
-    }
     let pages = pdfcraft_annot::page_refs(cos).map_err(|e| EditError::Invalid(e.to_string()))?;
-    for (page, indices) in by_page {
+    for (&page, indices) in by_page {
         let reference = *pages.get(page).ok_or_else(|| EditError::Invalid("attachment page is missing".into()))?;
         let object = cos.get(reference);
         let mut annots = object
@@ -169,7 +171,7 @@ pub(crate) fn promote_direct_attachments(
             .and_then(|d| d.get(b"Annots"))
             .and_then(|a| cos.resolve(a).as_array().cloned())
             .ok_or_else(|| EditError::Invalid("attachment annotations are missing".into()))?;
-        for index in indices {
+        for &index in indices {
             let entry = annots.get_mut(index).ok_or_else(|| EditError::Invalid("attachment annotation is missing".into()))?;
             let reference = match entry {
                 Object::Dict(dict) => {

@@ -801,6 +801,8 @@ impl PdfCraftApp {
         let busy = self.modal_open() || self.picks_pending() || self.pending_opens.iter().any(|p| p.activate);
         #[cfg(target_arch = "wasm32")]
         let busy = self.modal_open();
+        // Consume the initial selection before routing. Focusing a live attachment
+        // (even in another window) never calls finish_attachment_tab.
         if !busy
             && let Some((doc, key)) = self.portfolio_initial.take()
             && self.active_ids().is_some_and(|(_, id)| id == doc)
@@ -1254,7 +1256,9 @@ impl PdfCraftApp {
                     request.group,
                     OpenPolicy { activate: request.activate, route: false, remote },
                 );
-                if outcome == OpenOutcome::Focused
+                if let OpenOutcome::Failed(reason) = outcome {
+                    self.notify(reason);
+                } else if outcome == OpenOutcome::Focused
                     && let Some(id) = self.tab_showing(&path).map(|index| self.views[index].id)
                 {
                     self.run_open_commands(ctx, id, commands);
@@ -1262,7 +1266,16 @@ impl PdfCraftApp {
                 return;
             }
         };
-        let Some(index) = self.views.iter().position(|view| view.id == doc) else { return };
+        let Some(index) = self.views.iter().position(|view| view.id == doc) else {
+            // An earlier request or a dialog can close this document while the
+            // queue waits. Do not send its command to the newly active tab.
+            if !request.commands.is_empty() {
+                self.notify_tr("The document was closed before all requested commands could run");
+            } else if request.activate {
+                self.notify_tr("The document was closed before it could be shown");
+            }
+            return;
+        };
         self.startup_superseded = true;
         if request.activate || !request.commands.is_empty() {
             self.active = Some(index);

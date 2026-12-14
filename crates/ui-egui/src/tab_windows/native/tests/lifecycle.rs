@@ -303,6 +303,84 @@ fn reload_clamps_both_twin_pages() {
 }
 
 #[test]
+fn a_delayed_close_of_the_hidden_host_does_not_close_an_incoming_document() {
+    use eframe::App as _;
+
+    let (dir, ctx, mut host, jobs) = host_with_detached_file();
+    host.root.window_close_requested = true;
+    host.root.run_close_path(&ctx);
+    host.finish_close_pass(&ctx);
+    assert!(host.root_hidden && host.root.views.is_empty());
+
+    host.root.open_path(&dir.path().join("a.pdf").to_string_lossy());
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut raw = egui::RawInput::default();
+    raw.viewports.get_mut(&ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+    host.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| host.logic(ctx, &mut frame));
+    assert!(!host.root.window_close_requested);
+    jobs.run_all();
+    let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| host.logic(ctx, &mut frame));
+    host.finish_close_pass(&ctx);
+    assert!(!host.root_hidden);
+    assert_eq!(host.root.views.len(), 1);
+    assert_eq!(host.windows.len(), 1);
+}
+
+#[test]
+fn equal_media_names_on_different_printers_do_not_change_the_selected_size() {
+    let (mut root, mut child) = (app(), app());
+    for (window, size) in [(&mut root, (200., 300.)), (&mut child, (400., 500.))] {
+        let draft = &mut window.print_draft;
+        draft.apply_printer_papers(vec![("Custom".into(), size)]);
+        draft.paper = draft.papers.len() - 1;
+    }
+    let chosen = root.print_draft.paper_size();
+    assert_ne!(chosen, child.print_draft.paper_size());
+    child.sync_window_preferences(&root);
+    root.sync_window_preferences(&child);
+    assert_eq!(child.print_draft.paper_size(), chosen);
+    assert_eq!(root.print_draft.paper_size(), chosen);
+}
+
+#[test]
+fn label_mode_restores_its_custom_paper_after_another_window_removes_a_size() {
+    use crate::print_paper::CustomPaper;
+    use crate::print_ui::Handling;
+
+    let (mut root, mut child) = (app(), app());
+    root.print_draft.custom_papers = ["Old", "Chosen", "Other"].map(|name| CustomPaper::new(name, 240., 360.).unwrap()).to_vec();
+    root.print_draft.paper = root.print_draft.papers.len() + 1;
+    child.sync_window_preferences(&root);
+    child.print_draft.set_handling(Handling::Label);
+    root.sync_window_preferences(&child);
+    assert_eq!(root.print_draft.paper_name(), "Chosen");
+    let stock = child.print_draft.paper;
+    root.print_draft.paper = root.print_draft.papers.len();
+    root.print_draft.remove_custom_paper();
+    root.print_draft.paper = root.print_draft.paper_index("Chosen").unwrap();
+    child.sync_window_preferences(&root);
+    assert_eq!(child.print_draft.paper, stock);
+    child.print_draft.set_handling(Handling::Size);
+    assert_eq!(child.print_draft.paper_name(), "Chosen");
+}
+
+#[test]
+fn a_routed_command_reports_when_an_earlier_request_closed_its_document() {
+    let (dir, ctx, mut host, _jobs) = host_with_detached_file();
+    let path = dir.path().join("b.pdf");
+    for command in ["file.close", "page.insert_blank"] {
+        assert_eq!(host.root.open_path_then(&ctx, &path.to_string_lossy(), Some(command)), crate::OpenOutcome::Focused);
+    }
+    host.route_opens(&ctx);
+    assert!(host.windows[0].app.views.is_empty());
+    assert!(!host.root.session.get(host.root.views[0].id).unwrap().dirty);
+    assert!(
+        host.root.posted_notices.contains(&craft::ui::notices::PostedNotice::new("The document was closed before all requested commands could run"))
+    );
+}
+
+#[test]
 fn a_dialog_blocking_a_new_open_reveals_the_hidden_root() {
     let (dir, ctx, mut host, jobs) = host_with_detached_file();
     host.root.open_preferences();
@@ -344,11 +422,9 @@ fn a_restarted_link_open_reserves_the_path_for_other_windows() {
     let path = path.to_string_lossy();
     assert!(host.root.window_open_paths.reserve(&path));
     let source = host.root.views[0].id;
-    host.root.open_remote_link(
-        source,
-        "pending.pdf".into(),
-        pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top },
-    );
+    host.root.open_remote_link(source, path.to_string(), pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top });
+    assert!(host.root.pending_remote_link.is_some());
+    host.root.resolve_pending_remote_link(true);
     assert!(host.root.pending_opens.is_empty());
     host.route_opens(&ctx);
     assert_eq!(host.root.pending_opens.len(), 1);
@@ -360,11 +436,17 @@ fn a_restarted_link_open_reserves_the_path_for_other_windows() {
 
 #[test]
 fn remote_link_reuses_open_document() {
-    let (_dir, ctx, mut host, jobs) = host_with_detached_file();
+    let (dir, ctx, mut host, jobs) = host_with_detached_file();
     let child = host.windows[0].app.views[0].id;
     host.root.session.apply(child, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     let source = host.root.views[0].id;
-    host.root.open_remote_link(source, "b.pdf".into(), pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top });
+    host.root.open_remote_link(
+        source,
+        dir.path().join("b.pdf").to_string_lossy().into_owned(),
+        pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top },
+    );
+    assert!(host.root.pending_remote_link.is_some());
+    host.root.resolve_pending_remote_link(true);
     host.route_opens(&ctx);
     jobs.run_all();
     host.root.poll_pending_opens(&ctx);

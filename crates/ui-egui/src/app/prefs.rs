@@ -164,12 +164,13 @@ impl PdfCraftApp {
 
     fn print_preferences(&self) -> settings::Print {
         let d = &self.print_draft;
-        let size = d.paper_size();
+        let paper = d.saved_paper();
+        let size = d.paper_size_at(paper);
         settings::Print {
             print_custom_papers: json_text(&d.custom_papers),
             // Canonical names survive changes to the order of PAPERS and do not depend on UI
             // language; a custom paper is stored by the name it was given.
-            print_paper: (d.paper < d.paper_count()).then(|| d.paper_name().to_string()),
+            print_paper: (paper < d.paper_count()).then(|| d.paper_name_at(paper)),
             print_paper_size: Some([size.0, size.1]),
             print_paper_overridden: Some(d.paper_overridden),
             print_printers: json_text(&crate::print_ui::setups_to_json(&d.setups)),

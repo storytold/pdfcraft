@@ -711,25 +711,6 @@ fn file_open_converts_an_office_document_on_the_worker() {
     }
 }
 
-fn synthetic_docx() -> Vec<u8> {
-    let mut writer = craft::zip::Writer::new();
-    {
-        for (name, body) in [
-            (
-                "[Content_Types].xml",
-                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
-            ),
-            (
-                "word/document.xml",
-                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Synthetic</w:t></w:r></w:p></w:body></w:document>",
-            ),
-        ] {
-            writer.add(name, body.as_bytes(), craft::zip::Compression::Deflated).expect("add zip entry");
-        }
-    }
-    writer.finish().expect("finish zip")
-}
-
 #[test]
 fn a_command_joining_a_background_open_edits_its_pdf_and_plain_restores_stay_backgrounded() {
     for (encrypted, join_prompt, command, restore_again) in [
@@ -802,7 +783,13 @@ fn a_remote_link_joins_an_encrypted_open_and_keeps_its_destination() {
     let other = app.active_ids().unwrap().1;
     app.active = Some(0);
     app.open_path_in_group(&target.to_string_lossy(), Some((group, crate::panes::Place::Main)));
-    app.open_remote_link(parent, "linked.pdf".into(), pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top });
+    app.open_remote_link(
+        parent,
+        target.to_string_lossy().into_owned(),
+        pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top },
+    );
+    assert!(app.pending_remote_link.is_some());
+    app.resolve_pending_remote_link(true);
     assert_eq!(app.pending_opens.len(), 1);
     rig.release();
     assert!(rig.password_dialog());
@@ -831,7 +818,9 @@ fn a_remote_link_still_checks_the_target_when_the_original_open_disappears() {
     app.managed_windows = true;
     // The path is reserved in another window, which cancels before the host routes this request.
     assert!(app.window_open_paths.reserve(&path.to_string_lossy()));
-    app.open_remote_link(parent, "folder.pdf".into(), pdfcraft_render::RemoteDestination::Default);
+    app.open_remote_link(parent, path.to_string_lossy().into_owned(), pdfcraft_render::RemoteDestination::Default);
+    assert!(app.pending_remote_link.is_some());
+    app.resolve_pending_remote_link(true);
     let request = app.window_open_requests.pop().unwrap();
     app.accept_window_open(&ctx, request);
     rig.release();
@@ -999,4 +988,23 @@ fn open_commands_wait_for_their_dialog_or_picker_before_closing_the_pdf() {
         assert!(rig.h.state().session.get(original).is_some(), "the other PDF remains open");
         assert!(rig.h.state().open_commands.is_empty());
     }
+}
+
+fn synthetic_docx() -> Vec<u8> {
+    let mut writer = craft::zip::Writer::new();
+    {
+        for (name, body) in [
+            (
+                "[Content_Types].xml",
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+            ),
+            (
+                "word/document.xml",
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Synthetic</w:t></w:r></w:p></w:body></w:document>",
+            ),
+        ] {
+            writer.add(name, body.as_bytes(), craft::zip::Compression::Deflated).expect("add zip entry");
+        }
+    }
+    writer.finish().expect("finish zip")
 }
