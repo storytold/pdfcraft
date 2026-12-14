@@ -535,6 +535,74 @@ fn room_tick_drives_the_page_room_and_its_commit_reaches_the_cabinet() {
     assert_eq!(cabinet.accepted().len(), 1, "the cabinet took the page room's base");
 }
 
+/// A page's cabinet is a `fetch`: it cannot answer inside the click, and the answer to the queued
+/// commit arrives when the room retries — as the publication the tick reports, not as a second
+/// commit receipt. File › Save must still finish there: the document goes clean, the notice names
+/// what the cabinet took, and no second base is sent (increment 1.41).
+#[test]
+fn a_page_rooms_save_finishes_when_its_cabinet_answers_on_the_retry() {
+    use pdfcraft_collab_adapter::{BridgeRoom, Cabinet, CabinetError, CommitRequest, Committed, PageReplica, RoomLoop, Seed};
+
+    /// The page's `fetch`: the first attempt starts the request and says "not yet", the retry
+    /// reads the answer, exactly as `SinkCabinet` over `FetchCabinet` does in the browser.
+    #[derive(Clone)]
+    struct Delayed {
+        cabinet: PageCabinet,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Cabinet for Delayed {
+        fn commit(&mut self, request: &CommitRequest) -> Result<Committed, CabinetError> {
+            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                return Err(CabinetError::InFlight);
+            }
+            self.cabinet.commit(request)
+        }
+    }
+
+    let cabinet = PageCabinet::default();
+    let delayed = Delayed { cabinet: cabinet.clone(), calls: Arc::default() };
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let dir = data_dir("page-room-retry");
+    let seed = Seed { bytes: bytes.clone(), etag: None, cabinet_version: None };
+    let room = RoomLoop::open(Box::new(delayed) as Box<dyn Cabinet>, "file-1", &dir, Some(seed)).expect("the page's room opens");
+    let replica = PageReplica::new(BridgeRoom::new(room), "file-1", "page").expect("the page's window binds");
+
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "page.pdf", None, bytes.clone()).unwrap();
+        app.views[0].attach_page_room(replica);
+        app
+    });
+    h.run_steps(1);
+    let ctx = h.ctx.clone();
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().apply_edit(&ctx, note_edit("from the page", "Ada")), "the page's room takes the window's edit");
+    assert!(frames_until(&mut h, |app| app.views[0].page_room().is_some_and(|room| room.version() == 1)), "the edit is the room's first version");
+
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace), "the page's Save is queued, not run in the click");
+    // The answer arrives on the room's retry cadence (5 s of the page's clock); the publication
+    // is the receipt, so the Save finishes instead of waiting for a commit receipt that never comes.
+    let started = std::time::Instant::now();
+    let mut saved = false;
+    while started.elapsed() < Duration::from_secs(20) {
+        h.run_steps(1);
+        if h.state().session.get(id).is_some_and(|document| !document.dirty) {
+            saved = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(saved, "the retry's publication marks the document saved");
+    assert_eq!(cabinet.accepted().len(), 1, "the cabinet took the page room's base once");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(
+        notice.contains("Committed page.pdf as version 1"),
+        "the person is told what the cabinet took, not only that the room published: {notice}"
+    );
+}
+
 // ── increment 1.35: the page's room rebuilt from its browser store ─────────
 
 /// A page that reloaded restores its room from the snapshot its browser store kept and hands it

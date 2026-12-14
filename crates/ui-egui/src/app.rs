@@ -1260,7 +1260,12 @@ impl PdfCraftApp {
                     answers.push((index, answer, base));
                 }
                 if let Some(answer) = room.take_published() {
-                    published.push(answer);
+                    // The room ran this publication by itself; a Save that queued the commit is
+                    // finished from it (increment 1.41), so the base travels with the answer.
+                    let base = matches!(answer, pdfcraft_collab_adapter::SaveAnswer::Committed(_))
+                        .then(|| pdfcraft_collab_adapter::Replica::base(room).ok())
+                        .flatten();
+                    published.push((index, answer, base));
                 }
                 refusals.extend(room.take_refusals());
             }
@@ -1313,9 +1318,15 @@ impl PdfCraftApp {
             self.finish_page_save(ctx, index, answer, base);
         }
         // A base the room published without being asked is a success worth telling; a refusal is
-        // already the conflict surface above and repeating it every retry would be noise.
-        for answer in published {
-            if let pdfcraft_collab_adapter::SaveAnswer::Committed(committed) = answer {
+        // already the conflict surface above and repeating it every retry would be noise. When a
+        // Save is waiting on that view the publication *is* its answer: a page's cabinet (`fetch`)
+        // cannot answer inside the click, so the receipt for the queued commit arrives on the
+        // retry as a publication, not as a second commit receipt — finishing the Save from it is
+        // what clears the document (increment 1.41).
+        for (index, answer, base) in published {
+            if matches!(&answer, pdfcraft_collab_adapter::SaveAnswer::Committed(_)) && self.page_saves.iter().any(|save| save.view == index) {
+                self.finish_page_save(ctx, index, answer, base);
+            } else if let pdfcraft_collab_adapter::SaveAnswer::Committed(committed) = answer {
                 self.notify(format!("Published the room as version {}", committed.version));
             }
         }
