@@ -7245,3 +7245,26 @@ the lease outlasts a hidden tab's coalesced timers, so a closed tab's room passe
 a browser without session storage gives a token per page load, and a duplicated tab shares it.
 Drift `origin/main` is 0 behind on this head; the `83724dbd` pin and `.github` are untouched.
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Drift `origin/main` `9be3134aa` merged (2026-12-14)
+
+`origin/main` moved 15 commits ahead of the truth head `b64e29bdc` (14 files, +357/−25): the
+redaction sanitizer's path handling (`crates/redact/src/sanitize.rs`, `image.rs`, their tests and
+`tests/limits.rs`), the signature validator's PDF structure checks (`crates/sign/src/pdf/{types,
+validate}.rs`, `tests/it/pdf.rs`), the form-calculation and globals work in `crates/js`, the
+automation path table (`crates/automation/src/paths.rs`), two engine test expectations and
+`docs/acroform-script-workflows.md`. None of it touches the adapter, the daemon, `ui-egui` or the
+pin, so the merge is mechanical: `git merge-tree` returned rc 0 and the merge commit `eeabf6547`
+took every file verbatim. `.github` (still the fork base), the `craft-live` pin `83724dbd` and
+`Cargo.lock` are unchanged by it. The upstream-ready branch carries the same merge as `e52a2853c`,
+0 behind `origin/main`.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`): fmt and
+`metadata --locked` clean; `cargo test -p pdfcraft-redact -p pdfcraft-sign -p pdfcraft-js
+-p pdfcraft-automation` green (sign's `it` 166 passed among them, the merge's own tests included);
+clippy on those four crates `--all-targets --no-deps -D warnings` clean; adapter 138/138;
+`cargo xtask layers` 41 crates, no violations. The known LibreOffice `open_worker` env
+red is not part of this gate.
+
+This pass measured drift only; the pin still drops to the `craft-libs#8139`/`#8201` merge commit
+when they land (both OPEN).
