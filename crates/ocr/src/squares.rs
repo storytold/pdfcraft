@@ -270,10 +270,13 @@ impl Square {
         x >= self.x0 + rim && x + rim < self.x1 && y >= self.y0 + rim && y + rim < self.y1
     }
 
-    /// Whether (`x`, `y`) is in the square or within its ragged margin: the run on the next
-    /// row of a stroke is the same square, a pixel longer or shorter.
-    fn contains_about(&self, x: usize, y: usize) -> bool {
-        (self.x0.saturating_sub(RAGGED)..self.x1 + RAGGED).contains(&x) && (self.y0.saturating_sub(RAGGED)..self.y1 + RAGGED).contains(&y)
+    /// Whether more than half of the run `x0..x1` on row `y` lies in the square or its ragged
+    /// margin: the run on the next row of a stroke is the same square, a pixel longer or
+    /// shorter, or a few columns longer where a thick top's corner spreads; a run that only
+    /// touches the margin is a neighbour's.
+    fn holds_most_of(&self, x0: usize, x1: usize, y: usize) -> bool {
+        let (left, right) = (x0.max(self.x0.saturating_sub(RAGGED)), x1.min(self.x1 + RAGGED));
+        (self.y0.saturating_sub(RAGGED)..self.y1 + RAGGED).contains(&y) && right.saturating_sub(left) * 2 > x1 - x0
     }
 }
 
@@ -448,9 +451,15 @@ impl Page<'_> {
     /// rim. Along the right side, over every row between the top and bottom strokes (along the
     /// bottom, every column between the left and right sides), ink runs inward from the
     /// rim's inner edge to the same depth to within [`RAGGED`], the [`RAGGED`] rows at each
-    /// end allowed thinner but not bare, a ragged corner, and the rows beyond them at the far end allowed deeper
+    /// end allowed thinner but not bare, a ragged corner, and never deeper than the band by
+    /// more than [`RAGGED`]; the rows at the far end, those and the next, are allowed deeper
     /// where this side's shadow runs into the other's, over no more than that side's own
-    /// depth; the side is solid at both corners, with ink in its outer [`RAGGED`] + 1 columns
+    /// depth. The band's first rows sit in the other stroke's rim (under the top stroke for
+    /// the right band, against the left side for the bottom), and a scan's fillet there
+    /// deeper than the band plus the margin fails the band and keeps the box, where a bound
+    /// on the start rows is what tells a glyph's stem from a ragged corner: a trade-off,
+    /// measured as absent on Wilboc85's scan (its seven shadowed boxes still go), the kit,
+    /// the #9560 pages, the SD2 sample and the shop sweep. The side is solid at both corners, with ink in its outer [`RAGGED`] + 1 columns
     /// on every row of the top stroke and of the bottom stroke; and none of the band lies on
     /// a diagonal stroke. A glyph's stem against a side is deeper on the rows where its bars,
     /// bowl or flag leave it, a stem shorter than the side is missing from the rows under the
@@ -548,11 +557,14 @@ impl Page<'_> {
                     x += 1;
                 }
                 let len = x - start;
-                // A run already inside a found square (the stroke's lower rows, the bottom
-                // stroke), both its ends in the same square's padded box, is skipped: a run
-                // that starts in one and goes on past it is a neighbour's top (CodeRabbit on
-                // #9805, two frames three columns apart, the second's top two rows reaching
-                // into the first's margin). The squares are found top to bottom and each is at most
+                // A run that lies mostly inside a found square's padded box (the stroke's
+                // lower rows, the bottom stroke, a thick top's row overshooting the corner by
+                // a few columns) is one of that square's own rows and is skipped; a run that
+                // only touches the margin is a neighbour's top and is tried (CodeRabbit on
+                // #9805, two frames three columns apart, the second's top rows reaching into
+                // the first's margin). A test on the run's two ends alone let a row that
+                // overshot the corner by more than the margin find the same box again, three
+                // columns wider. The squares are found top to bottom and each is at most
                 // `max_side` tall, so only the last few can reach this row: the scan back
                 // stops at the first whose bottom lies above it (CodeRabbit on #9805: a page
                 // of thousands of boxes made the scan quadratic). The walk up a thick top
@@ -561,7 +573,7 @@ impl Page<'_> {
                 let reaches = |s: &Square| s.y0 + limits.max_side + limits.max_thick + 2 * RAGGED + 1 > y;
                 if len < limits.min_side
                     || len > limits.max_side
-                    || found.iter().rev().take_while(|s| reaches(s)).any(|s| s.contains_about(start, y) && s.contains_about(x - 1, y))
+                    || found.iter().rev().take_while(|s| reaches(s)).any(|s| s.holds_most_of(start, x, y))
                 {
                     continue;
                 }
@@ -1231,10 +1243,11 @@ mod tests {
     }
 
     /// A bold L in a tight frame, its stem flush with the left side and its bar flush with the
-    /// bottom, both a pixel deeper than the rim: the bottom's band is deep over the stem's
-    /// five columns, one more than the ragged rows at the band's start may be, and deeper there
-    /// than the band's depth plus the ragged margin, so the band is not uniform, the bar is deep
-    /// ink and the square is kept, as it was at 46bc21b21. With a corner exception at both ends
+    /// bottom, both a pixel deeper than the rim: the bottom's band begins past the left
+    /// stroke, at x = 22, so it is deep over three of the stem's five columns (22, 23, 24),
+    /// one more than the two ragged start columns may be, and deeper there than the band's
+    /// depth plus the ragged margin, so the band is not uniform, the bar is deep ink and the
+    /// square is kept, as it was at 46bc21b21. With a corner exception at both ends
     /// of a band, the stem's columns excused the bar's band and the bar's rows the stem's, and
     /// the glyph went with the frame; a stem as wide as the rim is the case below.
     #[test]
@@ -1296,9 +1309,12 @@ mod tests {
     /// bar flush with the bottom: the bottom's band is deep on its first two columns only,
     /// the stem's, which the allowance for a band's ragged end rows covered at any depth, so
     /// the band passed as the bottom's shadow, the bar's deep row was taken out with it, and
-    /// the box went with the letter (eliets2 and CodeRabbit on #9805). An end row may be
-    /// thinner than the band, not deeper than it by more than the ragged margin, so the stem's
-    /// columns fail the band, the bar is deep ink and the square is kept.
+    /// the box went with the letter (eliets2 and CodeRabbit on #9805). A row at the band's
+    /// start may be thinner than the band, not deeper than it by more than the ragged margin,
+    /// so the stem's columns fail the band, the bar is deep ink and the square is kept. The
+    /// far end still takes the other side's shadow at any depth, so the mirrored L, its stem
+    /// flush with the right side and its bar flush with the bottom, goes with the frame: the
+    /// accepted exposure, the shadowed box's own shape.
     #[test]
     fn a_bold_l_with_a_rim_wide_stem_is_kept() {
         let mut img = page(100, 100, 255);
@@ -1309,10 +1325,11 @@ mod tests {
     }
 
     /// Two 20 px frames three columns apart beside 12 px words, the second's top two rows
-    /// reaching two columns into the first's margin: the second's top runs start inside the
-    /// first square's padded box and were skipped as the first's own lower rows, so only one
-    /// frame was found (CodeRabbit on #9805). A run is the stroke's lower row only when both
-    /// its ends lie in the same square; this one goes on past it and is a neighbour's top.
+    /// reaching two columns past the first frame, one of them in its margin: the second's top
+    /// runs start inside the first square's padded box and were skipped as the first's own
+    /// lower rows, so only one frame was found (CodeRabbit on #9805). A run is a square's own
+    /// row only when most of it lies in the square; this one overlaps by one column of 22 and
+    /// is a neighbour's top.
     #[test]
     fn a_frame_whose_top_reaches_into_a_neighbours_margin_is_found_too() {
         let word = 12.0;
@@ -1323,6 +1340,35 @@ mod tests {
         let e = erase_squares(&img.0, 100, 60, 1, word).expect("both frames are checkboxes");
         assert_eq!(e.squares.len(), 2, "{:?}", e.squares);
         assert_eq!(ink_in(&(e.pixels, 100, 60), 10, 10, 70, 50), 0, "both frames and the overlap");
+    }
+
+    /// The tapered-top fixture with a 3 px right side and the top stroke's last row running
+    /// three columns past it, to x = 52: the box is found from the row above as before, and
+    /// that row's run, which ends one column outside the square's padded box, is one of its
+    /// own stroke rows, since 32 of its 33 columns lie inside, and is skipped. A test on the
+    /// run's two ends alone tried it again, walked up to the same top, took the run's end for
+    /// the right edge where the rows between the strokes showed no ink out there, and pushed
+    /// the same box a second time, three columns wider (the blind review of #9805's round
+    /// two). Two things hid that on the fixture as drawn: the 5 px right side put a column
+    /// of deep ink inside the wider box's rim, which the glyph test rejected, and the label
+    /// at letter spacing fell within the wider box's clearance; a side thinner than that rim
+    /// allows and a label further off, or none, let it through.
+    #[test]
+    fn a_thick_tops_row_overshooting_the_square_is_not_a_second_square() {
+        let mut img = page(200, 100, 255);
+        fill(&mut img, 20, 30, 2, 30, 0);
+        fill(&mut img, 20, 58, 30, 2, 0);
+        fill(&mut img, 47, 30, 3, 30, 0);
+        for (k, start) in [24u32, 23, 22, 21].into_iter().enumerate() {
+            fill(&mut img, start, 30 + k as u32, 51 - start, 1, 0);
+        }
+        fill(&mut img, 20, 34, 33, 1, 0);
+        fill(&mut img, 66, 32, 4, 26, 0);
+        let e = erase_squares(&img.0, 200, 100, 1, WORD).expect("the shadowed box is a checkbox");
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 50, y1: 60, thick: 5 }], "{:?}", e.squares);
+        let out = (e.pixels, 200, 100);
+        assert_eq!(ink_in(&out, 10, 20, 60, 70), 0, "the box and the overshooting row");
+        assert_eq!(ink_in(&out, 60, 20, 80, 70), 104, "the label's stem");
     }
 
     /// A tick drawn well out of the square, from inside the frame across its corner and on
