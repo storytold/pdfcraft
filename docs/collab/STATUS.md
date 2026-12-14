@@ -7371,3 +7371,28 @@ warnings` clean; adapter 138/138; `cargo xtask layers` 41 crates, no violations.
 LibreOffice `open_worker` lib-env red is not part of this gate.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Drift `origin/main` `3dcab106c` merged (2026-12-14)
+
+`origin/main` moved 56 commits ahead of the truth head `ba6627dd2` (22 files, +447/−112):
+edit-text rewrite/regions (`crates/edit/src/text/rewrite.rs`, `text_regions/styled.rs`,
+`tests.rs`), form authoring edit/join (`crates/forms/src/author/edit.rs`, `join.rs`,
+`tests.rs`), tab chrome and home (`crates/ui-egui/src/chrome.rs`, `chrome/doc_tabs.rs`,
+`home.rs`), localizations (`i18n.rs`, `i18n/tests.rs`, new `tests/it/macos_localizations.rs`),
+tests support/recent/signing/ui, `docs/localization.md`, `ROADMAP.md`, `docs/roadmap.md`,
+`packaging/macos/Info.plist.in` and `parity/acrobat-features.toml`. `git merge-tree` returned
+rc 0; only `crates/ui-egui/tests/it/main.rs` auto-merged, so the merge commit `a3c31ec68` took
+all files verbatim. `.github` (still the fork base), the `craft-live` pin `83724dbd` and
+`Cargo.lock` are unchanged by it. The upstream-ready branch `feat/collab-adapter-projection`
+carries the same merge as `80e7973e6`, 0 behind `origin/main`.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`):
+fmt and `metadata --locked` clean; `cargo test -p pdfcraft-edit -p pdfcraft-forms` green
+(edit 759+107, forms 369+1, the merge's own cases included); clippy on those two crates
+`--all-targets --no-deps -D warnings` clean; ui-egui `it` 1763/1763 (9 ignored,
+`--features collab`) and clippy ui-egui `--features collab --all-targets --no-deps -D
+warnings` clean; adapter 138/138; `cargo xtask layers` 41 crates, no violations. The ui-egui
+lib run is 506/507 — the only red is the known LibreOffice `open_worker` host-env test
+(`pdfcraft-host-gate-env-20261211`), not this merge.
+
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
