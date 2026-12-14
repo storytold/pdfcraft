@@ -762,6 +762,12 @@ impl DocView {
         self.pane.key
     }
 
+    /// The document pane's viewport from its last draw.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn document_viewport(&self) -> Rect {
+        self.viewport
+    }
+
     /// Where this tab shows: the main pane or split view's second pane.
     pub fn place(&self) -> crate::panes::Place {
         self.pane.place
