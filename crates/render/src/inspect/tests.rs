@@ -1523,6 +1523,39 @@ fn embedded_file_keys_sharing_a_long_string_keep_it_within_a_budget() {
     assert!(kept <= MAX_LINK_ATTACHMENT_TEXT_BYTES + generic, "{kept} bytes kept");
 }
 
+#[test]
+fn attachment_lookup_checks_uniqueness_across_the_listing_budget() {
+    // Synthetic name tree of distinct direct strings. The keys alone fill the entire
+    // listing allowance, without counting the node or any of its name/value pairs.
+    const KEY_BYTES: usize = 16 << 10;
+    let doc = Document::with_version("1.7");
+    let mut names = Vec::new();
+    for i in 0..MAX_LINK_ATTACHMENT_TEXT_BYTES / KEY_BYTES {
+        let name = format!("{i:0KEY_BYTES$}");
+        names.push(Object::string_literal(name));
+        names.push(Object::Reference((i as u32 + 1, 0)));
+    }
+    let mut tree = Dictionary::new();
+    tree.set("Names", names);
+    let (first, second) = {
+        let inspector = Inspector::new(&doc);
+        let mut budget = MAX_LINK_ATTACHMENT_TEXT_BYTES;
+        let listed = inspector.name_tree(&tree, &mut HashSet::new(), 0, &mut budget);
+        let (key, spec) = listed.first().unwrap();
+        assert_eq!(inspector.unique_attachment(&tree, key).unwrap(), Some(*spec));
+        (key.clone(), listed[1].0.clone())
+    };
+
+    // Even an unlisted pair can make a listed name ambiguous.
+    let mut later = Dictionary::new();
+    later.set("Names", vec![Object::string_literal(first.as_bytes()), Object::Reference((1, 0))]);
+    let mut parent = Dictionary::new();
+    parent.set("Kids", vec![Object::Dictionary(tree), Object::Dictionary(later)]);
+    let inspector = Inspector::new(&doc);
+    assert!(inspector.unique_attachment(&parent, &first).is_err());
+    assert_eq!(inspector.unique_attachment(&parent, &second).unwrap(), Some(&Object::Reference((2, 0))));
+}
+
 /// An embedded file the listing keeps is extracted, though earlier keys the listing could not
 /// keep would fill a fresh key budget before it.
 #[test]

@@ -505,7 +505,10 @@ impl PdfCraftApp {
         }
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
-        self.save_flow.written(&mut self.watch, id, dest);
+        {
+            self.save_flow.written(&mut self.watch, id, dest);
+            self.watch_changes.retain(|change| change.key != id);
+        }
         if !self.finish_save(ctx, id, bytes, Some(dest_text)) {
             return false;
         }
