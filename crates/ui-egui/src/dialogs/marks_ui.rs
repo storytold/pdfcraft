@@ -10,9 +10,11 @@ use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
-use craft::ui::contract::Show;
+use craft::ui::choice::Segmented;
+use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, PagerStep, PagerUnit, PanePager, Param, ParamDialog, ParamKind, ParamResult, PreviewState,
     SharedOverlay,
@@ -31,6 +33,9 @@ use crate::PdfCraftApp;
 
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
+
+pub(crate) const WATERMARK_DIALOG_KEY: &str = "marks.watermark";
+pub(crate) const WATERMARK_TEXT_KEY: &str = "wm.text";
 
 /// The preview page's longer side, in points.
 const PREVIEW_SIDE: f32 = 190.0;
@@ -438,7 +443,7 @@ const BOX_NAMES: [&str; 6] =
 fn dialog_key(kind: MarkKind) -> &'static str {
     match kind {
         MarkKind::HeaderFooter => "marks.header_footer",
-        MarkKind::Watermark => "marks.watermark",
+        MarkKind::Watermark => WATERMARK_DIALOG_KEY,
         MarkKind::Background => "marks.background",
         MarkKind::PrinterMarks => "marks.printer_marks",
     }
@@ -604,7 +609,7 @@ fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFiel
             f.set("file.page", FieldValue::Int(d.file_page as i64));
             if kind == MarkKind::Watermark {
                 f.set("file.scale", FieldValue::Number(d.wm.scale * 100.0));
-                f.set("wm.text", FieldValue::Text(d.wm.text.clone()));
+                f.set(WATERMARK_TEXT_KEY, FieldValue::Text(d.wm.text.clone()));
                 f.set("wm.fit", FieldValue::Bool(d.fit));
                 f.set("wm.size", FieldValue::Number(if d.wm.font_size == 0.0 { 72.0 } else { d.wm.font_size }));
                 f.set("marks.wm.colour", colour_value(d.wm.color));
@@ -679,7 +684,7 @@ fn read_fields(d: &mut MarksDraft, f: &DialogFields, kind: MarkKind, m: &MarginU
             let scale = f.number("file.scale").map(|p| p / 100.0);
             if kind == MarkKind::Watermark {
                 d.wm.scale = scale.unwrap_or(d.wm.scale);
-                if let Some(text) = f.text("wm.text") {
+                if let Some(text) = f.text(WATERMARK_TEXT_KEY) {
                     text.clone_into(&mut d.wm.text);
                 }
                 d.fit = f.bool("wm.fit").unwrap_or(d.fit);
@@ -755,6 +760,24 @@ fn percent(key: &str, label: &'static str, default: f64) -> Param {
     Param::new(key, label, ParamKind::range(0.0, 100.0, default, Default::default())).decimals(1).unit(UnitKind::Percent).short_slider()
 }
 
+/// Common watermark directions, backed by the same angle as the dial and numeric input.
+fn rotation_presets() -> Param {
+    let name = tl!("Rotation presets").to_string();
+    Param::custom("wm.rotation_presets", name.clone(), move |ui, fields, _| {
+        let presets = [(-45, tl!("-45°")), (0, tl!("None")), (45, tl!("45°"))];
+        let angle = fields.number("wm.rotation");
+        let current = presets.iter().map(|&(degrees, _)| degrees).find(|&degrees| angle == Some(f64::from(degrees)));
+        let entries = presets.map(|(degrees, label)| Entry::new(Some(degrees), label));
+        let shown = Segmented::new(name.clone(), Bind::given(current), &entries).show(ui);
+        if let Some(Some(degrees)) = shown.value() {
+            fields.set("wm.rotation", FieldValue::Number(f64::from(*degrees)));
+        }
+        shown.response
+    })
+    .companions(["wm.rotation"])
+    .beside_previous()
+}
+
 /// The six text boxes of Header & Footer: the box with focus is kept under `hf.focused`, which
 /// Insert Page Number and Insert Date type into.
 fn boxes_row() -> Param {
@@ -773,7 +796,12 @@ fn boxes_row() -> Param {
                         let mut text = before.clone();
                         let r = ui
                             .push_id(("hf-box", k), |ui| {
-                                TextField::new(tl!(name), craft::ui::contract::Bind::bound(&mut text)).lines(2).show(ui).response
+                                let label = tl!(name);
+                                ui.vertical(|ui| {
+                                    Text::new(label).show(ui);
+                                    TextField::new(label, craft::ui::contract::Bind::bound(&mut text)).lines(2).show(ui).response
+                                })
+                                .inner
                             })
                             .inner;
                         // The field's focus stop is the component: egui's focus sits on its text part.
@@ -846,11 +874,36 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             let source = [("text".to_string(), tl!("Text").to_string()), ("file".to_string(), tl!("File").to_string())];
             rows.push(Param::new("source", tl!("Source"), ParamKind::radio(source.map(|(i, l)| (i, l.into())).to_vec(), Some("text".into()))));
             file_rows(&mut rows);
-            rows.push(Param::new("wm.text", tl!("Text"), ParamKind::text("")).multiline(2).hint("CONFIDENTIAL").enabled_when("source", "text"));
+            let label = tl!("Text");
+            rows.push(
+                Param::custom(WATERMARK_TEXT_KEY, label, move |ui, fields, _| {
+                    let text = fields.text(WATERMARK_TEXT_KEY).unwrap_or_default().to_owned();
+                    // The caption stands beside the field, as every other row's does: a custom row's own
+                    // caption would head it, so the row spans the form and names itself.
+                    let field = Row::new().show(ui, |ui, _| {
+                        Text::new(label).show(ui);
+                        // Scroll the text within the field so it cannot push other rows out of view.
+                        TextField::new(label, craft::ui::contract::Bind::given(text.clone()))
+                            .id_salt("text")
+                            .lines(2)
+                            .max_lines(2)
+                            .placeholder("CONFIDENTIAL")
+                            .show(ui)
+                    });
+                    if let Some(text) = field.inner.as_ref().and_then(|shown| shown.value()) {
+                        fields.set(WATERMARK_TEXT_KEY, FieldValue::Text(text.clone()));
+                    }
+                    field.inner.map_or(field.output, |shown| shown.response)
+                })
+                .full_width()
+                .opens_with(FieldValue::Text(String::new()))
+                .enabled_when("source", "text"),
+            );
             rows.push(Param::new("wm.fit", tl!("Fit to page"), ParamKind::bool(true)).enabled_when("source", "text"));
             rows.push(Param::number("wm.size", tl!("Size"), 72.0, 1.0, 0).bounds(Some(6.0), Some(300.0)).enabled_when("wm.fit", false));
             rows.push(Param::new("marks.wm.colour", tl!("Colour"), ParamKind::color(None)));
             rows.push(Param::new("wm.rotation", tl!("Rotation"), ParamKind::angle(0.0)));
+            rows.push(rotation_presets());
             rows.push(percent("wm.opacity", tl!("Opacity"), 100.0));
             let place =
                 [("behind".to_string(), tl!("Appear behind page").to_string()), ("above".to_string(), tl!("Appear on top of page").to_string())];
