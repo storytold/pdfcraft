@@ -1263,7 +1263,7 @@ impl Walk<'_> {
     /// Follows `op`; for a text-showing operator that shows at least one glyph, its glyphs grouped
     /// into runs by owner.
     fn step(&mut self, op: &Op) -> Option<Vec<Run>> {
-        if self.unsaved > 0 && matches!(op.op.as_slice(), b"cm" | b"gs" | b"Tf" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"\"") {
+        if self.unsaved > 0 && matches!(op.op.as_slice(), b"cm" | b"gs" | b"Tf" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"TD" | b"Ts" | b"Tr" | b"\"") {
             self.astray = true;
         }
         let s = &mut self.state;
@@ -2578,6 +2578,26 @@ mod tests {
         // A change past the saved states that its own `Q` doesn't undo: where the link's text is
         // shown is unknown.
         refused(&format!("{font} {deep} q 2 0 0 2 0 0 cm Q BT 20 300 Td ([5]) Tj ET {up}"), "where it lies against the page's links is unknown");
+    }
+
+    #[test]
+    fn leading_changed_past_saved_states_refuses_text_on_the_next_line() {
+        let deep = "q ".repeat(super::MAX_SAVED);
+        let up = "Q ".repeat(super::MAX_SAVED);
+        // TD changes leading inside an unsaved state. Its Q cannot restore that leading, so
+        // T* would put the link's text on a different line from the renderer.
+        let content = format!("BT /F1 10 Tf 12 TL ET {deep} q BT 0 -30 TD ET Q BT 20 312 Td T* ([5]) Tj ET {up}");
+        let mut doc = page(&content, &[&link(&over(0, 3))]);
+        let before = doc.clone();
+        match autotag_text(&mut doc) {
+            Err(AutoTagError::Unsupported { page, reason }) => {
+                assert_eq!(page, 1);
+                assert!(reason.contains("where it lies against the page's links is unknown"), "{reason}");
+            }
+            other => panic!("expected refusal after unsaved TD: {other:?}"),
+        }
+        assert_eq!(doc.get(ObjRef::new(3, 0)), before.get(ObjRef::new(3, 0)));
+        assert!(tags(&doc).is_empty());
     }
 
     /// A long chain of clip paths (two rectangles each, so not one rectangle) is freed one at a
