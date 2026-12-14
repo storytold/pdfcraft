@@ -1968,6 +1968,64 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
     Some(out)
 }
 
+/// Whether two text states are equal where the runs were shown, not where their operators sit in
+/// the stream.
+fn same_state(a: &TextState, b: &TextState) -> bool {
+    let placed = |state: &TextState| {
+        let mut state = state.clone();
+        for op in state.fill.iter_mut().chain(state.stroke.iter_mut()) {
+            op.span = Default::default();
+        }
+        state
+    };
+    placed(a) == placed(b)
+}
+
+/// Two source runs drawn alike: one resource at one size, in one text and graphics state, colour and
+/// orientation. Only their position differs, which the layout replaces.
+fn same_drawing(a: &TextLine, b: &TextLine) -> bool {
+    let linear = |line: &TextLine| Matrix(line.origin.tm).then(&Matrix(line.origin.ctm)).0;
+    let (la, lb) = (linear(a), linear(b));
+    a.font == b.font
+        && a.base_font == b.base_font
+        && a.size == b.size
+        && a.bold == b.bold
+        && a.italic == b.italic
+        && a.color == b.color
+        && a.origin.k == b.origin.k
+        && same_state(&a.origin.state, &b.origin.state)
+        && a.paint == b.paint
+        && la[..4].iter().zip(&lb[..4]).all(|(x, y)| (x - y).abs() <= 1e-9)
+}
+
+/// Contextual text split only by a soft wrap or by joining source rows is one run: Thai and other
+/// shaped scripts can't be shaped in pieces, and the run takes one font choice. Never across a row
+/// break (it always starts a new output row). Runs that differ in any drawing property stay apart,
+/// and `validate_contextual_rows` still refuses a row mixing them.
+fn coalesce_contextual_sources(
+    lines: &[TextLine],
+    draft: &str,
+    sources: Vec<(std::ops::Range<usize>, usize)>,
+) -> Vec<(std::ops::Range<usize>, usize)> {
+    let required = pdfcraft_fonts::source_shaping::required;
+    let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::with_capacity(sources.len());
+    for (range, source) in sources {
+        if let Some((last, kept)) = out.last_mut()
+            && last.end == range.start
+            && !draft.get(last.clone()).is_some_and(|text| text.ends_with(row_break))
+            && !draft.get(range.clone()).is_some_and(|text| text.starts_with(row_break))
+            && draft.get(last.clone()).is_some_and(required)
+            && draft.get(range.clone()).is_some_and(required)
+            && (*kept == source || lines.get(*kept).zip(lines.get(source)).is_some_and(|(a, b)| same_drawing(a, b)))
+        {
+            last.end = range.end;
+            continue;
+        }
+        out.push((range, source));
+    }
+    out
+}
+
 /// The source run each part of the draft is styled from: the ones given, which must cover the draft
 /// in order, on character boundaries, from the block's runs, or else the edit's own.
 fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
@@ -2013,7 +2071,7 @@ pub(crate) fn rewrite_styled_block(
     }
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
-    let sources = draft_sources(block, draft, style)?;
+    let sources = coalesce_contextual_sources(lines, draft, draft_sources(block, draft, style)?);
     let styled = apply_range_styles(first, lines, sources, &ranges, style);
     let lines = styled.lines.as_slice();
     let styled_spans = styled.spans;
