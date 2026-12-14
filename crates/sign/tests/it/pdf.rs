@@ -965,6 +965,33 @@ fn a_document_timestamp_covers_the_file_and_validates() {
 }
 
 #[test]
+fn a_timestamp_request_answered_outside_the_app_attaches_and_validates() {
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 11, day: 30, hour: 12, minute: 0, second: 0 } };
+    let doc = open(&fixture());
+    let request = pdfcraft_sign::document_timestamp_request(&doc).unwrap();
+    // The reply comes back later, to a document opened again: it has to be asked the same way.
+    assert_eq!(pdfcraft_sign::document_timestamp_request(&open(&fixture())).unwrap(), request);
+    // What an authority sends back, and the bare token in it, as some clients save the reply.
+    let response = tsa.timestamp(&request).unwrap();
+    let token = pdfcraft_sign::timestamp::reply_token(&response).unwrap().raw;
+    let trust = TrustStore { certs: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+    for reply in [&response, &token] {
+        let stamped = pdfcraft_sign::attach_document_timestamp(&doc, reply).unwrap();
+        assert!(stamped.starts_with(&fixture()), "an incremental update");
+        let s = signatures(&open(&stamped), &stamped, &trust).into_iter().find(|s| s.doc_timestamp).unwrap();
+        assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+        assert_eq!(s.timestamp_time, Some(tsa.time));
+        assert_eq!(s.signed_len, stamped.len(), "the timestamp covers the whole file");
+    }
+    // A reply to this request doesn't fit the document once it has changed (here, signed).
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let signed = open(&pdfcraft_sign::sign(&doc, &id, &opts()).unwrap());
+    let refused = pdfcraft_sign::attach_document_timestamp(&signed, &response).unwrap_err();
+    assert!(refused.to_string().contains("doesn't answer this document's request"), "{refused}");
+    assert!(pdfcraft_sign::attach_document_timestamp(&doc, b"not a reply").is_err());
+}
+
+#[test]
 fn cached_discovery_still_validates_current_timestamp_bytes_ranges_and_trust() {
     let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
     let mut source = open(&fixture());

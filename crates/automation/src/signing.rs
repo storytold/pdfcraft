@@ -94,6 +94,10 @@ pub(crate) fn cert_json(c: &Certificate) -> Value {
     })
 }
 
+/// Largest timestamp reply `sign_timestamp_attach` reads (1 MiB). The token in it has to fit a 16 KiB
+/// placeholder, so no reply an authority sends comes near it.
+const MAX_TIMESTAMP_REPLY: u64 = 1024 * 1024;
+
 impl Automation {
     fn sig_json(&self, a: &Args, s: &SignatureInfo) -> Result<Value> {
         let doc = self.doc(a)?;
@@ -345,6 +349,51 @@ impl Automation {
             result["form_scripts"] = json!({ "skipped": true, "why": "the field has signing scripts; pass run_form_scripts: true to run them" });
         }
         Ok(result)
+    }
+
+    /// `sign_timestamp_request`: write the RFC 3161 request for a document timestamp over the
+    /// document as it is, for the caller to take to a timestamp authority.
+    pub(crate) fn sign_timestamp_request(&mut self, a: &Args) -> Result<Value> {
+        let doc_id = self.doc(a)?.id;
+        let out = self.resolve(a.str("out")?, true)?;
+        let request = self.session.timestamp_request(doc_id).map_err(failed)?;
+        write_atomic(&out, &request)?;
+        Ok(json!({
+            "path": out.to_string_lossy(),
+            "bytes": request.len(),
+            "digest": "SHA-256",
+            "next": "send the request to a timestamp authority, then pass its reply to sign_timestamp_attach without changing the document",
+        }))
+    }
+
+    /// `sign_timestamp_attach`: add the document timestamp a timestamp authority answered with,
+    /// and save the timestamped file to `out`.
+    pub(crate) fn sign_timestamp_attach(&mut self, a: &Args) -> Result<Value> {
+        let doc_id = self.doc(a)?.id;
+        let reply_path = self.resolve(a.str("reply")?, false)?;
+        // Its token has to fit a 16 KiB placeholder: a reply past the cap is refused before it is read whole.
+        let reply = crate::read_input_capped(&reply_path, MAX_TIMESTAMP_REPLY, "a timestamp reply is at most 1 MiB").map_err(|e| {
+            let message = format!("{}: {e}", reply_path.display());
+            if e.kind() == std::io::ErrorKind::InvalidData { bad(message) } else { failed(message) }
+        })?;
+        let out = self.resolve(a.str("out")?, true)?;
+        let stamped = self.session.attach_timestamp(doc_id, &reply).map_err(|e| match e {
+            // A reply that doesn't fit, or isn't one, is the caller's to fix.
+            pdfcraft_engine::EditError::Sign(m)
+                if ["the timestamp response", "the timestamp token does not fit", "malformed data", "not supported"]
+                    .iter()
+                    .any(|p| m.starts_with(p)) =>
+            {
+                bad(m)
+            }
+            e => failed(e),
+        })?;
+        write_atomic(&out, &stamped)?;
+        let path = out.to_string_lossy().into_owned();
+        self.session.mark_signed(doc_id, stamped.clone(), Some(path.clone())).map_err(failed)?;
+        let doc = self.doc(a)?;
+        let newest = doc.signatures.iter().filter(|s| s.doc_timestamp).max_by_key(|s| s.revision).cloned();
+        Ok(json!({ "path": path, "bytes": stamped.len(), "timestamp": newest.map(|s| self.sig_json(a, &s)).transpose()? }))
     }
 
     /// `{"image": path}` (PNG or JPEG), `{"text": name}` (typed in the script font) or

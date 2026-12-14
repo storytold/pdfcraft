@@ -175,17 +175,8 @@ pub fn parse_token(raw: &[u8]) -> Result<TimestampToken, SignError> {
 
 /// Parse and validate a `TimeStampResp`, including the CMS signature and message imprint.
 pub fn parse_response(bytes: &[u8], query: &TimestampQuery) -> Result<TimestampToken, SignError> {
-    if bytes.is_empty() || bytes.len() > MAX_RESPONSE {
-        return Err(bad("response is empty or exceeds the 4 MiB limit"));
-    }
-    let fields = Tlv::parse_all(bytes)?.expect(tag::SEQUENCE, "TimeStampResp")?.children()?;
-    let status_info = fields.first().ok_or_else(|| bad("missing status"))?.children()?;
-    let status = status_info.first().ok_or_else(|| bad("missing status value"))?.u64()?;
-    if status != 0 && status != 1 {
-        return Err(bad(format!("TSA rejected the request (status {status})")));
-    }
-    let token = fields.get(1).ok_or_else(|| bad("granted response has no time-stamp token"))?;
-    let token = parse_token(token.raw)?;
+    let fields = response_fields(bytes, "TimeStampResp")?;
+    let token = granted_token(&fields)?;
     if token.digest != query.digest || token.imprint != query.imprint {
         return Err(bad("message imprint does not match the requested digest"));
     }
@@ -196,6 +187,38 @@ pub fn parse_response(bytes: &[u8], query: &TimestampQuery) -> Result<TimestampT
         return Err(bad("time-stamp token was issued under another policy than the one requested"));
     }
     Ok(token)
+}
+
+/// The token of a reply saved to a file, checked as [`parse_token`] checks one: a
+/// `TimeStampResp` (what an authority sends back, often saved as `.tsr`), or the bare token a
+/// response carries (a CMS `ContentInfo`, which some clients save instead). What it answers is
+/// the caller's to compare, since a reply read back from a file comes with no request.
+pub fn reply_token(bytes: &[u8]) -> Result<TimestampToken, SignError> {
+    let fields = response_fields(bytes, "time-stamp reply")?;
+    // A ContentInfo starts with its content type (an OID), a TimeStampResp with its status.
+    if fields.first().is_some_and(|f| f.tag == tag::OID) {
+        return parse_token(bytes);
+    }
+    granted_token(&fields)
+}
+
+/// The top-level fields of a reply, within the size limit.
+fn response_fields<'a>(bytes: &'a [u8], what: &str) -> Result<Vec<Tlv<'a>>, SignError> {
+    if bytes.is_empty() || bytes.len() > MAX_RESPONSE {
+        return Err(bad("response is empty or exceeds the 4 MiB limit"));
+    }
+    Tlv::parse_all(bytes)?.expect(tag::SEQUENCE, what)?.children()
+}
+
+/// The token of a `TimeStampResp` whose status grants it.
+fn granted_token(fields: &[Tlv<'_>]) -> Result<TimestampToken, SignError> {
+    let status_info = fields.first().ok_or_else(|| bad("missing status"))?.children()?;
+    let status = status_info.first().ok_or_else(|| bad("missing status value"))?.u64()?;
+    if status != 0 && status != 1 {
+        return Err(bad(format!("TSA rejected the request (status {status})")));
+    }
+    let token = fields.get(1).ok_or_else(|| bad("granted response has no time-stamp token"))?;
+    parse_token(token.raw)
 }
 
 /// The TSA side: sign a `TimeStampResp` for `query` at `gen_time`. Used by deterministic test

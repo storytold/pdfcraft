@@ -16,6 +16,7 @@ use crate::canvas::{DocView, Snapshot, SnapshotKind};
 pub(crate) mod cert_viewer;
 pub(crate) mod dialog;
 mod panel;
+mod timestamp;
 pub(crate) mod tool;
 
 #[cfg(test)]
