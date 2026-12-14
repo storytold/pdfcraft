@@ -175,13 +175,26 @@ struct RestackSelection {
     rect: [f64; 4],
 }
 
-fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine::Document, edit: &Edit) -> Vec<RestackSelection> {
+/// The picture tool's picture when the object inventory doesn't list it as an Image (an added
+/// picture): its `page_images` identity, which a restack does not change.
+struct PictureSelection {
+    page: usize,
+    object: Option<pdfcraft_cos::ObjRef>,
+    rect: [f64; 4],
+    matrix: [f64; 6],
+}
+
+fn restack_selection(
+    session: &crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    edit: &Edit,
+) -> (Vec<RestackSelection>, Option<PictureSelection>) {
     use pdfcraft_engine::{ObjectKind, ObjectTarget};
     let page = match edit {
         Edit::RestackObject { page, .. } | Edit::RestackObjects { page, .. } => *page,
-        _ => return Vec::new(),
+        _ => return (Vec::new(), None),
     };
-    let Ok(objects) = doc.editable_objects(page) else { return Vec::new() };
+    let Ok(objects) = doc.editable_objects(page) else { return (Vec::new(), None) };
     let found = |target: ObjectTarget| {
         objects.iter().find(|o| o.target == target).map(|object| RestackSelection {
             page,
@@ -193,6 +206,7 @@ fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine
         })
     };
     let mut out = Vec::new();
+    let mut picture = None;
     // Each tool's selection is followed separately: Manage levels can hold an added picture while
     // the picture tool also holds one, and both must stay on what moved.
     if let Some(editor) = session.line_editor.as_ref().filter(|e| e.page == page)
@@ -200,17 +214,21 @@ fn restack_selection(session: &crate::canvas::PageSession, doc: &pdfcraft_engine
     {
         out.push(selection);
     }
-    if let Some(selection) = session.image_selection.as_ref().filter(|s| s.page == page)
-        && let Some(found) = found(ObjectTarget { kind: ObjectKind::Image, index: selection.index })
-    {
-        out.push(found);
+    if let Some(selection) = session.image_selection.as_ref().filter(|s| s.page == page) {
+        if let Some(found) = found(ObjectTarget { kind: ObjectKind::Image, index: selection.index }) {
+            out.push(found);
+        } else if let Some(image) = doc.page_images(page).get(selection.index) {
+            // An added picture is not listed as an Image: follow it by its own identity, never by
+            // the Added index read as an Image index.
+            picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix });
+        }
     }
     if let Some((_, index)) = session.content.selected.filter(|(at, _)| *at == page)
         && let Some(selection) = found(ObjectTarget { kind: ObjectKind::Added, index })
     {
         out.push(selection);
     }
-    out
+    (out, picture)
 }
 
 /// After an applied edit: a restack only reorders the page's content, so the objects selected together stay
@@ -220,7 +238,7 @@ fn after_restack(
     session: &mut crate::canvas::PageSession,
     doc: &pdfcraft_engine::Document,
     edit: &Edit,
-    before: Vec<RestackSelection>,
+    before: (Vec<RestackSelection>, Option<PictureSelection>),
     unchanged: bool,
     moved: &[(pdfcraft_engine::ObjectTarget, pdfcraft_engine::ObjectTarget)],
 ) {
@@ -230,8 +248,29 @@ fn after_restack(
     // A no-op restack (the object was already at that end) leaves every index as it was: keep the
     // selection's index instead of matching it to a look-alike object.
     if !unchanged {
+        let (before, picture) = before;
         for old in before {
             re_resolve_restacked_selection(session, doc, old, moved);
+        }
+        if let Some(pic) = picture
+            && session.image_selection.as_ref().is_some_and(|s| s.page == pic.page)
+        {
+            let images = doc.page_images(pic.page);
+            let mut matches = images.iter().enumerate().filter(|(_, image)| {
+                image.object == pic.object
+                    && image.rect.iter().zip(pic.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                    && image.matrix.iter().zip(pic.matrix).all(|(a, b)| (a - b).abs() < 1e-6)
+            });
+            let found = matches.next().filter(|_| matches.clone().next().is_none());
+            match found {
+                Some((index, _)) => {
+                    if let Some(selection) = session.image_selection.as_mut() {
+                        selection.index = index;
+                    }
+                }
+                // Several look-alikes: as for any other picture, don't pick the first.
+                None => session.image_selection = None,
+            }
         }
     }
 }

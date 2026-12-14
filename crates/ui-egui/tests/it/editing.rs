@@ -10218,6 +10218,54 @@ fn restacking_one_of_two_look_alike_pictures_keeps_it_selected() {
     assert_eq!(selection, Some(1), "the selection follows the moved picture");
 }
 
+/// An added picture is not an Image in the object inventory: the picture tool's selection is its
+/// `page_images` entry, and it follows that picture, not the Added index, when a restack moves it.
+#[test]
+fn restacking_an_added_picture_keeps_the_picture_tool_on_it() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "pic.pdf", None, fixture(1)).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    for shade in [90u8, 200] {
+        let img = craft_image_codecs::Image::from_u8(30, 20, craft_image_codecs::ChannelLayout::Rgb, vec![shade; 1800]).unwrap();
+        let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        h.state_mut().add_image(&ctx_h, "logo.png".into(), png);
+        h.run_steps(3);
+    }
+    let doc_id = h.state().views[0].id;
+    let images = h.state().session.get(doc_id).unwrap().page_images(0);
+    assert_eq!(images.len(), 2);
+    assert_ne!(images[0].object, images[1].object, "two different pictures");
+    let first = images[0].object;
+
+    h.state_mut().views[0].session.image_selection = Some(pdfcraft_ui_egui::ImageSelection::at(0, 0));
+    h.state_mut().views[0].session.content.selected = Some((0, 0));
+    h.run_steps(2);
+    assert!(h.state().views[0].session.image_selection.is_some());
+    assert_eq!(h.state().views[0].session.content.selected, Some((0, 0)));
+
+    let object = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Added, index: 0 };
+    let applied =
+        h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RestackObject { page: 0, object, direction: pdfcraft_engine::Restack::Front });
+    assert!(applied);
+    h.run_steps(2);
+    let state = h.state();
+    let at = state.views[0].session.image_selection.as_ref().map(|s| s.index).expect("the picture tool keeps a selection");
+    let images = state.session.get(doc_id).unwrap().page_images(0);
+    assert_eq!(images[at].object, first, "the picture tool follows the picture that moved");
+    assert_eq!(at, 1);
+    assert_eq!(state.views[0].session.content.selected, Some((0, 1)));
+}
+
 #[test]
 fn arrange_unique_image_preserves_selection() {
     use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_incremental};
