@@ -214,6 +214,10 @@ pub struct DocView {
     /// Previous view / Next view: pages visited before (and after, once going back).
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
+    /// Target place (`GoTo` destination, point, or scrolled page fraction) aligned 1:1 with
+    /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
+    pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
+    pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
     pub interface: crate::viewer_prefs::TabInterface,
@@ -633,6 +637,8 @@ impl DocView {
             snapshot: None,
             back: Vec::new(),
             forward: Vec::new(),
+            back_places: Vec::new(),
+            forward_places: Vec::new(),
             interface: Default::default(),
             presentation: None,
             full_screen_fill: true,
@@ -721,6 +727,8 @@ impl DocView {
         fresh.full_screen_fill = self.full_screen_fill;
         fresh.back = std::mem::take(&mut self.back);
         fresh.forward = std::mem::take(&mut self.forward);
+        fresh.back_places = std::mem::take(&mut self.back_places);
+        fresh.forward_places = std::mem::take(&mut self.forward_places);
         fresh.find = self.find.take();
         // The revision stamps carry on, so the pictures on screen stay until their replacements land.
         fresh.revisions = std::mem::take(&mut self.revisions);
