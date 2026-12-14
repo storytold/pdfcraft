@@ -71,12 +71,30 @@ fn calculate_now_sets_read_only_fields_and_handles_hundreds() {
     assert!(outcome.changed.iter().all(|field| field.value == ["calculated"] && field.readonly));
 }
 
+/// A calculate script that only calls `calculateNow()`, ahead of a field that copies another
+/// (as forms made in Acrobat have), joins the pass under way: no recursion error, and the copy
+/// is still calculated. It used to recurse to a depth limit and refuse the whole edit.
 #[test]
-fn caught_calculate_now_recursion_has_a_step_limit() {
+fn calculate_now_inside_a_calculation_joins_the_pass() {
+    let calculations = vec![(0, "this.calculateNow();".into()), (1, "event.value = this.getField('source').value;".into())];
+    let state = Arc::new(vec![
+        FieldState::new("helper", FieldType::Text, vec![]),
+        FieldState::new("copy", FieldType::Text, vec![]),
+        FieldState::new("source", FieldType::Text, vec!["typed".into()]),
+    ]);
+    let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded, "{outcome:?}");
+    assert_eq!(outcome.changed.iter().find(|field| field.name == "copy").map(|field| field.value.clone()), Some(vec!["typed".into()]));
+}
+
+/// Every calculate script calling `calculateNow()` costs one pass, not a pass per nesting level.
+#[test]
+fn nested_calculate_now_calls_cost_one_pass() {
     let calculations: Vec<_> = (0..600).map(|index| (index, "try { calculateNow(); } catch (e) {}".into())).collect();
     let state = Arc::new(calculations.iter().map(|(name, _)| FieldState::new(format!("loop{name}"), FieldType::Text, vec![])).collect());
     let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
-    assert!(outcome.calculation_limit_exceeded && outcome.error.is_some(), "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded && outcome.error.is_none(), "{outcome:?}");
 }
 
 #[test]
@@ -85,6 +103,17 @@ fn calculate_scripts_read_fields_and_set_the_value() {
     assert_eq!(o.error, None);
     assert_eq!(o.value, "50");
     assert!(o.rc);
+}
+
+/// An array of field values copies each entry: one long string listed many times is held to
+/// the run's byte budget, not copied once per listing.
+#[test]
+fn an_array_of_values_stops_at_the_byte_budget() {
+    let fill = "var s = 'x'; while (s.length < 65536) s += s; var a = []; for (var i = 0; i < N; i++) a.push(s); getField('qty').value = a;";
+    let o = go(&fill.replace('N', "600"), &Event::field("Calculate", "total", ""));
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("byte limit exceeded")), "{:?}", o.error);
+    let o = go(&fill.replace('N', "400"), &Event::field("Calculate", "total", ""));
+    assert_eq!(o.error, None);
 }
 
 /// `event.value` reads and writes as a plain value, numbers included, and the outcome says whether
@@ -493,9 +522,32 @@ fn app_alert_falls_back_on_bad_icon_and_button_numbers() {
         assert_eq!(m, Message::plain("Hi"), "{bad}");
     }
     assert_eq!(alerted("'Hi', '2', '3'"), Message { icon: MessageIcon::Question, buttons: MessageButtons::YesNoCancel, ..Message::plain("Hi") });
-    // Every call still answers OK (1) until answers are asked for (#4291).
-    let o = go("event.value = String(app.alert('Delete?', 2, 2));", &Event::field("Mouse Up", "agree", ""));
-    assert_eq!(o.value, "1");
+    // Outside a document's session (and on the web build) nobody can be asked: each call gets
+    // its buttons' safe default, as a closed dialog does (#4291).
+    for (buttons, want) in [(0, "1"), (1, "2"), (2, "3"), (3, "2")] {
+        let o = go(&format!("event.value = String(app.alert('Delete?', 2, {buttons}));"), &Event::field("Mouse Up", "agree", ""));
+        assert_eq!(o.value, want, "{buttons}");
+    }
+}
+
+/// The number a script receives for each answer: the references' button numbers, checked
+/// against the buttons shown, with no answer the safe default (#4291).
+#[test]
+fn message_replies_follow_the_buttons() {
+    use MessageButtons as B;
+    let cases = [
+        (B::Ok, [Some(1), Some(1), None, None, None]),
+        (B::OkCancel, [Some(2), Some(1), Some(2), None, None]),
+        (B::YesNo, [Some(3), Some(2), None, Some(3), Some(4)]),
+        (B::YesNoCancel, [Some(2), Some(2), Some(2), Some(3), Some(4)]),
+    ];
+    for (buttons, want) in cases {
+        let got = [None, Some("1"), Some("2"), Some("3"), Some("4")].map(|a| buttons.reply(a));
+        assert_eq!(got, want, "{buttons:?}");
+        for bad in ["0", "5", " 4", "04", "yes", ""] {
+            assert_eq!(buttons.reply(Some(bad)), None, "{buttons:?} {bad}");
+        }
+    }
 }
 
 /// A title is cut to a message's length like the text, and both are charged to the run's byte
@@ -528,7 +580,9 @@ fn app_alert_titles_are_clipped_and_charged() {
         reset_calls: 0,
         reset_limit_exceeded: false,
         kept: 0,
+        retained: 0,
         dropped: 0,
+        layers_changed: Default::default(),
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());
@@ -1113,6 +1167,72 @@ mod xfa_model {
         assert_eq!(o.result.as_deref(), Some("7"));
     }
 
+    /// A copy of a subform costs its nodes, names and SOMs: instances of one with a long name
+    /// stop at the run's byte budget, well before the instance cap.
+    #[test]
+    fn instances_of_a_subform_with_long_names_stop_at_the_byte_budget() {
+        let mut f = form();
+        let table = &mut f.children[0].children[4];
+        assert_eq!(table.name, "table");
+        for row in &mut table.children {
+            row.children.push(field(&"n".repeat(1 << 20), "", "", false));
+        }
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa("for (var i = 0; i < 100; i++) table._row.addInstance(1); table._row.count", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{:?}", o.error);
+        let count: usize = o.result.as_deref().unwrap_or_default().parse().expect("a count");
+        assert!((3..50).contains(&count), "{count} instances");
+        assert_eq!(o.effects.iter().filter(|e| matches!(e, XfaEffect::AddInstance { .. })).count(), count - 2);
+    }
+
+    /// A field or repeating subform whose name has letters outside ASCII (`Prénom`, as French
+    /// forms name them) is reached by its bare name, and its instance manager as `_name`, as a
+    /// FormCalc script reaches it.
+    #[test]
+    fn bare_names_with_accented_letters_reach_their_nodes() {
+        let mut f = form();
+        let page = &mut f.children[0];
+        page.children.push(field("Prénom", "form1[0].page1[0].Prénom[0]", "Élodie", false));
+        page.children.push(XfaNode {
+            name: "Bénéficiaire".into(),
+            som: "form1[0].page1[0].Bénéficiaire[0]".into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            children: vec![field("nom", "form1[0].page1[0].Bénéficiaire[0].nom[0]", "", false)],
+            ..Default::default()
+        });
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa("Prénom.rawValue + '|' + _Bénéficiaire.count", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("Élodie|1"));
+    }
+
+    /// `_name` is resolved nearest first like any bare name: a nearer field called `_item` is
+    /// not replaced by a farther repeating subform's instance manager, nor a nearer instance
+    /// manager by a farther field called `_entry`.
+    #[test]
+    fn an_instance_manager_name_resolves_to_the_nearest_match() {
+        let repeating = |name: &str, som: &str| XfaNode {
+            name: name.into(),
+            som: som.into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            ..Default::default()
+        };
+        let mut f = form();
+        f.children.push(repeating("item", "form1[0].item[0]"));
+        f.children.push(field("_entry", "form1[0]._entry[0]", "far", false));
+        let page = &mut f.children[0];
+        page.children.push(field("_item", "form1[0].page1[0]._item[0]", "near", false));
+        page.children.push(repeating("entry", "form1[0].page1[0].entry[0]"));
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let o = run_xfa("_item.className + '|' + _entry.className", &ev, &XfaDoc::default(), &f, Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("field|instanceManager"));
+    }
+
     /// On screen every page is a sheet of its own: `xfa.layout.sheet` counts it from 0, as
     /// `absPage` does (forms show `sheet(this) + 1`), and `sheetCount` is the page count.
     #[test]
@@ -1211,9 +1331,35 @@ mod xfa_model {
         assert_eq!(boxed("xfa.host.messageBox('Hi', null, 2.5, 'x')"), Message::plain("Hi"));
         let m = boxed("xfa.host.messageBox('Hi', new Array(100000).join('t'))");
         assert!(m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097));
-        // Answers are always OK for now (#4291).
-        let o = go("this.rawValue = xfa.host.messageBox('Delete?', 'T', 2, 2)", "form1[0].page1[0].qty[0]", "click");
-        assert!(o.effects.iter().any(|e| matches!(e, XfaEffect::SetValue { value, .. } if value == "1")), "{:?}", o.effects);
+    }
+
+    /// Run the JavaScript `script` as the go button's click, with `answers` to its message boxes.
+    fn answered(script: &str, answers: &[Option<&str>]) -> XfaOutcome {
+        let ev = XfaEvent {
+            activity: "click".into(),
+            target: "form1[0].page1[0].go[0]".into(),
+            answers: answers.iter().map(|a| a.map(String::from)).collect(),
+            ..Default::default()
+        };
+        run_xfa(script, &ev, &XfaDoc::default(), &form(), Limits::default())
+    }
+
+    /// `xfa.host.messageBox` and `app.alert` in an XFA script return the button picked, from the
+    /// event's answers in order (#4291), so a script can branch on No and Cancel; past the
+    /// answers, where nobody can be asked, each gets its buttons' safe default.
+    #[test]
+    fn message_box_returns_the_answer_given() {
+        let script = "var r = [xfa.host.messageBox('Clear?', 'T', 2, 2), app.alert('Sure?', 2, 3), xfa.host.messageBox('Saved')]; r.join(',')";
+        let o = answered(script, &[Some("4"), Some("2"), None]);
+        assert_eq!((o.result.as_deref(), o.error.as_deref(), o.messages), (Some("4,2,1"), None, 3), "{o:?}");
+        let o = answered(script, &[Some("3"), Some("4")]);
+        assert_eq!(o.result.as_deref(), Some("3,4,1"), "{o:?}");
+        // No answers: the safe defaults (No; Cancel; OK).
+        let o = answered(script, &[]);
+        assert_eq!(o.result.as_deref(), Some("3,2,1"), "{o:?}");
+        // An answer the buttons can't give fails the script, naming it.
+        let o = answered("xfa.host.messageBox('Clear?', 'T', 2, 2)", &[Some("2")]);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("message box 1 (2)") && e.contains("yes_no")), "{o:?}");
     }
 
     /// `app.alert` in an XFA form's script reads its own order (`cMsg, nIcon, nType, cTitle`)
@@ -1625,6 +1771,10 @@ mod formcalc {
 
     #[test]
     fn date2num_rejects_days_past_the_end_of_the_month() {
+        // A month name is read from the text's next few characters only, whatever follows.
+        let serial = calc(r#"Date2Num("2024-09-01")"#);
+        assert_eq!(calc(r#"Date2Num("September 1, 2024, and a note that runs on", "MMMM D, YYYY")"#), serial);
+        assert_eq!(calc(r#"Date2Num("Sep 1, 2024", "MMM D, YYYY")"#), serial);
         assert_eq!(calc(r#"Date2Num("2023-02-30")"#), "0");
         assert_eq!(calc(r#"Date2Num("31/04/2024", "DD/MM/YYYY")"#), "0");
         assert_eq!(calc(r#"Date2Num("2023-02-29")"#), "0");
@@ -2030,6 +2180,63 @@ $host.gotoURL("https://example.org")"#,
         assert!(matches!(o.effects.as_slice(), [XfaEffect::MessageBox(m)] if m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097)));
     }
 
+    /// `Eval` of a field's value: no string limit held it, since no script built it. Parsed,
+    /// 16 MiB of `1 ` took more than 1.5 GB before the script ran a step of it.
+    #[test]
+    fn eval_of_a_long_field_value_is_refused_before_it_is_parsed() {
+        let mut f = form();
+        let details = f.children[0].children.iter_mut().find(|c| c.name == "details").unwrap();
+        details.children[0].value = "1 ".repeat(8 << 20);
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let o = run_formcalc("Eval(details.note)", &ev, &XfaDoc::default(), &f, Limits { loop_iterations: 10_000, recursion: 32 });
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Eval")), "{:?}", o.error);
+    }
+
+    /// `Eval` reads no more source in a run than one script may hold (`MAX_SCRIPT_BYTES`): the
+    /// syntax tree of each is held while it runs, and kept for good when it declares a function.
+    #[test]
+    fn eval_reads_at_most_a_scripts_worth_of_source_in_a_run() {
+        assert_eq!(run_hostile_formcalc("Eval(Space(262144))").error, None);
+        assert!(run_hostile_formcalc("Eval(Space(262145))").error.is_some_and(|e| e.contains("Eval")));
+        // Each source half the limit, so the second takes the run past it.
+        let declare = "var g = \"1 1 1 1 \"\nfor i = 1 upto 14 do g = Concat(g, g) endfor\n\
+                       for i = 1 upto 3 do Eval(Concat(\"func f\", i, \"() do \", g, \" endfunc\")) endfor";
+        let o = run_hostile_formcalc(declare);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Eval")), "{:?}", o.error);
+        // Short sources, many times over, are read.
+        let o = run_hostile_formcalc("var n = 0\nfor i = 1 upto 5000 do n = n + Eval(\"1\") endfor\nn");
+        assert_eq!(o.result.as_deref(), Some("5000"), "{:?}", o.error);
+    }
+
+    /// FormCalc's `$host.messageBox` returns the button picked, from the event's answers in
+    /// order, as the JavaScript one does (#4291).
+    #[test]
+    fn formcalc_message_box_returns_the_answer_given() {
+        let run = |answers: &[Option<&str>]| {
+            let ev = XfaEvent {
+                activity: "click".into(),
+                target: "form1[0].page1[0].go[0]".into(),
+                answers: answers.iter().map(|a| a.map(String::from)).collect(),
+                ..Default::default()
+            };
+            run_formcalc(
+                "Concat($host.messageBox(\"Clear?\", \"T\", 2, 3), \",\", $host.messageBox(\"Sure?\", \"\", 2, 1))",
+                &ev,
+                &XfaDoc::default(),
+                &form(),
+                Limits::default(),
+            )
+        };
+        let o = run(&[Some("3"), Some("1")]);
+        assert_eq!(o.result.as_deref(), Some("3,1"), "{o:?}");
+        let o = run(&[Some("4")]);
+        assert_eq!(o.result.as_deref(), Some("4,2"), "{o:?}");
+        let o = run(&[None, None]);
+        assert_eq!(o.result.as_deref(), Some("2,2"), "{o:?}");
+        let o = run(&[Some("9")]);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("message box 1 (9)")), "{o:?}");
+    }
+
     fn run_hostile_formcalc(script: &str) -> XfaOutcome {
         let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
         let doc = XfaDoc::default();
@@ -2096,6 +2303,44 @@ mod session {
         b.root = std::sync::Arc::clone(&root);
         let o = s.run(b);
         assert_eq!(o.result.as_deref(), Some("4:hidden"), "{o:?}");
+    }
+
+    /// A session that can ask passes each message box's question on and gives the script the
+    /// answer, in JavaScript and FormCalc alike (#4291). The user's time isn't the script's: one
+    /// answered after its time limit has passed still finishes, and says how long it waited.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_session_that_can_ask_waits_for_the_answer_with_its_clock_stopped() {
+        use crate::interaction::{InteractiveEvent, Prompt};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let answerer = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for answer in ["4", "3", "2"] {
+                let Ok(InteractiveEvent::Prompt(Prompt::Alert(m), reply)) = rx.recv() else { break };
+                asked.push(m.text);
+                // Longer than the scripts' time limit below.
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let _ = reply.send(Some(answer.to_string()));
+            }
+            asked
+        });
+        let mut s = XfaSession::new(XfaDoc::default()).with_prompts(tx, Default::default());
+        let mut js = script("xfa.host.messageBox('Clear?', 'T', 2, 2) + ',' + app.alert('Sure?', 2, 2)", false, "form1[0].page1[0].go[0]", "click");
+        js.timeout = std::time::Duration::from_millis(300);
+        let o = s.run(js);
+        assert_eq!((o.result.as_deref(), o.error.as_deref(), o.abandoned), (Some("4,3"), None, false), "{o:?}");
+        assert!(o.waited >= std::time::Duration::from_millis(800), "{:?}", o.waited);
+        // FormCalc keeps its own deadline, read as it works: it works on after the answer.
+        let mut fc = script(
+            "var r = $host.messageBox(\"Save?\", \"\", 2, 3)\nvar i = 0\nwhile (i < 20000) do i = i + 1 endwhile\nr",
+            true,
+            "form1[0].page1[0].go[0]",
+            "click",
+        );
+        fc.timeout = std::time::Duration::from_millis(300);
+        assert_eq!(s.run(fc).result.as_deref(), Some("2"));
+        drop(s);
+        assert_eq!(answerer.join().unwrap_or_default(), ["Clear?", "Sure?", "Save?"]);
     }
 
     /// JavaScript and FormCalc scripts run in turn in one session, each on the form the caller
@@ -2250,6 +2495,43 @@ fn shared_field_snapshots_isolate_writes_errors_and_script_globals() {
     assert!(read.changed.is_empty());
 }
 
+mod field_document {
+    use crate::session::{Job, ScriptSession};
+    use crate::{DocInfo, Event, FieldState, FieldType};
+    use std::sync::Arc;
+
+    // Original synthetic form. Field.doc is the read-only owning document, not a
+    // snapshot. Source: JavaScript for Acrobat API Reference, Field.doc.
+    #[test]
+    fn a_retained_field_reaches_its_live_document_and_other_fields() {
+        let job = |script: &str, pages: usize| Job {
+            script: script.into(),
+            event: Event::field("Mouse Up", "qty", ""),
+            doc: DocInfo { num_pages: pages, ..Default::default() },
+            fields: Arc::new(vec![FieldState::new("qty", FieldType::Text, vec!["4".into()]), FieldState::new("total", FieldType::Text, vec![])]),
+            doc_scripts: vec!["var held = getField('qty');".into()],
+            calculations: vec![],
+            timer: None,
+        };
+        let mut session = ScriptSession::default();
+        let first = session.run(job("held.doc.numPages;", 1), &[]);
+        assert_eq!(first.error, None);
+        assert_eq!(first.result.as_deref(), Some("1"));
+        let second = session.run(
+            job(
+                "held.doc = {}; var owner = event.target.doc; \
+                 owner.getField('total').value = held.value * owner.numPages; \
+                 JSON.stringify(held); held.doc === this && owner === held.doc;",
+                3,
+            ),
+            &[],
+        );
+        assert_eq!(second.error, None);
+        assert_eq!(second.result.as_deref(), Some("true"));
+        assert_eq!(second.changed.iter().find(|field| field.name == "total").map(|field| &field.value), Some(&vec!["12".into()]));
+    }
+}
+
 mod data_objects {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, run_xfa};
@@ -2302,6 +2584,43 @@ mod data_objects {
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("go"), "xfa.event.target is still the button");
         assert!(o.effects.contains(&XfaEffect::OpenAttachment { name: "Guide.pdf".into(), open: true }), "{:?}", o.effects);
+    }
+
+    /// In an XFA script the bare `event` is named as the matching field event, with type
+    /// `Field`, for each activity that has one (click, change and exit as measured in another
+    /// viewer, the rest from the public API reference); other activities keep their XFA name and
+    /// have no type. `xfa.event` keeps the activity's name, and `event.target.numPages` is the
+    /// count `xfa.layout.pageCount()` gives.
+    #[test]
+    fn in_xfa_scripts_event_names_the_field_event_and_its_target_counts_the_pages() {
+        let doc = XfaDoc { page_count: 3, ..Default::default() };
+        let cases = [
+            ("click", "Mouse Up|Field"),
+            ("change", "Keystroke|Field"),
+            ("exit", "Blur|Field"),
+            ("enter", "Focus|Field"),
+            ("mouseDown", "Mouse Down|Field"),
+            ("mouseUp", "Mouse Up|Field"),
+            ("mouseEnter", "Mouse Enter|Field"),
+            ("mouseExit", "Mouse Exit|Field"),
+            ("calculate", "Calculate|Field"),
+            ("validate", "Validate|Field"),
+            ("initialize", "initialize|undefined"),
+            ("docReady", "docReady|undefined"),
+            ("preSign", "preSign|undefined"),
+        ];
+        for (activity, named) in cases {
+            let event = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+            let o = run_xfa(
+                "event.name + '|' + String(event.type) + '|' + event.target.numPages + '|' + xfa.layout.pageCount() + '|' + xfa.event.name",
+                &event,
+                &doc,
+                &super::xfa_model::form(),
+                Limits::default(),
+            );
+            assert_eq!(o.error, None, "{activity}: {o:?}");
+            assert_eq!(o.result.as_deref(), Some(format!("{named}|3|3|{activity}").as_str()), "{activity}");
+        }
     }
 }
 
@@ -2641,6 +2960,95 @@ fn a_plain_form_sees_the_xfa_version_but_not_installed() {
     assert_eq!(o.alerts, [Message::plain("old viewer")]);
 }
 
+/// A document with a hidden template `More` and a visible named page `Cover` (#1429).
+fn templated() -> DocInfo {
+    DocInfo { templates: vec![("More".into(), true), ("Cover".into(), false)], ..doc() }
+}
+
+fn run_templated(script: &str) -> Outcome {
+    run(script, &Event::field("Mouse Up", "agree", ""), &templated(), &fields(), &[], Limits::default())
+}
+
+#[test]
+fn templates_are_listed_and_found_by_name() {
+    let o = run_templated(
+        "var t = this.getTemplate('More'); \
+         console.println(this.templates.length + ' ' + this.templates[1].name + ' ' + t.name + ' ' + t.hidden + ' ' + this.getTemplate('Cover').hidden + ' ' + this.getTemplate('Nope'));",
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.console, ["2 Cover More true false null"]);
+}
+
+#[test]
+fn spawn_asks_for_a_page_from_the_template() {
+    let o = run_templated("getTemplate('More').spawn(2, false, false);");
+    assert_eq!(o.requests, [Request::SpawnTemplate { name: "More".into(), page: 2, rename: false, overlay: false }]);
+    // As in Acrobat: page 0, renamed and laid over unless asked otherwise.
+    let o = run_templated("getTemplate('More').spawn();");
+    assert_eq!(o.requests, [Request::SpawnTemplate { name: "More".into(), page: 0, rename: true, overlay: true }]);
+    // The arguments by name.
+    let o = run_templated("getTemplate('More').spawn({ nPage: 1, bOverlay: false });");
+    assert_eq!(o.requests, [Request::SpawnTemplate { name: "More".into(), page: 1, rename: true, overlay: false }]);
+}
+
+#[test]
+fn spawn_page_from_template_takes_its_arguments_both_ways() {
+    let o = run_templated("this.spawnPageFromTemplate('More', 3, false, false);");
+    assert_eq!(o.requests, [Request::SpawnTemplate { name: "More".into(), page: 3, rename: false, overlay: false }]);
+    let o = run_templated("this.spawnPageFromTemplate({ cTemplate: 'More', nPage: 1, bRename: false, bOverlay: false });");
+    assert_eq!(o.requests, [Request::SpawnTemplate { name: "More".into(), page: 1, rename: false, overlay: false }]);
+    let o = run_templated("this.spawnPageFromTemplate('Nope', 1);");
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("Nope")), "{o:?}");
+    assert!(o.requests.is_empty());
+}
+
+#[test]
+fn hiding_and_showing_a_template_is_asked_for_and_read_back() {
+    let o = run_templated("var t = getTemplate('More'); t.hidden = false; console.println(t.hidden);");
+    assert_eq!(o.requests, [Request::SetTemplateHidden { name: "More".into(), hidden: false }]);
+    assert_eq!(o.console, ["false"]);
+}
+
+/// Page numbers that aren't one land on the first page or past the last, where the document
+/// clamps them.
+#[test]
+fn spawn_pages_that_are_not_numbers_are_clamped() {
+    for (arg, page) in [("NaN", 0), ("-5", 0), ("Infinity", usize::MAX), ("-Infinity", 0), ("1e300", usize::MAX), ("'2'", 2)] {
+        let o = run_templated(&format!("getTemplate('More').spawn({arg}, true, false);"));
+        assert_eq!(o.requests, [Request::SpawnTemplate { name: "More".into(), page, rename: true, overlay: false }], "{arg}");
+    }
+}
+
+/// A template name longer than a console line is asked for whole, never clipped: a cut name
+/// could name another template.
+#[test]
+fn long_template_names_are_asked_for_whole() {
+    let long = "T".repeat(5000);
+    let doc = DocInfo { templates: vec![(long.clone(), true)], ..doc() };
+    let script = "var t = this.templates[0]; t.spawn(0, false, false); t.hidden = false;";
+    let o = run(script, &Event::field("Mouse Up", "agree", ""), &doc, &fields(), &[], Limits::default());
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.requests,
+        [
+            Request::SpawnTemplate { name: long.clone(), page: 0, rename: false, overlay: false },
+            Request::SetTemplateHidden { name: long, hidden: false },
+        ]
+    );
+}
+
+/// Arrays assigned to several fields are held to one run-wide budget, and replacing a field's
+/// array frees its charge.
+#[test]
+fn retained_array_text_is_charged_across_fields() {
+    let fill = "var s = 'x'; while (s.length < 65536) s += s; var a = []; for (var i = 0; i < 320; i++) a.push(s);";
+    let one = |tail: &str| go(&format!("{fill} {tail}"), &Event::field("Calculate", "total", ""));
+    let o = one("getField('qty').textColor = a; getField('qty').textColor = a; getField('zip').textColor = ['RGB'];");
+    assert_eq!(o.error, None, "replacing an array frees its charge: {:?}", o.error);
+    let o = one("getField('qty').textColor = a; getField('zip').fillColor = a;");
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("hold more than")), "{:?}", o.error);
+}
+
 #[test]
 fn string_arrays_refuse_aggregate_text_before_request_clipping() {
     let o = go("resetForm(new Array(65).fill('x'.repeat(1 << 19)));", &Event::doc("Console"));
@@ -2701,4 +3109,171 @@ fn af_simple_calculate_bounds_selector_work_before_expansion() {
     let out =
         run("AFSimple_Calculate('SUM',new Array(4096).fill('n'));", &Event::doc("Console"), &Default::default(), &fields, &[], Default::default());
     assert!(out.error.as_deref().is_some_and(|e| e.contains("calculation field lookup exceeds")));
+}
+
+/// A link action's `event.target` is the document (#2081, ported), and the event can still be
+/// serialized: the target isn't enumerable, so `JSON.stringify` doesn't walk back into it.
+#[test]
+fn a_link_events_target_is_the_document() {
+    let link = Event { kind: "Link".into(), ..Event::doc("Mouse Up") };
+    let o = go("JSON.stringify(event); JSON.stringify(this); (event.target === this) + ':' + event.type + ':' + event.name", &link);
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true:Link:Mouse Up"));
+    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "console input keeps none");
+}
+
+/// `app.openDoc` only queues a request (the viewer asks before opening a file) and answers null;
+/// another document as the base, another file system or extra options are refused (#2081).
+#[test]
+fn open_doc_queues_a_request_for_the_current_documents_folder_only() {
+    let link = Event { kind: "Link".into(), ..Event::doc("Mouse Up") };
+    for call in [
+        "app.openDoc({cPath:'other.pdf',oDoc:this})",
+        "app.openDoc('other.pdf',this)",
+        "app.openDoc('other.pdf',event.target)",
+        "app.openDoc({cPath:'other.pdf',oDoc:this,cFS:''})",
+        "app.openDoc('other.pdf',null)",
+        "app.openDoc({cPath:'other.pdf'},null,undefined)",
+    ] {
+        let o = go(&format!("getField('price').value='17'; {call} === null"), &link);
+        assert_eq!(o.error, None, "{call}");
+        assert_eq!(o.result.as_deref(), Some("true"), "{call}");
+        assert_eq!(o.requests, [Request::OpenDoc("other.pdf".into())], "{call}");
+    }
+    for call in [
+        "app.openDoc({cPath:'other.pdf',oDoc:{}})",
+        "app.openDoc('other.pdf',{})",
+        "app.openDoc('other.pdf',Object.create(this))",
+        "app.openDoc('other.pdf',new Proxy(this,{}))",
+        "app.openDoc('other.pdf',getField('price'))",
+        "app.openDoc('other.pdf',this,true)",
+        "app.openDoc({cPath:'other.pdf',oDoc:this,cFS:'CHTTP'})",
+        "app.openDoc({cPath:'other.pdf'},this)",
+        "app.openDoc('')",
+    ] {
+        let o = go(call, &link);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("openDoc")), "{call}: {:?}", o.error);
+        assert!(o.requests.is_empty(), "{call}");
+    }
+}
+
+/// A popup menu with no items answers null without asking, so the next menu still gets its own
+/// answer, and empty menus count toward the prompt limit (#2081).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_empty_popup_menu_answers_null_without_asking() {
+    let job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: Event { kind: "Link".into(), ..Event::doc("Mouse Up") },
+        doc: doc(),
+        fields: Arc::new(Vec::new()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let mut s = crate::session::ScriptSession::default();
+    let o = s.run(
+        job("var a = app.popUpMenuEx(); var b = app.popUpMenuEx({cName:'B', cReturn:'b'}); app.popUpMenuEx.apply(app, []); String(a) + ':' + b"),
+        &[Some("b".into())],
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("null:b"));
+    let o = s.run(job("for (var i = 0; i < 33; i++) app.popUpMenuEx();"), &[]);
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("too many interactive prompts")), "{:?}", o.error);
+}
+
+/// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
+/// a document without layers gives `null` (#169, from #4751).
+#[test]
+fn get_ocgs_lists_layers_and_reports_the_ones_a_script_turns() {
+    let layers =
+        vec![crate::Layer { name: "Frame 1".into(), on: true, initial: true }, crate::Layer { name: "Frame 2".into(), on: false, initial: false }];
+    let layered = DocInfo { layers, ..doc() };
+    let out = run(
+        "var o = this.getOCGs(); var before = o.map(function (l) { return l.name + '=' + l.state + '/' + l.initState; }).join(','); \
+         o[0].state = false; o[1].state = true; before + ' ' + o[1].state;",
+        &Event::doc("Console"),
+        &layered,
+        &[],
+        &[],
+        Default::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Frame 1=true/true,Frame 2=false/false true"));
+    assert_eq!(out.layers, [(0, false), (1, true)]);
+    let none = run("this.getOCGs() === null;", &Event::doc("Console"), &doc(), &[], &[], Default::default());
+    assert_eq!(none.result.as_deref(), Some("true"));
+}
+
+/// `toSource` writes plain state as a JavaScript literal of the same value (#269, from #344).
+/// Scripts here can't `eval` it back (strings never compile), so the exact text is checked.
+#[test]
+fn to_source_writes_plain_state_as_a_literal() {
+    let event = Event::doc("Console");
+    let out = go(
+        "var v = {tab: 2, name: 'a \"q\"\\n', on: true, none: null, list: ['qty', null, undefined, 1.5, [3]]}; \
+         [v.toSource(), [1, 'x'].toSource(), ({}).toSource()].join('|');",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(
+        out.result.as_deref(),
+        Some(r#"({"tab":2, "name":"a \"q\"\n", "on":true, "none":null, "list":["qty", null, undefined, 1.5, [3]]})|[1, "x"]|({})"#)
+    );
+    assert!(go("Object.keys({}).indexOf('toSource') < 0 && !({}).propertyIsEnumerable('toSource');", &event).result.as_deref() == Some("true"));
+}
+
+/// `toSource` refuses what it can't write faithfully or within its bounds, with an error the
+/// script can catch.
+#[test]
+fn to_source_refuses_cycles_functions_and_oversized_state() {
+    let event = Event::doc("Console");
+    for (script, expected) in [
+        ("var v = {}; v.v = v; v.toSource();", "refers to itself"),
+        ("({f: function () {}}).toSource();", "functions"),
+        ("var v = []; v.length = 1000000; v.toSource();", "too long"),
+        ("var v = []; for (var i = 0; i < 100; i++) v = [v]; v.toSource();", "nested too deeply"),
+        ("var s = new Array(4097).join('x'); var v = []; for (var i = 0; i < 300; i++) v.push(s); v.toSource();", "too long"),
+        ("({when: new Date(0)}).toSource();", "only plain objects"),
+        ("[/x/].toSource();", "only plain objects"),
+        ("function C() { this.a = 1; } new C().toSource();", "only plain objects"),
+        ("var v = JSON.parse('{\"__proto__\": 1}'); v.toSource();", "__proto__"),
+    ] {
+        let out = go(script, &event);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
+    }
+    let out = go("try { var v = {}; v.v = v; v.toSource(); 'no'; } catch (e) { 'caught'; }", &event);
+    assert_eq!(out.result.as_deref(), Some("caught"));
+}
+
+/// `setItems` replaces a choice field's items (text, or [text, export] pairs), keeping the value
+/// when an item still has it; `setAction` records the script for its trigger, the last one
+/// winning. Both refuse what they can't do.
+#[test]
+fn set_items_and_set_action_change_the_field() {
+    let event = Event::doc("Console");
+    let out = go(
+        "var f = getField('size'); f.setItems([['Medium', 'm'], 'Huge', ['Tiny']]); \
+         f.setAction('OnFocus', 'console.println(1)'); f.setAction('OnFocus', 'console.println(2)'); f.setAction('Keystroke', 'event.rc = true;'); \
+         [f.numItems, f.getItemAt(1, true), f.getItemAt(2, false), f.value].join('|');",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("3|Huge|Tiny|m"));
+    let size = out.changed.iter().find(|f| f.name == "size").unwrap();
+    assert_eq!(size.options, [("m".into(), "Medium".into()), ("Huge".into(), "Huge".into()), ("Tiny".into(), "Tiny".into())]);
+    assert_eq!(size.actions, [("OnFocus".into(), "console.println(2)".into()), ("Keystroke".into(), "event.rc = true;".into())]);
+
+    let out = go("var f = getField('size'); f.setItems(['a', 'b']); f.value;", &event);
+    assert_eq!(out.result.as_deref(), Some("a"), "the old value is gone: the first item's");
+
+    for (script, expected) in [
+        ("getField('price').setItems(['a']);", "not a combo box or list box"),
+        ("getField('size').setItems('a');", "needs an array"),
+        ("var a = []; a.length = 20000; getField('size').setItems(a);", "at most"),
+        ("getField('size').setAction('Explode', 'x');", "unknown trigger"),
+    ] {
+        let out = go(script, &event);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
+    }
 }
