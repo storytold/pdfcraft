@@ -2099,3 +2099,19 @@ fn read_mode_keeps_craft_menu_alt_f10_and_mnemonic_dispatch() {
     assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::AllTools, "a command shortcut leaves menu focus and still runs");
     h.get_by_label("File");
 }
+
+#[test]
+fn closing_the_last_tab_in_read_mode_restores_the_home_menu() {
+    use egui::{Key, Modifiers};
+    let mut h = read_mode_harness(false);
+    let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+    read_mode_key(&mut h, Key::H, ctrl);
+    assert_read_mode_chrome_hidden(&h);
+    read_mode_key(&mut h, Key::W, ctrl);
+    assert!(h.state().views.is_empty());
+    h.get_by_label("Convert");
+    h.get_by_label_contains("Find tools and commands");
+    let file = h.get_by_label("File").rect().center();
+    read_mode_click(&mut h, file);
+    h.get_by_label("Open…");
+}

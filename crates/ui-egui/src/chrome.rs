@@ -478,7 +478,7 @@ fn tab(ui: &mut egui::Ui, spec: TabSpec<'_>, close: &mut Option<usize>) -> egui:
 }
 
 pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    if app.mode == Mode::Read {
+    if app.mode == Mode::Read && app.active.is_some() {
         app.read_menu_shortcuts(ui);
         return;
     }
