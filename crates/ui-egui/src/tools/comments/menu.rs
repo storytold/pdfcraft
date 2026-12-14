@@ -141,8 +141,12 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
         }
         return None;
     }
-    // PLAN: assumed `CommentView::primary() -> Option<(usize, usize)>` and `selection()` (pdf-comments-w7, A-2)
-    let selected = view.session.comments.primary().and_then(|(p, i)| info.annotations.iter().find(|a| a.page == p && a.index == i && !a.is_reply()));
+    // A visible group member can be selected on its own when its primary is hidden.
+    let selected = view
+        .session
+        .comments
+        .primary()
+        .and_then(|(page, index)| info.annotations.iter().find(|a| a.page == page && a.index == index && (!a.is_reply() || a.is_group_member())));
     let several = view.session.comments.selection().len() > 1;
     match selected {
         Some(a) => {
@@ -158,8 +162,19 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
                 });
             }
             if row(ui, tl!("Reply"), allowed) {
-                view.session.comments.reveal = true;
-                action = Some(CanvasAction::OpenComments);
+                if a.is_group_member() {
+                    // This member is selected on its own because the group's card is filtered out.
+                    view.session.comments.composer = Some(Composer {
+                        page,
+                        at: super::bridge::edit_anchor(info, a),
+                        kind: ComposerKind::Reply(index),
+                        text: String::new(),
+                        focus: true,
+                    });
+                } else {
+                    view.session.comments.reveal = true;
+                    action = Some(CanvasAction::OpenComments);
+                }
             }
             Menu::submenu_row_enabled(ui, tl!("Set status"), allowed, |ui, _| {
                 for s in [ReviewState::None, ReviewState::Accepted, ReviewState::Cancelled, ReviewState::Completed, ReviewState::Rejected] {

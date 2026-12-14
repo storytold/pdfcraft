@@ -65,6 +65,8 @@ pub struct DocInfo {
     /// The form is (also) an XFA form, which isn't read yet (`form.xfa-*` in the parity list).
     pub xfa: Option<Xfa>,
     pub pages: Vec<PageInfo>,
+    /// Indirect page objects in document order, where the reader can identify them.
+    pub page_objects: Vec<Option<(i32, i32)>>,
     pub outline: Vec<OutlineItem>,
     /// The outline has bookmarks that `outline` leaves out (see `OUTLINE_WINDOW`, `OUTLINE_DEPTH`).
     pub outline_more: bool,

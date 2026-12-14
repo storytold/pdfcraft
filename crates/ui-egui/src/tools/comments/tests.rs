@@ -5,8 +5,82 @@ use craft::pages::ui::PlacedPage;
 use craft::review::annotate::{AnnotationEdit, pick_at};
 use craft::review::{AnnotationId, ThreadId};
 
+#[test]
+fn a_different_page_at_the_same_position_discards_its_comment_state() {
+    let annotations = [
+        Annotation { page: 0, index: 0, ..annotation("Circle", None, false) },
+        Annotation { page: 1, index: 0, ..annotation("Circle", None, false) },
+    ];
+    let old = DocInfo { page_objects: vec![Some((3, 0)), Some((4, 0))], annotations: annotations.to_vec(), ..Default::default() };
+    let updated = DocInfo { page_objects: vec![Some((3, 0)), Some((5, 0))], ..old.clone() };
+    let mut view = CommentView::from_info(&old);
+    view.select_keys(&[(0, 0), (1, 0)]);
+    view.open_editor(1, 0, "Unfinished edit".into());
+    view.composer = Some(Composer { page: 1, at: [10.0, 10.0], kind: ComposerKind::Reply(0), text: "Unfinished reply".into(), focus: false });
+    view.popup_drafts.insert((1, 0), Default::default());
+
+    view.document_changed(&updated);
+
+    assert_eq!(view.selection(), [(0, 0)]);
+    assert!(view.panel.editing.is_none());
+    assert!(view.composer.is_none());
+    assert!(view.popup_drafts.is_empty());
+}
+
+#[test]
+fn history_steps_close_drafts_for_existing_comments_and_keep_new_notes() {
+    let mut view = CommentView::default();
+    for (kind, keep_draft) in [(ComposerKind::Edit(1), false), (ComposerKind::Reply(1), false), (ComposerKind::Note, true)] {
+        let draft = Composer { page: 0, at: [10.0, 10.0], kind, text: "Unfinished comment".into(), focus: false };
+        view.composer = Some(draft.clone());
+
+        view.history_stepped();
+
+        assert_eq!(view.composer, keep_draft.then_some(draft));
+    }
+}
+
 /// The screen size, in points, of a comment marker's icon.
 const ICON_POINTS: f32 = 12.0;
+
+#[test]
+fn hiding_a_comment_type_preserves_another_comments_draft() {
+    let oval = Annotation { page: 0, index: 0, ..annotation("Circle", None, false) };
+    let note = Annotation { page: 0, index: 1, ..annotation("Text", None, false) };
+    let annotations = [oval, note];
+    let mut view = CommentView::default();
+    view.select_keys(&[(0, 0), (0, 1)]);
+    view.open_editor(0, 1, "Unfinished note".into());
+
+    view.set_hidden_types(&["Oval".into()]);
+    assert!(view.drop_hidden_selection(&annotations, 0));
+    assert_eq!(view.selection(), [(0, 1)]);
+    assert_eq!(view.panel.editing, Some((bridge::thread_id(0, 1), 0, "Unfinished note".into())));
+
+    view.clear_selection();
+    view.set_hidden_types(&["Note".into(), "Oval".into()]);
+    assert!(!view.drop_hidden_selection(&annotations, 0));
+    assert_eq!(view.panel.editing, None);
+}
+
+#[test]
+fn hidden_selection_tracks_new_selections_and_document_edits() {
+    let mut annotations = [Annotation { index: 0, ..annotation("Circle", None, false) }, Annotation { index: 1, ..annotation("Text", None, false) }];
+    let mut view = CommentView::default();
+    view.set_hidden_types(&["Oval".into()]);
+    view.select_only((0, 1));
+    assert!(!view.drop_hidden_selection(&annotations, 0));
+
+    view.select_only((0, 0));
+    assert!(view.drop_hidden_selection(&annotations, 0));
+    assert!(view.selection().is_empty());
+
+    annotations[0].subtype = "Text".into();
+    annotations[1].subtype = "Circle".into();
+    view.select_keys(&[(0, 0), (0, 1)]);
+    assert!(!view.drop_hidden_selection(&annotations, 1));
+    assert_eq!(view.selection(), [(0, 0)]);
+}
 
 /// The side of a comment marker in page units, as the app feeds `bridge`: the icon's screen size through the page map's
 /// own conversion, so a change of the conversion is in the test's path.
@@ -71,7 +145,7 @@ fn an_upright_note_on_a_turned_page_is_in_view_where_it_is_drawn() {
     let viewport = Rect::from_min_max(pos2(50.0, 0.0), pos2(140.0, 200.0));
     for (no_rotate, in_view) in [(true, true), (false, false)] {
         let info = DocInfo { pages: vec![page.clone()], annotations: vec![note(no_rotate)], ..Default::default() };
-        let cx = PageCx { page: 0, xf: &xf, info: &info, prefs: &prefs, allowed: true, hidden: false };
+        let cx = PageCx { page: 0, xf: &xf, info: &info, prefs: &prefs, allowed: true, hidden: false, hidden_types: &[] };
         assert_eq!(super::composer::edited_in_view(&cx, 0, viewport), in_view, "no_rotate: {no_rotate}");
     }
 }
