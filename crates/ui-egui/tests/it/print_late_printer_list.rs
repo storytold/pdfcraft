@@ -18,7 +18,7 @@ fn a_late_list_keeps_the_paper_picked_meanwhile() {
 
     // "Office" was last printed on Tabloid (#2001).
     let tabloid = PAPERS.iter().position(|(name, _)| *name == "Tabloid").unwrap();
-    let setup = PrinterSetup { paper: "Tabloid".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None };
+    let setup = PrinterSetup { paper: "Tabloid".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
     h.state_mut().print_draft.setups.push(("Office".into(), setup));
     h.state_mut().print_draft.apply_setup();
     assert_eq!(h.state().print_draft.paper, tabloid);
