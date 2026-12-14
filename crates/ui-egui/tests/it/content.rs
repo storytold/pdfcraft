@@ -4,7 +4,7 @@
 use craft::pages::ui::view::GoTo;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
 use crate::gpu;
@@ -301,6 +301,47 @@ fn read_mode_over_refused_text_keeps_the_text_and_puts_add_text_down() {
     let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
     assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
     assert!(texts(&h).is_empty(), "nothing was written to the page");
+}
+
+/// #4863: the quick bar's pin keeps Add text selected after Done, so the next click starts another
+/// box; with the pin off, Done goes back to Select.
+#[test]
+fn the_pin_keeps_add_text_selected_after_done() {
+    let _gpu = gpu();
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    // The same button the comment tools have, shared with them.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").click();
+    h.run_steps(3);
+    assert!(h.state().comment_prefs.pinned);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    for (i, word) in ["First", "Second"].into_iter().enumerate() {
+        let p = at(&h, 40.0, 300.0 - 60.0 * i as f32);
+        click(&mut h, p);
+        assert!(h.state().views[0].session.content.draft.is_some(), "{word}: the editor opened");
+        h.input_mut().events.push(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        h.get_by_label("Done adding text").click();
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::AddText, "{word}: still adding text");
+    }
+    assert_eq!(texts(&h), ["First", "Second"]);
+    // Unpinned, Done goes back to selecting.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").click();
+    h.run_steps(3);
+    assert!(!h.state().comment_prefs.pinned);
+    let p = at(&h, 40.0, 120.0);
+    click(&mut h, p);
+    h.input_mut().events.push(egui::Event::Text("Third".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    assert_eq!(texts(&h), ["First", "Second", "Third"]);
 }
 
 #[test]

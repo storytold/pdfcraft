@@ -1508,10 +1508,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         if let Some(edit) = edits.into_iter().flatten().next() {
             session.pending_edit = Some(edit);
         }
-        // Done on the open box keeps its text and goes back to Select, the new text selected; read in the real run,
-        // whose report is the one kept.
+        // Consume Done in the real pass, even when the pin keeps Add text active (#4863).
         if body.pass.is_some() {
-            out.back_to_select |= session.content.take_done();
+            out.back_to_select |= session.content.take_done() && !(cx.tool == QuickTool::AddText && cx.prefs.pinned);
         }
     }
     // The focused field's editor, and the Fill & Sign text being typed, over their pages.
