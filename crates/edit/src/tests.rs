@@ -7929,6 +7929,35 @@ fn a_one_row_title_keeps_its_centre_when_it_grows_and_when_it_wraps() {
     }
 }
 
+/// #9327: on a page where every row is centred and starts at its own left edge, no left edge is the page's, so
+/// editing a row (whatever others sit a few points from its own edge) keeps its centre, run after run.
+#[test]
+fn a_centred_row_on_an_all_centred_page_keeps_its_centre_when_it_grows() {
+    // Six one-row paragraphs in three pairs of nearly equal widths (an `i` is 2.664 pt wide at 12 pt), so each row has
+    // another whose left edge is under half its font size away; all are centred on x = 300.
+    let counts = [30usize, 32, 60, 62, 90, 92];
+    let rows: Vec<String> = counts.iter().map(|n| "i".repeat(*n)).collect();
+    let src: String = rows
+        .iter()
+        .enumerate()
+        .map(|(k, row)| format!("BT /F1 12 Tf 1 0 0 1 {:.3} {} Tm ({row}) Tj ET\n", 300.0 - row.len() as f64 * 1.332, 700 - 60 * k))
+        .collect();
+    for row in &rows {
+        let mut doc = text_page(&src);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let at = blocks.iter().position(|b| &b.text == row).expect("the row is a paragraph of its own");
+        let centre = (blocks[at].rect[0] + blocks[at].rect[2]) / 2.0;
+        assert!((centre - 300.0).abs() < 1.0, "the row is centred on the page: {centre}");
+        let grown = format!("{row} and some more words");
+        text::rewrite_block(&mut doc, 0, at, Some(&grown), &text::BlockStyle::default()).unwrap();
+        let doc = reopen(&doc);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let after = blocks.iter().find(|b| b.text == grown).expect("the grown row is a paragraph");
+        let now = (after.rect[0] + after.rect[2]) / 2.0;
+        assert!((now - centre).abs() < 1.0, "the grown row keeps its centre {centre}, it is {now}");
+    }
+}
+
 #[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
