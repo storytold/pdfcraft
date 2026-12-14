@@ -14,3 +14,7 @@ log = { workspace = true }
 # The native dialog that reports a startup failure: a window application has no console to print
 # it to. The same crate the egui front end reports its own launch errors with.
 rfd = { workspace = true }
+
+[build-dependencies]
+# Icon + VERSIONINFO for rpdf.exe; build.rs only uses it when targeting Windows.
+winresource = "0.1"

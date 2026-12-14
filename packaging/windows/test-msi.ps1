@@ -221,8 +221,8 @@ if (($secure[0] -split ';') -notcontains 'INSTALLIMAGECONTEXTMENU') { throw "INS
 # PDF context menu (#682): "Edit with rpdf" opens the file in rpdf. Its own component, gated
 # by INSTALLPDFCONTEXTMENU (on for a first install, kept on update only while present, secure, welcome
 # checkbox), with its menu value as key path so uninstall removes it. Several selected PDFs each start rpdf.exe "%1" (Document), which the
-# single-instance hand-off opens as tabs. The .pdf default is never set, so the user's default app
-# stays.
+# single-instance hand-off opens as tabs. The .pdf default names rpdf in the installed context, so
+# double-clicking a PDF opens it; an explicit per-user choice is stored apart and still wins.
 $pdfKey = 'Software\Classes\SystemFileAssociations\.pdf\shell\rpdf.Edit'
 $pdfMenu = Read-Row ('SELECT `Registry`, `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''' + $pdfKey + ''' AND `Name` IS NULL') 4
 Assert-Equal $pdfMenu[1] 'Edit with rpdf' 'PDF context menu label'
@@ -248,7 +248,10 @@ Assert-Equal $pdfCheckbox[1] 'INSTALLPDFCONTEXTMENU' 'Welcome PDF context-menu p
 if ($pdfCheckbox[2] -notmatch '&Edit' -or $pdfCheckbox[2] -notmatch 'Combine files') { throw "Welcome PDF context-menu label: '$($pdfCheckbox[2])'" }
 $pdfChecked = Read-Row 'SELECT `Value` FROM `CheckBox` WHERE `Property` = ''INSTALLPDFCONTEXTMENU''' 1
 Assert-Equal $pdfChecked[0] '1' 'Welcome PDF context-menu value'
-Assert-NoRow 'SELECT `Registry` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' '.pdf default app'
+$pdfDefault = Read-Row 'SELECT `Value`, `Component_`, `Root` FROM `Registry` WHERE `Key` = ''Software\Classes\.pdf'' AND `Name` IS NULL' 3
+Assert-Equal $pdfDefault[0] 'rpdf.Document' '.pdf default handler'
+Assert-Equal $pdfDefault[1] 'RpdfApp' '.pdf default handler component'
+Assert-Equal $pdfDefault[2] '-1' '.pdf default handler root'
 # No custom action runs PowerShell: Defender blocks hidden PowerShell that P/Invokes shell32 as
 # malicious (it did for #1080's SHChangeNotify action), and the user sees a security alert.
 $actionView = $Database.OpenView('SELECT `Action`, `Target` FROM `CustomAction`')

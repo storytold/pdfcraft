@@ -7328,6 +7328,7 @@ dependencies = [
  "log",
  "rfd",
  "rpdf-ui-cpui",
+ "winresource",
 ]
 
 [[package]]

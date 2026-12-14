@@ -624,13 +624,24 @@ impl App for Shell {
     }
 }
 
+/// The icon the title bar, the taskbar and Alt-Tab show, embedded so a copy run from anywhere
+/// still carries it. The same artwork as `rpdf.exe`'s own resource, at the size Windows asks for
+/// most (256 px); a corrupt or unreadable PNG leaves the window with the platform's default icon.
+fn window_icon() -> Option<cpui::Bitmap> {
+    const PNG: &[u8] = include_bytes!("../../../assets/app-icon/hicolor/256x256/apps/ai.storyteller.rpdf.png");
+    cpui::Bitmap::from_png(PNG).ok()
+}
+
 /// Opens the window and runs the application; the files named are opened at start.
 pub fn run(paths: Vec<PathBuf>) -> Result<(), cpui::Error> {
     let mut shell = Shell::new();
     for path in paths {
         shell.open_path(path);
     }
-    let options =
+    let mut options =
         Options::new("rpdf").size(1280.0, 860.0).min_size(720.0, 480.0).app_id("com.rpdf.app").themes(crate::theme::light(), crate::theme::dark());
+    if let Some(icon) = window_icon() {
+        options = options.icon(icon);
+    }
     cpui::run(options, shell)
 }

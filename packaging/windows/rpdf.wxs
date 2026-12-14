@@ -101,12 +101,14 @@
 
         <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\rpdf.exe" Value="[#RpdfExe]" Type="string" />
 
-        <!-- PDF files (#107): rpdf is offered under "Open with" and in Settings ▸ Default
-             apps, through Windows' Default Programs registration (a ProgID, OpenWithProgids,
-             Capabilities and RegisteredApplications). It never takes over an existing default:
-             .pdf's own default value is left alone, and the user chooses. Without this, the only
-             rpdf entry to pick was the advertised Start Menu shortcut, which Windows can't
-             run as a file handler ("This app can't run on your PC"). -->
+        <!-- PDF files (#107): rpdf registers as the handler for PDFs in the context the person
+             installed in, so double-clicking a PDF opens it here, and it also appears under
+             "Open with" and in Settings' Default apps through Windows' Default Programs
+             registration (a ProgID, OpenWithProgids, Capabilities and RegisteredApplications).
+             A choice made in Explorer or Settings is stored separately, under
+             Explorer\FileExts\.pdf\UserChoice, and still wins. Without this registration the only
+             rpdf entry to pick was the advertised Start Menu shortcut, which Windows can't run as
+             a file handler. -->
         <RegistryValue Root="HKMU" Key="Software\Classes\rpdf.Document" Value="PDF Document" Type="string" />
         <!-- A negative index selects the stable icon resource ID, rather than its position.
              Resource 1 is the app's lion; resource 2 is the PDF document (build.rs). -->
@@ -117,6 +119,9 @@
              thumbnail, covering part of the page. An empty string means none ("Thumbnail
              Handlers", Microsoft Learn). -->
         <RegistryValue Root="HKMU" Key="Software\Classes\rpdf.Document" Name="TypeOverlay" Value="" Type="string" />
+        <!-- .pdf's own default: the handler a fresh account, and one that never chose, opens PDFs
+             with. -->
+        <RegistryValue Root="HKMU" Key="Software\Classes\.pdf" Value="rpdf.Document" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.pdf\OpenWithProgids" Name="rpdf.Document" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\Applications\rpdf.exe" Name="FriendlyAppName" Value="rpdf" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\Applications\rpdf.exe\DefaultIcon" Value="&quot;[#RpdfExe]&quot;,-2" Type="string" />
