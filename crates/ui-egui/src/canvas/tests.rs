@@ -19,6 +19,58 @@ fn a_selection_is_a_search_phrase_on_one_line() {
     assert!(super::find::find_phrase(&"é".repeat(200)).is_some());
 }
 
+/// Three one-page-at-a-time pages whose text, already read, is the word "needle".
+fn needle_view() -> DocView {
+    let info = DocInfo { pages: vec![page_info(); 3], ..Default::default() };
+    let mut v = DocView::new(DocId(1), &info, ViewDefaults { display: PageDisplay::Single, continuous: false, ..Default::default() }, true);
+    let glyphs: Vec<_> = "needle"
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            let (x0, x1) = (20.0 + 10.0 * i as f32, 30.0 + 10.0 * i as f32);
+            let quad = [[x0, 112.0], [x1, 112.0], [x1, 100.0], [x0, 100.0]];
+            pdfcraft_render::TextGlyph { text: c.to_string(), rect: [x0, 100.0, x1, 112.0], quad, direction: [1.0, 0.0] }
+        })
+        .collect();
+    let len = glyphs.len();
+    let text = std::sync::Arc::new(PageText { glyphs, line_of: vec![0; len], space_before: vec![false; len], truncated: false });
+    for page in 0..3 {
+        v.session.texts.insert(page, text.clone());
+    }
+    v
+}
+
+/// #5141: a selection's search starts from the page the reader is on now, not from the page an
+/// earlier search began on.
+#[test]
+fn find_for_a_selection_searches_from_the_page_the_reader_is_on() {
+    let mut v = needle_view();
+    v.open_find();
+    v.find.as_mut().unwrap().query = "need".into();
+    v.rerun_find();
+    assert_eq!(v.find.as_ref().unwrap().matches.from(), Some(0), "the earlier search began on page 1");
+    v.view.current = 2;
+    v.select_text(2, 0, 5);
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.query, "needle");
+    assert_eq!(f.matches.from(), Some(2));
+    assert_eq!(f.matches.current_match().map(|m| m.page), Some(2));
+}
+
+/// #5141: in a view that shows two pages the selection can be on another page than the current one;
+/// the search starts from the selection's.
+#[test]
+fn find_for_a_selection_searches_from_the_selections_page() {
+    let mut v = needle_view();
+    v.select_text(1, 0, 5);
+    assert_eq!(v.current(), 0);
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.matches.from(), Some(1));
+    assert_eq!(f.matches.current_match().map(|m| m.page), Some(1));
+}
+
 #[test]
 fn typed_zoom_percentages_parse() {
     for (typed, zoom) in [("150", 1.5), ("150%", 1.5), (" 62.5 % ", 0.625), ("6400%", 64.0)] {
