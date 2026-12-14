@@ -2466,6 +2466,23 @@ fn added_thai_text_wraps_clusters_and_survives_reopen() {
 }
 
 #[test]
+fn added_greek_text_is_drawable_and_wraps_by_inter_advances() {
+    let t = AddedText { rect: [20.0, 100.0, 250.0, 300.0], text: "Αα Ελληνικά Hello".into(), size: 16.0, ..AddedText::default() };
+    assert_eq!(first_undrawable(&t), None);
+    assert_eq!(first_undrawable(&AddedText { text: "Αα Hello 日".into(), ..t.clone() }), Some('日'));
+    if pdfcraft_fonts::document_thai_font().is_some() {
+        assert_eq!(first_undrawable(&AddedText { text: "สวัสดี Αα".into(), ..t.clone() }), None);
+    }
+    // Lines fit the box by Inter's advances, not the standard font's widths.
+    let narrow = AddedText { rect: [0.0, 0.0, 60.0, 200.0], text: "Ελληνικά Ελληνικά Ελληνικά".into(), ..t.clone() };
+    let lines = super::added::lines(&narrow);
+    assert!(lines.len() > 1, "{lines:?}");
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(t)).unwrap();
+    assert_eq!(list_added(&doc).len(), 1);
+}
+
+#[test]
 fn group_moves_preserve_glyph_bytes_and_unselected_text_state() {
     for content in [
         "BT /F1 12 Tf 1.3 Tc 2 Tw 80 Tz 14 TL 1 0.2 -0.1 1 50 600 Tm (A\\101) Tj 1 0 0 rg (Neighbour) Tj T* (Next) Tj ET",

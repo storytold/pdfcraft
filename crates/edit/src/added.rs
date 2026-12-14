@@ -255,13 +255,14 @@ fn wrapped(t: &AddedText) -> Vec<(String, bool)> {
         // sum of its words' and shaping stays linear in the paragraph's length. The space is the
         // paragraph's; a space between Latin words is drawn in the item's font, a few hundredths
         // of an em apart.
-        let measure = |s: &str| if arabic || thai { shaped_width(t, s, rtl) } else { t.family.width(s, t.size, t.bold, t.italic) };
+        let greek = para.chars().any(is_greek);
+        let shaped = arabic || thai || greek;
+        let measure = |s: &str| if shaped { shaped_width(t, s, rtl) } else { t.family.width(s, t.size, t.bold, t.italic) };
         let space = measure(" ");
         let (mut line, mut line_w) = (String::new(), 0.0);
         for word in para.split(' ') {
             let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            let candidate_w =
-                if arabic || thai { if line.is_empty() { measure(word) } else { line_w + space + measure(word) } } else { measure(&candidate) };
+            let candidate_w = if shaped { if line.is_empty() { measure(word) } else { line_w + space + measure(word) } } else { measure(&candidate) };
             if !line.is_empty() && candidate_w > width {
                 out.push((std::mem::take(&mut line), rtl));
                 line = word.to_string();
@@ -333,8 +334,13 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
         return first_undrawable(&rest);
     }
     // Greek that the bundled Inter face can't draw: don't fall through to a WinAnsi `?` (#1835).
-    if let Some(c) = t.text.chars().find(|c| is_greek(*c) && !greek_has(*c)) {
-        return Some(c);
+    if t.text.chars().any(is_greek) {
+        if let Some(c) = t.text.chars().find(|c| is_greek(*c) && !greek_has(*c)) {
+            return Some(c);
+        }
+        // What Inter draws is checked; the rest is judged without it, as Thai is.
+        let rest = AddedText { text: t.text.chars().filter(|c| !is_greek(*c)).collect(), ..t.clone() };
+        return first_undrawable(&rest);
     }
     // Arabic that nothing can draw: there's no face, or the face lacks it.
     if let Some(c) = t.text.chars().find(|c| shaped_arabic(*c) && !pdfcraft_fonts::arabic_has(*c)) {
