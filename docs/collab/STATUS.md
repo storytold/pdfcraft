@@ -7347,3 +7347,27 @@ layers` 41 crates, no violations. The lib run is 506/507 — the only red is the
 `open_worker` host-env test (`pdfcraft-host-gate-env-20261211`), not this merge.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Drift `origin/main` `0351df680` merged (2026-12-14)
+
+`origin/main` moved 50 commits ahead of the truth head `6ba17e063` (15 files, +520/−40): edit-text
+subset calibration (`crates/edit/src/text*.rs`, `tests.rs`), OCSP revocation evidence rules
+(`crates/sign/src/revocation.rs`, `tests/it/crypto.rs`), M6 form field triggers and focus
+(`crates/ui-egui/src/tools/forms_ui.rs`, `tests/it/field_triggers.rs`, `organize.rs`), the home
+pinning guidance (`home.rs`, `tests/it/folders.rs`), XFDF non-finite opacity/width
+(`crates/xfdf`), the alternative-run editing case (`tests/it/editing.rs`) and
+`parity/acrobat-features.toml`. `git merge-tree` returned rc 0; only
+`crates/ui-egui/tests/it/editing.rs` auto-merged, so the merge commit `43ecac9d8` took all
+files verbatim. `.github` (the fork base), the `craft-live` pin `83724dbd` and `Cargo.lock` are
+unchanged by it. The upstream-ready branch `feat/collab-adapter-projection` carries the same
+merge as `a32d737de`, 0 behind `origin/main`.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`):
+fmt and `metadata --locked` clean; `cargo test -p pdfcraft-edit -p pdfcraft-sign
+-p pdfcraft-xfdf` green (1320 listed, 2 ignored, the merge's own cases included); clippy on
+those three crates `--all-targets --no-deps -D warnings` clean; ui-egui `it` 1760/1760 (9
+ignored, `--features collab`) and clippy ui-egui `--features collab --all-targets --no-deps -D
+warnings` clean; adapter 138/138; `cargo xtask layers` 41 crates, no violations. The known
+LibreOffice `open_worker` lib-env red is not part of this gate.
+
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
