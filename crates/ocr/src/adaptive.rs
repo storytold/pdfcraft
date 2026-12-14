@@ -11,9 +11,11 @@
 //! - Prepress fail-safe: Strictly preserves images with soft masks (/SMask, /SMaskInData),
 //!   transparency masks (/Mask), or prepress production links (/OPI).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, Stream};
+use pdfcraft_filters::{Filter, MAX_CHAIN, Params};
 
 use crate::OcrError;
 
@@ -279,6 +281,10 @@ pub fn try_binarize_scan(samples: &[u8], row_len: usize, w: usize, h: usize, n: 
     if total == 0 || (n != 1 && n != 3) {
         return None;
     }
+    let expected_row_len = w.checked_mul(n)?;
+    if row_len == 0 || row_len < expected_row_len {
+        return None;
+    }
 
     let stride = w.div_ceil(8);
     let out_len = stride.checked_mul(h)?;
@@ -404,24 +410,28 @@ fn has_non_default_decode(doc: &Document, d: &Dict, n: usize) -> bool {
 
 /// Checks if an image stream dictionary is a potential scan candidate for adaptive binarization.
 fn scan_candidate_shape(doc: &Document, d: &Dict) -> Option<(usize, usize, usize)> {
-    if d.name(b"Subtype") != Some(b"Image") {
+    if d.get(b"Subtype").and_then(|v| doc.resolve(v).as_name().map(<[u8]>::to_vec)).as_deref() != Some(b"Image") {
         return None;
     }
     // Fail-safe prepress guards: reject soft masks, OPI dictionaries, or explicit masks
     if d.contains(b"SMask") || d.contains(b"SMaskInData") || d.contains(b"OPI") || d.contains(b"Mask") {
         return None;
     }
-    let bpc = d.int(b"BitsPerComponent").unwrap_or(8);
+    let bpc = match d.get(b"BitsPerComponent") {
+        Some(v) => doc.resolve(v).as_int()?,
+        None => 8,
+    };
     if bpc != 8 {
         return None;
     }
     let cs = d.get(b"ColorSpace")?;
     let resolved = doc.resolve(cs);
     let cs_name = match &*resolved {
-        Object::Name(n) => n.as_slice(),
+        Object::Name(n) => n.clone(),
+        Object::Array(arr) if arr.len() == 1 => doc.resolve(&arr[0]).as_name()?.to_vec(),
         _ => return None,
     };
-    let n = match cs_name {
+    let n = match cs_name.as_slice() {
         b"DeviceGray" => 1,
         b"DeviceRGB" => 3,
         _ => return None,
@@ -429,8 +439,11 @@ fn scan_candidate_shape(doc: &Document, d: &Dict) -> Option<(usize, usize, usize
     if has_non_default_decode(doc, d, n) {
         return None;
     }
-    let w = usize::try_from(d.int(b"Width")?).ok()?;
-    let h = usize::try_from(d.int(b"Height")?).ok()?;
+    let w = usize::try_from(doc.resolve(d.get(b"Width")?).as_int()?).ok()?;
+    let h = usize::try_from(doc.resolve(d.get(b"Height")?).as_int()?).ok()?;
+    if w == 0 || h == 0 || u32::try_from(w).is_err() || u32::try_from(h).is_err() {
+        return None;
+    }
     Some((w, h, n))
 }
 
@@ -462,6 +475,129 @@ fn decode_jpeg_samples(data: &[u8], w: usize, h: usize, n: usize) -> Option<Vec<
     if px.len() == expected { Some(px) } else { None }
 }
 
+/// Decodes an image stream's 8-bit samples, honouring ISO 32000-1 Table 5 (`/Filter` as
+/// `name or array`, `/DecodeParms` as `dictionary or array`) and bounding decoded byte counts.
+fn decode_scan_samples(doc: &Document, s: &Stream, w: usize, h: usize, n: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
+    if s.dict.contains(b"F") {
+        return None;
+    }
+    let expected_bytes = w.checked_mul(h)?.checked_mul(n)?;
+
+    let (raw_filters, is_array, had_indirect_filter): (Vec<Vec<u8>>, bool, bool) = match s.dict.get(b"Filter") {
+        None => (Vec::new(), false, false),
+        Some(raw) => {
+            let indirect_top = matches!(raw, Object::Ref(_));
+            let resolved = doc.resolve(raw);
+            match &*resolved {
+                Object::Null => (Vec::new(), false, indirect_top),
+                Object::Name(name) => (vec![name.clone()], false, indirect_top),
+                Object::Array(arr) => {
+                    let mut names = Vec::with_capacity(arr.len());
+                    let mut indirect_elem = indirect_top;
+                    for item in arr {
+                        indirect_elem |= matches!(item, Object::Ref(_));
+                        let r = doc.resolve(item);
+                        names.push(r.as_name()?.to_vec());
+                    }
+                    (names, true, indirect_elem)
+                }
+                _ => return None,
+            }
+        }
+    };
+
+    let active: Vec<(usize, Filter)> = raw_filters
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, name)| {
+            let f = Filter::from_name(name);
+            (f != Filter::Crypt).then_some((idx, f))
+        })
+        .collect();
+    if active.len() > MAX_CHAIN {
+        return None;
+    }
+
+    if let Some(((dct_raw_idx, Filter::Dct), prefix_filters)) = active.split_last() {
+        if !prefix_filters.iter().all(|(_, f)| f.is_decodable()) {
+            return None;
+        }
+
+        let read_params = |dict: &Dict| -> Params {
+            let get = |k: &[u8], default: i64| dict.get(k).and_then(|v| doc.resolve(v).as_int()).unwrap_or(default);
+            Params {
+                predictor: get(b"Predictor", 1),
+                colors: get(b"Colors", 1),
+                bits_per_component: get(b"BitsPerComponent", 8),
+                columns: get(b"Columns", 1),
+                early_change: get(b"EarlyChange", 1),
+            }
+        };
+        let check_color_transform = |dict: &Dict| -> Option<()> {
+            match dict.get(b"ColorTransform").map(|c| doc.resolve(c)).as_deref() {
+                None => Some(()),
+                Some(Object::Int(v)) if n != 3 || matches!(*v, 0 | 1) => Some(()),
+                Some(_) => None,
+            }
+        };
+
+        let decode_parms = s.dict.get(b"DecodeParms").map(|p| doc.resolve(p));
+        let mut prefix_chain: Vec<(Filter, Params)> = Vec::with_capacity(prefix_filters.len());
+        match decode_parms.as_deref() {
+            None | Some(Object::Null) => {
+                for (_, f) in prefix_filters {
+                    prefix_chain.push((f.clone(), Params::default()));
+                }
+            }
+            Some(Object::Dict(pd)) if raw_filters.len() == 1 => {
+                check_color_transform(pd)?;
+            }
+            Some(Object::Array(pa)) if is_array && pa.len() == raw_filters.len() => {
+                if let Object::Dict(pd) = &*doc.resolve(&pa[*dct_raw_idx]) {
+                    check_color_transform(pd)?;
+                }
+                for (raw_idx, f) in prefix_filters {
+                    let params = match &*doc.resolve(&pa[*raw_idx]) {
+                        Object::Dict(pd) => read_params(pd),
+                        _ => Params::default(),
+                    };
+                    prefix_chain.push((f.clone(), params));
+                }
+            }
+            _ => return None,
+        }
+
+        let max_jpeg_bytes = expected_bytes.saturating_add(64 << 10).min(pdfcraft_cos::MAX_DECODED);
+        let jpeg_bytes: Cow<'_, [u8]> = if prefix_chain.is_empty() {
+            Cow::Borrowed(&s.raw)
+        } else {
+            Cow::Owned(budget.decode_chain(&prefix_chain, &s.raw, max_jpeg_bytes).ok()?)
+        };
+
+        if !budget.pay_jpeg(expected_bytes as u64, &jpeg_bytes) {
+            return None;
+        }
+        return decode_jpeg_samples(&jpeg_bytes, w, h, n);
+    }
+
+    let max_decoded = expected_bytes.checked_add(h)?.checked_mul(3)?.checked_add(4096)?.min(pdfcraft_cos::MAX_DECODED);
+    let view: Cow<'_, Stream> = if had_indirect_filter {
+        let mut cloned = s.clone();
+        if raw_filters.is_empty() {
+            cloned.dict.remove(b"Filter");
+        } else if is_array {
+            cloned.dict.set(b"Filter".to_vec(), Object::Array(raw_filters.into_iter().map(Object::Name).collect()));
+        } else {
+            cloned.dict.set(b"Filter".to_vec(), Object::Name(raw_filters.into_iter().next()?));
+        }
+        Cow::Owned(cloned)
+    } else {
+        Cow::Borrowed(s)
+    };
+    let decoded = budget.decode(doc, &view, max_decoded).ok()?;
+    (decoded.len() >= expected_bytes).then_some(decoded)
+}
+
 /// Scans all image objects in `doc` and applies adaptive binarization to near-bilevel scans.
 pub fn adaptive_compress_scans(doc: &mut Document, options: AdaptiveCompressOptions) -> Result<AdaptiveCompressReport, OcrError> {
     if !options.binarize_scans {
@@ -469,6 +605,7 @@ pub fn adaptive_compress_scans(doc: &mut Document, options: AdaptiveCompressOpti
     }
 
     let mut report = AdaptiveCompressReport::default();
+    let mut budget = ImageBudget::new(doc);
     let soft_mask_refs: HashSet<u32> = doc
         .scan_objects()
         .filter_map(|(_, obj)| match &*obj {
@@ -516,14 +653,7 @@ pub fn adaptive_compress_scans(doc: &mut Document, options: AdaptiveCompressOpti
             }
         };
 
-        let is_jpeg = doc.resolve(s.dict.get(b"Filter").unwrap_or(&Object::Null)).as_name() == Some(b"DCTDecode");
-        let samples = if is_jpeg {
-            decode_jpeg_samples(&s.raw, w, h, n)
-        } else {
-            pdfcraft_cos::ImageBudget::new(doc).decode(doc, s, pdfcraft_cos::MAX_DECODED).ok()
-        };
-
-        let Some(samples) = samples else {
+        let Some(samples) = decode_scan_samples(doc, s, w, h, n, &mut budget) else {
             report.skipped += 1;
             continue;
         };
@@ -878,5 +1008,134 @@ mod tests {
             }
         }
         assert!(try_binarize_scan(&samples, w, w, h, 1).is_some());
+    }
+
+    #[test]
+    fn try_binarize_scan_rejects_zero_and_undersized_row_len() {
+        let (w, h) = (100usize, 100usize);
+        let mut samples = vec![245u8; w * h];
+        for s in samples.iter_mut().take(500) {
+            *s = 25;
+        }
+        // row_len == 0 must return None without panicking in chunks(0).
+        assert_eq!(try_binarize_scan(&samples, 0, w, h, 1), None);
+        assert_eq!(try_binarize_scan(&[], 0, w, h, 1), None);
+
+        // row_len < w * n must return None for both grayscale and RGB.
+        assert_eq!(try_binarize_scan(&samples, w - 1, w, h, 1), None);
+        let rgb = vec![245u8; w * h * 3];
+        assert_eq!(try_binarize_scan(&rgb, w * 3 - 1, w, h, 3), None);
+
+        // Valid padded stride (row_len > w * n) still succeeds.
+        let pad_row_len = w + 4;
+        let mut padded = vec![245u8; pad_row_len * h];
+        for y in 0..5 {
+            for x in 0..w {
+                padded[y * pad_row_len + x] = 25;
+            }
+        }
+        assert!(try_binarize_scan(&padded, pad_row_len, w, h, 1).is_some());
+    }
+
+    fn one_component_gray_jpeg(w: u16, h: u16, block: impl Fn(u16, u16) -> u8) -> Vec<u8> {
+        fn put(bits: &mut Vec<bool>, value: u32, n: u32) {
+            bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
+        }
+        let mut v = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+        v.extend_from_slice(&[1; 64]);
+        v.extend_from_slice(&[0xFF, 0xC0, 0, 11, 8]);
+        v.extend_from_slice(&h.to_be_bytes());
+        v.extend_from_slice(&w.to_be_bytes());
+        v.extend_from_slice(&[1, 1, 0x11, 0]);
+        v.extend_from_slice(&[0xFF, 0xC4, 0, 31, 0x00, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        v.extend(0..12u8);
+        v.extend_from_slice(&[0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        v.extend_from_slice(&[0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0]);
+        let mut bits = Vec::new();
+        let mut pred = 0i32;
+        for by in 0..h / 8 {
+            for bx in 0..w / 8 {
+                let s = block(bx, by);
+                let dc = (i32::from(s) - 128) * 8;
+                let diff = dc - pred;
+                pred = dc;
+                let category = 32 - diff.unsigned_abs().leading_zeros();
+                put(&mut bits, category, 4);
+                put(&mut bits, if diff < 0 { (diff + (1 << category) - 1) as u32 } else { diff as u32 }, category);
+                put(&mut bits, 0, 1);
+            }
+        }
+        bits.resize(bits.len().div_ceil(8) * 8, true);
+        for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |a, &x| a << 1 | u8::from(x))) {
+            v.push(byte);
+            if byte == 0xFF {
+                v.push(0);
+            }
+        }
+        v.extend_from_slice(&[0xFF, 0xD9]);
+        v
+    }
+
+    #[test]
+    fn adaptive_compress_recognizes_dct_filter_array_and_multifilter() {
+        let (w, h) = (64usize, 64usize);
+        // 64x64 = 8x8 blocks; 4 dark blocks (6.25%) and 60 white blocks (93.75%).
+        let jpeg = one_component_gray_jpeg(w as u16, h as u16, |bx, by| if by == 0 && bx < 4 { 25 } else { 245 });
+
+        let make_base_dict = |cs: Object| {
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Image"));
+            d.set(b"Width".to_vec(), Object::Int(w as i64));
+            d.set(b"Height".to_vec(), Object::Int(h as i64));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            d.set(b"ColorSpace".to_vec(), cs);
+            d
+        };
+
+        // 1. /Filter [/DCTDecode] with /ColorSpace [/DeviceGray] and /DecodeParms [null]
+        let mut doc = Document::new_empty();
+        let mut d1 = make_base_dict(Object::Array(vec![Object::name("DeviceGray")]));
+        d1.set(b"Filter".to_vec(), Object::Array(vec![Object::name("DCTDecode")]));
+        d1.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Null]));
+        let r1 = doc.add(Object::Stream(Stream::from_raw(d1, jpeg.clone())));
+        let rep1 = adaptive_compress_scans(&mut doc, AdaptiveCompressOptions::default()).unwrap();
+        assert_eq!(rep1.compressed, 1);
+        assert_eq!(rep1.skipped, 0);
+        let Object::Stream(s1) = &*doc.get(r1) else { panic!() };
+        assert_eq!(s1.dict.int(b"BitsPerComponent"), Some(1));
+
+        // 2. /Filter [/FlateDecode /DCTDecode]
+        let mut doc2 = Document::new_empty();
+        let mut d2 = make_base_dict(Object::name("DeviceGray"));
+        d2.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+        let flate_jpeg = pdfcraft_filters::encode_flate(&jpeg);
+        doc2.add(Object::Stream(Stream::from_raw(d2, flate_jpeg)));
+        let rep2 = adaptive_compress_scans(&mut doc2, AdaptiveCompressOptions::default()).unwrap();
+        assert_eq!(rep2.compressed, 1);
+        assert_eq!(rep2.skipped, 0);
+
+        // 3. /Filter [/ASCIIHexDecode /DCTDecode]
+        let mut doc3 = Document::new_empty();
+        let mut d3 = make_base_dict(Object::name("DeviceGray"));
+        d3.set(b"Filter".to_vec(), Object::Array(vec![Object::name("ASCIIHexDecode"), Object::name("DCTDecode")]));
+        let mut hex_jpeg = Vec::with_capacity(jpeg.len() * 2 + 1);
+        for b in &jpeg {
+            hex_jpeg.extend_from_slice(format!("{b:02X}").as_bytes());
+        }
+        hex_jpeg.push(b'>');
+        doc3.add(Object::Stream(Stream::from_raw(d3, hex_jpeg)));
+        let rep3 = adaptive_compress_scans(&mut doc3, AdaptiveCompressOptions::default()).unwrap();
+        assert_eq!(rep3.compressed, 1);
+        assert_eq!(rep3.skipped, 0);
+
+        // 4. Corrupt multi-filter /Filter [/FlateDecode /DCTDecode] skips safely without panicking.
+        let mut doc4 = Document::new_empty();
+        let mut d4 = make_base_dict(Object::name("DeviceGray"));
+        d4.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+        doc4.add(Object::Stream(Stream::from_raw(d4, b"not-valid-flate".to_vec())));
+        let rep4 = adaptive_compress_scans(&mut doc4, AdaptiveCompressOptions::default()).unwrap();
+        assert_eq!(rep4.compressed, 0);
+        assert_eq!(rep4.skipped, 1);
     }
 }
