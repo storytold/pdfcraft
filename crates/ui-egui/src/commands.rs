@@ -362,6 +362,18 @@ impl PdfCraftApp {
             // A document that allows copying disables Copy only while nothing is selected (#8557):
             // its security is not why.
             commands::Needs::Copying if self.active.is_some() => match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                // Preparing a form keeps Copy off a selected comment (#7123): something is selected.
+                Some(d)
+                    if d.allows_copying()
+                        && spec.id == "edit.copy"
+                        && self.is_preparing()
+                        && self
+                            .active
+                            .and_then(|i| self.views.get(i))
+                            .is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
+                {
+                    tl!("Copying isn't available while preparing a form").to_string()
+                }
                 Some(d) if d.allows_copying() => tl!("Select text, a picture or a comment to copy").to_string(),
                 _ => crate::copy_refused().to_string(),
             },
