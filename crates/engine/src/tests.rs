@@ -3292,6 +3292,60 @@ fn an_xfa_import_that_would_remove_a_comment_needs_the_permission_to_comment() {
     assert_eq!(qty(&s, comment), vec!["3".to_string()]);
 }
 
+/// A form without scripts is laid out again after the edit has run, when a changed field grows
+/// with its text. An import of XFDF or XFA data into such a form on a file that allows filling in
+/// fields but not comments is refused when that layout would take a comment with it, and the
+/// comment and the value stay; with the permission to comment it goes ahead.
+#[test]
+fn an_import_into_a_form_without_scripts_cannot_lose_a_comment_to_the_layout() {
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false).replace(r#"minH="207.017mm""#, r#"minH="20pt""#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("grow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "keep me".into(), author: "Reviewer".into() })).unwrap();
+    let noted = s.save_bytes(id).unwrap();
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(noted.clone()).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let longer = "Line\n".repeat(10);
+    let xfdf = format!(
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"ACTIVIDADES\"><value>{}</value></field></fields></xfdf>",
+        longer.replace('\n', "&#10;")
+    );
+    let xml = format!("<form><Page3><ACTIVIDADES>{longer}</ACTIVIDADES></Page3></form>");
+    let notes = |s: &Session, id| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("keep me")).count();
+    let value = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "ACTIVIDADES").map(|f| f.value.clone()).unwrap_or_default();
+    for (name, data) in [("data.xfdf", xfdf.as_str()), ("data.xml", xml.as_str())] {
+        let import = |s: &mut Session, id| s.apply(id, Edit::ImportData { name: name.into(), bytes: Arc::new(data.as_bytes().to_vec()) });
+        let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+        let p = s.get(fill).unwrap().permissions().unwrap();
+        assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+        assert_eq!(notes(&s, fill), 1, "{name}: the comment is there to lose");
+        let before = value(&s, fill);
+        match import(&mut s, fill) {
+            Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{name}: {what}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!((notes(&s, fill), value(&s, fill)), (1, before), "{name}: the refused import changed nothing");
+
+        let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
+        import(&mut s, comment).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_ne!(value(&s, comment), vec!["Short".to_string()], "{name}");
+    }
+}
+
 /// Whether `needle` appears in `bytes`, or in any stream of the PDF they hold once decoded (so
 /// compressed object streams are searched too), as literal or hex string bytes.
 fn appears_in_pdf(bytes: &Arc<Vec<u8>>, needle: &str) -> bool {
