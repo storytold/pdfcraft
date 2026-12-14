@@ -5255,6 +5255,65 @@ fn replacing_text_through_tools() {
 }
 
 #[test]
+fn emptying_a_text_line_does_not_report_its_neighbour() {
+    let dir = workdir("empty-text-line");
+    let mut source = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let marks = b"BT /F1 12 Tf 20 200 Td (Erase this line) Tj 0 -26 Td (Keep this line) Tj ET";
+    source.set(pdfcraft_cos::ObjRef::new(5, 0), pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), marks)));
+    std::fs::write(dir.join("lines.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "lines.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "text_lines", json!({ "doc": doc, "page": 1 }));
+    assert_eq!(before["count"], 2);
+    assert_eq!(before["lines"][0]["text"], "Erase this line");
+    assert_eq!(before["lines"][1]["text"], "Keep this line");
+
+    let edited = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 1, "text": "" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "after.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "after.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(page_text(&mut a, reopened), ["Keep this line"]);
+    assert!(edited.get("line").is_none(), "there is no edited line to report after removal: {edited}");
+
+    std::fs::write(dir.join("whitespace.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let whitespace_doc = ok(&mut a, "doc_open", json!({ "path": "whitespace.pdf" }))["doc"].as_u64().unwrap();
+    let whitespace = ok(&mut a, "text_edit", json!({ "doc": whitespace_doc, "page": 1, "line": 1, "text": "   " }));
+    assert!(whitespace.get("line").is_none(), "whitespace-only text removes the line: {whitespace}");
+    assert_eq!(page_text(&mut a, whitespace_doc), ["Keep this line"]);
+
+    std::fs::write(dir.join("em-space.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let em_space_doc = ok(&mut a, "doc_open", json!({ "path": "em-space.pdf" }))["doc"].as_u64().unwrap();
+    let em_space = ok(&mut a, "text_edit", json!({ "doc": em_space_doc, "page": 1, "line": 1, "text": "\u{2003}" }));
+    assert!(em_space.get("line").is_none(), "Helvetica's em-space edit removes this line, so there is no line result: {em_space}");
+    assert_eq!(page_text(&mut a, em_space_doc), ["Keep this line"], "the em-space edit removes its source line");
+
+    let split_marks =
+        b"BT /F1 12 Tf 0 g 20 200 Td (AAAAAAAAAA) Tj 1 0 0 rg (B) Tj 1 0 0 1 108.044 200 Tm (C) Tj 1 0 0 1 20 174 Tm (Neighbour unchanged) Tj ET";
+    source.set(pdfcraft_cos::ObjRef::new(5, 0), pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), split_marks)));
+    std::fs::write(dir.join("split.pdf"), pdfcraft_cos::write_full(&source, &Default::default()).unwrap()).unwrap();
+    let split_doc = ok(&mut a, "doc_open", json!({ "path": "split.pdf" }))["doc"].as_u64().unwrap();
+    let split_before = ok(&mut a, "text_lines", json!({ "doc": split_doc, "page": 1 }));
+    assert_eq!(split_before["count"], 3, "the synthetic page has A, BC and its neighbour: {split_before}");
+    assert_eq!(split_before["lines"][0]["text"], "AAAAAAAAAA");
+    assert_eq!(split_before["lines"][1]["text"], "BC");
+    let split_edit = ok(&mut a, "text_edit", json!({ "doc": split_doc, "page": 1, "line": 1, "text": "" }));
+    let split_after = ok(&mut a, "text_lines", json!({ "doc": split_doc, "page": 1 }));
+    assert_eq!(
+        split_after["count"], split_before["count"],
+        "the pen-relative B and absolute-position C split into rows without changing the line count: {split_after}"
+    );
+    ok(&mut a, "doc_save", json!({ "doc": split_doc, "path": "split-after.pdf" }));
+    let split_reopened = ok(&mut a, "doc_open", json!({ "path": "split-after.pdf" }))["doc"].as_u64().unwrap();
+    let split_saved = ok(&mut a, "text_lines", json!({ "doc": split_reopened, "page": 1 }));
+    let saved_texts: Vec<&str> = split_saved["lines"].as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap()).collect();
+    assert!(
+        saved_texts.contains(&"B") && saved_texts.contains(&"C") && saved_texts.contains(&"Neighbour unchanged"),
+        "B, C and the neighbouring text survive save/reopen: {split_saved}"
+    );
+    assert!(split_edit.get("line").is_none(), "the removed A line must not report B at its old box: {split_edit}");
+}
+
+#[test]
 fn editing_existing_text_through_tools() {
     let dir = workdir("edit-text");
     let mut a = auto(&dir);
@@ -12084,6 +12143,57 @@ fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
     assert_eq!(ok(&mut a, "measure_list", json!({"doc":reopened}))["measurements"], listed["measurements"]);
     ok(&mut a, "edit_undo", json!({"doc":doc}));
     assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc}))["count"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #9393: the fitted circle comes back in the page coordinates the points were given in (top-left
+/// origin, y down, as displayed), on a page that is cropped, turned and has a UserUnit, in
+/// `measure_info` and `measure_list` alike: the same displayed points give the same circle as on
+/// an ordinary page.
+#[test]
+fn a_fitted_circle_is_reported_in_the_callers_page_coordinates() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("measure-circle-view");
+    let mut turned = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&turned, 0).unwrap().obj;
+    turned
+        .update_dict(page, |d| {
+            d.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 215.into(), 280.into()]));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![24.into(), 18.into(), 184.into(), 258.into()]));
+            d.set(b"Rotate".to_vec(), Object::Int(90));
+            d.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        })
+        .unwrap();
+    std::fs::write(dir.join("turned.pdf"), write_full(&turned, &SaveOptions::default()).unwrap()).unwrap();
+    std::fs::write(dir.join("plain.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&dir);
+    // Points near a circle of radius 20 around (40, 60), one a little off it so the residual is not 0.
+    let points: Vec<[f64; 2]> = [(0.0f64, 20.0), (40.0, 20.0), (95.0, 21.0), (150.0, 20.0), (230.0, 20.0)]
+        .iter()
+        .map(|(d, r)| [40.0 + r * d.to_radians().cos(), 60.0 + r * d.to_radians().sin()])
+        .collect();
+    let circle_on = |a: &mut _, path: &str| {
+        let doc = ok(a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let live = ok(a, "measure_info", json!({"doc":doc,"page":1,"type":"radius","points":points}))["reading"]["circle"].clone();
+        ok(a, "measure_radius", json!({"doc":doc,"page":1,"points":points}));
+        let listed = ok(a, "measure_list", json!({"doc":doc}))["measurements"][0]["reading"]["circle"].clone();
+        (live, listed)
+    };
+    let (plain, plain_listed) = circle_on(&mut a, "plain.pdf");
+    let (live, listed) = circle_on(&mut a, "turned.pdf");
+    let get = |c: &Value, k: &str, i: Option<usize>| match i {
+        Some(i) => c[k][i].as_f64().unwrap(),
+        None => c[k].as_f64().unwrap(),
+    };
+    for (circle, what) in [(&plain, "plain info"), (&plain_listed, "plain list"), (&live, "turned info"), (&listed, "turned list")] {
+        assert!((get(circle, "center", Some(0)) - 40.0).abs() < 0.5 && (get(circle, "center", Some(1)) - 60.0).abs() < 0.5, "{what}: {circle}");
+        assert!((get(circle, "radius", None) - 20.0).abs() < 0.5, "{what}: {circle}");
+        assert!(get(circle, "residual", None) > 0.01, "{what}: {circle}");
+        for (k, i) in [("center", Some(0)), ("center", Some(1)), ("radius", None), ("residual", None)] {
+            assert!((get(circle, k, i) - get(&plain, k, i)).abs() < 1e-6, "{what}: {k} {circle} against {plain}");
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
