@@ -721,6 +721,18 @@ pub fn set_bookmark_page(doc: &mut Document, path: &[usize], page: usize) -> Res
     put(doc, r, b"A", None) // `/Dest` and `/A` must not both be present (§12.3.3)
 }
 
+/// Remove every bookmark: the catalog's outline goes (#9406). Its items are unlinked (a full save drops them; an
+/// incremental save leaves the old objects unreferenced). A document with no outline is left as it is.
+pub fn delete_all_bookmarks(doc: &mut Document) -> Result<()> {
+    let Some(root) = doc.root() else { return Ok(()) };
+    if doc.get(root).as_dict().is_some_and(|c| c.contains(b"Outlines")) {
+        doc.update_dict(root, |c| {
+            c.remove(b"Outlines");
+        })?;
+    }
+    Ok(())
+}
+
 /// Remove a bookmark and everything under it. The removed items are unlinked (a full save drops
 /// them; an incremental save leaves the old objects unreferenced).
 pub fn delete_bookmark(doc: &mut Document, path: &[usize]) -> Result<()> {

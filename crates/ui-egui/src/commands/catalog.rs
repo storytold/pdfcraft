@@ -237,6 +237,8 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         PASTE => has_doc,
         SELECT_ALL | DELETE => has_doc || app.combine_showing() && !app.combine_draft.is_empty(),
         id if id.starts_with("view.zoom.") || id.starts_with("view.rotate.") => has_doc,
+        // Only with bookmarks to delete.
+        "bookmark.delete_all" => enabled_id("bookmark.delete_all") && doc.is_some_and(|d| !d.info.outline.is_empty()),
         PANEL => menus::panel(command).is_some(),
         id => enabled_id(id),
     }

@@ -27,6 +27,8 @@ pub enum BmAction {
     /// Colour the title; black is the default.
     SetColor(Vec<usize>, [f64; 3]),
     Delete(Vec<usize>),
+    /// Delete every bookmark, as one undo step (#9406).
+    DeleteAll,
     MoveUp(Vec<usize>),
     MoveDown(Vec<usize>),
     /// Make it the last child of the bookmark above it.
@@ -70,6 +72,7 @@ pub(super) fn options_menu(_app: &PdfCraftApp) -> Vec<PanelRow> {
         "bookmark.expand_all",
         "bookmark.collapse_all",
         "bookmark.expand_level",
+        "bookmark.delete_all",
     ]
     .into_iter()
     .map(|id| PanelRow::Command(CommandRef::new(id)))
