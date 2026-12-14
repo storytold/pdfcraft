@@ -45,7 +45,7 @@ pub(crate) fn drop_structure_of(doc: &mut Document, gone: &[ObjRef]) -> Result<(
     }
     for (name, list) in [(&b"ParentTree"[..], &b"Nums"[..]), (&b"IDTree"[..], &b"Names"[..])] {
         if let Some(node) = tree.get(name) {
-            p.tree(doc, node, list, &keys, 0)?;
+            p.tree(doc, node, list, &keys, 0, Some((tree_ref, name)))?;
         }
     }
     // A kept element's references to dropped ones (`/Ref`, PDF 2.0) would keep them too.
@@ -142,19 +142,26 @@ impl Pruner<'_> {
 
     /// Remove from the number or name tree `node` (`list` is `Nums` or `Names`) the entries keyed
     /// by one of `keys` and those naming only dropped elements; elsewhere a dropped element's array
-    /// slot becomes null.
-    fn tree(&mut self, doc: &mut Document, node: &Object, list: &[u8], keys: &HashSet<i64>, depth: usize) -> Result<(), OrganizeError> {
+    /// slot becomes null. A root written directly in its `holder` (the structure tree root, under
+    /// the key named) is written back there.
+    fn tree(
+        &mut self,
+        doc: &mut Document,
+        node: &Object,
+        list: &[u8],
+        keys: &HashSet<i64>,
+        depth: usize,
+        holder: Option<(ObjRef, &[u8])>,
+    ) -> Result<(), OrganizeError> {
         check_depth(depth)?;
         let r = node.as_ref();
         if r.is_some_and(|r| !self.nodes.insert(r)) {
             return Ok(());
         }
-        let Some(d) = r.map_or_else(|| node.as_dict().cloned(), |r| doc.get(r).as_dict().cloned()) else { return Ok(()) };
+        let Some(mut d) = r.map_or_else(|| node.as_dict().cloned(), |r| doc.get(r).as_dict().cloned()) else { return Ok(()) };
         for kid in d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default() {
-            self.tree(doc, &kid, list, keys, depth + 1)?;
+            self.tree(doc, &kid, list, keys, depth + 1, None)?;
         }
-        // A root written directly in the structure tree root keeps its own entries; its kids are cleaned.
-        let Some(r) = r else { return Ok(()) };
         let Some(pairs) = d.get(list).map(|n| doc.resolve(n)).and_then(|n| n.as_array().cloned()) else { return Ok(()) };
         let dropped = |o: &Object| o.as_ref().is_some_and(|r| self.dropped.contains(&r));
         let mut kept = Vec::with_capacity(pairs.len());
@@ -179,7 +186,18 @@ impl Pruner<'_> {
             kept.extend([k.clone(), v]);
         }
         if kept != pairs {
-            doc.update_dict(r, |n| n.set(list.to_vec(), Object::Array(kept)))?;
+            match (r, holder) {
+                (Some(r), _) => doc.update_dict(r, |n| n.set(list.to_vec(), Object::Array(kept)))?,
+                // A root written directly in the structure tree root: its entries kept the dropped
+                // elements reachable as much as an object of its own would.
+                (None, Some((holder, name))) => {
+                    d.set(list.to_vec(), Object::Array(kept));
+                    doc.update_dict(holder, |t| t.set(name.to_vec(), Object::Dict(d)))?;
+                }
+                // Kids are indirect references (ISO 32000-2 7.9.6, 7.9.7): a direct one has no place
+                // to be written back to.
+                (None, None) => {}
+            }
         }
         Ok(())
     }

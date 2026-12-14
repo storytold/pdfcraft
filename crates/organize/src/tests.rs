@@ -280,6 +280,30 @@ fn deleting_a_page_drops_tags_a_bookmark_or_a_direct_parent_tree_names() {
     assert!(dicts.iter().any(|d| d.contains(b"Title") && !d.contains(b"SE")), "the bookmark is gone");
 }
 
+/// A parent tree and an ID tree written in the structure tree root with entries of their own, no
+/// kids: those entries kept the deleted page's element reachable, so a full rewrite kept it.
+#[test]
+fn deleting_a_page_drops_tags_a_direct_parent_or_id_tree_lists() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /StructParents 0 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /StructParents 1 >>".into(),
+        "<< /Type /StructTreeRoot /K [6 0 R 7 0 R] /ParentTree << /Nums [0 [6 0 R] 1 [7 0 R]] >> /IDTree << /Names [(note) 7 0 R] >> >>".into(),
+        "<< /Type /StructElem /S /P /P 5 0 R /Pg 3 0 R /K 0 >>".into(),
+        "<< /Type /StructElem /S /Note /P 5 0 R /Pg 4 0 R /K 0 /ID (note) /ActualText (SECRET note) >>".into(),
+    ];
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    delete_pages(&mut doc, &[1]).unwrap();
+    let saved = open(write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap());
+    let dicts: Vec<Dict> = saved.scan_objects().filter_map(|(_, o)| o.as_dict().cloned()).collect();
+    assert!(!dicts.iter().any(|d| d.name(b"S") == Some(b"Note")), "the deleted page's note is still in the file");
+    let tree = dicts.iter().find(|d| d.name(b"Type") == Some(b"StructTreeRoot")).unwrap();
+    let entries =
+        |key: &[u8], list: &[u8]| tree.get(key).and_then(Object::as_dict).and_then(|t| t.get(list)).and_then(Object::as_array).map(Vec::len);
+    assert_eq!((entries(b"ParentTree", b"Nums"), entries(b"IDTree", b"Names")), (Some(2), Some(0)), "{tree:?}");
+}
+
 /// A parent-tree array whose other slots are null or name kept elements (a form XObject's, keyed
 /// by no page) doesn't keep the deleted page's tags. The dropped slot becomes null in place, so
 /// the MCIDs after it keep their elements.
