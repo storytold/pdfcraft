@@ -11,8 +11,10 @@
 //! dark text hides it just as well, the way forms are "whited out"; that is reported as its
 //! own kind, [`FindingKind::HiddenUnderWhite`], so callers can decide (#2385).
 //!
-//! Covers come from the page content — `re` rectangles and single closed `m`/`l` subpaths whose
-//! four corners form an axis-aligned rectangle in user space (#1510), filled opaquely, and a
+//! Covers come from the page content — `re` rectangles and closed `m`/`l` subpaths whose
+//! four corners form an axis-aligned rectangle in user space (#1510), every such subpath of a
+//! filled path counting, with the holes the even-odd rule or opposite windings cut out of
+//! overlapping ones, filled opaquely, and a
 //! thick opaque stroke along one axis (a "marker" line, its round or square caps included) — and
 //! from the annotations: an opaque `/Highlight` dark enough to hide the text under it (#2385), and
 //! an opaque filled `/Square` likewise, or white (#2854). A `/Redact` mark is reported whatever its
@@ -90,6 +92,8 @@ pub enum AuditError {
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
     TooManyOps,
+    #[error("filled paths overlap in more ways than the audit works out")]
+    TooMuchPathWork,
     #[error("form XObjects nest deeper than the audit follows")]
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
@@ -234,10 +238,11 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
         // or substitute one must not hide text a cover sits on.
-        let lines = pdfcraft_edit::glyph_text_lines(doc, page).map_err(|e| AuditError::Text(n, e.to_string()))?;
+        let mut blank_clips = std::collections::HashSet::new();
+        let lines = pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
         budget.start_page(&lines);
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
-        for r in cover::filled_rects(doc, &page.dict)? {
+        for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
             if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |line| hides(&r, line))? {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: r.rect, covered_text });
@@ -282,10 +287,16 @@ fn rect_kind(rect: &cover::FilledRect) -> FindingKind {
 /// Does `rect` hide `line`: painted after the start of the line and over it, and white or a cover
 /// ([`is_cover`]). Light covers in between (table shading) are not flagged.
 fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    match rect_kind(rect) {
+    let kind = rect_kind(rect);
+    let hides = match kind {
         FindingKind::HiddenUnderWhite => rect.pos > line.first_paint_pos() && covers(&rect.rect, line),
         _ => is_cover(rect, line),
-    }
+    };
+    hides
+        && !rect
+            .glyph_source
+            .as_ref()
+            .is_some_and(|source| line.drawn_within(&source.operators) && !(source.painted && kind == FindingKind::HiddenUnderWhite))
 }
 
 /// Does `cover` hide a substantial part of what `line` draws? Three ways, any is enough:
