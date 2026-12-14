@@ -798,12 +798,22 @@ fn view_history_restores_scroll_position_and_pending_destinations() -> Result<()
         other => return Err(format!("expected page 1 at unclamped fraction ~-2.36, got {other:?}").into()),
     }
 
-    // Direct push to `pub back` with no matching `back_places` still navigates cleanly.
+    // Direct push to `pub back` with no matching `back_places` keeps later recorded places intact.
     v.back.clear();
     v.back_places.clear();
     v.forward.clear();
     v.forward_places.clear();
     v.back.push(1);
+    v.view.go_to = None;
+    v.view.current = 2;
+    v.session.placed = vec![PlacedPage::new(2, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 - 300.0), vec2(600.0, 1000.0)), 1.0, (0.0, 1000.0))];
+    v.go_to_page(4);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 2);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 2, fraction }) if (fraction - 0.3).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 2 at fraction ~0.3 after external back push, got {other:?}").into()),
+    }
     assert!(v.view_history(false));
     assert_eq!(v.view.current, 1);
     assert_eq!(v.view.go_to, Some(GoTo::Top { page: 1, fraction: 0.0 }));

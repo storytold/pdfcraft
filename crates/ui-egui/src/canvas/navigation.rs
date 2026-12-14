@@ -21,6 +21,14 @@ fn displayed(p: &pdfcraft_render::PageInfo, rotation: u16) -> (f32, f32) {
     if rotation % 180 == 90 { (p.height, p.width) } else { (p.width, p.height) }
 }
 
+/// Aligns a companion place list to a public `back`/`forward` stack after external mutation.
+fn align_places(stack: &[usize], places: &mut Vec<Option<GoTo>>) {
+    if places.len() != stack.len() {
+        places.clear();
+        places.resize(stack.len(), None);
+    }
+}
+
 impl DocView {
     /// Where a bookmark made now should go: the page and the `/XYZ` position `[left, top]` in user
     /// space. With text selected it is the corner of the selection that shows at its top-left
@@ -122,23 +130,17 @@ impl DocView {
     /// Records `from` as the place the reader leaves, for Previous view / Next view.
     fn remember_place(&mut self, from: usize) {
         let place = self.current_history_place(from);
+        align_places(&self.back, &mut self.back_places);
         if self.back.last() != Some(&from) {
             self.back.push(from);
-            if self.back_places.len() + 1 == self.back.len() {
-                self.back_places.push(place);
-            } else {
-                self.back_places.clear();
+            self.back_places.push(Some(place));
+            let excess = self.back.len().saturating_sub(200);
+            if excess > 0 {
+                self.back.drain(..excess);
+                self.back_places.drain(..excess);
             }
-            if self.back.len() > 200 {
-                self.back.remove(0);
-                if self.back_places.len() > self.back.len() {
-                    self.back_places.remove(0);
-                }
-            }
-        } else if self.back_places.len() == self.back.len()
-            && let Some(last) = self.back_places.last_mut()
-        {
-            *last = place;
+        } else if let Some(last) = self.back_places.last_mut() {
+            *last = Some(place);
         }
         self.forward.clear();
         self.forward_places.clear();
@@ -326,19 +328,12 @@ impl DocView {
         } else {
             (&mut self.back, &mut self.forward, &mut self.back_places, &mut self.forward_places)
         };
+        align_places(from, from_places);
+        align_places(to, to_places);
         let Some(page) = from.pop() else { return false };
-        let target_place = if from_places.len() == from.len() + 1 {
-            from_places.pop()
-        } else {
-            from_places.clear();
-            None
-        };
+        let target_place = from_places.pop().flatten();
         to.push(self.view.current);
-        if to_places.len() + 1 == to.len() {
-            to_places.push(leave);
-        } else {
-            to_places.clear();
-        }
+        to_places.push(Some(leave));
         let clamped = page.min(self.page_count.saturating_sub(1));
         let restored = target_place.filter(|g| g.page() == clamped).unwrap_or(GoTo::Top { page: clamped, fraction: 0.0 });
         self.view.current = clamped;
