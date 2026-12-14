@@ -432,7 +432,7 @@ impl Layouter<'_> {
     /// is drawn without its border, and the layout says so.
     pub(super) fn finish_frame(&mut self, mut f: Frame) -> Result<(), XfaError> {
         let Some(b) = f.border.take() else { return Ok(()) };
-        if b.fill().is_none() && b.visible_edges() == [false; 4] {
+        if !b.draws() {
             return Ok(());
         }
         let (area, end, _) = self.cursor();
