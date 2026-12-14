@@ -256,9 +256,7 @@ pub(crate) fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, view: usize, out
     }
     // Edits, the colour picker's answer and a picked picture go to the tab in use: in split view, using the other pane's
     // bar brings that pane forward. Text typed elsewhere that can't be applied keeps its own tab instead.
-    app.active = Some(view);
-    app.apply_text_of_other_views(ctx);
-    if app.active != Some(view) {
+    if !app.bring_tab_forward(ctx, view) {
         return;
     }
     match out.shown {

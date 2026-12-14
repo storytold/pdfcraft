@@ -22,12 +22,20 @@ fn harness_bytes(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 
 /// [`harness_bytes`] on an app restored from `saved` settings, as after a restart.
 fn harness_with(bytes: Vec<u8>, saved: Option<pdfcraft_ui_egui::settings::PdfCraftSettings>) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
+    harness_app(bytes, move || {
         let mut app = crate::control::new_app();
         if let Some(saved) = &saved {
             app.apply_settings(saved);
         }
+        app
+    })
+}
+
+/// [`harness_bytes`] on the app `make` gives.
+fn harness_app(bytes: Vec<u8>, make: impl FnOnce() -> PdfCraftApp + 'static) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = make();
         let ctx = egui::Context::default();
         app.set_option(&ctx, "language", "en").unwrap();
         app.open_bytes(&ctx, "form.pdf", None, bytes.clone()).unwrap();
@@ -380,6 +388,66 @@ fn the_bar_of_a_pane_not_in_use_formats_its_own_document() {
         doc.added().iter().filter_map(|a| if let AddedContent::Text(t) = &a.content { Some(t.text.clone()) } else { None }).collect::<Vec<_>>()
     };
     assert_eq!((texts(0), texts(b)), (vec!["In A".to_string()], vec!["In B".to_string()]));
+}
+
+/// A `w` × 20 gray picture.
+fn gray_png(w: u32) -> Vec<u8> {
+    let pixels = vec![90u8; w as usize * 20 * 3];
+    let img = craft_image_codecs::Image::from_u8(w, 20, craft_image_codecs::ChannelLayout::Rgb, pixels).unwrap();
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+}
+
+/// Rotate on the bar of the pane not in use turns that pane's image. Then Replace on it, with panes switched while the file picker is open: the picture goes to
+/// the image it was asked for, or nowhere. It never reaches the other document's image at the same place.
+#[test]
+fn a_picture_picked_from_a_bar_never_reaches_another_document() {
+    use pdfcraft_ui_egui::panes::Place;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new.png");
+    std::fs::write(&path, gray_png(50)).unwrap();
+    for (switches, applied) in [(&[][..], true), (&[Place::Second][..], false), (&[Place::Second, Place::Main][..], true)] {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
+        let picker = files.clone();
+        let mut h = harness_app(paragraph_pdf(), move || crate::control::app_with_files(picker));
+        let ctx = h.ctx.clone();
+        h.state_mut().add_image(&ctx, "a.png".into(), gray_png(30));
+        h.state_mut().open_bytes(&ctx, "b.pdf", None, paragraph_pdf()).unwrap();
+        h.run_steps(2);
+        h.state_mut().add_image(&ctx, "b.png".into(), gray_png(40));
+        let b = h.state().active.expect("the second document is active");
+        h.state_mut().move_tab_to(b, Place::Second).expect("beside the first");
+        h.state_mut().activate_place(Place::Second);
+        h.state_mut().views[0].session.content.selected = Some((0, 0));
+        h.run_steps(4);
+        assert_eq!(h.state().active, Some(b), "the second pane is in use");
+        let generation = |h: &Harness<'static, PdfCraftApp>, view: usize| {
+            let s = h.state();
+            s.session.get(s.views[view].id).unwrap().edit_generation()
+        };
+        // Both bars show; the first pane's is on the left.
+        let use_first_bar = |h: &Harness<'static, PdfCraftApp>, label: &str| {
+            let left = h.get_all_by_label(label).min_by(|x, y| x.rect().left().total_cmp(&y.rect().left()));
+            left.expect("the first pane's bar").click();
+        };
+        let before = [generation(&h, 0), generation(&h, b)];
+        use_first_bar(&h, "Rotate clockwise");
+        h.run_steps(4);
+        let turned = [generation(&h, 0), generation(&h, b)];
+        assert_eq!((turned[0] != before[0], turned[1] != before[1]), (true, false), "only the first pane's image turns");
+
+        h.state_mut().activate_place(Place::Second);
+        h.run_steps(4);
+        use_first_bar(&h, "Replace image");
+        h.run_steps(4);
+        for place in switches {
+            h.state_mut().activate_place(*place);
+            h.run_steps(2);
+        }
+        assert!(files.answer(craft::host::Picked::Paths(vec![path.clone()])).is_some(), "the picker was open");
+        h.run_steps(4);
+        let after = [generation(&h, 0), generation(&h, b)];
+        assert_eq!((after[0] != turned[0], after[1] != turned[1]), (applied, false), "panes switched to: {switches:?}");
+    }
 }
 
 #[test]

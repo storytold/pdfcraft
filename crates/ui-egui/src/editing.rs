@@ -473,7 +473,7 @@ impl PdfCraftApp {
     /// afresh after it (`settle_panes`). Text that can't be applied brings its own tab back, to correct or
     /// discard, as a refused field value does, and drops what this one's click queued. The text of other
     /// documents stays open for the way back.
-    pub(crate) fn apply_text_of_other_views(&mut self, ctx: &egui::Context) {
+    fn apply_text_of_other_views(&mut self, ctx: &egui::Context) {
         let now = self.active_key();
         if std::mem::replace(&mut self.panes.typing, now) == now {
             return;
@@ -490,6 +490,14 @@ impl PdfCraftApp {
                 return;
             }
         }
+    }
+
+    /// Brings tab `view` forward for a change made in it, as a click in its pane does. False when text typed in
+    /// another view of its document can't be applied: that tab stays forward, and the change is not to be made.
+    pub(crate) fn bring_tab_forward(&mut self, ctx: &egui::Context, view: usize) -> bool {
+        self.active = Some(view);
+        self.apply_text_of_other_views(ctx);
+        self.active == Some(view)
     }
 
     /// Tab `i` changed document `id` while another tab was active: the document's other tabs catch
