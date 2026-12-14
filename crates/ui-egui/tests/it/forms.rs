@@ -1,7 +1,7 @@
 //! Filling in a form in the real shell (egui_kittest): typing, Tab, check boxes, radios, choices.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
 use std::sync::Arc;
@@ -2784,4 +2784,219 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let field = field_rect(&h, "country");
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
+}
+
+#[test]
+fn printed_checkbox_toggles_and_preserves_an_overlapping_note_through_save() {
+    let mut h = harness_with_bytes(
+        "printed-checkbox.pdf",
+        pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>",
+            "<< /Length 17 >>\nstream\n60 240 14 14 re S\nendstream",
+            "<< /Type /Annot /Subtype /Text /Rect [60 240 74 254] /Contents (keep this note) /F 4 >>",
+        ]),
+    );
+    for _ in 0..100 {
+        if h.state().views[0].has_page_text(0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    assert!(h.state().views[0].has_page_text(0), "the vector page's text job finished");
+    use pdfcraft_engine::{Edit, FillMark, NewAnnotation, Shape, StampKind, Style};
+    let ctx = h.ctx.clone();
+    for shape in [
+        Shape::Mark { rect: [60.0, 240.0, 74.0, 254.0], mark: FillMark::Cross },
+        Shape::Stamp { rect: [60.0, 240.0, 74.0, 254.0], stamp: StampKind::Approved, by: None },
+    ] {
+        let style = Style::default_for(&shape);
+        assert!(
+            h.state_mut()
+                .apply_edit(&ctx, Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Reviewer".into() }))
+        );
+    }
+    h.run_steps(3);
+    let app = h.state();
+    let point = app.views[0].page_xform(0).unwrap().norm_to_screen(67.0 / 300.0, (400.0 - 247.0) / 400.0);
+    let id = app.views[0].id;
+    h.hover_at(point);
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    let checkbox = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Printed checkbox");
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+    for checked in [true, false] {
+        click_at(&mut h, point);
+        crate::support::settle(&mut h);
+        let checkbox = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Printed checkbox");
+        assert_eq!(checkbox.accesskit_node().toggled(), Some(if checked { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False }));
+        let app = h.state();
+        let bytes = app.session.save_bytes(id).unwrap();
+        let mut reopened = pdfcraft_engine::Session::new();
+        let saved = reopened.open("saved.pdf", None, bytes, None).unwrap();
+        for doc in [app.session.get(id).unwrap(), reopened.get(saved).unwrap()] {
+            assert_eq!(
+                doc.info.annotations.iter().filter(|a| doc.is_printed_check_mark(0, a.index)).count(),
+                usize::from(checked),
+                "only a printed check appears or disappears"
+            );
+            assert!(doc.info.annotations.iter().any(|a| a.contents.as_deref() == Some("keep this note")));
+            assert_eq!(doc.info.annotations.iter().filter(|a| a.subtype == "Stamp").count(), 2 + usize::from(checked));
+        }
+    }
+}
+
+fn printed_checkbox_and_field() -> Harness<'static, PdfCraftApp> {
+    // Original synthetic fixture: a printed vector square and an independent form text field.
+    let mut h = harness_with_bytes(
+        "printed-checkbox-and-field.pdf",
+        pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>",
+            "<< /Length 17 >>\nstream\n60 240 14 14 re S\nendstream",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 300 180 325] /P 3 0 R /F 4 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]),
+    );
+    for _ in 0..100 {
+        if h.state().views[0].has_page_text(0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.run_steps(1);
+    }
+    assert!(h.state().views[0].has_page_text(0));
+    h
+}
+
+#[test]
+fn toggling_a_printed_checkbox_commits_open_form_typing_as_a_separate_undo_step() {
+    let mut h = printed_checkbox_and_field();
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Keep this draft".into()));
+    h.run_steps(2);
+    assert!(value(&h, "name").is_empty(), "the draft has not committed yet");
+    let view = &h.state().views[0];
+    let point = view.page_xform(0).unwrap().norm_to_screen(67.0 / 300.0, (400.0 - 247.0) / 400.0);
+    let id = view.id;
+    let checked = |h: &Harness<'static, PdfCraftApp>| {
+        let d = h.state().session.get(id).unwrap();
+        d.info.annotations.iter().any(|a| d.is_printed_check_mark(0, a.index))
+    };
+    click_at(&mut h, point);
+    h.run_steps(4);
+    assert!(checked(&h));
+    assert_eq!(value(&h, "name"), ["Keep this draft"]);
+    undo(&mut h);
+    h.run_steps(2);
+    assert!(!checked(&h));
+    assert_eq!(value(&h, "name"), ["Keep this draft"]);
+    undo(&mut h);
+    h.run_steps(2);
+    assert!(value(&h, "name").is_empty());
+}
+
+#[test]
+fn printed_checkbox_does_not_toggle_when_validation_refuses_the_draft() {
+    let mut h = printed_checkbox_and_field();
+    let id = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::SetFieldScript { name: "name".into(), event: "validate".into(), script: Some("event.rc = false;".into()) }
+    ));
+    h.run_steps(3);
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Keep this draft".into()));
+    h.run_steps(2);
+    let point = h.state().views[0].page_xform(0).unwrap().norm_to_screen(67.0 / 300.0, (400.0 - 247.0) / 400.0);
+    click_at(&mut h, point);
+    h.run_steps(4);
+    assert!(value(&h, "name").is_empty());
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().expect("the draft reopens").text, "Keep this draft");
+    let doc = h.state().session.get(id).unwrap();
+    assert!(!doc.info.annotations.iter().any(|a| doc.is_printed_check_mark(0, a.index)));
+}
+
+#[test]
+fn selecting_added_content_over_a_printed_checkbox_does_not_toggle_it() {
+    let mut h = printed_checkbox_and_field();
+    let id = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddText {
+            page: 0,
+            text: pdfcraft_engine::AddedText { rect: [59.0, 238.0, 95.0, 256.0], text: "Added".into(), ..Default::default() },
+        }
+    ));
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Select;
+    crate::support::settle(&mut h);
+    let point = h.state().views[0].page_xform(0).unwrap().norm_to_screen(67.0 / 300.0, (400.0 - 247.0) / 400.0);
+    click_at(&mut h, point);
+    assert_eq!(h.state().views[0].session.content.selected, Some((0, 0)));
+    let doc = h.state().session.get(id).unwrap();
+    assert!(!doc.info.annotations.iter().any(|a| doc.is_printed_check_mark(0, a.index)));
+}
+
+#[test]
+fn a_locked_printed_check_cannot_be_duplicated_or_removed_by_clicking() {
+    let mut h = harness_with_bytes(
+        "locked-printed-check.pdf",
+        pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>",
+            "<< /Length 17 >>\nstream\n60 240 14 14 re S\nendstream",
+            "<< /Type /Annot /Subtype /Stamp /Name /PCCheck /Rect [60 240 74 254] /F 132 /IT /FillAndSign >>",
+        ]),
+    );
+    crate::support::settle(&mut h);
+    let view = &h.state().views[0];
+    let id = view.id;
+    let point = view.page_xform(0).unwrap().norm_to_screen(67.0 / 300.0, (400.0 - 247.0) / 400.0);
+    let assert_locked = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(id).unwrap();
+        let annotations = &doc.info.annotations;
+        assert_eq!(annotations.len(), 1);
+        assert!(annotations[0].locked);
+        assert!(doc.is_printed_check_mark(0, annotations[0].index));
+    };
+    assert_locked(&h);
+    click_at(&mut h, point);
+    assert_locked(&h);
+}
+
+#[test]
+fn an_image_only_printed_checkbox_can_be_checked_and_cleared() {
+    use pdfcraft_engine::{Session, export};
+    let source = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+        "<< /Length 17 >>\nstream\n60 240 14 14 re S\nendstream",
+    ]);
+    let mut session = Session::new();
+    let id = session.open("printed.pdf", None, std::sync::Arc::new(source), None).unwrap();
+    let png = export::Exporter::new(session.get(id).unwrap()).png(0, 144.0).unwrap();
+    let scan = session.create_from_images(&[("scan.png".into(), png)]).unwrap();
+    let mut h = harness_with_bytes("image-only.pdf", scan.to_vec());
+    crate::support::settle(&mut h);
+    let view = &h.state().views[0];
+    let id = view.id;
+    let point = view.page_xform(0).unwrap().norm_to_screen(67.0 / 300.0, (400.0 - 247.0) / 400.0);
+    h.hover_at(point);
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+    for count in [1, 0] {
+        click_at(&mut h, point);
+        crate::support::settle(&mut h);
+        let doc = h.state().session.get(id).unwrap();
+        assert_eq!(doc.info.annotations.iter().filter(|a| doc.is_printed_check_mark(0, a.index)).count(), count);
+    }
 }

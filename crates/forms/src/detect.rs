@@ -1,5 +1,5 @@
 //! Prepare a form ▸ automatic field detection: find where a printed form expects answers —
-//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells and small squares —
+//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells, small squares and ballot-box glyphs —
 //! and name each new field from the label next to it (Acrobat's auto-naming).
 //!
 //! [`detect`] is a pure function over the page's words and drawn shapes; [`page_shapes`] reads
@@ -654,10 +654,24 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
             checkboxes.push(*r);
         }
     }
+    // A printed ballot box may be text, not a drawn path. Do not propose an already checked box.
+    for w in labels.iter().take(MAX_DETECTION_BOXES).filter(|w| matches!(w.text.as_str(), "☐" | "□")) {
+        let r = w.rect;
+        let (width, height) = (r[2] - r[0], r[3] - r[1]);
+        if (6.0..=25.0).contains(&width)
+            && (6.0..=25.0).contains(&height)
+            && (width / height - 1.0).abs() < 0.25
+            && !out.iter().map(|c| &c.rect).chain(checkboxes.iter()).any(|e| overlaps(*e, r))
+        {
+            checkboxes.push(r);
+        }
+    }
     let checkboxes = sort_reading_order(checkboxes, |r| *r);
     let mut used_words = std::collections::HashSet::new();
     for r in &checkboxes {
         let l = checkbox_label(&labels, *r, &checkboxes, &mut used_words);
+        let l =
+            if l.is_empty() && labels.iter().any(|w| w.rect == *r && matches!(w.text.as_str(), "☐" | "□")) { label_for(&labels, *r) } else { l };
         push(Kind::CheckBox, *r, l, &mut out);
     }
     // Empty boxes big enough to write in: text fields inside them.

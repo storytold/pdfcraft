@@ -537,6 +537,9 @@ impl PdfCraftApp {
             // (`prepare_raw_input` drops it), nor a toolbar action queued in the same frame
             // (Organize ▸ Save pages).
             self.typing_refused = true;
+            if let Some(view) = self.views.get_mut(i) {
+                view.cancel_printed_check_press();
+            }
         }
         match self.views.get_mut(i).and_then(|v| v.pending_action.take()).filter(|_| applied) {
             Some(crate::canvas::ViewAction::InsertFromFile) => self.insert_from_file_dialog(),
@@ -583,6 +586,22 @@ impl PdfCraftApp {
             Some(crate::canvas::ViewAction::CameraNext(command)) => {
                 self.leave_camera(i);
                 self.execute(ctx, command);
+            }
+            Some(crate::canvas::ViewAction::TogglePrintedCheck { page, page_ref, rect }) => {
+                if let Some(id) = self.views.get(i).map(|v| v.id)
+                    && self.commit_typing_in(ctx, id)
+                    && self.active == Some(i)
+                    && !self.modal_open()
+                    && let Some(doc) = self.session.get(id)
+                    && doc.allows_annotation()
+                    && doc.printed_check_page_ref(page) == Some(page_ref)
+                {
+                    // Resolve annotation indices after typing has committed. A form script may
+                    // have edited the annotation list, or even moved or replaced the page.
+                    if let Some(edit) = crate::canvas::printed_check_edit(doc, page, rect, &self.comment_prefs.author) {
+                        self.apply_edit(ctx, edit);
+                    }
+                }
             }
             Some(crate::canvas::ViewAction::Replace { all }) => self.replace_found(ctx, i, all),
             None => {}

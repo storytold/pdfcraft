@@ -38,6 +38,7 @@ impl DocView {
     /// Whether a text layer, a background or a page picture is still on its way.
     pub fn render_pending(&self) -> bool {
         self.session.text_queue.as_ref().is_some_and(|queue| queue.counts() != QueueCounts::default())
+            || self.session.scanned_check_queue.as_ref().is_some_and(|queue| queue.counts() != QueueCounts::default())
             || self.session.text_background.pending()
             || self.session.move_background.pending()
             || self.session.placed.iter().any(|p| matches!(p.picture, TextureState::Loading { .. } | TextureState::Missing))
@@ -158,6 +159,52 @@ impl DocView {
                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
                 TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
             });
+        }
+    }
+
+    /// Detect raster boxes off the UI thread, only on visible pages with Select active.
+    /// Results are generation-bound; accept no stale result after a document edit.
+    pub(super) fn want_scanned_checks(
+        &mut self,
+        session: &pdfcraft_engine::Session,
+        jobs: &Arc<dyn craft::host::Jobs>,
+        egui: &egui::Context,
+        visible: &[usize],
+    ) {
+        if cfg!(target_arch = "wasm32") {
+            return; // Never do a whole-page raster search on the browser UI thread.
+        }
+        let Some(doc) = session.get(self.id) else { return };
+        let generation = doc.edit_generation();
+        let state = &mut self.session;
+        state.scanned_checks.retain(|page, (stamp, _)| *stamp == generation && visible.contains(page));
+        if state.scanned_check_queue.is_none() && visible.is_empty() {
+            return;
+        }
+        let queue = state.scanned_check_queue.get_or_insert_with(|| {
+            let ctx = egui.clone();
+            super::JobQueue::new(
+                Arc::clone(jobs),
+                craft::host::Wake::new(move || ctx.request_repaint()),
+                super::QueueOptions { lanes: 1, name: "scanned-checkboxes", ..Default::default() },
+            )
+        });
+        queue.reprioritize(|(page, stamp), priority| (*stamp == generation && visible.contains(page)).then_some(priority));
+        while let Some(done) = queue.try_recv() {
+            let (page, stamp) = done.key;
+            if stamp == generation && visible.contains(&page) {
+                state.scanned_checks.insert(page, (stamp, done.result));
+                state.printed_checks.remove(&page);
+            }
+        }
+        for &page in visible {
+            let key = (page, generation);
+            if !state.scanned_checks.contains_key(&page)
+                && !queue.contains(&key)
+                && let Some(work) = doc.scanned_checkbox_job(page)
+            {
+                queue.submit(key, Priority::VISIBLE, move |cancel| if cancel.is_cancelled() { Vec::new() } else { work() });
+            }
         }
     }
 

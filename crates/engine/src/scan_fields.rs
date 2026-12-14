@@ -80,6 +80,55 @@ pub(crate) fn scan_parts(
     (covered >= COVERED).then_some((images, forms, own >= COVERED))
 }
 
+impl Document {
+    /// Background read of a visible page's printed raster boxes. It uses the same image
+    /// coverage and bounded pixel detector as Prepare a form, without launching OCR.
+    pub fn scanned_checkbox_job(&self, page: usize) -> Option<impl FnOnce() -> Vec<[f64; 4]> + Send + 'static> {
+        let info = self.info.pages.get(page)?.clone();
+        let cos = self.editor.as_ref()?.cos.clone();
+        let bytes = self.display.clone();
+        let config = pdfcraft_render::RenderConfig {
+            password: self.config.password.clone(),
+            layers: self.config.layers.clone(),
+            hide_comments: true,
+            ..Default::default()
+        };
+        let existing: Vec<_> = self.form.iter().flat_map(|f| &f.widgets).filter(|w| w.page == Some(page)).map(|w| w.rect).collect();
+        Some(move || {
+            crate::guard(|| {
+                let Some(area) = page_area(&info) else { return Vec::new() };
+                let covered: f64 = pdfcraft_edit::page_images(&cos, page)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|i| !i.is_form && i.width > 1 && i.height > 1)
+                    .filter_map(|i| share(&info, area, i))
+                    .sum();
+                if covered < COVERED {
+                    return Vec::new();
+                }
+                let vectors = pdfcraft_forms::detect::page_shapes(&cos, page);
+                if !vectors.boxes.is_empty() || !vectors.rules.is_empty() {
+                    return Vec::new();
+                }
+                let scale = SCALE.min(MAX_SIDE / info.width.max(info.height).max(1.0));
+                let shot = PageRenderer::new(bytes, config).render(RenderRequest { page, scale, ..Default::default() });
+                if shot.error.is_some() || shot.width == 0 {
+                    return Vec::new();
+                }
+                let shapes = raster::shapes(&shot.rgba, shot.width, shot.height, f64::from(shot.width) / f64::from(info.width.max(1e-3)));
+                let frame = Frame(&info);
+                let existing: Vec<_> = existing.iter().filter_map(|r| frame.user_box(corners(*r))).collect();
+                detect(&[], &shapes, &existing, &[])
+                    .into_iter()
+                    .filter(|c| c.kind == pdfcraft_forms::detect::Kind::CheckBox)
+                    .map(|c| frame.user_rect(c.rect))
+                    .collect()
+            })
+            .unwrap_or_default()
+        })
+    }
+}
+
 /// Whether Form `form`, covering `points` square points of the page, draws a picture that could
 /// be a scan of it: one with at least [`MIN_FORM_DPI`] over that area, not a logo inside a page
 /// of vector artwork.
