@@ -98,8 +98,8 @@ impl Layouter<'_> {
             Node::Draw(d) => {
                 let start = self.item_count();
                 self.draw_draw(d, rect, ctx)?;
-                // Text and pictures stay with their border; a bare line or rectangle is cut.
-                if matches!(d.value, Value::Text(_) | Value::Rich(_) | Value::Image { .. }) {
+                // Text, pictures and arcs stay with their border; a bare line or rectangle is cut.
+                if matches!(d.value, Value::Text(_) | Value::Rich(_) | Value::Image { .. } | Value::Arc(_)) {
                     self.keep_whole(start, rect);
                 }
                 Ok(())
