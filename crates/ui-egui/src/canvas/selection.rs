@@ -75,7 +75,7 @@ impl DocView {
         self.clear_selection();
         self.all_text = false;
         self.picked_image = None;
-        self.comments.selected = None;
+        self.comments.clear_selection();
         self.objects.deselect();
         self.content.selected = None;
         self.links.selected = None;
