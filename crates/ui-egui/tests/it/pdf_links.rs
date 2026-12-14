@@ -166,6 +166,34 @@ fn the_link_tools_tab_selects_a_link_and_escape_on_the_page_lets_it_go() {
     assert!(links(&h).is_empty(), "Tab selected the link, so Delete removes it");
 }
 
+/// A drag that starts on a link draws a new link: it selects no link, so cancelling it and pressing Delete removes
+/// nothing.
+#[test]
+fn drawing_a_link_from_on_a_link_selects_nothing() {
+    let mut h = harness();
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
+    draw_web_link(&mut h, a, b);
+    assert_eq!(links(&h).len(), 1);
+    // Nothing is selected: a click on free page space puts the keyboard on the page.
+    let free = at(&h, 250.0, 20.0);
+    h.hover_at(free);
+    h.run_steps(1);
+    h.drag_at(free);
+    h.step();
+    h.drop_at(free);
+    h.run_steps(3);
+    // Draw from the middle of the existing link down to free page space, then cancel the dialog.
+    let (from, to) = (at(&h, 100.0, 310.0), at(&h, 200.0, 200.0));
+    drag(&mut h, from, to);
+    h.get_by_role_and_label(Role::Dialog, "Create Link");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Create Link").is_none());
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(links(&h).len(), 1, "the drag selected no link, so Delete leaves it");
+}
+
 #[test]
 fn link_properties_sets_the_page_view_zoom() {
     use pdfcraft_engine::LinkZoom;
