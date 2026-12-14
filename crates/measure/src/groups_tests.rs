@@ -163,6 +163,77 @@ fn a_deleted_measurement_leaves_the_record_at_the_next_change() {
     assert!(stored.as_array().unwrap().is_empty());
 }
 
+/// Whether any object of a saved copy of `d` is a line annotation: the measurements here are lines.
+fn saved_holds_a_measurement(d: &Document) -> bool {
+    reopen(d).scan_objects().any(|(_, o)| o.as_dict().is_some_and(|x| x.get(b"Subtype").and_then(Object::as_name) == Some(&b"Line"[..])))
+}
+
+#[test]
+fn a_deleted_measurement_is_gone_from_a_full_save_once_the_record_is_pruned() {
+    let mut d = doc("", &[]);
+    let a = measure(&mut d, 10.0);
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![a] }, &meta()).unwrap();
+    assert!(saved_holds_a_measurement(&d));
+    d.update_dict(ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), Object::Array(Vec::new()))).unwrap();
+    assert!(saved_holds_a_measurement(&d), "the record's entry keeps the deleted annotation reachable");
+    assert_eq!(prune(&mut d, meta).unwrap(), 1);
+    assert!(!saved_holds_a_measurement(&d), "the pruned record no longer reaches the annotation");
+    assert_eq!(prune(&mut d, meta).unwrap(), 0, "nothing stale is left to drop");
+}
+
+#[test]
+fn pruning_keeps_the_entries_of_measurements_still_on_a_page() {
+    let mut d = doc("", &[]);
+    let (a, b) = (measure(&mut d, 10.0), measure(&mut d, 20.0));
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![a, b] }, &meta()).unwrap();
+    let kept = annot(&d, 1);
+    d.update_dict(ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(kept)]))).unwrap();
+    assert_eq!(prune(&mut d, meta).unwrap(), 1);
+    let d = reopen(&d);
+    assert_eq!(members(&d, g), vec![At { page: 0, index: 0 }]);
+}
+
+#[test]
+fn a_record_that_cannot_be_rewritten_is_not_pruned() {
+    let mut d = doc("", &[]);
+    let a = measure(&mut d, 10.0);
+    apply(&mut d, &GroupEdit::Assign { group: DEFAULT_GROUP, members: vec![a] }, &meta()).unwrap();
+    let mut private = private_dict(&d).unwrap();
+    private.set(b"Version".to_vec(), Object::Int(MAX_VERSION + 1));
+    set_private(&mut d, private);
+    d.update_dict(ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), Object::Array(Vec::new()))).unwrap();
+    assert_eq!(prune(&mut d, meta).unwrap(), 0);
+    assert!(read(&d).newer);
+    assert_eq!(read(&d).entries.len(), 1, "a newer record is left as it was");
+}
+
+#[test]
+fn a_stored_name_past_the_limit_or_an_id_that_is_not_a_number_is_damaged_not_cut_or_replaced() {
+    let mut d = doc("", &[]);
+    let a = measure(&mut d, 10.0);
+    let g = add_group(&mut d, "Plan");
+    apply(&mut d, &GroupEdit::Assign { group: g, members: vec![a] }, &meta()).unwrap();
+    let private = private_dict(&d).unwrap();
+    let mut long = private.clone();
+    let mut groups = d.resolve(long.get(b"Groups").unwrap()).as_array().unwrap().clone();
+    let mut second = groups[1].as_dict().unwrap().clone();
+    second.set(b"Name".to_vec(), Object::String(PdfString::text(&"x".repeat(MAX_NAME_BYTES + 1))));
+    groups[1] = Object::Dict(second);
+    long.set(b"Groups".to_vec(), Object::Array(groups));
+    set_private(&mut d, long);
+    assert!(read(&d).damaged, "a name this build would cut is not rewritten");
+    let mut odd = private;
+    let mut entries = d.resolve(odd.get(b"Dimensions").unwrap()).as_array().unwrap().clone();
+    let mut first = entries[0].as_dict().unwrap().clone();
+    first.set(b"Id".to_vec(), Object::name("one"));
+    entries[0] = Object::Dict(first);
+    odd.set(b"Dimensions".to_vec(), Object::Array(entries));
+    set_private(&mut d, odd);
+    assert!(read(&d).damaged, "an entry id that is not a number would be replaced");
+}
+
 #[test]
 fn other_applications_piece_data_is_kept_and_a_shared_one_is_copied() {
     let mut d = doc("/PieceInfo 5 0 R", &["<< /Other << /LastModified (D:2020) /Private 1 >> >>"]);

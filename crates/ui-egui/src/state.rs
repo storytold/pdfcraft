@@ -149,6 +149,7 @@ pub(crate) enum CopyPage {
 pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
+    bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
 }
@@ -162,7 +163,8 @@ impl DocumentCopyJob {
                 None => CopyPage::ToRead,
             })
             .collect();
-        DocumentCopyJob { pages, span: None, bytes: doc.bytes.clone(), password: doc.password.as_deref().map(std::sync::Arc::from) }
+        let bottoms = doc.info.pages.iter().map(|p| crate::canvas::selection_bottom(p.height, v.session.selection_footer_percent)).collect();
+        DocumentCopyJob { pages, span: None, bottoms, bytes: doc.bytes.clone(), password: doc.password.as_deref().map(std::sync::Arc::from) }
     }
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
@@ -194,9 +196,12 @@ impl DocumentCopyJob {
         };
         // The glyphs taken from `page`: all of them, or the part a selection covers.
         let span = self.span;
-        let part = |page: usize, t: &pdfcraft_render::PageText| match span {
-            Some(span) => span.on(page, t.glyphs.len()).map(|r| t.text_of(r)).unwrap_or_default(),
-            None => t.text_of(0..t.glyphs.len()),
+        let part = |page: usize, t: &pdfcraft_render::PageText| {
+            let range = match span {
+                Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
+                None => 0..t.glyphs.len(),
+            };
+            t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
         };
         for (page, p) in self.pages.into_iter().enumerate() {
             if cancel.is_cancelled() {
@@ -248,7 +253,7 @@ pub struct PasswordPrompt {
     /// A launch-time display override, applied only after this PDF is unlocked.
     pub(crate) display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
-    pub(crate) target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+    pub(crate) target_group: Option<crate::last_session::OpenGroup>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -266,7 +271,7 @@ pub(crate) struct OpenRequest {
     /// reopened from the last session.
     pub(crate) priority: craft::host::queue::Priority,
     /// Optional tab group and originating pane to join once opened ("New tab in group").
-    pub(crate) target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+    pub(crate) target_group: Option<crate::last_session::OpenGroup>,
 }
 
 /// Asks for the permissions password of an open document whose security restricts it, which
