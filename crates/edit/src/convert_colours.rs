@@ -161,7 +161,10 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
             b"cs" | b"CS" => {
                 let is_stroke = op.op.as_slice() == b"CS";
                 let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
-                let pattern = space == Space::Pattern;
+                // A pattern, or a Separation or DeviceN colour whose tint function is not an
+                // exponential one (sampled, stitching or PostScript: no transform here), has no
+                // colour to convert to: it stays what it is, and the driver deals with it.
+                let pattern = matches!(space, Space::Pattern | Space::Tint { exp: None, .. });
                 if is_stroke {
                     *stroke = Some(space);
                 } else {
@@ -211,7 +214,9 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
                 let is_stroke = op.op[0].is_ascii_uppercase();
                 let space = if is_stroke { stroke.clone() } else { fill.clone() };
                 match space {
-                    Some(Space::Pattern) | None if op.operands.iter().any(|o| matches!(o, Object::Name(_))) => out.push(op),
+                    Some(Space::Pattern | Space::Tint { exp: None, .. }) | None if op.operands.iter().any(|o| matches!(o, Object::Name(_))) => {
+                        out.push(op)
+                    }
                     None => {
                         // sc after g/rg/k: the device space those set; read the numbers by count.
                         let n = numbers(&op);
@@ -223,7 +228,7 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
                         out.push(convert(rgb(&space, &n), is_stroke));
                         count += 1;
                     }
-                    Some(Space::Pattern) => out.push(op),
+                    Some(Space::Pattern | Space::Tint { exp: None, .. }) => out.push(op),
                     Some(space) => {
                         out.push(convert(rgb(&space, &numbers(&op)), is_stroke));
                         count += 1;

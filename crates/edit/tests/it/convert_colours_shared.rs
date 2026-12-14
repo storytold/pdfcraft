@@ -126,6 +126,20 @@ fn the_none_colorant_stays() {
     assert_eq!(convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap().colours, 2, "a real spot is converted");
 }
 
+/// A Separation or DeviceN colour whose tint function is sampled, stitching or PostScript has no
+/// colour here: it stays as it is rather than turning a light ink into black.
+#[test]
+fn a_spot_colour_with_no_exponential_tint_stays() {
+    let sampled = "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] /Size [2] /BitsPerSample 8 >>stream:abcdefgh";
+    let calc = "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] >>stream:{ 0 exch 0 exch 0 }";
+    let res = "<< /ColorSpace << /S [/Separation /Yellow /DeviceCMYK 5 0 R] /D [/DeviceN [/Yellow /Gold] /DeviceCMYK 6 0 R] >> >>";
+    let content = "/S cs 1 scn 0 0 9 9 re f /S cs 0.5 sc 0 0 9 9 re f /D cs 1 1 scn 0 0 9 9 re f";
+    let mut doc = page_of(res, content, &[sampled, calc]);
+    let done = convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap();
+    assert_eq!(done.colours, 0);
+    assert_eq!(stream_text(&doc, ObjRef { num: 4, generation: 0 }), content);
+}
+
 /// Pictures the helper cannot re-encode are counted, unless they are in the target already or
 /// have no colours of their own.
 #[test]

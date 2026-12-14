@@ -390,6 +390,50 @@ mod tests {
         assert!(!colour.grey_pages);
     }
 
+    /// A one-page PDF filling the page with a 100% tint of a light spot colour (a yellow
+    /// Separation) whose tint function is a PostScript calculator (Type 4), not an exponential one.
+    fn yellow_spot_page() -> Vec<u8> {
+        let mut doc = Document::new_empty();
+        let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
+        let mut function = Dict::new();
+        function.set("FunctionType", Object::Int(4));
+        function.set("Domain", Object::Array([0, 1].map(Object::Int).to_vec()));
+        function.set("Range", Object::Array([0, 1, 0, 1, 0, 1, 0, 1].map(Object::Int).to_vec()));
+        let function = doc.add(Object::Stream(Stream::from_raw(function, b"{ 0 exch 0 exch 0 }".to_vec())));
+        let space = Object::Array(vec![Object::name("Separation"), Object::name("Yellow"), Object::name("DeviceCMYK"), Object::Ref(function)]);
+        let mut spaces = Dict::new();
+        spaces.set("Spot", space);
+        let mut resources = Dict::new();
+        resources.set("ColorSpace", Object::Dict(spaces));
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/Spot cs 1 scn 0 0 612 792 re f".to_vec())));
+        let mut page = Dict::new();
+        page.set("Type", Object::name("Page"));
+        page.set("Parent", Object::Ref(pages));
+        page.set("MediaBox", Object::Array([0, 0, 612, 792].map(Object::Int).to_vec()));
+        page.set("Resources", Object::Dict(resources));
+        page.set("Contents", Object::Ref(content));
+        let page = doc.add(Object::Dict(page));
+        doc.update_dict(pages, |d| {
+            d.set("Count", Object::Int(1));
+            d.set("Kids", Object::Array(vec![Object::Ref(page)]));
+        })
+        .unwrap();
+        write_full(&doc, &SaveOptions::default()).unwrap()
+    }
+
+    /// A light spot colour whose tint function is not an exponential one has no colour Convert
+    /// colours can compute: it is not turned into black (a 100% tint read as a darkness), so the
+    /// driver, which is still asked for grey, makes it grey.
+    #[test]
+    fn a_light_spot_colour_with_a_calculator_tint_is_not_printed_black() {
+        let spot = yellow_spot_page();
+        let mut job = Job { grayscale: true, ..Job::default() };
+        let sent = spooler_copy(spot.clone(), &mut job, false);
+        let content = first_page_content(sent);
+        assert!(!content.contains("0 g"), "{content}");
+        assert!(content.contains("/Spot cs"), "{content}");
+    }
+
     /// Bra1nZ on #7215: a grayscale job whose pages are already grey goes to the spooler as it is,
     /// on every system, so a grey that the copy was already made into is never greyed again and
     /// can't come out darker. The same holds for a copy this greying made.
