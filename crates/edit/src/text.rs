@@ -1813,7 +1813,12 @@ pub(crate) fn rewrite_block_with_limit(
     // alignment is asked for, and a single right-to-left line keeps its right edge as it grows.
     let rtl = crate::bidi::rtl_base(&text);
     let crop = p.crop(doc);
-    let anchored_right = (rtl || right_anchored_row(&b, &lines, crop[2] - 36.0)) && style.width.is_none() && members.len() == 1;
+    // A detected left-to-right right-aligned row keeps its right edge only when no other alignment
+    // is asked for: centre, left and justify measure from the left edge, so they would run off
+    // the page from a box that reaches back to the left margin.
+    let anchored_right = (rtl || (matches!(style.align, None | Some(crate::added::Align::Right)) && right_anchored_row(&b, &lines, crop[2] - 36.0)))
+        && style.width.is_none()
+        && members.len() == 1;
     // A paragraph keeps its width (or takes the one asked for); a single line grows to the right
     // (to the left when right-to-left), up to the page's margin.
     let width = match style.width {

@@ -2151,6 +2151,21 @@ fn a_one_row_paragraph_aligned_to_the_right_margin_keeps_its_right_edge() {
     }
 }
 
+/// #2582: an alignment asked for on a detected right-aligned row is measured from the left edge,
+/// so it must not take the row's right-anchored box: the text would run off the page.
+#[test]
+fn an_alignment_asked_for_on_a_right_aligned_row_stays_on_the_page() {
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    for align in [Align::Center, Align::Left, Align::Justify] {
+        let mut doc = text_page(row);
+        let style = text::BlockStyle { align: Some(align), ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("15 October 2026 with many more words added to this row"), &style).unwrap();
+        for line in text::text_lines(&reopen(&doc), 0).unwrap() {
+            assert!(line.rect[2] <= 600.0, "{align:?} runs off the page: {:?}", line.rect);
+        }
+    }
+}
+
 /// #2582: the other evidence that a one-row paragraph is right-aligned — its right edge lines up
 /// with other text's right edge on the page, and its own left edge lines up with nothing.
 #[test]
