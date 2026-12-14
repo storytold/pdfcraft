@@ -255,7 +255,7 @@ impl Automation {
                 // Written to the first name still free when it is written, so a name another writer
                 // takes after a check is never replaced (#9427); every numbered name taken is this
                 // file's failure, not the whole call's.
-                Ok((_, stem, pdf)) => match crate::batch::publish_first(&dir, output_names(&dir, &stem), &pdf)? {
+                Ok((_, stem, pdf)) => match crate::batch::write_new_first(&dir, output_names(&dir, &stem), &pdf)? {
                     Some(target) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
                     None => json!({ "path": p, "error": no_unused_name(&dir, &stem).to_string() }),
                 },

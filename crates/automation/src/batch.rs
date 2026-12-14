@@ -350,9 +350,52 @@ pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = Pat
     Ok(None)
 }
 
+/// Writes `bytes` to the first of `candidates` that is free when it is written, with the normal
+/// permissions of a new file, never replacing an entry, one another writer makes in between
+/// included: a taken name moves on to the next. `None` when every candidate is taken.
+pub(crate) fn write_new_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
+    std::fs::create_dir_all(dir).map_err(failed)?;
+    for candidate in candidates {
+        match craft::atomic::write_new(&candidate, bytes) {
+            Ok(()) => return Ok(Some(candidate)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name another writer takes after it was found free, right before the write, is not
+    /// replaced, and the new file has the normal permissions, not the private ones of a staging
+    /// file (#9427).
+    #[test]
+    fn a_new_output_keeps_normal_permissions_and_never_replaces_a_name_taken_in_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("a (2).pdf"));
+        let candidates = [first.clone(), second.clone()].into_iter().inspect(|p| {
+            if *p == first {
+                std::fs::write(p, b"theirs").unwrap();
+            }
+        });
+        assert_eq!(write_new_first(dir.path(), candidates, b"mine").unwrap(), Some(second.clone()));
+        assert_eq!(std::fs::read(&first).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&second).unwrap(), b"mine");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = dir.path().join("plain");
+            std::fs::write(&plain, b"x").unwrap();
+            // The same mode a plain `File::create` gives under this umask.
+            assert_eq!(
+                std::fs::metadata(&second).unwrap().permissions().mode() & 0o777,
+                std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777
+            );
+        }
+    }
 
     #[test]
     fn discovery_limits_fail_before_reading_another_entry() {
