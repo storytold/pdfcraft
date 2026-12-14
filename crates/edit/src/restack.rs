@@ -1650,7 +1650,14 @@ fn restack_inner(
         )
     };
     let (pos, insert_op) = match direction {
-        Restack::Front => (sheet.ops.len(), sheet.ops.len()),
+        Restack::Front => {
+            // The end of the page lies inside any sequence that is never closed, so the object
+            // would take the visibility of that layer.
+            if sheet.scopes.marked.iter().any(|m| !m.closed) {
+                return Err(EditError::Invalid("the object would land inside marked content that is never closed".into()));
+            }
+            (sheet.ops.len(), sheet.ops.len())
+        }
         Restack::Back => {
             // Above backgrounds and watermarks already at the start, below everything else.
             let op = sheet.place_before(back_floor, &keep)?;
@@ -1688,14 +1695,6 @@ fn restack_inner(
             (op, op)
         }
     };
-    // A path left open where the object lands would be consumed by the clip or paint it brings: only
-    // a bare move of path-free scopes leaves it alone.
-    let leaves_path_alone = moved_ranges.iter().all(|r| sheet.self_contained(r) && !sheet.ops[r.clone()].iter().any(is_path_op));
-    if !leaves_path_alone && sheet.kept_path_open_before(&moved_ranges, insert_op) {
-        return Err(EditError::Invalid(
-            "moving this object would separate a path from the operator that paints it; it can't be restacked alone".into(),
-        ));
-    }
     let (place, at_entry) = if pos >= sheet.ops.len() {
         (Place::Offset(sheet.data().len()), sheet.entries.len())
     } else {
@@ -1708,6 +1707,19 @@ fn restack_inner(
     positions.insert(insert_op);
     let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;
     let insert_frame = frames.get(&insert_op).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+    // A path left open where the object lands is consumed by the clip or paint the moved block
+    // brings. Only a range that travels bare (same frame at its start as at the destination) and
+    // has no path operator leaves the open path alone.
+    let leaves_path_alone = moved_ranges.iter().all(|r| {
+        sheet.self_contained(r)
+            && !sheet.ops[r.clone()].iter().any(is_path_op)
+            && frames.get(&r.start).is_some_and(|frame| frame.same_as(insert_frame))
+    });
+    if !leaves_path_alone && sheet.kept_path_open_before(&moved_ranges, insert_op) {
+        return Err(EditError::Invalid(
+            "moving this object would separate a path from the operator that paints it; it can't be restacked alone".into(),
+        ));
+    }
     let names = |frame: &Frame| -> BTreeSet<Vec<u8>> {
         frame.paint.gs.iter().filter_map(|(_, op, _)| op.operands.first().and_then(Object::as_name).map(<[u8]>::to_vec)).collect()
     };
