@@ -84,6 +84,9 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
     // through `/IRT` is copied into the object chosen for it by name.
     let mut lists: Vec<Option<PageAnnots>> = Vec::new();
     let mut planned: Vec<(usize, ObjRef, Dict)> = Vec::new();
+    // The pop-ups of planned comments, already without their actions, and the comments named in the report.
+    let mut popups: Vec<(ObjRef, Dict)> = Vec::new();
+    let mut reported: HashSet<ObjRef> = HashSet::new();
     for (i, ((_, page), list)) in pages.iter().zip(incoming).enumerate() {
         if list.is_empty() {
             lists.push(None);
@@ -95,9 +98,27 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             if entry.as_ref().is_some_and(|r| copier.map.contains_key(&r)) {
                 continue;
             }
-            if drop_actions(&mut dict) {
-                let name = dict.get(b"NM").and_then(|n| src.resolve(n).as_string().map(|s| s.to_text()));
-                actions_dropped.push(name.unwrap_or_else(|| "comment".to_string()));
+            // The comment's pop-up carries no action either: a direct one is cleaned in place, and the
+            // object a `/Popup` names is cleaned and placed here, so the comment's copy never walks its
+            // actions (a long `/Next` chain could otherwise stop the import) (CodeRabbit on #9846).
+            let mut had = drop_actions(&mut dict);
+            if let Some(Object::Dict(popup)) = dict.get_mut(b"Popup") {
+                had |= drop_actions(popup);
+            }
+            if let Some(popup) = dict.reference(b"Popup")
+                && !copier.map.contains_key(&popup)
+                && let Some(mut popup_dict) = src.get(popup).as_dict().cloned()
+            {
+                had |= drop_actions(&mut popup_dict);
+                let r = dst.add(Object::Null);
+                copier.map.insert(popup, r);
+                popups.push((r, popup_dict));
+            }
+            if had {
+                if let Some(r) = entry.as_ref() {
+                    reported.insert(r);
+                }
+                actions_dropped.push(comment_name(src, &dict));
             }
             let (target, dict) = reserve(dst, src, &mut annots, dict);
             if let Some(r) = entry.as_ref() {
@@ -114,16 +135,14 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
         dst.set(*target, copy);
         annot_pages.insert(*target, pages[*i].1);
     }
+    for (r, popup) in popups {
+        let copy = copier.copy_value(dst, &Object::Dict(popup), Some(r))?;
+        dst.set(r, copy);
+    }
     for (i, target, _) in &planned {
         if let Some(popup) = dst.get(*target).as_dict().and_then(|d| d.reference(b"Popup"))
             && let Some(annots) = lists[*i].as_mut()
         {
-            // The copied pop-up carries no action either.
-            if dst.get(popup).as_dict().is_some_and(|d| d.get(b"A").is_some() || d.get(b"AA").is_some()) {
-                dst.update_dict(popup, |d| {
-                    drop_actions(d);
-                })?;
-            }
             annots.push(popup);
             annot_pages.insert(popup, pages[*i].1);
         }
@@ -138,8 +157,11 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             let r = dst.add(Object::Null);
             copier.map.insert(popup, r);
             let mut popup_dict = (*src.get(popup)).clone();
-            if let Object::Dict(d) = &mut popup_dict {
-                drop_actions(d);
+            if let Object::Dict(d) = &mut popup_dict
+                && drop_actions(d)
+                && reported.insert(parent)
+            {
+                actions_dropped.push(src.get(parent).as_dict().map_or_else(|| "comment".to_string(), |p| comment_name(src, p)));
             }
             let copy = copier.copy_value(dst, &popup_dict, Some(r))?;
             dst.set(r, copy);
@@ -155,6 +177,11 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
     copier.fix_annotations(dst, &annot_pages)?;
     register_layers(dst, src, &copier.ocgs)?;
     Ok(ImportedComments { count: planned.len(), actions_dropped })
+}
+
+/// A comment's name for the report: its `/NM`, else "comment".
+fn comment_name(src: &Document, dict: &Dict) -> String {
+    dict.get(b"NM").and_then(|n| src.resolve(n).as_string().map(|s| s.to_text())).unwrap_or_else(|| "comment".to_string())
 }
 
 /// Leaves out an annotation's action (`/A`) and additional actions (`/AA`); whether it had either.
@@ -734,6 +761,47 @@ mod tests {
         assert!(one.iter().any(|(_, d)| d.name(b"Subtype") == Some(b"Popup".as_slice())), "the pop-up still comes along");
         assert_eq!(text(&by_contents(&one, "hi").1, b"NM").as_deref(), Some("note-js"));
         by_contents(&one, "box");
+    }
+
+    /// CodeRabbit on #9846: a pop-up's action is left out however the pop-up comes (a direct
+    /// `/Popup`, one only its `/Parent` ties, one whose action chain is deeper than the copier
+    /// follows), and the comment it belongs to is named once in the report.
+    #[test]
+    fn pop_up_actions_are_left_out_and_reported_by_their_comment() {
+        // A chain of 300 `/Next` actions, each its own object: deeper than the copier follows.
+        let chain: Vec<String> =
+            (0..300)
+                .map(|i| {
+                    if i == 299 { "<< /S /JavaScript /JS (end) >>".to_string() } else { format!("<< /S /JavaScript /JS (x) /Next {} 0 R >>", i + 10) }
+                })
+                .collect();
+        let mut objects: Vec<&str> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /NM (deep) /Contents (deep pop-up) /Rect [10 10 30 30] /Popup 7 0 R /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Text /NM (direct) /Contents (direct pop-up) /Rect [40 10 60 30] /Popup << /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /AA << /O << /S /Launch /F (calc.exe) >> >> >> /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Text /NM (parent) /Contents (parent pop-up) /Rect [70 10 90 30] /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /Parent 4 0 R /A 9 0 R /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Popup /Rect [40 140 200 220] /Parent 6 0 R /A << /S /JavaScript /JS (z) >> /P 3 0 R >>",
+        ];
+        objects.extend(chain.iter().map(String::as_str));
+        let src = build(&objects);
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let imported = import_comments_reported(&mut doc, &src).expect("a deep action chain doesn't stop the import");
+        assert_eq!(imported.count, 3);
+        let mut named = imported.actions_dropped.clone();
+        named.sort();
+        assert_eq!(named, ["deep", "direct", "parent"], "each comment once, for its pop-up's action");
+        let one = page_annots(&doc, 0);
+        assert!(one.iter().all(|(_, d)| d.get(b"A").is_none() && d.get(b"AA").is_none()), "no copied annotation keeps an action: {one:?}");
+        let direct = &by_contents(&one, "direct pop-up").1;
+        let popup = doc.resolve(direct.get(b"Popup").unwrap()).as_dict().cloned().unwrap();
+        assert!(popup.get(b"AA").is_none(), "the direct pop-up keeps no action: {popup:?}");
     }
 
     #[test]
