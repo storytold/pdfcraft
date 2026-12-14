@@ -43,6 +43,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+mod compatibility_frame;
 mod compositor_gpu;
 #[cfg(target_os = "windows")]
 mod desktop_monitors;
@@ -193,8 +194,9 @@ fn settings_dir() -> Option<std::path::PathBuf> {
     pdfcraft_ui_egui::settings::resolution().dir.clone()
 }
 
-/// Agents in the open window (`pdfcraft_ui_egui::agents`): while the ArtCraft Launcher's switch
-/// names PdfCraft, the window serves agents on loopback and publishes the connection in its
+/// Agents in the open window (`pdfcraft_ui_egui::agents`): while the person lets agents use
+/// PdfCraft (its own *Let AI agents use this window* setting, or the ArtCraft Launcher's switch with the suite's
+/// `AI-MCP` flag), the window serves agents on loopback and publishes the connection in its
 /// settings folder `dir`, where `pdfcraft-cli mcp` finds it. A connection file a crashed run left
 /// is removed first. With `--control` (`launched`: the port it listens on) that channel serves the
 /// whole run and the link stays off.
@@ -202,7 +204,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
     use craft::automation::agents::{AgentSwitch, remove_stale_connection};
     use pdfcraft_automation::file_access::{Access, AutomationRoots};
     use pdfcraft_ui_egui::agent_scope::{self, FileUse, Guard};
-    use pdfcraft_ui_egui::agents::{Agents, GuardFn, LAUNCHER_APP_ID, SaveFn, read_settings, write_settings};
+    use pdfcraft_ui_egui::agents::{Agents, GuardFn, LAUNCHER_APP_ID, SaveFn, read_prefs, write_settings};
     remove_stale_connection(&dir);
     let switch = AgentSwitch::watch(LAUNCHER_APP_ID, {
         let ctx = ctx.clone();
@@ -225,7 +227,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
         Ok(guard)
     });
     let version = format!("PdfCraft {}", env!("CARGO_PKG_VERSION"));
-    let agents = Agents::new(dir.clone(), version, switch, read_settings(&dir), save, guard_for);
+    let agents = Agents::new(dir.clone(), version, switch, read_prefs(&dir), save, guard_for);
     match launched {
         Some(port) => agents.launched_with_control(port),
         None => agents,
@@ -416,18 +418,31 @@ fn main() -> eframe::Result {
         });
         (title_bar, saved.behavior.language.clone())
     };
-    let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch =
-        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+    let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+    let windows_build = compatibility_frame::windows_build();
+    let frame_for = |renderer| compatibility_frame::frame_for(windows_build, renderer, title_bar, craft::window::policy::Backend::from_env());
+    let (frame, requires_native_frame) = frame_for(first);
+    let mut launch = Launch {
+        startup_time,
+        files,
+        options,
+        control,
+        create_images,
+        combine,
+        frame,
+        requires_native_frame,
+        lang,
+        two_paged,
+        nightly_watch: nightly_watch.clone(),
+    };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
     let apple_events = apple_events::AppleEvents::install();
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
-    let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
         app_title(),
@@ -447,6 +462,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers (#461, #435, #392) can't give wgpu a device; OpenGL
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
+            (launch.frame, launch.requires_native_frame) = frame_for(eframe::Renderer::Glow);
             startup_stage(startup_time, "retrying with OpenGL");
             eframe::run_native(
                 app_title(),
@@ -592,6 +608,7 @@ struct Launch {
     combine: bool,
     /// Who draws the root window's frame.
     frame: craft::window::policy::Decision,
+    requires_native_frame: bool,
     /// The language the interface starts in, whose fonts are installed with the runtime.
     lang: pdfcraft_ui_egui::i18n::Lang,
     two_paged: bool,
@@ -682,7 +699,8 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, combine, frame, requires_native_frame, lang, two_paged, nightly_watch } =
+        launch;
     // Whether the app's own bar is the title bar, so the window is undecorated.
     #[cfg(target_os = "windows")]
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
@@ -704,6 +722,7 @@ fn app_creator<'a>(
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         startup_stage(startup_time, "initializing application and recovery");
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        app.requires_native_frame = requires_native_frame;
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
             use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
@@ -770,6 +789,9 @@ fn app_creator<'a>(
         }
         // The OCR Verify screen stores its per-language dictionary in the data folder.
         app.ocr_verify.dictionary_dir = pdfcraft_ui_egui::settings::dictionary_dir();
+        app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
+        app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
+        app.build_version = Some(built_version().to_owned());
         if let Some(state) = &cc.wgpu_render_state {
             let adapter = state.adapter.get_info();
             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;
@@ -779,8 +801,16 @@ fn app_creator<'a>(
                 adapter.device_type,
                 adapter.backend
             );
+            let software = adapter.device_type == eframe::wgpu::DeviceType::Cpu;
+            app.renderer = Some(pdfcraft_engine::build_info::renderer_wgpu(
+                &adapter.name,
+                &format!("{:?}", adapter.backend),
+                &format!("{:?}", adapter.device_type),
+                software,
+            ));
             notify_software_renderer(&mut app, adapter.device_type);
         } else {
+            app.renderer = Some("OpenGL (glow)".to_owned());
             log::info!("renderer: OpenGL (glow)");
         }
         // A portable marker whose data folder can't be written (#157): say where settings went.

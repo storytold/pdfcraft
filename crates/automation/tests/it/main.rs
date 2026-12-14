@@ -2,13 +2,16 @@
 
 mod action_failures;
 mod attachment_key;
+mod attachment_mime;
 mod automation;
 mod automation_roots;
 mod backdrop;
 mod batch;
 mod batch_failures;
 mod batch_secrets;
+mod bates_remove;
 mod button_caption;
+mod doc_info_boxes;
 mod document_actions;
 mod find_text;
 mod form_bulk;
@@ -26,6 +29,7 @@ mod portfolio_info;
 mod redact_after_stray_q_form;
 mod redact_text_after_q;
 mod render_warnings;
+mod separation_info;
 mod suggest_outline;
 mod text_copy;
 mod timesheet_compat;
