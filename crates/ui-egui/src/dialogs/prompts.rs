@@ -67,9 +67,10 @@ impl PdfCraftApp {
         self.prompts.full_screen = Some((dialog, id));
     }
 
-    /// Edit on a scan whose only text is an earlier recognition by another program (see
-    /// [`Self::auto_ocr_scanned_page`]): recognize the page again and replace that text, or keep it
-    /// and edit the old words. Asked once per page per window, as Edit's own recognition runs.
+    /// Edit on a scan whose only text is an earlier recognition by another program (Edit's own
+    /// reading finds it, [`Self::auto_ocr_scanned_page`]): recognize the page again and replace that
+    /// text, or keep it and edit the old words. Asked once per page per window, as Edit's own
+    /// recognition runs.
     pub(crate) fn ask_recognize_again(&mut self, scan: crate::workflows::ocr_ui::ScanToRead) {
         let prompt = StandardPrompt::custom(tl!(
             "This page already has text from an earlier recognition, invisible over the scan. Recognize the page again and replace that text? Otherwise the earlier text opens for editing as it is."

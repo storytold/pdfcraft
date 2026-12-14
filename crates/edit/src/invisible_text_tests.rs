@@ -4,8 +4,11 @@ use pdfcraft_cos::{Document, Object};
 
 use super::*;
 
-/// One page drawing `content`, with the font `/F1`, a one-pixel image `/Im1` and the forms
-/// `forms` (each a name and its content) in its resources.
+/// One page drawing `content`, with the font `/F1`, a one-pixel image `/Im1`, the forms `forms`
+/// (each a name and its content) and the property list `/Named` (with `/ActualText`) in its
+/// resources. Every form has the page's XObjects in its own resources too, except one whose name
+/// starts with `Bare`: it has resources of its own without `/XObject`, so it looks names up
+/// where it is drawn.
 fn page(content: &str, forms: &[(&str, &str)]) -> Document {
     let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len());
     let mut objs: Vec<String> = vec![
@@ -16,14 +19,15 @@ fn page(content: &str, forms: &[(&str, &str)]) -> Document {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "0"),
     ];
-    // Every form gets the page's XObjects too, so a form can draw the image and the other forms.
     let first = objs.len() + 1;
     let names: String = forms.iter().enumerate().map(|(k, (name, _))| format!(" /{name} {} 0 R", first + k)).collect();
     let xobjects = format!("/XObject << /Im1 6 0 R{names} >>");
-    for (_, data) in forms {
-        objs.push(stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> {xobjects} >>"), data));
+    for (name, data) in forms {
+        let own = if name.starts_with("Bare") { "" } else { xobjects.as_str() };
+        objs.push(stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> {own} >>"), data));
     }
-    objs[2] = format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {xobjects} >> >>");
+    let properties = "/Properties << /Named << /ActualText (old words) >> >>";
+    objs[2] = format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {xobjects} {properties} >> >>");
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -54,6 +58,16 @@ fn content(doc: &Document) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// What a page's invisible text allows: none on a page without it, all of it on a page whose
+/// layer can go whole, and some that stays on one whose layer is drawn together with the scan.
+#[test]
+fn a_page_s_invisible_text_is_none_removable_or_some_that_stays() {
+    assert_eq!(invisible_text(&page("q 600 0 0 800 0 0 cm /Im1 Do Q BT /F1 9 Tf 10 700 Td (shown) Tj ET", &[]), 0), InvisibleText::None);
+    assert_eq!(invisible_text(&page("BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET", &[]), 0), InvisibleText::Removable);
+    let wrapped = page("/Whole Do", &[("Whole", "q 600 0 0 800 0 0 cm /Im1 Do Q BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET")]);
+    assert_eq!(invisible_text(&wrapped, 0), InvisibleText::Stays);
 }
 
 /// An earlier recognition's words go; the scan and the page's visible text stay where they are.
@@ -87,6 +101,68 @@ fn invisible_text_drawn_together_with_what_shows_is_refused_whole() {
     assert!(!can_remove_invisible_text(&wrapped, 0), "the layer sits inside a form that draws the scan too");
     assert!(remove_invisible_text(&mut wrapped, 0).is_err());
     assert!(content(&wrapped).contains("/Whole Do"));
+}
+
+/// A text object opened inside another (which the format doesn't allow) leaves the shows before
+/// it pending: they would stay on the page, so the page is refused.
+#[test]
+fn a_text_object_opened_inside_another_keeps_the_page_as_it_is() {
+    let mut doc = page("BT /F1 9 Tf 3 Tr 10 700 Td (first) Tj BT (second) Tj ET ET", &[]);
+    assert!(!can_remove_invisible_text(&doc, 0));
+    assert!(remove_invisible_text(&mut doc, 0).is_err());
+    assert!(content(&doc).contains("(first)") && content(&doc).contains("(second)"), "nothing changed");
+}
+
+/// Invisible text inside marked content with `/ActualText` stays, given inline or named in the
+/// page's `/Properties`, and so does a form of it: the replacement text would go on reading from
+/// the scan the span marks too. Marked content without one (a tagged page's paragraph) doesn't
+/// keep it.
+#[test]
+fn invisible_text_a_replacement_text_marks_stays() {
+    let scan = "q 600 0 0 800 0 0 cm /Im1 Do Q";
+    let layer = "BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET";
+    for (content_of_page, forms) in [
+        (format!("/Span <</ActualText (old words)>> BDC {scan} {layer} EMC"), vec![]),
+        (format!("/Span /Named BDC {scan} {layer} EMC"), vec![]),
+        (format!("/Span <</ActualText (old words)>> BDC {scan} /Layer Do EMC"), vec![("Layer", layer)]),
+    ] {
+        let mut doc = page(&content_of_page, &forms);
+        assert!(!can_remove_invisible_text(&doc, 0), "{content_of_page}");
+        assert!(remove_invisible_text(&mut doc, 0).is_err(), "{content_of_page}");
+        assert_eq!(content(&doc), content_of_page, "nothing changed");
+    }
+    let mut tagged = page(&format!("/P <</MCID 0>> BDC {layer} EMC"), &[]);
+    assert!(can_remove_invisible_text(&tagged, 0));
+    remove_invisible_text(&mut tagged, 0).unwrap();
+    assert!(!content(&tagged).contains("(old)"), "{}", content(&tagged));
+}
+
+/// A form with resources of its own but no `/XObject` among them looks names up where it is drawn,
+/// as renderers do: the invisible text of a form it draws from the page's resources counts, and
+/// the page is refused rather than keeping that text beside a new layer.
+#[test]
+fn a_form_named_in_the_resources_of_what_draws_it_counts() {
+    let forms = [("BareOuter", "q /Layer Do Q"), ("Layer", "BT /F1 9 Tf 3 Tr 10 600 Td (rest) Tj ET")];
+    let mut doc = page("BT /F1 9 Tf 3 Tr 10 700 Td (first) Tj ET /BareOuter Do", &forms);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
+    assert!(remove_invisible_text(&mut doc, 0).is_err());
+    assert!(content(&doc).contains("(first)"), "nothing changed");
+}
+
+/// Invisible text in a content stream damaged partway can't be taken off: the stream would be
+/// written from what decoded, losing what follows the damage. The page doesn't count as one
+/// whose earlier recognition can go, and is left as stored.
+#[test]
+fn invisible_text_in_a_stream_damaged_partway_stays() {
+    let mut doc = page("", &[]);
+    let damaged = crate::tests::damaged_flate(b"BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET\n", b"BT /F1 9 Tf 10 600 Td (after) Tj ET");
+    doc.set(pdfcraft_cos::ObjRef::new(4, 0), damaged.clone());
+    assert!(!can_remove_invisible_text(&doc, 0));
+    assert!(remove_invisible_text(&mut doc, 0).is_err());
+    let contents = pdfcraft_model::pages(&doc)[0].dict.get(b"Contents").cloned();
+    assert_eq!(contents, Some(Object::Ref(pdfcraft_cos::ObjRef::new(4, 0))));
+    let Object::Stream(kept) = &*doc.get(pdfcraft_cos::ObjRef::new(4, 0)) else { panic!("not a stream") };
+    assert_eq!(kept.raw, damaged.raw, "stored as it was");
 }
 
 /// A form that holds only invisible text is no longer drawn, whether it sets the mode itself or

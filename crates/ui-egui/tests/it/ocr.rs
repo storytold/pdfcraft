@@ -308,7 +308,7 @@ fn editing_a_scan_with_an_earlier_recognition_asks_before_reading_it_again() {
     let mut h = edit_harness(scan_with_earlier_layer());
     let id = h.state().active_ids().unwrap().1;
     assert!(h.execute("edit.edit_text"));
-    h.run_steps(4);
+    h.run_steps(6);
     h.get_by_label("Keep the text").click();
     h.run_steps(4);
     assert!(h.state().ocr_run.is_none());
@@ -318,7 +318,7 @@ fn editing_a_scan_with_an_earlier_recognition_asks_before_reading_it_again() {
     let mut h = edit_harness(scan_with_earlier_layer());
     let id = h.state().active_ids().unwrap().1;
     assert!(h.execute("edit.edit_text"));
-    h.run_steps(4);
+    h.run_steps(6);
     h.get_by_label("Recognize again").click();
     h.run_steps(6);
     assert!(h.state().ocr_run.is_none(), "finished");

@@ -578,13 +578,6 @@ impl PdfCraftApp {
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
-        // A page whose only text is an earlier recognition by another program (an invisible layer
-        // over the scan, which Edit would otherwise open with its old words): ask before reading it
-        // again and putting the new words in that layer's place.
-        if self.session.get(scan.doc).is_some_and(|d| d.has_only_foreign_invisible_text(scan.page)) {
-            self.ask_recognize_again(scan);
-            return;
-        }
         // Only a page with no text of its own is read. Comments and text boxes over the picture do
         // not count as its text (a scan with a few comments is still a scan, as in Acrobat), but
         // a page with real text and a background picture is left alone.
@@ -686,7 +679,10 @@ impl PdfCraftApp {
         } else {
             None
         };
-        let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        let Some(mut job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        // Edit's own reading finds, in the background, a page whose only text is an earlier
+        // recognition by another program: it asks before reading that again (`land_ocr`).
+        job.offer_replacing = automatic && !settings.replace_invisible_text;
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
         let count = Arc::new(JobCount::default());
@@ -1064,6 +1060,16 @@ impl PdfCraftApp {
                 return;
             }
         };
+        // A page whose only text is an earlier recognition by another program (an invisible layer
+        // over the scan, which Edit would otherwise open with its old words): ask before reading it
+        // again and putting the new words in that layer's place.
+        if let Some(a) = auto
+            && found.iter().any(|p| p.page == a.page && p.skipped.as_deref() == Some(pdfcraft_engine::ocr::ONLY_AN_EARLIER_RECOGNITION))
+            && let Some(view) = self.views.iter().position(|v| v.id == doc)
+        {
+            self.ask_recognize_again(ScanToRead { view, doc, page: a.page, generation: a.generation });
+            return;
+        }
         // The dialog's "Editable text" choice is honored: the recognition is not written as an
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.

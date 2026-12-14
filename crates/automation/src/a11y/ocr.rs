@@ -229,6 +229,10 @@ impl Automation {
             if pages.len() != 1 {
                 return Err(ToolError::InvalidArgs("region reads one page: name it in pages".into()));
             }
+            // Replacing takes the earlier recognition off the whole page, not only the region.
+            if settings.replace_invisible_text {
+                return Err(ToolError::InvalidArgs("replace_invisible_text replaces a whole page's earlier recognition: leave region out".into()));
+            }
             settings.region = self.ocr_region(a, id, pages[0], &settings)?;
         }
         // The editable output's destination is checked before anything runs: a NEW file, never

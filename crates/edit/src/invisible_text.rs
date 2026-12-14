@@ -11,13 +11,18 @@
 //!   to a scan often put it in such a form. The form itself is left as it is, for any other
 //!   page that draws it.
 //!
-//! Content after a stream that does not decode whole is left alone, as other content edits do.
+//! Invisible text inside marked content with `/ActualText` stays: the replacement text would go
+//! on reading from whatever else the span marks, such as the scan itself. Content in or after a
+//! stream that does not decode whole is left alone, as other content edits do. A page with
+//! invisible text that has to stay is not changed at all.
+
+use std::collections::HashMap;
 
 use pdfcraft_content::{Op, parse};
-use pdfcraft_cos::{DecodeBudget, Dict, Document, Object};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::EditError;
-use crate::text::{content_streams, first_op_after_damage, joined, rewritten_contents};
+use crate::text::{can_rewrite, content_streams, first_op_after_damage, joined, rewritten_contents};
 
 /// What [`remove_invisible_text`] took off a page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,6 +38,19 @@ impl InvisibleTextRemoved {
     pub fn any(&self) -> bool {
         self.shows > 0 || self.forms > 0
     }
+}
+
+/// What a page's invisible text allows ([`invisible_text`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvisibleText {
+    /// The page has none.
+    None,
+    /// All of it can be taken off ([`remove_invisible_text`]).
+    Removable,
+    /// Some of it has to stay: drawn together with what shows, marked by a replacement text, in a
+    /// stream damaged partway, or past what the check reads. A page whose content can't be read
+    /// counts here too.
+    Stays,
 }
 
 /// The text rendering mode that shows nothing (ISO 32000-2 §9.3.6).
@@ -86,45 +104,55 @@ struct Plan {
     edits: Vec<(std::ops::Range<usize>, Vec<u8>)>,
     removed: InvisibleTextRemoved,
     /// Invisible shows that would stay: in a text object that shows visible text too, in a form
-    /// that paints something besides (at any depth), or in content after a stream that does not
-    /// decode whole.
+    /// that paints something besides (at any depth), in marked content with `/ActualText`, or in
+    /// content after a stream that does not decode whole.
     kept: usize,
 }
 
-/// How deep forms drawing forms are followed when counting what would stay, and how many form
-/// visits one page may take; past either, the page counts as keeping some.
+/// How deep forms drawing forms are followed when counting what would stay, and how many forms
+/// (each once per text rendering mode it is drawn in) one page may read; past either, the page
+/// counts as keeping some.
 const MAX_DEPTH: usize = 16;
 const MAX_VISITS: usize = 512;
 
 fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
-    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    let p = pdfcraft_model::page_at(doc, page).ok_or(EditError::NoSuchPage(page))?;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
     // What follows a stream that doesn't decode whole may hold more of a text object or restore
     // a state: nothing from there on is changed.
     let upto = first_op_after_damage(&streams, &pieces, &ops);
-    let xobjects = xobjects(doc, &p.dict);
-    let mut visits = 0usize;
-    // One allowance for every form the page draws, however often the file names them.
-    let mut budget = DecodeBudget::page();
+    let xobjects = page_resource(doc, &p.dict, b"XObject");
+    let scope = Scope { xobjects: &xobjects, outer: None };
+    let properties = page_resource(doc, &p.dict, b"Properties");
+    // The marked content open now: whether each carries `/ActualText`, and how many do.
+    let mut spans: Vec<bool> = Vec::new();
+    let mut named_open = 0usize;
+    let mut forms = Forms::new(doc);
 
     let mut removed = InvisibleTextRemoved::default();
     let mut kept = 0usize;
     let mut edits: Vec<(std::ops::Range<usize>, Vec<u8>)> = Vec::new();
     let mut modes = Modes::new(0);
-    // The shows of the text object open now: each with whether it is invisible.
-    let mut text: Option<Vec<(usize, bool)>> = None;
+    // The shows of the text object open now: each with whether it is invisible, and whether
+    // marked content with `/ActualText` holds it.
+    let mut text: Option<Vec<(usize, bool, bool)>> = None;
+    let invisible_of = |shows: &[(usize, bool, bool)]| shows.iter().filter(|&&(_, invisible, _)| invisible).count();
     for (i, op) in ops.iter().enumerate() {
         let damaged = i >= upto;
+        let named = named_open > 0;
         match op.op.as_slice() {
-            b"BT" => text = Some(Vec::new()),
+            // A `BT` inside a text object (which the format doesn't allow) ends the shows pending:
+            // nothing of theirs is taken off.
+            b"BT" => kept += text.replace(Vec::new()).map_or(0, |shows| invisible_of(&shows)),
             b"ET" => {
                 let shows = text.take().unwrap_or_default();
-                let invisible = shows.iter().filter(|&&(_, invisible)| invisible).count();
-                // Every show of the object is invisible and none sits past damage.
-                if !damaged && invisible > 0 && invisible == shows.len() && shows.iter().all(|&(at, _)| at < upto) {
-                    for (at, _) in shows {
+                let invisible = invisible_of(&shows);
+                // Every show of the object is invisible, none sits past damage, and no
+                // replacement text names one.
+                if !damaged && invisible > 0 && invisible == shows.len() && shows.iter().all(|&(at, _, in_span)| at < upto && !in_span) {
+                    for (at, ..) in shows {
                         if let Some(show) = ops.get(at) {
                             edits.push((show.span.clone(), kept_of_show(show)));
                             removed.shows += 1;
@@ -137,16 +165,28 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
             // A show outside a text object is drawn by no renderer.
             _ if is_show(op) => {
                 if let Some(shows) = text.as_mut() {
-                    shows.push((i, modes.mode == INVISIBLE));
+                    shows.push((i, modes.mode == INVISIBLE, named));
+                }
+            }
+            b"BMC" => spans.push(false),
+            b"BDC" => {
+                let opens = opens_actual_text(doc, op, &properties);
+                named_open += usize::from(opens);
+                spans.push(opens);
+            }
+            b"EMC" => {
+                if spans.pop() == Some(true) {
+                    named_open = named_open.saturating_sub(1);
                 }
             }
             b"Do" => {
                 if let Some(name) = op.last_name() {
-                    if !damaged && text.is_none() && form_shows_only_invisible_text(doc, &xobjects, name, modes.mode, &mut budget) {
+                    let form = forms.text_of(&scope, name, modes.mode, 0);
+                    if !damaged && !named && text.is_none() && form.only_invisible_text {
                         edits.push((op.span.clone(), Vec::new()));
                         removed.forms += 1;
                     } else {
-                        kept += invisible_shows_in_form(doc, &xobjects, name, modes.mode, 0, &mut visits, &mut budget);
+                        kept = kept.saturating_add(form.invisible);
                     }
                 }
             }
@@ -155,15 +195,30 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
         modes.step(op);
     }
     // A text object still open at the end: its invisible shows stay.
-    kept += text.map_or(0, |shows| shows.iter().filter(|&&(_, invisible)| invisible).count());
+    kept += text.map_or(0, |shows| invisible_of(&shows));
     edits.sort_by_key(|(range, _)| range.start);
     Ok(Plan { page: p, streams, pieces, edits, removed, kept })
 }
 
-/// Whether all of page `page`'s invisible text can be taken off ([`remove_invisible_text`]):
-/// there is some, and none of it is drawn together with what shows.
+/// What page `page`'s (0-based) invisible text allows: none, all of it can go (there is some, none
+/// of it has to stay, and the page's content can be written without it), or some has to stay.
+pub fn invisible_text(doc: &Document, page: usize) -> InvisibleText {
+    let Ok(plan) = plan(doc, page) else { return InvisibleText::Stays };
+    if plan.kept > 0 {
+        return InvisibleText::Stays;
+    }
+    if !plan.removed.any() {
+        return InvisibleText::None;
+    }
+    if can_rewrite(&plan.streams, &plan.pieces.splice(plan.edits)).is_err() {
+        return InvisibleText::Stays;
+    }
+    InvisibleText::Removable
+}
+
+/// Whether all of page `page`'s invisible text can be taken off ([`remove_invisible_text`]).
 pub fn can_remove_invisible_text(doc: &Document, page: usize) -> bool {
-    plan(doc, page).is_ok_and(|p| p.kept == 0 && p.removed.any())
+    invisible_text(doc, page) == InvisibleText::Removable
 }
 
 /// Take the invisible text off page `page` (0-based), as the module describes. Nothing to take
@@ -190,7 +245,7 @@ pub fn remove_invisible_text(doc: &mut Document, page: usize) -> Result<Invisibl
 /// tagged `/PCMark /OCR`, or content marked `/OCR` (Recognize text writes both ways). Another
 /// program's layer has neither.
 pub fn has_recognized_text_layer(doc: &Document, page: usize) -> bool {
-    let Some(p) = pdfcraft_model::pages(doc).into_iter().nth(page) else { return false };
+    let Some(p) = pdfcraft_model::page_at(doc, page) else { return false };
     let list: Vec<Object> = match p.dict.get(b"Contents") {
         None => return false,
         Some(c) => match &*doc.resolve(c) {
@@ -236,85 +291,128 @@ fn kept_of_show(op: &Op) -> Vec<u8> {
     }
 }
 
-/// The page's `/XObject` resources.
-fn xobjects(doc: &Document, page: &Dict) -> Dict {
+/// The page's resources of kind `key` (`/XObject`, `/Properties`).
+fn page_resource(doc: &Document, page: &Dict, key: &[u8]) -> Dict {
     page.get(b"Resources")
         .map(|r| doc.resolve(r))
-        .and_then(|r| r.as_dict().and_then(|d| d.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())))
+        .and_then(|r| r.as_dict().and_then(|d| d.get(key).map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())))
         .unwrap_or_default()
 }
 
-/// Whether the XObject `name` is a form that shows text, all of it invisible, and paints
-/// nothing else, when drawn with the text rendering mode `mode` in effect (a form starts from
-/// the state it is drawn in).
-fn form_shows_only_invisible_text(doc: &Document, xobjects: &Dict, name: &[u8], mode: i64, budget: &mut DecodeBudget) -> bool {
-    let Some(entry) = xobjects.get(name) else { return false };
-    let resolved = doc.resolve(entry);
-    let Object::Stream(stream) = &*resolved else { return false };
-    if stream.dict.get(b"Subtype").and_then(Object::as_name) != Some(&b"Form"[..]) {
-        return false;
-    }
-    let Ok(data) = budget.decode(stream) else { return false };
-    let mut modes = Modes::new(mode);
-    let mut shows = 0usize;
-    for op in parse(&data).ops {
-        if paints(&op) {
-            return false;
-        }
-        if is_show(&op) {
-            if modes.mode != INVISIBLE {
-                return false;
-            }
-            shows += 1;
-        }
-        modes.step(&op);
-    }
-    shows > 0
+/// Whether the marked content `op` (`BDC`) opens has `/ActualText`: in its property list, given
+/// inline or named in the page's `/Properties` (ISO 32000-2 §14.6.2).
+fn opens_actual_text(doc: &Document, op: &Op, properties: &Dict) -> bool {
+    let list = match op.back(0) {
+        Some(Object::Name(name)) => properties.get(name).and_then(|o| doc.dict(o)),
+        other => other.and_then(Object::as_dict).cloned(),
+    };
+    list.is_some_and(|d| d.get(b"ActualText").is_some())
 }
 
-/// How many invisible shows the XObject `name` draws when drawn with the text rendering mode
-/// `mode`, the forms it draws included (`depth` deep already; `visits` counts every form entered).
-/// An image draws none. Past [`MAX_DEPTH`] or [`MAX_VISITS`], or a form that does not decode,
-/// counts as one, so a page with it does not count as clear.
-fn invisible_shows_in_form(
-    doc: &Document,
-    xobjects: &Dict,
-    name: &[u8],
-    mode: i64,
-    depth: usize,
-    visits: &mut usize,
-    budget: &mut DecodeBudget,
-) -> usize {
-    let Some(entry) = xobjects.get(name) else { return 0 };
-    let resolved = doc.resolve(entry);
-    let Object::Stream(stream) = &*resolved else { return 0 };
-    if stream.dict.get(b"Subtype").and_then(Object::as_name) != Some(&b"Form"[..]) {
-        return 0;
+/// The XObject names a form looks up, innermost first: its own `/XObject` resources, then those
+/// of what draws it, out to the page's. A renderer falls back the same way, name by name.
+struct Scope<'a> {
+    xobjects: &'a Dict,
+    outer: Option<&'a Scope<'a>>,
+}
+
+impl Scope<'_> {
+    fn get(&self, name: &[u8]) -> Option<&Object> {
+        self.xobjects.get(name).or_else(|| self.outer.and_then(|o| o.get(name)))
     }
-    *visits += 1;
-    if depth >= MAX_DEPTH || *visits > MAX_VISITS {
-        return 1;
+}
+
+/// What a form drawn in some text rendering mode draws, as far as invisible text goes.
+#[derive(Clone, Copy)]
+struct FormText {
+    /// The invisible shows it draws, the forms it draws included.
+    invisible: usize,
+    /// It shows text, all of it invisible, and paints nothing else (no path, image, shading or
+    /// form).
+    only_invisible_text: bool,
+}
+
+/// What nothing invisible is drawn by (an image, a name that isn't there).
+const NO_TEXT: FormText = FormText { invisible: 0, only_invisible_text: false };
+/// What a form that can't be read counts as: some invisible text that has to stay.
+const UNREAD: FormText = FormText { invisible: 1, only_invisible_text: false };
+
+/// The forms one page draws, each read once per text rendering mode however often it is drawn,
+/// against one decode allowance.
+struct Forms<'d> {
+    doc: &'d Document,
+    budget: DecodeBudget,
+    read: HashMap<(ObjRef, i64), FormText>,
+    visits: usize,
+}
+
+impl<'d> Forms<'d> {
+    fn new(doc: &'d Document) -> Self {
+        Self { doc, budget: DecodeBudget::page(), read: HashMap::new(), visits: 0 }
     }
-    let Ok(data) = budget.decode(stream) else { return 1 };
-    // A form without resources of its own draws with those it is drawn with.
-    let own = stream.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
-    let inner = match own {
-        Some(resources) => resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default(),
-        None => xobjects.clone(),
-    };
-    let mut modes = Modes::new(mode);
-    let mut count = 0usize;
-    for op in parse(&data).ops {
-        if is_show(&op) && modes.mode == INVISIBLE {
-            count += 1;
-        } else if op.is("Do")
-            && let Some(nested) = op.last_name()
-        {
-            count += invisible_shows_in_form(doc, &inner, nested, modes.mode, depth + 1, visits, budget);
+
+    /// What the XObject `name` (looked up in `scope`) draws in text rendering mode `mode` (a form
+    /// starts from the state it is drawn in), `depth` forms deep. Past [`MAX_DEPTH`] or
+    /// [`MAX_VISITS`], or a form that does not decode, counts as [`UNREAD`].
+    fn text_of(&mut self, scope: &Scope<'_>, name: &[u8], mode: i64, depth: usize) -> FormText {
+        let doc = self.doc;
+        let Some(entry) = scope.get(name) else { return NO_TEXT };
+        let key = match entry {
+            Object::Ref(r) => Some((*r, mode)),
+            _ => None,
+        };
+        if let Some(known) = key.and_then(|k| self.read.get(&k)) {
+            return *known;
         }
-        modes.step(&op);
+        let resolved = doc.resolve(entry);
+        let Object::Stream(stream) = &*resolved else { return NO_TEXT };
+        if stream.dict.get(b"Subtype").and_then(Object::as_name) != Some(&b"Form"[..]) {
+            return NO_TEXT;
+        }
+        self.visits += 1;
+        let found = if depth >= MAX_DEPTH || self.visits > MAX_VISITS {
+            UNREAD
+        } else {
+            match self.budget.decode(stream) {
+                Ok(data) => {
+                    // A form without `/XObject` resources of its own looks names up where it is drawn.
+                    let resources = stream.dict.get(b"Resources").map(|r| doc.resolve(r));
+                    let own = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"XObject")).map(|x| doc.resolve(x));
+                    let empty = Dict::new();
+                    let inner = Scope { xobjects: own.as_deref().and_then(Object::as_dict).unwrap_or(&empty), outer: Some(scope) };
+                    self.read_form(&inner, &data, mode, depth)
+                }
+                Err(_) => UNREAD,
+            }
+        };
+        if let Some(k) = key {
+            self.read.insert(k, found);
+        }
+        found
     }
-    count
+
+    /// [`Self::text_of`] for a form's content `data`, its names looked up in `scope`.
+    fn read_form(&mut self, scope: &Scope<'_>, data: &[u8], mode: i64, depth: usize) -> FormText {
+        let mut modes = Modes::new(mode);
+        let (mut shows, mut invisible, mut paints_else) = (0usize, 0usize, false);
+        for op in parse(data).ops {
+            if is_show(&op) {
+                shows += 1;
+                if modes.mode == INVISIBLE {
+                    invisible += 1;
+                }
+            } else if op.is("Do") {
+                paints_else = true;
+                if let Some(nested) = op.last_name() {
+                    invisible = invisible.saturating_add(self.text_of(scope, nested, modes.mode, depth + 1).invisible);
+                }
+            } else if paints(&op) {
+                paints_else = true;
+            }
+            modes.step(&op);
+        }
+        FormText { invisible, only_invisible_text: !paints_else && shows > 0 && invisible == shows }
+    }
 }
 
 #[cfg(test)]

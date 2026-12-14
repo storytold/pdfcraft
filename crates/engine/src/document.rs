@@ -327,17 +327,10 @@ impl Document {
         }
     }
 
-    /// Whether `page`'s text is all an earlier recognition by another program that can be
-    /// replaced: it has text of its own, none of it shows (an invisible layer over a scan), none of
-    /// it is this app's own recognized-text layer, and all of it can be taken off without what
-    /// shows ([`pdfcraft_edit::can_remove_invisible_text`]). Comments and text boxes are not the
-    /// page's text. Edit asks before reading such a page again
-    /// ([`crate::ocr::OcrSettings::replace_invisible_text`]).
-    pub fn has_only_foreign_invisible_text(&self, page: usize) -> bool {
-        let Some(editor) = self.editor.as_ref() else { return false };
-        !pdfcraft_edit::has_recognized_text_layer(&editor.cos, page)
-            && pdfcraft_edit::can_remove_invisible_text(&editor.cos, page)
-            && crate::ocr::has_only_invisible_text(self, page)
+    /// What `page`'s invisible text allows as it stands now ([`pdfcraft_edit::invisible_text`]);
+    /// a document that can't be edited has none to take off.
+    pub(crate) fn invisible_text(&self, page: usize) -> pdfcraft_edit::InvisibleText {
+        self.editor.as_ref().map_or(pdfcraft_edit::InvisibleText::None, |e| pdfcraft_edit::invisible_text(&e.cos, page))
     }
 
     /// Edit a PDF: the images `page` draws (0-based).
