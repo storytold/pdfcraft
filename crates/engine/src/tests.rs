@@ -4810,6 +4810,49 @@ fn discarding_comments_forms_and_multimedia_takes_all_three() {
     }
 }
 
+/// A Sound annotation's pop-up goes with it: one left behind kept the annotation, its text and its
+/// sound in the copy through `/Parent`. With "Flatten form fields" ticked too, the fields are
+/// flattened, not discarded: the value stays on the page.
+#[test]
+fn discarding_comments_takes_a_sounds_pop_up_and_flattens_fields_when_asked() {
+    let sound = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Sound /Contents (SOUNDNOTE) /Rect [20 20 40 40] /P 3 0 R /Popup 5 0 R /Sound 6 0 R >>")
+        .obj("<< /Type /Annot /Subtype /Popup /Parent 4 0 R /Rect [50 20 150 80] /P 3 0 R >>")
+        .stream("/Type /Sound /R 8000", "SOUNDDATA")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("sound.pdf", None, Arc::new(sound), None).unwrap();
+    let (bytes, _) = s.optimized_bytes(id, &optimize::Settings::default(), &[crate::Hidden::Comments]).unwrap();
+    let saved = pdfcraft_cos::Document::open(bytes).unwrap();
+    let left: Vec<String> = saved
+        .scan_objects()
+        .filter_map(|(_, o)| o.as_dict().and_then(|d| d.name(b"Type").map(|t| String::from_utf8_lossy(t).into_owned())))
+        .collect();
+    assert!(!left.iter().any(|t| t == "Annot" || t == "Sound"), "still in the copy: {left:?}");
+    let form = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 7 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (FIELDVALUE) /Rect [20 100 220 130] /P 3 0 R /F 4 /AP << /N 5 0 R >> >>")
+        .stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 200 30] /Resources << /Font << /F1 6 0 R >> >>",
+            "/Tx BMC BT /F1 12 Tf 2 10 Td (FIELDVALUE) Tj ET EMC",
+        )
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .obj("<< /Type /Annot /Subtype /Text /Contents (a note) /Rect [20 200 40 220] /P 3 0 R >>")
+        .build();
+    let id = s.open("form.pdf", None, Arc::new(form), None).unwrap();
+    let both = [crate::Hidden::FormFields, crate::Hidden::Comments];
+    let (bytes, _) = s.optimized_bytes(id, &optimize::Settings::default(), &both).unwrap();
+    let copy = s.open("copy.pdf", None, bytes.clone(), None).unwrap();
+    assert!(page_texts(&s, copy).concat().contains("FIELDVALUE"), "the field's value is not on the page");
+    let saved = pdfcraft_cos::Document::open(bytes).unwrap();
+    assert!(saved.scan_objects().all(|(_, o)| o.as_dict().is_none_or(|d| !matches!(d.name(b"Type"), Some(b"Annot")))), "an annotation stayed");
+}
+
 #[test]
 fn an_optimize_job_reports_its_stages_and_can_be_cancelled() {
     use crate::optimizer::OptimizeStage;

@@ -942,26 +942,44 @@ const MULTIMEDIA: [&[u8]; 5] = [b"Screen", b"Movie", b"Sound", b"RichMedia", b"3
 
 /// The rest of the PDF Optimizer's "Discard all comments, forms and multimedia" ([`remove_hidden`]
 /// takes the comments): every form field widget and multimedia annotation leaves the pages and the
-/// structure tree, and the catalog's form (`/AcroForm`, XFA included) and named renditions go.
+/// structure tree, with the pop-ups that belong to them, and the catalog's form (`/AcroForm`, XFA included) and named renditions go.
 /// Fields are discarded, not flattened: nothing of them stays on the page. Returns how many
 /// annotations went, at least 1 when only a form or renditions did; then the next save is a full
 /// rewrite with a new identifier.
 pub fn discard_forms_and_multimedia(doc: &mut Document) -> Result<usize, RedactError> {
-    let goes = |doc: &Document, a: &Object| {
-        doc.resolve(a).as_dict().and_then(|d| crate::subtype(doc, d)).is_some_and(|s| s == b"Widget" || MULTIMEDIA.contains(&s.as_slice()))
+    let goes = |doc: &Document, d: &Dict| crate::subtype(doc, d).is_some_and(|s| s == b"Widget" || MULTIMEDIA.contains(&s.as_slice()));
+    // What goes, from every page first, so a pop-up goes with its parent wherever it is listed, as
+    // in `drop_page_annotations`: one left behind keeps its parent (a Sound annotation, its text and
+    // its sound) through `/Parent`.
+    let pages = pdfcraft_model::pages(doc);
+    let going: std::collections::HashSet<ObjRef> = pages
+        .iter()
+        .flat_map(|p| annots_of(doc, &p.dict))
+        .filter_map(|a| a.as_ref())
+        .filter(|&r| doc.get(r).as_dict().is_some_and(|d| goes(doc, d)))
+        .collect();
+    let popup_of_going = |doc: &Document, d: &Dict| {
+        crate::subtype(doc, d).as_deref() == Some(b"Popup") && d.get(b"Parent").and_then(Object::as_ref).is_some_and(|r| going.contains(&r))
     };
     let listed_before = listed_annotations(doc);
     // What a full save keeps before anything goes: an image that leaves with a widget's appearance
     // takes a `/JBIG2Globals` dictionary it shares with one that stays with it, as in `remove_counted`.
     let kept_before = crate::globals::kept(doc)?;
     let mut removed = 0usize;
-    for p in pdfcraft_model::pages(doc) {
+    for p in pages {
         let list = annots_of(doc, &p.dict);
-        let kept: Vec<Object> = list.iter().filter(|a| !goes(doc, a)).cloned().collect();
+        let (mut went, mut kept) = (0usize, Vec::with_capacity(list.len()));
+        for a in &list {
+            match doc.resolve(a).as_dict() {
+                Some(d) if goes(doc, d) => went += 1,
+                Some(d) if popup_of_going(doc, d) => {}
+                _ => kept.push(a.clone()),
+            }
+        }
         if kept.len() == list.len() {
             continue;
         }
-        removed = removed.saturating_add(list.len().saturating_sub(kept.len()));
+        removed = removed.saturating_add(went);
         doc.update_dict(p.obj, |d| {
             if kept.is_empty() {
                 d.remove(b"Annots");

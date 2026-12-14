@@ -105,7 +105,10 @@ impl OptimizeJob {
             step(OptimizeStage::Discarding)?;
             // The comments category is "Discard all comments, forms and multimedia" here, and takes
             // the form and multimedia first: discarded, not flattened, as the PDF Optimizer does.
-            let media = if discard.contains(&Hidden::Comments) { pdfcraft_redact::sanitize::discard_forms_and_multimedia(&mut cos)? } else { 0 };
+            // With form fields ticked too, the fields are flattened first, by `remove_hidden`, and
+            // what is left of the form and the multimedia goes after.
+            let (comments, flatten) = (discard.contains(&Hidden::Comments), discard.contains(&Hidden::FormFields));
+            let mut media = if comments && !flatten { pdfcraft_redact::sanitize::discard_forms_and_multimedia(&mut cos)? } else { 0 };
             // Every ticked category, as `remove_hidden` decides between them: with form fields
             // ticked, discarding hidden text also takes the hidden text the flattened appearances
             // bring onto the page, which no scan before flattening counts. It refuses when its scan
@@ -120,6 +123,9 @@ impl OptimizeJob {
                 }
                 r => r?,
             };
+            if comments && flatten {
+                media = pdfcraft_redact::sanitize::discard_forms_and_multimedia(&mut cos)?;
+            }
             if media > 0 {
                 match done.iter_mut().find(|(h, _)| *h == Hidden::Comments) {
                     Some((_, n)) => *n = n.saturating_add(media),
