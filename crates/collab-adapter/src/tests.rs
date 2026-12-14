@@ -3245,32 +3245,167 @@ fn the_page_room_commits_its_replica_through_the_later_answer() {
 }
 
 /// The page's room hands its state to the shell's store once per change, not once per frame: the
-/// seed is persisted by the first pump, an untouched room writes nothing, and an accepted edit is
-/// the next snapshot the shell stores for the reload.
+/// seed is persisted by the first pump as a snapshot, an accepted edit is one appended journal
+/// record (increment 1.36), and the snapshot is rewritten only when the cadence says so.
 #[test]
-fn the_page_room_hands_the_shell_a_snapshot_only_when_the_room_changed() {
+fn the_page_room_appends_one_journal_record_per_change() {
     use crate::bridge::{BridgeRoom, PageReplica};
 
-    let seen: Arc<std::sync::Mutex<Vec<Vec<u8>>>> = Arc::default();
-    let recorded = Arc::clone(&seen);
+    let sink = RecordingSink::default();
     let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the page's room opens");
     let mut bridge = BridgeRoom::new(room);
-    bridge.set_snapshot_sink(Box::new(move |snapshot: &[u8]| recorded.lock().expect("the shell's store").push(snapshot.to_vec())));
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
     let mut page = PageReplica::new(bridge, "file-1", "page").expect("the page window binds");
     let ada = page.attach();
 
     page.tick(1_000).expect("the page's first pump stores the seed");
-    assert_eq!(seen.lock().expect("the shell's store").len(), 1, "the seed is restorable before any edit");
+    assert_eq!(sink.written(), (1, 0), "the seed is restorable before any edit");
     page.tick(1_100).expect("an untouched room pumps");
-    assert_eq!(seen.lock().expect("the shell's store").len(), 1, "nothing changed, nothing is written");
+    assert_eq!(sink.written(), (1, 0), "nothing changed, nothing is written");
 
     ada.join().expect("a participant joins");
     page.tick(1_200).expect("the join is served");
-    assert_eq!(seen.lock().expect("the shell's store").len(), 1, "a read does not move the store");
+    assert_eq!(sink.written(), (1, 0), "a read does not move the store");
     ada.submit("ada", Access::Edit, &note("hello", "first", "ada")).expect("the participant's edit is written");
     page.tick(2_000).expect("the page journals the participant's edit");
-    let snapshots = seen.lock().expect("the shell's store").clone();
-    assert_eq!(snapshots.len(), 2, "the accepted change is one snapshot");
-    let stored = Store::from_snapshot(&snapshots[1]).expect("the shell's snapshot restores");
-    assert_eq!(stored.journal().expect("the snapshot's journal reads").len(), 1, "the reload continues from the journal");
+    assert_eq!(sink.written(), (1, 1), "the accepted change is one appended record, not a whole snapshot");
+
+    // The shell's state is the snapshot plus the one line after it, and it restores the room.
+    let (snapshot, tail) = sink.state();
+    let stored = Store::from_snapshot_with_tail(&snapshot.expect("the seed snapshot"), &tail).expect("the snapshot and its tail restore");
+    assert_eq!(stored.journal().expect("the journal reads").len(), 1, "the reload continues from the appended line");
+}
+
+/// The compaction cadence (increment 1.36): every `n` appended records rewrite the snapshot and
+/// drop the lines it now contains, so a long-lived page's store does not grow without bound.
+#[test]
+fn a_page_room_compacts_its_store_every_n_changes() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::replica::Replica;
+
+    let sink = RecordingSink::default();
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the page's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_compaction_every(2);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut page = PageReplica::new(bridge, "file-1", "page").expect("the page window binds");
+    page.tick(1_000).expect("the seed is stored");
+    for (index, contents) in ["one", "two", "three"].iter().enumerate() {
+        page.submit(&note_edit(contents, "page")).expect("the page's edit is queued");
+        page.tick(1_100 + index as u64).expect("the page journals its edit");
+    }
+    // The second change reaches the cadence: its plan rewrites the snapshot and clears the line
+    // the first one appended; the third is appended after the new snapshot.
+    assert_eq!(sink.written(), (2, 2), "one compaction at the cadence, and one append either side of it");
+    let (snapshot, tail) = sink.state();
+    assert_eq!(tail.len(), 1, "the compacted snapshot replaced the two records it contained");
+    let stored = Store::from_snapshot_with_tail(&snapshot.expect("the compacted snapshot"), &tail).expect("the store restores");
+    assert_eq!(stored.journal_version().expect("the journal reads"), 3, "the store stands at the room's version");
+}
+
+/// Two tabs on one `?page-room=` (increment 1.36): the tab that claims the store writes the
+/// snapshot and the lines; a reload of that tab rebuilds the room from both; a second tab opens
+/// the same state as a reader, whose writes are refused, and the owner's store is not touched by
+/// it. The owner's next change still appends after the reader has read.
+#[test]
+fn a_second_tab_reads_the_page_room_without_writing_its_store() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::replica::Replica;
+
+    let sink = RecordingSink::default();
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the page's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut page = PageReplica::new(bridge, "file-1", "page").expect("the page window binds");
+    page.tick(1_000).expect("the seed is stored");
+    page.submit(&note_edit("one", "page")).expect("the page's edit is queued");
+    page.tick(1_100).expect("the page journals its edit");
+    let (snapshot, tail) = sink.state();
+    let writer_bytes = page.base().expect("the writer's document saves");
+    let (snapshots, appends) = sink.written();
+
+    // The page reloaded: the browser store's snapshot plus the one appended line is the room.
+    let store = Store::from_snapshot_with_tail(&snapshot.clone().expect("the snapshot"), &tail).expect("the store restores");
+    let mut reopened = PageReplica::new(
+        BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store.clone(), None).expect("the room reopens")),
+        "file-1",
+        "page",
+    )
+    .expect("the reloaded window binds");
+    reopened.tick(2_000).expect("the reloaded page pumps");
+    assert_eq!(reopened.version(), 1, "the reload continues the room's version");
+    assert_eq!(reopened.base().expect("the reloaded document saves"), writer_bytes, "the reloaded document is the writer's");
+
+    // The second tab opens the same state as a reader: it shows the document and refuses writes.
+    let mut reader = PageReplica::reader(
+        BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the reader's room opens")),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the second tab binds");
+    assert!(reader.read_only(), "the second tab is a reader");
+    assert_eq!(reader.base().expect("the reader's document saves"), writer_bytes);
+    assert!(matches!(reader.submit(&note_edit("two", "tab-2")), Err(AdapterError::ReadOnly)), "a reader's edit is refused");
+    assert!(matches!(reader.request_commit(), Err(AdapterError::ReadOnly)), "a reader's Save is refused");
+    assert!(matches!(reader.undo(), Err(AdapterError::ReadOnly)), "a reader cannot undo the room");
+
+    // The owner's next change appends after the reader read; nothing the reader did reached the
+    // store, and the owner's snapshot still holds the room's single note.
+    page.submit(&note_edit("three", "page")).expect("the owner's edit is queued");
+    page.tick(3_000).expect("the owner journals its edit");
+    assert_eq!(sink.written(), (snapshots, appends + 1), "the owner appended exactly its own change");
+    let (snapshot, tail) = sink.state();
+    let stored = Store::from_snapshot_with_tail(&snapshot.expect("the snapshot"), &tail).expect("the store still restores");
+    assert_eq!(
+        (stored.journal_version().expect("the journal reads"), stored.journal().expect("the journal reads").len()),
+        (2, 2),
+        "the store holds both owner changes and neither reader write"
+    );
+}
+
+/// The shell's half in these tests: a sink that keeps the snapshot and the lines after it, as a
+/// browser store would (`store` replaces both, `append` adds one).
+#[derive(Clone, Default)]
+struct RecordingSink {
+    state: Arc<std::sync::Mutex<Recording>>,
+}
+
+#[derive(Default)]
+struct Recording {
+    snapshot: Option<Vec<u8>>,
+    tail: Vec<Vec<u8>>,
+    snapshots: usize,
+    appends: usize,
+}
+
+impl RecordingSink {
+    /// `(snapshots, appends)` written so far.
+    fn written(&self) -> (usize, usize) {
+        let state = self.state.lock().expect("the recording sink's lock");
+        (state.snapshots, state.appends)
+    }
+
+    fn state(&self) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
+        let state = self.state.lock().expect("the recording sink's lock");
+        (state.snapshot.clone(), state.tail.clone())
+    }
+}
+
+impl crate::bridge::SnapshotSink for RecordingSink {
+    fn store(&mut self, snapshot: &[u8]) {
+        let mut state = self.state.lock().expect("the recording sink's lock");
+        state.snapshot = Some(snapshot.to_vec());
+        state.tail.clear();
+        state.snapshots += 1;
+    }
+
+    fn append(&mut self, _version: u64, record: &[u8]) {
+        let mut state = self.state.lock().expect("the recording sink's lock");
+        state.tail.push(record.to_vec());
+        state.appends += 1;
+    }
+
+    fn incremental(&self) -> bool {
+        true
+    }
 }

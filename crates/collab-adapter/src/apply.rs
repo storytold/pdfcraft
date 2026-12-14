@@ -60,6 +60,8 @@ impl Access {
 pub enum AdapterError {
     #[error("a viewer may not change the document")]
     Forbidden,
+    #[error("this room is open in another tab; this tab is a reader")]
+    ReadOnly,
     #[error("the change is missing `{0}`")]
     Missing(&'static str),
     #[error("`{0}` has the wrong type")]

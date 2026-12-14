@@ -7109,3 +7109,29 @@ change.
 Next: increment 1.36 — snapshot compaction / incremental journal for big PDFs in the page's
 IndexedDB store and the page's reconnect, or a second tab as a room reader; the pin drops to the
 `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Increment 1.36: the page's store appends a journal (2026-12-14)
+
+The page's IndexedDB store no longer rewrites the whole snapshot on every changed frame: the
+adapter's `Store` gained `journal_wire_after`/`journal_version`/`from_snapshot_with_tail`, a new
+`durable.rs` (`RoomPersistence` → `Persist::{Unchanged,Append,Compact}`, snapshot every
+`COMPACT_EVERY` = 32 records or after a commit), and `SnapshotSink` gained `append`/`incremental`
+so the 1.35 in-memory closures keep their one-snapshot behaviour. `apps/pdfcraft-web/src/store.rs`
+now keeps `room` (snapshot), `journal` (one record per version) and `meta` (a 15 s write lease);
+`claim` reads and conditionally writes the lease in one readwrite transaction, so a second tab on
+the same `?page-room=` opens the state as `PageReplica::reader` — `submit`/`undo`/`redo`/Save
+answer `AdapterError::ReadOnly` and it never writes the store. A reload opens
+`Store::from_snapshot_with_tail`, which skips lines the snapshot already carries and refuses a gap.
+
+Tests: adapter 134/134 (append per change, compaction cadence, two tabs: writer reloads, reader
+refused, the owner's next change still appends), ui-egui `it` 1748/1748 (9 ignored, `--features
+collab`) with `a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window` unchanged,
+`pdfcraft-web` native green, daemon 26/26. Gate on `agents` (gate-env): fmt and `metadata
+--locked` clean, clippy adapter `-D warnings`, wasm32 check/clippy `pdfcraft-web --features
+collab`, `xtask layers` 41; `cargo xtask ci` is 9/11 on the two known environment reds (upstream
+`crates/render` clippy at `vendor/lopdf/src/reader.rs:60`; LibreOffice `open_worker` test).
+
+Drift `origin/main` `afc629f3b` (20 commits past `db1058b2a`) is merged as `18221b55c` (0 behind,
+123 ahead; the compatibility-frame work in `ui-egui`, the redact walk and the rest merge cleanly);
+the `83724dbd` pin and `.github` are untouched. Next: a cross-tab relay so a reader tab follows the
+owner's edits, and the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).

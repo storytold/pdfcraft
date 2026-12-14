@@ -389,25 +389,76 @@ impl Store {
         serde_json::to_vec(&snapshot).map_err(|error| AdapterError::Invalid(format!("could not encode the room's snapshot: {error}")))
     }
 
+    /// The journal records accepted after `after`, each already encoded as the line a store would
+    /// hold. This is the incremental half of the page's durability (increment 1.36): a shell that
+    /// already has the snapshot appends only the records a change produced, and rewrites the
+    /// snapshot when the [persistence](crate::durable::RoomPersistence) decides it is due.
+    pub fn journal_wire_after(&self, after: u64) -> Result<Vec<(u64, Vec<u8>)>, AdapterError> {
+        let mut records = Vec::new();
+        for record in self.journal()? {
+            if record.version > after {
+                let line =
+                    serde_json::to_vec(&record).map_err(|error| AdapterError::Invalid(format!("could not encode a journal record: {error}")))?;
+                records.push((record.version, line));
+            }
+        }
+        Ok(records)
+    }
+
+    /// The version the journal ends at, or the base's when the journal is empty: the position an
+    /// incremental writer has reached.
+    pub fn journal_version(&self) -> Result<u64, AdapterError> {
+        Ok(self.journal()?.last().map_or_else(|| self.base_state().0, |record| record.version))
+    }
+
     /// A room rebuilt from [`snapshot`](Self::snapshot). A snapshot that names a base version but
     /// carries no bytes is refused, exactly as a broken `CURRENT` is on disk: replaying a journal
     /// over an unknown document would diverge every replica.
     pub fn from_snapshot(bytes: &[u8]) -> Result<Self, AdapterError> {
-        let snapshot: Snapshot =
-            serde_json::from_slice(bytes).map_err(|error| AdapterError::Invalid(format!("the room's snapshot is not valid JSON: {error}")))?;
-        let base = snapshot
-            .base
-            .as_deref()
-            .map(|text| base64::engine::general_purpose::STANDARD.decode(text))
-            .transpose()
-            .map_err(|error| AdapterError::Invalid(format!("the room's snapshot holds a base that is not base64: {error}")))?;
-        if base.is_none() && (snapshot.version != 0 || snapshot.epoch != 0) {
-            return Err(AdapterError::Invalid(format!("the room's snapshot names version {} but carries no base", snapshot.version)));
+        Ok(Self { backing: Backing::Memory(memory_from_snapshot(bytes)?), generation: 0 })
+    }
+
+    /// A room rebuilt from a snapshot plus the journal lines a shell appended after it (increment
+    /// 1.36). The lines are the [`journal_wire_after`](Self::journal_wire_after) records, oldest
+    /// first. A line the snapshot already carries is skipped, so rewriting the same line is
+    /// harmless; a line beyond the next version is refused, because a hole in the journal would
+    /// silently drop an accepted edit and diverge the page from the room.
+    pub fn from_snapshot_with_tail(bytes: &[u8], tail: &[Vec<u8>]) -> Result<Self, AdapterError> {
+        let mut memory = memory_from_snapshot(bytes)?;
+        let mut last = memory.journal.last().map_or_else(|| memory.current.map_or(0, |current| current.version), |record| record.version);
+        for line in tail {
+            let record: JournalRecord = serde_json::from_slice(line)
+                .map_err(|error| AdapterError::Invalid(format!("a journal line after the snapshot is invalid: {error}")))?;
+            if record.version <= last {
+                continue;
+            }
+            if record.version != last + 1 {
+                return Err(AdapterError::Invalid(format!("the journal after the snapshot jumps from version {last} to {}", record.version)));
+            }
+            record.change()?;
+            last = record.version;
+            memory.journal.push(record);
         }
-        let current = base.as_ref().map(|_| Current { version: snapshot.version, epoch: snapshot.epoch });
-        let memory = Memory { current, cabinet: snapshot.cabinet, base, journal: snapshot.journal };
         Ok(Self { backing: Backing::Memory(memory), generation: 0 })
     }
+}
+
+/// The in-memory state a snapshot describes. Shared by [`Store::from_snapshot`] and
+/// [`Store::from_snapshot_with_tail`], so both refuse the same broken values.
+fn memory_from_snapshot(bytes: &[u8]) -> Result<Memory, AdapterError> {
+    let snapshot: Snapshot =
+        serde_json::from_slice(bytes).map_err(|error| AdapterError::Invalid(format!("the room's snapshot is not valid JSON: {error}")))?;
+    let base = snapshot
+        .base
+        .as_deref()
+        .map(|text| base64::engine::general_purpose::STANDARD.decode(text))
+        .transpose()
+        .map_err(|error| AdapterError::Invalid(format!("the room's snapshot holds a base that is not base64: {error}")))?;
+    if base.is_none() && (snapshot.version != 0 || snapshot.epoch != 0) {
+        return Err(AdapterError::Invalid(format!("the room's snapshot names version {} but carries no base", snapshot.version)));
+    }
+    let current = base.as_ref().map(|_| Current { version: snapshot.version, epoch: snapshot.epoch });
+    Ok(Memory { current, cabinet: snapshot.cabinet, base, journal: snapshot.journal })
 }
 
 /// The portable form of [`Store::snapshot`]. Every field is optional so a future writer can extend

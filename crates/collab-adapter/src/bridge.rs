@@ -24,6 +24,7 @@ use pdfcraft_engine::Edit;
 use crate::apply::{Access, AdapterError};
 use crate::change::PdfChange;
 use crate::commit::{Cabinet, SaveAnswer};
+use crate::durable::{Persist, RoomPersistence};
 use crate::host::{BridgeHost, BridgePeer, HostDriver, HostTransport, PeerId, Served};
 use crate::replica::{Replica, Submitted};
 use crate::room::{Accepted, RoomLoop};
@@ -45,16 +46,30 @@ pub struct BridgeRoom<C: Cabinet> {
     next_publish_ms: u64,
     /// Where the shell keeps the room between page loads, when it keeps it anywhere.
     sink: Option<Box<dyn SnapshotSink>>,
-    /// The store generation the sink last received, so an unchanged room is not written again.
-    saved: Option<u64>,
+    /// Where the sink's store has reached: the snapshot it holds and the records appended after it.
+    persistence: RoomPersistence,
 }
 
-/// The shell's half of the page room's durability (increment 1.35): the room hands it a portable
-/// snapshot ([`Store::snapshot`](crate::store::Store::snapshot)) whenever its state changed since
-/// the last one, and the shell stores it wherever its platform keeps files — IndexedDB in the
-/// browser. A page without a sink is the in-memory room the tests and headless shells use.
+/// The shell's half of the page room's durability. Increment 1.35 handed the whole room over as
+/// one snapshot; increment 1.36 lets a shell that can append take the journal one record at a
+/// time instead of rewriting a large base on every accepted change.
+///
+/// A snapshot always replaces everything the sink holds, journal entries handed to `append`
+/// included; a sink that does not report [`incremental`](Self::incremental) asks for the 1.35
+/// behaviour, one snapshot per changed generation. IndexedDB and the shell's `store` module take
+/// the incremental half; the in-memory closures in tests keep the whole-state one.
 pub trait SnapshotSink {
+    /// The whole room as one portable value ([`Store::snapshot`](crate::store::Store::snapshot)).
     fn store(&mut self, snapshot: &[u8]);
+
+    /// One journal record after the last snapshot, ready to be written as one line.
+    fn append(&mut self, _version: u64, _record: &[u8]) {}
+
+    /// Whether this sink writes [`append`](Self::append) records. A sink that does not is handed
+    /// a full snapshot whenever the room changed, exactly as in increment 1.35.
+    fn incremental(&self) -> bool {
+        false
+    }
 }
 
 impl<F: FnMut(&[u8])> SnapshotSink for F {
@@ -67,28 +82,52 @@ impl<C: Cabinet> BridgeRoom<C> {
     /// The page's room over an opened loop. The socket is the page's bridge: peers are attached by
     /// whoever the shell admits, exactly as the desktop's socket admits a dialled peer.
     pub fn new(room: RoomLoop<C>) -> Self {
-        Self { driver: HostDriver::new(room, BridgeHost::new()), now_ms: 0, next_publish_ms: 0, sink: None, saved: None }
+        Self { driver: HostDriver::new(room, BridgeHost::new()), now_ms: 0, next_publish_ms: 0, sink: None, persistence: RoomPersistence::new() }
     }
 
-    /// Where the room's state goes between page loads. The next pump hands the sink a snapshot if
-    /// the room changed since the previous one; the first pump always does, so even a room with no
-    /// edits is restorable.
+    /// Where the room's state goes between page loads. The next pump hands the sink what changed
+    /// since the last one; the first pump always does, so even a room with no edits is restorable.
     pub fn set_snapshot_sink(&mut self, sink: Box<dyn SnapshotSink>) {
         self.sink = Some(sink);
-        self.saved = None;
+        self.persistence = RoomPersistence::with_compaction(self.persistence.compact_every());
     }
 
-    /// Hand the sink a snapshot when the store moved since the last one. Returns whether one was
-    /// written.
+    /// The shell already holds this store (a page that read it back on reload): the next change
+    /// appends after it instead of rewriting the snapshot. Called once, after the sink is set.
+    pub fn adopt_persisted(&mut self) {
+        let _ = self.persistence.adopt(self.driver.room().store());
+    }
+
+    /// The compaction cadence this room writes at; a shell that wants a smaller journal can lower
+    /// it, a test uses a small one to see the snapshot.
+    pub fn set_compaction_every(&mut self, every: usize) {
+        self.persistence = RoomPersistence::with_compaction(every);
+    }
+
+    /// Hand the sink what the store gained since the last call. Returns whether anything was
+    /// written; an unchanged room writes nothing.
     pub fn persist(&mut self) -> Result<bool, AdapterError> {
         let Some(sink) = self.sink.as_mut() else { return Ok(false) };
-        let generation = self.driver.room().store().generation();
-        if self.saved == Some(generation) {
-            return Ok(false);
+        let store = self.driver.room().store();
+        // A sink that cannot append is handed the whole room once per changed generation, which
+        // is exactly the 1.35 contract.
+        let plan = if sink.incremental() {
+            self.persistence.plan(store)?
+        } else {
+            match self.persistence.plan(store)? {
+                Persist::Unchanged => Persist::Unchanged,
+                _ => Persist::Compact(store.snapshot()?),
+            }
+        };
+        match plan {
+            Persist::Unchanged => return Ok(false),
+            Persist::Append(records) => {
+                for (version, record) in records {
+                    sink.append(version, &record);
+                }
+            }
+            Persist::Compact(snapshot) => sink.store(&snapshot),
         }
-        let snapshot = self.driver.room().store().snapshot()?;
-        sink.store(&snapshot);
-        self.saved = Some(generation);
         Ok(true)
     }
 
@@ -283,17 +322,37 @@ pub struct PageReplica<C: Cabinet> {
     room: InlineRoom<BridgeRoom<C>>,
     /// The window's copy and edit path, shared with the desktop's replica.
     core: WorkerReplica,
+    /// A tab that found the room owned by another one (increment 1.36): it serves the document and
+    /// receives the room's edits, and every write it is asked for is refused.
+    read_only: bool,
 }
 
 impl<C: Cabinet> PageReplica<C> {
     /// Bind the window's copy to the page's room. `file` names the document for the engine and
     /// the errors; `actor` is the name the page's own submissions carry.
     pub fn new(room: BridgeRoom<C>, file: &str, actor: impl Into<String>) -> Result<Self, AdapterError> {
+        Self::with_access(room, file, actor, false)
+    }
+
+    /// The same room as a reader (increment 1.36): a second tab on the same `?page-room=` reads
+    /// the state the first one stored and refuses to write, so it cannot overwrite the snapshot
+    /// or race the tab that owns the room. Its `submit`, `undo`, `redo` and Save answer
+    /// [`AdapterError::ReadOnly`].
+    pub fn reader(room: BridgeRoom<C>, file: &str, actor: impl Into<String>) -> Result<Self, AdapterError> {
+        Self::with_access(room, file, actor, true)
+    }
+
+    fn with_access(room: BridgeRoom<C>, file: &str, actor: impl Into<String>, read_only: bool) -> Result<Self, AdapterError> {
         let bytes = room.base_bytes()?;
         let status = RoomStatus::of(&room);
         let (inline, worker) = InlineRoom::new(room);
         let core = WorkerReplica::new(worker, file, bytes, actor, status)?;
-        Ok(Self { room: inline, core })
+        Ok(Self { room: inline, core, read_only })
+    }
+
+    /// Whether this tab only reads the room.
+    pub fn read_only(&self) -> bool {
+        self.read_only
     }
 
     /// The host's end of one participant's bridge: the page admits a peer when it connects.
@@ -340,11 +399,17 @@ impl<C: Cabinet> PageReplica<C> {
 
     /// File › Save: queue the room's commit lock and publication, answered on a later tick.
     pub fn request_commit(&mut self) -> Result<(), AdapterError> {
+        if self.read_only {
+            return Err(AdapterError::ReadOnly);
+        }
         self.core.request_commit()
     }
 
     /// Queue a publication of what the queue already holds, with no new commit.
     pub fn request_publish(&mut self) -> Result<(), AdapterError> {
+        if self.read_only {
+            return Err(AdapterError::ReadOnly);
+        }
         self.core.request_publish()
     }
 
@@ -374,6 +439,9 @@ impl<C: Cabinet> Replica for PageReplica<C> {
     }
 
     fn submit(&mut self, edit: &Edit) -> Result<Submitted, AdapterError> {
+        if self.read_only {
+            return Err(AdapterError::ReadOnly);
+        }
         self.core.submit(edit)
     }
 
@@ -394,10 +462,16 @@ impl<C: Cabinet> Replica for PageReplica<C> {
     }
 
     fn undo(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        if self.read_only {
+            return Err(AdapterError::ReadOnly);
+        }
         self.core.undo()
     }
 
     fn redo(&mut self) -> Result<Vec<Edit>, AdapterError> {
+        if self.read_only {
+            return Err(AdapterError::ReadOnly);
+        }
         self.core.redo()
     }
 }

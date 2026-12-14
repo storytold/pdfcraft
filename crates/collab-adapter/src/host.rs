@@ -206,7 +206,7 @@ pub struct PresenceRecord {
 /// The refusal's short kind, for a peer that reacts to it without parsing the message.
 fn refusal_kind(error: &AdapterError) -> &'static str {
     match error {
-        AdapterError::Forbidden => "forbidden",
+        AdapterError::Forbidden | AdapterError::ReadOnly => "forbidden",
         AdapterError::Conflict(_) => "conflict",
         AdapterError::Unsupported(_) => "unsupported",
         AdapterError::Missing(_) | AdapterError::Type(_) | AdapterError::Invalid(_) | AdapterError::OverBound { .. } => "invalid",

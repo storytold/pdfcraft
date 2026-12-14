@@ -1284,3 +1284,57 @@ once), the release profile's `codegen-units = 4` (#6034) and its two review foll
 touched, so the conformance suite does not move; `.github` keeps origin/main and the
 `83724dbd` pin stays. The upstream-ready branch merges the same truth head and ends on the same
 tree, so `#9753`/`#9770` carry the drift; the gate and the heads are in `STATUS.md`.
+
+## Increment 1.36: the page's store writes a journal, not the whole room (2026-12-14)
+
+Increment 1.35 rewrote the room's whole portable snapshot — base bytes included — on every frame
+that moved the store. For a big PDF that is megabytes per annotation. The store keeps its contract
+and gains a second, incremental form:
+
+- `store.rs` — `journal_wire_after(after)` returns the encoded records after a version,
+  `journal_version()` names the position, and `from_snapshot_with_tail(snapshot, tail)` rebuilds a
+  room from a snapshot plus the lines written after it. A line the snapshot already carries is
+  skipped (a repeated write is harmless); a line beyond the next version is refused, because a
+  hole in the journal would silently drop an accepted edit.
+- `durable.rs` — `RoomPersistence` decides what a changed store needs: `Persist::Unchanged`,
+  `Append(records)` or `Compact(snapshot)`. The first pump writes the snapshot, each accepted
+  change appends one record, and every `COMPACT_EVERY` (32) records — or a commit, which moves the
+  base — rewrites the snapshot and drops the records it now contains. `adopt` tells it the shell
+  already holds the state (a reload), so the first pump does not write it again.
+- `bridge.rs` — `SnapshotSink` keeps `store(snapshot)` and gains `append(version, record)` and
+  `incremental()`. A sink that reports `false` (the in-memory closures of the 1.35 tests and the
+  ui-egui reload case) still receives one full snapshot per changed generation, exactly as before;
+  `BridgeRoom::persist` hands an incremental sink only what the plan names.
+- `PageReplica::reader` — a second tab's replica: `submit`, `undo`, `redo`, `request_commit` and
+  `request_publish` answer `AdapterError::ReadOnly` (refused as `forbidden` on the wire).
+- `apps/pdfcraft-web/src/store.rs` — one database per room, three object stores: `room` (the
+  snapshot), `journal` (one record per version, keyed by the version so a rewrite replaces it) and
+  `meta` (the write lease). `save_snapshot` replaces the snapshot and clears the journal in one
+  readwrite transaction; `append` writes one line and touches the lease. `claim` reads and
+  conditionally writes the lease in one readwrite transaction (IndexedDB serialises those), so two
+  tabs cannot both own the room; a lease older than 15 s is taken over.
+- `apps/pdfcraft-web/src/page_room.rs` — a reload reads snapshot + tail and opens
+  `Store::from_snapshot_with_tail`; the claiming tab writes, a second tab opens the same state as
+  `PageReplica::reader` with a `ReaderCabinet` (its Save is a `403`-shaped refusal) and never
+  touches the store.
+
+Tests: adapter 134/134 —
+`the_page_room_appends_one_journal_record_per_change` (seed snapshot, then one line, not a second
+snapshot), `a_page_room_compacts_its_store_every_n_changes` (cadence 2: append, compact, append;
+the reloaded store stands at version 3),
+`a_second_tab_reads_the_page_room_without_writing_its_store` (writer reloads from snapshot+line;
+the reader serves the same document, its edits and Save are refused, and the writer's next change
+still appends after the reader read). ui-egui `it` 1748/1748 (9 ignored, `--features collab`),
+including `a_page_room_rebuilt_from_its_browser_store_attaches_to_the_window` unchanged; wasm32
+check and clippy of `pdfcraft-web --features collab`.
+
+Limits: the snapshot is still the whole room, so a commit rewrites the base once; the journal
+lines between commits are small. A reader tab reads the state the owner stored — there is no
+cross-tab transport, so it does not follow the owner's later edits live (a `BroadcastChannel`
+relay is a later increment, and the daemon stays the authority for many writers). A tab that
+starts as a reader stays one until it reloads, even after the owner closes (the lease is only
+checked when the page opens).
+
+Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land; then a reader tab
+that follows the owner's edits (a cross-tab relay) and the remaining accessibility note on the
+remote caret.
