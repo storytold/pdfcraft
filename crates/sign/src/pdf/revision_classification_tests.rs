@@ -417,8 +417,10 @@ fn many_widgets_naming_one_large_value_are_judged_as_fast_as_a_small_one() {
         let now = signed.clone().revision(&later);
         let (doc, old) = (now.open(), signed.open());
         let started = std::time::Instant::now();
-        let _ = verdict(&doc, old, Some(1));
-        started.elapsed()
+        let v = verdict(&doc, old, Some(1));
+        let took = started.elapsed();
+        assert_eq!(v, Modification::Allowed(vec![super::kind::SIGNATURE]), "invisible timestamps pass under P=1");
+        took
     };
     let (small, large) = (judge(1), judge(2 << 20));
     assert!(large < small * 3 + std::time::Duration::from_millis(500), "one-byte value {small:?}, 2 MB value {large:?}");
