@@ -1734,6 +1734,11 @@ fn restack_inner(
             ));
         }
     }
+    // Where the moved block is inserted among the original operators.
+    let cut = match &place {
+        Place::Before(e) => sheet.entry_ops.get(*e).copied().unwrap_or(sheet.ops.len()),
+        Place::Offset(_) => pos.min(sheet.ops.len()),
+    };
     let mut work = doc.clone();
     sheet.rebuild(&mut work, &selected, place, insert_frame, &frames)?;
     // The moved object adds its wrapper operators: refuse before committing a page the next
@@ -1741,17 +1746,20 @@ fn restack_inner(
     // count; the inventory also enforces its nesting and object limits.
     Sheet::open(&work, page)?;
     crate::objects::editable_objects(&work, page)?;
-    // The group lands after the unselected levels that start before the cut, in its own order, so
-    // the levels at those places in the rebuilt page are the moved objects.
+    // The rebuilt page is the unselected operators, verbatim and in order, with the moved parts as
+    // one block where they were inserted: the levels starting in that block are the moved objects,
+    // in their own order, however the page's paragraphs group afterwards.
     let mut mapping = Vec::new();
     if want_mapping {
-        let now = Sheet::open(&work, page)?.levels(&work, page)?;
-        let before_cut = levels.iter().enumerate().filter(|(i, l)| !indexes.contains(i) && l.first < pos).count();
-        if now.len() == levels.len() {
-            for (n, old) in selected.iter().enumerate() {
-                if let Some(new) = now.get(before_cut + n).filter(|new| new.target.kind == old.target.kind) {
-                    mapping.push((old.target, new.target));
-                }
+        let after = Sheet::open(&work, page)?;
+        let now = after.levels(&work, page)?;
+        let kept_before = (0..cut).filter(|i| !selected_op(*i)).count();
+        let kept = (0..sheet.ops.len()).filter(|i| !selected_op(*i)).count();
+        if let Some(len) = after.ops.len().checked_sub(kept) {
+            let block = kept_before..kept_before + len;
+            let landed: Vec<&Level> = now.iter().filter(|l| block.contains(&l.first)).collect();
+            if landed.len() == selected.len() && landed.iter().zip(&selected).all(|(new, old)| new.target.kind == old.target.kind) {
+                mapping.extend(selected.iter().zip(&landed).map(|(old, new)| (old.target, new.target)));
             }
         }
     }

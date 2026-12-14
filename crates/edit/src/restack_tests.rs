@@ -588,3 +588,18 @@ fn a_scope_with_its_own_closed_clip_still_moves() {
     let mut doc = image_page_with("q 0 0 300 300 re W n 200 0 0 100 100 100 cm /Im0 Do Q 1 0 0 rg 0 0 10 10 re f q 200 0 0 100 300 100 cm /Im0 Do Q");
     assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Front).unwrap());
 }
+
+/// Moving a paragraph can let the two around it join into one: the restack still says where it went.
+#[test]
+fn a_restack_maps_the_moved_paragraph_when_the_others_join() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (First) Tj ET BT /F1 12 Tf 400 500 Td (Moved) Tj ET BT /F1 12 Tf 72 682 Td (Second) Tj ET");
+    let texts = |doc: &Document| editable_objects(doc, 0).unwrap().into_iter().filter(|o| o.target.kind == ObjectKind::Text).collect::<Vec<_>>();
+    assert_eq!(texts(&doc).len(), 3);
+    let moved = target_of_text(&doc, "Moved");
+    let (changed, pairs) = restack_objects_mapped(&mut doc, 0, &[moved], Restack::Front).unwrap();
+    assert!(changed);
+    assert_eq!(texts(&doc).len(), 2, "First and Second now form one paragraph");
+    let text = ObjectTarget { kind: ObjectKind::Text, index: 1 };
+    assert_eq!(pairs, [(moved, text)]);
+    assert_eq!(texts(&doc).iter().find(|o| o.target == text).and_then(|o| o.text.clone()).as_deref(), Some("Moved"));
+}
