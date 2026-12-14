@@ -1571,13 +1571,14 @@ fn label_work(left: &mut usize, count: usize) -> Result<(), &'static str> {
 
 /// A PDF date (`D:20261001123000Z`) as "2026-10-01 12:30" in local time; other strings unchanged.
 pub fn pretty_date(s: &str) -> String {
-    pretty_date_at(s, local_utc_offset())
+    pretty_date_at(s, local_utc_offset)
 }
 
-/// [`pretty_date`] in the zone `local_offset` seconds east of UTC: `D:20260930104512-04'00'` at
-/// +08:00 is "2026-09-30 22:45". A date without its own offset is shown as written, since PDF
-/// leaves its zone unknown.
-pub fn pretty_date_at(s: &str, local_offset: i32) -> String {
+/// [`pretty_date`] in the zone whose offset, in seconds east of UTC, `offset_at` gives for a UTC
+/// instant in Unix seconds: `D:20260930104512-04'00'` at +08:00 is "2026-09-30 22:45". The offset
+/// is that of the date's own instant, not today's, so daylight saving time is that of the date. A
+/// date without its own offset is shown as written, since PDF leaves its zone unknown.
+pub fn pretty_date_at(s: &str, offset_at: impl Fn(i64) -> i32) -> String {
     let d = s.trim_start_matches("D:");
     let Some(digits) = d.get(..12).filter(|d| d.bytes().all(|b| b.is_ascii_digit())) else {
         return s.to_string();
@@ -1592,7 +1593,7 @@ pub fn pretty_date_at(s: &str, local_offset: i32) -> String {
     }
     let utc = days_from_civil(y, mo, day) * 86_400 + h * 3600 + mi * 60 - zone;
     // `pdf_date` gives `D:YYYYMMDDHHmmSSZ`, all ASCII.
-    let l = pdfcraft_cos::pdf_date(utc + i64::from(local_offset));
+    let l = pdfcraft_cos::pdf_date(utc + i64::from(offset_at(utc)));
     format!("{}-{}-{} {}:{}", &l[2..6], &l[6..8], &l[8..10], &l[10..12], &l[12..14])
 }
 
@@ -1625,12 +1626,15 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Seconds to add to UTC for local time (0 where unknown).
-fn local_utc_offset() -> i32 {
+/// Seconds to add to the UTC instant `utc` (Unix seconds) for local time then (0 where unknown).
+fn local_utc_offset(utc: i64) -> i32 {
     #[cfg(not(target_arch = "wasm32"))]
-    return chrono::Local::now().offset().local_minus_utc();
+    return chrono::DateTime::from_timestamp(utc, 0).map_or(0, |t| t.with_timezone(&chrono::Local).offset().local_minus_utc());
     #[cfg(target_arch = "wasm32")]
-    return 0;
+    {
+        let _ = utc;
+        0
+    }
 }
 
 /// Fetch an attachment's bytes (decoded). Capped at 1 GiB to defuse decompression bombs.
@@ -2902,22 +2906,33 @@ trailer << /Root 1 0 R >>
 
     #[test]
     fn dates_are_prettified() {
-        assert_eq!(pretty_date_at("D:20260930104512-04'00'", -4 * 3600), "2026-09-30 10:45");
+        assert_eq!(pretty_date_at("D:20260930104512-04'00'", |_| -4 * 3600), "2026-09-30 10:45");
         assert_eq!(pretty_date("yesterday"), "yesterday");
     }
 
     #[test]
     fn dates_are_shown_in_local_time() {
-        const CHINA: i32 = 8 * 3600;
-        assert_eq!(pretty_date_at("D:20261014073000Z", CHINA), "2026-10-14 15:30");
-        assert_eq!(pretty_date_at("D:20261014073000+00'00'", CHINA), "2026-10-14 15:30");
-        assert_eq!(pretty_date_at("D:20261014153000+08'00'", CHINA), "2026-10-14 15:30");
-        assert_eq!(pretty_date_at("D:20260930104512-04'00'", CHINA), "2026-09-30 22:45");
-        assert_eq!(pretty_date_at("D:202610142000Z", CHINA), "2026-10-15 04:00", "no seconds, across midnight");
-        assert_eq!(pretty_date_at("D:20261231200000Z", CHINA), "2027-01-01 04:00", "across the year");
-        assert_eq!(pretty_date_at("D:20260301010000+05'30'", 0), "2026-02-28 19:30", "half-hour zone, back across a month");
+        let china = |_: i64| 8 * 3600;
+        assert_eq!(pretty_date_at("D:20261014073000Z", china), "2026-10-14 15:30");
+        assert_eq!(pretty_date_at("D:20261014073000+00'00'", china), "2026-10-14 15:30");
+        assert_eq!(pretty_date_at("D:20261014153000+08'00'", china), "2026-10-14 15:30");
+        assert_eq!(pretty_date_at("D:20260930104512-04'00'", china), "2026-09-30 22:45");
+        assert_eq!(pretty_date_at("D:202610142000Z", china), "2026-10-15 04:00", "no seconds, across midnight");
+        assert_eq!(pretty_date_at("D:20261231200000Z", china), "2027-01-01 04:00", "across the year");
+        assert_eq!(pretty_date_at("D:20260301010000+05'30'", |_| 0), "2026-02-28 19:30", "half-hour zone, back across a month");
         // Without an offset the PDF leaves the zone unknown: shown as written.
-        assert_eq!(pretty_date_at("D:20261014073000", CHINA), "2026-10-14 07:30");
+        assert_eq!(pretty_date_at("D:20261014073000", china), "2026-10-14 07:30");
+    }
+
+    #[test]
+    fn dates_use_the_offset_in_effect_on_their_own_day() {
+        // New York in 2026: UTC-4 from 8 March 07:00 UTC to 1 November 06:00 UTC, else UTC-5.
+        let new_york = |utc: i64| if (1_772_953_200..1_793_512_800).contains(&utc) { -4 * 3600 } else { -5 * 3600 };
+        assert_eq!(pretty_date_at("D:20260701120000Z", new_york), "2026-07-01 08:00", "summer");
+        assert_eq!(pretty_date_at("D:20261201120000Z", new_york), "2026-12-01 07:00", "winter");
+        assert_eq!(pretty_date_at("D:20260701080000-04'00'", new_york), "2026-07-01 08:00");
+        // The offset is that of the UTC instant, not of the digits as written.
+        assert_eq!(pretty_date_at("D:20260308120000+08'00'", new_york), "2026-03-07 23:00");
     }
 
     #[test]
