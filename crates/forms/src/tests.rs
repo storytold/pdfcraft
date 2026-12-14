@@ -6943,6 +6943,34 @@ fn joined_default_checkboxes_toggle_together_and_export_their_on_state() {
     assert_eq!(group.value, ["Yes"], "the field exports Yes, not a generated ChoiceN");
 }
 
+/// A checkbox given the export value of another of its field's checkboxes becomes the same choice:
+/// joined copies can all take a new export value, and take the old one back.
+#[test]
+fn joined_checkboxes_given_the_same_export_one_at_a_time_toggle_together_again() {
+    let mut doc = two_checkboxes();
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    let export = |doc: &mut Document, widget: usize, value: &str| {
+        set_props(doc, "Morning", &FieldProps { export_value: Some((widget, value.into())), ..Default::default() }).unwrap();
+    };
+    let assert_one_choice = |doc: &Document, value: &str| {
+        let mut doc = reopen(doc);
+        let group = field(&fields(&doc), "Morning").clone();
+        assert!(group.widget_on(0) && group.widget_on(1), "both stay checked");
+        assert_eq!(group.export_values(), [value]);
+        assert_eq!((group.export_of(0), group.export_of(1)), (Some(value), Some(value)));
+        set_value(&mut doc, "Morning", &FieldValue::Check(false)).unwrap();
+        let group = field(&fields(&doc), "Morning").clone();
+        assert!(!group.widget_on(0) && !group.widget_on(1), "clearing one clears both");
+    };
+    export(&mut doc, 0, "Agree");
+    export(&mut doc, 0, "Yes");
+    assert_one_choice(&doc, "Yes");
+    export(&mut doc, 0, "Agree");
+    export(&mut doc, 1, "Agree");
+    assert_one_choice(&doc, "Agree");
+}
+
 /// Joining redraws only the buttons that moved: the group's own keep their appearances, which may
 /// be custom ones a redraw would replace.
 #[test]

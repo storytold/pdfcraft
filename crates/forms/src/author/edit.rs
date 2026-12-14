@@ -66,11 +66,19 @@ fn write_sorted_opt(d: &mut Dict, items: &[(String, String)], old: &[usize]) -> 
 }
 
 /// Build /Opt before modifying the document, preserving appearance states and selection.
-/// The `/Opt` that gives the button at `index` the export `value`, and, for a checkbox that shares
-/// its on state with another of the field's checkboxes, the fresh state it takes so that only it
-/// changes (#9915): checkboxes joined by name share their state, and each still takes an export
-/// of its own, as in the reference application.
-type ExportOptions = (Vec<Object>, Option<(usize, String)>);
+/// The `/Opt` that gives the button at `index` the export `value`, and the state a checkbox moves
+/// to with it. One given the export of another of the field's checkboxes takes that one's state,
+/// so the two are one choice. Otherwise one that shares its on state takes a fresh one, so that
+/// only it changes (#9915): checkboxes joined by name share their state, and each still takes an
+/// export of its own, as in the reference application.
+type ExportOptions = (Vec<Object>, Option<StateMove>);
+
+/// The checkbox at `index` leaves its on state for `state`, shown `on` or off.
+struct StateMove {
+    index: usize,
+    state: String,
+    on: bool,
+}
 
 fn button_export_options(f: &Field, index: usize, value: &str) -> Result<ExportOptions, FormError> {
     if !matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
@@ -86,41 +94,71 @@ fn button_export_options(f: &Field, index: usize, value: &str) -> Result<ExportO
     }
     let previous = f.export_of(index);
     let shared = f.kind == FieldKind::CheckBox && f.widgets.iter().enumerate().any(|(i, w)| i != index && w.on_state.as_deref() == Some(state));
-    let split = (shared && previous != Some(value)).then(|| {
-        let taken = |n: &str| n == value || f.widgets.iter().enumerate().any(|(i, w)| w.on_state.as_deref() == Some(n) || f.export_of(i) == Some(n));
-        let free = (1..=f.widgets.len() + 2).map(|i| format!("Choice{i}")).find(|n| !taken(n));
-        free.map(|n| (index, n)).ok_or_else(|| FormError::Invalid("no free button state".into()))
-    });
-    let split = split.transpose()?;
+    let same_choice = (f.kind == FieldKind::CheckBox && previous != Some(value))
+        .then(|| {
+            f.widgets.iter().enumerate().find_map(|(i, w)| {
+                let other = w.on_state.as_deref().filter(|other| *other != state && f.export_of(i) == Some(value))?;
+                Some(StateMove { index, state: other.to_owned(), on: f.widget_on(i) })
+            })
+        })
+        .flatten();
+    let joins = same_choice.is_some();
+    let moved = match same_choice {
+        None if shared && previous != Some(value) => {
+            let taken =
+                |n: &str| n == value || f.widgets.iter().enumerate().any(|(i, w)| w.on_state.as_deref() == Some(n) || f.export_of(i) == Some(n));
+            let free = (1..=f.widgets.len() + 2).map(|i| format!("Choice{i}")).find(|n| !taken(n));
+            let state = free.ok_or_else(|| FormError::Invalid("no free button state".into()))?;
+            // It shows off: the field's value names the state it had.
+            Some(StateMove { index, state, on: false })
+        }
+        other => other,
+    };
     let mut out = Vec::with_capacity(f.widgets.len());
     for (i, w) in f.widgets.iter().enumerate() {
         let export = f.export_of(i).ok_or_else(|| FormError::Invalid("button has no on appearance state".into()))?;
         let same_state = w.on_state.as_deref() == Some(state);
-        if !same_state && (export == value || w.on_state.as_deref() == Some(value)) {
+        if !joins && !same_state && (export == value || w.on_state.as_deref() == Some(value)) {
             return invalid("export value conflicts with another button choice");
         }
         if same_state && Some(export) != previous {
             return invalid("widgets with the same appearance state have conflicting export values");
         }
-        let changes = if split.is_some() { i == index } else { same_state };
+        let changes = if moved.is_some() { i == index } else { same_state };
         out.push(Object::String(PdfString::text(if changes { value } else { export })));
     }
-    Ok((out, split))
+    Ok((out, moved))
 }
 
-/// Give the checkbox that [`button_export_options`] splits off its fresh appearance state in place
-/// of the one it shares. It shows off: the field's value names the state it had.
-fn split_shared_state(doc: &mut Document, f: &Field, export_options: Option<&ExportOptions>) -> Result<(), FormError> {
-    let Some((_, Some((index, new)))) = export_options else { return Ok(()) };
+/// Move the checkbox that [`button_export_options`] names to its new appearance state. When no
+/// other button keeps the old one, the field's value and default follow, so a checked box stays
+/// checked, and the old and new names are returned.
+fn move_state(doc: &mut Document, f: &Field, export_options: Option<&ExportOptions>) -> Result<Option<(String, String)>, FormError> {
+    let Some((_, Some(StateMove { index, state: new, on }))) = export_options else { return Ok(None) };
     let w = &f.widgets[*index];
     let old = w.on_state.as_deref().unwrap_or_default();
+    let left = !f.widgets.iter().enumerate().any(|(i, w)| i != *index && w.on_state.as_deref() == Some(old));
+    let selected = left && f.value.first().is_some_and(|v| v == old);
+    let shown = |on: bool| if on { Object::Name(crate::name_bytes(new)) } else { Object::name("Off") };
     let mut d = doc.get(w.obj).as_dict().cloned().unwrap_or_default();
     if !super::join::rename_state(doc, &mut d, old, new) {
         return invalid(format!("the checkbox appearance for {old} could not be renamed"));
     }
-    d.set(b"AS".to_vec(), Object::name("Off"));
+    d.set(b"AS".to_vec(), shown(*on || selected));
     doc.set(w.obj, Object::Dict(d));
-    Ok(())
+    if !left {
+        return Ok(None);
+    }
+    if selected {
+        doc.update_dict(f.obj, |d| d.set(b"V".to_vec(), Object::Name(crate::name_bytes(new))))?;
+        for w in f.widgets.iter().filter(|w| w.on_state.as_ref() == Some(new)) {
+            doc.update_dict(w.obj, |d| d.set(b"AS".to_vec(), shown(true)))?;
+        }
+    }
+    if f.default.first().is_some_and(|v| v == old) {
+        doc.update_dict(f.obj, |d| d.set(b"DV".to_vec(), Object::Name(crate::name_bytes(new))))?;
+    }
+    Ok(Some((old.to_owned(), new.clone())))
 }
 
 /// The `/AA /C` action that stores `c`; `None` when it stores no calculation. A custom script is
@@ -199,7 +237,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     if let Some((options, _)) = export_options.as_ref()
         && *props == (FieldProps { export_value: props.export_value.clone(), ..FieldProps::default() })
     {
-        split_shared_state(doc, &f, export_options.as_ref())?;
+        move_state(doc, &f, export_options.as_ref())?;
         doc.update_dict(f.obj, |d| d.set(b"Opt".to_vec(), Object::Array(options.clone())))?;
         return Ok(name.to_string());
     }
@@ -273,7 +311,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     let (sort_items, old_selection) = items_to_sort(doc, &f, props);
     let parent_default = ancestor_sets(doc, f.obj, b"DV");
     let parent_limit = ancestor_sets(doc, f.obj, b"MaxLen");
-    split_shared_state(doc, &f, export_options.as_ref())?;
+    let renamed = move_state(doc, &f, export_options.as_ref())?;
     doc.update_dict(f.obj, |d| {
         d.set(b"Ff".to_vec(), Object::Int(ff as i64));
         if let Some(t) = &props.tooltip {
@@ -319,7 +357,11 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         }
         match &props.default_value {
             // Buttons name their default state; text and choices hold a string.
-            Some(Some(v)) if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) => d.set(b"DV".to_vec(), Object::Name(crate::name_bytes(v))),
+            Some(Some(v)) if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) => {
+                // The same edit can move the box off the state the default names.
+                let v = renamed.as_ref().filter(|(old, _)| old == v).map_or(v, |(_, new)| new);
+                d.set(b"DV".to_vec(), Object::Name(crate::name_bytes(v)))
+            }
             Some(Some(v)) => d.set(b"DV".to_vec(), PdfString::text(v)),
             // `/DV` is inheritable: with an ancestor's in place, removing the field's own would
             // bring that one back, so the field keeps an empty default of its own instead.
