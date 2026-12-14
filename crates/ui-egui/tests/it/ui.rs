@@ -35,6 +35,80 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// A toolbar restored from a narrow pixel-width layout still paints a whole button.
+#[test]
+fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
+    use craft::behavior::Axis;
+    use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+        let tools = Column::new(vec![Group::new(vec![PanelId::Tools], 0)]).with_width(53.0);
+        let toolbar = Column::new(vec![Group::new(vec![PanelId::Toolbar], 0)]).with_width(34.0);
+        let root =
+            Node::split(Axis::X, SplitSize::Ratio(0.2), Node::dock(DockEdge::Start, vec![tools, toolbar]), Node::tabs(vec![PanelId::Document], 0));
+        let saved = serde_json::to_string(&Workspace::new(Layout::new(Some(root), Vec::new()))).expect("save the dock");
+        app.dock = Arc::new(serde_json::from_str(&saved).expect("restore the old dock"));
+    });
+    let select = h.get_by_role_and_label(Role::Button, "Select").rect();
+    let plate = h.output().shapes.iter().find(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Rect(shape) if shape.fill.a() == 255 && (shape.rect.min - select.min).length() < 1.0 && (shape.rect.max - select.max).length() < 1.0)
+    });
+    let plate = plate.expect("the selected tool is painted");
+    assert!(plate.clip_rect.expand(0.75).contains_rect(select), "the restored toolbar clips {select:?} to {:?}", plate.clip_rect);
+}
+
+/// A wide saved toolbar fits its rows, then fits a full column when narrowed.
+#[test]
+fn floating_quick_toolbar_refits_when_its_orientation_changes() {
+    use craft::behavior::dock::{Action, Floating, Layout, Node, Permissions, Workspace};
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+        let rect = egui::Rect::from_min_size(egui::pos2(320.0, 110.0), egui::vec2(264.0, 300.0));
+        let floating = Floating::single(1, vec![PanelId::Toolbar], 0, rect);
+        let layout = Layout::new(Some(Node::tabs(vec![PanelId::Document], 0)), vec![floating]);
+        app.dock = Arc::new(Workspace::new(layout));
+    });
+    let geometry = |h: &Harness<'static, PdfCraftApp>| {
+        let frame = h.get_by_role_and_label(Role::Group, "Toolbar").rect();
+        let select = h.get_by_role_and_label(Role::Button, "Select").rect();
+        let edit = h.get_by_role_and_label(Role::Button, "Edit toolbar").rect();
+        assert!(frame.contains_rect(select) && frame.contains_rect(edit), "the toolbar frame fits the first and last buttons");
+        assert!(frame.bottom() - edit.bottom() < edit.height(), "no empty space under the last button");
+        frame
+    };
+    let wide = geometry(&h);
+    assert!(wide.width() > wide.height(), "the saved toolbar fits a horizontal layout");
+    let resize = |h: &mut Harness<'static, PdfCraftApp>, steps| {
+        Arc::make_mut(&mut h.state_mut().dock)
+            .apply(Action::set_column_steps(PanelId::Toolbar, steps), false, |_| Permissions::ALL)
+            .expect("resize the toolbar");
+        h.run_steps(4);
+    };
+    resize(&mut h, 1);
+    let tall = geometry(&h);
+    assert!(tall.height() > wide.height() && tall.width() < wide.width(), "the toolbar fits a vertical layout");
+    let mut settings = pdfcraft_ui_egui::settings::PdfCraftSettings::default();
+    settings.hotbar.tools = Some(vec!["file.open".into(), "file.save".into()]);
+    h.state_mut().apply_settings(&settings);
+    h.run_steps(4);
+    let with_more_tools = geometry(&h);
+    assert!(with_more_tools.height() > tall.height(), "the panel grows to fit newly added tools");
+    resize(&mut h, u16::MAX);
+    let wide_again = geometry(&h);
+    assert!(
+        wide_again.width() > with_more_tools.width() && wide_again.height() < with_more_tools.height(),
+        "the toolbar fits its horizontal layout again"
+    );
+}
+
 #[test]
 fn home_shows_welcome_and_tools() {
     let h = harness(|_| {});
@@ -665,6 +739,52 @@ fn navigation_rail_toggles_between_right_and_left_and_persists() {
     h2.get_by_label("OK").click();
     h2.run_steps(3);
     assert_eq!(side(&mut h2, "rail_side"), "left");
+}
+
+/// The view controls (page number, page stepping, zoom) can sit in a bar above the document instead of the rail
+/// (#5240): the rail's button and Preferences move them, the choice persists, and the controls stay reachable in
+/// either place.
+#[test]
+fn view_controls_move_to_a_bar_at_the_top_and_persist() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    assert_eq!(side(&mut h, "rail_controls"), "rail");
+    // In the rail the dock-side buttons are there; the way back is not.
+    assert!(h.query_by_label("Dock navigation rail on Left").is_some());
+    assert!(h.query_by_label("Show navigation controls in the Rail").is_none());
+    h.get_by_label("Show navigation controls at the Top").click();
+    h.run_steps(3);
+    assert_eq!(side(&mut h, "rail_controls"), "top");
+    // In the bar the way back is there, the rail's side buttons are not, and the page controls are still on screen.
+    assert!(h.query_by_label("Show navigation controls in the Rail").is_some());
+    assert!(h.query_by_label("Dock navigation rail on Left").is_none());
+    assert!(h.query_by_label("Current page").is_some(), "the page box is reachable in the top bar");
+    let saved = h.state().settings_snapshot();
+    let mut h2 = harness(move |app| {
+        app.apply_settings(&saved);
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    });
+    assert_eq!(side(&mut h2, "rail_controls"), "top", "the placement came back after a restart");
+    h2.get_by_label("Show navigation controls in the Rail").click();
+    h2.run_steps(3);
+    assert_eq!(side(&mut h2, "rail_controls"), "rail");
+    h2.set_option("dialog", "preferences").unwrap();
+    h2.run_steps(3);
+    pick_preference(&mut h2, None, "Page navigation controls", "In a bar at the top");
+    h2.get_by_label("OK").click();
+    h2.run_steps(3);
+    assert_eq!(side(&mut h2, "rail_controls"), "top");
+}
+
+#[test]
+fn external_rail_placement_survives_an_open_preferences_draft() {
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    for place in ["top", "rail"] {
+        pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({"rail_controls": place})).unwrap();
+        h.run_steps(3);
+        assert_eq!(side(&mut h, "rail_controls"), place, "open Preferences must not undo the external placement");
+    }
 }
 
 /// Read mode hides the tools, not the navigation panes: the rail's Bookmarks button opens the
