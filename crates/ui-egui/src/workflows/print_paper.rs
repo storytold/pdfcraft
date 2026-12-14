@@ -115,6 +115,10 @@ impl PrintDraft {
 
     /// The custom paper on the list of `size` points (either way round), to half a point.
     fn custom_paper_of_size(&self, size: (f64, f64)) -> Option<usize> {
+        // `f64::min` drops a NaN side, so a page of no real size could match a square paper.
+        if !(size.0.is_finite() && size.1.is_finite()) {
+            return None;
+        }
         let (short, long) = (size.0.min(size.1), size.0.max(size.1));
         let pos = self.custom_papers.iter().position(|p| (p.width - short).abs() <= 0.5 && (p.height - long).abs() <= 0.5)?;
         Some(self.papers.len() + pos)
@@ -134,8 +138,9 @@ impl PrintDraft {
             self.paper = paper;
             return true;
         }
-        let (short, long) = (size.0.min(size.1), size.0.max(size.1));
-        match CustomPaper::new(&units.size(short, long), short, long) {
+        // Checked on the page's own sides first: `f64::min` would drop a NaN side.
+        let Some(page) = CustomPaper::new("page", size.0, size.1) else { return false };
+        match CustomPaper::new(&units.size(page.width, page.height), page.width, page.height) {
             Some(paper) => {
                 self.add_custom_paper(paper);
                 true
