@@ -273,8 +273,27 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
 /// scale) is the page's `crop` edge on that side, so the finding keeps numbers JSON can carry (#9530). Which text the
 /// cover hides is still decided on `rect` itself.
 fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
-    let edge = |v: f64, fallback: f64| if v.is_finite() { v } else { fallback };
-    [edge(rect[0], crop[0]), edge(rect[1], crop[1]), edge(rect[2], crop[2]), edge(rect[3], crop[3])]
+    // An infinite low edge becomes the crop's low edge, but no higher than the finite high edge (a cover wholly left of
+    // or below the page); an infinite high edge likewise no lower than the finite low edge. The box stays ordered.
+    let low = |lo: f64, hi: f64, c: f64| {
+        if lo.is_finite() {
+            lo
+        } else if hi.is_finite() {
+            c.min(hi)
+        } else {
+            c
+        }
+    };
+    let high = |lo: f64, hi: f64, c: f64| {
+        if hi.is_finite() {
+            hi
+        } else if lo.is_finite() {
+            c.max(lo)
+        } else {
+            c
+        }
+    };
+    [low(rect[0], rect[2], crop[0]), low(rect[1], rect[3], crop[1]), high(rect[0], rect[2], crop[2]), high(rect[1], rect[3], crop[3])]
 }
 
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly

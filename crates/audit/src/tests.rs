@@ -127,6 +127,17 @@ fn a_cover_with_infinite_edges_reports_the_page_edges() {
     assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
 }
 
+/// A cover with one infinite edge and its finite edge off the page keeps an ordered box.
+#[test]
+fn a_reported_rect_stays_ordered_when_the_finite_edge_is_off_the_page() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let inf = f64::INFINITY;
+    assert_eq!(crate::reported([-inf, 690.0, -100.0, 720.0], crop), [-100.0, 690.0, -100.0, 720.0]);
+    assert_eq!(crate::reported([700.0, 690.0, inf, 720.0], crop), [700.0, 690.0, 700.0, 720.0]);
+    assert_eq!(crate::reported([-inf, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([-inf, -inf, inf, inf], crop), crop);
+}
+
 #[test]
 fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     // A no-op `cm` inside the path must not drop the pending rectangle (#1333).
