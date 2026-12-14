@@ -179,6 +179,11 @@ pub fn import_comments_reported(dst: &mut Document, src: &Document) -> Result<Im
             if copier.map.contains_key(&popup) || !copier.map.contains_key(&parent) {
                 continue;
             }
+            // A comment whose `/Popup` was left out at the reference limit has no pop-up here either,
+            // as the report says, even when the page lists the pop-up itself.
+            if left_out.contains(&parent) {
+                continue;
+            }
             // A pop-up past the reference limit is left out; one already copied under another
             // reference is not copied again.
             let Some(end) = final_ref(src, popup) else {
@@ -908,6 +913,33 @@ mod tests {
         assert_eq!(imported.popups_left_out, ["far"], "the comment whose pop-up was left out is named");
         let note = &by_contents(&annots, "note").1;
         assert!(note.get(b"Popup").is_none(), "{note:?}");
+        assert_eq!(annots.len(), 1, "{annots:?}");
+    }
+
+    /// A pop-up left out at the reference limit stays out when the page lists it and its `/Parent`
+    /// is the comment: the report says it wasn't imported, so it isn't.
+    #[test]
+    fn a_listed_pop_up_past_the_reference_limit_is_left_out() {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 15 0 R] >>".to_string(),
+            "<< /Type /Annot /Subtype /Text /NM (far) /Contents (note) /Rect [10 10 30 30] /Popup 5 0 R /P 3 0 R >>".to_string(),
+        ];
+        objects.extend((6..=15).map(|n| format!("{n} 0 R")));
+        objects.push(
+            "<< /Type /Annot /Subtype /Popup /Rect [40 40 200 120] /Parent 4 0 R /A << /S /JavaScript /JS (app.alert(1)) >> /P 3 0 R >>".to_string(),
+        );
+        let src = build(&objects.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let imported = import_comments_reported(&mut doc, &src).unwrap();
+        assert_eq!(imported.popups_left_out, ["far"]);
+        assert!(imported.actions_dropped.is_empty(), "{:?}", imported.actions_dropped);
+        let annots = page_annots(&doc, 0);
         assert_eq!(annots.len(), 1, "{annots:?}");
     }
 
