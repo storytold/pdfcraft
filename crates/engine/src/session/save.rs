@@ -146,6 +146,7 @@ impl Session {
         Self::adopt_keys(doc);
         Self::sync_dirty(doc);
         doc.generation += 1;
+        doc.content_generation += 1;
         Self::refresh(doc).inspect_err(|_| Self::show_released(doc))
     }
 
@@ -157,7 +158,7 @@ impl Session {
     pub fn reload(&mut self, id: DocId, bytes: Arc<Vec<u8>>) -> Result<(), OpenError> {
         let old = self.docs.iter().position(|d| d.id == id).ok_or_else(|| OpenError::Invalid("the document is not open".into()))?;
         let doc = &self.docs[old];
-        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
+        let (name, path, generation, content_generation) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -176,6 +177,7 @@ impl Session {
         // one; there is nothing new to autosave.
         doc.generation = generation + 1;
         doc.snapshot_generation = doc.generation;
+        doc.content_generation = content_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
         Ok(())

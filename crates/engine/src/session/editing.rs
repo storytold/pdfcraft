@@ -209,6 +209,7 @@ impl Session {
         }
         doc.dirty = true;
         doc.generation += 1;
+        doc.content_generation += 1;
         doc.edit_notices = notices;
         if !cx.xfa_removed.is_empty() {
             let removed: Vec<String> = cx.xfa_removed.iter().map(|n| format!("{XFA_REMOVED_PREFIX}{n}")).collect();
@@ -257,6 +258,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
@@ -286,6 +288,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 

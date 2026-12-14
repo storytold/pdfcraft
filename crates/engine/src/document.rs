@@ -32,6 +32,9 @@ pub struct Document {
     pub(crate) generation: u64,
     /// The generation last handed out by `autosave_snapshots`.
     pub(crate) snapshot_generation: u64,
+    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload), not
+    /// by a save or a change of how the pages are shown.
+    pub(crate) content_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -292,6 +295,13 @@ impl Document {
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
+    }
+
+    /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
+    /// revert or reload. Unlike [`Self::edit_generation`], saving and display settings (hidden
+    /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
     }
 
     /// The styles the document's text is set in, the largest first, for bookmarks from text

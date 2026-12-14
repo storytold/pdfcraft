@@ -74,7 +74,8 @@ struct ScanToRead {
 pub struct OcrRun {
     pub doc: DocId,
     pub progress: Arc<Mutex<OcrProgress>>,
-    /// The document's edit generation when the pages were captured; the result only fits that state.
+    /// The document's content generation when the pages were captured; the result only fits that state
+    /// (a save or a display setting leaves it alone).
     pub generation: u64,
     /// Set for a run Edit started on a scanned page, not asked for: it shows no progress, says nothing
     /// when it found no words (a page with text of its own is skipped, and Edit must not make noise),
@@ -270,7 +271,7 @@ impl PdfCraftApp {
             None
         };
         let Some(job) = self.session.ocr_job(id, pages, settings) else { return };
-        let generation = self.session.get(id).map_or(0, |d| d.edit_generation());
+        let generation = self.session.get(id).map_or(0, |d| d.content_generation());
         let progress = Arc::new(Mutex::new(OcrProgress { total: job.pages.len(), ..Default::default() }));
         let p = progress.clone();
         // A failure is written on the worker thread: in the UI's language.
@@ -496,7 +497,7 @@ impl PdfCraftApp {
         }
         // A run the user asked for: after any edit, undo or reload the page numbers and positions no
         // longer match, so the words would land on the wrong pages (or bring back removed text).
-        if auto.is_none() && self.session.get(doc).is_some_and(|d| d.edit_generation() != generation) {
+        if auto.is_none() && self.session.get(doc).is_some_and(|d| d.content_generation() != generation) {
             self.notify_tr("The document changed while text was being recognized, so the result was discarded. Run Recognize text again.");
             return;
         }
@@ -640,10 +641,16 @@ mod tests {
     fn the_result_of_an_automatic_run_waits_for_read_mode_and_dialogs() {
         let word = || pdfcraft_engine::ocr::PlacedWord { text: "scanned".into(), origin: [72.0, 700.0], across: [60.0, 0.0], up: [0.0, 12.0] };
         let finished = |app: &PdfCraftApp, automatic: bool| {
-            let generation = app.session.get(app.active_ids().unwrap().1).unwrap().edit_generation();
+            let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+            let generation = doc.edit_generation();
             let page = pdfcraft_engine::ocr::OcrPage { page: 0, words: vec![word()], already_on_page: 0, skipped: None };
             let progress = Arc::new(Mutex::new(OcrProgress { done: 1, total: 1, result: Some(Ok(vec![page])), cancel: false }));
-            OcrRun { doc: app.active_ids().unwrap().1, generation, progress, automatic: automatic.then_some(AutoOcr { page: 0, generation }) }
+            OcrRun {
+                doc: app.active_ids().unwrap().1,
+                generation: doc.content_generation(),
+                progress,
+                automatic: automatic.then_some(AutoOcr { page: 0, generation }),
+            }
         };
         let label = |app: &PdfCraftApp| app.session.get(app.active_ids().unwrap().1).unwrap().can_undo().map(String::from);
 
@@ -705,7 +712,7 @@ mod tests {
     fn the_result_of_a_manual_run_is_refused_once_the_document_has_changed() {
         let mut app = app_with(scan());
         let id = app.active_ids().unwrap().1;
-        let generation = app.session.get(id).unwrap().edit_generation();
+        let generation = app.session.get(id).unwrap().content_generation();
         let page = pdfcraft_engine::ocr::OcrPage {
             page: 0,
             words: vec![pdfcraft_engine::ocr::PlacedWord { text: "scanned".into(), origin: [72.0, 700.0], across: [60.0, 0.0], up: [0.0, 12.0] }],
@@ -726,6 +733,31 @@ mod tests {
         assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Add image"), "its result was not applied");
         let toast = app.toast.clone().expect("toast").0;
         assert!(toast.contains("changed while text was being recognized"), "{toast}");
+    }
+
+    /// Saving, or changing how the pages are shown, leaves the pages as they were: the result of a run
+    /// the user asked for is still applied.
+    #[test]
+    fn the_result_of_a_manual_run_is_applied_after_a_save_or_a_display_change() {
+        let mut app = app_with(scan());
+        let id = app.active_ids().unwrap().1;
+        let generation = app.session.get(id).unwrap().content_generation();
+        let page = pdfcraft_engine::ocr::OcrPage {
+            page: 0,
+            words: vec![pdfcraft_engine::ocr::PlacedWord { text: "scanned".into(), origin: [72.0, 700.0], across: [60.0, 0.0], up: [0.0, 12.0] }],
+            already_on_page: 0,
+            skipped: None,
+        };
+        let progress = Arc::new(Mutex::new(OcrProgress { done: 1, total: 1, result: Some(Ok(vec![page])), cancel: false }));
+        app.ocr_run = Some(OcrRun { doc: id, generation, progress, automatic: None });
+        let edit_generation = app.session.get(id).unwrap().edit_generation();
+        let bytes = app.session.save_bytes(id).unwrap();
+        app.session.mark_saved(id, bytes, None).unwrap();
+        assert!(app.session.set_hide_comments(id, true));
+        assert!(app.session.get(id).unwrap().edit_generation() > edit_generation, "the other counter did move");
+        app.poll_ocr();
+        assert!(app.ocr_run.is_none(), "the run is over");
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "its words were applied");
     }
 
     #[test]
