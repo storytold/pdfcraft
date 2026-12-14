@@ -143,6 +143,8 @@ struct Run {
     matrix: Matrix,
     /// The clip in effect where the path is painted.
     clip: [f64; 4],
+    /// A filled rectangle covering the page: background artwork, not an object to click.
+    background: bool,
 }
 
 /// A saved graphics state (`q`) and the purity of its contents.
@@ -595,8 +597,8 @@ fn stroke_reach(width: f64, matrix: &Matrix) -> [f64; 2] {
 
 /// The page's visible vector artwork, in drawing order. A whole pure-graphics `q … Q` scope is
 /// one item, including the separate fill operators of a multi-part icon; paths painted in a
-/// scope shared with text, images or Forms are one item each. Clip-only paths and page-sized
-/// background shapes are left out. A page whose content can't be completely decoded is refused:
+/// scope shared with text, images or Forms are one item each. Clip-only paths and filled
+/// page-sized rectangles are left out. A page whose content can't be completely decoded is refused:
 /// the part that is unread could change the transform and clip everything after it is drawn in.
 pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, EditError> {
     let p = page_of(doc, page)?;
@@ -756,6 +758,10 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
                     let scope = current(&stack);
                     scopes[scope].painted = true;
+                    let fills = matches!(keyword, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+                    let background = fills
+                        && covers_page(clip, crop, rect)
+                        && subpaths(&segments.segs).iter().filter_map(|poly| axis_rect(poly)).any(|r| covers_page(clip, crop, r));
                     runs.push(Run {
                         start: path_start.unwrap_or(index),
                         end: index + 1,
@@ -765,6 +771,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                         scope,
                         matrix: path_matrix,
                         clip,
+                        background,
                     });
                 }
                 if work > MAX_CLIP_WORK {
@@ -857,11 +864,11 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
     for (scope, members) in groups {
         let rect = members.iter().map(|i| runs[*i].rect).reduce(union);
         let Some(rect) = rect else { continue };
-        if background(rect, crop) {
+        if spans_page(rect, crop) {
             // Artwork spanning the page is split back into its paths, so the icons printed into
             // a full-page graphic can still be selected; the background path itself is skipped.
             for i in members {
-                if !background(runs[i].rect, crop) {
+                if !runs[i].background {
                     out.push(PageGraphic {
                         rect: runs[i].rect,
                         painted_rect: runs[i].painted_rect,
@@ -897,7 +904,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
         }
     }
     for i in singles {
-        if !background(runs[i].rect, crop) {
+        if !runs[i].background {
             out.push(PageGraphic {
                 rect: runs[i].rect,
                 painted_rect: runs[i].painted_rect,
@@ -1011,11 +1018,20 @@ fn fit_stroke_extent(
     Ok((scale, start - min_at(scale)))
 }
 
-fn background(rect: [f64; 4], crop: [f64; 4]) -> bool {
+/// The group's union spans the page: split it into its paths so the icons in it stay selectable.
+/// This drops nothing; [`Run::background`] decides what is left out.
+fn spans_page(rect: [f64; 4], crop: [f64; 4]) -> bool {
     let Some(r) = intersection(rect, crop) else { return false };
     let page = (crop[2] - crop[0]) * (crop[3] - crop[1]);
     let area = (r[2] - r[0]) * (r[3] - r[1]);
     page > 0.0 && area >= page * BACKGROUND_SHARE
+}
+
+/// Whether `rect`, cut to `clip`, covers [`BACKGROUND_SHARE`] of the page.
+fn covers_page(clip: [f64; 4], crop: [f64; 4], rect: [f64; 4]) -> bool {
+    let Some(r) = intersection(rect, clip) else { return false };
+    let page = (crop[2] - crop[0]) * (crop[3] - crop[1]);
+    page > 0.0 && (r[2] - r[0]) * (r[3] - r[1]) >= page * BACKGROUND_SHARE
 }
 
 /// Delete graphic `index` (from [`page_graphics`]) from `page`. A whole pure scope goes with its

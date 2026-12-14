@@ -763,3 +763,29 @@ fn a_clip_too_complex_to_evaluate_leaves_the_graphics_unlisted() {
     assert!(error.contains("too complex"), "{error}");
     assert!(object_inventory(&doc, 0).unwrap().graphics_omitted);
 }
+
+/// Only a filled rectangle covering the page is background: a thin diagonal rule has a page-sized
+/// box and is still an object.
+#[test]
+fn a_diagonal_rule_across_the_page_is_listed_and_deleted() {
+    let mut doc = text_page("q 2 w 0 0 m 600 800 l S Q");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [0.0, 0.0, 600.0, 800.0]), "{:?}", graphics[0].rect);
+    delete_graphic(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+    assert!(page_graphics(&doc, 0).unwrap().is_empty());
+    assert!(!streams(&doc, 0).join(" ").contains("600 800 l"));
+
+    // A filled page-sized rectangle is still left out, and the icon on it is listed.
+    let doc = image_page_with("0 0 600 800 re f q 10 10 20 20 re f Q 100 100 200 100 cm /Im0 Do");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [10.0, 10.0, 30.0, 30.0]), "{:?}", graphics[0].rect);
+
+    // Filling inside a clip: the clip's box is the whole painted artwork.
+    let doc = text_page("10 10 50 50 re W n 0 0 600 800 re f");
+    let graphics = page_graphics(&doc, 0).unwrap();
+    assert_eq!(graphics.len(), 1, "{graphics:?}");
+    assert!(close(graphics[0].rect, [10.0, 10.0, 60.0, 60.0]), "{:?}", graphics[0].rect);
+}
