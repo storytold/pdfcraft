@@ -863,6 +863,47 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
 }
 
 #[test]
+fn the_last_session_restores_groups_as_their_member_files_reopen() {
+    use pdfcraft_ui_egui::TabGroupColor;
+    let dir = TempPdfs::new("tab-groups");
+    let files = [dir.file("one.pdf", 1), dir.file("two.pdf", 1), dir.file("three.pdf", 1), dir.file("four.pdf", 1)];
+    let opened = files.clone();
+    let mut h = session_harness(move |app| {
+        for path in &opened {
+            app.open_path(path);
+        }
+    });
+    support::wait_until(&mut h, "open session documents", |app| app.views.len() == 4);
+    let app = h.state_mut();
+    let a = app.create_tab_group("Research".into(), TabGroupColor::Red);
+    let b = app.create_tab_group("Research".into(), TabGroupColor::Cyan);
+    app.add_tab_to_group(0, a);
+    app.add_tab_to_group(1, a);
+    app.add_tab_to_group(2, b);
+    app.toggle_group_collapsed(a);
+    app.active = Some(3);
+    let settings = app.settings_snapshot();
+    let mut h = session_harness(move |app| {
+        app.apply_settings(&settings);
+        app.reopen_last_files(&[]);
+    });
+    support::wait_until(&mut h, "restore group members", |app| app.views.len() == 4);
+    let app = h.state();
+    assert_eq!(open_paths(app), files);
+    let first = app.group_for_tab(0).expect("the first group reopens");
+    let other = app.group_for_tab(2).expect("the second group reopens");
+    assert_eq!(first.title, "Research");
+    assert_eq!(first.color, TabGroupColor::Red);
+    assert!(first.collapsed);
+    assert_eq!(app.views[1].group, Some(first.id));
+    assert_ne!(other.id, first.id, "groups with the same title remain distinct");
+    assert_eq!(other.color, TabGroupColor::Cyan);
+    assert!(!other.collapsed);
+    assert!(app.group_for_tab(3).is_none());
+    assert_eq!(app.active, Some(3), "the ungrouped file remains in front");
+}
+
+#[test]
 fn quitting_with_unsaved_changes_still_remembers_every_file() {
     let dir = TempPdfs::new("quit");
     let files = [dir.file("a.pdf", 1), dir.file("b.pdf", 1)];
@@ -3516,6 +3557,39 @@ fn copying_cutting_and_pasting_pages() {
     h.state_mut().views[0].select_pages(&[0, 1, 2, 3, 4]);
     h.execute("page.cut");
     assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// #5406: copied pages are on PdfCraft's own clipboard, so ⌘V and Edit ▸ Paste must paste them
+/// whatever the system clipboard holds. egui-winit turns ⌘V into Paste only over text, into
+/// PasteImage over a picture alone, and into nothing over neither.
+#[test]
+fn copied_pages_paste_whatever_the_system_clipboard_holds() {
+    let mut h = organize(3);
+    let first = page_texts(h.state())[0].clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    let screenshot = || egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::GRAY; 4])));
+    // A picture pasted from another app with no pages copied yet inserts nothing.
+    h.event(screenshot());
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 3, "no pages copied, none pasted");
+    assert!(h.execute("page.copy"));
+    // ⌘V over a screenshot on the system clipboard.
+    h.event(screenshot());
+    h.run_steps(2);
+    let after = page_texts(h.state());
+    assert_eq!(after.len(), 4, "a picture-only clipboard still pastes the copied page");
+    assert_eq!(after[1], first, "after the selected page");
+    // Edit ▸ Paste never reaches the system clipboard: nothing on it, nothing in the way.
+    support::fire_menu(&mut h, "edit.paste");
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5, "Edit ▸ Paste pastes the copied page");
+    // In a text field, Edit ▸ Paste pastes text there, not pages.
+    h.get_by_role_and_label(Role::TextInput, "Selected pages").click();
+    h.run_steps(1);
+    assert!(h.ctx.text_edit_focused());
+    support::fire_menu(&mut h, "edit.paste");
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5, "a focused text field takes the paste");
 }
 
 fn source_font_fixture() -> Vec<u8> {
