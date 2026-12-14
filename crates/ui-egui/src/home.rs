@@ -11,7 +11,7 @@ use craft::theme::variant::{Tone, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::Gap;
 use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, clicked};
-use craft::ui::display::{PictureSize, Text};
+use craft::ui::display::{PictureSize, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbSize;
 use craft::ui::notices::Notice;
@@ -221,14 +221,38 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 });
         })
         .section(StartPlace::AfterSections, |ui, _| {
-            let _ = Text::new(tl!("Privacy").to_uppercase()).role(TypeRole::Label).show(ui);
+            let _ = Text::new(tl!("Privacy").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
             let _ =
                 Text::new(tl!("PdfCraft works offline. No telemetry, no account, and no cloud processing unless you add a provider.").to_string())
                     .show(ui);
         });
     #[cfg(not(target_arch = "wasm32"))]
     {
-        screen = screen.pinned(&pinned_folders);
+        screen = if pinned_folders.is_empty() {
+            screen.section(StartPlace::BeforeRecent, |ui, _| {
+                Section::fixed(tl!("Folders").to_string())
+                    .strength(HeaderStrength::Heading)
+                    .quiet_header()
+                    .header_gap(Gap::Section)
+                    .controls(|ui, _| {
+                        Button::command("file.pin_folder")
+                            .label(tl!("Pin a folder…"))
+                            .icon(IconId::new("folder-plus"))
+                            .variant(Variant::GHOST)
+                            .show(ui);
+                    })
+                    .show(ui, |ui, _| {
+                        Text::new(
+                            tl!("Pin a folder to list its newest PDFs here, such as where your scanner or a synced cloud drive saves them.")
+                                .to_string(),
+                        )
+                        .shade(craft::ui::display::Shade::Muted)
+                        .show(ui);
+                    });
+            })
+        } else {
+            screen.pinned(&pinned_folders)
+        };
     }
     let actions = screen.show(ui).actions;
     app.recent_view = view;
