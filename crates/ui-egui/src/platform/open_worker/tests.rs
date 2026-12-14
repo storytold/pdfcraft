@@ -714,10 +714,15 @@ fn file_open_converts_an_office_document_on_the_worker() {
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {
+        // The package relationship tells the importer which part is the main document.
         for (name, body) in [
             (
                 "[Content_Types].xml",
-                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+            ),
+            (
+                "_rels/.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>",
             ),
             (
                 "word/document.xml",
@@ -728,4 +733,54 @@ fn synthetic_docx() -> Vec<u8> {
         }
     }
     writer.finish().expect("finish zip")
+}
+
+#[test]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+fn a_relative_link_is_parked_for_consent_without_being_read() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-open-relative-consent-{}", std::process::id()));
+    let up_two = dir.parent().and_then(std::path::Path::parent).expect("the temp folder is at least two levels deep");
+    // A rooted spec without a drive lands on the source's own root: `/` on Unix, its drive on Windows.
+    let root = dir.ancestors().last().expect("an absolute temp folder has a root");
+    let cases = [
+        ("sub/../target.pdf", dir.join("target.pdf")),
+        ("../../secret.pdf", up_two.join("secret.pdf")),
+        (r"\Users\v\x.pdf", root.join("Users").join("v").join("x.pdf")),
+    ];
+    for (spec, resolved) in cases {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "source.pdf", Some(dir.join("source.pdf").to_string_lossy().into_owned()), fixture(1)).expect("source document");
+        let source = app.views[0].id;
+        app.open_remote_link(source, spec.into(), pdfcraft_render::RemoteDestination::Default);
+        // `schedule_open` queues on this same call, so a read at click time would already show here.
+        assert!(app.pending_opens.is_empty(), "{spec}: nothing is read before the user answers");
+        assert!(app.posted_notices.is_empty(), "{spec}: the spec is not refused before the prompt");
+        let pending = app.pending_remote_link.as_ref().unwrap_or_else(|| panic!("{spec}: a relative target asks first"));
+        assert_eq!(pending.path, resolved, "{spec}");
+    }
+}
+
+/// `C:x.pdf` is relative to the current folder of drive C. Windows resolves it next to a source on
+/// that drive, so it asks first like any relative spec; elsewhere it is not a local path at all.
+#[test]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+fn a_drive_relative_link_is_never_opened_without_consent() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-open-drive-relative-consent-{}", std::process::id()));
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::new(&ctx);
+    app.open_bytes(&ctx, "source.pdf", Some(dir.join("source.pdf").to_string_lossy().into_owned()), fixture(1)).expect("source document");
+    let source = app.views[0].id;
+    let drive = if cfg!(windows) { dir.to_string_lossy().chars().next().expect("a drive letter") } else { 'C' };
+    app.open_remote_link(source, format!("{drive}:x.pdf"), pdfcraft_render::RemoteDestination::Default);
+    assert!(app.pending_opens.is_empty(), "nothing is read before the user answers");
+    #[cfg(windows)]
+    assert_eq!(app.pending_remote_link.as_ref().expect("a drive-relative target asks first").path, dir.join("x.pdf"));
+    #[cfg(not(windows))]
+    {
+        assert!(app.pending_remote_link.is_none());
+        assert_eq!(app.posted_notices.len(), 1, "the spec is refused");
+        let toast = format!("{:?}", app.posted_notices);
+        assert!(toast.contains("only local document paths are supported"), "{toast}");
+    }
 }
