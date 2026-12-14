@@ -7405,3 +7405,13 @@ clippy clean, `it` 1775/1775, adapter 138/138, layers 41. Known host-env reds: `
 in ui-egui lib and the Tesseract pack test in ocr.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
+
+## Drift `origin/main` `88f69818e` and increment 1.42: a participant row goes to its peer's page (2026-12-14)
+
+`origin/main` moved seven commits (`88f69818e`: page footers excluded from text selection, whole files inserted in Combine, the JavaScript console's off note and Preferences arrow, the renderer text change) — `git merge-tree` rc 0 on both branches, merged as `7983813ef` (truth) and `b52f18ee1` (upstream-ready), 0 behind; `.github`, the pin `83724dbd` and `Cargo.lock` untouched.
+
+Increment 1.42 closes the promise of 1.39's limit and the `accessibility-panel` keyboard path for PdfCraft. The participants' rows were labels only: no focus, no jump. `presence.rs` now gives each peer's row `Sense::click()` (labels in the list are not selectable, otherwise the click stays on the label): mouse click, Enter/Space on focus and the AccessKit Click action answer that peer's page; the local row stays non-interactive. `participants_row` returns `Option<usize>`, `panels/right.rs` maps it to `Nav::Page(page)`, and a hover/focus fill plus pointer cursor show the affordance.
+
+Tests: `presence::tests::a_peer_row_jumps_to_that_peers_page_by_click_and_keyboard` (pointer click and focused Enter answer page 2; the local row answers nothing) and `tests/it/presence.rs::a_peer_row_jumps_to_that_peers_page` (clicking Bob's row in the Comments panel moves the two-page fixture from page 0 to page 1). On the old code the integration case fails (`Every egui node should have a rect` — the row is not interactive). ui-egui `it` 1781/1781 (9 ignored, `--features collab`), lib presence 12/12, adapter 138/138, render 8/8; fmt and `metadata --locked` clean, clippy adapter/ui-egui `--all-targets --no-deps -D warnings`, wasm32 check/clippy `pdfcraft-web --features collab`, `xtask layers` 41 OK.
+
+Limits: the jump goes to the peer's page, not their caret's line; a peer without a published page resolves to 0. The row stays a `ListItem` with a click action, not a Button, so the list keeps its 1.8 shape. Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the next local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind reloads; a duplicated tab shares the lease token).

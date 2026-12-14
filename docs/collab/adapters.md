@@ -1538,3 +1538,5 @@ Tests: ui-egui `it` 1750/1750 (9 ignored, `--features collab`); adapter 138/138 
 Limits: the Save's continuation runs on the frame the retry's answer arrives, up to one 5 s cadence
 after the click; the frames between keep the document dirty and the room pending, which is the
 truth of it. A `409` there is the same conflict surface as any other.
+
+Increment 1.42 (2026-12-14): a peer's participant row is a focusable list item that jumps to that peer's page on click, Enter/Space or AccessKit (labels non-selectable; the local row stays plain); see STATUS for the gate; next: the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).
