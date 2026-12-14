@@ -398,6 +398,13 @@ impl PdfCraftApp {
         }
     }
 
+    pub(crate) fn set_live_leave_new_highlights_unselected(&mut self, unselected: bool) {
+        self.comment_prefs.leave_new_highlights_unselected = unselected;
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.leave_new_highlights_unselected = unselected;
+        }
+    }
+
     /// Applies a placement change from outside Preferences without discarding other draft edits.
     pub(crate) fn set_live_rail_controls_top(&mut self, top: bool) {
         self.rail_controls_top = top;

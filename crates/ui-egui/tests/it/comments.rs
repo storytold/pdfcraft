@@ -378,6 +378,21 @@ fn a_new_highlight_opens_its_note_for_typing() {
 }
 
 #[test]
+fn highlight_selection_change_survives_an_edit_in_open_preferences() {
+    let mut h = harness(|_| {});
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "dialog", "preferences").unwrap();
+    h.run_steps(2);
+    for value in ["true", "false"] {
+        h.state_mut().set_option(&ctx, "leave-new-highlights-unselected", value).unwrap();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::CheckBox, "Show form field reminder").click();
+        h.run_steps(2);
+        assert_eq!(h.state().comment_prefs.leave_new_highlights_unselected, value == "true");
+    }
+}
+
+#[test]
 fn leaving_highlights_unselected_keeps_the_previous_mark_colour() {
     use pdfcraft_ui_egui::comments::CommentTool;
 

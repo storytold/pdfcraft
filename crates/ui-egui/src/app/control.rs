@@ -466,11 +466,12 @@ impl PdfCraftApp {
                 self.set_selection_footer_percent(percent);
             }
             ("leave-new-highlights-unselected", _) => {
-                self.comment_prefs.leave_new_highlights_unselected = match value {
+                let unselected = match value {
                     "true" => true,
                     "false" => false,
                     _ => return Err("leave-new-highlights-unselected must be true or false".into()),
                 };
+                self.set_live_leave_new_highlights_unselected(unselected);
             }
             ("text-links", _) => {
                 self.text_links = match value {
