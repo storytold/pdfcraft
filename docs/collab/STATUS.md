@@ -7266,8 +7266,7 @@ clippy on those four crates `--all-targets --no-deps -D warnings` clean; adapter
 `cargo xtask layers` 41 crates, no violations. The known LibreOffice `open_worker` env
 red is not part of this gate.
 
-This pass measured drift only; the pin still drops to the `craft-libs#8139`/`#8201` merge commit
-when they land (both OPEN).
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
 
 ## Drift `origin/main` `8aa7d4743` merged (2026-12-14)
 
@@ -7286,8 +7285,7 @@ and `metadata --locked` clean; `cargo test -p pdfcraft-engine -p pdfcraft-js` gr
 `--all-targets --no-deps -D warnings` clean; adapter 138/138; `cargo xtask layers` 41 crates, no
 violations. The known LibreOffice `open_worker` env red is not part of this gate.
 
-This pass measured drift only; the pin still drops to the `craft-libs#8139`/`#8201` merge commit
-when they land (both OPEN).
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
 
 ## Browser acceptance of the page's room; the Save that waited for the retry (2026-12-14)
 
@@ -7335,16 +7333,17 @@ pictures/sources, `app/files.rs`, `dialogs/prompts.rs`, `platform/open_worker/te
 `crates/ui-egui/src/lib.rs` and `tests/it/editing.rs`, where upstream's fields sit beside the
 adapter's, so the merge commit `13d56b4dd` took every file verbatim. `.github` (the fork base),
 the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged by it. The upstream-ready branch
-carries the same merge as `78cc8f87f`, 0 behind `origin/main`.
+carries the same merge as `78cc8f87f`, 0 behind `origin/main`. `origin/main` then moved four
+more commits (`8f4eeccf9`: the M6 paste fixes, `commands.rs` and `tests/it/editing.rs`), rc 0
+again, merged as `df77f48c4` (`29449b0e9` upstream-ready); the gate below is on that head.
 
 Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`): fmt and
 `metadata --locked` clean; `cargo test -p pdfcraft-engine -p pdfcraft-export -p pdfcraft-forms
 -p pdfcraft-optimize -p pdfcraft-print` green (366 / 1 / 64 / 157 / 129, the merge's own print and
 form-action tests included); clippy on those five crates `--all-targets --no-deps -D warnings`
-clean; adapter 138/138; ui-egui `it` 1757/1757 (9 ignored, `--features collab`, four new cases
-from the merge) and clippy ui-egui `--features collab --all-targets -D warnings`; `cargo xtask
+clean; adapter 138/138; ui-egui `it` 1758/1758 (9 ignored, `--features collab`, the merges' own
+new cases) and clippy ui-egui `--features collab --all-targets -D warnings`; `cargo xtask
 layers` 41 crates, no violations. The lib run is 506/507 — the only red is the known LibreOffice
 `open_worker` host-env test (`pdfcraft-host-gate-env-20261211`), not this merge.
 
-This pass measured drift only; the pin still drops to the `craft-libs#8139`/`#8201` merge commit
-when they land (both OPEN).
+The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
