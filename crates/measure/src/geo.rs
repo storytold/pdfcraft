@@ -1,9 +1,14 @@
 //! Geospatial registration of page viewports: where a point on a map page is on the Earth.
 //!
 //! ISO 32000-2 §12.9 defines a geospatial measure dictionary (`/Subtype /GEO`) that a viewport
-//! carries. It pairs points in the viewport's unit square (`/LPTS`, defaulting to `/Bounds`) with
-//! latitudes and longitudes (`/GPTS`) in the coordinate system that `/GCS` names, by EPSG code or
-//! well-known text (WKT). Only the area inside `/Bounds` is registered.
+//! carries. It pairs points in the viewport's unit square (`/LPTS`) with points in the coordinate
+//! system that `/GCS` names, by EPSG code or well-known text (WKT). Only the area inside `/Bounds`
+//! is registered.
+//!
+//! What is read is a subset of the standard, shaped by the files map producers write: `/GPTS` is
+//! always read as latitudes and longitudes, also for a projected system (where the standard has
+//! eastings and northings); a missing `/LPTS`, which the standard's errata require, defaults to
+//! `/Bounds`; and a `/GCS` must give an EPSG code or WKT.
 //!
 //! A projected coordinate system is handled as the model intends: the control points are projected,
 //! page space is fitted to the projected plane, and a page point is fitted and then unprojected.
@@ -14,8 +19,8 @@
 //!
 //! Every input is untrusted: arrays, text and nesting are bounded, and a viewport that can't be
 //! read is reported with a reason, never a panic. The PDF data is only read.
-use super::{MAX_VIEWPORTS, Point, Result, check_points, invalid, page, text};
-use pdfcraft_cos::{Dict, Document, Object};
+use super::{MAX_VIEWPORTS, Point, Result, check_points, invalid, page};
+use pdfcraft_cos::{Dict, Document, Object, PdfString};
 use serde::Serialize;
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
@@ -25,6 +30,8 @@ const MAX_GEO_POINTS: usize = 256;
 const MAX_WKT: usize = 64 * 1024;
 /// WKT bytes one page reads in all, however many viewports name a coordinate system.
 const MAX_PAGE_WKT: usize = 4 * 1024 * 1024;
+/// Most bytes of a viewport's `/Name` decoded: 256 characters of four bytes and a byte-order mark.
+const MAX_NAME_BYTES: usize = 1028;
 /// Deepest WKT nesting read.
 const MAX_WKT_DEPTH: usize = 32;
 /// Most WKT nodes read from one text.
@@ -257,7 +264,12 @@ impl Lambert {
     /// Two standard parallels `sp1` and `sp2` (scale 1 on them), or one, `sp1` = the origin's
     /// latitude, with `sp2` `None` and scale `o.k0` on it.
     fn new(ellipsoid: Ellipsoid, o: Origin, sp1: f64, sp2: Option<f64>) -> Option<Self> {
-        if !o.valid() || sp1.abs() >= FRAC_PI_2 || sp2.is_some_and(|p| p.abs() >= FRAC_PI_2) {
+        // With two standard parallels the false origin may be at the cone's pole (Belgian Lambert
+        // 72 puts it at 90°N), where the radius is zero; with one it is the standard parallel.
+        // 90 in degrees can convert to a hair over π/2, so the pole is taken exactly.
+        let polar = sp2.is_some() && (o.lat.abs() - FRAC_PI_2).abs() < 1e-12;
+        let o = if polar { Origin { lat: FRAC_PI_2.copysign(o.lat), ..o } } else { o };
+        if !(o.valid() || polar && Origin { lat: 0.0, ..o }.valid()) || sp1.abs() >= FRAC_PI_2 || sp2.is_some_and(|p| p.abs() >= FRAC_PI_2) {
             return None;
         }
         let k0 = if sp2.is_some() { 1.0 } else { o.k0 };
@@ -744,7 +756,9 @@ impl Registration {
         let span = |lons: &mut dyn Iterator<Item = f64>| lons.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), l| (lo.min(l), hi.max(l)));
         let (lo, hi) = span(&mut geo.iter().map(|g| g[1]));
         let (elo, ehi) = span(&mut geo.iter().map(|g| g[1].rem_euclid(360.0)));
-        let east = lo >= -180.0 && hi <= 180.0 && hi - lo > 180.0 && ehi - elo > 0.0 && ehi - elo < hi - lo;
+        // A full turn (-180 to 180) is a world map written continuously: -180 and 180 are its
+        // opposite edges, which wrapping would fold together.
+        let east = lo >= -180.0 && hi <= 180.0 && hi - lo < 360.0 && hi - lo > 180.0 && ehi - elo > 0.0 && ehi - elo < hi - lo;
         let mut model = Vec::with_capacity(geo.len());
         for g in &geo {
             let lon = if east { g[1].rem_euclid(360.0) } else { g[1] };
@@ -790,13 +804,16 @@ impl Registration {
 
     /// The user-space point of a latitude and longitude (degrees), if it is in the registered area.
     pub fn find(&self, lat: f64, lon: f64) -> Option<Point> {
-        if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 {
-            return None;
-        }
-        // The longitude as -180..180, then a turn either way: the first that lands in the registered
-        // area (control longitudes may be written 0..360, or continue across the antimeridian).
+        self.candidates(lat, lon).next()
+    }
+
+    /// Every user-space point of a latitude and longitude in the registered area: a map written
+    /// 0..360 shows Greenwich on both edges. The longitude as -180..180, then a turn either way
+    /// (control longitudes may be written 0..360, or continue across the antimeridian).
+    fn candidates(&self, lat: f64, lon: f64) -> impl Iterator<Item = Point> + '_ {
+        let usable = lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0;
         let lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
-        [lon, lon + 360.0, lon - 360.0].into_iter().find_map(|lon| {
+        usable.then_some([lon, lon + 360.0, lon - 360.0]).into_iter().flatten().filter_map(move |lon| {
             let m = match &self.projection {
                 Some(p) => p.forward(lat.to_radians(), lon.to_radians())?,
                 None => [lon, lat],
@@ -839,15 +856,16 @@ fn crs(doc: &Document, d: &Dict, budget: &mut usize) -> Result<(Crs, Option<Proj
         }
         (Some((k, Err(why))), _) => (Crs { name: named(&k), epsg: code, projected: true }, None, Some(why)),
         (None, Some(k)) => (Crs { name: k.name.clone(), epsg: code, projected: k.projected }, k.projection, None),
+        // Neither an EPSG code nor WKT: the coordinate system isn't defined.
         (None, None) => {
+            let c = code.ok_or_else(|| invalid("its /GCS names no coordinate system (an EPSG code or WKT)"))?;
             let geographic = match kind.as_deref() {
                 Some(b"GEOGCS") => true,
                 Some(b"PROJCS") => false,
-                _ => code.is_some_and(|c| (4000..5000).contains(&c)),
+                _ => (4000..5000).contains(&c),
             };
-            let name = code.map_or_else(|| if geographic { "Geographic".into() } else { "Projected".into() }, |c| format!("EPSG:{c}"));
             let note = (!geographic).then(|| "the projection of this coordinate system is not supported yet".to_string());
-            (Crs { name, epsg: code, projected: !geographic }, None, note)
+            (Crs { name: format!("EPSG:{c}"), epsg: code, projected: !geographic }, None, note)
         }
     })
 }
@@ -889,10 +907,12 @@ impl GeoPage {
         for v in list.iter().skip(list.len().saturating_sub(MAX_VIEWPORTS)) {
             let v = doc.resolve(v);
             let Some(d) = v.as_dict() else { continue };
+            // A /Measure that isn't a dictionary measures nothing, so it doesn't cover what is below.
             let Some(measure) = d.get(b"Measure") else { continue };
+            let resolved = doc.resolve(measure);
+            let Some(m) = resolved.as_dict() else { continue };
             let Some(bbox) = d.get(b"BBox").and_then(|b| numbers(doc, b, 4).ok()).and_then(|b| <[f64; 4]>::try_from(b).ok()) else { continue };
-            let geo = doc.resolve(measure).as_dict().and_then(|m| m.get(b"Subtype")).map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name)
-                == Some(b"GEO".as_slice());
+            let geo = m.get(b"Subtype").map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name) == Some(b"GEO".as_slice());
             let kind = if geo {
                 match Registration::read(doc, bbox, measure, &mut budget) {
                     Ok(r) => ViewportKind::Geo(Box::new(r)),
@@ -901,11 +921,7 @@ impl GeoPage {
             } else {
                 ViewportKind::Other
             };
-            viewports.push(GeoViewport {
-                name: text(doc, d, b"Name").chars().filter(|c| !c.is_control()).take(256).collect(),
-                bbox: normalized(bbox),
-                kind,
-            });
+            viewports.push(GeoViewport { name: name(doc, d), bbox: normalized(bbox), kind });
         }
         Ok(Self { viewports })
     }
@@ -941,7 +957,7 @@ impl GeoPage {
     /// later viewport).
     pub fn find(&self, lat: f64, lon: f64) -> Option<Point> {
         self.viewports.iter().enumerate().rev().find_map(|(i, v)| match &v.kind {
-            ViewportKind::Geo(r) => r.find(lat, lon).filter(|p| self.top(*p) == Some(i)),
+            ViewportKind::Geo(r) => r.candidates(lat, lon).find(|p| self.top(*p) == Some(i)),
             _ => None,
         })
     }
@@ -950,6 +966,19 @@ impl GeoPage {
     fn top(&self, at: Point) -> Option<usize> {
         self.viewports.iter().rposition(|v| at[0] >= v.bbox[0] && at[0] <= v.bbox[2] && at[1] >= v.bbox[1] && at[1] <= v.bbox[3])
     }
+}
+
+/// A viewport's `/Name`, at most 256 characters. Only the string's first [`MAX_NAME_BYTES`] are
+/// decoded, however long it is: enough for 256 characters in any PDF text encoding.
+fn name(doc: &Document, d: &Dict) -> String {
+    let Some(o) = d.get(b"Name") else { return String::new() };
+    let o = doc.resolve(o);
+    let Some(s) = o.as_string() else { return String::new() };
+    let text = match s.bytes.get(..MAX_NAME_BYTES) {
+        Some(head) if s.bytes.len() > MAX_NAME_BYTES => PdfString::literal(head.to_vec()).to_text(),
+        _ => s.to_text(),
+    };
+    text.chars().filter(|c| !c.is_control()).take(256).collect()
 }
 
 /// `34°08'12.3"N 118°07'30.1"W`, rounded to a tenth of a second.
