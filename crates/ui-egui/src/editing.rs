@@ -219,6 +219,13 @@ impl PdfCraftApp {
         };
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
+                // Comments copied from a protected PDF ([`crate::state::CommentClip::protected`]),
+                // pasted with a click or from the page's menu: their text is in this document now.
+                if let Edit::PasteComments { xfdf, .. } = &edit
+                    && self.comment_clipboard.as_ref().is_some_and(|c| c.protected && c.xfdf == *xfdf)
+                {
+                    self.no_autosave.insert(id);
+                }
                 let Some(doc) = self.session.get(id) else { return true };
                 let info = &doc.info;
                 let view = &mut self.views[i];

@@ -5249,7 +5249,7 @@ fn copied_comments_paste_into_another_document() {
     h.run_steps(3);
     assert!(h.state().views[1].comments.gesture.is_none(), "plain text is not a paste of comments");
     // Nor when comments were copied earlier: a word copied in another app since is that word.
-    h.state_mut().comment_clipboard = Some(pdfcraft_ui_egui::CommentClip { xfdf, count: 2 });
+    h.state_mut().comment_clipboard = Some(pdfcraft_ui_egui::CommentClip { xfdf, count: 2, protected: false });
     h.event(egui::Event::Paste("a word from elsewhere".into()));
     h.run_steps(3);
     assert!(h.state().views[1].comments.gesture.is_none(), "the old comments don't hang on the pointer");

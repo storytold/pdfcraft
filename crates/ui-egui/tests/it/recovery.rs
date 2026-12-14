@@ -269,13 +269,13 @@ fn encrypted_documents_are_autosaved_encrypted_and_recovered_with_the_password()
 /// Content of a PDF opened or unlocked with a non-empty password isn't encrypted once it leaves
 /// that document: Extract pages (also from such an extract or after the permissions password),
 /// Summarize comments, Combine, an attachment opened in its own tab, pages pasted elsewhere after
-/// their tab closed. None of these is autosaved. From an unprotected PDF, each is. An edited plain document in the same
+/// their tab closed, comments pasted into another document. None of these is autosaved. From an unprotected PDF, each is. An edited plain document in the same
 /// store is autosaved every time, so an empty store can't pass for an exclusion.
 #[test]
 fn content_of_a_protected_pdf_is_not_autosaved_in_plain_text() {
     let mut leaks = Vec::new();
     for protected in [true, false] {
-        for how in ["extract", "summary", "combine", "re-extract", "unlock", "attachment", "paste"] {
+        for how in ["extract", "summary", "combine", "re-extract", "unlock", "attachment", "paste", "comments"] {
             let tag = format!("{how}-{protected}");
             let s = store(&format!("made-{tag}"));
             let mut app = PdfCraftApp::new();
@@ -318,6 +318,16 @@ fn content_of_a_protected_pdf_is_not_autosaved_in_plain_text() {
                         app.close_tab(0);
                         app.open_bytes("plain.pdf", None, fixture(1)).unwrap();
                         app.paste_pages();
+                    }
+                    "comments" => {
+                        let shape = Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Comment };
+                        let style = Style::default_for(&shape);
+                        let note = NewAnnotation { page: 0, shape, style, contents: "Secret note".into(), author: String::new() };
+                        assert!(app.apply_edit(Edit::AddAnnotation(note)), "{tag}");
+                        app.views[0].comments.select_only((0, 0));
+                        assert!(app.copy_selected_comments(0), "{tag}");
+                        app.open_bytes("plain.pdf", None, fixture(1)).unwrap();
+                        assert!(app.paste_comments(1, None, Some((0, [100.0, 100.0]))), "{tag}");
                     }
                     _ => app.extract_selection(),
                 }

@@ -259,7 +259,7 @@ impl PdfCraftApp {
                 if let Some(ctx) = &self.ctx {
                     ctx.copy_text(xfdf.clone());
                 }
-                self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len() });
+                self.comment_clipboard = Some(CommentClip { xfdf, count: keys.len(), protected: self.holds_protected_content(id) });
                 true
             }
             Err(e) => {

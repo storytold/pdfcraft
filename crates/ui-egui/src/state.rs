@@ -250,6 +250,9 @@ pub struct CommentClip {
     pub xfdf: String,
     /// How many comments (replies not counted) were copied.
     pub count: usize,
+    /// Copied from a PDF opened or unlocked with a non-empty password: a document they are pasted
+    /// into is not autosaved, as one pages of it are pasted into isn't.
+    pub protected: bool,
 }
 
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.

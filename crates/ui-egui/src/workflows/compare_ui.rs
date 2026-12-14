@@ -275,6 +275,10 @@ impl PdfCraftApp {
             }
             PanelAction::Mark => match self.session.mark_differences_of(old, new, &pages) {
                 Ok(n) => {
+                    // The comments quote the old file's text: the new one now holds it.
+                    if n > 0 {
+                        self.takes_content_from(new, old);
+                    }
                     if let Some(info) = self.session.get(new).map(|d| d.info.clone()) {
                         self.views[index].document_changed(&info);
                     }
@@ -288,8 +292,15 @@ impl PdfCraftApp {
             },
             PanelAction::Report => match self.session.compare_report_of(old, new, &pages) {
                 Ok(bytes) => {
-                    if let Err(e) = self.open_bytes("Compare Report.pdf", None, bytes.to_vec()) {
-                        self.notify_error(e);
+                    // The report quotes both files' text: from a protected PDF, it is never autosaved.
+                    let protected = self.holds_protected_content(old) || self.holds_protected_content(new);
+                    match self.open_bytes("Compare Report.pdf", None, bytes.to_vec()) {
+                        Ok(()) => {
+                            if protected && let Some((_, report)) = self.active_ids() {
+                                self.no_autosave.insert(report);
+                            }
+                        }
+                        Err(e) => self.notify_error(e),
                     }
                 }
                 Err(e) => self.notify_error(e),
@@ -440,5 +451,77 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
             ui.ctx().request_repaint();
         }
         c.prev_scroll = offsets;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One page showing `text`, encrypted with the open password `pw` when one is given.
+    fn page(text: &str, pw: Option<&str>) -> Vec<u8> {
+        let body = format!("BT /F1 24 Tf 20 150 Td ({text}) Tj ET");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let Some(pw) = pw else { return out };
+        let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(out)).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: pw,
+            owner_password: "owner",
+            permissions: -1,
+            encrypt_metadata: true,
+            seed: [5; 32],
+        })
+        .unwrap();
+        pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+    }
+
+    /// Mark differences quotes the older file's text in comments on the newer one, and the Report
+    /// quotes both. From a PDF opened with a password, neither is autosaved in plain text; from a
+    /// plain one, both are.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compare_results_from_a_protected_pdf_are_not_autosaved() {
+        for protected in [true, false] {
+            let store = crate::RecoveryStore::new(std::env::temp_dir().join(format!("pdfcraft-compare-{protected}-{}", std::process::id())));
+            store.clear();
+            let mut app = PdfCraftApp::new();
+            app.enable_recovery(store.clone());
+            app.open_bytes("old.pdf", None, page("Secret wording", protected.then_some("pw"))).unwrap();
+            if protected {
+                app.submit_password(Some("pw".into()));
+            }
+            app.compare_old = Some(app.views[0].id);
+            app.open_bytes("new.pdf", None, page("Public wording", None)).unwrap();
+            app.run_compare();
+            app.compare_action(1, PanelAction::Mark);
+            app.compare_action(1, PanelAction::Report);
+            assert!(app.apply_edit(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }), "the report is open");
+            app.autosave_now();
+            let names: Vec<(String, bool)> = store.list().into_iter().map(|m| (m.name, m.encrypted)).collect();
+            store.clear();
+            for name in ["new.pdf", "Compare Report.pdf"] {
+                let plain = names.iter().any(|(n, encrypted)| n == name && !encrypted);
+                assert_eq!(plain, !protected, "{name}, protected: {protected}: {names:?}");
+            }
+        }
     }
 }
