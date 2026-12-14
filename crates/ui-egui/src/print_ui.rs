@@ -1082,7 +1082,8 @@ fn settings_and_preview(
                 ui.end_row();
                 ui.label(tl!("Paper:"));
                 // The printer's default paper (A5 on a queue set up for A5), until one is chosen here.
-                if !d.paper_picked && d.paper_read_for != d.printer {
+                // Label keeps its label stock; the default is read once Label is left.
+                if !d.paper_picked && d.handling != Handling::Label && d.paper_read_for != d.printer {
                     d.paper_read_for = d.printer.clone();
                     let listed = d.printer.as_ref().is_some_and(|p| d.printers.iter().any(|q| q.name == *p));
                     if let Some(paper) = d.printer.as_deref().filter(|_| listed && !browser).and_then(spool::default_paper) {
