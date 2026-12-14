@@ -23,8 +23,10 @@ pub struct Layout {
     pub system_title_bar: Option<bool>,
     pub reload_changed_files: Option<bool>,
     pub update_check_at_start: Option<bool>,
+    pub last_update_prompt_day: Option<(i64, u32, u32)>,
     pub show_secured_notice: Option<bool>,
     pub text_links: Option<bool>,
+    pub selection_footer_percent: Option<u8>,
     /// JSON text: the pinned folders.
     pub pinned_folders: Option<String>,
     /// JSON text: which pinned folders are collapsed.
@@ -617,8 +619,10 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             system_title_bar: r.bool("system_title_bar"),
             reload_changed_files: r.bool("reload_changed_files"),
             update_check_at_start: r.bool("update_check_at_start"),
+            last_update_prompt_day: None, // Older releases did not record when the prompt appeared.
             show_secured_notice: r.bool("show_secured_notice"),
             text_links: r.bool("text_links"),
+            selection_footer_percent: r.typed("selection_footer_percent"),
             pinned_folders: r.text("pinned_folders"),
             pinned_folders_collapsed: r.text("pinned_folders_collapsed"),
             pinned_tools: r.list("pinned_tools"),
