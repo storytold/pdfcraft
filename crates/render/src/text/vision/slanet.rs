@@ -48,7 +48,8 @@ impl TableProvider for SlanetPlus {
         if batch != 1 || steps > 502 || vocab != VOCAB || shape != [1, steps, 8] || !scores.iter().all(|v| v.is_finite()) {
             return Err(VisionError::Output);
         }
-        let tokens: Vec<_> = scores.chunks_exact(VOCAB).map(|row| (0..VOCAB).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap_or(0)).collect();
+        let tokens: Vec<_> =
+            scores.as_chunks::<VOCAB>().0.iter().map(|row| (0..VOCAB).max_by(|&a, &b| row[a].total_cmp(&row[b])).unwrap_or(0)).collect();
         let grid = decode(region, [w as f32, h as f32], &tokens, boxes.as_chunks::<8>().0);
         timer.phase("table-postprocess");
         Ok(grid)
