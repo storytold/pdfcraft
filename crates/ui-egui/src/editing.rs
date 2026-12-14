@@ -25,9 +25,10 @@ pub(crate) use save::{is_mail_temp_copy, save_dialog_folder};
 #[cfg(test)]
 use save::{unredacted_file_name, write_atomically_syncing, write_atomically_with};
 
-/// Text typed into a new text box that isn't added to the page yet.
+/// Text typed into a text box that the page doesn't have yet: a new box with something in it, or
+/// an existing box whose text differs from the page's (emptied too, which Save deletes it for).
 fn new_text_typed(v: &crate::DocView) -> bool {
-    v.content.draft.as_ref().is_some_and(|d| d.index.is_none() && !d.text.trim().is_empty())
+    v.content.draft.as_ref().is_some_and(|d| if d.index.is_none() { !d.text.trim().is_empty() } else { d.has_unapplied_typing() })
 }
 
 /// Clear an unfinished page-anchored drawing or composer when a page edit shifts or removes `page`.
@@ -1488,6 +1489,31 @@ mod revert_draft_tests {
         app.views[0].content.draft = Some(draft("Typed"));
         assert!(!app.session.get(app.views[0].id).unwrap().dirty);
         assert!(app.has_unsaved_work(0));
+    }
+
+    /// Retyping a text box the page already has is unsaved work too, and so is emptying it (Save
+    /// deletes the box then); reopening it with its own text is not.
+    #[test]
+    fn retyping_an_existing_text_box_counts_as_unsaved_typing() {
+        use crate::content_ui::TextDraft;
+        let mut app = app();
+        let style = pdfcraft_engine::AddedText { rect: [72.0, 72.0, 272.0, 92.0], text: "Reviewed".into(), ..Default::default() };
+        let draft = |text: &str| TextDraft {
+            page: 0,
+            index: Some(0),
+            rect: style.rect,
+            text: text.into(),
+            style: style.clone(),
+            focus: true,
+            selection: None,
+            typing_from: None,
+        };
+        app.views[0].content.draft = Some(draft("Reviewed"));
+        assert!(!app.has_unsaved_typing(0), "opened, not changed");
+        app.views[0].content.draft = Some(draft("Reviewed twice"));
+        assert!(app.has_unsaved_typing(0));
+        app.views[0].content.draft = Some(draft(""));
+        assert!(app.has_unsaved_typing(0), "emptied: Save deletes the box");
     }
 
     /// Close ▸ Save, and Quit ▸ Save, write the text typed into a new text box before the tab

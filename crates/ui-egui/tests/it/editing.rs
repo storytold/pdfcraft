@@ -579,6 +579,52 @@ fn the_save_button_is_greyed_out_until_there_is_something_to_save() {
     let _ = std::fs::remove_file(out);
 }
 
+/// Retyping a text box the page already has is work Save commits, so the button is available
+/// while the box holds different text.
+#[test]
+fn retyping_an_existing_text_box_keeps_save_available() {
+    let out = temp_path("retyped-text-save.pdf");
+    std::fs::write(&out, fixture(2)).unwrap();
+    let path = out.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe({
+        let path = path.clone();
+        move |_| {
+            let mut app = PdfCraftApp::new();
+            app.set_option("language", "en").unwrap();
+            app.open_bytes("retyped-text-save.pdf", Some(path), fixture(2)).unwrap();
+            app
+        }
+    });
+    h.ctx.set_os(egui::os::OperatingSystem::Windows);
+    h.run_steps(4);
+    let disabled = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Button, "Save (Ctrl+S)").accesskit_node().is_disabled();
+    let style = pdfcraft_engine::AddedText { rect: [40.0, 195.0, 240.0, 210.0], text: "Reviewed".into(), ..Default::default() };
+    assert!(h.state_mut().apply_edit(pdfcraft_engine::Edit::AddText { page: 0, text: style.clone() }));
+    h.state_mut().save_override = Some(path);
+    h.get_by_role_and_label(Role::Button, "Save (Ctrl+S)").click();
+    h.run_steps(3);
+    assert!(!dirty(&h));
+    assert!(disabled(&h), "saved: nothing left to save");
+
+    let draft = |text: &str| pdfcraft_ui_egui::TextDraft {
+        page: 0,
+        index: Some(0),
+        rect: style.rect,
+        text: text.into(),
+        style: style.clone(),
+        focus: false,
+        selection: None,
+        typing_from: None,
+    };
+    h.state_mut().views[0].content.draft = Some(draft("Reviewed"));
+    h.run_steps(2);
+    assert!(disabled(&h), "the box is open with the text the page has");
+    h.state_mut().views[0].content.draft = Some(draft("Reviewed twice"));
+    h.run_steps(2);
+    assert!(!disabled(&h), "the retyped text is saved with the document");
+    let _ = std::fs::remove_file(out);
+}
+
 /// CodeRabbit on #5336: typing held by the other pane of a split view of the same document is
 /// what Save commits, so the button stays available while that pane holds it.
 #[test]
