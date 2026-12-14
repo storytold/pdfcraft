@@ -21,7 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use pdfcraft_content::{Matrix, Op, serialize_ops};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
-use super::{EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects, valid_rect};
+use super::{
+    EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects, object_inventory, valid_rect,
+};
 use crate::EditError;
 use crate::ungroup::{CATEGORIES, DEFAULT_SPACES, MAX_FORM_BYTES, Ungrouped, page_blend_space, resource_operand, ungroup_ops};
 
@@ -238,6 +240,8 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     }
     let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
     crate::check_on_top(doc, &p)?;
+    // Whether the page's graphics are listed now; a paste must not push them out of the inventory.
+    let listed = object_inventory(doc, page).is_ok_and(|inventory| !inventory.graphics_omitted);
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xobjects = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     let name = (1..=xobjects.len().saturating_add(1))
@@ -282,8 +286,12 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     }
     work.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(merged)))?;
     crate::place_tagged(&mut work, &p, "Pasted", serialize_ops(&ops), false)?;
-    // Keep the page's objects selectable together, as a move does.
-    editable_objects(&work, page)?;
+    // Keep the page's objects selectable together, as a move does: a paste that would leave the
+    // page's graphics out of the inventory is refused.
+    let after = object_inventory(&work, page)?;
+    if listed && after.graphics_omitted {
+        return Err(EditError::Invalid("after this paste the page's graphics could no longer be listed as objects".into()));
+    }
     *doc = work;
     Ok(())
 }

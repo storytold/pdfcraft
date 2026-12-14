@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Document, SaveOptions, write_incremental};
 
+use crate::object_inventory;
+
 use super::*;
 
 /// A document of `objs` (object 1 the catalog), numbered in order.
@@ -225,4 +227,34 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     assert_eq!(ops.iter().filter(|o| o.is("BT")).count(), ops.iter().filter(|o| o.is("ET")).count());
     let mut work = stray.clone();
     paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
+}
+
+/// A page of `n` small graphics under a first page with one to copy.
+fn crowded(n: usize) -> Document {
+    two_pages("q 10 10 5 5 re f Q", &"q 100 100 1 1 re f Q ".repeat(n))
+}
+
+/// A paste that would push the page's graphics out of the inventory is refused, as a move is; one
+/// that stays within the limit, or onto a page that already omits them, is not.
+#[test]
+fn a_paste_that_would_leave_the_graphics_unlisted_is_refused() {
+    let bytes = |doc: &Document| pdfcraft_cos::write_full(doc, &SaveOptions::default()).unwrap();
+    let mut doc = crowded(10_000);
+    assert!(!object_inventory(&doc, 1).unwrap().graphics_omitted);
+    let copy = copy_objects(&doc, 0, &[target(&doc, 0, |o| o.target.kind == ObjectKind::Graphic)]).unwrap();
+    let before = bytes(&doc);
+    assert!(paste_objects(&mut doc, 1, &copy, [0.0, 0.0]).is_err());
+    assert_eq!(bytes(&doc), before, "a refused paste changes nothing");
+
+    let mut doc = crowded(9_999);
+    let listed = object_inventory(&doc, 1).unwrap();
+    assert!(!listed.graphics_omitted);
+    paste_objects(&mut doc, 1, &copy, [0.0, 0.0]).unwrap();
+    let pasted = object_inventory(&doc, 1).unwrap();
+    assert!(!pasted.graphics_omitted);
+    assert_eq!(pasted.objects.len(), listed.objects.len() + 1);
+
+    let mut doc = crowded(12_000);
+    assert!(object_inventory(&doc, 1).unwrap().graphics_omitted);
+    paste_objects(&mut doc, 1, &copy, [0.0, 0.0]).unwrap();
 }
