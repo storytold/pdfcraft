@@ -278,7 +278,7 @@ impl crate::Document {
                             rect: visible_rect(b.rect),
                             size: b.size * unit,
                             bold,
-                            // Or as reading tells it: by the font's flags, or letters its matrix leans.
+                            // Or as reading tells it: by the face's name or italic angle, or letters its matrix leans.
                             italic: b.italic || italic,
                             color: b.color,
                             rotation: b.rotation - f64::from(info.rotation),

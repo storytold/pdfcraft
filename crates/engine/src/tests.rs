@@ -7912,6 +7912,26 @@ fn exporting_office_files_keeps_letters_the_matrix_leans_italic() {
     assert!(html.contains("<em>Leaning words</em>") && !html.contains("<em>Upright"), "{html}");
 }
 
+/// An upright face whose descriptor sets only the Italic flag (a THSarabunPSK subset with
+/// `/Flags 96` and `/ItalicAngle 0`) exports upright; a non-zero italic angle exports italic.
+#[test]
+fn exporting_office_files_takes_italic_from_the_angle_not_the_flag_alone() {
+    let font = |flags: u32, angle: i32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /THSarabunPSK /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /THSarabunPSK /Flags {flags} /ItalicAngle {angle} >> >>"
+        )
+    };
+    let pdf = one_line_page(
+        &format!("/Font << /F1 {} /F2 {} >>", font(96, 0), font(32, -12)),
+        "BT /F1 12 Tf 72 200 Td (Flagged words) Tj ET BT /F2 12 Tf 72 150 Td (Angled words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("flagged.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Flagged words"), italic("Angled words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+}
+
 #[test]
 fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     use pdfcraft_cos::{Document as CosDocument, ObjRef, Object, SaveOptions, write_full};

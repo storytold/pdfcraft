@@ -57,6 +57,9 @@ pub struct Metrics {
     /// font name and, when present, `/FontDescriptor` flags/weight/angle.
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font name or a non-zero `/ItalicAngle` only: the descriptor's Italic flag
+    /// alone doesn't count, since exporters set it on upright faces.
+    pub slanted: bool,
     /// Whether this font draws Indic text in visual order (pre-base vowel signs before their
     /// consonant): a known legacy Indic font whose Unicode mapping is Indic. See [`legacy_indic_font`].
     pub visual_order: bool,
@@ -900,6 +903,7 @@ impl Metrics {
             subset: false,
             bold: false,
             italic: false,
+            slanted: false,
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
@@ -928,6 +932,7 @@ impl Metrics {
         let (bold, italic) = style_from_name(&base);
         m.bold |= bold;
         m.italic |= italic;
+        m.slanted |= italic;
         m.base_font = base;
         if m.composite && m.subset {
             m.outlined_cids = cids_with_outlines(doc, font, &mut reads);
@@ -1065,6 +1070,7 @@ impl Metrics {
             let angle = d.get(b"ItalicAngle").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             let weight = d.get(b"FontWeight").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             m.italic |= flags & 64 != 0 || angle.abs() > 0.1;
+            m.slanted |= angle.abs() > 0.1;
             m.bold |= flags & 262_144 != 0 || weight >= 600.0;
             // Type 3 descriptors may omit these metrics; the glyph-space FontBBox still applies.
             let ascent = d.get(b"Ascent").and_then(|v| doc.resolve(v).as_f64());

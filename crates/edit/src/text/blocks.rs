@@ -418,11 +418,12 @@ pub struct ReadingBlocks {
 /// truncated result.
 pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBlocks, EditError> {
     let (mut lines, truncated) = reading_lines(doc, page)?;
-    // A reader sees letters the matrix leans as italic: that is how word processors draw italic in
-    // a face that has none, and the font's name and flags say nothing of it. Editing reads them as
-    // the upright face they are.
-    for line in lines.iter_mut().filter(|l| leans_right(l.origin.tm, l.origin.ctm)) {
-        line.italic = true;
+    // A reader sees italic in a face whose name or italic angle says so, and in letters the matrix
+    // leans: that is how word processors draw italic in a face that has none. The descriptor's
+    // Italic flag alone doesn't count, since exporters set it on upright faces. Editing reads the
+    // face it draws with.
+    for line in &mut lines {
+        line.italic = line.slanted || leans_right(line.origin.tm, line.origin.ctm);
     }
     Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
 }
