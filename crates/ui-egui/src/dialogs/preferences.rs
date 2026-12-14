@@ -3,7 +3,6 @@
 use std::sync::{Arc, Mutex};
 
 use craft::behavior::DockSide;
-use craft::host::target::DesktopKind;
 use craft::theme::color::{Rgba, Srgba};
 use craft::theme::selection::MotionChoice;
 use craft::theme::variant::Tone;
@@ -17,7 +16,6 @@ use craft::ui::patterns::preferences::{
     RowKind, RowSpec,
 };
 use craft::ui::runtime::env::Label;
-use craft::ui::runtime::windows::WindowHost;
 use craft::ui::text::TextField;
 use craft::window::policy::TitleBarPref;
 use egui::Ui;
@@ -742,10 +740,9 @@ impl Prefs<'_> {
             RowSpec::new("general.recent", tl!("Recent files to keep"), RowKind::int(d.recent_limit as i64, 0..=crate::RECENT_FILES_MAX as i64))
                 .help(tl!("Lowering this forgets the oldest files. At 0 there is no list.")),
         );
-        let linux_gnome = cfg!(target_os = "linux") && WindowHost::of(self.ctx).desktop().is_some_and(|desktop| desktop.kind == DesktopKind::Gnome);
         rows.push(
             RowSpec::new("general.title_bar", tl!("Use system title bar"), RowKind::Bool(d.system_title_bar))
-                .help(if linux_gnome {
+                .help(if cfg!(target_os = "linux") {
                     tl!(
                         "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
                     )
