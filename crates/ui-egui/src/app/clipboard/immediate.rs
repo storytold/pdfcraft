@@ -71,10 +71,8 @@ impl Plugin for ImmediatePaste {
 
         // Match egui-winit's non-Wayland priority and keep Craft's size limits.
         let clipboard = self.clipboard.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(text) = clipboard.read_text().ok().flatten() {
-            if !text.is_empty() {
-                input.events.push(Event::Paste(text.replace("\r\n", "\n")));
-            }
+        if let Some(text) = clipboard.read_text().ok().flatten().filter(|text| !text.is_empty()) {
+            input.events.push(Event::Paste(text.replace("\r\n", "\n")));
         } else if let Some(image) = clipboard.read_image().ok().flatten().as_ref().and_then(super::color_image) {
             input.events.push(Event::PasteImage(Arc::new(image)));
         }
@@ -85,6 +83,28 @@ impl Plugin for ImmediatePaste {
 mod tests {
     use super::*;
     use craft::platform::clipboard::MemoryClipboard;
+
+    #[test]
+    fn empty_alternate_text_does_not_hide_a_pasted_image_or_duplicate_native_paste() {
+        use craft::platform::clipboard::{ClipboardImage, Flavor};
+
+        let ctx = Context::default();
+        let viewport = ViewportId::from_hash_of("image recipient");
+        let mut clipboard = Clipboard::new(MemoryClipboard::default());
+        let image = ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 255] };
+        let written = clipboard.write(&[Flavor::text(""), Flavor::rgba8(&image)]).unwrap();
+        assert!(matches!(written, craft::platform::clipboard::Written::Written));
+        let mut bridge = ImmediatePaste { pending: Some(viewport), clipboard: Mutex::new(clipboard) };
+        let mut child = RawInput { viewport_id: viewport, focused: true, ..Default::default() };
+        bridge.input_hook(&ctx, &mut child);
+        assert!(matches!(child.events.as_slice(), [Event::PasteImage(image)] if image.size == [2, 1]));
+        bridge.pending = Some(viewport);
+        bridge.input_hook(&ctx, &mut child);
+        assert_eq!(child.events.len(), 1);
+        child.events.clear();
+        bridge.input_hook(&ctx, &mut child);
+        assert!(child.events.is_empty());
+    }
 
     #[test]
     fn immediate_menu_paste_is_delivered_once_to_the_focused_child() {

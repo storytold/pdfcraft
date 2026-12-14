@@ -6,7 +6,7 @@
 
 use crate::PdfCraftApp;
 
-/// Frames in a row that may panic before the guard lets the panic end the app, as it did before.
+/// Consecutive failed frames before a detached window switches to recovery or the root exits.
 /// By then every unsaved document has been snapshotted, so the next start offers to recover it.
 const MAX_PANICKING_FRAMES: u32 = 3;
 
@@ -14,7 +14,7 @@ impl PdfCraftApp {
     /// Before `logic`. While the window is hidden eframe runs `logic` without `ui`, so a
     /// `logic` that ran cleanly with no `ui` after it ends the run of panicking frames here.
     pub(crate) fn begin_logic(&mut self) {
-        if self.logic_without_ui && !self.frame_panicked {
+        if self.logic_without_ui && !self.frame_panicked && !self.recovering_window() {
             self.panicking_frames = 0;
         }
         self.frame_panicked = false;
@@ -28,9 +28,49 @@ impl PdfCraftApp {
 
     /// After `ui`: a frame whose logic and drawing both ran cleanly ends the run.
     pub(crate) fn end_ui(&mut self) {
-        if !self.frame_panicked {
+        if !self.frame_panicked && !self.recovering_window() {
             self.panicking_frames = 0;
         }
+    }
+
+    /// The host catches a detached window's panic so other windows can continue.
+    /// Retrying the broken frame indefinitely would prevent even a normal close.
+    pub(crate) fn recovering_window(&self) -> bool {
+        self.detached_document_window && self.panicking_frames >= MAX_PANICKING_FRAMES
+    }
+
+    /// Keep save prompts and their file pickers usable without drawing the failing document.
+    pub(crate) fn window_recovery_ui(&mut self, ui: &mut egui::Ui) {
+        use craft::ui::buttons::Button;
+        use craft::ui::contract::{Show as _, ShowContainer as _};
+        use craft::ui::display::Text;
+        use craft::ui::layout_components::Stack;
+
+        Stack::new().show(ui, |ui, _| {
+            let _ = Text::new(tl!("An internal error stopped this window. You can try again or close it.").to_owned()).show(ui);
+            if Button::new(tl!("Try again")).show(ui).clicked() {
+                self.panicking_frames = 0;
+                ui.ctx().request_repaint();
+            }
+            // The normal close guard will not discard an OCR reading, even when
+            // the document panel that usually hosts the review cannot be drawn.
+            if self.ocr_verify.open && self.views.iter().any(|view| self.ocr_verify.holds_reading_of(view.id)) {
+                if self.ocr_verify.can_reject() {
+                    if Button::new(tl!("Reject OCR results")).show(ui).clicked() && self.ocr_verify.reject() {
+                        self.ocr_verify.open = false;
+                        self.notify_tr("OCR results rejected.");
+                    }
+                } else if Button::new(tl!("Cancel OCR")).show(ui).clicked() {
+                    self.ocr_verify.cancel();
+                }
+            }
+            if Button::new(tl!("Close")).show(ui).clicked() {
+                self.window_close_requested = true;
+                ui.ctx().request_repaint();
+            }
+        });
+        crate::dialogs::show(self, ui);
+        crate::notices::show(self, ui);
     }
 
     /// Run one part of the frame (`logic` or `ui`) under the guard.
@@ -52,7 +92,7 @@ impl PdfCraftApp {
         if let Err(e) = pdfcraft_engine::guard(|| self.autosave_now()) {
             log::error!("snapshotting unsaved documents after a frame panic failed: {e}");
         }
-        if self.panicking_frames >= MAX_PANICKING_FRAMES {
+        if self.panicking_frames >= MAX_PANICKING_FRAMES && !self.detached_document_window {
             // Every frame panics: the window can't be used or even closed from the app. End it as
             // before this guard; the snapshots above are offered for recovery on the next start.
             std::panic::resume_unwind(Box::new(message.to_string()));
@@ -84,8 +124,23 @@ impl PdfCraftApp {
     /// close again. It runs `embed::logic` once, which also runs the windows' own logic.
     pub(crate) fn run_close_path(&mut self, ctx: &egui::Context) {
         if self.managed_windows {
-            if self.window_close_requested || ctx.input(|i| i.viewport().close_requested()) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let native_close = ctx.input(|i| i.viewport().close_requested());
+            if self.window_close_requested || native_close {
+                if native_close {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.has_unfinished_opens() {
+                    // A worker wake or a dialog answer will resume the close.
+                    // Repeatedly approving and revoking it would repaint forever.
+                    self.window_close_ready = false;
+                    self.window_close_requested = true;
+                    if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    return;
+                }
                 self.window_close_requested = false;
                 self.window_close_ready = pdfcraft_engine::guard(|| self.close_requested(ctx))
                     .is_ok_and(|decision| decision == craft::ui::shell::embed::CloseDecision::Close);

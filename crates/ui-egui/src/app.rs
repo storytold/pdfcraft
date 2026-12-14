@@ -354,7 +354,7 @@ impl PdfCraftApp {
             placed_signatures: Default::default(),
             managed_windows: false,
             detached_document_window: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_arch = "wasm32"))]
             document_windows_block: None,
             document_window_count: 1,
             open_document_window_count: 1,
@@ -885,6 +885,20 @@ impl eframe::App for PdfCraftApp {
 
 impl PdfCraftApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
+        if self.recovering_window() {
+            // Save As and work that can hold up closing still need their completions.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.poll_pending_opens(ctx);
+                self.poll_pending_destinations();
+            }
+            self.process_picks(ctx);
+            self.poll_print();
+            self.poll_export();
+            self.poll_document_jobs(ctx);
+            self.resume_open_commands(ctx);
+            return;
+        }
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
         // Files the operating system asked to open reach the intake before this frame opens it.
@@ -960,6 +974,14 @@ impl PdfCraftApp {
         self.process_pending_edits(ctx);
         self.poll_export();
         self.auto_ocr_scanned_page(ctx);
+        self.poll_document_jobs(ctx);
+        self.reopen_returned_rename(ctx);
+        self.settle_presign(ctx);
+        self.resume_open_commands(ctx);
+        self.sync_titles(ctx);
+    }
+
+    fn poll_document_jobs(&mut self, ctx: &egui::Context) {
         self.poll_ocr(ctx);
         self.poll_optimize();
         self.poll_scan_clean();
@@ -974,13 +996,13 @@ impl PdfCraftApp {
         if self.ocr_verify.awaiting_models.is_some() {
             workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll_models);
         }
-        self.reopen_returned_rename(ctx);
-        self.settle_presign(ctx);
-        self.resume_open_commands(ctx);
-        self.sync_titles(ctx);
     }
 
     fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
+        if self.recovering_window() {
+            self.window_recovery_ui(ui);
+            return;
+        }
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();

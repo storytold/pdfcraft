@@ -843,7 +843,9 @@ fn app_creator<'a>(
         {
             let host = pdfcraft_ui_egui::tab_windows::NativeWindows::new(app);
             #[cfg(target_os = "linux")]
-            let host = host.require_native_windows(&cc.egui_ctx);
+            let host = host.require_linux_windows(&cc.egui_ctx);
+            #[cfg(target_os = "windows")]
+            let host = host.require_native_windows().with_restore_check(window_frame::restored_document);
             Ok(Box::new(host))
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]

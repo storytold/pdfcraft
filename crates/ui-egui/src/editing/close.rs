@@ -148,6 +148,11 @@ impl PdfCraftApp {
         self.ocr_review_index().is_some() || !self.dirty_documents().is_empty()
     }
 
+    /// A shared PDF can be clean while just one view has an uncommitted draft.
+    fn document_has_unsaved_work(&self, id: DocId) -> bool {
+        self.views.iter().enumerate().any(|(index, view)| view.id == id && self.has_unsaved_work(index))
+    }
+
     fn quit_discard_approved(&self, id: DocId) -> bool {
         self.deferred_window_quit.as_ref().is_some_and(|discards| {
             self.session
@@ -323,7 +328,13 @@ impl PdfCraftApp {
     /// means meanwhile, is answered as discarded: there is nothing to ask.
     fn ask_close(&mut self, ctx: &egui::Context, doc: DocId) {
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
-        let asks = self.asking_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
+        // Quit answers cover the entire document. A clean active twin must
+        // never supply an implicit Don't Save for a draft in the other pane.
+        let asks = if scope == CloseScope::Quit {
+            self.document_has_unsaved_work(doc)
+        } else {
+            self.asking_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i))
+        };
         if !asks {
             self.answer_close(ctx, CloseAnswer::DontSave, false);
             return;
@@ -416,12 +427,16 @@ impl PdfCraftApp {
         if self.hold_close_for_ocr_review(index) {
             return true;
         }
-        if self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit)
-            && let Some(discards) = &mut self.deferred_window_quit
-            && let Some(document) = self.session.get(doc)
-        {
-            discards.retain(|(id, _)| *id != doc);
-            discards.push((doc, document.bytes.clone()));
+        if self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) && self.deferred_window_quit.is_some() {
+            // An automatic skip for a document saved meanwhile is not permission
+            // to discard work that might arrive before the last window closes.
+            if self.document_has_unsaved_work(doc)
+                && let Some(discards) = &mut self.deferred_window_quit
+                && let Some(document) = self.session.get(doc)
+            {
+                discards.retain(|(id, _)| *id != doc);
+                discards.push((doc, document.bytes.clone()));
+            }
         } else {
             self.close_tab(index);
         }

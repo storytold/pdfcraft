@@ -201,7 +201,7 @@ type Queue<K, R> = craft::host::queue::JobQueue<K, R>;
 struct PendingOpen {
     token: u64,
     name: String,
-    from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
+    from_attachment: Option<state::PendingAttachment>,
     path: Option<String>,
     stamp: Option<craft::platform::watch::FileStamp>,
     activate: bool,
@@ -734,8 +734,8 @@ pub struct PdfCraftApp {
     /// A native host keeps the shared engine alive while document windows come and go.
     pub(crate) managed_windows: bool,
     pub(crate) detached_document_window: bool,
-    /// Why the Linux host cannot offer tab detachment in this window.
-    #[cfg(target_os = "linux")]
+    /// Why the native host cannot offer tab detachment in this window.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) document_windows_block: Option<tab_windows::DocumentWindowsBlock>,
     pub(crate) document_window_count: usize,
     /// Currently open windows; the hidden event-loop window still reserves detach capacity.

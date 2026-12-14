@@ -57,8 +57,8 @@ impl PendingWindowPaths {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum WindowOpenTarget {
     Document(pdfcraft_engine::DocId),
-    Attachment { doc: pdfcraft_engine::DocId, identity: pdfcraft_engine::AttachmentIdentity },
-    Pending { path: String },
+    Attachment { doc: pdfcraft_engine::DocId, identity: pdfcraft_engine::AttachmentIdentity, initial: bool },
+    Pending { path: String, remote: bool },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,7 +73,7 @@ pub(crate) struct WindowOpenRequest {
     pub activate: bool,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub(crate) enum DocumentWindowsBlock {
     Wayland,
@@ -83,7 +83,7 @@ pub(crate) enum DocumentWindowsBlock {
 
 impl PdfCraftApp {
     pub(crate) fn document_windows_refusal(&self) -> Option<&'static str> {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             match self.document_windows_block? {
                 DocumentWindowsBlock::Wayland => Some(tl!("Moving tabs to new windows is not available on Wayland")),
@@ -91,10 +91,15 @@ impl PdfCraftApp {
                 DocumentWindowsBlock::NoNativeViewport => Some(tl!("This window cannot open another native document window")),
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_arch = "wasm32")]
         {
             None
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn has_unfinished_opens(&self) -> bool {
+        !self.pending_opens.is_empty() || !self.window_open_requests.is_empty() || !self.open_commands.is_empty() || self.password_prompt.is_some()
     }
 
     /// Whether this view can move without leaving a dialog or background edit behind.
@@ -164,15 +169,14 @@ mod native {
         next: u64,
         root_hidden: bool,
         hidden_close_paint_pending: bool,
+        restored_document: Option<fn(&str) -> bool>,
+        require_native: bool,
+        restoring_fullscreen: bool,
         command_window: Option<u64>,
         /// The last observed OS focus transition, independent of queued frame commands.
         focus_window: Option<u64>,
         focus_event_seen: bool,
         closing_settings: Option<crate::settings::PdfCraftSettings>,
-        #[cfg(target_os = "linux")]
-        restoring_root: bool,
-        #[cfg(target_os = "linux")]
-        require_native: bool,
         quitting: bool,
         quit_window: Option<u64>,
     }
@@ -181,10 +185,26 @@ mod native {
         key: u64,
         app: PdfCraftApp,
         initial_rect: Option<Rect>,
+        initial_origin_px: Option<egui::Pos2>,
         focus_requested: bool,
         viewport: Option<ViewportId>,
         #[cfg(target_os = "linux")]
         clipboard_ready: bool,
+    }
+
+    /// Convert a physical desktop origin to the receiving viewport's points,
+    /// not to the source viewport's points.
+    fn window_origin_points(origin_px: egui::Pos2, native_scale: f32, zoom: f32) -> Option<egui::Pos2> {
+        let scale = native_scale * zoom;
+        (scale.is_finite() && scale > 0.0).then(|| origin_px / scale)
+    }
+
+    /// Keep a detached window inside the destination monitor's usable desktop area.
+    fn clamp_window_origin(origin: egui::Pos2, size: Vec2, monitor: &craft::behavior::Monitor, zoom: f32) -> egui::Pos2 {
+        let (position, bounds) = monitor.work_px.unwrap_or((monitor.pos_px, monitor.size_px));
+        let min = egui::pos2(position[0] as f32, position[1] as f32);
+        let max = (min + egui::vec2(bounds[0] as f32, bounds[1] as f32) - size * (monitor.scale * zoom)).max(min);
+        egui::pos2(origin.x.clamp(min.x, max.x), origin.y.clamp(min.y, max.y))
     }
 
     /// Only the active pass holds the engine and its monitoring services. Restore them even
@@ -223,14 +243,13 @@ mod native {
                 next: 0,
                 root_hidden: false,
                 hidden_close_paint_pending: false,
+                restored_document: None,
+                require_native: false,
+                restoring_fullscreen: false,
                 command_window: None,
                 focus_window: None,
                 focus_event_seen: false,
                 closing_settings: None,
-                #[cfg(target_os = "linux")]
-                restoring_root: false,
-                #[cfg(target_os = "linux")]
-                require_native: false,
                 quitting: false,
                 quit_window: None,
             };
@@ -240,11 +259,10 @@ mod native {
 
         /// Require actual OS viewports instead of the framework's embedded fallback.
         /// The Linux desktop host opts in; modeled hosts may still render embedded windows.
-        #[cfg(target_os = "linux")]
-        pub fn require_native_windows(mut self, ctx: &egui::Context) -> Self {
-            self.require_native = true;
-            self.update_native_window_availability(ctx);
-            self
+        pub fn require_linux_windows(self, ctx: &egui::Context) -> Self {
+            let mut host = self.require_native_windows();
+            host.native_windows_ready(ctx);
+            host
         }
 
         /// The original window, for a host that configures or drives it after construction.
@@ -252,9 +270,84 @@ mod native {
             &mut self.root
         }
 
+        /// The desktop must not turn a detached document into a layer in the root.
+        pub fn require_native_windows(mut self) -> Self {
+            self.require_native = true;
+            self
+        }
+
+        /// When the parent is minimized, a restored immediate viewport can still
+        /// report the previous frame's minimized state until it is drawn again.
+        pub fn with_restore_check(mut self, check: fn(&str) -> bool) -> Self {
+            self.restored_document = Some(check);
+            self
+        }
+
+        fn update_native_window_availability(&mut self, host: &WindowHost, fullscreen: bool) -> bool {
+            use super::DocumentWindowsBlock;
+            use craft::host::target::Backend;
+
+            let available = !fullscreen && host.opens_windows();
+            let block = if host.shell().backend == Backend::Wayland {
+                // A compositor may suspend the root callbacks that drive immediate viewports.
+                Some(DocumentWindowsBlock::Wayland)
+            } else if fullscreen {
+                Some(DocumentWindowsBlock::Fullscreen)
+            } else if !available {
+                Some(DocumentWindowsBlock::NoNativeViewport)
+            } else {
+                None
+            };
+            self.root.document_windows_block = block;
+            for window in &mut self.windows {
+                window.app.document_windows_block = block;
+            }
+            available
+        }
+
+        fn native_windows_ready(&mut self, ctx: &egui::Context) -> bool {
+            if !self.require_native {
+                return true;
+            }
+            let host = WindowHost::of(ctx);
+            let fullscreen = self.root.screen_mode.is_full_screen()
+                || ctx.input(|input| input.raw.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.fullscreen == Some(true)))
+                || host.shell().window.state == craft::host::target::WindowState::Fullscreen;
+            let available = self.update_native_window_availability(&host, fullscreen);
+            if available {
+                self.restoring_fullscreen = false;
+            } else if (fullscreen || !host.positions_reported()) && !self.windows.is_empty() && !self.restoring_fullscreen {
+                self.restoring_fullscreen = true;
+                self.root.set_screen_mode(craft::ui::shell::ScreenMode::Standard);
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Fullscreen(false));
+                #[cfg(target_os = "linux")]
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Maximized(false));
+                self.root.notify_tr("The main window was restored to keep the other document windows separate");
+            }
+            available
+        }
+
+        fn keep_unmounted_window_positions(&mut self, ctx: &egui::Context) {
+            let zoom = ctx.zoom_factor();
+            for window in &mut self.windows {
+                let Some(viewport) = window.viewport.take() else { continue };
+                ctx.input(|input| {
+                    let Some(info) = input.raw.viewports.get(&viewport) else { return };
+                    // A minimized HWND can report its off-screen parking rectangle.
+                    if info.minimized == Some(true) {
+                        return;
+                    }
+                    let (Some(outer), Some(inner), Some(scale)) = (info.outer_rect, info.inner_rect, info.native_pixels_per_point) else { return };
+                    if window.initial_origin_px.is_none() {
+                        window.initial_rect = Some(Rect::from_min_size(outer.min, inner.size()));
+                        window.initial_origin_px = Some(outer.min * (scale * zoom));
+                    }
+                });
+            }
+        }
+
         fn collect(&mut self, ctx: &egui::Context) {
-            #[cfg(target_os = "linux")]
-            self.update_native_window_availability(ctx);
+            let _ = self.native_windows_ready(ctx);
             let mut arrivals = Vec::new();
             // Reserve the original window's slot while hidden: a later file-open can reveal
             // it without exceeding the same limit used when admitting a detach command.
@@ -289,7 +382,7 @@ mod native {
             for (app, position, viewport) in arrivals {
                 self.next = self.next.saturating_add(1);
                 let size = Vec2::new(1100.0, 760.0);
-                let initial_rect = WindowHost::of(ctx)
+                let placement = WindowHost::of(ctx)
                     .positions_reported()
                     .then(|| {
                         let (inner, native_scale) = ctx.input(|input| {
@@ -299,21 +392,24 @@ mod native {
                         });
                         let position = position.or_else(|| inner.map(|rect| rect.min + Vec2::splat(32.0)))?;
                         let monitors = WindowHost::of(ctx).monitors();
-                        let scale = native_scale.map_or_else(|| ctx.pixels_per_point(), |native| native * ctx.zoom_factor());
-                        let pointer_px = Rect::from_min_size(position * scale, Vec2::splat(1.0));
-                        let size = craft::behavior::placement::monitor_of(&monitors, pointer_px).map_or(size, |monitor| {
-                            craft::behavior::placement::capped(size, monitor, Vec2::ZERO, Vec2::from(crate::MIN_WINDOW_SIZE))
-                        });
-                        let rect = Rect::from_min_size(position, size);
-                        // The framework keeps a cascade on the monitor's work area, including
-                        // a drop near the taskbar or on a screen to the left of the primary one.
-                        Some(DocumentWindow::cascade_in(rect, size, &monitors, scale, 0.0))
+                        let zoom = ctx.zoom_factor();
+                        let source_scale = native_scale.map_or_else(|| ctx.pixels_per_point(), |native| native * zoom);
+                        let pointer_px = Rect::from_min_size(position * source_scale, Vec2::splat(1.0));
+                        let (size, origin_px) =
+                            craft::behavior::placement::monitor_of(&monitors, pointer_px).map_or((size, pointer_px.min), |monitor| {
+                                let min = Vec2::from(crate::MIN_WINDOW_SIZE);
+                                let size = craft::behavior::placement::capped(size * zoom, monitor, Vec2::ZERO, min * zoom) / zoom;
+                                (size, clamp_window_origin(pointer_px.min, size, monitor, zoom))
+                            });
+                        let origin = window_origin_points(origin_px, source_scale, 1.0)?;
+                        Some((Rect::from_min_size(origin, size), origin_px))
                     })
                     .flatten();
                 self.windows.push(Window {
                     key: self.next,
                     app,
-                    initial_rect,
+                    initial_rect: placement.map(|(rect, _)| rect),
+                    initial_origin_px: placement.filter(|_| self.require_native).map(|(_, origin)| origin),
                     focus_requested: false,
                     viewport: None,
                     #[cfg(target_os = "linux")]
@@ -394,7 +490,9 @@ mod native {
 
         fn reveal_root(&mut self, ctx: &egui::Context) {
             let ready = !self.root.views.is_empty()
+                || self.root.combine_showing()
                 || self.root.password_prompt.is_some()
+                || (self.root.has_unfinished_opens() && self.root.open_commands_blocked())
                 || (self.windows.is_empty() && !self.root.posted_notices.is_empty());
             if !self.root_hidden || !ready {
                 return;
@@ -407,6 +505,7 @@ mod native {
             }
             self.update_window_count();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
@@ -482,51 +581,6 @@ mod native {
             if next.is_some() {
                 ctx.request_repaint();
             }
-        }
-
-        #[cfg(target_os = "linux")]
-        fn update_native_window_availability(&mut self, ctx: &egui::Context) {
-            use super::DocumentWindowsBlock;
-            use craft::host::target::{Backend, WindowState};
-
-            let host = WindowHost::of(ctx);
-            let shell = host.shell();
-            let block = if !self.require_native {
-                None
-            } else if shell.backend == Backend::Wayland {
-                // Immediate viewports depend on root-window frame callbacks, which a
-                // Wayland compositor may suspend while the root is hidden or covered.
-                Some(DocumentWindowsBlock::Wayland)
-            } else if shell.window.state == WindowState::Fullscreen {
-                Some(DocumentWindowsBlock::Fullscreen)
-            } else if !host.opens_windows() {
-                Some(DocumentWindowsBlock::NoNativeViewport)
-            } else {
-                None
-            };
-            self.root.document_windows_block = block;
-            for window in &mut self.windows {
-                window.app.document_windows_block = block;
-            }
-        }
-
-        /// A full-screen root (or maximized Wayland root) would make DocumentWindow
-        /// embed every child. Restore it and wait for confirmation instead.
-        #[cfg(target_os = "linux")]
-        fn prepare_native_windows(&mut self, ctx: &egui::Context) -> bool {
-            let host = WindowHost::of(ctx);
-            let restoring = self.require_native && !host.opens_windows() && !self.windows.is_empty();
-            if restoring {
-                self.root.set_screen_mode(craft::ui::shell::ScreenMode::Standard);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-                if !self.restoring_root {
-                    self.root.notify_tr("The main window was restored to keep the other document windows separate");
-                }
-                ctx.request_repaint();
-            }
-            self.restoring_root = restoring;
-            !restoring
         }
 
         /// Wayland cannot hide the event-loop window. Keep a remaining document in that
@@ -615,14 +669,13 @@ mod native {
                     ctx.send_viewport_cmd_to(viewport, command);
                 }
             }
-            self.sync_pending_paths();
             let mut requests: Vec<_> = std::mem::take(&mut self.root.window_open_requests).into_iter().map(|request| (0, request)).collect();
             for (index, window) in self.windows.iter_mut().enumerate() {
                 requests.extend(std::mem::take(&mut window.app.window_open_requests).into_iter().map(|request| (index + 1, request)));
             }
             requests.sort_by_key(|(_, request)| request.order);
             for (source, mut request) in requests {
-                if let super::WindowOpenTarget::Attachment { doc, identity } = &request.target
+                if let super::WindowOpenTarget::Attachment { doc, identity, .. } = &request.target
                     && let Some(id) = std::iter::once(&self.root)
                         .chain(self.windows.iter().map(|window| &window.app))
                         .flat_map(|app| &app.views)
@@ -634,7 +687,7 @@ mod native {
                 {
                     request.target = super::WindowOpenTarget::Document(id);
                 }
-                if let super::WindowOpenTarget::Pending { path } = &request.target
+                if let super::WindowOpenTarget::Pending { path, .. } = &request.target
                     && let Some(doc) =
                         self.root.session.docs().iter().find(|doc| doc.path.as_deref().is_some_and(|open| crate::app::same_file(open, path)))
                 {
@@ -643,7 +696,7 @@ mod native {
                 let owner = std::iter::once(&self.root).chain(self.windows.iter().map(|window| &window.app)).position(|app| match &request.target {
                     super::WindowOpenTarget::Document(doc) => app.views.iter().any(|view| view.id == *doc),
                     super::WindowOpenTarget::Attachment { .. } => false,
-                    super::WindowOpenTarget::Pending { path } => {
+                    super::WindowOpenTarget::Pending { path, .. } => {
                         app.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|open| crate::app::same_file(open, path)))
                             || app
                                 .password_prompt
@@ -676,18 +729,15 @@ mod native {
                 }
                 ctx.request_repaint();
             }
+            // Routing may have restarted an open whose original owner went away.
+            // Publish those jobs before the next window can request the same file.
+            self.sync_pending_paths();
         }
 
         fn recheck_closes(&mut self, ctx: &egui::Context) {
             fn recheck(app: &mut PdfCraftApp, ctx: &egui::Context, request_again: bool) {
                 // The UI can commit work after logic approved the close in this frame.
-                if app.window_close_ready
-                    && (app.unapproved_close_work()
-                        || !app.pending_opens.is_empty()
-                        || !app.window_open_requests.is_empty()
-                        || !app.open_commands.is_empty()
-                        || app.password_prompt.is_some())
-                {
+                if app.window_close_ready && (app.unapproved_close_work() || app.has_unfinished_opens()) {
                     app.window_close_ready = false;
                     app.window_close_requested = request_again;
                     ctx.request_repaint();
@@ -752,6 +802,10 @@ mod native {
                     for index in (0..self.root.views.len()).rev() {
                         self.root.close_tab(index);
                     }
+                    // Closing just the original window ends its own save decision.
+                    // Do not carry its document list into a later application quit.
+                    self.root.cancel_deferred_quit(ctx);
+                    self.root.close_combine_tab(ctx);
                     self.root_hidden = true;
                     self.update_window_count();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -759,6 +813,7 @@ mod native {
             } else if self.root_hidden
                 && self.windows.is_empty()
                 && self.root.views.is_empty()
+                && !self.root.combine_showing()
                 && self.root.pending_opens.is_empty()
                 && self.root.window_open_requests.is_empty()
                 && self.root.password_prompt.is_none()
@@ -785,7 +840,7 @@ mod native {
 
         fn combined_settings(&mut self) -> crate::settings::PdfCraftSettings {
             let mut snapshot = self.root.settings_snapshot();
-            let mut session = self.root.session_to_save();
+            let mut session = if self.root_hidden { Default::default() } else { self.root.session_to_save() };
             // Live views take priority over remembered records, including a stale
             // record for a document that moved to another window.
             let mut last_views: Vec<crate::persist::last_view::LastView> = Vec::new();
@@ -846,7 +901,7 @@ mod native {
             let active = self.active.and_then(|i| self.views.get(i)).map(|view| view.view_key());
             let mut child = Self::new(ctx);
             child.clipboard_copy_generation.clone_from(&self.clipboard_copy_generation);
-            child.apply_settings(&self.settings_snapshot());
+            child.initialize_window_preferences(self);
             child.window_title = self.session.get(id).map_or_else(|| "PdfCraft".to_owned(), |doc| format!("{} — PdfCraft", doc.name));
             child.page_title.clone_from(&child.window_title);
             child.recovered.clear();
@@ -926,6 +981,18 @@ mod native {
                 }
             }
             if input.viewport_id == ViewportId::ROOT {
+                // A late OS close belongs to the window we already hid. Consume it before
+                // logic can defer it onto an incoming open. Leave the final process exit intact.
+                if self.root_hidden
+                    && self.root.managed_windows
+                    && let Some(root) = input.viewports.get_mut(&ViewportId::ROOT)
+                {
+                    root.events.retain(|event| !matches!(event, egui::ViewportEvent::Close));
+                }
+                if self.require_native {
+                    let fullscreen = input.viewports.get(&ViewportId::ROOT).is_some_and(|info| info.fullscreen == Some(true));
+                    self.update_native_window_availability(&WindowHost::of(ctx), fullscreen || self.root.screen_mode.is_full_screen());
+                }
                 // Output belongs to the preceding frame, even if OS focus moved meanwhile.
                 self.drain_frame_output(ctx);
                 // Viewport snapshots can lag a focus event by several passes. Use them
@@ -974,8 +1041,7 @@ mod native {
         }
 
         fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-            #[cfg(target_os = "linux")]
-            self.update_native_window_availability(ctx);
+            let _ = self.native_windows_ready(ctx);
             self.advance_application_quit(ctx);
             self.update_quit_response(ctx);
             self.root.logic(ctx, frame);
@@ -997,13 +1063,13 @@ mod native {
             // close-ready window drain its jobs and finish closing. Otherwise
             // leave the commit to UI, which may still receive input this pass.
             let mut child_unmounted = false;
-            if root_obscured
+            let all_obscured = root_obscured
                 && ctx.input(|input| {
                     self.windows.iter().all(|window| {
                         window.viewport.and_then(|viewport| input.raw.viewports.get(&viewport)).is_some_and(|info| info.visible() == Some(false))
                     })
-                })
-            {
+                });
+            if all_obscured {
                 let mut close_ready = self.root.window_close_ready;
                 let mut completed_notices = Vec::new();
                 for window in self.windows.iter_mut().filter(|window| window.app.window_close_ready) {
@@ -1024,12 +1090,23 @@ mod native {
                     child_unmounted = self.windows.len() < before;
                 }
             }
+            // A native restore wakes the event loop, but eframe checks a cached
+            // minimized flag before it runs an immediate child's next UI pass.
+            let restored = all_obscured
+                && self.restored_document.is_some_and(|check| {
+                    self.windows.iter().any(|window| {
+                        ctx.input(|input| {
+                            window.viewport.and_then(|id| input.raw.viewports.get(&id)).is_some_and(|info| info.minimized == Some(true))
+                        }) && check(&window.app.window_title)
+                    })
+                });
             // Visible descendants already drive the parent UI. A hidden host needs
             // one UI pass for pending child actions or to remove unmounted viewports.
             if root_obscured
                 && self.root.managed_windows
                 && !self.hidden_close_paint_pending
                 && (child_unmounted
+                    || restored
                     || self.windows.iter().any(|window| {
                         window.app.window_close_requested
                             || window.focus_requested
@@ -1046,8 +1123,6 @@ mod native {
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
             let ctx = ui.ctx().clone();
             self.hidden_close_paint_pending = false;
-            #[cfg(target_os = "linux")]
-            let native_windows_ready = self.prepare_native_windows(&ctx);
             // Input-stage commands belong to the owner selected before this pass. Hold
             // them until its UI has had a chance to refuse field typing for a key command.
             let input_owner = self.command_window;
@@ -1057,34 +1132,44 @@ mod native {
                 let earlier = if input_owner.is_none() { input_output.take() } else { None };
                 self.root.finish_window_output(&ctx, earlier);
             }
-            let mut root_settings = shared_settings(&self.root);
+            let require_native = self.require_native;
+            let show_native_windows = self.native_windows_ready(&ctx);
+            if !show_native_windows {
+                self.keep_unmounted_window_positions(&ctx);
+            }
             for window in &mut self.windows {
-                // Until the compositor confirms the restored root, do not let the
-                // framework replace a native document window with an embedded layer.
-                #[cfg(target_os = "linux")]
-                if !native_windows_ready {
+                if !show_native_windows {
                     continue;
                 }
-                let mut settings = root_settings.clone();
+                window.app.sync_window_preferences(&self.root);
+                let colors = self.root.reading_colors;
                 let title = window.app.window_title.clone();
                 let focus = std::mem::take(&mut window.focus_requested);
                 let mut viewport = window.viewport;
                 let mut gained_focus = false;
                 #[cfg(target_os = "linux")]
                 let mut clipboard_ready = window.clipboard_ready;
-                with_shared(&mut self.root, &mut window.app, |app| {
-                    if shared_settings(app) != settings {
-                        apply_shared_settings(app, &settings);
+                let initial_rect = window.initial_rect.take();
+                let mut child_scale = None;
+                let completed = with_shared(&mut self.root, &mut window.app, |app| {
+                    if app.reading_colors != colors {
+                        app.set_reading_colors(colors);
                     }
                     let mut document = DocumentWindow::new(title).id(egui::Id::unique(("pdfcraft-document-window", window.key))).overlay(|overlay| {
                         overlay.size_limits(craft::ui::contract::overlay::SizeLimits::at_least(Vec2::from(crate::MIN_WINDOW_SIZE)))
                     });
-                    if let Some(rect) = window.initial_rect.take() {
+                    if let Some(rect) = initial_rect {
                         document = document.first_placed(rect);
                     }
                     let shown = document.show(ui, |ui, _| {
                         let ctx = ui.ctx().clone();
+                        if require_native && ctx.viewport_id() == ViewportId::ROOT {
+                            return;
+                        }
                         viewport = Some(ctx.viewport_id());
+                        if ctx.viewport_id() != ViewportId::ROOT {
+                            child_scale = ctx.input(|input| input.viewport().native_pixels_per_point);
+                        }
                         PdfCraftApp::mark_document_viewport(&ctx);
                         #[cfg(target_os = "windows")]
                         if let Some(guard) = app.detached_window_frame {
@@ -1125,9 +1210,18 @@ mod native {
                         app.window_close_requested = true;
                         ctx.request_repaint();
                     }
-                    settings = shared_settings(app);
                 });
                 window.viewport = viewport;
+                if initial_rect.is_some() && window.initial_origin_px.is_some() {
+                    // The provisional placement creates the window. Wait one pass for
+                    // the created viewport's own scale to correct its desktop origin.
+                    ctx.request_repaint();
+                } else if let (Some(viewport), Some(origin_px), Some(scale)) = (viewport, window.initial_origin_px, child_scale)
+                    && let Some(origin) = window_origin_points(origin_px, scale, ctx.zoom_factor())
+                {
+                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::OuterPosition(origin));
+                    window.initial_origin_px = None;
+                }
                 if gained_focus {
                     self.focus_window = Some(window.key);
                     self.focus_event_seen = true;
@@ -1137,9 +1231,11 @@ mod native {
                 {
                     window.clipboard_ready = clipboard_ready;
                 }
-                if settings != root_settings {
-                    apply_shared_settings(&mut self.root, &settings);
-                    root_settings = settings;
+                if completed {
+                    self.root.sync_window_preferences(&window.app);
+                    if window.app.reading_colors != colors {
+                        self.root.set_reading_colors(window.app.reading_colors);
+                    }
                 }
             }
             if let Some(output) = input_output {
@@ -1175,32 +1271,13 @@ mod native {
         }
     }
 
-    fn apply_shared_settings(app: &mut PdfCraftApp, settings: &crate::settings::PdfCraftSettings) {
-        let redact = app.redact_prefs.clone();
-        let fill_border = (app.fill_text_border, app.fill_text_border_color, app.fill_text_border_shape);
-        app.apply_settings(settings);
-        app.redact_prefs = redact;
-        (app.fill_text_border, app.fill_text_border_color, app.fill_text_border_shape) = fill_border;
-        app.set_reading_colors(app.reading_colors);
-    }
-
-    /// Preferences are shared; pane arrangements, view memories and reopen state belong to
-    /// their windows. Use the typed schema so newly added preferences are included as well.
-    fn shared_settings(app: &PdfCraftApp) -> crate::settings::PdfCraftSettings {
-        let mut settings = app.settings_snapshot();
-        settings.dock = Default::default();
-        settings.session = Default::default();
-        settings.layout.last_views = None;
-        settings.behavior.comments_panel_closed = None;
-        settings.behavior.right_panel_closed = None;
-        settings
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
         use egui::{Event, Key, Modifiers, PointerButton, Pos2};
         use egui_kittest::{Harness, kittest::Queryable};
+
+        mod lifecycle;
 
         #[test]
         fn a_background_export_only_holds_its_own_window_close() {
@@ -1362,6 +1439,11 @@ mod native {
                     host.recheck_closes(&ctx);
                     assert!(!host.root.window_close_ready, "the password question must remain available");
                     assert!(host.root.password_prompt.is_some());
+                    let mut input = egui::RawInput::default();
+                    input.viewports.get_mut(&ViewportId::ROOT).unwrap().minimized = Some(true);
+                    let result = ctx.run_logic(&input, |ctx| host.root.run_close_path(ctx));
+                    assert!(result.viewport_commands[&ViewportId::ROOT].contains(&egui::ViewportCommand::Minimized(false)));
+                    assert!(host.root.window_close_requested && !host.root.window_close_ready);
                 } else {
                     assert!(host.root.pending_opens.is_empty());
                     assert!(!host.root.views.is_empty(), "the accepted file finishes opening");
@@ -1516,6 +1598,48 @@ mod native {
         }
 
         #[test]
+        fn a_portfolio_focuses_an_already_open_initial_attachment_only_once() {
+            for (managed, detached) in [(false, false), (true, false), (true, true)] {
+                let ctx = egui::Context::default();
+                let mut host = NativeWindows::new(app());
+                host.root.managed_windows = managed;
+                let parent = host.root.views[0].id;
+                let bytes = host.root.session.get(parent).unwrap().saved_bytes().as_ref().clone();
+                let name = "initial.pdf".to_string();
+                host.root
+                    .session
+                    .apply(parent, pdfcraft_engine::Edit::AddAttachment { name: name.clone(), bytes, description: None, mime: None })
+                    .unwrap();
+                host.root.attachment_action(&ctx, parent, 0, true);
+                host.route_opens(&ctx);
+                let (index, child) = host.root.active_ids().unwrap();
+                assert_eq!(host.root.views[index].from_attachment.as_ref().unwrap().0, parent);
+                if detached {
+                    assert!(host.root.request_detach_tab(host.root.views[index].view_key(), None));
+                    host.collect(&ctx);
+                    host.windows[0].focus_requested = false;
+                }
+
+                host.root.active = Some(0);
+                host.root.portfolio_initial = Some((parent, name));
+                host.root.present_portfolios(&ctx);
+                host.route_opens(&ctx);
+                if detached {
+                    assert!(host.windows[0].focus_requested);
+                    host.windows[0].focus_requested = false;
+                } else {
+                    assert_eq!(host.root.active_ids().unwrap().1, child);
+                }
+
+                host.root.active = Some(0);
+                host.root.present_portfolios(&ctx);
+                host.route_opens(&ctx);
+                assert_eq!(host.root.active_ids().unwrap().1, parent);
+                assert!(!host.windows.iter().any(|window| window.focus_requested));
+            }
+        }
+
+        #[test]
         fn reopening_a_detached_attachment_keeps_its_live_edits() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
@@ -1556,6 +1680,16 @@ mod native {
             assert!(host.windows[0].focus_requested);
             assert_eq!(host.windows[0].app.views[0].id, id);
             assert!(host.root.session.get(id).unwrap().dirty, "the owning document retains its edits");
+
+            host.windows[0].focus_requested = false;
+            let source = host.root.session.get(parent).unwrap().info.attachments[0].source.clone();
+            let destination = pdfcraft_render::RemoteDestination::Page { page: 1, view: pdfcraft_render::DestView::Top };
+            host.root.open_embedded_link(&ctx, parent, source, destination);
+            host.route_opens(&ctx);
+            assert!(host.windows[0].focus_requested, "GoToE raises the same detached window");
+            assert_eq!(host.windows[0].app.views[0].current(), 1);
+            assert_eq!(host.root.session.docs().len(), count);
+            assert!(host.root.session.get(id).unwrap().dirty);
         }
 
         #[test]
@@ -2254,7 +2388,7 @@ mod native {
             assert_eq!(host.closing_settings.as_ref().unwrap().session.last_session, snapshot);
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         fn native_context(backend: craft::host::target::Backend, state: craft::host::target::WindowState) -> egui::Context {
             let ctx = egui::Context::default();
             let mut shell = craft::host::target::ShellInfo::default().backend(backend);
@@ -2265,14 +2399,14 @@ mod native {
             ctx
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         #[test]
         fn wayland_refuses_detachment_without_moving_the_tab() {
             use craft::host::target::{Backend, WindowState};
             let ctx = native_context(Backend::Wayland, WindowState::Normal);
             // Even before the first frame, command and drag entry points must both
             // refuse a move that would depend on the Wayland root repainting.
-            let mut host = NativeWindows::new(app()).require_native_windows(&ctx);
+            let mut host = NativeWindows::new(app()).require_linux_windows(&ctx);
             let key = host.root.views[0].view_key();
             assert!(!host.root.request_detach_tab(key, Some(egui::pos2(1500.0, 1000.0))));
             assert!(host.root.command(&ctx, "file.detach_tab").unwrap_err().contains("Wayland"));
@@ -2281,12 +2415,12 @@ mod native {
             assert!(host.root.tab_with_key(key).is_some());
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         #[test]
         fn x11_refuses_a_move_queued_before_the_root_entered_fullscreen() {
             use craft::host::target::{Backend, WindowState};
             let ctx = native_context(Backend::X11, WindowState::Normal);
-            let mut host = NativeWindows::new(app()).require_native_windows(&ctx);
+            let mut host = NativeWindows::new(app()).require_linux_windows(&ctx);
             let key = host.root.views[0].view_key();
             assert!(host.root.request_detach_tab(key, None));
             let fullscreen = native_context(Backend::X11, WindowState::Fullscreen);
@@ -2297,12 +2431,12 @@ mod native {
             assert!(host.root.command(&fullscreen, "file.detach_tab").unwrap_err().contains("full screen"));
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         #[test]
         fn x11_command_detach_places_the_new_window_near_its_source_viewport() {
             use craft::host::target::{Backend, WindowState};
             let ctx = native_context(Backend::X11, WindowState::Normal);
-            let mut host = NativeWindows::new(app()).require_native_windows(&ctx);
+            let mut host = NativeWindows::new(app()).require_linux_windows(&ctx);
             let key = host.root.views[0].view_key();
             assert!(host.root.request_detach_tab(key, None));
             host.collect(&ctx);
@@ -2325,12 +2459,12 @@ mod native {
             ctx.end_pass().textures_delta.clear();
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         #[test]
         fn a_linux_host_that_requires_native_windows_refuses_an_embedded_integration() {
             let ctx = egui::Context::default();
             PdfCraftApp::install_runtime(&ctx);
-            let mut host = NativeWindows::new(app()).require_native_windows(&ctx);
+            let mut host = NativeWindows::new(app()).require_linux_windows(&ctx);
             let key = host.root.views[0].view_key();
             assert!(!host.root.request_detach_tab(key, None));
             assert!(host.root.tab_with_key(key).is_some());
@@ -2354,7 +2488,7 @@ mod native {
                 // still exercises the modeled native fallback on either backend.
                 host.require_native = true;
                 let covering = native_context(backend, state);
-                let output = covering.run_logic(&egui::RawInput::default(), |ctx| assert!(!host.prepare_native_windows(ctx)));
+                let output = covering.run_logic(&egui::RawInput::default(), |ctx| assert!(!host.native_windows_ready(ctx)));
                 assert!(
                     output.viewport_commands[&ViewportId::ROOT].iter().any(|command| { matches!(command, egui::ViewportCommand::Fullscreen(false)) })
                 );
@@ -2364,7 +2498,7 @@ mod native {
                 assert!(host.root.session.get(id).unwrap().dirty);
                 assert!(host.windows[0].app.tab_with_key(key).is_some());
                 assert!(!host.windows[0].app.window_close_requested, "restoring the root does not close the child");
-                assert!(host.prepare_native_windows(&ctx), "native mounts resume once the root reports its restored state");
+                assert!(host.native_windows_ready(&ctx), "native mounts resume once the root reports its restored state");
             }
         }
 
@@ -3330,6 +3464,50 @@ mod native {
         }
 
         #[test]
+        fn fullscreen_refuses_a_queued_detach_instead_of_moving_the_tab_to_a_layer() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app()).require_native_windows();
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.root.toggle_full_screen_with_menu_bar();
+            assert!(!host.native_windows_ready(&ctx));
+            host.collect(&ctx);
+
+            assert!(host.windows.is_empty());
+            assert!(host.root.tab_with_key(key).is_some());
+            assert!(!host.root.request_detach_tab(key, None));
+        }
+
+        #[test]
+        fn existing_detached_tabs_stay_in_the_host_during_fullscreen_restore() {
+            let ctx = egui::Context::default();
+            let mut host = NativeWindows::new(app());
+            let key = host.root.views[0].view_key();
+            assert!(host.root.request_detach_tab(key, None));
+            host.collect(&ctx);
+            let mut host = host.require_native_windows();
+            host.root.toggle_full_screen_with_menu_bar();
+
+            assert!(!host.native_windows_ready(&ctx));
+            assert!(!host.root.screen_mode.is_full_screen());
+            assert_eq!(host.windows.len(), 1);
+            assert!(host.windows[0].app.tab_with_key(key).is_some());
+        }
+
+        #[test]
+        fn detached_origin_uses_the_new_window_scale_and_the_monitor_work_area() {
+            let monitor = craft::behavior::Monitor::new(craft::behavior::MonitorKey::new("left", [1920, 1080]), [-1920, 0], [1920, 1080], 1.5)
+                .with_work_px([-1920, 0], [1920, 1000]);
+            let origin = super::clamp_window_origin(egui::pos2(-20.0, 900.0), Vec2::new(800.0, 600.0), &monitor, 1.0);
+            assert_eq!(origin, egui::pos2(-1200.0, 100.0));
+            let zoom = 1.25;
+            let source = super::window_origin_points(origin, 1.5, zoom).unwrap();
+            let child = super::window_origin_points(origin, 1.0, zoom).unwrap();
+            assert_ne!(source, child);
+            assert_eq!(child * zoom, origin);
+        }
+
+        #[test]
         fn root_os_focus_wins_over_a_stale_child_focus_report() {
             use eframe::App as _;
             let ctx = egui::Context::default();
@@ -3467,6 +3645,121 @@ mod native {
             harness.key_press(Key::Enter);
             harness.run_steps(4);
             assert_eq!(harness.state().detach_request.map(|request| request.0), Some(key));
+        }
+
+        #[test]
+        fn window_preferences_share_stamp_bytes_and_keep_local_work() {
+            use std::sync::Arc;
+            let mut harness = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+                PdfCraftApp::install_runtime(&cc.egui_ctx);
+                NativeWindows::new(app())
+            });
+            let ctx = harness.ctx.clone();
+            let host = harness.state_mut();
+            let data = host.root.session.create_blank(200.0, 300.0, 1).unwrap();
+            host.root.custom_stamps.push(crate::stamps_ui::CustomStamp {
+                category: "Review".into(),
+                name: "First".into(),
+                file: "stamp.pdf".into(),
+                page: 0,
+                data: data.clone(),
+                line: None,
+            });
+            assert!(host.root.request_detach_tab(host.root.views[0].view_key(), None));
+            host.collect(&ctx);
+            let child = &mut host.windows[0].app;
+            assert!(Arc::ptr_eq(&child.custom_stamps[0].data, &data));
+            child.fill_text_border = 2.0;
+            child.last_session.active = Some("local.pdf".into());
+            host.root.custom_stamps[0].name = "Updated".into();
+            host.root.fill_text_default.width = 3.0;
+            host.root.show_page_edge_shadows = !host.root.show_page_edge_shadows;
+            harness.run_steps(3);
+            let host = harness.state();
+            let child = &host.windows[0].app;
+            assert_eq!(child.show_page_edge_shadows, host.root.show_page_edge_shadows);
+            assert_eq!(child.custom_stamps[0].name, "Updated");
+            assert!(Arc::ptr_eq(&child.custom_stamps[0].data, &data));
+            assert_eq!(child.fill_text_default, host.root.fill_text_default);
+            assert_eq!(child.fill_text_border, 2.0);
+            assert_eq!(child.last_session.active.as_deref(), Some("local.pdf"));
+        }
+
+        #[test]
+        fn window_preferences_propagate_in_both_directions_without_overwriting_local_drafts() {
+            let mut root = app();
+            let mut child = PdfCraftApp::for_unit_tests();
+            child.initialize_window_preferences(&root);
+            root.print_draft.range = "1-2".into();
+            root.ocr_draft.from = 2;
+            root.ocr_draft.output_folder = Some("old".into());
+            child.print_draft.grayscale = !root.print_draft.grayscale;
+            child.ocr_draft.deskew = !root.ocr_draft.deskew;
+            child.comment_prefs.author = "Reviewer".into();
+            child.reopen_last_session = !root.reopen_last_session;
+            child.recent.push(crate::RecentFile { name: "other.pdf".into(), path: "other.pdf".into(), pages: 1, size: 10 });
+            root.sync_window_preferences(&child);
+            assert_eq!(root.print_draft.range, "1-2");
+            assert_eq!(root.ocr_draft.from, 2);
+            assert!(root.ocr_draft.output_folder.is_none());
+            assert_eq!(root.settings_snapshot().print, child.settings_snapshot().print);
+            assert_eq!(root.settings_snapshot().behavior.ocr, child.settings_snapshot().behavior.ocr);
+            assert_eq!(root.reopen_last_session, child.reopen_last_session);
+            assert_eq!(root.comment_prefs.author, child.comment_prefs.author);
+            assert_eq!(root.settings_snapshot().recent, child.settings_snapshot().recent);
+            root.recent.clear();
+            root.signature = Some(craft::review::SavedSignature::Typed("Reviewer".into()));
+            child.sync_window_preferences(&root);
+            assert!(child.recent.is_empty());
+            assert_eq!(child.signature, root.signature);
+        }
+
+        #[test]
+        fn each_print_switch_alone_updates_the_other_window() {
+            let mut root = app();
+            let mut child = PdfCraftApp::for_unit_tests();
+            child.initialize_window_preferences(&root);
+            child.print_draft.range = "2-4".into();
+            let mut settings = serde_json::to_value(root.settings_snapshot()).unwrap();
+            let print = settings["print"].as_object().unwrap().clone();
+            for (key, value) in print {
+                if let serde_json::Value::Bool(on) = value {
+                    settings["print"][&key] = serde_json::Value::Bool(!on);
+                    root.apply_settings(&serde_json::from_value(settings.clone()).unwrap());
+                    assert_ne!(root.settings_snapshot().print, child.settings_snapshot().print, "{key}");
+                    child.sync_window_preferences(&root);
+                    assert_eq!(root.settings_snapshot().print, child.settings_snapshot().print, "{key}");
+                    assert_eq!(child.print_draft.range, "2-4");
+                }
+            }
+        }
+
+        #[test]
+        fn window_preferences_follow_saved_switches_except_local_panels() {
+            // Exercise every switch in the preference schema, including newly added ones.
+            let mut root = app();
+            let mut child = PdfCraftApp::for_unit_tests();
+            child.initialize_window_preferences(&root);
+            let mut changed = serde_json::to_value(root.settings_snapshot()).unwrap();
+            for section in ["layout", "behavior", "view", "print"] {
+                for value in changed[section].as_object_mut().unwrap().values_mut() {
+                    if let serde_json::Value::Bool(on) = value {
+                        *on = !*on;
+                    }
+                }
+            }
+            root.apply_settings(&serde_json::from_value(changed).unwrap());
+            child.sync_window_preferences(&root);
+            let mut expected = root.settings_snapshot();
+            let actual = child.settings_snapshot();
+            assert_ne!(expected.behavior.comments_panel_closed, actual.behavior.comments_panel_closed);
+            assert_ne!(expected.behavior.right_panel_closed, actual.behavior.right_panel_closed);
+            expected.behavior.comments_panel_closed = actual.behavior.comments_panel_closed;
+            expected.behavior.right_panel_closed = actual.behavior.right_panel_closed;
+            assert_eq!(expected.layout, actual.layout);
+            assert_eq!(expected.behavior, actual.behavior);
+            assert_eq!(expected.view, actual.view);
+            assert_eq!(expected.print, actual.print);
         }
     }
 }
