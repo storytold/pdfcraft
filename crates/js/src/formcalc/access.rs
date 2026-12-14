@@ -3,7 +3,7 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, parse_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, descendants_named, instance_pattern, instances,
     resolve_som,
 };
 
@@ -57,6 +57,23 @@ impl Interp<'_> {
 
     pub(super) fn node(&self, i: usize) -> Option<&HNode> {
         self.h.nodes.get(i).filter(|n| !n.gone)
+    }
+
+    /// The node whose instance manager a bare `_child` names: the nearest, from the current one
+    /// up, with a child called `child`, live or with every instance removed by a script (the
+    /// manager outlives its instances). So a nearer subform whose instances are all gone keeps
+    /// the name from a live one further out.
+    fn manager_scope(&self, child: &str) -> Option<usize> {
+        let mut at = Some(self.h.current);
+        // Each step goes to a parent, so at most one step per node.
+        for _ in 0..self.h.nodes.len() {
+            let i = at?;
+            if instance_pattern(self.h, i, child).is_some() {
+                return Some(i);
+            }
+            at = self.h.nodes.get(i).and_then(|n| n.parent);
+        }
+        None
     }
 
     // ── coercions
@@ -203,10 +220,9 @@ impl Interp<'_> {
             "xfa" => Val::Xfa,
             _ => {
                 if let Some(child) = name.strip_prefix('_') {
-                    // The instance manager of `child`, looked for like a name.
-                    let found = resolve_som(self.h, self.h.current, child);
-                    let Some(&first) = found.first() else { return Err(format!("unknown instance manager _{child}")) };
-                    let parent = self.node(first).and_then(|n| n.parent).ok_or_else(|| format!("unknown instance manager _{child}"))?;
+                    // The instance manager of `child`, looked for like a name, nearest first,
+                    // whether or not a script removed its instances.
+                    let parent = self.manager_scope(child).ok_or_else(|| format!("unknown instance manager _{child}"))?;
                     return Ok(Val::Im(parent, child.to_string()));
                 }
                 let found = resolve_som(self.h, self.h.current, name);
@@ -284,9 +300,10 @@ impl Interp<'_> {
             }),
             Val::Im(parent, child) => Ok(match name.to_ascii_lowercase().as_str() {
                 "count" => Val::Num(instances(self.h, parent, &child).len() as f64),
-                "min" => Val::Num(instances(self.h, parent, &child).first().and_then(|i| self.node(*i)).map_or(0.0, |n| n.occur_min as f64)),
+                // The pattern may be a removed instance, which still holds the limits.
+                "min" => Val::Num(instance_pattern(self.h, parent, &child).and_then(|i| self.h.nodes.get(i)).map_or(0.0, |n| n.occur_min as f64)),
                 "max" => Val::Num(
-                    instances(self.h, parent, &child).first().and_then(|i| self.node(*i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64),
+                    instance_pattern(self.h, parent, &child).and_then(|i| self.h.nodes.get(i)).and_then(|n| n.occur_max).map_or(-1.0, |m| m as f64),
                 ),
                 "classname" => Val::Str("instanceManager".into()),
                 _ => Val::Sink,
@@ -347,7 +364,7 @@ impl Interp<'_> {
             | "calculate" | "traversal" | "extras" | "desc" => Val::Sink,
             other => {
                 if let Some(child) = other.strip_prefix('_') {
-                    return Ok(if child_named(self.h, i, child).is_some() { Val::Im(i, child.to_string()) } else { Val::Null });
+                    return Ok(if instance_pattern(self.h, i, child).is_some() { Val::Im(i, child.to_string()) } else { Val::Null });
                 }
                 let found = instances(self.h, i, other);
                 match found.as_slice() {
