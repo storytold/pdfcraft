@@ -1,15 +1,19 @@
-//! The page's own room, kept in the browser (increment 1.35): a page without a desktop host holds
-//! the room's replica itself and persists it where the browser keeps files.
+//! The page's own room, kept in the browser (increments 1.35–1.36): a page without a desktop host
+//! holds the room's replica itself and persists it where the browser keeps files.
 //!
 //! The adapter already carries the pieces: `BridgeRoom` is one document's room over the page
 //! bridge, `PageReplica` is the window's edit path over it, and `Store` owns the base and the
 //! journal. What the page adds is durability — the page's claim to a room that outlives a reload.
-//! IndexedDB keeps one snapshot (the adapter's portable form) and this module is the seam:
+//! The browser store keeps one snapshot plus the journal lines after it, so an edit appends one
+//! record instead of rewriting the whole document (increment 1.36).
 //!
 //! - a first open (`?page-room=<id>` with `?file=<url>`) seeds the room from the fetched document;
-//! - every frame that changed the room hands the sink the next snapshot, which `store` writes;
-//! - a reload reads the snapshot back, opens the room from it with no seed, and the join answer
-//!   continues the same version and journal;
+//! - every frame that changed the room hands the sink what is due: a line per accepted change, and
+//!   a new snapshot every `COMPACT_EVERY` changes or after a commit;
+//! - a reload reads the snapshot and the lines back and opens the room from them with no seed, so
+//!   the version and the journal continue where the closed page left them — the reconnect path;
+//! - a second tab on the same `?page-room=` does not claim the write lease: it opens the same state
+//!   with `PageReplica::reader`, never appends and cannot overwrite the owner's store;
 //! - File › Save is the room's commit lock, published through the cabinet the page already has
 //!   from `?cabinet=` (increment 1.34's `fetch` sink) — the `.pdf` the cabinet receives is the
 //!   room's replica, not the window's build.
@@ -27,7 +31,7 @@ use pdfcraft_collab_adapter::{AdapterError, BridgeRoom, PageReplica, RoomLoop, S
 use std::rc::Rc;
 
 /// One page's room as the shell hands it to the window: the replica the app drives, the document
-/// it holds (the room's base plus journal), and the name both carry.
+/// it holds (the room's base plus journal) and the name both carry.
 pub struct PageRoom {
     pub replica: PageReplica<Box<dyn Cabinet>>,
     pub bytes: Vec<u8>,
@@ -36,7 +40,8 @@ pub struct PageRoom {
 
 /// Build the page's room from the state its shell kept and the cabinet that takes its commits.
 /// This is the whole assembly with no browser API in it: the caller supplies the store (restored
-/// from a snapshot or fresh), the seed a new room starts from, and the sink each snapshot goes to.
+/// from a snapshot plus its journal tail, or fresh), the seed a new room starts from, the sink
+/// each change goes to, and whether this tab may write.
 pub fn open(
     cabinet: Box<dyn Cabinet>,
     name: &str,
@@ -44,14 +49,20 @@ pub fn open(
     seed: Option<Seed>,
     actor: &str,
     sink: Box<dyn SnapshotSink>,
+    reader: bool,
 ) -> Result<PageRoom, AdapterError> {
+    // A room the shell read back already holds its state: the first pump must not write it again.
+    let restored = seed.is_none();
     let room = RoomLoop::open_with(cabinet, name, store, seed)?;
     let mut bridge = BridgeRoom::new(room);
     // The window opens the document the room stands at, journal tail included; `PageReplica`
     // reads the same bytes, so the window's copy and the room's start together.
     let bytes = bridge.base_bytes()?;
     bridge.set_snapshot_sink(sink);
-    let replica = PageReplica::new(bridge, name, actor)?;
+    if restored {
+        bridge.adopt_persisted();
+    }
+    let replica = if reader { PageReplica::reader(bridge, name, actor)? } else { PageReplica::new(bridge, name, actor)? };
     Ok(PageRoom { replica, bytes, name: name.to_owned() })
 }
 
@@ -65,10 +76,43 @@ impl Cabinet for NoCabinet {
     }
 }
 
+/// A reader's cabinet: the tab does not own the room, so a Save says why instead of racing the
+/// owner's commit with a second base.
+struct ReaderCabinet;
+
+impl Cabinet for ReaderCabinet {
+    fn commit(&mut self, _request: &CommitRequest) -> Result<Committed, CabinetError> {
+        Err(CabinetError::Forbidden)
+    }
+}
+
 /// Whether this page was opened with `?page-room=`; the shell checks before it awaits anything.
 #[cfg(target_arch = "wasm32")]
 pub fn requested() -> bool {
     query_param("page-room").is_some_and(|room| !room.trim().is_empty())
+}
+
+/// The browser's half of the room's durability: the adapter's compaction plan decides, this sink
+/// writes what it names. `store` replaces the snapshot and drops the lines it now contains,
+/// `append` adds one line.
+#[cfg(target_arch = "wasm32")]
+struct BrowserSink {
+    store: Rc<crate::store::BrowserStore>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SnapshotSink for BrowserSink {
+    fn store(&mut self, snapshot: &[u8]) {
+        self.store.save_snapshot(snapshot);
+    }
+
+    fn append(&mut self, version: u64, record: &[u8]) {
+        self.store.append(version, record);
+    }
+
+    fn incremental(&self) -> bool {
+        true
+    }
 }
 
 /// Load (or seed) the room from the browser store and hand it to the window. `None` when the page
@@ -76,34 +120,53 @@ pub fn requested() -> bool {
 /// in the console and stays the single-user editor.
 #[cfg(target_arch = "wasm32")]
 pub async fn open_from_window(wake: craft::host::Wake) -> Option<PageRoom> {
+    use crate::store::BrowserStore;
+
     let id = query_param("page-room").filter(|room| !room.trim().is_empty())?;
     let name = query_param("name").filter(|name| !name.trim().is_empty()).unwrap_or_else(|| format!("{id}.pdf"));
     let actor = query_param("author").filter(|author| !author.trim().is_empty()).unwrap_or_else(|| "page".to_owned());
     let cabinet = crate::cabinet::from_window(wake);
 
-    let browser = match crate::store::BrowserStore::open(&format!("pdfcraft-room-{id}")).await {
+    let browser = match BrowserStore::open(&format!("pdfcraft-room-{id}")).await {
         Ok(store) => Rc::new(store),
         Err(error) => {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's browser store did not open: {error}").into());
             return None;
         }
     };
-    let snapshot = browser.load().await.unwrap_or_else(|error| {
+    let stored = browser.load().await.unwrap_or_else(|error| {
         eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's browser store did not read: {error}").into());
-        None
+        crate::store::Stored { snapshot: None, tail: Vec::new() }
     });
-    let store = match snapshot {
-        Some(bytes) => match Store::from_snapshot(&bytes) {
+    let store = match stored.snapshot {
+        Some(bytes) => match Store::from_snapshot_with_tail(&bytes, &stored.tail) {
             Ok(store) => store,
             Err(error) => {
-                // A snapshot this build cannot read is not a room: start again from `?file=` and
+                // A store this build cannot read is not a room: start again from `?file=` and
                 // overwrite the value with the next frame's state.
                 eframe::web_sys::console::warn_1(&format!("PdfCraft: the stored room was not readable: {error}").into());
                 Store::in_memory()
             }
         },
-        None => Store::in_memory(),
+        None => {
+            if !stored.tail.is_empty() {
+                eframe::web_sys::console::warn_1(
+                    &format!("PdfCraft: the room's browser store holds {} journal lines without a snapshot; starting again", stored.tail.len())
+                        .into(),
+                );
+            }
+            Store::in_memory()
+        }
     };
+
+    // The write lease decides the tab's half: one tab owns the room and writes the snapshot and the
+    // lines, a second tab reads the same state and never overwrites it. A browser without the
+    // lease (the claim refused) also turns the tab into a reader, which is the safe side.
+    let writer = browser.claim().await.unwrap_or_else(|error| {
+        eframe::web_sys::console::warn_1(&format!("PdfCraft: the room's write lease was not claimed: {error}; this tab is a reader").into());
+        false
+    });
+
     let seed = if store.base().ok().flatten().is_none() {
         let Some(url) = query_param("file") else {
             eframe::web_sys::console::warn_1(
@@ -130,13 +193,16 @@ pub async fn open_from_window(wake: craft::host::Wake) -> Option<PageRoom> {
 
     // The room's own file id is what the cabinet names; the tab's name is the display default.
     let file = cabinet.as_ref().and_then(|cabinet| cabinet.file.clone()).unwrap_or_else(|| name.clone());
-    let cabinet: Box<dyn Cabinet> = cabinet.map_or_else(|| Box::new(NoCabinet) as Box<dyn Cabinet>, |cabinet| cabinet.cabinet);
-    let sink: Box<dyn SnapshotSink> = {
-        let browser = Rc::clone(&browser);
-        Box::new(move |snapshot: &[u8]| browser.save(snapshot))
-    };
-    match open(cabinet, &file, store, seed, &actor, sink) {
-        Ok(room) => Some(PageRoom { name, ..room }),
+    let cabinet: Box<dyn Cabinet> =
+        if writer { cabinet.map_or_else(|| Box::new(NoCabinet) as Box<dyn Cabinet>, |cabinet| cabinet.cabinet) } else { Box::new(ReaderCabinet) };
+    let sink: Box<dyn SnapshotSink> = if writer { Box::new(BrowserSink { store: Rc::clone(&browser) }) } else { Box::new(|_: &[u8]| {}) };
+    match open(cabinet, &file, store, seed, &actor, sink, !writer) {
+        Ok(room) => {
+            if !writer {
+                eframe::web_sys::console::warn_1(&format!("PdfCraft: ?page-room={id} is open in another tab; this tab is a reader").into());
+            }
+            Some(PageRoom { name, ..room })
+        }
         Err(error) => {
             eframe::web_sys::console::error_1(&format!("PdfCraft: the page's room did not open: {error}").into());
             None

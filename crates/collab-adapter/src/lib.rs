@@ -88,6 +88,7 @@ pub mod change;
 pub mod client;
 pub mod commit;
 pub mod control;
+pub mod durable;
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hosted;
@@ -113,6 +114,7 @@ pub use change::{ChangeClass, Mark, PdfChange, StyleOverride};
 pub use client::{ClientEvent, ClientTransport, JoinedChange, LinkStatus, PresenceValue, RoomClient};
 pub use commit::{Cabinet, CabinetError, CabinetLink, CommitRequest, Committed, RoomBase, SaveAnswer, SessionSave, sha256};
 pub use control::{Control, Pending};
+pub use durable::{COMPACT_EVERY, Persist, RoomPersistence};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::SocketHost;
 pub use host::{
