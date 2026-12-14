@@ -1182,6 +1182,23 @@ fn form_harness() -> Harness<'static, PdfCraftApp> {
 }
 
 #[test]
+fn form_fields_rail_marker_follows_the_active_document() {
+    let mut h = harness(&[]);
+    let marked = |h: &Harness<'static, PdfCraftApp>| {
+        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Form fields").rect();
+        h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill.a() > 0 && button.contains(c.center)))
+    };
+    assert!(!marked(&h), "no form fields on the first tab");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, FORM.to_vec()).unwrap();
+    h.run_steps(4);
+    assert!(marked(&h), "the form tab marks the closed Fields panel");
+    h.set_option("panel", "fields").unwrap();
+    h.run_steps(4);
+    assert!(!marked(&h), "the open panel already shows its content");
+}
+
+#[test]
 fn field_list_jumps_to_a_fields_page() {
     use egui_kittest::kittest::Queryable;
     let mut h = form_harness();
