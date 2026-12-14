@@ -7415,3 +7415,32 @@ Increment 1.42 closes the promise of 1.39's limit and the `accessibility-panel` 
 Tests: `presence::tests::a_peer_row_jumps_to_that_peers_page_by_click_and_keyboard` (pointer click and focused Enter answer page 2; the local row answers nothing) and `tests/it/presence.rs::a_peer_row_jumps_to_that_peers_page` (clicking Bob's row in the Comments panel moves the two-page fixture from page 0 to page 1). On the old code the integration case fails (`Every egui node should have a rect` — the row is not interactive). ui-egui `it` 1781/1781 (9 ignored, `--features collab`), lib presence 12/12, adapter 138/138, render 8/8; fmt and `metadata --locked` clean, clippy adapter/ui-egui `--all-targets --no-deps -D warnings`, wasm32 check/clippy `pdfcraft-web --features collab`, `xtask layers` 41 OK.
 
 Limits: the jump goes to the peer's page, not their caret's line; a peer without a published page resolves to 0. The row stays a `ListItem` with a click action, not a Button, so the list keeps its 1.8 shape. Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the next local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind reloads; a duplicated tab shares the lease token).
+
+## Drift `origin/main` `e9f9ede9f`..`9430ac981` merged (2026-12-14)
+
+`origin/main` moved 33 commits ahead of truth head `94fd24adb6` (18 files, +709/−53): M7
+line-neighbour semantics (`crates/automation`, `crates/edit/src/added`, `added_view_tests.rs`),
+restyle under `/UserUnit` and added-item views (#7248), the reworked image pass's own soft mask
+(#1812), PDF/A verify at 2b/3b for level A/U (M11, `crates/preflight`), view-history scroll/GoTo
+restore (#6904, `ui-egui/src/canvas/navigation.rs`), Print's Pages range (#7541) and
+`parity/acrobat-features.toml`; `git merge-tree` rc 0, only `canvas.rs` auto-merged, merged
+`--no-ff` as `109755870`. While gated `origin/main` moved to `8c98312de` (#9339/#9327: tied-edge
+paragraph grouping, `crates/edit/src/text_regions/grouping.rs` +114, `tests.rs` +29) and `9430ac981`
+(#9388: Reset side panels/toolbar, `ui-egui/src/panels/side_panels.rs`, `tests/it/ui.rs`; #9489:
+redact Movie `/A` is a play setting, `crates/redact/src/sanitize.rs`), merged as `33a952779` and
+`2a1511504`; both rc 0 with auto-merged `ui-egui/src/app.rs`/`lib.rs` (and `canvas.rs`), files
+taken verbatim. `.github` (fork base), pin `83724dbd` and `Cargo.lock` untouched; 0 behind.
+Upstream-ready `feat/collab-adapter-projection` carries one merge of `9430ac981` as `c44a44db2`,
+same tree.
+
+Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, umask 022): fmt and
+`metadata --locked` clean; on `109755870`: automation 69+534+2, edit 767 (1 ign)+107, optimize
+65+158, preflight 85+21, adapter 138/138, ui-egui `it` 1783/1783 (9 ignored, `--features collab`),
+clippy automation/edit/optimize/preflight/adapter and ui-egui `--features collab --all-targets
+--no-deps -D warnings`, wasm32 check/clippy `pdfcraft-web --features collab`; on `2a1511504`:
+edit 771 (1 ign)+107, redact 515 (1 ign)+58 (2 ign), adapter 138/138, ui-egui `it` 1786/1786 (9
+ignored), clippy edit/redact/adapter/ui-egui, wasm32 check/clippy, `xtask layers` 41 OK. Known
+host-env red: upstream `crates/render` clippy under stable 1.99.1 (not this merge).
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41.
