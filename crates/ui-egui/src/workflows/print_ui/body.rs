@@ -340,8 +340,9 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
         lbl(tl!("Pages to Print")),
         vec![
             radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
-            // Typed text, not a from-to range: it reads page labels ("iii", "1-4").
-            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))).enabled_when("which", "range"),
+            // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
+            // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
+            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
             choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
             check("reverse", lbl(tl!("Reverse pages")), d.reverse),
         ],
@@ -441,18 +442,26 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
     if managed {
         as_image = as_image.disabled();
     }
+    let dpi = choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string());
+    // Print colours as black prints pictures too, so the resolution is live while either is on.
+    let dpi = if d.black_only { dpi } else { dpi.enabled_when("as_image", true) };
     let mut params = vec![
         as_image,
-        choice("dpi", row_label(tl!("Resolution:")), dpi, &(d.dpi.round() as u32).to_string()).enabled_when("as_image", true),
+        dpi,
         note(
             "note.image",
             tl!(
                 "Use it when a printer skips text, shading or transparency. The print is no longer searchable text; with Print in grayscale, the pictures are grey."
             ),
         ),
+        check("black_only", lbl(tl!("Print colours as black")), d.black_only),
+        note(
+            "note.black_only",
+            tl!("Prints the pages as pure black and white pictures: everything that isn't white comes out solid black, with no grey screen."),
+        ),
     ];
     params.extend(colour_rows(d));
-    PrintSection::new(lbl(tl!("Advanced")), params).folded(d.as_image || managed)
+    PrintSection::new(lbl(tl!("Advanced")), params).folded(d.as_image || d.black_only || managed)
 }
 
 /// Color Handling: leave colour to the printer, or convert the pictures into an installed printer
@@ -529,6 +538,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("orientation", id_of(&ORIENTATION, d.orientation));
     f.set("content", id_of(&CONTENT, d.content));
     f.set("as_image", d.as_image || d.colour.is_some());
+    f.set("black_only", d.black_only);
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("colour", colour_id(d));
     let (intent, black_point) = d.colour.as_ref().map_or((Intent::RelativeColorimetric, true), |c| (c.intent, c.black_point));
@@ -722,6 +732,11 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(v) = f.bool("as_image")
     {
         d.as_image = v;
+    }
+    if on("black_only")
+        && let Some(v) = f.bool("black_only")
+    {
+        d.black_only = v;
     }
     colour_from_fields(d, f, &on);
     if on("dpi")

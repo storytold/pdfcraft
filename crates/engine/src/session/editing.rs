@@ -49,11 +49,22 @@ fn deletes_pages(edit: &Edit) -> bool {
 pub(crate) fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     let result = guard(|| run_edit(next, edit, cx))
         .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))));
+    let result = result.and_then(|()| drop_stale_measurement_entries(next, cx));
     let refusal = cx.js.as_mut().and_then(|runner| runner.refused.take());
     if refusal.is_some() || result.is_err() {
         discard_edit_callbacks(cx);
     }
     refusal.map_or(result, |reason| Err(EditError::Invalid(reason)))
+}
+
+/// After an edit, drop the measurement-group entries of annotations the edit took off the pages
+/// (deleted, redacted, or on a deleted page): an entry's live reference would keep the
+/// annotation's text and geometry in a full save. Fails the edit, leaving the document as it was,
+/// when the record can't be rewritten without a date.
+fn drop_stale_measurement_entries(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+    crate::measure::groups::prune(doc, || cx.meta())
+        .map(drop)
+        .map_err(|e| EditError::Invalid(format!("the measurement groups of a removed annotation couldn't be cleared: {e}")))
 }
 
 /// Discard callback effects if PDF commit fails after any code entered the retained realm.
@@ -678,6 +689,7 @@ impl Session {
                     | Edit::AddBackground { .. }
                     | Edit::AddPrinterMarks { .. }
                     | Edit::RemoveMarks { .. }
+                    | Edit::RemoveBates
             )
         });
         (touches_added, touches_marks)

@@ -73,6 +73,8 @@ pub struct PrintDraft {
     /// Print as image (Acrobat's Advanced Print Setup) at `dpi`.
     pub as_image: bool,
     pub dpi: f64,
+    /// Print colours as black: the pages go as pure black and white pictures at `dpi`.
+    pub black_only: bool,
     /// Color Handling: the profile the pictures are converted into, with the intent and black
     /// point compensation; `None` leaves colour to the printer. A profile prints as image without
     /// changing `as_image`, so going back to the printer restores the user's own choice.
@@ -160,6 +162,7 @@ impl Default for PrintDraft {
             orientation: Orientation::Auto,
             content: Content::DocumentAndMarkups,
             as_image: false,
+            black_only: false,
             dpi: 300.0,
             colour: None,
             colour_path: None,
@@ -531,10 +534,16 @@ impl PrintDraft {
         })
     }
 
-    /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, and
-    /// converted into the Color Handling profile when there is one (which always prints as image).
+    /// Print as image: pictures at the chosen resolution, grey when grayscale is asked for, black
+    /// and white when colours print as black, converted into the Color Handling profile when there
+    /// is one (colours as black and a profile both print as image by themselves).
     fn raster(&self) -> Option<print::Raster> {
-        (self.as_image || self.colour.is_some()).then(|| print::Raster { dpi: self.dpi, grayscale: self.grayscale, colour: self.colour.clone() })
+        (self.as_image || self.black_only || self.colour.is_some()).then(|| print::Raster {
+            dpi: self.dpi,
+            grayscale: self.grayscale,
+            black_only: self.black_only,
+            colour: self.colour.clone(),
+        })
     }
 
     /// Color Handling: print into the profile in the file at `path`, or leave colour to the
