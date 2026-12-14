@@ -141,7 +141,10 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     // reaches the app with what it holds, as ⌘V does. Organize pastes its own picked pages and Prepare Form its own
     // fields, at once, as `run_fired` sends them.
     let organize = app.active.and_then(|i| app.views.get(i)).is_some_and(|v| v.organize);
-    let reads_clipboard = !organize && !app.is_preparing();
+    // A managed host can lend this board to a different viewport. Let app
+    // commands read there without leaving a pending Craft paste to cancel.
+    // Focused text is still routed by the runtime before this app gate.
+    let reads_clipboard = !app.managed_windows && !organize && !app.is_preparing();
     let mut input = CommandInput::new().gate(CommandGate::new(gated, |gated, _| !*gated)).paste_reads_clipboard(reads_clipboard);
     if let Some(catalog) = shared_catalog(super::mac_shortcuts(ctx)) {
         input = input.catalog(catalog);

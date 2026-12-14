@@ -29,7 +29,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // Production's dialogs end with their buttons: no close x in the title row.
     craft::ui::dialog::set_close_button(ui.ctx(), false);
     let hidden = app.hidden_interface();
-    let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
+    let modes_visible = !hidden.mode_bar(app.has_native_menu());
     let window_ui = !hidden.window_ui;
     let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app).is_none();
     // The view controls in a bar above the document (#5240): the bar is its own row, so it never covers the page.

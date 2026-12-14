@@ -238,7 +238,7 @@ impl PdfCraftApp {
                 activate: true,
                 after_open: None,
                 recovered: Some(entry.clone()),
-                then: None,
+                then: Vec::new(),
                 priority: craft::host::queue::Priority::VISIBLE,
                 target_group: None,
             });

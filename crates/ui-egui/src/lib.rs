@@ -108,6 +108,7 @@ mod platform;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_dialog;
 mod state;
+pub mod tab_windows;
 mod tools;
 mod workflows;
 
@@ -200,12 +201,13 @@ type Queue<K, R> = craft::host::queue::JobQueue<K, R>;
 struct PendingOpen {
     token: u64,
     name: String,
+    from_attachment: Option<(DocId, pdfcraft_engine::AttachmentIdentity)>,
     path: Option<String>,
     stamp: Option<craft::platform::watch::FileStamp>,
     activate: bool,
     after_open: Option<pdfcraft_render::RemoteDestination>,
     recovered: Option<craft::platform::autosave::RecoveryEntry>,
-    then: Option<&'static str>,
+    then: Vec<state::OpenCommand>,
     display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// An answer taken from the queue and kept back for later (a password prompt waiting for an
     /// earlier file's password retry).
@@ -480,6 +482,9 @@ pub struct PdfCraftApp {
     /// integrated title bar). Called once per frame, before the frame's input is read.
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
+    /// Runs the host's Win32 frame guard for an immediate native document viewport.
+    #[cfg(target_os = "windows")]
+    pub detached_window_frame: Option<fn(&egui::Context, &str)>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
@@ -496,6 +501,8 @@ pub struct PdfCraftApp {
     /// Open documents' files, watched for changes on disk.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) watch: craft::platform::watch::FileWatch<DocId>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) watch_changes: Vec<craft::platform::watch::Changed<DocId>>,
     // PLAN: assumed Option<DocId>, the document whose changed file waits to be reloaded (pdf-shell-w14).
     /// A document whose changed file waits to be reloaded.
     #[cfg(not(target_arch = "wasm32"))]
@@ -559,8 +566,13 @@ pub struct PdfCraftApp {
     /// The progress card of each background job that shows one.
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
+    /// Commands requested while opening files, retained across dialogs and native pickers.
+    pub(crate) open_commands: std::collections::VecDeque<(DocId, state::OpenCommand)>,
+    pub(crate) running_open_commands: bool,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
     pub(crate) text_copies: Queue<DocId, String>,
+    pub(crate) clipboard_copy_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) text_copy_generation: u64,
     /// Reveal-in-file-manager calls, which can block on a slow mount; their failures are shown by `drain_reveals`.
     pub(crate) reveal_jobs: Queue<std::path::PathBuf, Result<(), String>>,
     pub unlock_prompt: Option<UnlockPrompt>,
@@ -718,6 +730,24 @@ pub struct PdfCraftApp {
     pub(crate) recovered: Vec<craft::platform::autosave::RecoveryEntry>,
     /// When each document is due for its next autosave.
     pub(crate) autosave: craft::platform::autosave::Autosave,
+    /// A native host keeps the shared engine alive while document windows come and go.
+    pub(crate) managed_windows: bool,
+    pub(crate) detached_document_window: bool,
+    /// False while the native host would embed a document instead of opening an OS window.
+    pub(crate) document_windows_available: bool,
+    pub(crate) document_window_count: usize,
+    /// Currently open document windows, excluding the hidden original event-loop host.
+    pub(crate) open_document_window_count: usize,
+    pub(crate) window_close_requested: bool,
+    pub(crate) window_close_ready: bool,
+    /// During an application-wide quit, individual save decisions must not close tabs.
+    /// Keep the working bytes for each approved discard so an edit invalidates it.
+    pub(crate) deferred_window_quit: Option<Vec<(pdfcraft_engine::DocId, std::sync::Arc<Vec<u8>>)>>,
+    pub(crate) detach_request: Option<(u64, Option<egui::Pos2>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_open_requests: Vec<tab_windows::WindowOpenRequest>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_open_paths: tab_windows::PendingWindowPaths,
     /// Recovered documents whose path came from a recovery sidecar and no save has confirmed
     /// yet: their first Save asks where, starting at that path, instead of writing it (#3923).
     recovered_paths: std::collections::HashSet<DocId>,
@@ -727,6 +757,8 @@ pub struct PdfCraftApp {
     pub(crate) attachment_zones: std::collections::HashMap<DocId, Vec<u8>>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
+    /// The process has a native menu, including while its driver is lent to another window.
+    pub(crate) native_menu_available: bool,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
     pub(crate) window_menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The window title last sent to the platform.

@@ -51,7 +51,7 @@ impl PdfCraftApp {
             activate: true,
             after_open: Some(destination),
             recovered: None,
-            then: None,
+            then: Vec::new(),
             priority: craft::host::queue::Priority::NEAR,
             target_group: None,
         });

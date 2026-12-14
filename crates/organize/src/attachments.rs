@@ -4,16 +4,43 @@
 //! A FileAttachment annotation (a paper clip on a page) is a comment and lives in the annot
 //! crate; this is the document level only.
 
-use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
 pub use pdfcraft_model::mime_for_name;
 
 use crate::OrganizeError;
-use crate::import::{name_tree_entries, set_attachments, set_attachments_exact};
+use crate::import::{name_tree_entries, set_attachments, set_attachments_exact, visit_name_tree_entries};
 
 /// The keys of the document-level attachments, in name-tree order.
 pub fn attachment_keys(doc: &Document) -> Vec<String> {
     entries(doc).into_iter().map(|(k, _)| PdfString::literal(k).to_text()).collect()
+}
+
+/// Map only the requested keys to indirect file specifications in the editable graph.
+pub fn attachment_spec_references(doc: &Document, mut keys: HashSet<&str>) -> HashMap<String, ObjRef> {
+    let mut references = HashMap::new();
+    if keys.is_empty() {
+        return references;
+    }
+    let Some(tree) = attachment_tree(doc) else { return references };
+    // Match the inspection's upper bound for name text; also charge for empty keys.
+    let mut budget = 16 << 20;
+    let _ = visit_name_tree_entries(doc, &tree, 0, &mut HashSet::new(), &mut |key, spec| {
+        let cost = key.bytes.len().max(1);
+        if cost <= budget {
+            budget -= cost;
+            if let Some(key) = keys.take(key.to_text().as_str())
+                && let Some(reference) = spec.as_ref()
+            {
+                references.insert(key.to_owned(), reference);
+            }
+        }
+        if keys.is_empty() || budget == 0 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    });
+    references
 }
 
 /// Attach `bytes` to the document under `name` (a file name; any folder part is dropped). The
@@ -72,15 +99,31 @@ pub fn add_attachment(
     Ok(key)
 }
 
+fn unique_attachment_index(entries: &[(Vec<u8>, Object)], key: &str) -> Result<usize, OrganizeError> {
+    let mut matches = entries.iter().enumerate().filter(|(_, (name, _))| PdfString::literal(name.clone()).to_text() == key);
+    let Some((index, _)) = matches.next() else {
+        return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
+    };
+    if matches.next().is_some() {
+        return Err(OrganizeError::Invalid(format!("multiple attachments have the same decoded name: {key}")));
+    }
+    Ok(index)
+}
+
+#[cfg(test)]
+#[test]
+fn distinct_byte_keys_that_decode_to_the_same_name_are_not_editable_by_name() {
+    let entries = vec![(b"file".to_vec(), Object::Null), (vec![0xfe, 0xff, 0, b'f', 0, b'i', 0, b'l', 0, b'e'], Object::Null)];
+    assert!(unique_attachment_index(&entries, "file").is_err());
+    assert_eq!(unique_attachment_index(&entries[..1], "file").unwrap(), 0);
+}
+
 /// Remove the document-level attachment whose name-tree key is `key`. The embedded stream is
 /// left for the writer's garbage collection, as with every other removal.
 pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeError> {
     let mut all = entries(doc);
-    let before = all.len();
-    all.retain(|(k, _)| PdfString::literal(k.clone()).to_text() != key);
-    if all.len() == before {
-        return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
-    }
+    let index = unique_attachment_index(&all, key)?;
+    all.remove(index);
     if all.is_empty() { clear_embedded_files(doc) } else { set_attachments(doc, all) }
 }
 
@@ -88,9 +131,8 @@ pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeEr
 /// specification or embedded stream.
 pub fn set_attachment_description(doc: &mut Document, key: &str, description: Option<&str>) -> Result<(), OrganizeError> {
     let mut all = entries(doc);
-    let Some((_, value)) = all.iter_mut().find(|(name, _)| PdfString::literal(name.clone()).to_text() == key) else {
-        return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
-    };
+    let index = unique_attachment_index(&all, key)?;
+    let value = &mut all[index].1;
     let description = description.map(str::trim).filter(|s| !s.is_empty()).map(PdfString::text).map(Object::String);
     match value {
         Object::Ref(reference) => {
@@ -117,17 +159,16 @@ pub fn set_attachment_description(doc: &mut Document, key: &str, description: Op
 
 /// The `/EmbeddedFiles` entries (key, file specification), in tree order.
 pub(crate) fn entries(doc: &Document) -> Vec<(Vec<u8>, Object)> {
-    let Some(tree) = doc
-        .root()
-        .and_then(|r| doc.get(r).as_dict().cloned())
-        .and_then(|c| c.get(b"Names").map(|n| doc.resolve(n)))
-        .and_then(|n| n.as_dict().and_then(|d| d.get(b"EmbeddedFiles").cloned()))
-    else {
-        return Vec::new();
-    };
+    let Some(tree) = attachment_tree(doc) else { return Vec::new() };
     let mut out = Vec::new();
-    name_tree_entries(doc, &tree, 0, &mut std::collections::HashSet::new(), &mut out);
+    name_tree_entries(doc, &tree, 0, &mut HashSet::new(), &mut out);
     out
+}
+
+fn attachment_tree(doc: &Document) -> Option<Object> {
+    let catalog = doc.get(doc.root()?);
+    let names = doc.resolve(catalog.as_dict()?.get(b"Names")?);
+    names.as_dict()?.get(b"EmbeddedFiles").cloned()
 }
 
 /// Drop `/EmbeddedFiles` from the catalog's `/Names` (and `/Names` itself when nothing is left).

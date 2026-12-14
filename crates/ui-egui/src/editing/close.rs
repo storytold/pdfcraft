@@ -14,6 +14,15 @@ fn close_root_window(ctx: &egui::Context) {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn close_current_window(&mut self, ctx: &egui::Context) {
+        if self.managed_windows {
+            self.window_close_requested = true;
+            ctx.request_repaint();
+        } else {
+            close_root_window(ctx);
+        }
+    }
+
     /// Close a tab, asking first if it has unsaved changes. A document under OCR review stays
     /// open until the review is accepted or rejected.
     pub fn request_close_tab(&mut self, ctx: &egui::Context, index: usize) {
@@ -127,11 +136,63 @@ impl PdfCraftApp {
     fn dirty_documents(&self) -> Vec<DocId> {
         let mut out = Vec::new();
         for (i, view) in self.views.iter().enumerate() {
-            if self.has_unsaved_work(i) && !out.contains(&view.id) {
+            if self.has_unsaved_work(i) && !self.quit_discard_approved(view.id) && !out.contains(&view.id) {
                 out.push(view.id);
             }
         }
         out
+    }
+
+    /// Work not yet covered by a staged application-wide quit decision.
+    pub(crate) fn unapproved_close_work(&self) -> bool {
+        self.ocr_review_index().is_some() || !self.dirty_documents().is_empty()
+    }
+
+    fn quit_discard_approved(&self, id: DocId) -> bool {
+        self.deferred_window_quit.as_ref().is_some_and(|discards| {
+            self.session
+                .get(id)
+                .is_some_and(|doc| discards.iter().any(|(discarded, bytes)| *discarded == id && std::sync::Arc::ptr_eq(bytes, &doc.bytes)))
+        })
+    }
+
+    /// An approved window stays visible during application quit. User input can
+    /// start a new draft without changing a PDF's working bytes.
+    pub(crate) fn reconsider_quit_discards(&mut self, ctx: &egui::Context) {
+        let Some(discards) = &mut self.deferred_window_quit else { return };
+        if self.window_close_ready
+            && !discards.is_empty()
+            && ctx.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Ime(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::PasteImage(_)
+                            | egui::Event::Cut
+                    ) || input.pointer.any_down() && matches!(event, egui::Event::PointerMoved(_))
+                })
+            })
+        {
+            discards.clear();
+        }
+    }
+
+    pub(crate) fn cancel_deferred_quit(&mut self, ctx: &egui::Context) {
+        self.deferred_window_quit = None;
+        self.window_close_ready = false;
+        self.window_close_requested = false;
+        if self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
+            self.close_guard = None;
+            if let Some(dialog) = self.close_guard_dialog.take() {
+                self.dialogs.cancel_by_id(ctx, dialog);
+                let _ = self.dialogs.take::<UnsavedChangesDialog>();
+            }
+        }
+        self.session_keeper.quit_cancelled();
     }
 
     /// The tab a close question about document `id` is about: the active one when it shows `id`
@@ -144,7 +205,9 @@ impl PdfCraftApp {
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
         let Some(first) = docs.first().copied() else { return };
-        if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
+        // New work can arrive after the previous question finished. A fresh Quit
+        // guard still belongs to that quit and keeps its original session snapshot.
+        if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit && (!g.is_finished() || scope != CloseScope::Quit)) {
             self.session_keeper.quit_cancelled();
         }
         self.close_guard = Some(CloseGuard::new(scope, docs));
@@ -155,17 +218,22 @@ impl PdfCraftApp {
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.managed_windows {
+            return crate::tab_windows::request_managed_quit(ctx, self.unapproved_close_work());
+        }
+
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;
         }
         let dirty = self.dirty_documents();
         if dirty.is_empty() {
-            close_root_window(ctx);
+            self.close_current_window(ctx);
             return true;
         }
         // A second quit while the quit is asking leaves the question as it is, as a second close of the window does.
-        if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
+        if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit && !g.is_finished()) {
             self.begin_close(ctx, CloseScope::Quit, dirty);
         }
         ctx.request_repaint();
@@ -186,7 +254,7 @@ impl PdfCraftApp {
         let dirty = self.dirty_documents();
         if !dirty.is_empty() {
             // A second close of the window while the quit is asking leaves the question as it is.
-            if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
+            if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit && !g.is_finished()) {
                 self.begin_close(ctx, CloseScope::Quit, dirty);
             }
             return CloseDecision::Hold;
@@ -325,7 +393,9 @@ impl PdfCraftApp {
                 }
                 return;
             }
-            self.close_tab(i);
+            if self.deferred_window_quit.is_none() || !self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
+                self.close_tab(i);
+            }
         }
         if !current {
             return;
@@ -346,7 +416,15 @@ impl PdfCraftApp {
         if self.hold_close_for_ocr_review(index) {
             return true;
         }
-        self.close_tab(index);
+        if self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit)
+            && let Some(discards) = &mut self.deferred_window_quit
+            && let Some(document) = self.session.get(doc)
+        {
+            discards.retain(|(id, _)| *id != doc);
+            discards.push((doc, document.bytes.clone()));
+        } else {
+            self.close_tab(index);
+        }
         false
     }
 
@@ -357,7 +435,7 @@ impl PdfCraftApp {
         // Keep the completed quit until the window closes: settings still need the session saved
         // before the guard closed its documents.
         if finished && self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
-            close_root_window(ctx);
+            self.close_current_window(ctx);
             return;
         }
         let Some(guard) = self.close_guard.take() else { return };
