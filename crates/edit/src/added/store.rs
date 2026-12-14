@@ -277,8 +277,8 @@ fn written_user_unit(params: &Dict) -> f64 {
 
 /// The view existing item `obj` is drawn again for when that is not the page's view `now`, with
 /// the matrix that takes a box as the page shows it now into that view. `None` when the item is
-/// drawn for the page's view: it was written for it, its /UserUnit changed since, or the view it
-/// was written for can't be read.
+/// drawn for the page's view: it was written for it, it has no /PCAdded, its /UserUnit changed
+/// since, or the view it was written for can't be read or has no inverse.
 fn kept_view(doc: &Document, obj: ObjRef, now: [f64; 6], user_unit: f64) -> Option<([f64; 6], Matrix)> {
     let params = doc.get(obj).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())?;
     let kept = (written_user_unit(&params) == user_unit).then(|| basis(doc, obj, &params)).flatten()?;

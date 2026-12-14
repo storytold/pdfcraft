@@ -14703,8 +14703,9 @@ fn test_added_image_transform_reflections_with_rotation() {
     }
 }
 
-/// The colours page 0 shows at the centres of the four quadrants of its inked box (top left, top
-/// right, bottom left, bottom right), read from a render of the page as displayed.
+/// The colours page 0 shows at the centres of the four quadrants of the box its coloured pixels
+/// cover (top left, top right, bottom left, bottom right), read from a render of the page as
+/// displayed. Black and grey, as of the page's own text, are left out of the box.
 fn shown_quadrants(s: &Session, id: DocId) -> [[u8; 3]; 4] {
     let doc = s.get(id).unwrap();
     let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), Default::default());
@@ -14713,8 +14714,13 @@ fn shown_quadrants(s: &Session, id: DocId) -> [[u8; 3]; 4] {
         let i = ((y * out.width + x) * 4) as usize;
         [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
     };
-    let inked: Vec<(u32, u32)> =
-        (0..out.height).flat_map(|y| (0..out.width).map(move |x| (x, y))).filter(|&(x, y)| at(x, y).iter().any(|&c| c < 128)).collect();
+    let inked: Vec<(u32, u32)> = (0..out.height)
+        .flat_map(|y| (0..out.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let c = at(x, y);
+            c.iter().any(|&v| v < 128) && c.iter().any(|&v| v >= 128)
+        })
+        .collect();
     let (x0, x1) = (inked.iter().map(|p| p.0).min().unwrap(), inked.iter().map(|p| p.0).max().unwrap());
     let (y0, y1) = (inked.iter().map(|p| p.1).min().unwrap(), inked.iter().map(|p| p.1).max().unwrap());
     let (left, right) = (x0 + (x1 - x0) / 4, x1 - (x1 - x0) / 4);
