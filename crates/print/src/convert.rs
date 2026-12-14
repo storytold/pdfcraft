@@ -11,11 +11,13 @@
 //! - Calibrated document context (`/OutputIntents` with CMYK destinations)
 //! - Inherited page-level default color spaces (`/DefaultCMYK` or `/DefaultRGB`)
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{Dict, Document, ImageBudget, ObjRef, Object, PdfString, Stream};
+use pdfcraft_filters::{Filter, MAX_CHAIN, Params};
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
 use crate::PrintError;
@@ -138,6 +140,25 @@ fn is_pure_cmyk_space(doc: &Document, d: &Dict) -> bool {
     }
 }
 
+/// Maximum bytes of an `OutputConditionIdentifier` inspected (ISO 32000-1 Table 365).
+const MAX_IDENTIFIER_BYTES: usize = 1024;
+
+/// Decodes a PDF `text string` (ISO 32000-1 Table 365) or, leniently, a `name` object.
+fn pdf_text_or_name(obj: &Object) -> Option<String> {
+    match obj {
+        Object::String(s) => {
+            if s.bytes.len() <= MAX_IDENTIFIER_BYTES {
+                Some(s.to_text())
+            } else {
+                // Even cut keeps UTF-16BE code units aligned.
+                Some(PdfString { bytes: s.bytes[..MAX_IDENTIFIER_BYTES & !1].to_vec(), hex: s.hex }.to_text())
+            }
+        }
+        Object::Name(n) => Some(String::from_utf8_lossy(&n[..n.len().min(MAX_IDENTIFIER_BYTES)]).into_owned()),
+        _ => None,
+    }
+}
+
 /// Checks whether the document catalog has a CMYK `/OutputIntents` dictionary.
 fn has_cmyk_output_intents(doc: &Document) -> bool {
     let Some(root_ref) = doc.trailer().reference(b"Root") else { return false };
@@ -153,12 +174,18 @@ fn has_cmyk_output_intents(doc: &Document) -> bool {
                 return true;
             }
             if let Some(info) = d.get(b"OutputConditionIdentifier").map(|o| doc.resolve(o))
-                && let Some(name) = info.as_name()
+                && let Some(text) = pdf_text_or_name(&info)
             {
-                let s = String::from_utf8_lossy(name);
-                if s.contains("CGATS") || s.contains("FOGRA") || s.contains("SWOP") || s.contains("GRACoL") {
+                let upper = text.to_ascii_uppercase();
+                if upper.contains("CGATS") || upper.contains("FOGRA") || upper.contains("SWOP") || upper.contains("GRACOL") {
                     return true;
                 }
+            }
+            if let Some(profile) = d.get(b"DestOutputProfile").map(|p| doc.resolve(p))
+                && let Object::Stream(ps) = &*profile
+                && ps.dict.get(b"N").and_then(|v| doc.resolve(v).as_int()) == Some(4)
+            {
+                return true;
             }
         }
     }
@@ -218,6 +245,102 @@ fn dict_reaches_default(doc: &Document, start: &Dict, visited: &mut HashSet<ObjR
     false
 }
 
+/// Extracts raw JPEG bytes and `/ColorTransform` from a stream whose `/Filter` (ISO 32000-1
+/// Table 5: `name or array`) ends in `/DCTDecode` (or `/DCT`), decoding any preceding general
+/// filters via `budget`.
+fn extract_dct_stream<'a>(doc: &Document, s: &'a Stream, budget: &mut ImageBudget, max_jpeg_bytes: usize) -> Option<(Cow<'a, [u8]>, Option<i64>)> {
+    if s.dict.contains(b"F") {
+        return None;
+    }
+    let filter_obj = doc.resolve(s.dict.get(b"Filter")?);
+    let (raw_filters, is_array): (Vec<Vec<u8>>, bool) = match &*filter_obj {
+        Object::Name(n) => (vec![n.clone()], false),
+        Object::Array(arr) => {
+            let mut names = Vec::with_capacity(arr.len());
+            for item in arr {
+                let resolved = doc.resolve(item);
+                let name = resolved.as_name()?;
+                names.push(name.to_vec());
+            }
+            (names, true)
+        }
+        _ => return None,
+    };
+
+    let mut active: Vec<(usize, Filter)> = Vec::new();
+    for (idx, name) in raw_filters.iter().enumerate() {
+        let f = Filter::from_name(name);
+        if f != Filter::Crypt {
+            active.push((idx, f));
+        }
+    }
+    if active.is_empty() || active.len() > MAX_CHAIN {
+        return None;
+    }
+
+    let ((dct_raw_idx, last_filter), prefix_filters) = active.split_last()?;
+    if *last_filter != Filter::Dct || !prefix_filters.iter().all(|(_, f)| f.is_decodable()) {
+        return None;
+    }
+
+    let decode_parms = s.dict.get(b"DecodeParms").map(|p| doc.resolve(p));
+    let mut color_transform = None;
+    let mut prefix_chain: Vec<(Filter, Params)> = Vec::with_capacity(prefix_filters.len());
+
+    let read_color_transform = |dict: &Dict| -> Option<Option<i64>> {
+        match dict.get(b"ColorTransform").map(|c| doc.resolve(c)).as_deref() {
+            None => Some(None),
+            Some(Object::Int(v)) => Some(Some(*v)),
+            Some(_) => None,
+        }
+    };
+    let read_params = |dict: &Dict| -> Params {
+        let get = |k: &[u8], default: i64| dict.get(k).and_then(|v| doc.resolve(v).as_int()).unwrap_or(default);
+        Params {
+            predictor: get(b"Predictor", 1),
+            colors: get(b"Colors", 1),
+            bits_per_component: get(b"BitsPerComponent", 8),
+            columns: get(b"Columns", 1),
+            early_change: get(b"EarlyChange", 1),
+        }
+    };
+
+    match decode_parms.as_deref() {
+        None | Some(Object::Null) => {
+            for (_, f) in prefix_filters {
+                prefix_chain.push((f.clone(), Params::default()));
+            }
+        }
+        Some(Object::Dict(pd)) if raw_filters.len() == 1 => {
+            color_transform = read_color_transform(pd)?;
+        }
+        Some(Object::Array(pa)) if is_array && pa.len() == raw_filters.len() => {
+            let dct_parm = doc.resolve(&pa[*dct_raw_idx]);
+            color_transform = match &*dct_parm {
+                Object::Null => None,
+                Object::Dict(pd) => read_color_transform(pd)?,
+                _ => return None,
+            };
+            for (raw_idx, f) in prefix_filters {
+                let p_obj = doc.resolve(&pa[*raw_idx]);
+                let params = match &*p_obj {
+                    Object::Dict(pd) => read_params(pd),
+                    _ => Params::default(),
+                };
+                prefix_chain.push((f.clone(), params));
+            }
+        }
+        _ => return None,
+    }
+
+    if prefix_chain.is_empty() {
+        Some((Cow::Borrowed(&s.raw), color_transform))
+    } else {
+        let jpeg_bytes = budget.decode_chain(&prefix_chain, &s.raw, max_jpeg_bytes).ok()?;
+        Some((Cow::Owned(jpeg_bytes), color_transform))
+    }
+}
+
 /// Converts eligible DeviceCMYK raster images in `doc` to DeviceRGB.
 pub fn convert_colors(doc: &mut Document, options: ConvertColorsOptions) -> Result<ConvertColorsReport, PrintError> {
     if !options.to_rgb {
@@ -229,6 +352,7 @@ pub fn convert_colors(doc: &mut Document, options: ConvertColorsOptions) -> Resu
     }
 
     let mut report = ConvertColorsReport::default();
+    let mut budget = ImageBudget::new(doc);
     let image_refs: Vec<ObjRef> = doc
         .scan_objects()
         .filter_map(|(r, obj)| {
@@ -255,19 +379,14 @@ pub fn convert_colors(doc: &mut Document, options: ConvertColorsOptions) -> Resu
         }
 
         // Only 8-bit components:
-        if d.int(b"BitsPerComponent") != Some(8) {
+        let bpc = d.get(b"BitsPerComponent").and_then(|v| doc.resolve(v).as_int());
+        if bpc != Some(8) {
             report.skipped += 1;
             continue;
         }
 
-        let is_jpeg = d.get(b"Filter").map(|f| doc.resolve(f)).as_deref().and_then(Object::as_name) == Some(b"DCTDecode");
-        if !is_jpeg {
-            // Non-JPEG streams (e.g. FlateDecode or uncompressed) are currently preserved safely.
-            report.skipped += 1;
-            continue;
-        }
-
-        let (Some(w), Some(h)) = (d.int(b"Width"), d.int(b"Height")) else {
+        let (Some(w), Some(h)) = (d.get(b"Width").and_then(|v| doc.resolve(v).as_int()), d.get(b"Height").and_then(|v| doc.resolve(v).as_int()))
+        else {
             report.skipped += 1;
             continue;
         };
@@ -275,11 +394,19 @@ pub fn convert_colors(doc: &mut Document, options: ConvertColorsOptions) -> Resu
             report.skipped += 1;
             continue;
         };
+        if wu == 0 || hu == 0 {
+            report.skipped += 1;
+            continue;
+        }
 
-        let decode_parms = d.get(b"DecodeParms").map(|p| doc.resolve(p));
-        let color_transform = decode_parms.as_deref().and_then(Object::as_dict).and_then(|p| p.int(b"ColorTransform"));
+        let max_jpeg_bytes = wu.checked_mul(hu).and_then(|px| px.checked_mul(4)).unwrap_or(0).saturating_add(64 << 10).min(pdfcraft_cos::MAX_DECODED);
+        let Some((jpeg_bytes, color_transform)) = extract_dct_stream(doc, s, &mut budget, max_jpeg_bytes) else {
+            // Non-JPEG streams (e.g. FlateDecode or uncompressed) are currently preserved safely.
+            report.skipped += 1;
+            continue;
+        };
 
-        let Some(samples) = decode_cmyk_jpeg(&s.raw, wu, hu, color_transform) else {
+        let Some(samples) = decode_cmyk_jpeg(&jpeg_bytes, wu, hu, color_transform) else {
             report.skipped += 1;
             continue;
         };
@@ -471,5 +598,186 @@ mod tests {
             assert!(elapsed.as_millis() < 500, "case {case}: {elapsed:?}");
             assert!(work <= MAX_FORM_VISITS + 1, "case {case}: work={work}");
         }
+    }
+
+    fn four_component_cmyk_jpeg(w: u16, h: u16, adobe: Option<u8>, sample: [u8; 4]) -> Vec<u8> {
+        fn put(bits: &mut Vec<bool>, value: u32, n: u32) {
+            bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
+        }
+        let mut v = vec![0xFF, 0xD8];
+        if let Some(t) = adobe {
+            v.extend_from_slice(&[0xFF, 0xEE, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, t]);
+        }
+        v.extend_from_slice(&[0xFF, 0xDB, 0, 67, 0]);
+        v.extend_from_slice(&[1; 64]);
+        v.extend_from_slice(&[0xFF, 0xC0, 0, 20, 8]);
+        v.extend_from_slice(&h.to_be_bytes());
+        v.extend_from_slice(&w.to_be_bytes());
+        v.push(4);
+        for id in 1..=4 {
+            v.extend_from_slice(&[id, 0x11, 0]);
+        }
+        v.extend_from_slice(&[0xFF, 0xC4, 0, 31, 0x00, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        v.extend(0..12u8);
+        v.extend_from_slice(&[0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        v.extend_from_slice(&[0xFF, 0xDA, 0, 14, 4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0]);
+        let mut bits = Vec::new();
+        let mut pred = [0i32; 4];
+        for _by in 0..h / 8 {
+            for _bx in 0..w / 8 {
+                for (c, s) in sample.into_iter().enumerate() {
+                    let dc = (i32::from(s) - 128) * 8;
+                    let diff = dc - pred[c];
+                    pred[c] = dc;
+                    let category = 32 - diff.unsigned_abs().leading_zeros();
+                    put(&mut bits, category, 4);
+                    put(&mut bits, if diff < 0 { (diff + (1 << category) - 1) as u32 } else { diff as u32 }, category);
+                    put(&mut bits, 0, 1);
+                }
+            }
+        }
+        bits.resize(bits.len().div_ceil(8) * 8, true);
+        for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |a, &x| a << 1 | u8::from(x))) {
+            v.push(byte);
+            if byte == 0xFF {
+                v.push(0);
+            }
+        }
+        v.extend_from_slice(&[0xFF, 0xD9]);
+        v
+    }
+
+    #[test]
+    fn output_intent_text_string_skips_conversion() {
+        let mut doc = Document::new_empty();
+        let root_ref = doc.root().unwrap();
+
+        let mut intent = Dict::new();
+        intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+        // Non-GTS_PDFX subtype so OutputConditionIdentifier is the deciding check.
+        intent.set(b"S".to_vec(), Object::name("ISO_PDFE1"));
+        intent.set(b"OutputConditionIdentifier".to_vec(), Object::String(PdfString::literal(b"FOGRA39")));
+        doc.update_dict(root_ref, |cat| {
+            cat.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]));
+        })
+        .unwrap();
+
+        let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), [100, 50, 0, 20]);
+        let mut img = Dict::new();
+        img.set(b"Subtype".to_vec(), Object::name("Image"));
+        img.set(b"Width".to_vec(), Object::Int(8));
+        img.set(b"Height".to_vec(), Object::Int(8));
+        img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let r = doc.add(Object::Stream(Stream::from_raw(img, jpeg)));
+
+        let report = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report.converted, 0);
+        let Object::Stream(s) = &*doc.get(r) else { panic!() };
+        assert_eq!(s.dict.name(b"ColorSpace"), Some(b"DeviceCMYK".as_slice()));
+
+        // UTF-16BE text string also triggers the guard; non-CMYK identifier does not.
+        doc.update_dict(root_ref, |cat| {
+            let mut utf16_intent = Dict::new();
+            utf16_intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+            utf16_intent.set(b"S".to_vec(), Object::name("ISO_PDFE1"));
+            utf16_intent.set(b"OutputConditionIdentifier".to_vec(), Object::String(PdfString::text("FOGRA39")));
+            cat.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(utf16_intent)]));
+        })
+        .unwrap();
+        assert!(has_cmyk_output_intents(&doc));
+
+        doc.update_dict(root_ref, |cat| {
+            let mut rgb_intent = Dict::new();
+            rgb_intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+            rgb_intent.set(b"S".to_vec(), Object::name("ISO_PDFE1"));
+            rgb_intent.set(b"OutputConditionIdentifier".to_vec(), Object::String(PdfString::literal(b"sRGB IEC61966-2.1")));
+            cat.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(rgb_intent)]));
+        })
+        .unwrap();
+        assert!(!has_cmyk_output_intents(&doc));
+    }
+
+    #[test]
+    fn filter_array_and_multifilter_cmyk_jpeg_are_converted() {
+        let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), [100, 50, 0, 20]);
+
+        // 1. /Filter [/DCTDecode] with /DecodeParms [<< /ColorTransform 0 >>]
+        let mut doc = Document::new_empty();
+        let mut parms = Dict::new();
+        parms.set(b"ColorTransform".to_vec(), Object::Int(0));
+        let mut img = Dict::new();
+        img.set(b"Subtype".to_vec(), Object::name("Image"));
+        img.set(b"Width".to_vec(), Object::Int(8));
+        img.set(b"Height".to_vec(), Object::Int(8));
+        img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img.set(b"Filter".to_vec(), Object::Array(vec![Object::name("DCTDecode")]));
+        img.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Dict(parms)]));
+        let r = doc.add(Object::Stream(Stream::from_raw(img, jpeg.clone())));
+
+        let report = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report.converted, 1);
+        assert_eq!(report.skipped, 0);
+        let Object::Stream(s) = &*doc.get(r) else { panic!() };
+        assert_eq!(s.dict.name(b"ColorSpace"), Some(b"DeviceRGB".as_slice()));
+
+        // 1b. /Filter [/DCTDecode] with direct dictionary /DecodeParms << /ColorTransform 0 >>
+        let mut doc_dict_parms = Document::new_empty();
+        let mut parms_direct = Dict::new();
+        parms_direct.set(b"ColorTransform".to_vec(), Object::Int(0));
+        let mut img_direct = Dict::new();
+        img_direct.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_direct.set(b"Width".to_vec(), Object::Int(8));
+        img_direct.set(b"Height".to_vec(), Object::Int(8));
+        img_direct.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img_direct.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img_direct.set(b"Filter".to_vec(), Object::Array(vec![Object::name("DCTDecode")]));
+        img_direct.set(b"DecodeParms".to_vec(), Object::Dict(parms_direct));
+        let r_direct = doc_dict_parms.add(Object::Stream(Stream::from_raw(img_direct, jpeg.clone())));
+
+        let report_direct = convert_colors(&mut doc_dict_parms, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report_direct.converted, 1);
+        assert_eq!(report_direct.skipped, 0);
+        let Object::Stream(s_direct) = &*doc_dict_parms.get(r_direct) else { panic!() };
+        assert_eq!(s_direct.dict.name(b"ColorSpace"), Some(b"DeviceRGB".as_slice()));
+
+        // 2. Multi-filter /Filter [/FlateDecode /DCTDecode] with /DecodeParms [null << /ColorTransform 0 >>]
+        let mut doc_multi = Document::new_empty();
+        let mut parms_multi = Dict::new();
+        parms_multi.set(b"ColorTransform".to_vec(), Object::Int(0));
+        let mut img_multi = Dict::new();
+        img_multi.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_multi.set(b"Width".to_vec(), Object::Int(8));
+        img_multi.set(b"Height".to_vec(), Object::Int(8));
+        img_multi.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img_multi.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img_multi.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+        img_multi.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Null, Object::Dict(parms_multi)]));
+        let flate_jpeg = pdfcraft_filters::encode_flate(&jpeg);
+        doc_multi.add(Object::Stream(Stream::from_raw(img_multi, flate_jpeg)));
+
+        let report_multi = convert_colors(&mut doc_multi, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report_multi.converted, 1);
+        assert_eq!(report_multi.skipped, 0);
+
+        // 3. Contradictory /DecodeParms [<< /ColorTransform 1 >>] on plain CMYK JPEG is safely skipped.
+        let mut doc_bad = Document::new_empty();
+        let mut bad_parms = Dict::new();
+        bad_parms.set(b"ColorTransform".to_vec(), Object::Int(1));
+        let mut img_bad = Dict::new();
+        img_bad.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_bad.set(b"Width".to_vec(), Object::Int(8));
+        img_bad.set(b"Height".to_vec(), Object::Int(8));
+        img_bad.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img_bad.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img_bad.set(b"Filter".to_vec(), Object::Array(vec![Object::name("DCTDecode")]));
+        img_bad.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Dict(bad_parms)]));
+        doc_bad.add(Object::Stream(Stream::from_raw(img_bad, jpeg)));
+
+        let report_bad = convert_colors(&mut doc_bad, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report_bad.converted, 0);
+        assert_eq!(report_bad.skipped, 1);
     }
 }

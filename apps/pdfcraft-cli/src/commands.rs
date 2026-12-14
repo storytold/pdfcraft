@@ -1,6 +1,6 @@
 use super::options::{
-    COMBINE_OPTIONS, CONVERT_COLORS_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, can_be_path_value, flag,
-    has_flag, needs_value, positional, validate_options, value_of_flag,
+    COMBINE_OPTIONS, CONVERT_COLORS_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, can_be_path_value, has_flag,
+    needs_value, positional, validate_options, value_of_flag,
 };
 use super::{Arc, CliError, ImageFormat, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Write, inspect, stdout_line};
 
