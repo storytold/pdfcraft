@@ -482,6 +482,15 @@ pub(crate) fn field_press(
             let mods = release_mods(ctx, press.mods);
             clicked(session, doc, info, allowed, (f, w, wi), (press.page, *pos, mods), geo);
         }
+        // A press that dragged along a text field's text and comes up over the field is still a click
+        // on it, as another viewer runs it: its Mouse Up runs, with the release's keys.
+        PressPhase::Release { pos, click: false, .. } if usable && f.kind == FormFieldKind::Text => {
+            let over = session.page_xform(press.page, geo).is_some_and(|xf| widget_rect(&xf, info, press.page, w.rect).contains(*pos));
+            if over {
+                let keys = click_keys(release_mods(ctx, press.mods));
+                session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp, keys));
+            }
+        }
         _ => {}
     }
 }
