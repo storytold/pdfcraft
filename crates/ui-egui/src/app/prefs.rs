@@ -41,6 +41,13 @@ fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn set_selection_footer_percent(&mut self, percent: u8) {
+        self.selection_footer_percent = percent.min(100);
+        for view in &mut self.views {
+            view.session.selection_footer_percent = self.selection_footer_percent;
+        }
+    }
+
     /// The canvas's navigation choices: the scroll speed, the middle-button direction and whether zooms and wheel
     /// notches ease. The rest keep the framework's defaults.
     pub(crate) fn navigation_options(&self) -> craft::ui::canvas::NavigationOptions {
@@ -140,8 +147,10 @@ impl PdfCraftApp {
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
+            last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
             text_links: Some(self.text_links),
+            selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
@@ -172,6 +181,7 @@ impl PdfCraftApp {
             comments_forms: Some(print_names::content(d.content).to_string()),
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
+            black_only: Some(d.black_only),
             dpi: Some(d.dpi),
         };
         let behavior = settings::Behavior {
@@ -179,7 +189,9 @@ impl PdfCraftApp {
             full_screen_fill: Some(self.full_screen_fill),
             full_screen_escape_exits: Some(self.full_screen_escape_exits),
             units: Some(self.units),
+            show_page_boxes: Some(self.show_page_boxes),
             always_default_view: Some(self.always_default_view),
+            show_form_field_reminder: Some(self.show_form_field_reminder),
             highlight_fields: Some(self.highlight_fields),
             comments_panel_closed: Some(self.comments_panel_closed),
             right_panel_closed: Some(self.right_panel_closed),
@@ -191,6 +203,7 @@ impl PdfCraftApp {
             fill_text_size: Some(self.fill_text_size),
             fill_text_color: Some(self.fill_text_color),
             show_page_edge_shadows: Some(self.show_page_edge_shadows),
+            show_rulers: Some(self.show_rulers),
             fill_text_border: Some(self.fill_text_default.width),
             fill_text_border_shape: Some(self.fill_text_default.shape.name().to_string()),
             // Absent is "the text's colour": TOML has no null.
@@ -227,6 +240,7 @@ impl PdfCraftApp {
             self.comment_prefs.font_sizes().map(|(t, size)| serde_json::json!({ "tool": t.command(), "font_size": size })).collect();
         let comment = settings::Comment { comment_styles: json_text(&styles), comment_font_sizes: json_text(&font_sizes) };
         let signature = settings::Signature {
+            pad_coordinates: Some(true),
             signatures: Some({
                 let mut slots = craft::review::ui::signature::SignatureSettings::default();
                 slots.signature = self.signature.clone();
@@ -244,7 +258,8 @@ impl PdfCraftApp {
             javascript: Some(self.session.javascript()),
         };
         // PLAN: assumed app fields `dock`, `rail_side`, `recent_view`, `recent_sort` (chrome-w13, chrome-w16)
-        let dock = settings::Dock { dock: json_text(&*self.dock), rail_side: name_of(&self.rail_side) };
+        let dock =
+            settings::Dock { dock: json_text(&*self.dock), rail_side: name_of(&self.rail_side), rail_controls_top: Some(self.rail_controls_top) };
         let recent = settings::Recent {
             recent: json_text(&self.recent.iter().take(self.recent_limit).collect::<Vec<_>>()),
             recent_limit: u32::try_from(self.recent_limit).ok(),
@@ -289,6 +304,9 @@ impl PdfCraftApp {
         }
         if let Some(side) = s.rail_side.as_deref().and_then(from_name) {
             self.rail_side = side;
+        }
+        if let Some(top) = s.rail_controls_top {
+            self.rail_controls_top = top;
         }
     }
 
@@ -344,11 +362,15 @@ impl PdfCraftApp {
         if let Some(on) = s.reload_changed_files {
             self.reload_changed_files = on;
         }
+        self.last_update_prompt_day = s.last_update_prompt_day;
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
+        }
+        if let Some(percent) = s.selection_footer_percent {
+            self.set_selection_footer_percent(percent);
         }
         if let Some(on) = s.text_links {
             self.text_links = on;
@@ -456,6 +478,9 @@ impl PdfCraftApp {
         if let Some(on) = p.as_image {
             draft.as_image = on;
         }
+        if let Some(on) = p.black_only {
+            draft.black_only = on;
+        }
         if let Some(dpi) = p.dpi.filter(|d| print_ui::IMAGE_DPI.contains(d)) {
             draft.dpi = dpi;
         }
@@ -475,8 +500,14 @@ impl PdfCraftApp {
         if let Some(units) = b.units {
             self.units = units;
         }
+        if let Some(on) = b.show_page_boxes {
+            self.show_page_boxes = on;
+        }
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;
+        }
+        if let Some(show) = b.show_form_field_reminder {
+            self.show_form_field_reminder = show;
         }
         if let Some(on) = b.highlight_fields {
             self.highlight_fields = on;
@@ -510,6 +541,9 @@ impl PdfCraftApp {
         }
         if let Some(show) = b.show_page_edge_shadows {
             self.show_page_edge_shadows = show;
+        }
+        if let Some(show) = b.show_rulers {
+            self.show_rulers = show;
         }
         if let Some(width) = b.fill_text_border.and_then(fill_sign::valid_text_border) {
             self.fill_text_default.width = width;
@@ -616,9 +650,9 @@ impl PdfCraftApp {
 
     /// Saved signatures, stamps, actions and trusted certificates.
     fn apply_signature(&mut self, s: &settings::Signature) {
-        if let Some(slots) = &s.signatures {
-            self.signature = slots.signature.clone();
-            self.initials = slots.initials.clone();
+        if let Some(slots) = s.restored_slots() {
+            self.signature = slots.signature;
+            self.initials = slots.initials;
         }
         // An unreadable choice (a damaged image) falls back to the name.
         self.sign_graphic = s.sign_graphic.clone().unwrap_or_default();

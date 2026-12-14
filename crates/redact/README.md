@@ -141,7 +141,14 @@ or in a form under an area (a stray `)` or `}` in a `TJ` array, say): the interp
 them, so text they hide, which other readers may draw, would be neither found nor removed. Remove
 hidden information refuses a page for both too, in whatever content it walks. A Redact annotation with neither a usable `/QuadPoints` array nor a usable
 `/Rect` makes it fail with `RedactError::UnreadableMark` before anything changes, instead of
-skipping that mark. The count covers the marks on the pages being applied.
+skipping that mark. The count covers the marks on the pages being applied. Where the walk or a
+cleanup can't read what it must to show something gone (content or forms with bytes the parser
+can't read, or past what one page may read or is followed, a form whose `/Matrix` isn't six
+numbers, a Type 3 font without the entries its cleanup reads), the operation fails with
+`RedactError::PageRefused`, naming the page whose content or forms are the cause, marked or not, or
+with `RedactError::Refused` where no one page is (a Type 3 font, or forms shared across the
+document). `remove_hidden` may have changed the document by then, as for its other refusals: a
+caller passes a copy it can drop.
 
 Tiling-pattern cells are separate streams. Applying a mark removes a pattern resource when no
 surviving paint uses it. If a cell remains reachable after rewriting the selected pages and may
@@ -193,7 +200,8 @@ sanitize::sanitize(&mut doc)?;                             // all of them
 Categories: metadata (`/Info`, XMP), file attachments, comments, form fields (flattened so the
 values stay visible), hidden text (render modes 3 and 7, or wholly off the page), hidden layers
 (content of off optional-content groups, then the groups), bookmarks, links/actions/JavaScript,
-and `/PieceInfo` private data. XMP metadata, private data, associated files (`/AF`) and
+and private data (`/PieceInfo`, prepress `/OPI` and `/Alternates`, and pages' thumbnails, `/Thumb`,
+which picture the page as it was). XMP metadata, private data other than thumbnails, associated files (`/AF`) and
 additional actions (`/AA`) are removed from every object reachable from the catalog that owns
 them (images, fonts, Forms, annotations and fields as well as the catalog and pages), never from
 name maps such as resource dictionaries. Content is read strictly: a page whose content can't be

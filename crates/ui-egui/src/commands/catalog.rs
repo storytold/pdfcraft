@@ -18,22 +18,25 @@ use craft::pages::PageDisplay;
 use craft::theme::ModeChoice;
 
 /// Commands only the catalog knows: id, English label and icon. Their handlers are the board's.
-const CATALOG_ONLY: &[(&str, &str, &str)] = &[
+pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("app.theme", "Switch theme", "moon"),
     ("home.unpin_tool", "Unpin tool", "pin-off"),
-    ("form.calculation_order.back", "Back to Prepare a form", "chevron-left"),
+    ("form.calculation_order.back", "Back to Prepare a form", "chevron_left"),
     // Labels distinct from the Combine grid's Expand and Collapse, which can show beside them.
-    ("tools.expand", "Expand all tools", "maximize-2"),
+    ("tools.expand", "Expand all tools", "maximize_2"),
     ("tools.collapse", "Collapse all tools", "minimize-2"),
-    ("tools.all", "Back to all tools", "layout-grid"),
+    ("tools.all", "Back to all tools", "layout_grid"),
     // The rail's button names the side it moves the rail to.
     ("view.rail.left", "Dock navigation rail on Left", "panel-left"),
     ("view.rail.right", "Dock navigation rail on Right", "panel-right"),
+    // The view controls (page number, page stepping, zoom, page display) in a bar above the document, or back in the rail.
+    ("view.rail.top", "Show navigation controls at the Top", "rows-3"),
+    ("view.rail.in_rail", "Show navigation controls in the Rail", "panel-right"),
     ("view.fit_toggle", "Toggle fit", "scan"),
     ("bookmark.paste", "Paste bookmarks", "clipboard-paste"),
     ("bookmark.expand_all", "Expand all bookmarks", "chevrons-down"),
     ("bookmark.collapse_all", "Collapse all bookmarks", "chevrons-up"),
-    ("bookmark.expand_level", "Expand top-level bookmarks", "chevron-down"),
+    ("bookmark.expand_level", "Expand top-level bookmarks", "chevron_down"),
     ("layers.reset_visibility", "Reset to Initial Visibility", "layers"),
     (PANEL, "Side panel", "panel-right"),
     (DOCUMENT, "Switch to document", "file"),
@@ -51,9 +54,17 @@ fn kind_of(id: &str) -> CommandKind {
     match id {
         "view.layout.single" | "view.layout.two_up" => CommandKind::Radio { group: Some("layout".into()) },
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
-        PANEL => CommandKind::Radio { group: Some("panel".into()) },
-        "view.continuous" | "view.page_gaps" | "view.layout.cover" | "view.full_screen" | "view.read_mode" | "view.side_panel"
-        | "view.tools_pane" | "view.split" => CommandKind::Toggle,
+        id if menus::is_panel_command(id) => CommandKind::Radio { group: Some("panel".into()) },
+        "view.continuous"
+        | "view.page_gaps"
+        | "view.layout.cover"
+        | "view.full_screen"
+        | "view.full_screen_with_menu_bar"
+        | "view.read_mode"
+        | "view.side_panel"
+        | "view.tools_pane"
+        | "view.split"
+        | "view.rulers" => CommandKind::Toggle,
         _ => CommandKind::Command,
     }
 }
@@ -95,6 +106,9 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
         }
         push(def, Vec::new());
     }
+    for (_, name, label) in PANELS {
+        push(CommandDef::new(menus::panel_command(name), *label, Scope::app()), Vec::new());
+    }
     // The platform catalogs have different bindings, so switching between them rebuilds the keymap.
     AppCatalog::new(defs, u64::from(mac))
 }
@@ -122,7 +136,10 @@ pub(crate) fn shared_catalog(mac: bool) -> Option<AppCatalog> {
 /// The command state for this frame: the gate, the catalog and a state row for every command. The rows go into the
 /// app's tracked states (`PdfCraftApp::command_states`) only when one changed, so the runtime reads them again only then.
 pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> CommandInput {
-    let gated = menus::gated(app);
+    // The dialogs and prompts `modal_open` counts gate every command. The palette doesn't: it lists and runs the
+    // commands as the window under it has them, closing before the pick runs, and its modal layer keeps the keys from
+    // them while it is open.
+    let gated = app.modal_open();
     // Edit ▸ Paste asks the platform for the clipboard in the pass the row is picked, as production's menu did, and
     // reaches the app with what it holds, as ⌘V does. Organize pastes its own picked pages and Prepare Form its own
     // fields, at once, as `run_fired` sends them.
@@ -136,7 +153,7 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     commands.extend(EXTRA.iter().map(|(id, ..)| CommandRef::new(*id)));
     commands.extend((0..app.recent.len()).map(|index| CommandRef::with_params("file.open_recent", serde_json::json!({ "index": index }))));
     commands.extend((0..app.views.len()).map(|index| CommandRef::with_params(DOCUMENT, serde_json::json!({ "index": index }))));
-    commands.extend(PANELS.iter().map(|(_, name, _)| CommandRef::with_params(PANEL, serde_json::json!({ "panel": name }))));
+    commands.extend(PANELS.iter().map(|(_, name, _)| menus::panel_command(name)));
     let mut states = CommandStates::new();
     for command in commands {
         let state = state_of(app, ctx, &command, gated);
@@ -161,20 +178,27 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     {
         state = state.hint(app.disabled_reason(spec));
     }
-    if menus::panel(command).is_some_and(|panel| has_content(app, panel)) {
-        state = state.marked(true);
+    if menus::is_panel_command(&command.id)
+        && let Some(hint) = menus::panel(command).and_then(|panel| content_hint(app, panel))
+    {
+        state = state.marked(true).hint(tl!(hint));
     }
     state
 }
 
-/// Whether a side panel has something to show in the active document.
-fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
-    let Some((_, id)) = app.active_ids() else { return false };
-    let Some(doc) = app.session.get(id) else { return false };
+/// The meaning of the content dot on a closed panel in the active document.
+fn content_hint(app: &PdfCraftApp, panel: crate::RightPanel) -> Option<&'static str> {
+    use crate::RightPanel;
+    let (_, id) = app.active_ids()?;
+    let doc = app.session.get(id)?;
     match panel {
-        crate::RightPanel::Bookmarks => !doc.info.outline.is_empty(),
-        crate::RightPanel::Layers => !doc.info.layers.is_empty(),
-        _ => false,
+        RightPanel::Comments if doc.info.annotations.iter().any(|a| a.is_comment()) => Some("Has comments"),
+        RightPanel::Bookmarks if !doc.info.outline.is_empty() => Some("Has bookmarks"),
+        RightPanel::Fields if !doc.info.fields.is_empty() => Some("Has form fields"),
+        RightPanel::Layers if !doc.info.layers.is_empty() => Some("Has layers"),
+        RightPanel::Attachments if !doc.info.attachments.is_empty() => Some("Has attachments"),
+        RightPanel::Signatures if doc.is_signed() => Some("Signed"),
+        _ => None,
     }
 }
 
@@ -201,6 +225,8 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         "file.close" if !has_doc && super::mac_shortcuts(ctx) && !cfg!(target_arch = "wasm32") => true,
         "edit.copy" if organize => enabled_id("page.copy"),
         "edit.copy" if view.is_some_and(|v| v.session.picked_image.is_some()) => doc.is_some_and(|d| d.allows_copying()),
+        // Copy takes the fields selected while preparing a form.
+        "edit.copy" if app.is_preparing() && view.is_some_and(|v| v.session.prepare.selected.is_some()) => true,
         "edit.copy"
             if app.is_preparing()
                 && view.is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
@@ -221,7 +247,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         PASTE => has_doc,
         SELECT_ALL | DELETE => has_doc || app.combine_showing() && !app.combine_draft.is_empty(),
         id if id.starts_with("view.zoom.") || id.starts_with("view.rotate.") => has_doc,
-        PANEL => menus::panel(command).is_some(),
+        id if menus::is_panel_command(id) => menus::panel(command).is_some(),
         id => enabled_id(id),
     }
 }
@@ -236,14 +262,16 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.page_gaps" => view.is_some_and(|v| v.page_gaps),
         "view.layout.cover" => view.is_some_and(|v| v.cover),
         "view.full_screen" => app.full_screen(),
+        "view.full_screen_with_menu_bar" => app.screen_mode == craft::ui::shell::ScreenMode::FullScreenWithMenuBar,
         "view.read_mode" => app.mode == Mode::Read,
+        "view.rulers" => app.show_rulers,
         "view.side_panel" => app.right().is_some(),
         "view.tools_pane" => app.left_open(),
         "view.split" => app.panes.split.is_some(),
         "view.theme.system" => app.theme_preference == ModeChoice::System,
         "view.theme.light" => app.theme_preference == ModeChoice::Light,
         "view.theme.dark" => app.theme_preference == ModeChoice::Dark,
-        PANEL => menus::panel(command).is_some_and(|p| app.right() == Some(p)),
+        id if menus::is_panel_command(id) => menus::panel(command).is_some_and(|p| app.right() == Some(p)),
         _ => return None,
     })
 }

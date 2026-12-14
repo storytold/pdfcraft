@@ -18,6 +18,7 @@ fn signature(signed: bool, visible: bool, page: Option<usize>, rect: Option<[f64
     pdfcraft_engine::SignatureInfo {
         field: "Signature1".into(),
         signed,
+        read_only: false,
         page,
         rect,
         visible,
@@ -284,6 +285,70 @@ fn a_cut_page_is_named_beside_an_xfa_form_notice() {
     h.run_steps(2);
     h.get_by_label_contains("holds more content");
     h.get_by_label_contains("XFA data are kept in step");
+}
+
+/// A page with a render warning other than content truncation is named (#4340), the bar can be
+/// dismissed, and a page warned later shows it again, covering the pages warned so far.
+#[test]
+fn a_page_with_a_render_warning_is_named_until_dismissed() {
+    use egui_kittest::kittest::Queryable;
+    use pdfcraft_render::RenderWarning;
+
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
+            app.open_bytes(&egui::Context::default(), "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(3);
+    h.state_mut().views[0].reports.warn(0, RenderWarning::ColourFallback);
+    h.run_steps(2);
+    h.get_by_label_contains("painted in a fallback colour");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("painted in a fallback colour").is_none(), "the warning bar can be dismissed");
+    // A page warned later shows it again, covering both pages warned so far.
+    h.state_mut().views[0].reports.warn(1, RenderWarning::Type3WidthsMissing);
+    h.run_steps(2);
+    h.get_by_label_contains("pages have render warnings");
+    h.get_by_label_contains("spaced by their procedures");
+}
+
+/// An edit drops that page's cached warnings together with the reader's dismissal of them: a
+/// different warning found after the edit is named, though the page's old one was dismissed
+/// (#4340 review).
+#[test]
+fn a_warning_after_an_edit_on_a_dismissed_page_is_named() {
+    use egui_kittest::kittest::Queryable;
+    use pdfcraft_render::RenderWarning;
+
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
+            app.open_bytes(&egui::Context::default(), "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(3);
+    h.state_mut().views[0].reports.warn(0, RenderWarning::ColourFallback);
+    h.run_steps(2);
+    h.get_by_label_contains("painted in a fallback colour");
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("painted in a fallback colour").is_none(), "the warning bar can be dismissed");
+    // The page is edited, so the renderer finds a different warning on it: the old dismissal
+    // covered the warning that is gone, not this one.
+    h.state_mut().views[0].page_changed(0);
+    h.state_mut().views[0].reports.warn(0, RenderWarning::Type3WidthsMissing);
+    h.run_steps(2);
+    h.get_by_label_contains("spaced by their procedures");
 }
 
 /// Dismissing another notice doesn't hide a page found cut later (#623), and dismissing the
@@ -675,4 +740,82 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     h.state_mut().undo(&egui::Context::default());
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
+}
+
+#[test]
+fn view_history_restores_scroll_position_and_pending_destinations() -> Result<(), Box<dyn std::error::Error>> {
+    use craft::pages::PageSpacing;
+    use craft::pages::ui::view::GoTo;
+
+    let info = DocInfo { pages: vec![page_info(); 5], ..Default::default() };
+    let mut v = DocView::new(DocId(1), &info, ViewDefaults::default(), true);
+    let gap = 14.0_f64;
+    v.spacing = Some(PageSpacing { gap, margin: 14.0, side: 12.0, white_space_pad: 12.0, seam: 1.0 });
+    v.viewport = Rect::from_min_size(pos2(0.0, 40.0), vec2(800.0, 600.0));
+    v.view.current = 0;
+    v.session.placed = vec![PlacedPage::new(0, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 - 300.0), vec2(600.0, 1000.0)), 1.0, (0.0, 1000.0))];
+
+    // Leaving a scrolled page records its exact scroll fraction (`0.3`) and restores it on Back.
+    v.go_to_page(2);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 0);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 0, fraction }) if (fraction - 0.3).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 0 at fraction ~0.3, got {other:?}").into()),
+    }
+
+    // Pending `/XYZ` and `/FitR` destinations preserve their exact `GoTo` across view history,
+    // including across zoom changes before drawing (no stale cached geometry).
+    v.go_to_dest(2, DestView::Xyz { left: None, top: Some(300.0), zoom: None }, &info);
+    let expected_xyz = v.view.go_to.ok_or("expected pending GoTo after XYZ")?;
+    assert!(matches!(expected_xyz, GoTo::Corner { page: 2, .. }));
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 0);
+    assert!(v.view_history(true));
+    assert_eq!(v.view.current, 2);
+    assert_eq!(v.view.go_to, Some(expected_xyz));
+
+    v.go_to_dest(3, DestView::FitR { rect: [0.0, 200.0, 100.0, 300.0] }, &info);
+    let expected_fitr = v.view.go_to.ok_or("expected pending GoTo::Rect after FitR")?;
+    assert!(matches!(expected_fitr, GoTo::Rect { page: 3, .. }));
+    v.view.zoom = 9.0;
+    v.view.fit = Fit::None;
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 2);
+    assert!(v.view_history(true));
+    assert_eq!(v.view.current, 3);
+    assert_eq!(v.view.go_to, Some(expected_fitr));
+
+    // A short interior page (100 pt) below `viewport.top() + gap` keeps its finite signed fraction (< -1.0).
+    v.view.go_to = None;
+    v.view.current = 1;
+    v.session.placed = vec![PlacedPage::new(1, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 + 236.0), vec2(600.0, 100.0)), 1.0, (0.0, 100.0))];
+    v.go_to_page(4);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 1);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 1, fraction }) if (fraction - (-2.36)).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 1 at unclamped fraction ~-2.36, got {other:?}").into()),
+    }
+
+    // Direct push to `pub back` with no matching `back_places` keeps later recorded places intact.
+    v.back.clear();
+    v.back_places.clear();
+    v.forward.clear();
+    v.forward_places.clear();
+    v.back.push(1);
+    v.view.go_to = None;
+    v.view.current = 2;
+    v.session.placed = vec![PlacedPage::new(2, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 - 300.0), vec2(600.0, 1000.0)), 1.0, (0.0, 1000.0))];
+    v.go_to_page(4);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 2);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 2, fraction }) if (fraction - 0.3).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 2 at fraction ~0.3 after external back push, got {other:?}").into()),
+    }
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 1);
+    assert_eq!(v.view.go_to, Some(GoTo::Top { page: 1, fraction: 0.0 }));
+    Ok(())
 }
