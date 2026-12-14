@@ -406,6 +406,8 @@ fn side_icon(panel: RightPanel) -> &'static str {
 pub(crate) struct DockSpecs {
     /// The side panels' labels, in [`SIDE`]'s order.
     side_labels: Vec<String>,
+    /// The layer entries presented by the document's default configuration.
+    listed_layers: Option<usize>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
     /// Document totals shown alongside their inspector titles.
@@ -443,6 +445,7 @@ impl DockSpecs {
         };
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
+            listed_layers: info.map(|info| info.layer_order.iter().filter(|row| matches!(row.item, pdfcraft_render::LayerItem::Layer(_))).count()),
             comments: info.map(crate::comments_panel::count),
             pages: info.map(|info| info.pages.len()),
             attachments: info.map(|info| info.attachments.len()),
@@ -479,6 +482,7 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
                 let count = match side {
                     PanelId::Comments => self.comments,
+                    PanelId::Layers => self.listed_layers,
                     PanelId::Pages => self.pages,
                     PanelId::Attachments => self.attachments,
                     PanelId::Signatures => self.signed,
