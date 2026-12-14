@@ -318,7 +318,7 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                                 if pos.distance(*start_pos) > TOUCH_SLOP {
                                     let delta = pos - *start_pos;
                                     let step = pos - *last_pos;
-                                    let dt = (now - *last_time).max(1e-4) as f32;
+                                    let dt = if now > *last_time { (now - *last_time) as f32 } else { raw.predicted_dt.max(1.0 / 120.0) };
                                     let velocity = clamp_speed(step / dt, MAX_INERTIA_SPEED);
                                     let factor = *point_factor;
                                     if delta != Vec2::ZERO {
@@ -386,7 +386,7 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                             }
                             TouchMode::Scrolling { id: sid, last_pos, last_time, velocity, point_factor } if *sid == id => {
                                 let delta = pos - *last_pos;
-                                let dt = (now - *last_time).max(1e-4) as f32;
+                                let dt = if now > *last_time { (now - *last_time) as f32 } else { raw.predicted_dt.max(1.0 / 120.0) };
                                 if delta != Vec2::ZERO {
                                     out_events.push(wheel_event(delta, *point_factor, MouseWheelSource::Trackpad));
                                     let inst = clamp_speed(delta / dt, MAX_INERTIA_SPEED);
@@ -438,6 +438,20 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
                             }
                             TouchMode::Selecting { id: sid, modifiers } if sid == id => {
                                 if phase == TouchPhase::Cancel && state.primary_down_forwarded {
+                                    out_events.push(Event::Key {
+                                        key: egui::Key::Escape,
+                                        physical_key: Some(egui::Key::Escape),
+                                        pressed: true,
+                                        repeat: false,
+                                        modifiers: Modifiers::NONE,
+                                    });
+                                    out_events.push(Event::Key {
+                                        key: egui::Key::Escape,
+                                        physical_key: Some(egui::Key::Escape),
+                                        pressed: false,
+                                        repeat: false,
+                                        modifiers: Modifiers::NONE,
+                                    });
                                     push_pointer_button(
                                         &mut state,
                                         &mut out_events,
@@ -517,7 +531,9 @@ pub fn process_raw_input(ctx: &Context, raw: &mut RawInput) {
         if dt > 0.0 {
             let delta = inertia.velocity * dt;
             if delta != Vec2::ZERO {
-                out_events.push(Event::PointerMoved(inertia.pos));
+                if !out_events.iter().any(|e| matches!(e, Event::PointerMoved(_))) {
+                    out_events.push(Event::PointerMoved(inertia.pos));
+                }
                 out_events.push(wheel_event(delta, inertia.point_factor, MouseWheelSource::Momentum));
             }
             inertia.velocity *= (-INERTIA_DECAY_RATE * dt).exp();
