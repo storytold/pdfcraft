@@ -137,6 +137,9 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     // commands as the window under it has them, closing before the pick runs, and its modal layer keeps the keys from
     // them while it is open.
     let gated = app.modal_open();
+    // The titles below read the interface language, which `logic` and `ui` set later in the frame: set it here too, so a
+    // switch reaches the command-bound controls in the same frame as the rest of the window.
+    crate::i18n::set_current(crate::i18n::Lang::from_pref(&app.language));
     // Edit ▸ Paste asks the platform for the clipboard in the pass the row is picked, as production's menu did, and
     // reaches the app with what it holds, as ⌘V does. Organize pastes its own picked pages and Prepare Form its own
     // fields, at once, as `run_fired` sends them.
@@ -156,6 +159,15 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
         let state = state_of(app, ctx, &command, gated);
         states.set(command, state);
     }
+    // The commands only the catalog knows get a row with their title alone: it puts a control bound to one in the
+    // interface language and keeps the command enabled, as it is without a row (#8960). The side panel, document and
+    // tool group commands carry parameters and keep their own names.
+    for (id, ..) in CATALOG_ONLY.iter().filter(|(id, ..)| ![PANEL, DOCUMENT, "tool.group"].contains(id)) {
+        let command = CommandRef::new(*id);
+        if states.get(&command).is_none() {
+            states.set(command, CommandState::new().title(crate::commands::control_label(id)));
+        }
+    }
     if *app.command_states != states {
         *app.command_states = states;
     }
@@ -166,6 +178,13 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     let enabled = enabled(app, ctx, command);
     // L-72: on a control whose label shows whole, the tooltip is the hint alone (with the chord), as production's.
     let mut state = CommandState::new().enabled(enabled).hint_alone(true);
+    // A control bound to the command shows this title, else the catalog's English label; the menus translate the
+    // same names themselves (#8960). The runtime keys a state by the command id alone, so a recent file's row is the
+    // one the parameterless Open Recent (the toolbar drawer's row) reads, and carries its title too. A document and a
+    // side panel keep the names their parameters give.
+    if command.params.is_null() || engine::command(&command.id).is_some() {
+        state = state.title(title(app, &command.id));
+    }
     if let Some(checked) = checked(app, command) {
         state = state.checked(checked);
     }
@@ -179,6 +198,17 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
         state = state.marked(true);
     }
     state
+}
+
+/// A parameterless command's label in the interface language, worded as its menu row words it (`menus::menu_item`).
+fn title(app: &PdfCraftApp, id: &str) -> String {
+    if let Some(spec) = engine::command(id) {
+        return crate::i18n::menu_label(id, &engine::current_label(spec, &app.session, app.active_ids().map(|(_, doc)| doc)));
+    }
+    match EXTRA.iter().find(|(extra, ..)| *extra == id) {
+        Some((_, label, _)) => tl!(label).to_owned(),
+        None => crate::commands::control_label(id),
+    }
 }
 
 /// Whether a side panel has something to show in the active document.
