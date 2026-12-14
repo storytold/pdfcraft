@@ -273,6 +273,14 @@ impl PdfCraftApp {
     /// Start signing: the rectangle (or field) is known; show Sign with a Digital ID, after a
     /// dynamic form's preSign scripts for the field.
     pub fn start_signing(&mut self, ctx: &egui::Context, page: usize, rect: Option<[f64; 4]>, field: Option<String>, certify: Option<u8>) {
+        // A repaired file that must be saved before it is signed says so now, before the signer
+        // picks an ID, types a password and chooses where to save (#6759).
+        if let Some((_, doc)) = self.active_ids()
+            && let Err(e) = self.session.check_signable(doc)
+        {
+            self.notify_error(e);
+            return;
+        }
         self.refresh_os_key_store_ids();
         let mut draft = SignDraft::new(page, rect, field.clone(), certify, &self.digital_ids);
         draft.graphic = match &self.sign_graphic {
@@ -675,6 +683,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -727,6 +736,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }

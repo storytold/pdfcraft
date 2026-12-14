@@ -4538,6 +4538,52 @@ fn a_caption_without_a_font_of_its_own_takes_its_fields() {
     );
 }
 
+/// A caption with a `<font>` of its own that names no colour (no `<fill>`, or one with no
+/// `<color value>`) is drawn black, not in its field's colour (XFA 3.3, the fill element:
+/// without a fill, text "is drawn with a solid black fill").
+/// The field's value is blue, as on forms where Designer colours entered values; the caption
+/// names only a typeface, as those forms' labels do. A caption without a font keeps the field's
+/// colour, one whose font has a fill keeps that, and a check box's caption follows the same
+/// rule as a text field's.
+#[test]
+fn a_caption_font_without_a_fill_draws_black_not_in_its_fields_colour() {
+    let blue = r#"<font typeface="Arial" size="8pt"><fill><color value="0,0,255"/></fill></font>"#;
+    let field = |name: &str, ui: &str, caption_font: &str| {
+        format!(
+            r#"<field name="{name}" w="5in" h="0.4in"><ui>{ui}</ui>{blue}<caption reserve="2in">{caption_font}<value><text>{name}:</text></value></caption></field>"#
+        )
+    };
+    let own = r#"<font typeface="Arial"/>"#;
+    let body = format!(
+        r#"<subform name="body" layout="tb" w="7.5in">{}{}{}{}{}{}</subform>"#,
+        field("own", "<textEdit/>", own),
+        field("filled", "<textEdit/>", r#"<font typeface="Arial"><fill><color value="255,0,0"/></fill></font>"#),
+        field("linear", "<textEdit/>", r#"<font typeface="Arial"><fill><linear/></fill></font>"#),
+        field("bare", "<textEdit/>", r#"<font typeface="Arial"><fill><color/></fill></font>"#),
+        field("none", "<textEdit/>", ""),
+        field("box", "<checkButton/>", own),
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+    let colours: Vec<(String, [f64; 3])> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Text(s) = i { Some((s.text.clone(), s.face.color)) } else { None })
+        .filter(|(t, _)| t.ends_with(':'))
+        .collect();
+    let black = [0.0, 0.0, 0.0];
+    assert_eq!(
+        colours,
+        [
+            ("own:".to_string(), black),
+            ("filled:".to_string(), [1.0, 0.0, 0.0]),
+            ("linear:".to_string(), black),
+            ("bare:".to_string(), black),
+            ("none:".to_string(), [0.0, 0.0, 1.0]),
+            ("box:".to_string(), black)
+        ]
+    );
+}
+
 #[test]
 fn a_button_caption_without_a_font_of_its_own_takes_its_fields() {
     // An Arial 8pt button without a height: a caption naming no font is shown in Arial 8pt, not
@@ -5548,7 +5594,7 @@ fn repeated_script_events_hold_a_bounded_amount_of_script() {
     let live = form_tree(&tpl, None, &Overrides::default());
     assert!(!live.events.is_empty());
     let held: usize = live.events.iter().map(|e| e.script.len()).sum();
-    assert!(held <= crate::script::MAX_EVENT_SCRIPT_BYTES, "{held} bytes of script held by {} events", live.events.len());
+    assert!(held <= crate::script::MAX_LIVE_FORM_BYTES, "{held} bytes of script held by {} events", live.events.len());
     assert!(live.truncated, "{held} bytes, {} events", live.events.len());
 }
 
@@ -8851,3 +8897,21 @@ fn a_button_that_is_a_narrow_table_cell_is_as_tall_as_its_caption_at_the_columns
 }
 
 mod relayout_widgets;
+
+#[test]
+fn live_form_shares_the_value_allowance_between_fields_and_draws() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="field1"><value><text>value</text></value></field>
+<draw name="label1"><value><text>label</text></value></draw></subform></template>"#;
+    let (tpl, _) = crate::parse::parse(xml).unwrap();
+    let ov = Overrides::default();
+    let uses = std::collections::HashMap::new();
+    let fit = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "valuelabel".len());
+    assert!(!fit.truncated && fit.root.children.len() == 2);
+    assert_eq!(fit.root.children[0].value, "value");
+    assert_eq!(fit.root.children[1].value, "label");
+    let limited = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "value".len());
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].value, "value");
+    assert!(limited.root.children[1].value.is_empty());
+}
