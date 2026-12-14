@@ -988,7 +988,9 @@ impl Automation {
             return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
         }
         let text = a.str("text")?.to_owned();
-        let wanted: String = text.split_whitespace().collect();
+        // The information separators U+001C to U+001E are not white space to Rust, but the rewrite
+        // turns them into spaces, so they count as blank here too.
+        let wanted: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{1c}'..='\u{1e}')).collect();
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
@@ -1015,9 +1017,14 @@ impl Automation {
                     .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
             });
         let shown = exact.is_some();
-        let found = exact
-            .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
-            .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)));
+        // Empty edits report only a surviving blank line; never label a neighbour as the removed line.
+        let found = if wanted.is_empty() {
+            exact
+        } else {
+            exact
+                .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+                .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)))
+        };
         if let Some((i, l)) = found {
             // `index`: the edited line's 1-based number on the page as it is now.
             out["line"] = json!({ "font": l.base_font, "index": i + 1 });
