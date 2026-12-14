@@ -42,6 +42,7 @@ mod layers;
 pub mod links;
 mod live_scripts;
 mod mark_picture;
+mod metadata;
 pub mod model3d;
 mod object_clip;
 pub mod ocr;
