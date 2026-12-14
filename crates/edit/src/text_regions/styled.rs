@@ -2051,19 +2051,23 @@ fn coalesce_contextual_sources(
 ) -> Vec<(std::ops::Range<usize>, usize)> {
     let required = pdfcraft_fonts::source_shaping::required;
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::with_capacity(sources.len());
+    // The joined run that will be shaped is what must need shaping: a uniform row of contextual
+    // text and digits (or Latin) is one run too. Once the accumulated run needs shaping, only the
+    // appended span is scanned, not the whole prefix again.
+    let mut accumulated_shaping = false;
     for (range, source) in sources {
         if let Some((last, kept)) = out.last_mut()
             && last.end == range.start
             && !draft.get(last.clone()).is_some_and(|text| text.ends_with(row_break))
             && !draft.get(range.clone()).is_some_and(|text| text.starts_with(row_break))
-            // The joined run that will be shaped is what must need shaping: a uniform row of
-            // contextual text and digits (or Latin) is one run too.
-            && draft.get(last.start..range.end).is_some_and(required)
+            && (accumulated_shaping || draft.get(range.clone()).is_some_and(required))
             && (*kept == source || lines.get(*kept).zip(lines.get(source)).is_some_and(|(a, b)| same_drawing(a, b)))
         {
             last.end = range.end;
+            accumulated_shaping = true;
             continue;
         }
+        accumulated_shaping = draft.get(range.clone()).is_some_and(required);
         out.push((range, source));
     }
     out
