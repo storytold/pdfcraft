@@ -119,6 +119,16 @@ const MAX_PAIRWISE: usize = 64;
 /// rectangle by rectangle, as it was before rectangles were joined at all.
 const MAX_JOIN_ROUNDS: usize = 64;
 
+/// A round of [`sweep_join`] that joins fewer than one rectangle in this many of those it sorted
+/// is the last: the rounds then sort fewer rectangles each time, so a fill's total work stays a
+/// small multiple of one sort however a page is built to prolong the join.
+const MIN_JOIN_SHARE: usize = 8;
+
+/// Gap, in points, still counted as touching: the right edge of one strip is `x + w` in floating
+/// point while the next strip's left edge is parsed from the file, so the two differ by rounding
+/// noise (the same tolerance [`lines_rect`] allows).
+const TOUCH_EPS: f64 = 1e-6;
+
 /// `rects` with those that touch along a whole edge (same extent on the other axis) joined into
 /// one: a fill of four rectangles side by side over a word hides it as one, and each alone covers
 /// too little of it to be a cover. Up to [`MAX_PAIRWISE`] rectangles join pair by pair. A fill of
@@ -141,8 +151,8 @@ fn join_pairs(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
         'pairs: for i in 0..rects.len() {
             for j in i + 1..rects.len() {
                 let (a, b) = (rects[i], rects[j]);
-                let beside = a[1] == b[1] && a[3] == b[3] && a[0] <= b[2] && b[0] <= a[2];
-                let above = a[0] == b[0] && a[2] == b[2] && a[1] <= b[3] && b[1] <= a[3];
+                let beside = a[1] == b[1] && a[3] == b[3] && a[0] <= b[2] + TOUCH_EPS && b[0] <= a[2] + TOUCH_EPS;
+                let above = a[0] == b[0] && a[2] == b[2] && a[1] <= b[3] + TOUCH_EPS && b[1] <= a[3] + TOUCH_EPS;
                 if beside || above {
                     rects[i] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
                     rects.swap_remove(j);
@@ -166,7 +176,7 @@ fn sweep_join(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
         }
         rects = join_along(rects, 0);
         rects = join_along(rects, 1);
-        if rects.len() == before {
+        if rects.len() == before || before - rects.len() < before / MIN_JOIN_SHARE {
             break;
         }
     }
@@ -182,7 +192,7 @@ fn join_along(mut rects: Vec<[f64; 4]>, axis: usize) -> Vec<[f64; 4]> {
     let mut out: Vec<[f64; 4]> = Vec::with_capacity(rects.len());
     for r in rects {
         match out.last_mut() {
-            Some(last) if last[across_lo] == r[across_lo] && last[across_hi] == r[across_hi] && r[lo] <= last[hi] => {
+            Some(last) if last[across_lo] == r[across_lo] && last[across_hi] == r[across_hi] && r[lo] <= last[hi] + TOUCH_EPS => {
                 last[hi] = last[hi].max(r[hi]);
             }
             _ => out.push(r),

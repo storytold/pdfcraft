@@ -141,6 +141,42 @@ fn a_cover_of_a_hundred_thin_strips_is_found() {
     assert!(findings[0].covered_text.contains("SECRET"), "covered_text was {:?}", findings[0].covered_text);
 }
 
+/// #9418's own widths: a strip's right edge is `x + w` in floating point, the next one's left edge
+/// is parsed from the file, and for most decimal widths the two differ by rounding noise.
+#[test]
+fn strips_with_inexact_decimal_widths_are_found_and_joined() {
+    // Strip counts below and above the pair-by-pair limit, each long enough to cover the words.
+    for (width, counts) in
+        [(2.2, [30, 60, 100, 300]), (2.3, [30, 60, 100, 300]), (3.7, [30, 60, 100, 300]), (1.1, [60, 100, 300, 600]), (0.6, [100, 300, 600, 900])]
+    {
+        for count in counts {
+            let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n".to_vec();
+            for i in 0..count {
+                content.extend_from_slice(format!("{} 688 {width} 32 re\n", 100.0 + width * f64::from(i)).as_bytes());
+            }
+            content.extend_from_slice(b"f\n");
+            let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+            assert_eq!(findings.len(), 1, "{count} strips of {width}: {findings:?}");
+            assert!(findings[0].covered_text.contains("SECRET"), "{count} strips of {width}: {:?}", findings[0].covered_text);
+        }
+    }
+}
+
+/// A staircase built against the sweep joins two pieces per round (one along x, one along y). The
+/// sweep gives up once a round joins only a small share of the fill, so a page cannot make the
+/// audit sort a large fill over and over: the staircase is left partly unjoined.
+#[test]
+fn a_staircase_does_not_keep_the_sweep_going() {
+    let pieces: Vec<[f64; 4]> = (1..=40)
+        .flat_map(|s| [[s as f64, 0.0, s as f64 + 1.0, s as f64], [0.0, s as f64, s as f64 + 1.0, s as f64 + 1.0]])
+        .chain([[0.0, 0.0, 1.0, 1.0]])
+        .collect();
+    let count = pieces.len();
+    let kept = crate::cover::join_touching(pieces);
+    assert!(kept.len() < count, "the first round still joins");
+    assert!(kept.len() > 1, "{} rectangles left", kept.len());
+}
+
 /// The join is a sweep, not a pass over every pair: tens of thousands of strips in a row join at
 /// once, and so do rows of strips stacked into one block.
 #[test]
