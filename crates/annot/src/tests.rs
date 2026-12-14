@@ -3905,6 +3905,81 @@ fn alignment_leaves_an_inline_formatted_text_box_untouched() {
 }
 
 #[test]
+fn refused_alignment_leaves_inline_text_boxes_unpromoted() {
+    for extra in [r#"/RC (<body><p>Keep <b>this</b> text</p></body>)"#, "/F 128", "/IT /FreeTextTypeWriter"] {
+        let page = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [<< /Type /Annot /Subtype /FreeText \
+             /Rect [20 20 180 80] /DA (0 g /Helv 12 Tf) /Contents (Keep this text) {extra} >>] >>"
+        );
+        let mut doc = document_of(&[b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>", page.as_bytes()]);
+        let snapshot = |doc: &Document| (write_incremental(doc, &SaveOptions::default()).unwrap(), doc.object_numbers().len(), doc.is_modified());
+        let before = snapshot(&doc);
+        assert!(set_text_alignment(&mut doc, 0, 0, 2, &Meta::default()).is_err(), "{extra}");
+        assert!(snapshot(&doc) == before, "{extra}");
+        assert!(annots(&doc, page_refs(&doc).unwrap()[0])[0].as_dict().is_some());
+    }
+}
+
+#[test]
+fn alignment_checks_the_font_resource_before_redrawing_ascii() {
+    for (resource, face, supported) in [("F2", "ABCDEF+HouseGothic", false), ("Helv", "HouseGothic", false), ("F1", "Courier", true)] {
+        let root = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /DR << /Font << /{resource} 5 0 R >> >> >> >>");
+        let annot = format!(
+            "<< /Type /Annot /Subtype /FreeText /Rect [20 20 180 80] /DA (0 g /{resource} 12 Tf) /Contents (Keep this text) /AP << /N 6 0 R >> >>"
+        );
+        let font = format!("<< /Type /Font /Subtype /TrueType /BaseFont /{face} >>");
+        let mut doc = document_of(&[
+            root.as_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+            annot.as_bytes(),
+            font.as_bytes(),
+            b"<< /Length 0 >>\nstream\n\nendstream",
+        ]);
+        let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+        assert_eq!(props(&doc, 0, 0).unwrap().text_alignment, supported.then_some(0));
+        let result = set_text_alignment(&mut doc, 0, 0, 2, &Meta::default());
+        if supported {
+            result.unwrap();
+            assert_eq!(props(&doc, 0, 0).unwrap().text_alignment, Some(2));
+        } else {
+            assert!(matches!(result, Err(AnnotError::Undrawable(_))));
+            assert!(write_incremental(&doc, &SaveOptions::default()).unwrap() == before);
+        }
+    }
+}
+
+#[test]
+fn alignment_checks_the_local_font_of_the_normal_appearance() {
+    for (face, supported) in [("ABCDEF+HouseGothic", false), ("Courier", false), ("Helvetica", true)] {
+        let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /{face} >>");
+        let text = "BT /Helv 12 Tf 2 12 Td (Keep) Tj ET";
+        let appearance = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 160 60] /Resources << /Font << /Helv 5 0 R >> >> /Length {} >>\nstream\n{text}\nendstream",
+            text.len()
+        );
+        let mut doc = document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+            b"<< /Type /Annot /Subtype /FreeText /Rect [20 20 180 80] /DA (0 g /Helv 12 Tf) /Contents (Keep) /AP << /N 6 0 R >> >>",
+            font.as_bytes(),
+            appearance.as_bytes(),
+        ]);
+        let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+        assert_eq!(props(&doc, 0, 0).unwrap().text_alignment, supported.then_some(0), "{face}");
+        let result = set_text_alignment(&mut doc, 0, 0, 2, &Meta::default());
+        if supported {
+            result.unwrap();
+            assert_eq!(props(&doc, 0, 0).unwrap().text_alignment, Some(2));
+        } else {
+            assert!(matches!(result, Err(AnnotError::Undrawable(_))), "{face}");
+            assert!(write_incremental(&doc, &SaveOptions::default()).unwrap() == before);
+        }
+    }
+}
+
+#[test]
 fn alignment_preserves_foreign_text_given_by_reference() {
     let mut doc = document_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",

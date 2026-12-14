@@ -233,6 +233,9 @@ fn annotation_rich_text(doc: &Document, d: &Dict) -> Result<Option<String>, Anno
 /// The box can offer alignment even while its current border shape disables that control.
 pub(crate) fn editable_box_alignment(doc: &Document, d: &Dict) -> Option<u8> {
     let alignment = text_style::box_alignment(d)?;
+    if !text_style::can_align_font(doc, d) {
+        return None;
+    }
     if let Some(text) = annotation_rich_text(doc, d).ok()? {
         let drawn = text_style::text_style(d, text_style::dr_face(doc, d));
         let contents = annotation_contents(doc, d);
@@ -1570,36 +1573,46 @@ pub fn set_border_color(doc: &mut Document, page: usize, index: usize, color: Op
 
 /// Set a rectangular text box's `/Q`: 0 is left, 1 is centered and 2 is right.
 pub fn set_text_alignment(doc: &mut Document, page: usize, index: usize, alignment: u8, meta: &Meta) -> Result<(), AnnotError> {
-    let (_, reference) = annot_ref(doc, page, index)?;
-    unlocked(doc, reference)?;
-    let before = annot_dict(doc, reference);
-    let direct = crate::draw::with_direct_values(doc, &before);
+    // An inline text box must remain inline if validation or drawing fails.
+    let page_id = page_ref(doc, page)?;
+    let mut d = annots(doc, page_id)
+        .get(index)
+        .and_then(|entry| doc.resolve(entry).as_dict().cloned())
+        .ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    if annotation_flags(doc, &d) & FLAG_LOCKED != 0 {
+        return Err(AnnotError::Invalid("the comment is locked".into()));
+    }
+    let direct = crate::draw::with_direct_values(doc, &d);
     if text_style::box_alignment(&direct).is_none() || BorderShape::of(&direct) != BorderShape::Rectangle || alignment > 2 {
         return Err(AnnotError::Invalid("expected left, center or right alignment for a rectangular text box".into()));
     }
     refuse_foreign_text(doc, &direct)?;
+    if !text_style::can_align_font(doc, &direct) {
+        return Err(AnnotError::Undrawable("PdfCraft cannot redraw the text box in its original font".into()));
+    }
     let style = text_style::text_style(&direct, text_style::dr_face(doc, &direct));
-    let contents = annotation_contents(doc, &before);
+    let contents = annotation_contents(doc, &d);
     let alignment_name = match alignment {
         1 => "center",
         2 => "right",
         _ => "left",
     };
-    let rich_text = annotation_rich_text(doc, &before)?.map(|text| aligned_rich_text(&text, alignment_name, style, &contents)).transpose()?;
+    let rich_text = annotation_rich_text(doc, &d)?.map(|text| aligned_rich_text(&text, alignment_name, style, &contents)).transpose()?;
     let default_style = direct.get(b"DS").and_then(Object::as_string).map(PdfString::to_text);
-    doc.update_dict(reference, |d| {
-        d.set(b"Q".to_vec(), Object::Int(i64::from(alignment)));
-        if let Some(rich_text) = &rich_text {
-            d.set(b"RC".to_vec(), PdfString::text(rich_text));
-            if let Some(default_style) = &default_style {
-                d.set(b"DS".to_vec(), PdfString::text(&aligned_style(default_style, alignment_name)));
-            }
-        } else {
-            rich_text_with_contents(d, style, &contents);
+    d.set(b"Q".to_vec(), Object::Int(i64::from(alignment)));
+    if let Some(rich_text) = &rich_text {
+        d.set(b"RC".to_vec(), PdfString::text(rich_text));
+        if let Some(default_style) = &default_style {
+            d.set(b"DS".to_vec(), PdfString::text(&aligned_style(default_style, alignment_name)));
         }
-        touch(d, meta);
-    })?;
-    redraw_or_restore(doc, reference, before)
+    } else {
+        rich_text_with_contents(&mut d, style, &contents);
+    }
+    touch(&mut d, meta);
+    let built = build_listed_by(doc, &d, page_id).ok_or_else(|| AnnotError::Unsupported("FreeText".into()))?;
+    let (_, reference) = annot_ref(doc, page, index)?;
+    doc.set(reference, Object::Dict(d.clone()));
+    store_built(doc, reference, &d, built)
 }
 
 /// Change the font size of a text box, typewriter text or callout (`/DA` keeps its colour; the

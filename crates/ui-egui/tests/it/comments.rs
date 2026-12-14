@@ -1686,6 +1686,24 @@ fn text_box_properties_choose_the_border_shape() {
 }
 
 #[test]
+fn saved_text_alignment_distinguishes_a_missing_value_from_null() {
+    use pdfcraft_ui_egui::comments::CommentTool::TextBox;
+    let mut app = crate::control::new_app();
+    app.comment_prefs.set_text_alignment(TextBox, Some(2));
+    for (fields, expected) in [
+        (r#""opacity":0.5"#, Some(2)),
+        (r#""text_alignment":"left""#, Some(2)),
+        (r#""text_alignment":3"#, Some(2)),
+        (r#""text_alignment":1"#, Some(1)),
+        (r#""text_alignment":null"#, None),
+    ] {
+        let json = format!(r#"{{"comment_styles":[{{"tool":"comment.freetext",{fields}}}]}}"#);
+        app.apply_settings(&pdfcraft_ui_egui::settings::import_json(&json).0);
+        assert_eq!(app.comment_prefs.style(TextBox).text_alignment, expected, "{fields}");
+    }
+}
+
+#[test]
 fn comment_properties_updates_a_text_box_alignment() {
     use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
 
@@ -1712,6 +1730,13 @@ fn comment_properties_updates_a_text_box_alignment() {
     assert_eq!(doc.comment_props(0, 0).unwrap().text_alignment, Some(2));
     assert_eq!(doc.info.annotations[0].contents.as_deref(), Some("Keep this text"));
     assert_eq!(app.comment_prefs.style(pdfcraft_ui_egui::comments::CommentTool::TextBox).text_alignment, Some(2));
+
+    h.set_option("quick", "freetext").unwrap();
+    drag_pt(&mut h, (20.0, 80.0), (180.0, 40.0));
+    post_text(&mut h, "Another box");
+    let index = comments(&h).iter().find(|a| a.contents.as_deref() == Some("Another box")).unwrap().index;
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().comment_props(0, index).unwrap().text_alignment, Some(2));
 }
 
 #[test]
@@ -3707,6 +3732,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             fill: Some([1.0, 0.0, 0.0]),
             fill_opacity: None,
             text_opacity: None,
+            text_alignment: None,
             border_color: None,
             border_shape: pdfcraft_engine::BorderShape::Rectangle,
         };
