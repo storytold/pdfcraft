@@ -2340,6 +2340,32 @@ fn a_revoked_certificate_stays_invalid_when_it_was_also_expired_at_signing() {
     }
 }
 
+/// A `/M` that is there but cannot be read gives no time to check the signer's certificate
+/// against, so the signature is not Valid, whether the certificate has expired or was revoked.
+#[test]
+fn an_unreadable_signing_date_keeps_an_expired_or_revoked_signer_from_being_valid() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor], ..TrustStore::default() };
+    let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    for date in ["D:20401301120000Z", "D:20261002120060Z", "D:20401301120000+01'00'", "not a date"] {
+        let bad = SignOptions { date: date.into(), ..opts() };
+        let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &bad).unwrap();
+        let crl = self_crl(&id, t(2026), t(2041), t(2026));
+        let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![crl] }).unwrap();
+        for file in [&signed, &ltv] {
+            let s = signatures(&open(file), file, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+            assert_eq!(s.status, Status::Unknown, "{date}: {:?}", s.details);
+            assert!(s.details.iter().any(|d| d.message.contains("signing time could not be read")), "{date}: {:?}", s.details);
+        }
+    }
+    // A readable date is still checked as before.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+}
+
 #[test]
 fn a_revocation_behind_many_dss_entries_is_not_reported_valid() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();

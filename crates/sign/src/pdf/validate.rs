@@ -458,6 +458,15 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         }
         problems = true;
     }
+    // A `/M` that is there but unreadable, with no other time to go by, leaves the signer's
+    // certificate unchecked against any time (expiry, revocation, issuers): not Valid.
+    if info.timestamp_time.is_none() && info.signing_time.is_none() && info.date.is_some() {
+        info.details.push(Detail::plain("The signing time could not be read, so the signer's certificate could not be checked against it."));
+        if !problems && !revoked {
+            info.status = Status::Unknown;
+        }
+        problems = true;
+    }
     if let Some(why) = cert.signing_problem() {
         info.details.push(why);
         if !problems && !revoked {

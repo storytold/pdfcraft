@@ -1007,6 +1007,22 @@ mod tests {
         }
     }
 
+    /// A `/M` that is not a real date is shown as unknown, not as its out-of-range digits.
+    #[test]
+    fn an_out_of_range_signing_date_is_shown_as_unknown() {
+        let line = |date: &str| {
+            let info = SignatureInfo { date: Some(date.into()), ..signature(None, SignatureStatus::Unknown) };
+            panel::children(&info).into_iter().find_map(|c| match c {
+                panel::Child::Pair("Signing time", v) => Some(v),
+                _ => None,
+            })
+        };
+        assert_eq!(line("D:20261002120000Z").as_deref(), Some("2026.10.02 12:00:00 Z"));
+        for bad in ["D:20241399250000Z", "D:20261002120060Z", "D:20240431120000Z", "not a date"] {
+            assert_eq!(line(bad).as_deref(), Some("Unknown"), "{bad}");
+        }
+    }
+
     /// A valid certification doesn't hide a later signature that is invalid or can't be checked:
     /// the message bar names the problem, and says "Certified by" only when all are valid.
     #[test]
