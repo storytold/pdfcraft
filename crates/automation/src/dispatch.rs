@@ -968,7 +968,9 @@ impl Automation {
             return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
         }
         let text = a.str("text")?.to_owned();
-        let wanted: String = text.split_whitespace().collect();
+        // The information separators U+001C to U+001E are not white space to Rust, but the rewrite
+        // turns them into spaces, so they count as blank here too.
+        let wanted: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{1c}'..='\u{1e}')).collect();
         let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
         let doc = self.doc(a)?;
         let after = doc.text_lines(page);
