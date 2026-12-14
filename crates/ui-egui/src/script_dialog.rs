@@ -42,6 +42,10 @@ pub(crate) struct Pending {
     /// What runs once the script has finished (#8685); dropped with a run that is discarded,
     /// times out or stops.
     then: Option<ScriptThen>,
+    /// The field being edited when the script started, with the editor text and value it had
+    /// then: once the script has run, an editor nobody has typed in since shows what the script
+    /// wrote there, as [`crate::forms_ui::refresh_draft`] does after other scripts.
+    edited: Option<(crate::forms_ui::Focus, String, Vec<String>)>,
 }
 
 /// What runs once a script started on a worker has finished: the rest of a text field's Mouse Up
@@ -342,10 +346,16 @@ impl PdfCraftApp {
         }
         let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
         let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
+        // Read now, not when the script has run: typing made meanwhile would match then.
+        let edited = view.session.forms.focus.as_ref().and_then(|e| {
+            let f = crate::forms_ui::focused_field(e, &self.session.get(id)?.form)?;
+            Some((e.clone(), crate::forms_ui::draft_text(f), f.value.clone()))
+        });
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then });
+                self.script_pending =
+                    Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then, edited });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -445,12 +455,22 @@ impl PdfCraftApp {
                 Ok(InteractiveEvent::Complete(out)) => {
                     let id = pending.run.id;
                     let then = pending.then.take();
+                    let edited = pending.edited.take();
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
                             if let Some(i) = self.views.iter().position(|v| v.id == id)
                                 && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                             {
                                 self.views[i].document_changed(ctx, &info);
+                                // Left stale, the editor's text would go back into the field at the
+                                // next commit, and a script `then` starts commits first (#8685).
+                                if let Some((was, text, value)) = &edited
+                                    && let Some(draft) = self.views[i].session.forms.focus.as_mut()
+                                    && (&draft.name, draft.obj, draft.widget) == (&was.name, was.obj, was.widget)
+                                    && let Some(f) = self.session.get(id).and_then(|d| crate::forms_ui::focused_field(draft, &d.form))
+                                {
+                                    crate::forms_ui::refresh_draft(draft, (text, value), (crate::forms_ui::draft_text(f), &f.value));
+                                }
                             }
                             self.handle_js(
                                 ctx,
@@ -653,6 +673,39 @@ mod review13_ui_tests {
         let view = app.views.iter().find(|v| v.id == id).unwrap();
         assert_eq!(view.current(), 1);
         assert_eq!(view.session.forms.focus.as_ref().unwrap().name, "later");
+    }
+    /// A script that writes the field being edited shows there when nobody has typed in its
+    /// editor since the script started; typing made while it ran stays, to be committed (#8685).
+    #[test]
+    fn a_script_writing_the_field_being_edited_refreshes_its_editor_but_keeps_typing() {
+        let ctx = &egui::Context::default();
+        for typed in [false, true] {
+            let (mut app, id) = app(ctx);
+            let field = pdfcraft_engine::Edit::AddField {
+                page: 0,
+                rect: [20.0, 20.0, 120.0, 40.0],
+                kind: pdfcraft_engine::NewField::Text { multiline: false },
+                name: Some("t".into()),
+            };
+            app.session.apply(id, field).unwrap();
+            let i = app.views.iter().position(|v| v.id == id).unwrap();
+            let f = app.session.get(id).unwrap().form.iter().find(|f| f.name == "t").unwrap().clone();
+            app.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(&f, 0));
+            app.start_ui_script(id, "getField('t').value = 'new';", None, None);
+            if typed {
+                app.views[i].session.forms.focus.as_mut().unwrap().text = "mine".into();
+            }
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while app.script_pending.is_some() && Instant::now() < deadline {
+                app.poll_script_dialog(ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.script_pending.is_none());
+            let value = app.session.get(id).unwrap().form.iter().find(|f| f.name == "t").unwrap().value.clone();
+            assert_eq!(value, ["new"], "the script ran");
+            let shown = app.views[i].session.forms.focus.as_ref().unwrap().text.clone();
+            assert_eq!(shown, if typed { "mine" } else { "new" });
+        }
     }
 }
 

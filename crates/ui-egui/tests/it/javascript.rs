@@ -162,6 +162,37 @@ fn text_widget_mouse_up_runs_a_before_aa_u_then_its_next_chain() {
     wait_value(&mut h, "greeting", "AN");
 }
 
+/// #8685: when a script of the chain focuses the field and the next one writes it, the editor
+/// shows that value, so the script after them doesn't commit the editor's old text over it.
+#[test]
+fn text_widget_mouse_up_chain_keeps_a_value_written_to_the_field_being_edited() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        let bytes = form_with_text_action(
+            r"/A << /S /JavaScript /JS (getField\('greeting'\).setFocus\(\);) /Next << /S /JavaScript /JS (getField\('greeting'\).value = 'new';) /Next << /S /JavaScript /JS (getField\('greeting'\).value += '!';) >> >> >>",
+        );
+        app.open_bytes(&egui::Context::default(), "text-chain-focus.pdf", None, bytes).unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    let point = {
+        let app = h.state();
+        let (index, id) = app.active_ids().unwrap();
+        let doc = app.session.get(id).unwrap();
+        let field = doc.form.iter().find(|field| field.name == "greeting").unwrap();
+        pdfcraft_ui_egui::forms_ui::field_screen_rect(&app.views[index], &doc.info, field, 0).unwrap().center()
+    };
+    h.hover_at(point);
+    h.run_steps(1);
+    h.drag_at(point);
+    h.run_steps(1);
+    h.drop_at(point);
+    wait_value(&mut h, "greeting", "new!");
+}
+
 /// A card as the window shows it: its title, its text and its tone.
 type Shown = (Option<String>, String, Tone);
 
