@@ -3,7 +3,7 @@
 use craft::behavior::IconId;
 use craft::ui::canvas::ContextRequest;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuIcon, MenuIconRow, MenuItem};
 use pdfcraft_engine::Edit;
@@ -427,6 +427,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     request: Option<&ContextRequest>,
     opener: &egui::Response,
+    field_editor: Option<&egui::Response>,
     menu_for: Option<Owner>,
     view: &mut DocView,
     cx: &PageMenuCx<'_>,
@@ -440,6 +441,10 @@ pub(crate) fn show(
     let mut menu = Menu::context(tl!("Page").to_string(), opener);
     if let Some(request) = request {
         menu = menu.anchor(Anchor::Point(request.at));
+    }
+    // The Menu key goes to the editor of the field being typed in, not to the canvas: the menu hangs from it then.
+    if let Some(editor) = field_editor.filter(|_| cfg!(not(target_arch = "wasm32"))) {
+        menu = menu.opened_by(editor, Trigger::Context);
     }
     let shown = menu.show(ui, |ui, _| rows(ui, view, cx, menu_for, &mut pick));
     pick.closed = shown.output.closed.is_some();

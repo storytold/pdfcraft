@@ -279,12 +279,18 @@ pub(crate) fn typed_field(forms: &FormView, form: &[FormField]) -> Option<Owner>
     types.then(|| focus_owner(forms, form)).flatten()
 }
 
+/// The field being typed in, with its page.
+pub(crate) fn typed_field_on_page(forms: &FormView, form: &[FormField]) -> Option<(usize, Owner)> {
+    let owner = typed_field(forms, form)?;
+    let Owner::Field { field, widget } = owner else { return None };
+    Some((form.get(field)?.widgets.get(widget)?.page?, owner))
+}
+
 /// The field being typed in, with its page, when the screen point `at` is on it.
 pub(crate) fn typed_field_at(session: &PageSession, info: &DocInfo, form: &[FormField], at: Pos2, geo: PageGeometry<'_>) -> Option<(usize, Owner)> {
-    let owner = typed_field(&session.forms, form)?;
+    let (page, owner) = typed_field_on_page(&session.forms, form)?;
     let Owner::Field { field, widget } = owner else { return None };
     let w = form.get(field)?.widgets.get(widget)?;
-    let page = w.page?;
     let xf = session.page_xform(page, geo)?;
     widget_rect(&xf, info, page, w.rect).contains(at).then_some((page, owner))
 }

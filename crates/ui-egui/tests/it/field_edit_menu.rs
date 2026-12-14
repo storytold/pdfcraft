@@ -105,3 +105,21 @@ fn a_check_box_keeps_the_page_menu() {
     press(&mut h, agree, PointerButton::Secondary);
     assert_eq!(row(&h, "Delete page"), Some(true));
 }
+
+/// The Menu key (here Shift+F10) opens the same menu, with no right click before it.
+#[test]
+fn the_menu_key_opens_the_text_menu_of_the_field_being_typed_in() {
+    let mut h = harness();
+    let name = center(&h, "name");
+    press(&mut h, name, PointerButton::Primary);
+    h.event(egui::Event::Text("Ada".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(4);
+    assert_eq!(row(&h, "Delete page"), None, "the text's menu, not the page's");
+    pick(&mut h, "Select all", "");
+    h.key_press_modifiers(Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(4);
+    pick(&mut h, "Paste", "Grace");
+    assert_eq!(typed(&h).as_deref(), Some("Grace"));
+}
