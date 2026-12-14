@@ -27,7 +27,7 @@ use craft::ui::primitives::textures::{CachedTexture, Revision, TextureStore, Tex
 use craft::ui::primitives::{ContentPainterCx, Draw};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::runtime::focus::FocusRequest;
-use craft::ui::sections::Section;
+use craft::ui::sections::{HeaderStrength, Section};
 use craft::ui::text::NumberField;
 use egui::{Color32, CornerRadius, Pos2, Rect};
 use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
@@ -1212,7 +1212,8 @@ pub(crate) fn hint(ui: &mut egui::Ui) {
     let _ = Text::new(tl!(
         "Click on the page to add text; each click starts a new box, and ✓ finishes. Drag items to move them, drag a corner to resize, double-click text to edit it."
     ))
-    .shade(Shade::Faint)
+    .role(craft::theme::TypeRole::Caption)
+    .shade(Shade::Muted)
     .show(ui);
 }
 
@@ -1638,7 +1639,7 @@ const FLIP_VERTICAL_ICON: &str = "flip-horizontal-2";
 /// Edit image: rotate, flip, crop, replace (shown while an added image is selected).
 pub(crate) fn image_panel(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) -> Option<ImageAction> {
     let mut out = None;
-    let _ = Section::fixed(tl!("Edit image")).show(ui, |ui, _| {
+    let _ = Section::fixed(tl!("Edit image")).strength(HeaderStrength::Overline).show(ui, |ui, _| {
         let _ = Row::new().show(ui, |ui, _| {
             let mut i = img.clone();
             let r = i.rect;
