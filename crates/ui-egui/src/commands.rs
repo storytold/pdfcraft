@@ -457,7 +457,7 @@ impl PdfCraftApp {
             let Some(doc) = self.session.get(doc_id) else { return };
             let has_path = doc.path.is_some();
             if has_path && !self.has_unsaved_work(i) && !self.page_typing_unapplied() {
-                self.launch_email_for_active();
+                self.launch_email_for_doc(doc_id);
                 return;
             }
             let message = if has_path {
@@ -473,13 +473,13 @@ impl PdfCraftApp {
             if has_path {
                 prompt = prompt.button(craft::ui::dialog::PromptChoice::Alternate, tl!("Send without saving"));
             }
-            self.prompts.send_email = Some(self.dialogs.open(prompt));
+            self.prompts.send_email = Some((self.dialogs.open(prompt), doc_id));
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn launch_email_for_active(&mut self) {
-        let Some(path) = self.active_ids().and_then(|(_, id)| self.session.get(id)).and_then(|d| d.path.clone()) else {
+    pub(crate) fn launch_email_for_doc(&mut self, id: pdfcraft_engine::DocId) {
+        let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) else {
             return;
         };
 
