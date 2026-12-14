@@ -863,3 +863,108 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
 }
+
+/// A CAD export's factor is in drawing units, which its blank labels leave unnamed: a metric plan
+/// must not be read, or saved, as inches or as whatever unit the viewer displays.
+#[test]
+fn blank_unit_labels_from_cad_exports_are_readable_and_not_named_by_the_page_unit() {
+    let measure = "<< /Type /Measure /Subtype /RL /R ( ) /X [<< /C 0.5 /U ( ) >>] /D [<< /C 1 /U ( ) >>] /A [<< /C 1 /U ( ) >>] >>";
+    let viewport = format!("<< /Type /Viewport /BBox [0 0 100 100] /Measure {measure} >>");
+    let mut d = fixture("", "/VP [6 0 R]", &["[]", &viewport]);
+    let inches = scale_at(&d, 0, [50.0, 50.0]).expect("a blank unit label must not make the scale unreadable");
+    let millimetres = scale_at_or(&d, 0, [50.0, 50.0], 25.4 / 72.0, "mm").unwrap();
+    close(inches.x, 0.5);
+    for scale in [&inches, &millimetres] {
+        assert!(!["in", "mm"].contains(&scale.unit.as_str()), "{scale:?}");
+        assert_eq!(scale.unit, inches.unit, "the name must not depend on the page's unit");
+        assert_eq!(scale.area_unit, format!("{}^2", scale.unit));
+    }
+    // Saved, the measurement keeps the neutral name.
+    let mut m = new(Kind::Distance, vec![[10.0, 10.0], [90.0, 10.0]]);
+    m.scale = inches.clone();
+    add(&mut d, &m, &Meta::default()).unwrap();
+    let d = Document::open(Arc::new(write_full(&d, &SaveOptions::default()).unwrap())).unwrap();
+    let label = &list(&d).measurements[0].reading.label;
+    assert!(label.ends_with(&inches.unit) && !label.ends_with(" in"), "{label}");
+}
+/// A CAD export may blank only one of the coordinate and distance labels; the other names the
+/// unit when distances are in coordinate units.
+#[test]
+fn one_blank_unit_label_is_named_by_the_other() {
+    let at = |x: &str, d: &str| {
+        let measure = format!("<< /Type /Measure /Subtype /RL /R (1:1) /X [<< /C 1 /U ({x}) >>] /D [<< /C 1 /U ({d}) >>] /A [<< /C 1 /U () >>] >>");
+        let viewport = format!("<< /Type /Viewport /BBox [0 0 100 100] /Measure {measure} >>");
+        scale_at_or(&fixture("", "/VP [6 0 R]", &["[]", &viewport]), 0, [50.0, 50.0], 25.4 / 72.0, "mm")
+    };
+    for (x, d) in [("m", " "), (" ", "m")] {
+        let scale = at(x, d).unwrap_or_else(|e| panic!("X ({x}) D ({d}): {e}"));
+        assert_eq!((scale.unit.as_str(), scale.area_unit.as_str()), ("m", "m^2"), "X ({x}) D ({d})");
+    }
+    assert!(at("m", "ft").is_err());
+}
+/// A blank label in a fraction format is shown with its name, not with no unit at all.
+#[test]
+fn a_blank_label_in_a_fraction_format_reads_with_its_name() {
+    let x = "[<< /U () /C 0.0138888888888889 /F /F /D 16 >>]";
+    let measure =
+        format!("<< /Type /Measure /Subtype /RL /R (1 in = 1 ft) /X {x} /D [<< /U () /C 1 /F /F /D 16 >>] /A [<< /U () /C 1 /F /F /D 16 >>] >>");
+    let viewport = format!("<< /Type /Viewport /BBox [0 0 1000 1000] /Measure {measure} >>");
+    let d = fixture("", "/VP [6 0 R]", &["[]", &viewport]);
+    let scale = scale_at(&d, 0, [50.0, 50.0]).expect("a blank label must not make a fraction format unreadable");
+    assert!(scale.formats.is_some());
+    let line = reading(Kind::Distance, &[[0.0, 0.0], [108.0, 0.0]], &scale).unwrap();
+    assert!(line.label.contains(&scale.unit), "{line:?}");
+    let area = reading(Kind::Area, &[[0.0, 0.0], [144.0, 0.0], [144.0, 144.0], [0.0, 144.0]], &scale).unwrap();
+    assert!(area.label.contains(&scale.area_unit), "{area:?}");
+    // Written back, the scale reads the same.
+    let again = Scale::read(&d, &Object::Dict(scale.dictionary().unwrap())).unwrap();
+    assert_eq!((again.unit, again.area_unit), (scale.unit, scale.area_unit));
+}
+/// A blank area label is the coordinate unit squared, not the linear display unit: with metres
+/// on both axes a 3-by-4 rectangle is 12 square metres, whatever unit the viewer displays.
+#[test]
+fn a_blank_area_label_is_the_coordinate_unit_squared_after_save() {
+    let measure = "<< /Type /Measure /Subtype /RL /R (1:1) /X [<< /C 1 /U (m) >>] /D [<< /C 1 /U (m) >>] /A [<< /C 1 /U () >>] >>";
+    let viewport = format!("<< /Type /Viewport /BBox [0 0 100 100] /Measure {measure} >>");
+    let mut d = fixture("", "/VP [6 0 R]", &["[]", &viewport]);
+    let mut m = new(Kind::Area, vec![[10.0, 10.0], [13.0, 10.0], [13.0, 14.0], [10.0, 14.0]]);
+    m.scale = scale_at_or(&d, 0, m.points[0], 25.4 / 72.0, "mm").unwrap();
+    assert_eq!(m.scale.area_unit, "m^2");
+    add(&mut d, &m, &Meta::default()).unwrap();
+    let d = Document::open(Arc::new(write_full(&d, &SaveOptions::default()).unwrap())).unwrap();
+    let listing = list(&d);
+    assert_eq!(listing.measurements[0].reading.label, "12.00 m^2");
+    let (_, dict) = annot(&d, 0, 0).unwrap();
+    let ap = d.resolve(dict.get(b"AP").unwrap());
+    let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let stream = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+    assert!(stream.contains("(12.00 m^2) Tj"), "{stream}");
+}
+/// A scale panel may store a viewport only where no other viewport would be hidden: the scale
+/// under the point is the only one the page shows, and the store covers that viewport's box.
+#[test]
+fn a_sole_scale_is_one_no_other_viewport_shows_beside() {
+    let vp = |bbox: &str| {
+        format!(
+            "<< /Type /Viewport /BBox [{bbox}] /Measure << /Type /Measure /Subtype /RL /R (1:1) /X [<< /C 1 /U (m) >>] /D [<< /C 1 /U (m) >>] /A [<< /C 1 /U (m^2) >>] >> >>"
+        )
+    };
+    let (page, plan) = (vp("0 0 612 792"), vp("100 100 300 300"));
+    let sole = |vps: &[&str], at: Point| {
+        let refs: Vec<String> = (0..vps.len()).map(|i| format!("{} 0 R", 6 + i)).collect();
+        let mut extra = vec!["[]"];
+        extra.extend_from_slice(vps);
+        sole_scale_at(&fixture("", &format!("/VP [{}]", refs.join(" ")), &extra), 0, at).unwrap()
+    };
+    let (whole, part) = (Some(ScaleOwner::Viewport([0.0, 0.0, 612.0, 792.0])), Some(ScaleOwner::Viewport([100.0, 100.0, 300.0, 300.0])));
+    assert_eq!(sole_scale_at(&fixture("", "", &[]), 0, [50.0, 50.0]).unwrap(), Some(ScaleOwner::Page), "no viewports");
+    assert_eq!(sole(&[&page], [50.0, 50.0]), whole, "one viewport under the point");
+    assert_eq!(sole(&[&plan], [150.0, 150.0]), part, "a viewport over part of the page is stored over its own box");
+    assert_eq!(sole(&[&plan], [50.0, 50.0]), None, "the point is outside the page's one viewport");
+    assert_eq!(sole(&[&plan, &page], [150.0, 150.0]), whole, "a later viewport covers the earlier one");
+    // A CAD sheet: the whole sheet, then a drawing at 1:50 inside it. Both show.
+    assert_eq!(sole(&[&page, &plan], [50.0, 50.0]), None);
+    assert_eq!(sole(&[&page, &plan], [150.0, 150.0]), None);
+    assert!(sole_scale_at(&fixture("", "", &[]), 0, [f64::NAN, 0.0]).is_err());
+}

@@ -21,7 +21,7 @@ use craft::ui::{
 };
 use pdfcraft_engine::{
     Document, Edit, Style,
-    measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
+    measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale, ScaleOwner},
 };
 // PLAN: assumed `pdfcraft_render::DocInfo` as the type of `Document::info` (pdf-canvas-w9 passes `cx.info`)
 
@@ -82,11 +82,24 @@ pub struct MeasureView {
     /// The "1:N" field was edited and not yet applied.
     ratio_dirty: bool,
     pub precision: u8,
+    /// A scale field (page length, real distance, unit, decimals, viewport name) changed and is
+    /// not stored in the page yet; it is stored once the field is released, where
+    /// [`auto_store_box`] allows it.
+    scale_dirty: bool,
     pub name: String,
     pub whole_page: bool,
     pub rect: [f64; 4],
     pub label: String,
     seeded_page: Option<usize>,
+    /// The page's scale the fields were filled from: a field edit replaces only this scale, so
+    /// one changed since (an Undo, another edit) is never overwritten from stale fields.
+    seeded_scale: Option<Scale>,
+    /// The edit generation `seeded_scale` was read at.
+    seeded_generation: u64,
+    /// The panel queued a scale edit: the next change of generation is its own, and the scale
+    /// it stored becomes `seeded_scale` without refilling the fields. An edit refused instead
+    /// changes nothing, and the next change is not the panel's.
+    own_edit: bool,
     /// Snapping geometry (or why it failed) per (page, edit generation): extraction is not
     /// repeated on every hover frame.
     paths: Option<PathsRead>,
@@ -117,11 +130,15 @@ impl Default for MeasureView {
             ratio_text: String::new(),
             ratio_dirty: false,
             precision: 2,
+            scale_dirty: false,
             name: "Drawing scale".into(),
             whole_page: true,
             rect: [0.0, 0.0, 100.0, 100.0],
             label: String::new(),
             seeded_page: None,
+            seeded_scale: None,
+            seeded_generation: 0,
+            own_edit: false,
             paths: None,
             reads: None,
             pending_read: None,
@@ -609,26 +626,12 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let units = app.units;
     let page = app.views[index].current();
     let info = doc.info.pages.get(page).cloned();
+    let queued = app.views[index].session.pending_edit.is_some();
     let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
         state.listing = Some((doc.edit_generation(), doc.measurements()));
     }
-    if state.seeded_page != Some(page) {
-        state.seeded_page = Some(page);
-        // One page unit (the one the scale's unit gives) and what it measures.
-        if let Ok(a) = doc.measurement_to_user(page, [0.0, 0.0])
-            && let Ok(scale) = doc.measurement_scale_or(page, a, units.per_point(), units.label())
-            && let Ok(b) = doc.measurement_to_user(page, [page_unit_of(None, &scale.unit, units).points(), 0.0])
-            && let Ok(reading) = measure::reading(Kind::Distance, &[a, b], &scale)
-        {
-            state.drawing_points = 1.0;
-            state.real_distance = reading.value;
-            state.unit = scale.unit;
-            state.page_unit = None;
-            state.precision = scale.precision;
-        }
-        sync_ratio_text(state, units);
-    }
+    let carried = follow_page(doc, page, state, units, queued);
     Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
         .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
         .show(ui);
@@ -679,10 +682,17 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     let page_unit = page_unit_of(state.page_unit, &state.unit, units);
     let unit_entries: Vec<Entry<UnitKind>> = PageUnit::ALL.iter().map(|&u| Entry::new(unit_kind(u), u.label())).collect();
+    // Edits to these fields are stored in the page when the field is released (Enter, Tab,
+    // focus leaving, a pick), so nobody has to know to press Apply: readings use the stored scale.
+    let name_before = state.name.clone();
+    let mut released = false;
     let mut drawing = Some(state.drawing_points);
     let mut picked_unit = unit_kind(page_unit);
     Field::new(tl!("Page length")).id_salt("measure-page-length").show(ui, |ui, _| {
-        UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries).range(0.000001..=1e9).show(ui);
+        let out = UnitSelect::new(tl!("Page length"), Bind::bound(&mut drawing), Bind::bound(&mut picked_unit), &unit_entries)
+            .range(0.000001..=1e9)
+            .show(ui);
+        released |= out.events.committed().is_some() || out.unit.committed().is_some();
     });
     state.drawing_points = drawing.unwrap_or(state.drawing_points);
     if picked_unit != unit_kind(page_unit) {
@@ -690,19 +700,21 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     let mut real = Some(state.real_distance);
     Field::new(tl!("Real distance")).id_salt("measure-real").show(ui, |ui, _| {
-        NumberField::new(tl!("Real distance"), Bind::bound(&mut real)).range(0.000001..=1e9).show(ui);
+        released |= NumberField::new(tl!("Real distance"), Bind::bound(&mut real)).range(0.000001..=1e9).show(ui).events.committed().is_some();
     });
     state.real_distance = real.unwrap_or(state.real_distance);
     Field::new(tl!("Unit")).id_salt("measure-unit").show(ui, |ui, _| {
-        TextField::new(tl!("Unit"), Bind::bound(&mut state.unit)).show(ui);
+        released |= TextField::new(tl!("Unit"), Bind::bound(&mut state.unit)).show(ui).events.committed().is_some();
     });
+    let precision_before = state.precision;
     let mut precision = Some(f64::from(state.precision));
     Field::new(tl!("Decimals")).id_salt("measure-decimals").show(ui, |ui, _| {
-        NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui);
+        released |= NumberField::new(tl!("Decimals"), Bind::bound(&mut precision)).range(0.0..=6.0).step(1.0).show(ui).events.committed().is_some();
     });
     state.precision = precision.map_or(state.precision, |p| p.round().clamp(0.0, 6.0) as u8);
     // A hand edit of the fields leaves the 1:N field showing the old ratio: say the new one.
-    if scale_fields(state) != fields {
+    if scale_fields(state) != fields || state.precision != precision_before {
+        state.scale_dirty = true;
         sync_ratio_text(state, units);
     }
     if Button::new(tl!("Calibrate from two points")).show(ui).clicked() {
@@ -720,8 +732,9 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
     }
     Field::new(tl!("Viewport")).id_salt("measure-viewport").show(ui, |ui, _| {
-        TextField::new(tl!("Viewport"), Bind::bound(&mut state.name)).show(ui);
+        released |= TextField::new(tl!("Viewport"), Bind::bound(&mut state.name)).show(ui).events.committed().is_some();
     });
+    state.scale_dirty |= state.name != name_before;
     let apply = Button::new(tl!("Apply scale")).enabled(doc.allows_annotation()).show(ui).clicked();
     if let Some(error) = &state.error {
         Notice::new(Tone::Bad, error.clone()).show(ui);
@@ -781,11 +794,17 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     {
         state.error = None;
     }
+    // A released field edit, where the fields show the page's only scale exactly (Apply and
+    // 1:N below replace it in any case). An edit carried from another page is stored first.
+    let release = released && !apply && chosen.is_none();
+    let stored = released_edit(doc, page, state, units, carried, release);
+    let mut applied = None;
     // Apply scale, or a 1:N typed or picked: the fields are applied to the document at once.
     if (apply || chosen.is_some())
         && doc.allows_annotation()
         && let Some(info) = info
     {
+        state.scale_dirty = false;
         let result =
             doc.measurement_to_user(page, [0.0, 0.0]).and_then(|a| doc.measurement_to_user(page, [1.0, 0.0]).map(|b| (a, b))).and_then(|(a, b)| {
                 let page_unit = page_unit_of(state.page_unit, &state.unit, units);
@@ -796,7 +815,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
                 let a = info.view_to_user(x as f32, y as f32);
                 let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-                app.views[index].session.pending_edit = Some(Edit::SetMeasurementScale {
+                applied = Some(Edit::SetMeasurementScale {
                     page,
                     bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
                     name: state.name.clone(),
@@ -806,6 +825,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Err(e) => state.error = Some(e.to_string()),
         }
     }
+    queue_scale_edits(app, index, stored, applied);
     if let Some((page, annotation, reading, scale)) = select {
         app.views[index].go_to_page(page);
         app.views[index].session.comments.select_only((page, annotation));
@@ -819,6 +839,175 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     if export {
         export_csv(app);
+    }
+}
+/// Keeps the fields on the page shown: when the page changes, an edit not stored yet is returned
+/// for the page it was made on and the fields are filled from the new page. The panel's own
+/// edit stored what the fields show; another change of the page's scale (an Undo, an edit
+/// elsewhere) refills fields nobody is editing, and edited fields stay for Apply. `queued`: an
+/// edit still waits to be applied.
+fn follow_page(doc: &Document, page: usize, state: &mut MeasureView, units: crate::units::Unit, queued: bool) -> Option<Result<Edit, String>> {
+    let generation = doc.edit_generation();
+    // The panel's edit was applied or refused, and the generation didn't move: it was refused.
+    // Its fields stay as typed, to correct and store again or Apply.
+    if state.own_edit && !queued && state.seeded_generation == generation {
+        state.own_edit = false;
+        state.scale_dirty = true;
+    }
+    if state.seeded_page != Some(page) {
+        let carried = carried_edit(doc, state, units);
+        state.seeded_page = Some(page);
+        seed(doc, page, state, units);
+        return carried;
+    }
+    if state.seeded_generation != generation {
+        let now = page_scale(doc, page, units).map(|(_, s)| s);
+        if std::mem::take(&mut state.own_edit) {
+            state.seeded_scale = now;
+            state.seeded_generation = generation;
+        } else if now == state.seeded_scale {
+            state.seeded_generation = generation;
+        } else if !state.scale_dirty && !state.ratio_dirty {
+            seed(doc, page, state, units);
+        }
+    }
+    None
+}
+/// Queues this pass's scale edits: a field edit (`stored`, perhaps carried from the previous
+/// page) and Apply's. Both in one pass are kept, the field edit first, as one undoable step.
+fn queue_scale_edits(app: &mut PdfCraftApp, index: usize, stored: Option<Edit>, applied: Option<Edit>) {
+    let applying = applied.is_some();
+    let mut edits: Vec<Edit> = stored.into_iter().chain(applied).collect();
+    let edit = match edits.len() {
+        0 | 1 => edits.pop(),
+        _ => Some(Edit::Batch { label: "Set measurement scale".into(), edits }),
+    };
+    let Some(edit) = edit else { return };
+    let slot = &mut app.views[index].session.pending_edit;
+    // Another edit holds the slot this pass: the fields stay edited, to store on the next release.
+    if !applying && slot.is_some() {
+        app.views[index].session.measure.scale_dirty = true;
+        return;
+    }
+    *slot = Some(edit);
+    app.views[index].session.measure.own_edit = true;
+}
+/// The scale at the page's origin, which the fields show, and that point in user space.
+fn page_scale(doc: &Document, page: usize, units: crate::units::Unit) -> Option<(Point, Scale)> {
+    let a = doc.measurement_to_user(page, [0.0, 0.0]).ok()?;
+    Some((a, doc.measurement_scale_or(page, a, units.per_point(), units.label()).ok()?))
+}
+/// Fills the scale fields from `page`'s scale: one page unit (the one the scale's unit gives)
+/// and what it measures.
+fn seed(doc: &Document, page: usize, state: &mut MeasureView, units: crate::units::Unit) {
+    state.seeded_generation = doc.edit_generation();
+    state.own_edit = false;
+    state.seeded_scale = page_scale(doc, page, units).map(|(_, s)| s);
+    if let Some((a, scale)) = page_scale(doc, page, units)
+        && let Ok(b) = doc.measurement_to_user(page, [page_unit_of(None, &scale.unit, units).points(), 0.0])
+        && let Ok(reading) = measure::reading(Kind::Distance, &[a, b], &scale)
+    {
+        state.drawing_points = 1.0;
+        state.real_distance = reading.value;
+        state.unit = scale.unit;
+        state.page_unit = None;
+        state.precision = scale.precision;
+    }
+    sync_ratio_text(state, units);
+}
+/// An edit to the fields not stored yet, when the page shown changes: it belongs to the page it
+/// was made on (`seeded_page`), not to the one now shown.
+fn carried_edit(doc: &Document, state: &mut MeasureView, units: crate::units::Unit) -> Option<Result<Edit, String>> {
+    let old = state.seeded_page?;
+    if !std::mem::take(&mut state.scale_dirty) {
+        return None;
+    }
+    field_edit(doc, old, state, units)
+}
+/// The scale edit to store this pass without Apply: `carried` from the page the fields were
+/// made on, else the fields' edit on `page` once a changed field is `released`. A failure is
+/// shown in the panel.
+fn released_edit(
+    doc: &Document,
+    page: usize,
+    state: &mut MeasureView,
+    units: crate::units::Unit,
+    carried: Option<Result<Edit, String>>,
+    released: bool,
+) -> Option<Edit> {
+    let (edit, here) = match carried {
+        Some(edit) => (Some(edit), false),
+        None if released && std::mem::take(&mut state.scale_dirty) => {
+            let edit = field_edit(doc, page, state, units);
+            // Only Apply may store these fields: they stay edited until it does.
+            state.scale_dirty |= edit.is_none();
+            (edit, true)
+        }
+        None => (None, false),
+    };
+    match edit? {
+        Ok(edit) => Some(edit),
+        Err(e) => {
+            state.error = Some(e);
+            // Fields refused on this page stay as typed, for Apply; they are not refilled.
+            state.scale_dirty |= here;
+            None
+        }
+    }
+}
+/// The edit that stores a released field edit on `page`, or `None` when only Apply may replace
+/// the page's scale ([`auto_store_box`]).
+fn field_edit(doc: &Document, page: usize, state: &MeasureView, units: crate::units::Unit) -> Option<Result<Edit, String>> {
+    if !doc.allows_annotation() {
+        return None;
+    }
+    // Before asking whether the scale may be stored: a scale changed to one only Apply replaces
+    // still says why the edit isn't stored.
+    if page_scale(doc, page, units).map(|(_, s)| s) != state.seeded_scale {
+        return Some(Err(tl!("The page's scale changed after these fields were filled. Press Apply scale to replace it.").into()));
+    }
+    let bbox = auto_store_box(doc, page, units)?;
+    let scale =
+        doc.measurement_to_user(page, [0.0, 0.0]).and_then(|a| doc.measurement_to_user(page, [1.0, 0.0]).map(|b| (a, b))).and_then(|(a, b)| {
+            let page_unit = page_unit_of(state.page_unit, &state.unit, units);
+            Scale::ratio(a, b, state.drawing_points, page_unit, state.real_distance, &state.unit, state.precision).map_err(|e| e.to_string())
+        });
+    Some(scale.map(|scale| Edit::SetMeasurementScale { page, bbox, name: state.name.clone(), scale }))
+}
+/// Where a released field edit may be stored without Apply: the box (user space) of the page's
+/// only scale, when the fields show that scale exactly. It is read from the document as it is
+/// now, so an Apply or Undo since the fields were seeded counts. `None` when another viewport
+/// would be hidden, or the scale has different X and Y factors, distance or area factors, an
+/// area unit or number formats the fields can't hold: only Apply replaces those.
+fn auto_store_box(doc: &Document, page: usize, units: crate::units::Unit) -> Option<[f64; 4]> {
+    let (a, scale) = page_scale(doc, page, units)?;
+    let owner = doc.measurement_scale_owner(page, a).ok()??;
+    let same = |p: f64, q: f64| (p - q).abs() <= 1e-9 * p.abs().max(q.abs());
+    let shown = scale.formats.is_none()
+        && same(scale.x, scale.y)
+        && same(scale.distance_factor, 1.0)
+        && same(scale.area_factor, 1.0)
+        && scale.area_unit == format!("{}^2", scale.unit);
+    if !shown {
+        return None;
+    }
+    match owner {
+        // A `/BBox` may give its corners in either order; a stored viewport gives them ascending.
+        ScaleOwner::Viewport([x0, y0, x1, y1]) => Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]),
+        ScaleOwner::Page => {
+            let info = doc.info.pages.get(page)?;
+            let (a, b) = (info.view_to_user(0.0, 0.0), info.view_to_user(info.width, info.height));
+            Some([f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))])
+        }
+    }
+}
+/// Opening Measure picks Distance, so a click on the page measures straight away. A tool the
+/// user already chose (Perimeter, Area) stays. Text still open in Edit text or Add text is
+/// applied as any put-down text tool's is ([`PdfCraftApp::apply_text_of_put_down_tool`]): text
+/// that can't be applied keeps its tool up and stays open.
+pub(crate) fn default_tool(app: &mut PdfCraftApp) {
+    if !matches!(app.quick_tool, QuickTool::Measure(_)) {
+        app.quick_tool = QuickTool::Measure(Tool::Distance);
     }
 }
 /// The saved measurements as the list's item source, keyed by position.
@@ -839,14 +1028,17 @@ impl ItemSource<usize> for MeasurementRows {}
 pub(crate) fn command(app: &mut PdfCraftApp, id: &str) {
     app.left = LeftPanel::Tool("measure");
     app.set_left_open(true);
+    // Export reads the saved measurements: it leaves the tool, and any text open, as they are.
+    if id == "measure.export" {
+        export_csv(app);
+        return;
+    }
+    default_tool(app);
     if let Some((index, _)) = app.active_ids()
         && let Some(tool) = id.strip_prefix("measure.").and_then(Tool::from_name)
     {
         app.views[index].session.measure.cancel();
         app.quick_tool = QuickTool::Measure(tool);
-    }
-    if id == "measure.export" {
-        export_csv(app);
     }
 }
 fn export_csv(app: &mut PdfCraftApp) {
