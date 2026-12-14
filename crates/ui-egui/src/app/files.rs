@@ -1074,6 +1074,7 @@ impl PdfCraftApp {
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
         let then: Vec<_> = then.into_iter().map(OpenCommand::new).collect();
+        let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
@@ -1104,7 +1105,7 @@ impl PdfCraftApp {
         after_open: Option<pdfcraft_render::RemoteDestination>,
         then: Vec<OpenCommand>,
         display_override: Option<(canvas::PageDisplay, bool)>,
-        target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+        target_group: Option<crate::last_session::OpenGroup>,
         policy: OpenPolicy,
     ) -> OpenOutcome {
         // An agent in the open window opens only from its read folder (`agent_scope`).
@@ -1364,8 +1365,14 @@ impl PdfCraftApp {
 
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn reopen_path(&mut self, path: &str, place: pdfcraft_render::RemoteDestination, front: bool) {
-        self.open_file_request(path, Some(place), Vec::new(), None, None, OpenPolicy { activate: front, ..OpenPolicy::FILE });
+    pub(crate) fn reopen_path(
+        &mut self,
+        path: &str,
+        place: pdfcraft_render::RemoteDestination,
+        front: bool,
+        group: Option<crate::last_session::OpenGroup>,
+    ) {
+        self.open_file_request(path, Some(place), Vec::new(), None, group, OpenPolicy { activate: front, ..OpenPolicy::FILE });
     }
 
     /// Apply an explicit launch layout after the command-line display overrides settle.
@@ -1404,8 +1411,8 @@ impl PdfCraftApp {
     }
 
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.
-    pub(crate) fn attach_tab_to_target_group(&mut self, index: usize, target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>) {
-        if let Some((gid, target_place)) = target_group
+    pub(crate) fn attach_tab_to_target_group(&mut self, index: usize, target_group: Option<crate::last_session::OpenGroup>) {
+        if let Some((gid, target_place)) = target_group.map(|g| self.group_destination(g))
             && self.group(gid).is_some()
         {
             if let Some(view) = self.views.get_mut(index)
@@ -1457,6 +1464,7 @@ impl PdfCraftApp {
             }
             Picked::Contents(files) => {
                 for (name, bytes) in files {
+                    let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
                     let before = app.views.len();
                     match app.open_bytes(ctx, &name, None, bytes) {
                         Ok(()) => {
