@@ -68,7 +68,7 @@ pub(crate) struct WindowOpenRequest {
     pub destination: Option<pdfcraft_render::RemoteDestination>,
     pub commands: Vec<crate::state::OpenCommand>,
     pub scope: Option<crate::agent_scope::Guard>,
-    pub group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+    pub group: Option<crate::last_session::OpenGroup>,
     pub display: Option<(crate::canvas::PageDisplay, bool)>,
     pub activate: bool,
 }
@@ -738,8 +738,9 @@ mod native {
                         }
                     }
                 });
-                for document in child.documents {
+                for mut document in child.documents {
                     if !session.documents.iter().any(|open| open.path == document.path) {
+                        document.window = Some(window.key.to_string());
                         session.documents.push(document);
                     }
                 }
@@ -2048,6 +2049,46 @@ mod native {
         }
 
         #[test]
+        fn restoring_a_combined_session_keeps_window_local_groups_distinct() {
+            let ctx = egui::Context::default();
+            let directory = tempfile::tempdir().unwrap();
+            let mut root = PdfCraftApp::for_unit_tests();
+            root.reopen_last_session = true;
+            let bytes = root.session.create_blank(300.0, 400.0, 1).unwrap();
+            for name in ["one.pdf", "two.pdf", "child.pdf"] {
+                let path = directory.path().join(name);
+                std::fs::write(&path, bytes.as_slice()).unwrap();
+                root.open_bytes(&ctx, name, Some(path.to_string_lossy().into_owned()), bytes.as_ref().clone()).unwrap();
+            }
+            let mut host = NativeWindows::new(root);
+            assert!(host.root.request_detach_tab(host.root.views[2].view_key(), None));
+            host.collect(&ctx);
+            let group = host.root.create_tab_group("Main".into(), crate::TabGroupColor::Red);
+            host.root.add_tab_to_group(0, group);
+            host.root.add_tab_to_group(1, group);
+            let child = &mut host.windows[0].app;
+            let other = child.create_tab_group("Detached".into(), crate::TabGroupColor::Blue);
+            assert_eq!(group, other, "both windows allocated the same local ID");
+            child.add_tab_to_group(0, other);
+
+            let settings = host.combined_settings();
+            let jobs = std::sync::Arc::new(craft::host::ManualJobs::new());
+            let services = std::sync::Arc::new(craft::host::Host::builder(crate::APP_INFO).jobs(jobs.clone()).build());
+            let mut restored = PdfCraftApp::for_unit_tests_on(services);
+            restored.apply_settings(&settings);
+            restored.reopen_last_files(&[]);
+            jobs.run_all();
+            restored.poll_pending_opens(&ctx);
+            assert_eq!(restored.views.len(), 3);
+            let main = restored.group_for_tab(0).unwrap();
+            let detached = restored.group_for_tab(2).unwrap();
+            assert_eq!(main.title, "Main");
+            assert_eq!(restored.views[1].group, Some(main.id));
+            assert_eq!(detached.title, "Detached");
+            assert_ne!(main.id, detached.id);
+        }
+
+        #[test]
         fn detached_last_views_survive_closing_without_session_reopen() {
             let ctx = egui::Context::default();
             let mut host = NativeWindows::new(app());
@@ -2883,7 +2924,10 @@ mod native {
             assert_eq!(host.root.pending_opens.len(), 1);
             let commands: Vec<_> = host.root.pending_opens[0].then.iter().map(|command| command.name).collect();
             assert_eq!(commands, ["view.rotate.cw"]);
-            assert_eq!(host.root.pending_opens[0].target_group, Some((destination, crate::panes::Place::Main)));
+            assert!(matches!(
+                &host.root.pending_opens[0].target_group,
+                Some(crate::last_session::OpenGroup::Existing((group, crate::panes::Place::Main))) if *group == destination
+            ));
             assert!(host.windows[0].app.pending_opens.is_empty());
             jobs.run_all();
             host.root.poll_pending_opens(&ctx);
