@@ -206,19 +206,31 @@ fn review_html(record: &Value) -> Result<String> {
     Ok(html)
 }
 
+/// Running headers and footers listed by `accessibility_autotag_apply`, at most.
+const MAX_RUNNING_LISTED: usize = 200;
+
 /// Tags in one page of `accessibility_tags`, by default and at most.
 const TAG_PAGE: usize = 200;
 const MAX_TAG_PAGE: usize = 1000;
 
 impl Automation {
     pub(crate) fn accessibility_autotag_apply(&mut self, a: &Args) -> Result<Value> {
-        let id = self.doc(a)?.id;
+        let doc = self.doc(a)?;
+        let id = doc.id;
+        // Read before applying: once tagged, the document is refused. A refusal here is Apply's too.
+        let running = doc.autotag_running_text().unwrap_or_default();
         let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
         let tags = self.accessibility_tags(a)?;
-        let out = json!({
-            "tags": tags["tags"], "count": tags["count"],
-            "note": "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. Review heading roles, reading order and remaining accessibility findings manually.",
-        });
+        let listed: Vec<Value> =
+            running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
+        let note = format!(
+            "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. \
+             {} text objects repeating at the top or bottom of the pages were marked as running header or footer artifacts \
+             instead (listed in running_text{}). Review heading roles, the running text, reading order and remaining accessibility findings manually.",
+            running.len(),
+            if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() },
+        );
+        let out = json!({ "tags": tags["tags"], "count": tags["count"], "running_text": listed, "running_count": running.len(), "note": note });
         Ok(with_warnings(out, warnings))
     }
 
@@ -557,6 +569,20 @@ impl Automation {
         Ok(with_warnings(self.accessibility_tags(a)?, warnings))
     }
 
+    /// Mark the untagged content of tagged pages as artifacts, in one undo step when anything
+    /// changes; reports what was marked, the pages skipped and what was left, with the
+    /// document's summary under `document`.
+    pub(crate) fn accessibility_mark_untagged_artifact(&mut self, a: &Args) -> Result<Value> {
+        let pages = a.opt_ints("pages")?.map(|_| self.pages(a, "pages")).transpose()?.unwrap_or_default();
+        let doc = self.doc(a)?;
+        let (id, plan) = (doc.id, doc.untagged_artifacts(&pages).map_err(|e| failed(e.to_string()))?);
+        let warnings =
+            if plan.sequences > 0 { self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkUntaggedArtifact { pages })? } else { Vec::new() };
+        let mut out = untagged_json(&plan);
+        out["document"] = crate::summary(self.doc(a)?);
+        Ok(with_warnings(out, warnings))
+    }
+
     pub(crate) fn accessibility_layout_table_to_blocks(&mut self, a: &Args) -> Result<Value> {
         let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
         if object == 0 {
@@ -601,8 +627,21 @@ impl Automation {
     }
 }
 
+/// What marking untagged content as artifacts did, with 1-based pages.
+fn untagged_json(r: &pdfcraft_engine::a11y::UntaggedArtifacts) -> Value {
+    let page = |p: usize| p.saturating_add(1);
+    json!({
+        "changed": r.sequences > 0,
+        "sequences": r.sequences,
+        "items": r.items,
+        "pages": r.marked.iter().map(|m| json!({ "page": page(m.page), "sequences": m.sequences, "items": m.items })).collect::<Vec<_>>(),
+        "skipped": r.skipped.iter().map(|s| json!({ "page": page(s.page), "reason": s.reason })).collect::<Vec<_>>(),
+        "notes": r.notes,
+    })
+}
+
 /// `out` with `warnings` added to its `warnings` list (made when it has none).
-fn with_warnings(mut out: Value, warnings: Vec<String>) -> Value {
+pub(crate) fn with_warnings(mut out: Value, warnings: Vec<String>) -> Value {
     if warnings.is_empty() {
         return out;
     }
