@@ -456,7 +456,7 @@ impl PdfCraftApp {
             let Some((i, doc_id)) = self.active_ids() else { return };
             let Some(doc) = self.session.get(doc_id) else { return };
             let has_path = doc.path.is_some();
-            if has_path && !self.has_unsaved_work(i) {
+            if has_path && !self.has_unsaved_work(i) && !self.page_typing_unapplied() {
                 self.launch_email_for_active();
                 return;
             }
