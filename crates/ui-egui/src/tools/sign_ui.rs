@@ -274,7 +274,7 @@ pub fn entry_for(path: &str, c: &Certificate) -> DigitalIdEntry {
 /// The name is trimmed once and compared trimmed: a middleware that pads the property
 /// ("PostSignum ") must not duplicate the subject or leak the padding into the picker.
 /// The helper runs everywhere so the naming can be tested without a store.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(any(target_os = "windows", test))]
 fn display_name_for(c: &Certificate, friendly_name: Option<&str>) -> String {
     let subject = c.display_name();
     let friendly = friendly_name.map(str::trim).filter(|n| !n.is_empty() && *n != subject);
