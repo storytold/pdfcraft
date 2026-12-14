@@ -1005,6 +1005,211 @@ fn undo_still_works_after_save() {
 }
 
 #[test]
+fn comment_edits_keep_attachment_slots_current_through_undo_and_redo_without_full_refresh() {
+    let (mut session, id) = session_with(1);
+    let note = Shape::Rectangle { rect: [10.0, 10.0, 40.0, 40.0] };
+    let attachment = Shape::Attachment { at: [50.0, 50.0], icon: AttachIcon::PushPin, file: "report.pdf".into(), data: fixture(1) };
+    for shape in [note, attachment] {
+        let style = Style::default_for(&shape);
+        session.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() })).unwrap();
+    }
+    let doc = session.get(id).unwrap();
+    let original_source = doc.info.attachments[0].source.clone();
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    take_full_refreshes();
+
+    session.apply(id, Edit::SetAnnotationContents { page: 0, index: 0, text: "Some text".into() }).unwrap();
+    let doc = session.get(id).unwrap();
+    let edited = doc.info.annotations.iter().find(|annotation| annotation.page == 0 && annotation.index == 0).unwrap();
+    assert_eq!(edited.contents.as_deref(), Some("Some text"));
+    assert_eq!(doc.info.attachments[0].source, original_source);
+
+    session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    let doc = session.get(id).unwrap();
+    let shifted = doc.info.attachments[0].source.clone();
+    assert_ne!(shifted, original_source, "deleting an earlier comment moves the attachment slot");
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+
+    session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    assert!(session.get(id).unwrap().info.attachments.is_empty());
+    session.undo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().info.attachments[0].source, shifted);
+    session.undo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().info.attachments[0].source, original_source);
+    session.redo(id).unwrap();
+    session.redo(id).unwrap();
+    assert!(session.get(id).unwrap().info.attachments.is_empty());
+    assert_eq!(take_full_refreshes(), 0, "comment history does not need a full inspection");
+}
+
+fn attachment_comment(file: &str, pages: usize) -> Edit {
+    let shape = Shape::Attachment { at: [50.0, 50.0], icon: AttachIcon::PushPin, file: file.into(), data: fixture(pages) };
+    let style = Style::default_for(&shape);
+    Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() })
+}
+
+#[test]
+fn revert_keeps_saved_attachment_identities_and_forgets_discarded_object_numbers() {
+    let (mut session, id) = session_with(1);
+    session.apply(id, attachment_comment("saved.pdf", 1)).unwrap();
+    let doc = session.get(id).unwrap();
+    let retained = doc.attachment_identity(&doc.info.attachments[0]);
+    let saved = session.save_bytes(id).unwrap();
+    session.mark_saved(id, saved, None).unwrap();
+    session.apply(id, attachment_comment("discarded.pdf", 2)).unwrap();
+    let doc = session.get(id).unwrap();
+    let discarded = doc.attachment_identity(&doc.info.attachments[1]);
+    let number = doc.info.attachments[1].object.unwrap();
+
+    session.revert(id).unwrap();
+    session.apply(id, attachment_comment("replacement.pdf", 3)).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.info.attachments[1].object, Some(number), "revert reused the object number");
+    assert_eq!(doc.attachment_index(&retained), Some(0), "the saved attachment still owns its open document");
+    assert_eq!(doc.attachment_index(&discarded), None, "opening the replacement must not focus the discarded document");
+}
+
+#[test]
+fn a_new_undo_branch_does_not_inherit_the_discarded_attachment_identity() {
+    let (mut session, id) = session_with(1);
+    session.apply(id, attachment_comment("first.pdf", 1)).unwrap();
+    let doc = session.get(id).unwrap();
+    let first = doc.attachment_identity(&doc.info.attachments[0]);
+    session.apply(id, attachment_comment("second.pdf", 2)).unwrap();
+    let doc = session.get(id).unwrap();
+    let discarded = doc.attachment_identity(&doc.info.attachments[1]);
+    let reused_object = doc.info.attachments[1].object.unwrap();
+    session.undo(id).unwrap();
+    // Branch before the replacement is added, without allocating a new object.
+    session.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    session.apply(id, attachment_comment("replacement.pdf", 3)).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.info.attachments[1].object, Some(reused_object), "the new branch can reuse the discarded object number");
+    assert_eq!(doc.attachment_index(&first), Some(0), "the retained attachment keeps its token");
+    assert_eq!(doc.attachment_index(&discarded), None, "a different file cannot reuse the discarded attachment's token");
+}
+
+#[test]
+fn replacing_a_visible_template_keeps_direct_attachment_identities_separate() {
+    use pdfcraft_cos::{Dict, Lexer, Object, Stream};
+
+    for indirect_array in [false, true] {
+        let mut cos = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
+        let visible_page = pdfcraft_annot::page_refs(&cos).unwrap()[1];
+        let annots = |cos: &mut pdfcraft_cos::Document, file: &str, pages| {
+            let stream = cos.add(Object::Stream(Stream::from_raw(Dict::new(), fixture(pages))));
+            let entry = format!(
+                "<< /Type /Annot /Subtype /FileAttachment /Rect [20 160 40 180] /FS << /Type /Filespec /F ({file}) /EF << /F {} {} R >> >> >>",
+                stream.num, stream.generation,
+            );
+            let entry = Lexer::new(entry.as_bytes(), 0).object().unwrap();
+            let array = Object::Array(vec![entry]);
+            if indirect_array { Object::Ref(cos.add(array)) } else { array }
+        };
+        let visible_annots = annots(&mut cos, "visible.pdf", 1);
+        cos.update_dict(visible_page, |dict| dict.set(b"Annots".to_vec(), visible_annots)).unwrap();
+
+        let mut template = Dict::new();
+        template.set(b"Type".to_vec(), Object::name("Template"));
+        template.set(b"MediaBox".to_vec(), Object::Array([0, 0, 200, 300].map(Object::Int).to_vec()));
+        template.set(b"Annots".to_vec(), annots(&mut cos, "hidden.pdf", 2));
+        let hidden_page = cos.add(Object::Dict(template));
+        let names = format!(
+            "<< /Pages << /Names [(Visible) {} {} R] >> /Templates << /Names [(Hidden) {} {} R] >> >>",
+            visible_page.num, visible_page.generation, hidden_page.num, hidden_page.generation,
+        );
+        let names = Lexer::new(names.as_bytes(), 0).object().unwrap();
+        let catalog = cos.root().unwrap();
+        cos.update_dict(catalog, |dict| dict.set(b"Names".to_vec(), names)).unwrap();
+
+        let mut session = Session::new();
+        let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+        let id = session.open("templates.pdf", None, bytes, None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.info.attachments.len(), 1);
+        let visible = &doc.info.attachments[0];
+        assert_eq!(visible.name, "visible.pdf");
+        assert!(visible.object.is_none());
+        let slot = visible.source.clone();
+        let visible_key = doc.attachment_identity(visible);
+
+        session.apply(id, Edit::SetTemplateHidden { name: "Visible".into(), hidden: true }).unwrap();
+        assert!(session.get(id).unwrap().info.attachments.is_empty());
+        session.apply(id, Edit::SetTemplateHidden { name: "Hidden".into(), hidden: false }).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.info.attachments.len(), 1);
+        let hidden = &doc.info.attachments[0];
+        assert_eq!(hidden.name, "hidden.pdf");
+        assert_eq!(hidden.source, slot, "the newly visible attachment occupies the same displayed slot");
+        assert!(hidden.object.is_none(), "promotion did not see the hidden template");
+        let hidden_key = doc.attachment_identity(hidden);
+        assert_ne!(visible_key, hidden_key);
+        assert_eq!(doc.attachment_index(&visible_key), None);
+
+        session.undo(id).unwrap();
+        session.undo(id).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.attachment_index(&visible_key), Some(0));
+        assert_eq!(doc.attachment_index(&hidden_key), None);
+        session.redo(id).unwrap();
+        session.redo(id).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.attachment_index(&visible_key), None);
+        assert_eq!(doc.attachment_index(&hidden_key), Some(0));
+
+        let saved = session.save_full_bytes(id).unwrap();
+        session.mark_saved(id, saved, None).unwrap();
+        let doc = session.get(id).unwrap();
+        assert_eq!(doc.attachment_index(&visible_key), None);
+        assert_eq!(doc.attachment_index(&hidden_key), Some(0));
+    }
+}
+
+#[test]
+fn editing_an_attachment_annotation_alias_updates_its_fallback_name() {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+
+    let mut pdf = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    let mut attachment = Dict::new();
+    attachment.set(b"Subtype".to_vec(), Object::name("FileAttachment"));
+    attachment.set(b"Rect".to_vec(), Object::Array([10, 10, 30, 30].map(Object::Int).to_vec()));
+    attachment.set(b"FS".to_vec(), Object::Dict(Dict::new()));
+    attachment.set(b"Contents".to_vec(), PdfString::text("Old name"));
+    let annotation = pdf.add(Object::Dict(attachment));
+    let page = pdfcraft_annot::page_refs(&pdf).unwrap()[0];
+    pdfcraft_annot::set_annots(&mut pdf, page, vec![Object::Ref(annotation), Object::Ref(annotation)]).unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_incremental(&pdf, &Default::default()).unwrap());
+    let mut session = Session::new();
+    let id = session.open("alias.pdf", None, bytes, None).unwrap();
+    let attachments = &session.get(id).unwrap().info.attachments;
+    assert_eq!(attachments.len(), 1, "inspection lists only the first reference");
+    assert_eq!(attachments[0].name, "Old name");
+
+    session.apply(id, Edit::SetAnnotationContents { page: 0, index: 1, text: "New name".into() }).unwrap();
+    assert_eq!(session.get(id).unwrap().info.attachments[0].name, "New name");
+}
+
+#[test]
+fn failed_post_save_refresh_preserves_attachment_identity_on_saved_base() {
+    let (mut session, id) = session_with(1);
+    session.apply(id, Edit::AddAttachment { name: "report.pdf".into(), bytes: fixture(1), description: None, mime: None }).unwrap();
+    let doc = session.get(id).unwrap();
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    let saved = session.save_full_bytes(id).unwrap();
+    panic_on_refresh(1);
+    assert!(session.mark_saved(id, saved.clone(), None).is_err());
+    let doc = session.get(id).unwrap();
+    assert!(!doc.dirty, "the failed inspection does not undo the written file");
+    assert!(Arc::ptr_eq(&session.save_bytes(id).unwrap(), &saved));
+    assert_eq!(doc.attachment_index(&identity), None, "the previous base's attachment list is not used");
+
+    session.apply(id, Edit::SetInfo { key: "Title".into(), value: "Edited after save".into() }).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0), "refreshing the saved file restores the old token");
+    session.undo(id).unwrap();
+    assert!(!session.get(id).unwrap().dirty, "undoing only the new edit returns to the saved base");
+}
+
+#[test]
 fn undo_to_the_opened_file_is_not_dirty() {
     let mut session = Session::new().with_clock(|| 1_700_000_000);
     let opened = Arc::new(fixture(2));
@@ -3515,6 +3720,116 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
     assert!(s.get(id).unwrap().edit_notices.is_empty());
     let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
     assert!(pdfcraft_forms::need_appearances(&saved));
+}
+
+// A synthetic attachment made from the same blank-page generator as our other engine tests.
+fn form_with_direct_attachment() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Lexer, Object, Stream};
+
+    let mut pdf = pdfcraft_cos::Document::open(Arc::new(form_fixture())).unwrap();
+    let mut stream_dict = Dict::new();
+    stream_dict.set(b"Type".to_vec(), Object::name("EmbeddedFile"));
+    let file = pdf.add(Object::Stream(Stream::from_raw(stream_dict, fixture(1))));
+    let annotation = format!(
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [20 160 40 180] /FS << /Type /Filespec /F (report.pdf) /EF << /F {} {} R >> >> >>",
+        file.num, file.generation,
+    );
+    let annotation = Lexer::new(annotation.as_bytes(), 0).object().unwrap();
+    let page = pdfcraft_annot::page_refs(&pdf).unwrap()[0];
+    let page_object = pdf.get(page);
+    let mut annots = pdf.resolve(page_object.as_dict().unwrap().get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let note = Lexer::new(b"<< /Type /Annot /Subtype /Square /NM (review) /Rect [20 120 40 140] >>", 0).object().unwrap();
+    annots.push(Object::Ref(pdf.add(note)));
+    annots.push(annotation);
+    pdfcraft_annot::set_annots(&mut pdf, page, annots).unwrap();
+    pdfcraft_cos::write_full(&pdf, &Default::default()).unwrap()
+}
+
+#[test]
+fn filling_a_certified_form_preserves_direct_attachments_and_the_certification() {
+    let (signer, anchor) = test_identity();
+    let cos = pdfcraft_cos::Document::open(Arc::new(form_with_direct_attachment())).unwrap();
+    let opts = SignOptions { certify: Some(2), date: "D:20270115080000Z".into(), ..SignOptions::default() };
+    let bytes = Arc::new(sign::sign(&cos, &signer, &opts).unwrap());
+    let mut session = Session::new().with_clock(|| 1_800_000_000);
+    session.set_trusted_certificates(vec![anchor]);
+    let id = session.open("certified-form.pdf", None, bytes, None).unwrap();
+
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.signatures[0].status, SignatureStatus::Valid);
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    session.apply(id, Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text("Ada Lovelace".into()) }).unwrap();
+    session.undo(id).unwrap();
+    session.redo(id).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    session.mark_saved(id, saved, None).unwrap();
+
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["Ada Lovelace"]);
+    assert_eq!(doc.signatures[0].status, SignatureStatus::Valid);
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+    assert!(doc.info.attachments[0].object.is_none(), "filling the form did not rewrite the attachment");
+
+    // Field-only imports are form fills too, even though the same API accepts comments.
+    let xfdf = br#"<xfdf><fields><field name="name"><value>Ada</value></field></fields></xfdf>"#;
+    session.apply(id, Edit::ImportData { name: "values.xfdf".into(), bytes: Arc::new(xfdf.to_vec()) }).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    session.mark_saved(id, saved, None).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["Ada"]);
+    assert_eq!(doc.signatures[0].status, SignatureStatus::Valid);
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+    assert!(doc.info.attachments[0].object.is_none(), "importing field values left the attachment direct");
+
+    // An explicitly requested comment deletion can shift another attachment's slot even
+    // when the document was certified. This must not change its identity.
+    let note = doc.info.annotations.iter().find(|annotation| annotation.subtype == "Square").unwrap();
+    session.apply(id, Edit::DeleteAnnotation { page: note.page, index: note.index }).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
+}
+
+#[test]
+fn replacing_a_comment_on_import_keeps_the_shifted_attachment_identity() {
+    let mut session = Session::new();
+    let id = session.open("form.pdf", None, Arc::new(form_with_direct_attachment()), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    let original = doc.info.attachments[0].source.clone();
+    let xfdf = br#"<xfdf><fields><field name="name"><value>Ada</value></field></fields>
+        <annots><text page="0" name="review" rect="20,120,40,140"><contents>Updated</contents></text></annots></xfdf>"#;
+    session.apply(id, Edit::ImportData { name: "notes.xfdf".into(), bytes: Arc::new(xfdf.to_vec()) }).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.form.iter().find(|field| field.name == "name").unwrap().value, ["Ada"]);
+    assert_ne!(doc.info.attachments[0].source, original, "the replaced note moved behind the attachment");
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+    session.undo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
+    session.redo(id).unwrap();
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
+}
+
+#[test]
+fn a_direct_attachment_keeps_its_identity_when_later_promoted_by_a_comment_edit() {
+    let mut session = Session::new();
+    let id = session.open("form.pdf", None, Arc::new(form_with_direct_attachment()), None).unwrap();
+    let doc = session.get(id).unwrap();
+    let identity = doc.attachment_identity(&doc.info.attachments[0]);
+    let slot = match doc.info.attachments[0].source {
+        pdfcraft_render::AttachmentSource::Annotation { page, index } => (page, index),
+        _ => panic!("expected an annotation attachment"),
+    };
+
+    session.apply(id, Edit::SetFieldValue { name: "name".into(), value: FieldValue::Text("Ada Lovelace".into()) }).unwrap();
+    let doc = session.get(id).unwrap();
+    assert_eq!(doc.attachment_index(&identity), Some(0));
+    assert!(doc.info.attachments[0].object.is_none());
+    session.apply(id, Edit::SetAnnotationContents { page: slot.0, index: slot.1, text: "Updated note".into() }).unwrap();
+
+    for restore in [Session::undo, Session::redo] {
+        assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
+        restore(&mut session, id).unwrap();
+    }
+    assert_eq!(session.get(id).unwrap().attachment_index(&identity), Some(0));
 }
 
 #[test]

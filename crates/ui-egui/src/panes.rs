@@ -430,7 +430,8 @@ impl PdfCraftApp {
 /// Once a frame, before anything is drawn: the panes settle (and a quit asks about each document
 /// once).
 pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
+    // A staged application quit can still be cancelled in a different window.
+    if app.deferred_window_quit.is_none() && app.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
         app.one_tab_per_document();
     }
     app.drain_reveals();

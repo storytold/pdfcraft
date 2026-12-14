@@ -108,7 +108,10 @@ impl PdfCraftApp {
                 let place = pdfcraft_render::RemoteDestination::Page { page, view: pdfcraft_render::DestView::Top };
                 let front = last.active.as_deref().is_none_or(|active| active == document.path);
                 let group = document.view.get("group").and_then(|v| serde_json::from_value::<SavedGroup>(v.clone()).ok()).map(|saved| {
-                    let shared = groups.entry(saved.id).or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
+                    // A detached window allocates its group IDs independently of the main window.
+                    let shared = groups
+                        .entry((document.window.as_deref(), saved.id))
+                        .or_insert_with(|| std::sync::Arc::new(RestoredGroup { saved, live: Default::default() }));
                     OpenGroup::Restored(std::sync::Arc::clone(shared))
                 });
                 self.reopen_path(&document.path, place, front, group);

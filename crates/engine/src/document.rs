@@ -1,9 +1,10 @@
 //! An open document: its working file, view data and edit state.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
+use pdfcraft_render::{Attachment, AttachmentSource, DocInfo, RenderConfig, RenderPool};
 
 use crate::history::Editor;
 use crate::{
@@ -14,8 +15,250 @@ use crate::{
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
 
+/// Identity of one embedded file in one loaded version of its parent PDF.
+/// Object numbers can change on save; the token follows the attachment across graph bases.
+#[derive(Clone, Debug)]
+pub struct AttachmentIdentity {
+    document: DocId,
+    token: Arc<()>,
+}
+
+impl PartialEq for AttachmentIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.document == other.document && Arc::ptr_eq(&self.token, &other.token)
+    }
+}
+
+impl Eq for AttachmentIdentity {}
+
+/// One object-number namespace per COS byte base, without retaining its PDF bytes.
+#[derive(Default)]
+pub(crate) struct AttachmentIdentities {
+    bases: Vec<AttachmentBase>,
+}
+
+struct AttachmentBase {
+    bytes: Weak<Vec<u8>>,
+    entries: HashMap<AttachmentKey, Arc<()>>,
+}
+
+impl AttachmentIdentities {
+    fn entries(&mut self, bytes: &Arc<Vec<u8>>) -> &mut HashMap<AttachmentKey, Arc<()>> {
+        let index = self.bases.iter().position(|base| base.bytes.upgrade().is_some_and(|base| Arc::ptr_eq(&base, bytes)));
+        let index = index.unwrap_or_else(|| {
+            self.bases.push(AttachmentBase { bytes: Arc::downgrade(bytes), entries: HashMap::new() });
+            self.bases.len() - 1
+        });
+        &mut self.bases[index].entries
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum AttachmentKey {
+    Document {
+        key: String,
+        object: Option<(u32, u16)>,
+    },
+    Annotation((u32, u16)),
+    /// The raw slot belongs to a COS object, not to the current page order.
+    DirectAnnotation {
+        owner: DirectAnnotationOwner,
+        index: usize,
+    },
+    /// If there is no verified owner, a position is safe only within one generation.
+    UnresolvedDirectAnnotation {
+        page: usize,
+        index: usize,
+        generation: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DirectAnnotationOwner {
+    Page(pdfcraft_cos::ObjRef),
+    Array(pdfcraft_cos::ObjRef),
+}
+
+impl DirectAnnotationOwner {
+    /// This owner and raw slot still exist in a retained history snapshot.
+    fn has_slot(self, cos: &pdfcraft_cos::Document, index: usize) -> bool {
+        let direct =
+            |array: &pdfcraft_cos::Object| array.as_array().and_then(|entries| entries.get(index)).is_some_and(|entry| entry.as_dict().is_some());
+        match self {
+            Self::Page(page) => cos.get(page).as_dict().and_then(|page| page.get(b"Annots")).is_some_and(direct),
+            Self::Array(array) => direct(&cos.get(array)),
+        }
+    }
+}
+
+/// Find direct annotation keys in one graph without walking its page tree for each row.
+struct DirectAnnotationKeys<'a> {
+    cos: Option<&'a pdfcraft_cos::Document>,
+    pages: Vec<pdfcraft_cos::ObjRef>,
+    generation: u64,
+}
+
+impl<'a> DirectAnnotationKeys<'a> {
+    fn new(cos: Option<&'a pdfcraft_cos::Document>, needs_pages: bool, generation: u64) -> Self {
+        let pages = cos.filter(|_| needs_pages).and_then(|cos| pdfcraft_annot::page_refs(cos).ok()).unwrap_or_default();
+        Self { cos, pages, generation }
+    }
+
+    fn key(&self, page: usize, index: usize) -> AttachmentKey {
+        self.cos.zip(self.pages.get(page).copied()).and_then(|(cos, page)| Self::owner(cos, page, index)).map_or(
+            AttachmentKey::UnresolvedDirectAnnotation { page, index, generation: self.generation },
+            |owner| AttachmentKey::DirectAnnotation { owner, index },
+        )
+    }
+
+    fn owner(cos: &pdfcraft_cos::Document, page: pdfcraft_cos::ObjRef, index: usize) -> Option<DirectAnnotationOwner> {
+        use pdfcraft_cos::Object;
+
+        let page_dict = cos.get(page);
+        let mut reference = match page_dict.as_dict()?.get(b"Annots")? {
+            Object::Array(entries) => return entries.get(index)?.as_dict().map(|_| DirectAnnotationOwner::Page(page)),
+            Object::Ref(reference) => *reference,
+            _ => return None,
+        };
+        for _ in 0..32 {
+            match &*cos.get(reference) {
+                Object::Array(entries) => return entries.get(index)?.as_dict().map(|_| DirectAnnotationOwner::Array(reference)),
+                Object::Ref(next) => reference = *next,
+                _ => return None,
+            }
+        }
+        None
+    }
+}
+
+impl AttachmentIdentity {
+    /// Whether both identities refer to the same attachment in this loaded document.
+    pub fn matches(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+pub(crate) type DirectAttachmentReferences = HashMap<AttachmentSource, (u32, u16)>;
+pub(crate) type DirectAttachmentSlots = std::collections::BTreeMap<usize, Vec<usize>>;
+
+pub(crate) fn direct_attachment_slots(attachments: &[Attachment]) -> DirectAttachmentSlots {
+    let mut by_page = DirectAttachmentSlots::new();
+    for attachment in attachments {
+        if attachment.object.is_none()
+            && let AttachmentSource::Annotation { page, index } = attachment.source
+        {
+            by_page.entry(page).or_default().push(index);
+        }
+    }
+    by_page
+}
+
+/// Reserve one object per direct attachment annotation before an edit can move/delete it.
+/// Existing indirect annotations and their object identities are left alone.
+pub(crate) fn promote_direct_attachments(
+    cos: &mut pdfcraft_cos::Document,
+    by_page: &DirectAttachmentSlots,
+) -> Result<DirectAttachmentReferences, EditError> {
+    use pdfcraft_cos::Object;
+
+    let mut promoted = DirectAttachmentReferences::new();
+    let pages = pdfcraft_annot::page_refs(cos).map_err(|e| EditError::Invalid(e.to_string()))?;
+    for (&page, indices) in by_page {
+        let reference = *pages.get(page).ok_or_else(|| EditError::Invalid("attachment page is missing".into()))?;
+        let object = cos.get(reference);
+        let mut annots = object
+            .as_dict()
+            .and_then(|d| d.get(b"Annots"))
+            .and_then(|a| cos.resolve(a).as_array().cloned())
+            .ok_or_else(|| EditError::Invalid("attachment annotations are missing".into()))?;
+        for &index in indices {
+            let entry = annots.get_mut(index).ok_or_else(|| EditError::Invalid("attachment annotation is missing".into()))?;
+            let reference = match entry {
+                Object::Dict(dict) => {
+                    let reference = cos.add(Object::Dict(dict.clone()));
+                    *entry = Object::Ref(reference);
+                    reference
+                }
+                // A shared /Annots array may already have been promoted on another page.
+                Object::Ref(reference) => *reference,
+                _ => return Err(EditError::Invalid("attachment annotation is not a dictionary".into())),
+            };
+            promoted.insert(AttachmentSource::Annotation { page, index }, (reference.num, reference.generation));
+        }
+        pdfcraft_annot::set_annots(cos, reference, annots).map_err(|e| EditError::Write(e.to_string()))?;
+    }
+    Ok(promoted)
+}
+
+/// The incremental writer uses a full rewrite in these cases. Unlike the editable graph,
+/// the inspected copy can then have different object numbers.
+pub(crate) fn attachment_numbers_may_change(cos: &pdfcraft_cos::Document) -> bool {
+    cos.is_modified() && (cos.reconstructed() || cos.encryption_changed() || cos.full_save_required())
+}
+
+/// Attachment keys must name the editable graph, not a renumbered preview. Sources
+/// (name-tree keys and annotation slots) survive writing.
+pub(crate) fn sync_attachment_objects(cos: &pdfcraft_cos::Document, attachments: &mut [pdfcraft_render::Attachment]) {
+    use pdfcraft_cos::Object;
+    use pdfcraft_render::AttachmentSource;
+
+    fn reference(cos: &pdfcraft_cos::Document, mut reference: pdfcraft_cos::ObjRef) -> Option<(u32, u16)> {
+        for _ in 0..32 {
+            let object = cos.get(reference);
+            if let Object::Ref(next) = &*object {
+                reference = *next;
+            } else {
+                return object.as_dict().map(|_| (reference.num, reference.generation));
+            }
+        }
+        None
+    }
+
+    let keys = attachments
+        .iter()
+        .filter_map(|attachment| match &attachment.source {
+            AttachmentSource::Document { key } => Some(key.as_str()),
+            AttachmentSource::Annotation { .. } => None,
+        })
+        .collect();
+    let specs = pdfcraft_organize::attachment_spec_references(cos, keys);
+    let mut annots = std::collections::BTreeMap::new();
+    if attachments.iter().any(|a| matches!(a.source, AttachmentSource::Annotation { .. })) {
+        let pages = pdfcraft_annot::page_refs(cos).unwrap_or_default();
+        for attachment in attachments.iter() {
+            if let AttachmentSource::Annotation { page, .. } = attachment.source {
+                annots
+                    .entry(page)
+                    .or_insert_with(|| pages.get(page).and_then(|page| cos.get(*page).as_dict()?.get(b"Annots").map(|a| cos.resolve(a))));
+            }
+        }
+    }
+    for attachment in attachments.iter_mut() {
+        let object = match &attachment.source {
+            AttachmentSource::Document { key } => specs.get(key.as_str()).copied(),
+            AttachmentSource::Annotation { page, index } => {
+                annots.get(page).and_then(Option::as_ref).and_then(|annotations| annotations.as_array()?.get(*index)?.as_ref())
+            }
+        };
+        attachment.object = object.and_then(|object| reference(cos, object));
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct AttachmentRebase {
+    pub(crate) identities: HashMap<AttachmentSource, AttachmentIdentity>,
+    pub(crate) renumbered: bool,
+}
+
 pub struct Document {
     pub id: DocId,
+    /// The original open identity; a reload keeps `id` but receives a new source identity.
+    pub(crate) source_id: DocId,
+    pub(crate) attachment_ids: Mutex<AttachmentIdentities>,
+    /// COS base whose attachment sources and object numbers `info.attachments` names.
+    pub(crate) attachment_basis: Weak<Vec<u8>>,
+    /// Sources captured before the last save, until its new graph has been inspected.
+    pub(crate) attachment_rebase: Option<AttachmentRebase>,
     pub name: String,
     pub path: Option<String>,
     /// The working file: what Save writes.
@@ -24,6 +267,8 @@ pub struct Document {
     /// for display only ([`display_bytes`]): appearances for comments that have none, and the
     /// states of named-layer signatures. Never saved.
     pub display: Arc<Vec<u8>>,
+    /// Inspection of the working state. Attachment object IDs name the editable COS;
+    /// its serialized display bytes can already have been renumbered before saving.
     pub info: DocInfo,
     pub renderer: RenderPool,
     /// The password the document was opened with (needed to read attachments, etc.).
@@ -435,6 +680,144 @@ impl Document {
         move || {
             let cos = cos.ok_or("the document can't be read")?;
             measure::snap::geometry(&cos, page).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Identifies an attachment across parent edits, without aliasing a shifted annotation
+    /// index or an object number reused by a reloaded PDF.
+    pub fn attachment_identity(&self, attachment: &Attachment) -> AttachmentIdentity {
+        let direct = self.direct_annotation_keys(std::slice::from_ref(attachment));
+        let key = Self::attachment_key(attachment, &direct);
+        let mut registry = self.attachment_registry();
+        self.attachment_token(registry.entries(self.attachment_base()), key)
+    }
+
+    /// Find a routed attachment in the current list.
+    pub fn attachment_index(&self, identity: &AttachmentIdentity) -> Option<usize> {
+        if identity.document != self.source_id {
+            return None;
+        }
+        self.attachment_identities().position(|(_, candidate)| candidate.matches(identity))
+    }
+
+    pub(crate) fn attachment_identities(&self) -> impl Iterator<Item = (&AttachmentSource, AttachmentIdentity)> {
+        let base = self.attachment_base();
+        let direct = self.direct_annotation_keys(&self.info.attachments);
+        let mut registry = self.attachment_registry();
+        self.info.attachments.iter().map(move |attachment| {
+            let key = Self::attachment_key(attachment, &direct);
+            (&attachment.source, self.attachment_token(registry.entries(base), key))
+        })
+    }
+
+    fn attachment_base(&self) -> &Arc<Vec<u8>> {
+        self.editor.as_ref().map_or(&self.bytes, |editor| editor.cos.bytes())
+    }
+
+    fn attachment_token(&self, entries: &mut HashMap<AttachmentKey, Arc<()>>, key: AttachmentKey) -> AttachmentIdentity {
+        let token = entries.entry(key).or_insert_with(|| Arc::new(())).clone();
+        AttachmentIdentity { document: self.source_id, token }
+    }
+
+    /// Keep attachment identity across edits that retain the attachment, not across reuse of
+    /// its number in a new branch. After undo the allocator can hand out the same number again.
+    pub(crate) fn retain_attachment_identities_after_edit(&self, promoted: DirectAttachmentReferences) {
+        let Some(editor) = &self.editor else { return };
+        let Some((_, previous, _, _)) = editor.undo.last() else { return };
+        let base = self.attachment_base();
+        let branched = !editor.redo.is_empty() && Arc::ptr_eq(previous.bytes(), base);
+        if !branched && promoted.is_empty() {
+            return;
+        }
+        let mut identities = self.attachment_registry();
+        if branched {
+            let entries = identities.entries(base);
+            entries.retain(|key, _| {
+                // Only the discarded future may have assigned this number. Keep tokens that
+                // still belong to the retained history, including attachments deleted later.
+                editor.undo.iter().rev().any(|(_, cos, _, _)| {
+                    Arc::ptr_eq(cos.bytes(), base)
+                        && match *key {
+                            AttachmentKey::Annotation((num, generation)) | AttachmentKey::Document { object: Some((num, generation)), .. } => {
+                                cos.get(pdfcraft_cos::ObjRef::new(num, generation)).as_dict().is_some()
+                            }
+                            AttachmentKey::DirectAnnotation { owner, index } => owner.has_slot(cos, index),
+                            AttachmentKey::Document { object: None, .. } | AttachmentKey::UnresolvedDirectAnnotation { .. } => true,
+                        }
+                })
+            });
+        }
+        // Resolve promoted slots in the previous graph, before its pages could move or disappear.
+        let direct = DirectAnnotationKeys::new(Some(previous), !promoted.is_empty(), self.generation);
+        for (source, object) in promoted {
+            let AttachmentSource::Annotation { page, index } = source else { continue };
+            let identity = self.attachment_token(identities.entries(previous.bytes()), direct.key(page, index));
+            identities.entries(base).insert(AttachmentKey::Annotation(object), identity.token);
+        }
+    }
+
+    /// Revert restarts the object allocator on the same saved bytes and discards both
+    /// history stacks. Keep exactly the tokens that still name a saved attachment.
+    pub(crate) fn retain_reverted_attachment_identities(&self) {
+        let mut registry = self.attachment_registry();
+        let entries = registry.entries(self.attachment_base());
+        if entries.is_empty() {
+            return;
+        }
+        let direct = self.direct_annotation_keys(&self.info.attachments);
+        let mut previous = std::mem::take(entries);
+        for attachment in &self.info.attachments {
+            let key = Self::attachment_key(attachment, &direct);
+            if let Some(token) = previous.remove(&key) {
+                entries.insert(key, token);
+            }
+        }
+    }
+
+    /// Keep only namespaces that current, saved or undo/redo states can still restore.
+    /// Other jobs may retain old byte Arcs; they must not keep registry entries alive.
+    fn attachment_registry(&self) -> MutexGuard<'_, AttachmentIdentities> {
+        let mut identities = self.attachment_ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        identities.bases.retain(|base| {
+            base.bytes.upgrade().is_some_and(|base| {
+                self.editor.as_ref().map_or_else(
+                    || Arc::ptr_eq(&base, &self.bytes),
+                    |editor| {
+                        Arc::ptr_eq(&base, editor.cos.bytes())
+                            || Arc::ptr_eq(&base, &editor.saved)
+                            || editor.undo.iter().chain(&editor.redo).any(|(_, cos, _, _)| Arc::ptr_eq(&base, cos.bytes()))
+                    },
+                )
+            })
+        });
+        identities
+    }
+
+    /// A save preserves attachment sources, even when it rewrites every object number.
+    /// Seed the new base without overwriting the old namespace needed by undo/redo.
+    pub(crate) fn rebase_attachment_identities(&self, previous: &HashMap<AttachmentSource, AttachmentIdentity>) {
+        let direct = self.direct_annotation_keys(&self.info.attachments);
+        let mut identities = self.attachment_registry();
+        let entries = identities.entries(self.attachment_base());
+        for attachment in &self.info.attachments {
+            if let Some(identity) = previous.get(&attachment.source) {
+                let key = Self::attachment_key(attachment, &direct);
+                entries.insert(key, identity.token.clone());
+            }
+        }
+    }
+
+    fn direct_annotation_keys(&self, attachments: &[Attachment]) -> DirectAnnotationKeys<'_> {
+        let needs_pages = attachments.iter().any(|a| a.object.is_none() && matches!(a.source, AttachmentSource::Annotation { .. }));
+        DirectAnnotationKeys::new(self.editor.as_ref().map(|editor| &editor.cos), needs_pages, self.generation)
+    }
+
+    fn attachment_key(attachment: &Attachment, direct: &DirectAnnotationKeys<'_>) -> AttachmentKey {
+        match (&attachment.source, attachment.object) {
+            // The name-tree key also identifies a direct file specification across edits.
+            (AttachmentSource::Document { key }, object) => AttachmentKey::Document { key: key.clone(), object },
+            (AttachmentSource::Annotation { .. }, Some(object)) => AttachmentKey::Annotation(object),
+            (AttachmentSource::Annotation { page, index }, None) => direct.key(*page, *index),
         }
     }
 

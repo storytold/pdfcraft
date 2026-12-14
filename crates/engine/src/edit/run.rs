@@ -3,6 +3,7 @@ use super::{
     image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
 };
 use crate::SourceProblem;
+use crate::document::{DirectAttachmentReferences, DirectAttachmentSlots, promote_direct_attachments};
 use crate::sources::{comment_source, import_pdf_comments};
 use pdfcraft_content::Matrix;
 
@@ -273,6 +274,9 @@ fn skipped_text(s: &str) -> String {
 
 /// Dates and unique ids stamped onto what an edit creates.
 pub(crate) struct EditCtx {
+    /// Direct attachment slots before this edit and the references reserved for them, once per batch.
+    pub(crate) attachment_slots: DirectAttachmentSlots,
+    pub(crate) promoted_attachments: DirectAttachmentReferences,
     /// Field scripts run (`None`: JavaScript is off) and what they produced.
     pub(crate) js: Option<js::JsRunner>,
     defer_reset_callbacks: bool,
@@ -327,6 +331,34 @@ pub(crate) struct EditCtx {
 }
 
 impl EditCtx {
+    /// A malformed attachment must not block an unrelated edit or leave a partial promotion.
+    fn attachment_references(&self, doc: &mut pdfcraft_cos::Document) -> Option<DirectAttachmentReferences> {
+        if self.attachment_slots.is_empty() || !self.promoted_attachments.is_empty() {
+            return None;
+        }
+        let mut next = doc.clone();
+        let references = promote_direct_attachments(&mut next, &self.attachment_slots).ok()?;
+        *doc = next;
+        Some(references)
+    }
+
+    pub(crate) fn prepare_attachments(&mut self, doc: &mut pdfcraft_cos::Document) {
+        if let Some(references) = self.attachment_references(doc) {
+            self.promoted_attachments = references;
+        }
+    }
+
+    /// Keep tentative attachment references only when the importer commits its changes.
+    /// On failure the PDF fallback must start from the original graph and identities.
+    fn import_data(&mut self, data: &mut pdfcraft_cos::Document, bytes: &[u8]) -> Result<pdfcraft_xfdf::Report, pdfcraft_xfdf::DataError> {
+        let mut promoted = None;
+        let report = pdfcraft_xfdf::import_with_comment_setup(data, bytes, |work| promoted = self.attachment_references(work))?;
+        if let Some(references) = promoted {
+            self.promoted_attachments = references;
+        }
+        Ok(report)
+    }
+
     /// The field highlight (`app.runtimeHighlight`) the edit's next script reads: the field
     /// scripts' runner holds it while there is one (its scripts change it there), else the edit.
     pub(crate) fn highlight(&self) -> bool {
@@ -355,6 +387,8 @@ impl EditCtx {
             seed ^= std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0) << 32;
         }
         Self {
+            attachment_slots: Default::default(),
+            promoted_attachments: Default::default(),
             js: None,
             defer_reset_callbacks: false,
             xfa: None,
@@ -1180,6 +1214,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::ImportData { name, bytes } if bytes.starts_with(b"%PDF-") => {
             let src = comment_source(bytes).map_err(|p| EditError::Source(format!("{name}: {p}")))?;
+            cx.prepare_attachments(doc);
             import_pdf_comments(doc, &src)?;
         }
         Edit::ImportData { name, bytes } => {
@@ -1202,7 +1237,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     // as a PDF when it is not a data file. A file the PDF reader cannot open keeps
                     // the data importer's error.
                     let mut data = doc.clone();
-                    match pdfcraft_xfdf::import(&mut data, bytes) {
+                    match cx.import_data(&mut data, bytes) {
                         Ok(report) => {
                             // The importer hands back what the form refused. When that is all the
                             // file gave, nothing was imported: say so, and leave the document
@@ -1216,7 +1251,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                             *doc = data;
                         }
                         Err(e) if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => match comment_source(bytes) {
-                            Ok(src) => import_pdf_comments(doc, &src)?,
+                            Ok(src) => {
+                                cx.prepare_attachments(doc);
+                                import_pdf_comments(doc, &src)?;
+                            }
                             Err(SourceProblem::Unreadable(_)) => return Err(e.into()),
                             Err(p) => return Err(EditError::Source(format!("{name}: {p}"))),
                         },

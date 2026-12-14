@@ -4,7 +4,7 @@ use super::core::{load_options, spend};
 use super::model::{DestView, LinkTarget, OutlineItem, PageInfo};
 use super::{
     Arc, AssertUnwindSafe, BTreeMap, Dictionary, Document, HashMap, HashSet, Inspector, LazyStructure, MAX_LABEL_BYTES, MAX_LABEL_TOTAL_BYTES,
-    MAX_LABEL_TREE_DEPTH, MAX_LABEL_TREE_WORK, MAX_PREFIX_BYTES, MAX_PREFIX_TOTAL_BYTES, Object, ObjectId, Structure, alpha, catch_unwind, roman,
+    MAX_LABEL_TREE_DEPTH, MAX_LABEL_TREE_WORK, MAX_PREFIX_BYTES, MAX_PREFIX_TOTAL_BYTES, Object, Structure, alpha, catch_unwind, roman,
 };
 
 /// `DocInfo::outline` holds the first this many bookmarks in outline order. Opening a document
@@ -160,44 +160,59 @@ impl<'a> Inspector<'a> {
         out
     }
 
-    /// The first entry of an embedded-files name tree whose key is `key`, in the order
-    /// [`Self::name_tree`] lists them, with no key budget. It keeps no key, and converts a key
-    /// object or `/Names` array that several places reference only once (a second visit cannot
-    /// match, since the first would have returned).
-    pub(super) fn name_tree_find(&self, node: &'a Dictionary, key: &str, seen: &mut NameTreeSeen, depth: u32) -> Option<&'a Object> {
-        if depth > 32 || !seen.nodes.insert(node as *const _) {
-            return None;
+    /// Resolve a decoded key only when the name tree proves it is unique. The listing's
+    /// text allowance limits retained strings. Searching also has to visit keys the
+    /// listing skipped, so count traversal work separately and compare one key at a time.
+    pub(super) fn unique_attachment(&self, node: &'a Dictionary, key: &str) -> Result<Option<&'a Object>, &'static str> {
+        let mut lookup =
+            AttachmentLookup { seen: HashSet::new(), compared_keys: HashMap::new(), remaining_work: MAX_ATTACHMENT_TREE_WORK, found: None };
+        self.find_attachment(node, key, &mut lookup, 0)?;
+        Ok(lookup.found)
+    }
+
+    fn find_attachment(&self, node: &'a Dictionary, key: &str, lookup: &mut AttachmentLookup<'a>, depth: u32) -> Result<(), &'static str> {
+        const INVALID_TREE: &str = "the attachment name tree could not be checked";
+        if depth > 32 || !lookup.seen.insert(node as *const _) {
+            return Err(INVALID_TREE);
         }
-        let names = node.get(b"Names").ok();
-        if let Some(names) = names
-            && self.resolved_id(names).is_none_or(|id| seen.objects.insert(id))
-            && let Object::Array(pairs) = self.resolve(names)
-        {
+        lookup.remaining_work = lookup.remaining_work.checked_sub(1).ok_or(INVALID_TREE)?;
+        if let Ok(names) = node.get(b"Names") {
+            let shared_array = matches!(names, Object::Reference(_));
+            let Object::Array(pairs) = self.resolve(names) else { return Err(INVALID_TREE) };
             for pair in pairs.chunks(2) {
-                if let [k, v] = pair {
-                    if self.resolved_id(k).is_some_and(|id| !seen.objects.insert(id)) {
-                        continue;
+                let [name, value] = pair else { return Err(INVALID_TREE) };
+                lookup.remaining_work = lookup.remaining_work.checked_sub(1).ok_or(INVALID_TREE)?;
+                // A direct string can also be shared through an indirect /Names array.
+                // Compare each physical string once, but count every pair using it.
+                let resolved = self.resolve(name);
+                let shared = shared_array || matches!(name, Object::Reference(_));
+                let id = shared.then_some(resolved as *const Object);
+                let cached = id.and_then(|id| lookup.compared_keys.get(&id).copied());
+                let matches = if let Some(matches) = cached {
+                    matches
+                } else {
+                    let Object::String(bytes, _) = resolved else { return Err(INVALID_TREE) };
+                    if bytes.len() > super::annotations::MAX_LINK_ATTACHMENT_TEXT_BYTES {
+                        return Err(INVALID_TREE);
                     }
-                    let found = match self.resolve(k) {
-                        Object::String(bytes, _) => text_string(bytes) == key,
-                        _ => key.is_empty(),
-                    };
-                    if found {
-                        return Some(v);
+                    let matches = pdfcraft_cos::PdfString::literal(bytes.as_slice()).text_eq(key);
+                    if let Some(id) = id {
+                        lookup.compared_keys.insert(id, matches);
                     }
+                    matches
+                };
+                if matches && lookup.found.replace(value).is_some() {
+                    return Err("multiple attachments have the same decoded name");
                 }
             }
         }
-        if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|o| self.resolve(o)) {
-            for k in kids {
-                if let Some(d) = self.dict(k)
-                    && let Some(v) = self.name_tree_find(d, key, seen, depth + 1)
-                {
-                    return Some(v);
-                }
+        if let Ok(kids) = node.get(b"Kids") {
+            let Object::Array(kids) = self.resolve(kids) else { return Err(INVALID_TREE) };
+            for kid in kids {
+                self.find_attachment(self.dict(kid).ok_or(INVALID_TREE)?, key, lookup, depth + 1)?;
             }
         }
-        None
+        Ok(())
     }
 
     // ── outline ─────────────────────────────────────────────────────────────────────────────
@@ -419,12 +434,14 @@ pub(super) fn text_string(bytes: &[u8]) -> String {
     pdfcraft_cos::PdfString::literal(bytes).to_text()
 }
 
-/// What [`Inspector::name_tree_find`] has visited: node dictionaries, and the key and `/Names`
-/// array objects it reached by reference.
-#[derive(Default)]
-pub(super) struct NameTreeSeen {
-    nodes: HashSet<*const Dictionary>,
-    objects: HashSet<ObjectId>,
+/// Nodes and name/value pairs inspected in one lookup, including empty and shared keys.
+const MAX_ATTACHMENT_TREE_WORK: usize = 16 << 20;
+
+struct AttachmentLookup<'a> {
+    seen: HashSet<*const Dictionary>,
+    compared_keys: HashMap<*const Object, bool>,
+    remaining_work: usize,
+    found: Option<&'a Object>,
 }
 
 /// A bookmark title's colour from its `/C` entries, each kept within 0–1 (ISO 32000-2 §12.3.3,

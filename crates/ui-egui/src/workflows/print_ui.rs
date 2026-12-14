@@ -129,6 +129,11 @@ pub(crate) struct PrintTasks {
 }
 
 impl PrintTasks {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spooling(&self) -> bool {
+        !self.running.is_empty()
+    }
+
     /// The queues on the host's `jobs`; each finished job calls `wake`.
     pub(crate) fn new(jobs: Arc<dyn Jobs>, wake: Wake) -> Self {
         #[cfg(not(target_arch = "wasm32"))]

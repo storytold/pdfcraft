@@ -646,6 +646,7 @@ fn install_runtime(
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
+    pdfcraft_ui_egui::PdfCraftApp::install_immediate_paste(&cc.egui_ctx);
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))
@@ -758,6 +759,7 @@ fn app_creator<'a>(
             if integrated {
                 app.window_frame = window_frame::guard(window);
             }
+            app.detached_window_frame = Some(window_frame::guard_document);
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
@@ -840,7 +842,16 @@ fn app_creator<'a>(
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
-        Ok(Box::new(app))
+        #[cfg(target_os = "windows")]
+        {
+            let windows =
+                pdfcraft_ui_egui::tab_windows::NativeWindows::new(app).require_native_windows().with_restore_check(window_frame::restored_document);
+            Ok(Box::new(windows))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(Box::new(app))
+        }
     })
 }
 

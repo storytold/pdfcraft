@@ -1,6 +1,6 @@
 use super::{DocId, LinkOrigin, PdfCraftApp, PendingLink};
 #[cfg(not(target_arch = "wasm32"))]
-use super::{OpenRequest, PendingDestination, PendingRemoteLink, open_worker};
+use super::{PendingDestination, PendingRemoteLink};
 
 impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
@@ -31,28 +31,6 @@ impl PdfCraftApp {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn open_resolved_remote_link(&mut self, path: std::path::PathBuf, destination: pdfcraft_render::RemoteDestination) {
-        let path = path.to_string_lossy().into_owned();
-        let name = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
-        // PLAN: `OpenRequest::stamp` becomes `Option<FileStamp>` (pdf-hub-w1, `state.rs`)
-        let stamp = craft::platform::watch::FileStamp::at(std::path::Path::new(&path));
-        self.startup_superseded = true;
-        self.schedule_open(OpenRequest {
-            name: name.clone(),
-            path: Some(path.clone()),
-            stamp,
-            input: open_worker::Input::RemotePath(std::path::PathBuf::from(path)),
-            password: None,
-            activate: true,
-            after_open: Some(destination),
-            recovered: None,
-            then: None,
-            priority: craft::host::queue::Priority::NEAR,
-            target_group: None,
-        });
-    }
-
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn open_remote_link(&mut self, _source: DocId, _file: String, _destination: pdfcraft_render::RemoteDestination) {
         self.notify_tr("Local cross-PDF links require the desktop app");
@@ -75,47 +53,18 @@ impl PdfCraftApp {
         destination: pdfcraft_render::RemoteDestination,
     ) {
         let Some(d) = self.session.get(doc) else { return };
-        let Some(att) = d.info.attachments.iter().find(|a| a.source == source).cloned() else {
+        let Some(index) = d.info.attachments.iter().position(|a| a.source == source) else {
             self.notify_fmt("This PDF uses the unsupported {s} action.", &[("s", "GoToE")]);
             return;
         };
-        let bytes = match pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                self.notify_fmt("Couldn't read {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
-                return;
-            }
-        };
-        // "Embedded go-to actions work only for files of Type PDF" (§12.6.4.4). Checked here, as
-        // the Attachments panel's Open would turn a picture or text file into a new PDF.
-        if !pdfcraft_render::looks_like_pdf(&bytes) {
-            self.notify_fmt("{name} isn't a PDF, so the link can't open it.", &[("name", &att.name)]);
-            return;
-        }
-        if let Err(e) = self.open_bytes(ctx, &craft::docpath::names::safe_file_name(&att.name, "attachment"), None, bytes) {
-            self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
-            return;
-        }
-        // An encrypted attachment waits for its password; the destination waits with it.
-        match self.password_prompt.as_mut() {
-            Some(prompt) => prompt.after_open = Some(destination),
-            None => self.apply_remote_destination(destination),
-        }
-    }
-
-    pub(super) fn apply_remote_destination(&mut self, destination: pdfcraft_render::RemoteDestination) {
-        if let Some(index) = self.views.len().checked_sub(1) {
-            self.apply_destination_at(index, destination);
-        }
+        self.request_attachment(ctx, doc, index, super::files::AttachmentAction::Link(destination));
     }
 
     /// Show the named destination `name` that an open looked up with its document (`found`), in the tab it just
     /// opened.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn apply_looked_up_destination(&mut self, name: String, found: Option<(usize, pdfcraft_render::DestView)>) {
-        if let Some(index) = self.views.len().checked_sub(1) {
-            self.show_destination_at(index, found_destination(found, name));
-        }
+    pub(super) fn apply_looked_up_destination(&mut self, index: usize, name: String, found: Option<(usize, pdfcraft_render::DestView)>) {
+        self.show_destination_at(index, found_destination(found, name));
     }
 
     /// Show `destination` in the tab at `index`: a document just opened from a link or with open
