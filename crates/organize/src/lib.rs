@@ -526,39 +526,62 @@ fn prune_tree_node(doc: &Document, node: &mut Dict, gone: &[ObjRef], dead: &mut 
 
 /// Take widgets out of the form: out of their field's /Kids, or out of /AcroForm /Fields when
 /// they are fields themselves. A field left without kids goes too.
-fn drop_widgets(doc: &mut Document, mut widgets: Vec<ObjRef>) -> Result<(), OrganizeError> {
+fn drop_widgets(doc: &mut Document, widgets: Vec<ObjRef>) -> Result<(), OrganizeError> {
+    use std::collections::{HashMap, HashSet};
     // An entry is the widget when its reference chain ends there (§7.3.10): the queued widget is
     // where the page's /Annots entry ended, and /Fields or /Kids can list it through the chain.
-    let unlink = |doc: &Document, list: Option<&Object>, w: ObjRef| -> Option<Vec<Object>> {
+    // Each list is resolved once and filtered in one pass, however many widgets leave it; None
+    // when no entry is one of `gone`.
+    let unlink = |doc: &Document, list: Option<&Object>, gone: &HashSet<ObjRef>| -> Option<Vec<Object>> {
         let list = list.and_then(Object::as_array)?;
-        let is_w = |o: &Object| o.as_ref().is_some_and(|r| final_ref(doc, r) == w);
-        list.iter().any(is_w).then(|| list.iter().filter(|o| !is_w(o)).cloned().collect())
+        let drop: Vec<bool> = list.iter().map(|o| o.as_ref().is_some_and(|r| gone.contains(&final_ref(doc, r)))).collect();
+        drop.contains(&true).then(|| list.iter().zip(&drop).filter(|(_, d)| !**d).map(|(o, _)| o.clone()).collect())
     };
-    while let Some(w) = widgets.pop() {
-        if let Some(parent) = doc.get(w).as_dict().and_then(|d| d.reference(b"Parent")) {
-            let kids = doc.get(parent).as_dict().and_then(|d| unlink(doc, d.get(b"Kids").map(|k| doc.resolve(k)).as_deref(), w));
-            if let Some(kids) = kids {
-                if kids.is_empty() {
-                    widgets.push(parent);
-                }
-                doc.update_dict(parent, |d| d.set(b"Kids".to_vec(), Object::Array(kids)))?;
-            }
-            continue;
+    let mut round = widgets;
+    while !round.is_empty() {
+        // The widgets to remove, grouped by the list that holds them: a parent's /Kids, or (None)
+        // the form's /Fields.
+        let mut holders: Vec<Option<ObjRef>> = Vec::new();
+        let mut groups: HashMap<Option<ObjRef>, HashSet<ObjRef>> = HashMap::new();
+        for w in round.drain(..) {
+            let parent = doc.get(w).as_dict().and_then(|d| d.reference(b"Parent"));
+            groups
+                .entry(parent)
+                .or_insert_with(|| {
+                    holders.push(parent);
+                    HashSet::new()
+                })
+                .insert(w);
         }
-        let Some(root) = doc.root() else { continue };
-        match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) {
-            Some(Object::Ref(form)) => {
-                if let Some(fields) = doc.get(form).as_dict().and_then(|f| unlink(doc, f.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), w)) {
-                    doc.update_dict(form, |f| f.set(b"Fields".to_vec(), Object::Array(fields)))?;
+        for holder in holders {
+            let Some(gone) = groups.remove(&holder) else { continue };
+            if let Some(parent) = holder {
+                let kids = doc.get(parent).as_dict().and_then(|d| unlink(doc, d.get(b"Kids").map(|k| doc.resolve(k)).as_deref(), &gone));
+                if let Some(kids) = kids {
+                    if kids.is_empty() {
+                        round.push(parent);
+                    }
+                    doc.update_dict(parent, |d| d.set(b"Kids".to_vec(), Object::Array(kids)))?;
                 }
+                continue;
             }
-            Some(Object::Dict(mut form)) => {
-                if let Some(fields) = unlink(doc, form.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), w) {
-                    form.set(b"Fields".to_vec(), Object::Array(fields));
-                    doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form)))?;
+            let Some(root) = doc.root() else { continue };
+            match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) {
+                Some(Object::Ref(form)) => {
+                    if let Some(fields) =
+                        doc.get(form).as_dict().and_then(|f| unlink(doc, f.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), &gone))
+                    {
+                        doc.update_dict(form, |f| f.set(b"Fields".to_vec(), Object::Array(fields)))?;
+                    }
                 }
+                Some(Object::Dict(mut form)) => {
+                    if let Some(fields) = unlink(doc, form.get(b"Fields").map(|x| doc.resolve(x)).as_deref(), &gone) {
+                        form.set(b"Fields".to_vec(), Object::Array(fields));
+                        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form)))?;
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     Ok(())
