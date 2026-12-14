@@ -3897,6 +3897,43 @@ fn paint_beside_a_narrow_mark_on_a_large_page_is_not_under_it() {
     s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
 }
 
+/// Marks whose inner part lies past the left or top edge of the page as shown, partly or wholly,
+/// and a mark over words on a page whose CropBox was cut after marking: nothing past the edge is
+/// drawn, so the drawn-page check passes each apply and the marked words are gone.
+#[test]
+fn marks_past_the_shown_page_pass_the_drawn_page_check() {
+    let helvetica = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let body = "BT /F1 12 Tf 20 100 Td (Ordinary words) Tj ET";
+    let mut pages: Vec<(String, Vec<u8>)> =
+        [[-100.0, 90.0, -50.0, 120.0], [10.0, 310.0, 60.0, 340.0], [-30.0, 90.0, 2.0, 120.0], [10.0, 298.0, 60.0, 330.0], [10.0, 297.0, 60.0, 304.0]]
+            .into_iter()
+            .map(|mark| (format!("{mark:?}"), page_with_mark([300.0, 300.0], "/Font << /F1 6 0 R >>", body, &helvetica, mark)))
+            .collect();
+    let cropped = "BT /F1 12 Tf 20 250 Td (Cropped words) Tj 0 -150 Td (Ordinary words) Tj ET";
+    pages.push((
+        "cropped after marking".into(),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /CropBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+                .to_string(),
+            format!("<< /Length {} >>\nstream\n{cropped}\nendstream", cropped.len()),
+            "<< /Type /Annot /Subtype /Redact /Rect [10 240 160 270] >>".to_string(),
+            helvetica[0].clone(),
+        ]),
+    ));
+    let mut failed = Vec::new();
+    for (name, page) in pages {
+        let mut s = Session::new();
+        let id = s.open("edge.pdf", None, Arc::new(page), None).unwrap();
+        match s.apply(id, Edit::ApplyRedactions { pages: None }) {
+            Ok(_) if !page_texts(&s, id).concat().contains("Cropped") => {}
+            applied => failed.push(format!("{name}: {applied:?}, text: {:?}", page_texts(&s, id))),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// Inline image data `7FEI 1 0 0 1 200 0 cm` holds an `EI` the renderer ends the image at, so it
 /// runs the `cm` and shows SECRET 200 pt to the right. Redaction reads the image the same way, so
 /// a mark drawn over the word as shown takes it out of the file.

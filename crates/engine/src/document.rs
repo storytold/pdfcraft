@@ -1085,7 +1085,13 @@ pub(crate) fn shown_under_redactions(
         let mut looked: std::collections::HashMap<[usize; 4], bool> = std::collections::HashMap::new();
         for r in inner {
             let (a, b) = (info.user_to_view(r[0] as f32, r[1] as f32), info.user_to_view(r[2] as f32, r[3] as f32));
-            let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+            // Only the page as shown is drawn: the part of a mark past its edge (a mark hanging over
+            // it, a page cropped after marking) shows nothing, and a mark wholly past it is skipped.
+            let lo = [a[0].min(b[0]).max(0.0), a[1].min(b[1]).max(0.0)];
+            let hi = [a[0].max(b[0]).min(info.width), a[1].max(b[1]).min(info.height)];
+            if !(lo[0] < hi[0] && lo[1] < hi[1]) {
+                continue;
+            }
             let found = match whole_pixels(&drawn, scale, [0, 0], lo, hi) {
                 Some(px) => *looked.entry(px).or_insert_with(|| painted(&drawn, px)),
                 // No whole pixel of the page's drawing is inside it (a narrow mark, a large page):
