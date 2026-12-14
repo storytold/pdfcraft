@@ -4206,6 +4206,34 @@ fn scaling_pages_to_a_size_through_tools() {
     }
 }
 
+/// A page with /UserUnit takes sizes past 14400 points, as the engine allows, and the result lists
+/// the repairs the scaling wrote (a geospatial measure left as it was).
+#[test]
+fn page_scale_takes_user_unit_sizes_and_returns_its_repairs() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-unit");
+    let mut d = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&d, 0).unwrap().obj;
+    let mut geo = pdfcraft_cos::Dict::default();
+    geo.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+    geo.set(b"Subtype".to_vec(), Object::Name(b"GEO".to_vec()));
+    let mut vp = pdfcraft_cos::Dict::default();
+    vp.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+    vp.set(b"Measure".to_vec(), Object::Dict(geo));
+    d.update_dict(page, |p| {
+        p.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        p.set(b"VP".to_vec(), Object::Array(vec![Object::Dict(vp)]));
+    })
+    .unwrap();
+    std::fs::write(dir.join("unit.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "unit.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 20000, "height": 20000, "orientation": "exact" }));
+    let repairs = r["repairs"].as_array().unwrap();
+    assert!(repairs.iter().any(|l| l.as_str().unwrap().contains("geospatial")), "{r}");
+}
+
 #[test]
 fn duplicating_and_cropping_through_tools() {
     let dir = workdir("boxes");

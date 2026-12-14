@@ -173,8 +173,9 @@ impl Automation {
         };
         let width = a.opt_num("width")?.ok_or_else(|| Args::missing("width"))?;
         let height = a.opt_num("height")?.ok_or_else(|| Args::missing("height"))?;
-        if !(1.0..=14400.0).contains(&width) || !(1.0..=14400.0).contains(&height) {
-            return Err(ToolError::InvalidArgs("width and height must be between 1 and 14400 points".into()));
+        // The largest size depends on the page's /UserUnit, which the engine checks per page.
+        if !(width >= 1.0 && height >= 1.0) {
+            return Err(ToolError::InvalidArgs("width and height must be at least 1 point".into()));
         }
         let mode = match a.opt_str("mode")? {
             None | Some("fit") => ScaleMode::Fit,
@@ -186,7 +187,9 @@ impl Automation {
             Some("exact") => ScaleOrientation::Exact,
             Some(o) => return Err(ToolError::InvalidArgs(format!("unknown orientation {o:?}"))),
         };
+        let repairs_before = self.doc(a)?.repair_log().len();
         let mut out = self.apply(a, Edit::ScalePages { pages, request: ScaleRequest { width, height, mode, orientation } })?;
+        out["repairs"] = json!(self.doc(a)?.repair_log().into_iter().skip(repairs_before).collect::<Vec<_>>());
         out["page_sizes"] = json!(self.doc(a)?.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
         Ok(out)
     }

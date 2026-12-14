@@ -1298,15 +1298,15 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "page_scale",
             "Scale pages to a size",
-            "Scale page contents to a new page size in points: fit (default) shrinks or enlarges the visible page to fit inside the size, centred; fill covers the size, and what overflows is clipped from view but stays in the PDF: it is not deleted or redacted. orientation match (default) turns the size to the page's own orientation as displayed; exact uses it as given. Comments, links, destinations and measuring scales move with the content; geospatial measures are left as they were and listed in repairs. Undoable.",
+            "Scale page contents to a new page size in points: fit (default) shrinks or enlarges the visible page to fit inside the size, centred; fill covers the size, and what overflows is clipped from view but stays in the PDF: it is not deleted or redacted. orientation match (default) turns the size to the page's own orientation as displayed; exact uses it as given. Comments, links, destinations and measuring scales move with the content; geospatial measures are left as they were, and what the scaling left so is listed in the result's repairs. Undoable.",
         )
         .cmd("page.scale")
         .with(schema(
             json!({
                 "doc": doc(),
                 "pages": pages("to scale (default: all)"),
-                "width": { "type": "number", "minimum": 1, "maximum": 14400 },
-                "height": { "type": "number", "minimum": 1, "maximum": 14400 },
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
                 "mode": { "type": "string", "enum": ["fit", "fill"] },
                 "orientation": { "type": "string", "enum": ["match", "exact"] },
             }),

@@ -15732,6 +15732,20 @@ fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
     assert_eq!(scale.label().as_str(), "Scale page");
 }
 
+/// Scaling moves the comments on the pages, so like moving one it needs the comments permission
+/// as well as the content one, and the command is offered only when both are allowed.
+#[test]
+fn scaling_pages_needs_the_comments_permission_too() {
+    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let scale = Edit::ScalePages { pages: vec![0], request };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &both), Ok(()));
+    let spec = crate::commands::command("page.scale").expect("registered");
+    assert_eq!(spec.needs, crate::commands::Needs::ModifyAndAnnotate);
+}
+
 /// A scaling that would leave a page's measuring scale with factors no scale can hold is refused
 /// whole; one that keeps them in range goes ahead.
 #[test]
