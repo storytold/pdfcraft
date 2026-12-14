@@ -486,15 +486,14 @@ impl PdfCraftApp {
         #[cfg(target_os = "windows")]
         let res = {
             let file_name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("document.pdf");
-            let ps_script = format!(
-                r#"
+            let ps_script = r#"
 $code = '
 using System;
 using System.Runtime.InteropServices;
 
-public class MapiHelper {{
+public class MapiHelper {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
-    public class MapiMessage {{
+    public class MapiMessage {
         public int reserved;
         public string subject;
         public string noteText;
@@ -507,50 +506,51 @@ public class MapiHelper {{
         public IntPtr recips;
         public int fileCount;
         public IntPtr files;
-    }}
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
-    public class MapiFileDesc {{
+    public class MapiFileDesc {
         public int reserved;
         public int flags;
         public int position;
         public string path;
         public string name;
         public IntPtr type;
-    }}
+    }
 
     [DllImport("MAPI32.DLL", CharSet = CharSet.Ansi)]
     public static extern int MAPISendMail(IntPtr sess, IntPtr hwnd, MapiMessage message, int flg, int rsv);
 
-    public static int Send(string filePath, string fileName) {{
-        var file = new MapiFileDesc {{
+    public static int Send(string filePath, string fileName) {
+        var file = new MapiFileDesc {
             position = -1,
             path = filePath,
             name = fileName
-        }};
+        };
         IntPtr filePtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(MapiFileDesc)));
         Marshal.StructureToPtr(file, filePtr, false);
 
-        var msg = new MapiMessage {{
+        var msg = new MapiMessage {
             subject = fileName,
             fileCount = 1,
             files = filePtr
-        }};
+        };
 
         int result = MAPISendMail(IntPtr.Zero, IntPtr.Zero, msg, 0x00000001 | 0x00000008, 0);
         Marshal.DestroyStructure(filePtr, typeof(MapiFileDesc));
         Marshal.FreeHGlobal(filePtr);
         return result;
-    }}
-}}
+    }
+}
 '
 Add-Type -TypeDefinition $code
-[MapiHelper]::Send('{}', '{}')
-"#,
-                path.replace('\'', "''"),
-                file_name.replace('\'', "''")
-            );
-            std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script]).spawn()
+[MapiHelper]::Send($env:PDFCRAFT_EMAIL_PATH, $env:PDFCRAFT_EMAIL_NAME)
+"#;
+            std::process::Command::new("powershell")
+                .env("PDFCRAFT_EMAIL_PATH", &path)
+                .env("PDFCRAFT_EMAIL_NAME", file_name)
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script])
+                .spawn()
         };
 
         #[cfg(target_os = "macos")]
