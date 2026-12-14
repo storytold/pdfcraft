@@ -45,6 +45,7 @@ pub(crate) mod page_parts;
 pub(crate) mod page_tools;
 pub(crate) mod pictures;
 mod presenter;
+pub mod rulers;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
@@ -66,7 +67,7 @@ use page_overlays::{LinkEvent, LinkMode, PageLinks, PageOverlays, overlay_parts}
 use page_parts::{Owner, PagePart, PageParts, PagePress};
 use page_tools::{PageToolCx, page_tool};
 use pictures::{DocPages, PageRevisions, RenderReports};
-pub(crate) use selection::{TextSpan, ToolMarks};
+pub(crate) use selection::{TextSpan, ToolMarks, selection_bottom};
 pub(crate) use xform::PageGeometry;
 pub use xform::PageXform;
 
@@ -165,6 +166,7 @@ pub struct DocView {
     pub from_attachment: Option<(DocId, String)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
+    shown_boxes: crate::shown_boxes::ShownBoxes,
     /// Everything the page body touches: the tools' and editors' state, the text selection, the pages placed.
     pub session: PageSession,
     /// The momentary tools (Space for the Hand, with Cmd or Alt the Zoom), held across passes by the tool host.
@@ -212,6 +214,10 @@ pub struct DocView {
     /// Previous view / Next view: pages visited before (and after, once going back).
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
+    /// Target place (`GoTo` destination, point, or scrolled page fraction) aligned 1:1 with
+    /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
+    pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
+    pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
     pub interface: crate::viewer_prefs::TabInterface,
@@ -296,6 +302,7 @@ pub struct DocView {
 /// editor and overlay drawn over the pages. The page body's functions take `&mut PageSession`, never the whole
 /// [`DocView`], so the page view can hold the view state while they run.
 pub struct PageSession {
+    pub(crate) selection_footer_percent: u8,
     /// The pages placed in the last run of the page body (this pass's while the body runs), with their pictures.
     pub placed: Vec<PlacedPage>,
     /// The text selection, and the selection gesture in progress.
@@ -440,6 +447,7 @@ impl PageSession {
             actions_dismissed: None,
             marks_waiting: None,
             texts: HashMap::new(),
+            selection_footer_percent: 0,
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
@@ -606,6 +614,7 @@ impl DocView {
             id,
             from_attachment: None,
             view: PageViewState::from_defaults(&defaults),
+            shown_boxes: Default::default(),
             session: PageSession::new(info, highlight_fields),
             momentary: Momentary::new(NavigationOptions::default()),
             momentary_options: NavigationOptions::default(),
@@ -628,6 +637,8 @@ impl DocView {
             snapshot: None,
             back: Vec::new(),
             forward: Vec::new(),
+            back_places: Vec::new(),
+            forward_places: Vec::new(),
             interface: Default::default(),
             presentation: None,
             full_screen_fill: true,
@@ -698,6 +709,7 @@ impl DocView {
     /// afresh, so no stale index reaches the new one.
     pub fn document_replaced(&mut self, ctx: &egui::Context, info: &DocInfo) {
         let mut fresh = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
+        fresh.session.selection_footer_percent = self.session.selection_footer_percent;
         // Display, page and scroll offset: the reader's place.
         fresh.view = self.view.clone();
         fresh.organize = self.organize;
@@ -715,6 +727,8 @@ impl DocView {
         fresh.full_screen_fill = self.full_screen_fill;
         fresh.back = std::mem::take(&mut self.back);
         fresh.forward = std::mem::take(&mut self.forward);
+        fresh.back_places = std::mem::take(&mut self.back_places);
+        fresh.forward_places = std::mem::take(&mut self.forward_places);
         fresh.find = self.find.take();
         // The revision stamps carry on, so the pictures on screen stay until their replacements land.
         fresh.revisions = std::mem::take(&mut self.revisions);
@@ -742,6 +756,7 @@ impl DocView {
     /// A second view of this document (split view), showing what this one shows.
     pub(crate) fn twin(&self, info: &DocInfo) -> Self {
         let mut v = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
+        v.session.selection_footer_percent = self.session.selection_footer_percent;
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
         v.group = self.group;
@@ -874,8 +889,11 @@ fn finish_sign_requests(
         app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
     }
     if let Some(field) = app.views[index].session.sign.field.take() {
-        let signed = app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && s.signed));
-        if signed {
+        // A signed field, or a read-only one the signer would refuse, opens its entry in the
+        // Signatures panel instead of asking for a Digital ID first.
+        let show_entry =
+            app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && (s.signed || s.read_only)));
+        if show_entry {
             app.sig_open.set(&field, true);
             crate::side_panels::set_panel_visible(app, RightPanel::Signatures.into(), true);
         } else {
@@ -931,6 +949,7 @@ struct PageBodyCx<'a> {
     form: &'a Arc<Vec<pdfcraft_engine::FormField>>,
     today: (i64, u32, u32),
     units: crate::units::Unit,
+    shown_boxes: &'a [[Option<[f64; 4]>; 3]],
     find_marks: &'a [TextMark],
     table_preview: Option<&'a crate::field_table_ui::Preview>,
 }
@@ -1341,8 +1360,19 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             crate::forms_ui::field_focused(session, cx.form, owner);
             true
         }
+        // Focus arrived on a link: the open field closes, as it does when focus moves to another field.
+        Some((Owner::Link { .. } | Owner::TextLink { .. }, _)) => {
+            crate::forms_ui::commit(session, cx.form);
+            false
+        }
         _ => false,
     };
+    // Enter on a focused link follows it, as a click does.
+    if let Some((owner, page)) = parts_out.activated
+        && let Some(LinkEvent::Follow { target, javascript }) = links_of(session, cx, body).activate(owner, page)
+    {
+        out.link = Some((target, javascript));
+    }
     if let Some((Owner::Field { .. }, forward)) = &parts_out.tab {
         if let Some(edit) = crate::forms_ui::field_tab(session, cx.info, cx.form, *forward, cx.geometry(body)) {
             session.pending_edit = Some(edit);
@@ -1431,6 +1461,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             (placed.page, xf, overlay.tabs)
         })
         .collect();
+    for (page, xf, _) in &tabs {
+        crate::shown_boxes::paint_shown(ui.painter(), xf, cx.info, *page, cx.shown_boxes);
+    }
     // 5. The overlays.
     page_overlays::PageBackdrop::new(
         body.pages,
@@ -1573,16 +1606,20 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         crate::field_table_ui::TablePreview::new(tl!("Table cells"), preview, xf).show_at(ui, body.rect);
     }
     // The find marks under any tool, and the text selection where the Select tool is not the one painting it.
-    let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes);
-    let paints_selection = !page_tools::tool_selects_text(cx.tool, cx.preparing);
-    let marks = TextMarks::new(body.pages, &texts, cx.find_marks);
-    let marks = match session.text.selection.filter(|_| paints_selection) {
-        Some(selection) => marks.selection(selection),
-        None => marks,
-    };
-    marks.show_at(ui, body.rect);
+    if !cx.find_marks.is_empty() {
+        let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes, 0);
+        TextMarks::new(body.pages, &texts, cx.find_marks).show_at(ui, body.rect);
+    }
+    if let Some(selected) = session.text.selection.filter(|_| !page_tools::tool_selects_text(cx.tool, cx.preparing)) {
+        let texts = session.doc_texts(cx.rotation, cx.sizes);
+        TextMarks::new(body.pages, &texts, &[]).selection(selected).show_at(ui, body.rect);
+    }
     image_pick::drop_stale(cx.doc, session);
-    image_pick::resolve_pending(session, cx.geometry(body), cx.doc, cx.info, cx.tools.host.jobs_shared(), cx.tools.wake);
+    // Until release the press may become a text drag. Picking the scan underneath now would erase
+    // the text selection's anchor before the first drag event can extend it.
+    if !ui.input(|i| i.pointer.primary_down()) {
+        image_pick::resolve_pending(session, cx.geometry(body), cx.doc, cx.info, cx.tools.host.jobs_shared(), cx.tools.wake);
+    }
     image_pick::show_picked(ui, body, session, cx.rotation, cx.info);
     if let Some(at) = cx.present_at {
         let (now, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
@@ -1718,6 +1755,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     // The room under the notice bars, inside the rect the caller gave.
     let rect = rect.intersect(ui.available_rect_before_wrap());
+    let (ruler_outer, rect) =
+        if app.show_rulers && !app.views[index].presenting() && !app.full_screen() { rulers::reserve(rect) } else { (None, rect) };
 
     let preparing = app.is_preparing();
     // Prepare a form ▸ Calculation order: the order's steps and links on the page.
@@ -1795,6 +1834,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         _ => None,
     };
     let view_key = view.view_key();
+    let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
         doc,
@@ -1863,6 +1903,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         form: &form,
         today: app.session.today(),
         units: app.units,
+        shown_boxes: &shown_boxes,
         find_marks: &find_marks,
         table_preview: table_preview.as_ref(),
     };
@@ -1873,17 +1914,28 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
-                .floating_scrollbars()
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
                 .keep(&keep)
+                .pixel_aligned_pages()
+                .turn_per_line_event(cfg!(target_os = "windows"))
                 // Production's Go To: the page gap above the page's top.
                 .go_to_place(GoToPlace::GapAbove)
                 .fill_screen(fill_screen)
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
+    // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
+    // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
+    // beside a page. Canvas controls and page parts handle their own focus and are excluded.
+    // An open form editor has its own focus handoff; leave it to that path.
+    if view.session.forms.focus.is_none()
+        && let Some(pos) = out.canvas.click_at()
+        && !out.pages.iter().any(|page| page.rect.contains(pos))
+    {
+        focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
+    }
     if view.view.continuous
         && let Some(page) = body_out.pressed_page
     {
@@ -1948,6 +2000,22 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.viewport = rect;
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
+    if let Some(outer) = ruler_outer {
+        let pointer =
+            if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };
+        rulers::show(
+            ui,
+            outer,
+            rect,
+            &view.session.placed,
+            &view.page_sizes,
+            view.view.current,
+            view.view.rotation,
+            view.view.zoom,
+            app.units,
+            pointer,
+        );
+    }
     // Addresses written as plain text are found once per text layer that has arrived; the link parts read them.
     if app.text_links {
         for page in out.visible.clone() {

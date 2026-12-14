@@ -85,6 +85,7 @@ const TITLES: &[&str] = &[
     "Rotate view",
     "Page navigation",
     "Page display",
+    "Show/Hide",
     "Side panels",
     "Display theme",
     "Tools",
@@ -161,9 +162,10 @@ const DISPLAY: &[&str] = &[
     "view.fit_one_page",
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
+const SHOW_HIDE: &[&str] = &["view.rulers"];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
-const MODES: &[&str] = &["view.full_screen", "view.read_mode", crate::viewer_prefs::TOGGLE];
+const MODES: &[&str] = &["view.full_screen", "view.full_screen_with_menu_bar", "view.read_mode", crate::viewer_prefs::TOGGLE];
 const PAGES: &[&str] = &[
     "page.organize",
     SEP,
@@ -387,17 +389,13 @@ impl PdfCraftApp {
             Node::submenu(tl!("Rotate view"), list(&[ROTATE_CW, ROTATE_CCW], &mut used)),
             Node::submenu(tl!("Page navigation"), list(NAVIGATION, &mut used)),
             Node::submenu(tl!("Page display"), list(DISPLAY, &mut used)),
+            Node::submenu(tl!("Show/Hide"), list(SHOW_HIDE, &mut used)),
             Node::Separator,
         ];
         view.extend(list(PANES, &mut used));
         view.push(Node::submenu(
             tl!("Side panels"),
-            PANELS
-                .iter()
-                .map(|(_, name, label)| {
-                    Item::new(CommandRef::with_params(PANEL, serde_json::json!({ "panel": name })), tl!(label)).radio(false).into()
-                })
-                .collect(),
+            PANELS.iter().map(|(_, name, label)| Item::new(panel_command(name), tl!(label)).radio(false).into()).collect(),
         ));
         view.extend(list(PANE_COMMANDS, &mut used));
         view.push(Node::Separator);
@@ -579,9 +577,19 @@ pub(crate) fn param_index(command: &CommandRef) -> Option<usize> {
     command.params.get("index").and_then(serde_json::Value::as_u64).and_then(|i| usize::try_from(i).ok())
 }
 
-/// The side panel a [`PANEL`] command names.
+/// The command board keys states by id. Each panel needs its own id so its mark, hint and checked state stay independent.
+pub(crate) fn panel_command(name: &str) -> CommandRef {
+    CommandRef::new(format!("{PANEL}.{name}"))
+}
+
+/// Recognizes the panel commands and saved bindings using the older parameterized form.
+pub(crate) fn is_panel_command(id: &str) -> bool {
+    id == PANEL || id.starts_with("view.panel.")
+}
+
+/// The side panel a command names.
 pub(crate) fn panel(command: &CommandRef) -> Option<RightPanel> {
-    let name = command.params.get("panel").and_then(serde_json::Value::as_str)?;
+    let name = if command.id == PANEL { command.params.get("panel")?.as_str()? } else { command.id.strip_prefix("view.panel.")? };
     PANELS.iter().find(|(_, n, _)| *n == name).map(|(p, ..)| *p)
 }
 
@@ -632,7 +640,11 @@ mod tests {
         for it in items {
             let id = it.command.id.as_str();
             assert!(
-                commands::command(id).is_some() || extra(id).is_some() || [PANEL, DOCUMENT].contains(&id) || Builtin::of(&it.command).is_some(),
+                commands::command(id).is_some()
+                    || extra(id).is_some()
+                    || panel(&it.command).is_some()
+                    || id == DOCUMENT
+                    || Builtin::of(&it.command).is_some(),
                 "{id} runs something"
             );
         }

@@ -24,13 +24,14 @@ mod outline;
 mod outline_io;
 mod pdfx;
 mod prune;
+mod separation;
 mod templates;
 mod transition;
 pub mod view;
 mod xmp;
 
 pub use attachments::{add_attachment, attachment_keys, delete_attachment, mime_for_name, set_attachment_description};
-pub use boxes::{BoxSpec, PageBox, page_boxes, set_page_box};
+pub use boxes::{BoxSpec, PageBox, defined_page_boxes, page_boxes, set_page_box};
 pub use comments::import_comments;
 pub use dedupe::dedupe_resources;
 pub use import::{
@@ -299,6 +300,8 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
     }
     drop_widgets(doc, widgets)?;
     drop_destinations_to(doc, &gone, &keep)?;
+    // The plates of a preseparated page that stay list only each other.
+    separation::drop_deleted_plates(doc, &keep.iter().map(|(r, _)| *r).collect::<Vec<_>>(), &gone)?;
     for r in gone {
         doc.free(r);
     }
