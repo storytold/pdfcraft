@@ -103,7 +103,21 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
-    let drawn = replay(&ops, &keep, &shows)?;
+    let mut drawn = replay(&ops, &keep, &shows)?;
+    // A graphic cut by the page edge is copied clipped to the source page: the part the page hid
+    // must not appear when the copy is pasted on a wider page.
+    if !graphics.is_empty() {
+        let [x0, y0, x1, y1] = p.crop(doc);
+        let mut clip = vec![
+            Op::new("q", Vec::new()),
+            Op::new("re", vec![Object::Real(x0), Object::Real(y0), Object::Real(x1 - x0), Object::Real(y1 - y0)]),
+            Op::new("W", Vec::new()),
+            Op::new("n", Vec::new()),
+        ];
+        clip.append(&mut drawn);
+        clip.push(Op::new("Q", Vec::new()));
+        drawn = clip;
+    }
     let rect = objects.iter().map(|o| o.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
     Ok(CopiedObjects { resources: used_resources(doc, &res, &drawn), content: serialize_ops(&drawn), rect, objects })
 }

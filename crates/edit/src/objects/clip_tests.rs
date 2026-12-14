@@ -229,6 +229,28 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
 }
 
+/// A graphic painted in a scope shared with another one keeps the colour, line width and transform
+/// set before its path: a copy pasted elsewhere draws the same.
+#[test]
+fn a_graphic_copied_from_a_shared_scope_keeps_its_paint_state() {
+    let doc = two_pages("1 0 0 RG 3 w 20 20 m 100 20 l S 0 0 1 rg 2 0 0 2 150 150 cm 0 0 25 25 re f", "");
+    let blue = target(&doc, 0, |o| o.target.kind == ObjectKind::Graphic && o.rect[0] >= 150.0);
+    let copied = copy_objects(&doc, 0, &[blue]).unwrap();
+    let ops = pdfcraft_content::parse(&copied.content).ops;
+    // the copy also carries the page's clip rectangle, whose `re` comes first
+    let path = ops.iter().rposition(|o| o.is("re")).expect("the copied square");
+    assert!(ops[..path].iter().any(|o| o.is("rg")), "the fill colour is kept: {:?}", String::from_utf8_lossy(&copied.content));
+    assert!(ops[..path].iter().any(|o| o.is("cm")), "the transform is kept: {:?}", String::from_utf8_lossy(&copied.content));
+
+    let mut work = doc.clone();
+    paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
+    let page = render(&work, 1);
+    // The square is drawn blue: its pixel is blue, not the default black.
+    let px = pixels(&page, [175.0, 175.0, 185.0, 185.0], [0.0, 0.0]);
+    let (r, g, b) = (px[0], px[1], px[2]);
+    assert!(b > 200 && r < 60 && g < 60, "the pasted square is blue: {r},{g},{b}");
+}
+
 /// A page of `n` small graphics under a first page with one to copy.
 fn crowded(n: usize) -> Document {
     two_pages("q 10 10 5 5 re f Q", &"q 100 100 1 1 re f Q ".repeat(n))
