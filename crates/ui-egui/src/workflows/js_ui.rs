@@ -264,6 +264,17 @@ impl PdfCraftApp {
     /// when they fall due, such as an animation's frames (LaTeX `animate`). Only the active tab
     /// runs: an animation in another tab waits until its tab shows again.
     pub(crate) fn script_tick(&mut self, ctx: &egui::Context) {
+        // The web backend can still deliver frames while the browser tab is hidden. Leave
+        // script output queued and the page and interval clocks untouched until it is visible.
+        if ctx.input(|i| i.viewport().occluded == Some(true))
+            && craft::ui::runtime::windows::WindowHost::of(ctx).shell().runtime == craft::host::target::Runtime::Web
+        {
+            return;
+        }
+        if let Some((_, id)) = self.active_ids() {
+            let out = self.session.take_js_output(id);
+            self.handle_js(ctx, id, out);
+        }
         // A message queued before the window had a context is posted on the first pass.
         if self.script_shown.is_none() && !self.script_messages.is_empty() {
             // Requests from the same script may already have queued notices; post those first.
@@ -482,6 +493,21 @@ impl PdfCraftApp {
 #[cfg(test)]
 mod doc_error_notice_tests {
     use super::*;
+
+    /// The off note is drawn by the app's own faces. Opening the console with JavaScript off
+    /// crashed when no installed face had its arrow (`PDFCRAFT_SYSTEM_FONTS=0`, or a system
+    /// without one): egui 0.37 panics on a missing glyph. Checked against the bundled faces
+    /// only, so an installed face that happens to have the character can't hide it (#5880).
+    #[test]
+    fn the_javascript_off_note_has_glyphs_in_the_bundled_faces() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut fonts = egui::epaint::text::Fonts::new(
+            egui::epaint::text::TextOptions::default(),
+            crate::fonts::ui_fonts(crate::i18n::Lang::EN).stack().flat_definitions(),
+        );
+        let note = crate::workflows::js_dialogs::javascript_off_note();
+        assert!(fonts.has_glyphs(&egui::FontId::proportional(11.0), note), "a bundled face draws every character of {note:?}");
+    }
 
     /// A native app with a visible synthetic blank document and no renderer.
     fn app(ctx: &egui::Context) -> (PdfCraftApp, DocId) {
