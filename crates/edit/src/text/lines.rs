@@ -318,6 +318,7 @@ pub(crate) fn splice(pieces: &Pieces, ops: &[Op], mut edit: impl FnMut(usize) ->
         let start = match i.checked_sub(1).and_then(|p| ops.get(p)) {
             Some(prev)
                 if !keep
+                    && bytes.is_empty()
                     && edits.last().is_some_and(|(r, _): &(std::ops::Range<usize>, _)| r.end == prev.span.end)
                     && pieces.piece_of(prev.span.end) == pieces.piece_of(op.span.start)
                     && data.get(prev.span.end..op.span.start).is_some_and(|gap| gap.iter().all(u8::is_ascii_whitespace)) =>

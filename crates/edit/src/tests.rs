@@ -8220,6 +8220,36 @@ fn rewriting_a_paragraph_again_replaces_the_previous_block() {
 }
 
 #[test]
+fn an_invisible_paragraph_alone_in_a_group_with_a_shading_over_it_is_rewritten() {
+    let mut doc = text_page("q BT /F1 12 Tf 3 Tr 400 600 Td (Shade) Tj ET Q /Sh sh");
+    text::rewrite_block(&mut doc, 0, 0, Some("Shaded"), &text::BlockStyle::default()).unwrap();
+    let doc = reopen(&doc);
+    assert!(text::text_blocks(&doc, 0).unwrap().iter().any(|b| b.text == "Shaded"));
+}
+
+#[test]
+fn a_replaced_block_whose_text_used_a_quote_operator_stays_balanced() {
+    let mut doc = text_page("q BT /F1 12 Tf 14 TL 40 400 Td (One) Tj (Two) ' ET Q");
+    text::rewrite_block(&mut doc, 0, 0, Some("Edited"), &text::BlockStyle::default()).unwrap();
+    let doc = reopen(&doc);
+    let content = page_content_bytes(&doc, 0);
+    let ops = pdfcraft_content::parse(&content).ops;
+    let text_of = String::from_utf8_lossy(&content).to_string();
+    let (mut depth, mut inside) = (0i32, false);
+    for op in &ops {
+        match op.op.as_slice() {
+            b"q" => depth += 1,
+            b"Q" => depth -= 1,
+            b"BT" => inside = true,
+            b"ET" => inside = false,
+            b"T*" => assert!(inside, "T* outside a text object in {text_of}"),
+            other => assert!(other.is_ascii() && other != b"QT*", "unknown operator in {text_of}"),
+        }
+    }
+    assert_eq!(depth, 0, "unbalanced q in {text_of}");
+}
+
+#[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
     let style = text::BlockStyle { color: Some([1.0, 0.0, 0.0]), ..Default::default() };

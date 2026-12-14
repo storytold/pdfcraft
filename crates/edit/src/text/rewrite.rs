@@ -1269,7 +1269,8 @@ pub(crate) fn rewrite_block_from(
     // A text object that shows only this paragraph, alone in its own `q [cm …] BT … ET Q` (the
     // block an earlier edit wrote), is replaced whole: nesting the new block inside it would add
     // one more `q` level and one more empty text object with every edit.
-    let replaced = if split { None } else { enclosing_block(&ops, emit.bt_op, &dropped) };
+    // Nothing of it is left to put it in when it all goes on top of the page.
+    let replaced = if split || block_ops.is_empty() { None } else { enclosing_block(&ops, emit.bt_op, &dropped) };
     let at = if let Some((q, end)) = replaced {
         // Its transforms stay: the paragraph's position and the move are in the space they make.
         let cms = ops.get(q + 1..emit.bt_op).unwrap_or_default().iter().cloned();
@@ -1289,8 +1290,12 @@ pub(crate) fn rewrite_block_from(
     let new_data = splice(&pieces, &ops, |i| {
         let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
         let keep = !dropped.contains(&i);
-        insert.extend(dropped_side_effects(&ops, i, keep, split.then_some(start)));
-        insert.extend(advances.remove(&i));
+        // A replaced block's `Q` restores the state its operators set, and the `T*` of a dropped
+        // `'` or `"` has no text object to move in once its `ET` is gone.
+        if !replaced.is_some_and(|(q, end)| (q..=end).contains(&i)) {
+            insert.extend(dropped_side_effects(&ops, i, keep, split.then_some(start)));
+            insert.extend(advances.remove(&i));
+        }
         (insert, keep)
     });
     let contents = rewritten_contents(doc, &streams, new_data)?;
