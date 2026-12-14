@@ -84,8 +84,15 @@ impl<'a> Tlv<'a> {
     }
     pub fn time(&self) -> Result<Time, SignError> {
         // The shared parser accepts signs in digit fields; only digits (then `Z`) are valid here.
-        let digits = self.0.value.strip_suffix(b"Z").unwrap_or(self.0.value);
-        if !digits.iter().all(u8::is_ascii_digit) {
+        // A GeneralizedTime may also carry fractional seconds (`.` and digits), which the shared
+        // parser ignores.
+        let body = self.0.value.strip_suffix(b"Z").unwrap_or(self.0.value);
+        let (digits, fraction) = match body.iter().position(|&b| b == b'.') {
+            Some(dot) if self.0.tag == tag::GENERALIZED_TIME => (&body[..dot], Some(&body[dot + 1..])),
+            _ => (body, None),
+        };
+        let fraction_ok = fraction.is_none_or(|f| !f.is_empty() && f.iter().all(u8::is_ascii_digit));
+        if !digits.iter().all(u8::is_ascii_digit) || !fraction_ok {
             return Err(SignError::Malformed("time".into()));
         }
         self.0.time().map_err(app_error)
@@ -144,6 +151,24 @@ mod tests {
     fn time_rejects_signs_in_digit_fields() {
         let mut v = vec![tag::UTC_TIME, 13];
         v.extend_from_slice(b"2501011200+0Z");
+        assert!(Tlv::parse_all(&v).unwrap().time().is_err());
+    }
+
+    #[test]
+    fn generalized_time_accepts_fractional_seconds() {
+        let time = |tag_byte: u8, text: &[u8]| {
+            let mut v = vec![tag_byte, text.len() as u8];
+            v.extend_from_slice(text);
+            v
+        };
+        let expected = Time { year: 2026, month: 10, day: 2, hour: 9, minute: 30, second: 5 };
+        let v = time(tag::GENERALIZED_TIME, b"20261002093005.123Z");
+        assert_eq!(Tlv::parse_all(&v).unwrap().time().unwrap(), expected);
+        for bad in [&b"20261002093005.Z"[..], b"20261002093005.1+2Z", b"20261002093005.1.2Z"] {
+            let v = time(tag::GENERALIZED_TIME, bad);
+            assert!(Tlv::parse_all(&v).unwrap().time().is_err());
+        }
+        let v = time(tag::UTC_TIME, b"261002093005.1Z");
         assert!(Tlv::parse_all(&v).unwrap().time().is_err());
     }
 
