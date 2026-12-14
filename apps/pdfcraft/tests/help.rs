@@ -60,6 +60,24 @@ fn an_argument_that_is_not_utf8_is_skipped_not_a_crash() {
     }
 }
 
+/// A `--control` name that isn't UTF-8 stops the launch with an error, as a control channel that
+/// can't be published does: starting without it would leave a script waiting for a file that never
+/// comes, and the PDF could be handed to a PdfCraft that is already running.
+#[test]
+fn a_control_file_name_that_is_not_utf8_stops_the_launch() {
+    use std::ffi::{OsStr, OsString};
+    // A Latin-1 name on Unix; on Windows an unpaired UTF-16 surrogate, which no UTF-8 string holds.
+    #[cfg(unix)]
+    let bad: OsString = std::os::unix::ffi::OsStringExt::from_vec(b"caf\xe9.json".to_vec());
+    #[cfg(windows)]
+    let bad: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x63, 0x61, 0x66, 0xD800]);
+    let out = run(&[OsStr::new("--control"), bad.as_os_str(), OsStr::new("report.pdf")], Stdio::piped());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{:?} {stderr}", out.status);
+    assert_ne!(out.status.code(), Some(101), "an error, not a panic: {stderr}");
+    assert!(stderr.contains("--control") && stderr.contains("not UTF-8"), "says why: {stderr}");
+}
+
 /// A standard output that can't be written (here a full device) ends the run normally: `println!`
 /// would panic and exit 101.
 #[cfg(target_os = "linux")]

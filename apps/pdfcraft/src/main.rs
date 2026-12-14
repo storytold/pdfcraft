@@ -166,10 +166,15 @@ fn path_from_arg(arg: String) -> String {
 
 /// An argument as text. `std::env::args` panics on one that isn't UTF-8, which a Latin-1 or
 /// Shift-JIS file name on Linux is. The app opens paths as `str`, so such a name can't be opened:
-/// it is logged and becomes `None`, keeping its place so a flag's value never shifts onto the
-/// next argument (`--control <name> report.pdf` must not make the PDF the control file).
-fn text_arg(arg: std::ffi::OsString) -> Option<String> {
-    arg.into_string().map_err(|bad| log::warn!("skipping the argument `{}`: it is not UTF-8, so PdfCraft can't use it", bad.to_string_lossy())).ok()
+/// it is logged and becomes `Err` with its name as far as it can be shown, keeping its place so a
+/// flag's value never shifts onto the next argument (`--control <name> report.pdf` must not make
+/// the PDF the control file). The caller reports it in the window once the app exists.
+fn text_arg(arg: std::ffi::OsString) -> Result<String, String> {
+    arg.into_string().map_err(|bad| {
+        let shown = bad.to_string_lossy().into_owned();
+        log::warn!("skipping the argument `{shown}`: it is not UTF-8, so PdfCraft can't use it");
+        shown
+    })
 }
 
 /// Some programs start the PDF reader with the path unquoted (`pdfcraft.exe P:\Docs\01 Contract.PDF`),
@@ -231,22 +236,52 @@ fn main() -> eframe::Result {
     let mut control_file: Option<String> = None;
     let mut create_images = false;
     let mut new_window = false;
+    // Arguments that aren't UTF-8, for the window to report once it exists.
+    let mut skipped: Vec<String> = Vec::new();
+    // `--control` was given a name that isn't UTF-8.
+    let mut control_unusable: Option<String> = None;
     let mut args = std::env::args_os().skip(1).map(text_arg);
     while let Some(a) = args.next() {
-        let Some(a) = a else { continue };
+        let a = match a {
+            Ok(a) => a,
+            Err(name) => {
+                skipped.push(name);
+                continue;
+            }
+        };
         match a.as_str() {
             "--version" => return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version())),
             // Before any window or log file, so a scripted call returns (#4076).
             "-h" | "--help" => return print_and_exit(USAGE),
-            "--control" => control_file = args.next().flatten(),
+            "--control" => match args.next() {
+                Some(Ok(file)) => control_file = Some(file),
+                Some(Err(name)) => control_unusable = Some(name),
+                None => {}
+            },
             "--create-images" => create_images = true,
             "--new-window" => new_window = true,
             flag if flag.starts_with("--") => {
-                let value = args.next().flatten().unwrap_or_default();
+                let value = match args.next() {
+                    Some(Ok(value)) => value,
+                    Some(Err(name)) => {
+                        skipped.push(name);
+                        String::new()
+                    }
+                    None => String::new(),
+                };
                 options.push((flag.trim_start_matches("--").to_string(), value));
             }
             _ => files.push(path_from_arg(a)),
         }
+    }
+    // Like a control channel that can't be published (`open_control_channel`): `--control` was
+    // asked for, so starting without it would leave a script waiting for a file that never comes,
+    // and the launch could even be handed to a running PdfCraft. After the loop, so `--version`
+    // and `--help` still answer.
+    if let Some(name) = control_unusable {
+        let message = format!("--control {name}: the file name is not UTF-8, so PdfCraft can't use it. Use a control file with a UTF-8 name");
+        log::error!("{message}");
+        return Err(eframe::Error::AppCreation(message.into()));
     }
     let files = rejoin_split_paths(files, |p| std::path::Path::new(p).is_file());
     let integrated = cfg!(target_os = "macos");
@@ -279,7 +314,7 @@ fn main() -> eframe::Result {
         single_instance::Claim::Alone => None,
     };
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch = Launch { files, options, control_file, create_images, integrated, window_controls };
+    let launch = Launch { files, options, control_file, create_images, skipped, integrated, window_controls };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -386,6 +421,8 @@ struct Launch {
     options: Vec<(String, String)>,
     control_file: Option<String>,
     create_images: bool,
+    /// Arguments that weren't UTF-8 and were left out.
+    skipped: Vec<String>,
     integrated: bool,
     /// The window buttons the app draws, when the desktop leaves the frame to it.
     window_controls: Option<pdfcraft_ui_egui::window_controls::Layout>,
@@ -409,7 +446,7 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { files, options, control_file, create_images, integrated, window_controls } = launch;
+    let Launch { files, options, control_file, create_images, skipped, integrated, window_controls } = launch;
     Box::new(move |cc| {
         started.set(true);
         let mut app = PdfCraftApp::new();
@@ -477,7 +514,11 @@ fn app_creator<'a>(
             );
         }
         if create_images {
-            if let Err(e) = app.begin_image_import_paths(&files) {
+            // As for an image that can't be read: the import stops, rather than making a PDF
+            // without the image.
+            if !skipped.is_empty() {
+                app.notify_fmt("Couldn't read {name}: {e}", &[("name", &skipped.join(", ")), ("e", "the name is not UTF-8")]);
+            } else if let Err(e) = app.begin_image_import_paths(&files) {
                 app.notify(e);
             }
         } else {
@@ -492,6 +533,9 @@ fn app_creator<'a>(
             if let Err(e) = app.set_option(&k, &v) {
                 log::warn!("--{k} {v}: {e}");
             }
+        }
+        if !create_images && !skipped.is_empty() {
+            app.notify_fmt("Left out because the name is not UTF-8, so PdfCraft can't use it: {names}", &[("names", &skipped.join(", "))]);
         }
         Ok(Box::new(app))
     })
