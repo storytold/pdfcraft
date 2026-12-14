@@ -14,6 +14,7 @@ pub const FURNITURE_REACH: usize = 2;
 struct BandLine {
     glyphs: Range<usize>,
     key: String,
+    folio: Option<usize>,
     bounds: [f32; 4],
 }
 
@@ -34,7 +35,8 @@ fn band_lines(text: &PageText, size: [f32; 2]) -> Vec<BandLine> {
         if let Some(bounds) = bounds.filter(|_| horizontal) {
             let middle = (bounds[1] + bounds[3]) * 0.5;
             if middle <= BAND * size[1] || middle >= (1.0 - BAND) * size[1] {
-                lines.push(BandLine { glyphs: start..end, key: key(&text.text_of(start..end), middle >= (1.0 - BAND) * size[1]), bounds });
+                let (key, folio) = key(&text.text_of(start..end), middle >= (1.0 - BAND) * size[1]);
+                lines.push(BandLine { glyphs: start..end, key, folio, bounds });
             }
         }
         start = end;
@@ -44,26 +46,45 @@ fn band_lines(text: &PageText, size: [f32; 2]) -> Vec<BandLine> {
 
 /// Only a folio varies between matching lines. Keep other numbers literal so
 /// numbered headings and list items in the outer band survive cross-page copy.
-fn key(text: &str, footer: bool) -> String {
+fn key(text: &str, footer: bool) -> (String, Option<usize>) {
+    let mut folio = None;
     let mut words: Vec<_> = text.split_whitespace().collect();
     let number = |w: &str| !w.is_empty() && w.chars().all(char::is_numeric);
     let masthead = |words: &[&str]| {
         footer && words.iter().flat_map(|w| w.chars()).any(char::is_uppercase) && !words.iter().flat_map(|w| w.chars()).any(char::is_lowercase)
     };
+    let mut implicit = |word: &mut &str| {
+        if word.len() <= 3 && word.bytes().all(|b| b.is_ascii_digit()) {
+            folio = word.parse().ok();
+            *word = "#";
+        }
+    };
     match words.as_mut_slice() {
-        [n] if number(n) => *n = "#",
+        [n] if number(n) => implicit(n),
         [label, n] if label.eq_ignore_ascii_case("page") && number(n) => *n = "#",
         [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => *n = "#",
-        [n, rest @ ..] if number(n) && masthead(rest) => *n = "#",
-        [rest @ .., n] if number(n) && masthead(rest) => *n = "#",
+        // A number in a masthead needs matching pagination on the next facing page.
+        // Leave years literal and require a dated masthead for a trailing number.
+        [n, rest @ ..] if number(n) && masthead(rest) => implicit(n),
+        [rest @ .., n] if masthead(rest) && rest.iter().any(|w| w.len() == 4 && number(w)) => implicit(n),
         _ => {}
     }
-    words.join(" ").to_lowercase()
+    (words.join(" ").to_lowercase(), folio)
 }
 
 /// Whether two band lines are one piece of furniture: the same text but for figures, at the same height within a line,
 /// aligned on their start, their end or their middle within two line heights.
-fn repeats(a: &BandLine, b: &BandLine) -> bool {
+fn repeats(a: &BandLine, b: &BandLine, page: usize, other: usize) -> bool {
+    match (a.folio, b.folio) {
+        (None, None) => {}
+        (Some(n), Some(m)) => {
+            let distance = page.abs_diff(other);
+            if (distance != 2 && !(distance == 1 && a.key == "#")) || n.abs_diff(m) != distance || n.cmp(&m) != page.cmp(&other) {
+                return false;
+            }
+        }
+        _ => return false,
+    }
     let h = (a.bounds[3] - a.bounds[1]).max(b.bounds[3] - b.bounds[1]).max(0.1);
     let middle = |r: &[f32; 4]| (r[0] + r[2]) * 0.5;
     !a.key.is_empty()
@@ -76,13 +97,16 @@ fn repeats(a: &BandLine, b: &BandLine) -> bool {
 
 /// The glyph ranges of the lines of `page`, `size` points large, that are page furniture: lines of its outer bands that
 /// repeat on one of `others`, the pages at most [`FURNITURE_REACH`] away read so far, each with its size.
-pub fn furniture(page: &PageText, size: [f32; 2], others: &[(&PageText, [f32; 2])]) -> Vec<Range<usize>> {
+pub fn furniture(index: usize, page: &PageText, size: [f32; 2], others: &[(usize, &PageText, [f32; 2])]) -> Vec<Range<usize>> {
     let mine = band_lines(page, size);
     if mine.is_empty() {
         return Vec::new();
     }
-    let theirs: Vec<BandLine> = others.iter().flat_map(|(text, size)| band_lines(text, *size)).collect();
-    mine.into_iter().filter(|line| theirs.iter().any(|other| repeats(line, other))).map(|line| line.glyphs).collect()
+    let theirs: Vec<_> = others.iter().map(|(i, text, size)| (*i, band_lines(text, *size))).collect();
+    mine.into_iter()
+        .filter(|line| theirs.iter().any(|(i, lines)| lines.iter().any(|other| repeats(line, other, index, *i))))
+        .map(|line| line.glyphs)
+        .collect()
 }
 
 /// `range` without the glyphs of `furniture` (sorted line ranges), except a line holding one of `kept` (where a
@@ -128,22 +152,34 @@ mod tests {
         let size = [600.0, 800.0];
         let a = page(&[("Chapter 1", 60.0, 30.0), ("Section 11", 60.0, 745.0)]);
         let b = page(&[("Chapter 2", 60.0, 30.0), ("Section 12", 60.0, 745.0)]);
-        assert!(furniture(&a, size, &[(&b, size)]).is_empty());
+        assert!(furniture(0, &a, size, &[(1, &b, size)]).is_empty());
+        for (one, two) in [("SECTION 11", "SECTION 12"), ("2024 TOTAL", "2025 TOTAL"), ("Dose 10 mg", "Dose 20 mg"), ("2024", "2025"), ("700", "200")]
+        {
+            let a = page(&[(one, 60., 745.)]);
+            let b = page(&[(two, 60., 745.)]);
+            assert!(furniture(0, &a, size, &[(1, &b, size)]).is_empty(), "{one} is content");
+        }
     }
 
     #[test]
     fn running_heads_and_folios_repeat_with_their_figures_replaced() {
         let size = [600.0, 800.0];
+        let first = page(&[("9", 300., 745.)]);
+        let second = page(&[("10", 300., 745.)]);
+        assert_eq!(furniture(0, &first, size, &[(1, &second, size)]).len(), 1);
+        assert!(furniture(1, &first, size, &[(0, &second, size)]).is_empty());
         let even = page(&[("ADVANCES", 60.0, 30.0), ("Body text of the article runs on", 60.0, 300.0), ("8 SCIENTIFIC 2026", 60.0, 745.0)]);
         let odd = page(&[("A heading of its own", 60.0, 30.0), ("More body text", 60.0, 300.0), ("JUNE 2026 9", 400.0, 745.0)]);
         let next_even = page(&[("ADVANCES", 60.0, 32.0), ("Other body text", 60.0, 300.0), ("10 SCIENTIFIC 2026", 60.0, 745.0)]);
         let next_odd = page(&[("JUNE 2026 11", 400.0, 745.0)]);
-        assert_eq!(furniture(&odd, size, &[(&next_odd, size)]).len(), 1);
-        let found = furniture(&even, size, &[(&odd, size), (&next_even, size)]);
+        assert_eq!(furniture(1, &odd, size, &[(3, &next_odd, size)]).len(), 1);
+        assert!(furniture(1, &odd, size, &[(2, &next_odd, size)]).is_empty());
+        assert_eq!(furniture(3, &next_odd, size, &[(1, &odd, size)]).len(), 1);
+        let found = furniture(0, &even, size, &[(1, &odd, size), (2, &next_even, size)]);
         let lines = |ranges: &[Range<usize>], text: &PageText| ranges.iter().map(|r| text.text_of(r.clone())).collect::<Vec<_>>();
         assert_eq!(lines(&found, &even), ["ADVANCES", "8 SCIENTIFIC 2026"]);
         // A line that moved, or that only the page itself has, is no furniture.
-        assert!(furniture(&odd, size, &[(&even, size), (&next_even, size)]).is_empty());
+        assert!(furniture(1, &odd, size, &[(0, &even, size), (2, &next_even, size)]).is_empty());
         // The body between two pieces of furniture is what a selection keeps, and a line it starts on stays.
         assert_eq!(without_furniture(0..even.glyphs.len(), &found, &[]), vec![8..40]);
         assert_eq!(without_furniture(3..even.glyphs.len(), &found, &[3]), vec![3..40]);

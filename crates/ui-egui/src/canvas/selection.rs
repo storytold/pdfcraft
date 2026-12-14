@@ -28,7 +28,7 @@ pub(crate) struct AppText<'a> {
     /// The page's size in view space.
     size: (f64, f64),
     /// The pages read so far up to [`FURNITURE_REACH`] either side, with their sizes: what tells this page's furniture.
-    neighbors: Vec<(&'a PageText, [f32; 2])>,
+    neighbors: Vec<(usize, &'a PageText, [f32; 2])>,
     /// The page furniture a selection across pages leaves out, found at most once per pass.
     furniture: std::cell::OnceCell<Vec<Range<usize>>>,
     bottom: f32,
@@ -98,6 +98,9 @@ impl<'a> AppText<'a> {
         let rows = match selection.span {
             FwSpan::Column { from, to, .. } if page == selection.page => Some(self.glyphs_in(kurbo::Rect::from_points(from, to))),
             FwSpan::Run { anchor, head, head_page, end_x: Some(x), .. } if page == selection.page && page == head_page => {
+                if let Some(cells) = self.layout.and_then(|layout| layout.table_cells(anchor, head)) {
+                    return Some(cells);
+                }
                 self.rows_between(anchor, head, x)
             }
             _ => None,
@@ -116,7 +119,7 @@ impl<'a> AppText<'a> {
         {
             let kept: Vec<usize> = [(selection.page, anchor), (head_page, head)].into_iter().filter(|&(p, _)| p == page).map(|(_, g)| g).collect();
             let size = [self.size.0 as f32, self.size.1 as f32];
-            let furniture = self.furniture.get_or_init(|| furniture(self.text, size, &self.neighbors));
+            let furniture = self.furniture.get_or_init(|| furniture(page, self.text, size, &self.neighbors));
             let pieces = without_furniture(range.clone(), furniture, &kept);
             if pieces.len() != 1 || pieces.first() != Some(&range) {
                 return Some(Selected::Flow(pieces));
@@ -228,7 +231,7 @@ impl<'a> DocTexts<'a> {
         for (&p, layer) in &mut pages {
             layer.neighbors = (p.saturating_sub(FURNITURE_REACH)..=p.saturating_add(FURNITURE_REACH))
                 .filter(|&q| q != p)
-                .filter_map(|q| texts.get(&q).map(|t| (&**t, [size(q).0, size(q).1])))
+                .filter_map(|q| texts.get(&q).map(|t| (q, &**t, [size(q).0, size(q).1])))
                 .collect();
         }
         for &p in failed {
@@ -417,7 +420,7 @@ pub(crate) struct TextSpan {
 
 impl TextSpan {
     /// Include facing-page evidence even when the selection starts or ends mid-document.
-    pub(crate) fn copy_pages(self, count: usize) -> Range<usize> {
+    pub(crate) fn context_pages(self, count: usize) -> Range<usize> {
         let reach = if self.start.0 == self.end.0 { 0 } else { FURNITURE_REACH };
         self.start.0.saturating_sub(reach)..self.end.0.saturating_add(reach + 1).min(count)
     }
@@ -468,15 +471,20 @@ impl PageSession {
         DocTexts::new(&self.texts, &self.text_failed, rotation, sizes, self.selection_footer_percent).with_layouts(&self.selection_layouts)
     }
 
+    /// Find may paint text even inside the selection exclusion margin.
+    pub(super) fn find_texts(&self, rotation: u16, sizes: &[(f32, f32)]) -> DocTexts<'_> {
+        DocTexts::new(&self.texts, &self.text_failed, rotation, sizes, 0).with_layouts(&self.selection_layouts)
+    }
+
     /// The text selection as markup quadrilaterals in user space, one entry per page with
     /// selected text: (page, quads). Empty when there is nothing to mark yet.
     pub(crate) fn selection_quads(&self, info: &DocInfo, rotation: u16) -> Vec<(usize, Vec<[f64; 8]>)> {
         let Some(s) = self.text.selection else { return Vec::new() };
-        let sizes = page_sizes(info);
-        let texts = self.doc_texts(rotation, &sizes);
-        if !s.unread_pages(&texts).is_empty() {
+        if self.selection_unread(info.pages.len()) {
             return Vec::new();
         }
+        let sizes = page_sizes(info);
+        let texts = self.doc_texts(rotation, &sizes);
         s.pages()
             .filter_map(|p| {
                 let page = info.pages.get(p)?;
@@ -505,9 +513,14 @@ impl PageSession {
         self.marks_waiting = None;
     }
 
-    /// Whether a page the selection covers is still to be read, so a selection is never copied or marked short.
-    fn selection_unread(&self, geo: PageGeometry<'_>) -> bool {
-        self.text.selection.is_some_and(|s| !s.unread_pages(&self.doc_texts(geo.rotation, geo.sizes)).is_empty())
+    /// The selection and the facing pages needed to classify its running heads and folios.
+    pub(super) fn selection_pages(&self, count: usize) -> Range<usize> {
+        let Some(s) = self.text.selection else { return 0..0 };
+        reading_span(&s).map_or_else(|| s.page..s.page.saturating_add(1), |span| span.context_pages(count))
+    }
+
+    fn selection_unread(&self, count: usize) -> bool {
+        self.selection_pages(count).any(|p| !self.texts.contains_key(&p) && !self.text_failed.contains(&p))
     }
 
     /// Whether the selection covers a page whose text could not be read ([`DocView::selection_has_unreadable_page`]).
@@ -543,13 +556,11 @@ impl PageSession {
             self.marks_waiting = None;
             return ToolMarks::Unreadable;
         }
-        if self.selection_unread(geo) {
-            return ToolMarks::None;
-        }
         let marks = self.selection_quads(info, geo.rotation);
         if marks.is_empty() {
-            // Every page is read and nothing is selected: nothing to wait for.
-            self.marks_waiting = None;
+            if !self.selection_unread(info.pages.len()) {
+                self.marks_waiting = None;
+            }
             return ToolMarks::None;
         }
         if page.is_some_and(|page| !marks.iter().any(|(p, _)| *p == page)) {
@@ -577,7 +588,7 @@ impl DocView {
     /// thread ([`crate::state::DocumentCopyJob::of_selection`]) rather than copying short or nothing.
     pub(crate) fn selection_waits_for_text(&self) -> Option<TextSpan> {
         let span = reading_span(&self.session.text.selection?)?;
-        span.copy_pages(self.page_count()).any(|p| !self.session.texts.contains_key(&p) && !self.session.text_failed.contains(&p)).then_some(span)
+        self.session.selection_unread(self.page_count()).then_some(span)
     }
 
     /// What a marking tool (a markup tool, Redact) marks for the text selection a drag, a
@@ -640,6 +651,9 @@ impl DocView {
     pub fn selected_text(&self) -> Option<String> {
         if self.session.all_text {
             return Some(self.whole_text(&HashMap::new())).filter(|x| !x.is_empty());
+        }
+        if self.session.selection_unread(self.page_count()) {
+            return None;
         }
         self.session.pointer_selection.text(&self.session.text.selection?, &self.doc_texts()).filter(|x| !x.is_empty())
     }
@@ -790,7 +804,7 @@ pub(super) fn selection_bar(
         session.actions_dismissed = None;
         return false;
     };
-    if session.actions_dismissed == Some(selection) {
+    if session.actions_dismissed == Some(selection) || session.selection_unread(info.pages.len()) {
         return false;
     }
     let sizes = page_sizes(info);
@@ -936,6 +950,23 @@ mod tests {
     }
 
     #[test]
+    fn find_paints_a_whole_cluster_but_replaces_only_the_match() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "find.pdf", None, bytes.as_ref().clone()).unwrap();
+        let session = &mut app.views.last_mut().unwrap().session;
+        let t = Arc::new(lines(&[("e\u{301}x", 380.)]));
+        session.selection_footer_percent = 10;
+        session.selection_layouts.insert(0, SelectionLayout::new(&t));
+        session.texts.insert(0, t.clone());
+        let marks = session.find_texts(0, &[(300., 400.)]);
+        let page = marks.app(0).unwrap();
+        let matched = t.find("e")[0].clone();
+        assert_eq!(matched, 0..1);
+        assert_eq!(page.line_rects(matched), [page.shown_rect([60., 380., 72., 390.])]);
+    }
+
+    #[test]
     fn failed_select_all_keeps_the_drag_on_the_previous_page() {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
@@ -977,10 +1008,29 @@ mod tests {
         v.session.text.selection = Some(TextSelection::new(2, FwSpan::run(0, 3, 5)));
         let span = v.selection_waits_for_text().unwrap();
         let cold = DocumentCopyJob::of_selection(v, doc, Default::default(), span).text(&Cancel::new());
+        assert_eq!(v.tool_marks(QuickTool::Redact, true, None, true, &doc.info), ToolMarks::None);
+        assert!(v.session.selection_quads(&doc.info, 0).is_empty());
+        assert_eq!(v.selected_text(), None);
+        assert_eq!(super::super::text_demand(v, 2..4, false).1, [0, 1, 2, 3]);
         v.session.texts.insert(0, read(0));
+        let ToolMarks::Marks(marks, head) = v.tool_marks(QuickTool::Redact, false, None, true, &doc.info) else {
+            panic!("waiting redaction was lost")
+        };
+        assert_eq!(head, 3);
+        assert_eq!(marks.len(), 2);
+        assert!(marks.iter().all(|(_, quads)| quads.len() == 1), "only body lines should be marked: {marks:?}");
+        assert_eq!(v.tool_marks(QuickTool::Redact, false, None, true, &doc.info), ToolMarks::None);
+        assert_eq!(v.session.selection_quads(&doc.info, 0), marks);
         assert!(v.selection_waits_for_text().is_none());
         assert_eq!(cold.as_deref(), Some("Body 2\nBody 3"));
         assert_eq!(cold, v.selected_text());
+        v.session.text.selection = Some(TextSelection::new(3, FwSpan::run(5, 2, 0)));
+        assert_eq!(v.session.selection_quads(&doc.info, 0), marks);
+        v.session.texts.remove(&0);
+        let tool = QuickTool::Comment(comments::CommentTool::Highlight);
+        assert_eq!(v.tool_marks(tool, true, None, false, &doc.info), ToolMarks::None);
+        v.session.texts.insert(0, read(0));
+        assert_eq!(v.tool_marks(tool, false, None, false, &doc.info), ToolMarks::Marks(marks, 2));
     }
 
     /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.

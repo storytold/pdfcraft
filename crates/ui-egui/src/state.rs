@@ -178,7 +178,7 @@ impl DocumentCopyJob {
         mut span: crate::canvas::TextSpan,
     ) -> DocumentCopyJob {
         let mut job = DocumentCopyJob::of(v, doc, config);
-        let needed = span.copy_pages(job.pages.len());
+        let needed = span.context_pages(job.pages.len());
         for (page, p) in job.pages.iter_mut().enumerate() {
             if !needed.contains(&page) {
                 *p = CopyPage::Skip;
@@ -245,8 +245,8 @@ impl DocumentCopyJob {
             }
             let Some((text, range)) = window.get(&page) else { continue };
             if let Some(s) = span.filter(|_| reach != 0) {
-                let neighbors: Vec<_> = window.iter().filter(|&(&p, _)| p != page).map(|(&p, (t, _))| (&**t, self.sizes[p])).collect();
-                let excluded = furniture(text, self.sizes[page], &neighbors);
+                let neighbors: Vec<_> = window.iter().filter(|&(&p, _)| p != page).map(|(&p, (t, _))| (p, &**t, self.sizes[p])).collect();
+                let excluded = furniture(page, text, self.sizes[page], &neighbors);
                 let kept: Vec<_> = [s.start, s.end].into_iter().filter(|&(p, _)| p == page).map(|(_, g)| g).collect();
                 for part in without_furniture(range.clone(), &excluded, &kept) {
                     push(text.text_above(part, self.bottoms[page]));

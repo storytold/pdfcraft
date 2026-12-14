@@ -176,6 +176,7 @@ mod semantic {
         /// exact native layer it was derived from, outside pointer gestures and selection use.
         pub(crate) fn want_semantic_text(&mut self, session: &pdfcraft_engine::Session, visible: &[usize], pointer_down: bool) {
             let find_page = self.find.as_ref().and_then(|f| f.matches.current_match()).map(|m| m.page);
+            let protected = self.session.selection_pages(self.page_count);
             let semantic = &mut self.session.semantic_text;
             let Some(queue) = semantic.queue.as_ref() else { return };
             let _ = queue.reprioritize(|p, priority| visible.contains(p).then_some(priority));
@@ -195,11 +196,10 @@ mod semantic {
             semantic
                 .ready
                 .retain(|p, (native, _, _)| visible.contains(p) && self.session.texts.get(p).is_some_and(|layer| Arc::ptr_eq(layer, native)));
-            let protected = self.session.text.selection.as_ref().map(|s| s.pages());
             let mut promoted = Vec::new();
             if !pointer_down && !self.session.all_text {
                 for &page in visible {
-                    if find_page == Some(page) || protected.as_ref().is_some_and(|pages| pages.contains(&page)) {
+                    if find_page == Some(page) || protected.contains(&page) {
                         continue;
                     }
                     if let Some((_, text, layout)) = semantic.ready.remove(&page) {
@@ -482,9 +482,7 @@ impl DocView {
             return;
         }
         let mut keep: HashSet<usize> = visible.iter().copied().collect();
-        if let Some(s) = self.session.text.selection.as_ref() {
-            keep.extend(s.pages());
-        }
+        keep.extend(self.session.selection_pages(self.page_count));
         if let Some(f) = self.find.as_ref() {
             keep.extend(f.matches.matches().iter().map(|m| m.page));
         }

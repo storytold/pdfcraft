@@ -242,8 +242,8 @@ fn furniture(file: &Path) -> Result<(), Box<dyn Error>> {
     let (mut lines, mut with) = (0, 0);
     for (page, (text, size)) in pages.iter().enumerate() {
         let near = page.saturating_sub(pdfcraft_render::text::FURNITURE_REACH)..=page + pdfcraft_render::text::FURNITURE_REACH;
-        let others: Vec<_> = near.filter(|&q| q != page).filter_map(|q| pages.get(q)).map(|(t, s)| (t, *s)).collect();
-        let found = pdfcraft_render::text::furniture(text, *size, &others);
+        let others: Vec<_> = near.filter(|&q| q != page).filter_map(|q| pages.get(q).map(|(t, s)| (q, t, *s))).collect();
+        let found = pdfcraft_render::text::furniture(page, text, *size, &others);
         with += usize::from(!found.is_empty());
         for range in &found {
             lines += 1;

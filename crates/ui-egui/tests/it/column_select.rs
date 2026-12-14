@@ -298,6 +298,43 @@ fn a_double_click_drag_over_table_rows_selects_the_rows() {
     assert_eq!(text(&h).as_deref(), Some("Name\tQty\nApple\t12"));
 }
 
+#[test]
+fn word_drag_preserves_the_trailing_field_of_a_spanning_header() {
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /StructParents 0 /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream(
+            "",
+            "BT /F1 12 Tf 30 215 Td /TH <</MCID 0>> BDC (Name) Tj EMC 100 0 Td /TH <</MCID 1>> BDC (Results) Tj EMC
+                     -100 -40 Td /TD <</MCID 2>> BDC (Apple) Tj EMC 100 0 Td /TD <</MCID 3>> BDC (Five) Tj EMC
+                     80 0 Td /TD <</MCID 4>> BDC (Ten) Tj EMC ET",
+        )
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .obj("<< /Type /StructTreeRoot /K [7 0 R] /ParentTree << /Nums [0 [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R]] >> >>")
+        .obj("<< /Type /StructElem /S /Table /P 6 0 R /K [8 0 R 9 0 R] >>")
+        .obj("<< /Type /StructElem /S /TR /P 7 0 R /K [10 0 R 11 0 R] >>")
+        .obj("<< /Type /StructElem /S /TR /P 7 0 R /K [12 0 R 13 0 R 14 0 R] >>")
+        .obj("<< /Type /StructElem /S /TH /Pg 3 0 R /P 8 0 R /K 0 >>")
+        .obj("<< /Type /StructElem /S /TH /Pg 3 0 R /P 8 0 R /K 1 /A << /O /Table /ColSpan 2 >> >>")
+        .obj("<< /Type /StructElem /S /TD /Pg 3 0 R /P 9 0 R /K 2 >>")
+        .obj("<< /Type /StructElem /S /TD /Pg 3 0 R /P 9 0 R /K 3 >>")
+        .obj("<< /Type /StructElem /S /TD /Pg 3 0 R /P 9 0 R /K 4 >>")
+        .build();
+    for reverse in [false, true] {
+        let mut h = opened("grid.pdf", bytes.clone());
+        let (a, b) = (glyph(&h, 1), glyph(&h, 6));
+        let (start, end) = if reverse { (b, a) } else { (a, b) };
+        for pressed in [true, false] {
+            h.hover_at(start);
+            h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        drag(&mut h, start, end, Modifiers::NONE);
+        assert_eq!(text(&h).as_deref(), Some("Name\tResults\t"));
+    }
+}
+
 /// An invoice's seal beside its QR code, the code drawn with a font as on a Mexican CFDI: eight
 /// rows of twelve 6 pt Courier glyphs stacked flush (6 pt apart), and five 8 pt lines 5 pt to their
 /// right, every other one on a code row's baseline. The seal reads first: glyphs 0–12 "one two

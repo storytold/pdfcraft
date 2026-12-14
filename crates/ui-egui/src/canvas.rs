@@ -1614,7 +1614,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     }
     // The find marks under any tool, and the text selection where the Select tool is not the one painting it.
     if !cx.find_marks.is_empty() {
-        let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes, 0);
+        let texts = session.find_texts(cx.rotation, cx.sizes);
         TextMarks::new(body.pages, &texts, cx.find_marks).show_at(ui, body.rect);
     }
     if let Some(selected) = session.text.selection.filter(|_| !page_tools::tool_selects_text(cx.tool, cx.preparing)) {
@@ -1677,7 +1677,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
 fn text_demand(view: &DocView, visible: std::ops::Range<usize>, hand: bool) -> (Vec<usize>, Vec<usize>) {
     let count = view.page_count;
     let visible: Vec<usize> = if hand { Vec::new() } else { visible.collect() };
-    let mut rest: Vec<usize> = view.session.text.selection.iter().flat_map(|s| s.pages()).collect();
+    let mut rest: Vec<usize> = view.session.selection_pages(count).collect();
     if count > 0 && view.find.as_ref().is_some_and(|f| !f.case_query.trim().is_empty()) {
         let current = view.view.current;
         rest.extend((0..count).map(|k| (current + k) % count));
