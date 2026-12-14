@@ -196,25 +196,36 @@ fn click_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &s
 }
 
 /// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a
-/// user does: the list lays out only the rows in view, so an option further down has no widget yet.
+/// user does: the list lays out only the rows in view, so an option out of view has no widget yet.
+/// The list opens scrolled to the current choice, so the option may be above or below it: the
+/// wheel goes down until the list stops moving, then up.
 fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     use egui::accesskit::Role;
-    for _ in 0..40 {
+    let first_row = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role(Role::ListBoxOption).next().map(|row| (format!("{row:?}"), row.rect()));
+    let mut step = -60.0;
+    for _ in 0..80 {
         let shown = h.query_all_by_role_and_label(Role::ListBoxOption, label).next().map(|option| option.scroll_to_me()).is_some();
         if shown {
             h.run_steps(3);
             return;
         }
+        let before = first_row(h);
         let list = h.query_all_by_role(Role::ListBox).next().expect("an open drop-down list").rect();
         h.event(egui::Event::PointerMoved(list.center()));
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -60.0),
+            delta: egui::vec2(0.0, step),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::NONE,
             source: egui::MouseWheelSource::Unknown,
         });
         h.run_steps(3);
+        if first_row(h) == before {
+            if step > 0.0 {
+                break;
+            }
+            step = 60.0;
+        }
     }
     panic!("{label} is not offered in the open drop-down list");
 }
