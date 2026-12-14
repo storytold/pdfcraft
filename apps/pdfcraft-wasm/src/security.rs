@@ -197,7 +197,15 @@ impl Document {
     pub fn sign_with_certificate(&mut self, p12: &[u8], password: &str, spec: &str) -> Result<Vec<u8>, String> {
         let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
         let id = pdfcraft_engine::sign::pkcs12::open(p12, password).map_err(|e| e.to_string())?;
-        let page = v["page"].as_u64().map_or(0, |p| p as usize);
+        // Signing is final: a page that isn't a real page is an error, not page 0.
+        let page = match v.get("page") {
+            None | Some(Value::Null) => 0,
+            Some(p) => {
+                let page = p.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("a page is a whole number from 0")?;
+                self.page_info_ref(page)?;
+                page
+            }
+        };
         let rect = match v.get("box") {
             None | Some(Value::Null) => None,
             Some(_) => {
@@ -299,6 +307,9 @@ mod tests {
         let p12 = Document::create_digital_id("Ada Example", "Example Ltd", "ada@example.org", "pw", 2, 1_700_000_000).expect("makes an ID");
         let mut doc = open(1);
         assert!(doc.sign_with_certificate(&p12, "wrong", "{}").is_err(), "the wrong password");
+        for page in ["-1", "0.5", "\"0\"", "1", "4294967296"] {
+            assert!(doc.sign_with_certificate(&p12, "pw", &format!(r#"{{"page":{page}}}"#)).is_err(), "page {page} is refused");
+        }
         let signed = doc.sign_with_certificate(&p12, "pw", r#"{"page":0,"box":[20,200,160,260],"reason":"I agree"}"#).expect("signs");
         assert!(signed.starts_with(b"%PDF"));
         let reopened = Document::open(&signed, None, || 1_700_000_000).expect("the signed file opens");
