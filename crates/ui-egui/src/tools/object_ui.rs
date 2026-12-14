@@ -37,6 +37,9 @@ pub(crate) struct ObjectSelection {
     select_paragraph: Option<(usize, usize)>,
     /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
     marquee_mods: Mods,
+    /// The editable objects of one page at one edit generation, for callers that ask on every
+    /// repaint (the level buttons): rebuilding the inventory per frame parses the page again.
+    level_cache: Option<(usize, u64, Vec<EditableObject>)>,
 }
 
 impl ObjectSelection {
@@ -198,6 +201,23 @@ impl ObjectSelection {
 
     /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them, or
     /// why they can't be.
+    /// [`Self::inventory`] for a caller that is not the selection: cached by page and edit
+    /// generation, so a repaint does not read the page again and an edit still refreshes it.
+    pub(crate) fn level_inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
+        let generation = doc.edit_generation();
+        if let Some((cached_page, cached_generation, objects)) = &self.level_cache
+            && *cached_page == page
+            && *cached_generation == generation
+        {
+            return Ok(objects.clone());
+        }
+        let objects = doc.editable_objects(page);
+        if let Ok(objects) = &objects {
+            self.level_cache = Some((page, generation, objects.clone()));
+        }
+        Ok(objects.map_err(|e| e.to_string())?)
+    }
+
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
         if self.cache.len() >= 8 && !self.cache.contains_key(&page) {
             self.cache.clear();

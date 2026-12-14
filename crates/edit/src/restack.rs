@@ -766,7 +766,9 @@ impl Sheet {
         const FLATNESS: usize = 10;
         const FONT: usize = 11;
         const TEXT: [usize; 6] = [12, 13, 14, 15, 16, 17];
-        const SLOTS: usize = 18;
+        // The current transform matrix: `cm` sets it for every later paint until the enclosing `Q`.
+        const CTM: usize = 18;
+        const SLOTS: usize = 19;
         let mut setters: [Option<usize>; SLOTS] = [None; SLOTS];
         // An ExtGState sets only its own entries, so each one that a moved operator applied stays
         // a dependency until the same resource is applied again by an operator that stays.
@@ -807,6 +809,7 @@ impl Sheet {
                 b"ri" => &[INTENT],
                 b"i" => &[FLATNESS],
                 b"Tf" => &[FONT],
+                b"cm" => &[CTM],
                 b"Tc" => &TEXT[0..1],
                 b"Tw" => &TEXT[1..2],
                 b"Tz" => &TEXT[2..3],
@@ -882,12 +885,20 @@ impl Sheet {
                 }
                 _ => continue,
             }
+            // `aw ac string "` sets the word and character spacing before it shows the string, so
+            // an unselected one does not inherit spacing set inside a moved range.
+            if spacing {
+                setters[TEXT[0]] = Some(i);
+                setters[TEXT[1]] = Some(i);
+            }
             let line = LINE.iter().any(|slot| setters[*slot].is_some_and(selected));
             let text_state = TEXT.iter().any(|slot| setters[*slot].is_some_and(selected));
             let in_force = |slot: usize| setters[slot].is_some_and(selected);
             let leaks = gs_overflow
                 || moved_clip
                 || !moved_gs.is_empty()
+                // A transform left behind would move every later paint in this saved state.
+                || in_force(CTM)
                 || (paint.fills && (in_force(FILL) || in_force(FILL_SPACE)))
                 || (paint.strokes && (in_force(STROKE) || in_force(STROKE_SPACE) || line))
                 || (paint.text && (in_force(FONT) || text_state))
@@ -906,10 +917,6 @@ impl Sheet {
                         || text_state));
             if leaks {
                 return true;
-            }
-            if spacing {
-                setters[TEXT[0]] = Some(i);
-                setters[TEXT[1]] = Some(i);
             }
         }
         false
@@ -1650,14 +1657,7 @@ fn restack_inner(
         )
     };
     let (pos, insert_op) = match direction {
-        Restack::Front => {
-            // The end of the page lies inside any sequence that is never closed, so the object
-            // would take the visibility of that layer.
-            if sheet.scopes.marked.iter().any(|m| !m.closed) {
-                return Err(EditError::Invalid("the object would land inside marked content that is never closed".into()));
-            }
-            (sheet.ops.len(), sheet.ops.len())
-        }
+        Restack::Front => (sheet.ops.len(), sheet.ops.len()),
         Restack::Back => {
             // Above backgrounds and watermarks already at the start, below everything else.
             let op = sheet.place_before(back_floor, &keep)?;
@@ -1695,10 +1695,22 @@ fn restack_inner(
             (op, op)
         }
     };
+    // The end of the page lies inside any sequence that is never closed: whatever direction put the
+    // object there, it would take the visibility of that layer.
+    if pos >= sheet.ops.len() && sheet.scopes.marked.iter().any(|m| !m.closed) {
+        return Err(EditError::Invalid("the object would land inside marked content that is never closed".into()));
+    }
     let (place, at_entry) = if pos >= sheet.ops.len() {
         (Place::Offset(sheet.data().len()), sheet.entries.len())
     } else {
         let entry = sheet.op_entry[pos];
+        // An added stream moves whole: a cut inside it is placed before the whole stream instead,
+        // below the content it has to go above, so the requested order can't be kept.
+        if !sheet.base[entry] && insert_op != sheet.entry_ops[entry] {
+            return Err(EditError::Invalid(
+                "the object can't be moved above this content: its stream is moved whole, so it would land below it".into(),
+            ));
+        }
         (if sheet.base[entry] { Place::Offset(sheet.ops[pos].span.start) } else { Place::Before(entry) }, entry)
     };
     // What isn't read whole hides what the content after it is drawn in.

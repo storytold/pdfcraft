@@ -427,8 +427,8 @@ impl PdfCraftApp {
 /// while nothing that can move between levels is selected; the selection stays, so the buttons can
 /// be pressed again to move it several levels.
 fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let levels = app
-        .active_ids()
+    let active = app.active_ids();
+    let levels = active
         .filter(|_| app.quick_tool == crate::QuickTool::EditText)
         .and_then(|(i, _)| level_targets(app, i).map(|(page, objects)| (i, page, objects)));
     let mut restack = None;
@@ -459,35 +459,43 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// The page and references Manage levels can restack: the objects selected together first, then
 /// the one added item, picture or paragraph opened for editing. Added text being typed, or a
 /// paragraph with unsaved typing, has none until it is applied.
-fn level_targets(app: &PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft_engine::ObjectTarget>)> {
+fn level_targets(app: &mut PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft_engine::ObjectTarget>)> {
     use pdfcraft_engine::{ObjectKind, ObjectTarget};
-    let session = &app.views.get(i)?.session;
-    if session.content.draft.is_some() || session.pending_edit.is_some() {
-        return None;
-    }
-    if let Some(targets) = session.objects.selection() {
-        return Some(targets);
-    }
-    if let Some((page, index)) = session.content.selected {
-        return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
-    }
-    if let Some(selection) = &session.image_selection {
-        let page = selection.page;
-        // The picture controller counts every picture on the page; an added one is not an Image
-        // in the inventory, so restacking it takes its Added entry instead.
-        let doc = app.views.get(i).and_then(|view| app.session.get(view.id))?;
-        let objects = doc.editable_objects(page).ok()?;
-        if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index: selection.index }) {
-            return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index: selection.index }]));
+    let selected_image = {
+        let session = &app.views.get(i)?.session;
+        if session.content.draft.is_some() || session.pending_edit.is_some() {
+            return None;
         }
-        let image = doc.page_images(page).get(selection.index)?;
+        if let Some(targets) = session.objects.selection() {
+            return Some(targets);
+        }
+        if let Some((page, index)) = session.content.selected {
+            return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
+        }
+        session.image_selection.clone()
+    };
+    if let Some(selection) = selected_image {
+        let (page, index) = (selection.page, selection.index);
+        // The picture controller counts every picture on the page; an added one is not an Image
+        // in the inventory, so restacking it takes its Added entry instead. The inventory is the
+        // cached one: the buttons are drawn on every repaint and must not parse the page again.
+        let view_id = app.views.get(i)?.id;
+        let doc = app.session.get(view_id)?;
+        let objects = app.views.get_mut(i)?.session.objects.level_inventory(doc, page).ok()?;
+        if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index }) {
+            return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index }]));
+        }
+        let images = doc.page_images(page);
+        let image = images.get(index)?;
         let mut added = objects.iter().filter(|o| o.target.kind == ObjectKind::Added && o.rect == image.rect);
         return match (added.next(), added.next()) {
             (Some(object), None) => Some((page, vec![object.target])),
             _ => None,
         };
     }
-    session
+    app.views
+        .get(i)?
+        .session
         .line_editor
         .as_ref()
         .filter(|editor| !editor.has_changes())
