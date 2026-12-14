@@ -3092,3 +3092,51 @@ fn select_all_while_scrolling_continuously_paints_the_selection() {
     h.run_steps(2);
     assert!(fills_on(&h, page).iter().all(|(c, _)| *c != color), "no selection is painted after the press");
 }
+
+/// Runs frames until page `page`'s text is read, or a few seconds pass; whether it was.
+fn text_read(h: &mut Harness<'static, PdfCraftApp>, page: usize) -> bool {
+    for _ in 0..1500 {
+        h.run_steps(2);
+        if h.state().views[0].glyph_screen_rect(page, 0).is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn select_all_under_the_hand_reads_the_text_it_paints() {
+    // The Hand reads no page's text; Select All of the document paints the shown pages' text, so it must read it.
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Hand;
+    h.run_steps(20);
+    assert!(h.state().views[0].glyph_screen_rect(0, 0).is_none(), "the Hand alone reads no text");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
+    assert!(text_read(&mut h, 0), "Select All under the Hand reads the shown page's text");
+}
+
+#[test]
+fn escape_and_full_screen_end_select_all() {
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    assert!(text_read(&mut h, 0), "page 1's text is read");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().views[0].all_text_active(), "Escape ends Select All");
+
+    // Full screen that keeps scrolling continuously (Fill screen off) drops it as it drops a text selection.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active());
+    h.state_mut().views[0].enter_full_screen(false);
+    h.run_steps(2);
+    assert!(h.state().views[0].continuous(), "Fill screen off keeps scrolling continuously");
+    assert!(!h.state().views[0].all_text_active(), "full screen ends Select All");
+}

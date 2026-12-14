@@ -92,6 +92,8 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) preparing: bool,
     /// Full screen shows the pages: the presenter's keys reach it through the running tool.
     pub(crate) presenting: bool,
+    /// Select All of the document applies ([`crate::canvas::DocView::all_text_active`]): Escape under the Select tool ends it.
+    pub(crate) all_text: bool,
     /// The measuring units.
     pub(crate) units: crate::units::Unit,
     /// The user's navigation choices, which the Hand and Zoom tools read.
@@ -307,7 +309,10 @@ pub(crate) fn page_tool<'a>(
         QuickTool::Select | QuickTool::ColumnSelect | QuickTool::Comment(_) | QuickTool::Redact => {
             let texts: &'a DocTexts<'a> = texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes));
             let picks = PickSlots::new(&mut session.pending_pick, &mut session.picked_image, &mut session.actions_dismissed);
-            let select = select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.select_dragged).cap_clicks(tool != QuickTool::Select);
+            let all_text = cx.all_text.then_some(&mut session.all_text);
+            let select = select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.select_dragged)
+                .cap_clicks(tool != QuickTool::Select)
+                .all_text(all_text);
             let over_text = {
                 let pages = cx.pages;
                 move |at: Pos2| {

@@ -1658,7 +1658,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
 /// selection covers, and while a search runs every page from the current one on, so a match far off is found.
 fn text_demand(view: &DocView, visible: std::ops::Range<usize>, hand: bool) -> (Vec<usize>, Vec<usize>) {
     let count = view.page_count;
-    let visible: Vec<usize> = if hand { Vec::new() } else { visible.collect() };
+    // Select All of the document paints the visible pages' text under the Hand tool too (#9397), so it reads it.
+    let visible: Vec<usize> = if hand && !view.all_text_active() { Vec::new() } else { visible.collect() };
     let mut rest: Vec<usize> = view.session.text.selection.iter().flat_map(|s| s.pages()).collect();
     if count > 0 && view.find.as_ref().is_some_and(|f| !f.case_query.trim().is_empty()) {
         let current = view.view.current;
@@ -1843,6 +1844,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         can_crop: can_modify,
         preparing,
         presenting,
+        all_text,
         units: app.units,
         navigation,
         host: &app.host,
