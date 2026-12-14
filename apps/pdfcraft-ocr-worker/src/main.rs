@@ -20,8 +20,8 @@ fn main() {
 
     let scope = match js_sys::global().dyn_into::<web_sys::DedicatedWorkerGlobalScope>() {
         Ok(scope) => scope,
-        Err(global) => {
-            web_sys::console::error_2(&"pdfcraft-ocr-worker: not running in a dedicated worker:".into(), &global);
+        Err(_) => {
+            web_sys::console::error_1(&"pdfcraft-ocr-worker: the global scope is not a DedicatedWorkerGlobalScope".into());
             return;
         }
     };
