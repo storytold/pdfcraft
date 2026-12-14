@@ -285,7 +285,7 @@ impl SelectionLayout {
             }
         }
         let mut cells = Vec::new();
-        for (table, body) in graph.tables().iter().enumerate().filter(|(_, table)| table.ordered_cells) {
+        for (table, body) in graph.tables().iter().enumerate() {
             let first = cells.len();
             for (row, body) in body.rows.iter().enumerate() {
                 for (cell, body) in body.cells.iter().enumerate() {
@@ -429,7 +429,8 @@ impl SelectionLayout {
         self.cells.get(next).filter(|run| run.glyphs.contains(&glyph))
     }
 
-    fn table_cells(&self, anchor: usize, head: usize) -> Option<Selected> {
+    /// Resolve two inclusive endpoints in the same table, including word-snapped drags.
+    pub fn table_cells(&self, anchor: usize, head: usize) -> Option<Selected> {
         let a = self.cell_at(anchor)?;
         let b = self.cell_at(head)?;
         if a.table != b.table {
@@ -622,11 +623,17 @@ fn extend(span: &mut TextQuad, next: TextQuad) -> bool {
     {
         return false;
     }
-    if dot(sub(next[1], span[1]), along) > 0.0 {
+    // With different shears the farther bottom corner can belong to the shorter glyph.
+    let right = dot(sub(next[1], span[1]), along);
+    let left = dot(sub(next[0], span[0]), along);
+    if (right > 0.0) != (dot(sub(next[2], span[2]), along) > 0.0) || (left < 0.0) != (dot(sub(next[3], span[3]), along) < 0.0) {
+        return false;
+    }
+    if right > 0.0 {
         span[1] = next[1];
         span[2] = next[2];
     }
-    if dot(sub(next[0], span[0]), along) < 0.0 {
+    if left < 0.0 {
         span[0] = next[0];
         span[3] = next[3];
     }

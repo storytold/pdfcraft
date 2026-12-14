@@ -100,7 +100,7 @@ pub(super) struct Zone {
 
 /// A gap between two glyphs of a line this many line heights wide could be a gutter or a cell boundary (`cells` parts
 /// cells at 1.8): layout evidence may read the two sides apart.
-const CELL_GAP_HEIGHTS: f32 = 1.8;
+pub(super) const CELL_GAP_HEIGHTS: f32 = 1.8;
 
 /// Whether two consecutive lines may share a region: the same zone, body text beside body text or no zone, or no
 /// zone on either.
@@ -186,7 +186,17 @@ impl PageLayout {
                 line = end;
                 continue;
             }
-            if let Some((kind, rows)) = repeated_cells(text, &layout.lines, line, |next| same_zone(zone(line), zone(next))) {
+            // A partial model detection may leave adjacent rows unclassified. Keep the
+            // first table ID across those rows so a second table cannot be absorbed.
+            let mut owner = zone(line);
+            let aligned = |next| match zone(next) {
+                Some(z) if z.kind == RegionKind::Table && z.id < crate::vision::MAX_REGIONS => *owner.get_or_insert(z) == z,
+                None => true,
+                other => same_zone(owner, other),
+            };
+            if zone(line).is_none_or(|z| z.body || z.kind == RegionKind::Table)
+                && let Some((kind, rows)) = repeated_cells(text, &layout.lines, line, aligned)
+            {
                 let end = line + rows.len();
                 let region = layout.append_region(line..end, kind);
                 layout.append_paragraph(region, line..end);
@@ -200,10 +210,16 @@ impl PageLayout {
             // A table the model sees that the lines' own cells do not show (cells of running text, or merged): its
             // lines are one table region, each line a row whose cells are not known.
             if let Some(z) = zone(line).filter(|z| matches!(z.kind, RegionKind::Table | RegionKind::Contents)) {
-                let end = (line..layout.lines.len()).find(|&l| zone(l) != Some(z)).unwrap_or(layout.lines.len());
-                let region = layout.append_region(line..end, z.kind);
-                layout.append_paragraph(region, line..end);
-                line = end;
+                // Keep checking for aligned cells after unstructured heading lines.
+                if line > 0 && zone(line - 1) == Some(z) && !layout.tables.last().is_some_and(|t| t.region == layout.lines[line - 1].region) {
+                    let paragraph = layout.lines[line - 1].paragraph;
+                    layout.paragraphs[paragraph].lines.end = line + 1;
+                    layout.assign_line(line, paragraph, layout.lines[line - 1].region);
+                } else {
+                    let region = layout.append_region(line..line + 1, z.kind);
+                    layout.append_paragraph(region, line..line + 1);
+                }
+                line += 1;
                 continue;
             }
 
@@ -625,7 +641,7 @@ fn cells(text: &PageText, lines: &[LayoutLine], index: usize) -> Option<Cells> {
             continue;
         }
         let at = line.glyphs.start + offset;
-        let new_cell = previous.is_some_and(|previous| g.rect[0] - previous.rect[2] >= 1.8 * h);
+        let new_cell = previous.is_some_and(|previous| g.rect[0] - previous.rect[2] >= CELL_GAP_HEIGHTS * h);
         if new_cell {
             spans.push(start..at);
             bounds.push(area);
@@ -670,7 +686,12 @@ fn cells(text: &PageText, lines: &[LayoutLine], index: usize) -> Option<Cells> {
     })
 }
 
-fn repeated_cells(text: &PageText, lines: &[LayoutLine], first: usize, allowed: impl Fn(usize) -> bool) -> Option<(RegionKind, Vec<LayoutTableRow>)> {
+fn repeated_cells(
+    text: &PageText,
+    lines: &[LayoutLine],
+    first: usize,
+    mut allowed: impl FnMut(usize) -> bool,
+) -> Option<(RegionKind, Vec<LayoutTableRow>)> {
     const EVIDENCE_ROWS: usize = 12;
     let first_cells = cells(text, lines, first)?;
     let height = |r: &[f32; 4]| (r[3] - r[1]).max(0.1);

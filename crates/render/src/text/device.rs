@@ -584,17 +584,20 @@ impl<'a> Device<'a> for TextDevice {
             direction: direction.map(|d| d as f32),
         };
         let source = self.evidence.as_mut().map_or_else(GlyphSource::default, |evidence| {
-            evidence.draw(NativeGlyph {
-                draw_ordinal: evidence.ordinal - 1,
-                quad: text_glyph.quad,
-                baseline: [coefficients[4] as f32, coefficients[5] as f32],
-                vertical_font: matches!(glyph, Glyph::Outline(g) if g.is_vertical()),
-                type3: matches!(glyph, Glyph::Type3(_)),
-                paint: mode.into(),
-                clip_bounds: self.clips.last().copied().map(bounds),
-                mcid: None,
-                annotation: evidence.annotation,
-            })
+            evidence.draw(
+                self.depth,
+                NativeGlyph {
+                    draw_ordinal: evidence.ordinal - 1,
+                    quad: text_glyph.quad,
+                    baseline: [coefficients[4] as f32, coefficients[5] as f32],
+                    vertical_font: matches!(glyph, Glyph::Outline(g) if g.is_vertical()),
+                    type3: matches!(glyph, Glyph::Type3(_)),
+                    paint: mode.into(),
+                    clip_bounds: self.clips.last().copied().map(bounds),
+                    mcid: None,
+                    annotation: evidence.annotation,
+                },
+            )
         });
         match &mut self.actual {
             Some((_, _, drawn)) => drawn.push((dir, direction, text_glyph, source)),

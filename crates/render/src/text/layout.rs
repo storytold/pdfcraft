@@ -434,7 +434,7 @@ fn arrange(glyphs: &[TextGlyph], zones: &[Option<usize>]) -> (Vec<usize>, Vec<u3
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
-    let segs = join_grid_rows(join_fragments(placed_segments(&glyphs, &height, segs, &zones)));
+    let segs = join_grid_rows(&glyphs, join_fragments(placed_segments(&glyphs, &height, segs, &zones)));
     let blocks = group_blocks(&segs);
     let block_order = order_blocks(&segs, &blocks);
 
@@ -774,7 +774,7 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
     while let Some(&first) = ink.get(start) {
         // A row: the pieces whose middles lie within a third of a line of the first one's, of about its size.
         let h0 = items[first].h.max(0.1);
-        let same_row = |&&i: &&usize| (mid(i) - mid(first)).abs() < 0.3 * h0.min(items[i].h) && (items[i].h / h0 - 1.0).abs() < 0.35;
+        let same_row = |&&i: &&usize| (mid(i) - mid(first)).abs() < 0.3 * h0.min(items[i].h);
         let end = start + ink[start..].iter().take_while(same_row).count().max(1);
         let mut row = ink[start..end].to_vec();
         row.sort_by(|&a, &b| items[a].bbox[0].total_cmp(&items[b].bbox[0]));
@@ -782,7 +782,7 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
         for i in row {
             let it = &items[i];
             match open.and_then(|c| out.get_mut(c)) {
-                Some(c) if it.bbox[0] - c.bbox[2] < GUTTER * c.h.min(it.h) => {
+                Some(c) if (it.h / c.h - 1.0).abs() < 0.35 && it.bbox[0] - c.bbox[2] < GUTTER * c.h.min(it.h) => {
                     union(&mut c.bbox, &it.bbox);
                     c.h = c.h.max(it.h);
                     c.letters = (c.letters.0.saturating_add(it.letters.0), c.letters.1.saturating_add(it.letters.1));
@@ -800,6 +800,27 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
         if cluster_of[i] == usize::MAX {
             cluster_of[i] = out.len();
             out.push(Item { bbox: it.bbox, h: it.h, blank: it.blank, host: None, letters: it.letters });
+        }
+    }
+    // A script can be painted after both columns. Look beside it in vertical
+    // order before assigning a gutter, with a bounded search even on dense pages.
+    for (rank, &i) in ink.iter().enumerate() {
+        let s = &items[i];
+        if s.bbox[2] - s.bbox[0] > 6. * s.h {
+            continue;
+        }
+        let host = ink[rank.saturating_sub(16)..ink.len().min(rank + 17)]
+            .iter()
+            .copied()
+            .filter(|&j| {
+                let p = &items[j];
+                s.h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&(s.bbox[0] - p.bbox[2])) && is_script_on(&p.bbox, p.h, &s.bbox, s.h)
+            })
+            .max_by(|&a, &b| items[a].bbox[2].total_cmp(&items[b].bbox[2]));
+        if let Some(host) = host
+            && cluster_of[host] != cluster_of[i]
+        {
+            out[cluster_of[i]].host = Some(cluster_of[host]);
         }
     }
     // A piece read with its host is read with its host's cluster.

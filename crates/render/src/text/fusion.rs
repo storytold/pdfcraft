@@ -166,16 +166,23 @@ impl PageText {
     /// above any region of another kind that does too. Ties go to the earlier prediction.
     fn zone_of(&self, line: &LayoutLine, candidates: &[Candidate]) -> Option<Zone> {
         let glyphs = self.glyphs.get(line.glyphs.clone())?;
-        let step = glyphs.len().div_ceil(SAMPLES).max(1);
-        let samples: Vec<[Point; 4]> =
-            glyphs.iter().step_by(step).filter(|g| !g.text.trim().is_empty()).map(|g| g.quad.map(|p| p.map(f64::from))).collect();
-        if samples.is_empty() {
+        let ink = glyphs.iter().filter(|g| !g.text.trim().is_empty());
+        let step = ink.clone().count().div_ceil(SAMPLES).max(1);
+        let samples: Vec<_> = ink
+            .step_by(step)
+            .map(|g| {
+                let quad = g.quad.map(|p| p.map(f64::from));
+                (quad, signed_area(&quad).abs())
+            })
+            .collect();
+        let area: f64 = samples.iter().map(|(_, a)| a).sum();
+        if !area.is_finite() || area <= f64::EPSILON {
             return None;
         }
         let mut best: Option<(&Candidate, f64)> = None;
         let mut rival = 0.0_f64;
         for candidate in candidates.iter().filter(|c| intersection(line.bounds, c.bounds) > 0.0) {
-            let cover = samples.iter().map(|q| coverage(q, &candidate.quad)).sum::<f64>() / samples.len() as f64;
+            let cover = samples.iter().map(|(q, a)| coverage(q, &candidate.quad) * a).sum::<f64>() / area;
             if cover < COVERED {
                 continue;
             }

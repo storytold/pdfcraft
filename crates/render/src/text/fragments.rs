@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::{
-    HashMap,
+    HashMap, TextGlyph,
     layout::union,
     order::{Seg, is_script_on},
 };
@@ -92,7 +92,7 @@ const GRID_SEGMENTS: usize = 50_000;
 /// cells ([`GRID_COLUMNS`] or more), each cell lining up with the one above it. Not a grid: rows whose every column is
 /// running text (columns of prose the cut did not part), and rows beside lines of a running-text column that goes on
 /// above or below them (notes in the margin of a column).
-pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
+pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> {
     let mut regions: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
         regions.entry((seg.region, seg.zone)).or_default().push(i);
@@ -106,6 +106,11 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
             let end = sized.partition_point(|&i| segs[i].h <= segs[first].h * 1.08);
             let mut family = sized[..end].to_vec();
             sized = &sized[end..];
+            // Try intact baselines first. A short label can leave a much wider gap than
+            // the other entries in its column. Only split off unrelated side lanes afterwards.
+            let rows = grid_baselines(&segs, &mut family, false);
+            collect_grid_rows(glyphs, &segs, &rows, GRID_ROWS, &mut used, &mut joined);
+            family.retain(|&i| !used[i]);
             let mut rows = grid_baselines(&segs, &mut family, true);
             // Several aligned rows of like-sized text establish a grid even when the map or
             // sidebar beside it has unrelated text on the same baseline.
@@ -128,13 +133,13 @@ pub(super) fn join_grid_rows(segs: Vec<Seg>) -> Vec<Seg> {
                     .max(1);
                 let (lane, rest) = pending.split_at_mut(count);
                 lane.sort_by(|a, b| baseline(&segs[a[0]]).total_cmp(&baseline(&segs[b[0]])));
-                collect_grid_rows(&segs, lane, 5, &mut used, &mut joined);
+                collect_grid_rows(glyphs, &segs, lane, 5, &mut used, &mut joined);
                 pending = rest;
             }
         }
         let mut remaining: Vec<_> = ids.iter().copied().filter(|&i| !used[i]).collect();
         let rows = grid_baselines(&segs, &mut remaining, false);
-        collect_grid_rows(&segs, &rows, GRID_ROWS, &mut used, &mut joined);
+        collect_grid_rows(glyphs, &segs, &rows, GRID_ROWS, &mut used, &mut joined);
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     for row in joined {
@@ -169,7 +174,7 @@ fn grid_baselines(segs: &[Seg], ids: &mut [usize], separate_lanes: bool) -> Vec<
     rows
 }
 
-fn collect_grid_rows(segs: &[Seg], rows: &[Vec<usize>], min_rows: usize, used: &mut [bool], joined: &mut Vec<Vec<usize>>) {
+fn collect_grid_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], min_rows: usize, used: &mut [bool], joined: &mut Vec<Vec<usize>>) {
     let mut k = 0;
     while k < rows.len() {
         let mut end = k + 1;
@@ -182,11 +187,19 @@ fn collect_grid_rows(segs: &[Seg], rows: &[Vec<usize>], min_rows: usize, used: &
             pitch = Some(step);
             end += 1;
         }
-        if end - k >= min_rows && rows[k].len() >= GRID_COLUMNS && !running_text(segs, rows, k..end) {
+        // A single draw run can already contain several cells.
+        let multiple = |&i: &usize| {
+            let s = &segs[i];
+            s.runs().any(|r| glyphs[r.start..r.end].windows(2).any(|p| p[1].rect[0] - p[0].rect[2] >= super::graph::CELL_GAP_HEIGHTS * s.h))
+        };
+        if end - k >= min_rows
+            && (rows[k].len() >= GRID_COLUMNS || rows[k..end].iter().all(|row| row.iter().any(multiple)))
+            && !running_text(glyphs, segs, rows, k..end)
+        {
             let mut top = k;
             // A multiline header can occupy fewer columns than the body. Project nearby
             // lines onto the body columns before they get ordered as independent blocks.
-            if let Some(pitch) = pitch.filter(|_| min_rows > GRID_ROWS) {
+            if let Some(pitch) = pitch.filter(|_| end - k >= 5) {
                 let body = &rows[k..end];
                 let lane: Vec<_> = (0..rows[k].len())
                     .filter_map(|column| {
@@ -220,7 +233,8 @@ fn collect_grid_rows(segs: &[Seg], rows: &[Vec<usize>], min_rows: usize, used: &
                 joined.push(row.clone());
             }
         }
-        k = end;
+        // A short false start can end on the first row at the new pitch.
+        k = if end - k < min_rows && end > k + 1 { end - 1 } else { end };
     }
 }
 
@@ -247,15 +261,16 @@ fn lined_up(segs: &[Seg], above: &[usize], below: &[usize]) -> bool {
 
 /// Whether the grid rows `rows[run]` are running text rather than a grid's cells: every column of them as wide as a
 /// column of prose, or one such column going on above or below them in lines as wide.
-fn running_text(segs: &[Seg], rows: &[Vec<usize>], run: std::ops::Range<usize>) -> bool {
+fn running_text(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], run: std::ops::Range<usize>) -> bool {
     let Some(columns) = rows.get(run.start).map(Vec::len) else { return true };
     let wide = |s: &Seg| s.bbox[2] - s.bbox[0] >= GRID_PROSE * s.h.max(0.1);
     let prose: Vec<bool> = (0..columns)
         .map(|c| {
-            let mut ems: Vec<f32> =
-                rows[run.clone()].iter().filter_map(|row| row.get(c)).map(|&i| (segs[i].bbox[2] - segs[i].bbox[0]) / segs[i].h.max(0.1)).collect();
-            ems.sort_by(f32::total_cmp);
-            ems.get(ems.len() / 2).is_some_and(|&m| m >= GRID_PROSE)
+            let words = rows[run.clone()].iter().filter(|row| {
+                let s = &segs[row[c]];
+                wide(s) && s.runs().any(|r| glyphs[r.start..r.end].iter().any(|g| g.text.chars().any(char::is_alphabetic)))
+            });
+            words.count() * 2 >= run.len()
         })
         .collect();
     if prose.iter().all(|&p| p) {
@@ -320,6 +335,7 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
                     && gap < last.h.max(seg.h) * 1.1
                     && shared_width(&block.bounds, &seg.bbox)
                     && (last.h / seg.h - 1.0).abs() < 0.6
+                    && last.ink.is_finite() == seg.ink.is_finite()
                     && last.barcode == seg.barcode
             })
             .min();

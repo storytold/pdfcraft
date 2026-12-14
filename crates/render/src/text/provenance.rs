@@ -82,9 +82,9 @@ pub(super) struct Evidence {
 
 impl Evidence {
     pub(super) fn mark(&mut self, depth: usize, mcid: Option<i32>) {
-        if depth <= MAX_MARKED_DEPTH
-            && let Some(id) = mcid.filter(|&id| id >= 0)
-        {
+        if depth > MAX_MARKED_DEPTH {
+            self.truncated = true;
+        } else if let Some(id) = mcid.filter(|&id| id >= 0) {
             self.marks.push((depth, id));
         }
     }
@@ -100,13 +100,15 @@ impl Evidence {
         self.annotation = true;
     }
 
-    pub(super) fn draw(&mut self, mut draw: NativeGlyph) -> GlyphSource {
+    pub(super) fn draw(&mut self, depth: usize, mut draw: NativeGlyph) -> GlyphSource {
         if self.draws.len() == MAX_DRAW_RECORDS {
             self.truncated = true;
             return GlyphSource::default();
         }
         let start = self.draws.len() as u32;
-        draw.mcid = self.marks.last().map(|&(_, id)| id);
+        if depth <= MAX_MARKED_DEPTH {
+            draw.mcid = self.marks.last().map(|&(_, id)| id);
+        }
         self.draws.push(draw);
         GlyphSource { draws: start..start + 1, actual_text: false }
     }

@@ -2010,16 +2010,12 @@ fn a_pull_quote_across_narrow_gutter_columns_keeps_them_apart() {
 /// its height.
 #[test]
 fn a_caption_across_narrow_gutter_columns_keeps_them_apart() {
-    let mut v = Vec::new();
-    let mut expected = Vec::new();
-    prose_columns(&mut v, &mut expected, "a", 100.0, 8, NARROW, Some((3, 7.0, 150.0)));
-    assert_eq!(
-        layout(v).plain_text(),
-        expected.join(
-            "
-"
-        )
-    );
+    for (size, width) in [(7., 150.), (9., 95.)] {
+        let mut v = Vec::new();
+        let mut expected = Vec::new();
+        prose_columns(&mut v, &mut expected, "a", 100.0, 8, NARROW, Some((3, size, width)));
+        assert_eq!(layout(v).plain_text(), expected.join("\n"));
+    }
 }
 
 /// `text` set from `x` on the baseline `base` in a `size` pt face half an em wide, spaces drawn as glyphs.
@@ -2115,10 +2111,13 @@ fn a_superscript_hung_into_a_narrow_gutter_stays_on_its_line() {
     // After the first line of the left column (40..202, baseline 100): a 5 pt "1" raised above it, ending 1 pt before
     // the right column.
     let first = expected[0].chars().count();
-    v.insert(first, em_box("1", 208.0, 91.5, 211.0, 96.5));
-    let read = text_lines(&layout(v));
-    assert!(read[0].starts_with(&expected[0]) && read[0].ends_with('1'), "{read:?}");
-    assert_eq!(read[1..], expected[1..]);
+    for index in [first, v.len()] {
+        let mut drawn = v.clone();
+        drawn.insert(index, em_box("1", 208.0, 91.5, 211.0, 96.5));
+        let read = text_lines(&layout(drawn));
+        assert!(read[0].starts_with(&expected[0]) && read[0].ends_with('1'), "{read:?}");
+        assert_eq!(read[1..], expected[1..]);
+    }
 }
 
 /// Two narrow columns of credits (5 pt role and 6 pt name on one baseline, 7.2 pt apart) 9.4 pt apart, the left one
@@ -4861,6 +4860,38 @@ fn a_tight_table_of_three_columns_reads_row_by_row() {
 }
 
 #[test]
+fn a_table_resumes_at_the_second_row_after_a_pitch_change() {
+    for cell in ["N", "000000000000000000"] {
+        let mut v = Vec::new();
+        for (row, y) in [80., 92., 112., 132.].into_iter().enumerate() {
+            for x in [20., 145., 270.] {
+                set(&mut v, &format!("{cell}{row}"), x, y, 10.);
+            }
+        }
+        let lines = text_lines(&layout(v));
+        for n in 1..4 {
+            assert!(lines.contains(&format!("{cell}{n} {cell}{n} {cell}{n}")), "{lines:?}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_column_does_not_break_off_the_shorter_labels() {
+    let mut v = Vec::new();
+    for row in 0..8 {
+        let y = 100. + 14. * row as f32;
+        let label = if row < 3 { "A" } else { "Longer label" };
+        for (x, cell) in [(20., label), (160., "15"), (195., "34"), (230., "8")] {
+            set(&mut v, cell, x, y, 10.);
+        }
+    }
+    let t = layout(v);
+    assert_eq!(text_lines(&t)[0], "A 15 34 8");
+    let graph = t.layout_graph();
+    assert!(matches!(graph.tables(), [table] if table.rows.len() == 8 && table.columns == 4));
+}
+
+#[test]
 fn a_grid_keeps_its_rows_beside_intermittent_margin_labels() {
     let mut glyphs = Vec::new();
     for n in 0..5 {
@@ -4925,6 +4956,52 @@ fn a_heading_drawn_out_of_order_reads_whole_before_the_columns() {
     let mut expected = vec!["Headings across".to_owned()];
     prose_columns(&mut v, &mut expected, "p", 100.0, 6, NARROW, None);
     assert_eq!(text_lines(&layout(v)), expected);
+}
+
+#[test]
+fn a_blank_margin_must_not_pull_the_byline_ahead_of_the_title() {
+    let mut v = Vec::new();
+    for (x, y, s) in [
+        (70., 100., " "),
+        (192., 100., "Working papers on information systems"),
+        (70., 113., " "),
+        (70., 126., "Editors"),
+        (70., 139., "A university in the Netherlands"),
+        (70., 152., "Another university in the US"),
+    ] {
+        set(&mut v, s, x, y, 11.);
+    }
+    let text = layout(v).plain_text();
+    assert!(text.trim_start().starts_with("Working papers"), "{text:?}");
+}
+
+#[test]
+fn a_small_ornament_does_not_split_a_heading_by_draw_order() {
+    let mut v = Vec::new();
+    set(&mut v, "across", 211., 88.1, 14.);
+    set(&mut v, "Headings", 149., 88., 14.);
+    set(&mut v, "*", 560., 85.35, 5.);
+    prose_columns(&mut v, &mut Vec::new(), "p", 100., 6, NARROW, None);
+    assert!(text_lines(&layout(v)).contains(&"Headings across".to_string()));
+}
+
+#[test]
+fn an_inset_list_only_fills_a_gutter_alongside_the_body() {
+    let entries = ["first entry", "second", "third entry"];
+    for top in [75., 120.] {
+        let mut v = Vec::new();
+        let mut expected = Vec::new();
+        prose_columns(&mut v, &mut expected, "m", 100., 7, (&[20., 188.], 132.), None);
+        for (i, label) in entries.iter().enumerate() {
+            set(&mut v, label, if i == 1 { 170. } else { 154. }, top + 4.5 * i as f32, 4.);
+        }
+        let lines = text_lines(&layout(v));
+        if top < 100. {
+            assert!(expected.iter().all(|body| lines.contains(body)), "{lines:?}");
+        } else {
+            assert!(lines.windows(3).any(|lines| lines == entries), "{lines:?}");
+        }
+    }
 }
 
 /// A contents list in smaller print between two columns of body text reads line after line: the white the body text
@@ -4993,6 +5070,19 @@ fn a_text_snapshot_ties_glyphs_to_their_draws() {
     assert_eq!((draw(0).paint, draw(2).paint), (GlyphPaint::Fill, GlyphPaint::Invisible));
     assert!(draw(0).draw_ordinal < draw(1).draw_ordinal);
     assert!(snapshot.rulings.iter().any(|r| r.stroked && r.bounds[2] - r.bounds[0] > 150.0), "the rule under the text");
+}
+
+#[test]
+fn excessive_mark_depth_hides_the_outer_mcid_only_until_unwound() {
+    let content = format!(
+        "/P <</MCID 3>> BDC {} BT /F1 12 Tf 20 250 Td (A) Tj ET {} BT /F1 12 Tf 20 200 Td (B) Tj ET EMC",
+        "/Span BMC ".repeat(140),
+        "EMC ".repeat(140)
+    );
+    let pdf = marked_pages(&[&content]);
+    let page = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    assert_eq!(page.draws.iter().map(|d| d.mcid).collect::<Vec<_>>(), [None, Some(3)]);
+    assert!(page.evidence_truncated);
 }
 
 /// A page that draws a Form XObject keeps its tags when the form marks no content of its own (a logo, a rule): the
@@ -5329,6 +5419,49 @@ fn text_clusters_map_ligatures_and_combining_marks_to_their_glyphs() {
     let rows = index.whole_cluster_rows(vec![accent.end - 1]);
     assert_eq!(rows.glyphs(), accent.collect::<Vec<_>>());
     assert_eq!(rows.text(&t), "e\u{301}");
+}
+
+#[test]
+fn table_evidence_survives_partial_regions_and_unclassified_rows() {
+    use crate::vision::{LayoutClass, VisionRegion};
+    let mut v = Vec::new();
+    for row in 0..8 {
+        for x in [20., 60., 100.] {
+            set(&mut v, &format!("A{row}"), x, 100. + 14. * row as f32, 10.);
+        }
+    }
+    let t = layout(v);
+    let region = |class, y| VisionRegion { class, confidence: 0.96, quad: [[0., y], [140., y], [140., y + 28.], [0., y + 28.]] };
+    let top = region(LayoutClass::Table, 104.);
+    let fused = t.layout_graph_with_vision(std::slice::from_ref(&top));
+    assert!(matches!(fused.tables(), [table] if table.rows.len() == 8));
+    let split = t.layout_graph_with_vision(&[top, region(LayoutClass::Table, 160.)]);
+    assert!(matches!(split.tables(), [a, b] if a.rows.len() + b.rows.len() == 8));
+    let selected = selection::SelectionLayout::new(&t).drag(&t, 0, [109., 97.], None).unwrap().1;
+    assert_eq!(selected.text(&t), "A0\tA0\tA0");
+}
+
+#[test]
+fn explicit_spaces_do_not_hide_the_ink_from_layout_evidence() {
+    use crate::vision::{LayoutClass, VisionRegion};
+    let mut t = PageText::default();
+    set(&mut t.glyphs, &" x".repeat(24), 20., 100., 10.);
+    t.line_of = vec![0; 48];
+    t.space_before = vec![false; 48];
+    let region = VisionRegion { class: LayoutClass::Footer, confidence: 0.96, quad: [[0., 80.], [300., 80.], [300., 120.], [0., 120.]] };
+    let layout = t.layout_graph_with_vision(&[region]);
+    assert_eq!(layout.regions()[0].kind, RegionKind::Footer);
+}
+
+#[test]
+fn a_short_glyph_must_not_clip_a_slanted_neighbor() {
+    let mut t = PageText::default();
+    set(&mut t.glyphs, "AB", 0., 10., 10.);
+    t.line_of = vec![0, 0];
+    t.glyphs[0].quad[2][0] += 8.;
+    for range in [[0, 1], [1, 0]] {
+        assert_eq!(t.selection_quads(range).len(), 2);
+    }
 }
 
 /// A two-column table of long cells: the native layout takes its columns for two columns of running text.
