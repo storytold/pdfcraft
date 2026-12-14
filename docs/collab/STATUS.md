@@ -7373,7 +7373,7 @@ LibreOffice `open_worker` lib-env red is not part of this gate.
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
 
 
-## Drift `origin/main` `3dcab106c`..`2cbf8a03f` merged (2026-12-14)
+## Drift `origin/main` `3dcab106c`..`21098c701` merged (2026-12-14)
 
 `origin/main` moved 56 commits ahead of the truth head `ba6627dd2` (22 files, +447/−112):
 edit-text rewrite/regions, form authoring edit/join, tab chrome/home, localizations
@@ -7387,8 +7387,10 @@ transitions, preflight gstate/xmp, redaction verify, tools panel/OCR/UI tests), 
 indicators and menu/command catalog), rc 0, merge `d5edb4713` (`1254b4f80`); then 4 more
 (`2cbf8a03f`, 12 files, +436/−58: find/replace, page overlays/parts, edit/replace panels,
 content/links/editing tests), rc 0 with `canvas.rs`/`editing.rs` auto-merged, merge `355e572cb`
-(`9f29ba3e5`). All four merges took files verbatim; `.github` (fork base), the `craft-live` pin
-`83724dbd` and `Cargo.lock` are unchanged; both branches 0 behind `origin/main`.
+(`9f29ba3e5`); then 4 more (`21098c701`, 4 ui-egui files, page scripts paused while hidden,
+open-worker DOCX fixture), rc 0 with `app.rs` auto-merged, merge `00f814d09` (`d9ba9c425`). All
+five merges took files verbatim; `.github` (fork base), the `craft-live` pin `83724dbd` and
+`Cargo.lock` are unchanged; both branches 0 behind `origin/main`.
 
 Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`, `-j 6`):
 fmt and `metadata --locked` clean on every head. On `a3c31ec68`: edit 759+107, forms 369+1,
@@ -7399,7 +7401,9 @@ organize 266+1+1, preflight 84+21, redact 514+58, clippy those seven plus ui-egu
 ui-egui `it` 1764/1764 (9 ignored), adapter 138/138, layers 41. On `d5edb4713`: ui-egui clippy
 clean, `it` 1765/1765 (9 ignored), adapter 138/138, layers 41. On `355e572cb`: engine 958+9+60,
 automation green, clippy automation/engine/ui-egui clean, `it` 1773/1773 (9 ignored), adapter
-138/138, layers 41. Known host-env reds, not of these merges: `open_worker` LibreOffice in
-ui-egui lib and `a_pack_installed_after_the_list_was_read_is_found` in ocr.
+138/138, layers 41. On `00f814d09`: ui-egui clippy clean, `it` 1774/1774 (9 ignored), adapter
+138/138 on rerun (one run hit the wall-clock `ModDate` second-boundary flake in
+`a_second_tab_reads_the_page_room_without_writing_its_store`, 5/5 alone, adapter untouched),
+layers 41. Known host-env reds: `open_worker` in ui-egui lib and the Tesseract pack test in ocr.
 
 The pin still drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN).
