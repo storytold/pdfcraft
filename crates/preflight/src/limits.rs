@@ -209,12 +209,22 @@ pub(crate) fn cid_over_limit(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Obj
             if budget.remaining() == 0 {
                 return false;
             }
-            let resolved = doc.resolve(&enc);
-            let Object::Stream(cmap) = &*resolved else { break };
+            // Only a reference or a stream can be an embedded CMap; resolving anything else would
+            // copy a direct value for nothing.
+            let resolved;
+            let cmap = match &enc {
+                Object::Stream(s) => s,
+                Object::Ref(_) => {
+                    resolved = doc.resolve(&enc);
+                    let Object::Stream(s) = &*resolved else { break };
+                    s
+                }
+                _ => break,
+            };
             if budget.decode(cmap).is_ok_and(|data| maps_past_limit(&data)) {
                 return true;
             }
-            next = cmap.dict.get(b"UseCMap").cloned();
+            next = cmap.dict.get(b"UseCMap").filter(|u| matches!(u, Object::Ref(_) | Object::Stream(_))).cloned();
         }
     }
     false
@@ -229,6 +239,7 @@ fn collect_type0_encodings(doc: &Document, o: &Object, depth: u8, out: &mut Vec<
         Object::Dict(d) => {
             if d.get(b"Subtype").map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name) == Some(b"Type0")
                 && let Some(enc) = d.get(b"Encoding")
+                && matches!(enc, Object::Ref(_) | Object::Stream(_))
             {
                 out.push(enc.clone());
             }
