@@ -6756,6 +6756,7 @@ dependencies = [
  "ripemd",
  "rsa",
  "rustls-cng",
+ "schannel",
  "security-framework",
  "sha1 0.11.0",
  "sha2 0.11.1",
