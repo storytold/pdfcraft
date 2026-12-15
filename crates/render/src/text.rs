@@ -40,7 +40,6 @@ impl TextFilter {
     }
 }
 
-mod ruled;
 mod search;
 
 /// Whether `(x, y)` lies in or on the convex quadrilateral `quad`, whichever way it winds. A
@@ -109,6 +108,13 @@ pub fn fold_case(s: &str) -> String {
 /// highlights is what gets replaced.
 pub fn find_in_text(text: &str, needle: &str, case_sensitive: bool, whole_words: bool, limit: usize) -> Vec<std::ops::Range<usize>> {
     search::find_in_text(text, needle, case_sensitive, whole_words, limit)
+}
+
+/// `text`'s lines and runs of white space as one line, a query for [`PageText::find`]: a line
+/// break is a single space, except where the page search reads none (between two Chinese or
+/// Japanese characters, after a soft hyphen), where a space would stop the query matching.
+pub fn query_of_lines(text: &str) -> String {
+    search::query_of_lines(text)
 }
 
 /// The text of one page, in content order, with line structure.
@@ -305,9 +311,8 @@ impl PageText {
     }
 
     /// The word around glyph `i` as its first and last glyph (double-click): it stops at word
-    /// gaps, blank glyphs and line ends, and within such a run at Unicode word boundaries, so a
-    /// Chinese, Japanese or Thai phrase gives one word, and a word leaves the punctuation set
-    /// against it.
+    /// gaps, blank glyphs and line ends. Native builds also use Unicode word boundaries within
+    /// each run so that double-clicking a word leaves the adjacent punctuation out.
     pub fn word_at(&self, i: usize) -> Option<(usize, usize)> {
         self.glyphs.get(i)?;
         let blank = |k: usize| self.glyphs.get(k).is_none_or(|g| g.text.trim().is_empty());
@@ -419,10 +424,6 @@ impl PageText {
     /// (running text, a drag down one article or table column): the reading-order range is the
     /// answer.
     pub fn visual_between(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
-        self.rows_by_position(anchor, head, head_x)
-    }
-
-    fn rows_by_position(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(head)?);
         if self.line_of.get(anchor)? == self.line_of.get(head)? {
             return None;
@@ -450,7 +451,10 @@ impl PageText {
         let to_x = head_x.unwrap_or((h.rect[0] + h.rect[2]) / 2.0);
         let a_x = (a.rect[0] + a.rect[2]) / 2.0;
         let from = spans.map_or(a_x, |((a0, a1), _)| if to_x >= a_x { a0 } else { a1 });
-        let strip = self.gutter_strip(from, to_x, top, bottom, a.rect[3] - a.rect[1]);
+        // Use the smaller type at either end. A tall cell must not close a
+        // gutter when the drag starts there instead of ending there.
+        let lh = (a.rect[3] - a.rect[1]).min(h.rect[3] - h.rect[1]);
+        let strip = self.gutter_strip(from, to_x, top, bottom, lh);
         let other_column = strip.is_some();
         if !strays && (one_row || !other_column) {
             return None;
@@ -458,7 +462,6 @@ impl PageText {
         // From one column of running text into the next, reading order carries the text on (the
         // rest of one column, then the start of the next); rows would interleave the columns. One
         // row shows too little of the columns, so a drag along one looks at the rows around it.
-        let lh = a.rect[3] - a.rect[1];
         let (near_top, near_bottom) = if one_row { (top - lh * GUTTER_ROWS, bottom + lh * GUTTER_ROWS) } else { (top, bottom) };
         let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh) } else { strip };
         if let Some(strip) = strip
@@ -815,15 +818,10 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 use craft_pdf::interpret::TransformExt;
 
 mod device;
-mod document;
 mod fragments;
-mod fusion;
-mod graph;
 mod layout;
 mod order;
-mod provenance;
 pub mod selection;
-mod structure;
 mod taix;
 #[cfg(not(target_arch = "wasm32"))]
 mod words;
@@ -832,9 +830,7 @@ mod xycut;
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]
 use device::{MAX_REDRAW_TEXT, REDRAW_TEXT_BYTES, Replaced, TextDevice, ligature_letters};
-pub(crate) use device::{extract_page, extract_page_filtered, extract_page_snapshot, extract_page_with_layout, extract_selection_page};
-pub use document::{FURNITURE_REACH, furniture, without_furniture};
-pub use graph::{LayoutCell, LayoutLine, LayoutParagraph, LayoutRegion, LayoutTable, LayoutTableRow, PageLayout, RegionKind, TextCluster};
+pub(crate) use device::{extract_page, extract_page_filtered};
 pub use layout::layout;
 #[cfg(test)]
 use layout::{from_upright, to_upright};
@@ -842,7 +838,6 @@ use layout::{is_rtl, union};
 use order::barcode_rows;
 #[cfg(test)]
 use order::{Run, Scratch, Seg, collide, restarts_run};
-pub use provenance::{GlyphPaint, GlyphSource, NativeGlyph, NativePageText, Ruling};
 
 #[cfg(test)]
 mod tests;

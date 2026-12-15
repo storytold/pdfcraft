@@ -25,6 +25,7 @@ pub struct Layout {
     pub update_check_at_start: Option<bool>,
     pub last_update_prompt_day: Option<(i64, u32, u32)>,
     pub show_secured_notice: Option<bool>,
+    pub show_signature_badges: Option<bool>,
     pub text_links: Option<bool>,
     pub selection_footer_percent: Option<u8>,
     /// JSON text: the pinned folders.
@@ -335,25 +336,6 @@ pub fn portable_dir() -> Option<PathBuf> {
     }
 }
 
-/// The per-user cache folder `name`: in the portable data folder in portable mode ([`portable_dir`]), otherwise
-/// `~/Library/Caches/PdfCraft/<name>` (macOS), `%LOCALAPPDATA%\PdfCraft\<name>` (Windows), or
-/// `$XDG_CACHE_HOME/pdfcraft/<name>` / `~/.cache/pdfcraft/<name>` in lower case (others). Never the shared temporary
-/// folder, where another user could plant a link or a folder of their own.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn cache_dir(name: &str) -> Option<PathBuf> {
-    if let Some(dir) = portable_dir() {
-        return Some(dir.join(name));
-    }
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute());
-    if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Caches/PdfCraft").join(name))
-    } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|d| d.join("PdfCraft").join(name))
-    } else {
-        env("XDG_CACHE_HOME").or_else(|| env("HOME").map(|h| h.join(".cache"))).map(|d| d.join("pdfcraft").join(name.to_lowercase()))
-    }
-}
-
 /// Opens the settings store at the folder [`resolution`] chose (in memory when it chose none),
 /// importing the last release's `app.ron` on first run (never in isolated Nightly mode); on the web,
 /// over the browser's storage.
@@ -640,6 +622,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             update_check_at_start: r.bool("update_check_at_start"),
             last_update_prompt_day: None, // Older releases did not record when the prompt appeared.
             show_secured_notice: r.bool("show_secured_notice"),
+            show_signature_badges: r.bool("show_signature_badges"),
             text_links: r.bool("text_links"),
             selection_footer_percent: r.typed("selection_footer_percent"),
             pinned_folders: r.text("pinned_folders"),

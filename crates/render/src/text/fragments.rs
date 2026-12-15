@@ -26,9 +26,9 @@ pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
                     .enumerate()
                     .all(|(i, k)| i < FRAGMENT_NEIGHBORS && (glyphs[k].text.trim().is_empty() || clear(glyphs[k].rect)))
     };
-    let mut groups: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
+    let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate() {
-        groups.entry((seg.region, seg.zone)).or_default().push(i);
+        groups.entry(seg.region).or_default().push(i);
     }
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     for mut group in groups.into_values() {
@@ -98,6 +98,8 @@ const GRID_PITCH: f32 = 3.0;
 const GRID_PROSE: f32 = 8.0;
 /// Segments of one region a grid is looked for among, at most.
 const GRID_SEGMENTS: usize = 50_000;
+/// Height ratio used to group cells set in the same size, including rounding noise.
+const GRID_SIZE_RATIO: f32 = 1.08;
 
 /// The rows of a grid read across: the cells of each row, separate segments on one baseline in one region, join one
 /// segment, its line. Their columns stack into blocks of their own otherwise, and a table set tighter than a paragraph
@@ -106,9 +108,9 @@ const GRID_SEGMENTS: usize = 50_000;
 /// running text (columns of prose the cut did not part), and rows beside lines of a running-text column that goes on
 /// above or below them (notes in the margin of a column).
 pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> {
-    let mut regions: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
+    let mut regions: HashMap<u32, Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
-        regions.entry((seg.region, seg.zone)).or_default().push(i);
+        regions.entry(seg.region).or_default().push(i);
     }
     let mut joined: Vec<Vec<usize>> = Vec::new();
     let mut used = vec![false; segs.len()];
@@ -116,7 +118,7 @@ pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
         ids.sort_by(|&a, &b| segs[a].h.total_cmp(&segs[b].h));
         let mut sized = ids.as_slice();
         while let Some(&first) = sized.first() {
-            let end = sized.partition_point(|&i| segs[i].h <= segs[first].h * 1.08);
+            let end = sized.partition_point(|&i| segs[i].h <= segs[first].h * GRID_SIZE_RATIO);
             let mut family = sized[..end].to_vec();
             sized = &sized[end..];
             // Try intact baselines first. A short label can leave a much wider gap than
@@ -203,10 +205,22 @@ fn collect_grid_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], m
         // A single draw run can already contain several cells.
         let multiple = |&i: &usize| {
             let s = &segs[i];
-            s.runs().any(|r| glyphs[r.start..r.end].windows(2).any(|p| p[1].rect[0] - p[0].rect[2] >= super::graph::CELL_GAP_HEIGHTS * s.h))
+            s.runs().any(|r| glyphs[r.start..r.end].windows(2).any(|p| p[1].rect[0] - p[0].rect[2] >= 1.8 * s.h))
+        };
+        // Grouping by size can hide a smaller label drawn immediately
+        // above each value. When draw order and geometry agree on each
+        // vertical pair, leave them together for group_blocks.
+        let labelled = |&i: &usize| {
+            let Some(label) = i.checked_sub(1).and_then(|j| segs.get(j)) else { return false };
+            let value = &segs[i];
+            label.region == value.region
+                && label.h * GRID_SIZE_RATIO < value.h
+                && (0.0..value.h).contains(&(value.bbox[1] - label.bbox[3]))
+                && shared_width(&label.bbox, &value.bbox)
         };
         let accepted = end - k >= min_rows
             && (rows[k].len() >= GRID_COLUMNS || rows[k..end].iter().all(|row| row.iter().any(multiple)))
+            && !rows[k..end].iter().any(|row| row.iter().all(labelled))
             && !running_text(glyphs, segs, rows, k..end);
         if accepted {
             let mut top = k;
@@ -332,10 +346,10 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
     by_top.sort_by(|&a, &b| segs[a].bbox[1].total_cmp(&segs[b].bbox[1]));
     let mut blocks: Vec<Block> = Vec::new();
-    let mut active: HashMap<(u32, Option<usize>), VecDeque<usize>> = HashMap::new();
+    let mut active: HashMap<u32, VecDeque<usize>> = HashMap::new();
     for i in by_top {
         let seg = &segs[i];
-        let nearby = active.entry((seg.region, seg.zone)).or_default();
+        let nearby = active.entry(seg.region).or_default();
         let target = nearby
             .iter()
             .copied()

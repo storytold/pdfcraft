@@ -310,55 +310,6 @@ fn shift_click(h: &mut Harness<'static, PdfCraftApp>, pos: Pos2, frames_before_r
     h.run_steps(1);
 }
 
-#[test]
-fn word_drag_preserves_the_trailing_field_of_a_spanning_header() {
-    let bytes = pdfcraft_testkit::Pdf::new()
-        .obj("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>")
-        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-        .obj("<< /Type /Page /Parent 2 0 R /StructParents 0 /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
-        .stream(
-            "",
-            "BT /F1 12 Tf 30 215 Td /TH <</MCID 0>> BDC (Name) Tj EMC 100 0 Td /TH <</MCID 1>> BDC (Results) Tj EMC
-                     -100 -40 Td /TD <</MCID 2>> BDC (Apple) Tj EMC 100 0 Td /TD <</MCID 3>> BDC (Five) Tj EMC
-                     80 0 Td /TD <</MCID 4>> BDC (Ten) Tj EMC ET",
-        )
-        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .obj("<< /Type /StructTreeRoot /K [7 0 R] /ParentTree << /Nums [0 [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R]] >> >>")
-        .obj("<< /Type /StructElem /S /Table /P 6 0 R /K [8 0 R 9 0 R] >>")
-        .obj("<< /Type /StructElem /S /TR /P 7 0 R /K [10 0 R 11 0 R] >>")
-        .obj("<< /Type /StructElem /S /TR /P 7 0 R /K [12 0 R 13 0 R 14 0 R] >>")
-        .obj("<< /Type /StructElem /S /TH /Pg 3 0 R /P 8 0 R /K 0 >>")
-        .obj("<< /Type /StructElem /S /TH /Pg 3 0 R /P 8 0 R /K 1 /A << /O /Table /ColSpan 2 >> >>")
-        .obj("<< /Type /StructElem /S /TD /Pg 3 0 R /P 9 0 R /K 2 >>")
-        .obj("<< /Type /StructElem /S /TD /Pg 3 0 R /P 9 0 R /K 3 >>")
-        .obj("<< /Type /StructElem /S /TD /Pg 3 0 R /P 9 0 R /K 4 >>")
-        .build();
-    for reverse in [false, true] {
-        let mut h = opened("grid.pdf", bytes.clone());
-        let (a, b) = (glyph(&h, 1), glyph(&h, 6));
-        let (start, end) = if reverse { (b, a) } else { (a, b) };
-        for pressed in [true, false] {
-            h.hover_at(start);
-            h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-        }
-        drag(&mut h, start, end, Modifiers::NONE);
-        assert_eq!(text(&h).as_deref(), Some("Name\tResults\t"));
-        if !reverse {
-            h.key_press_modifiers(Modifiers::SHIFT, egui::Key::ArrowLeft);
-            h.run_steps(2);
-            assert_eq!(text(&h).as_deref(), Some("Name\tResult"));
-            h.key_press_modifiers(Modifiers::SHIFT, egui::Key::ArrowRight);
-            h.run_steps(2);
-            assert_eq!(text(&h).as_deref(), Some("Name\tResults\t"));
-            h.run_steps(60);
-            let at = glyph(&h, 7);
-            shift_click(&mut h, at, 1);
-            assert_eq!(text(&h).as_deref(), Some("Name\tResu"));
-        }
-    }
-}
-
 /// An invoice's seal beside its QR code, the code drawn with a font as on a Mexican CFDI: eight
 /// rows of twelve 6 pt Courier glyphs stacked flush (6 pt apart), and five 8 pt lines 5 pt to their
 /// right, every other one on a code row's baseline. The seal reads first: glyphs 0–12 "one two
@@ -816,97 +767,139 @@ fn a_shift_click_in_the_gutter_extends_to_the_nearest_text() {
     assert_eq!(text(&h), Some([NARROW_LEFT[3], NARROW_LEFT[4], &NARROW_RIGHT[0][..1]].join("\n")));
 }
 
-/// Run as an ignored test in a fresh process for each model setting. The runner steps the
-/// application, including pointer dispatch, selection overlay construction and Copy.
-#[test]
-#[ignore = "requires PDFCRAFT_SELECTION_BENCH_PDF pointing to the original 101-page PDF"]
-fn selection_frames_on_the_original_magazine() {
-    use std::time::Instant;
-
-    let path = std::env::var_os("PDFCRAFT_SELECTION_BENCH_PDF").expect("benchmark PDF path");
-    let data = std::fs::read(path).expect("benchmark PDF");
-    let clipboard = crate::support::RecordingClipboard::default();
-    let backend = clipboard.clone();
-    let mut h = Harness::builder().with_size(vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
-        let mut app = crate::support::app_with_clipboard(backend);
-        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
-        app.set_option(&cc.egui_ctx, "left", "closed").unwrap();
-        app.open_bytes(&cc.egui_ctx, "benchmark.pdf", None, data).unwrap();
-        let document = app.session.get(app.views[0].id).unwrap();
-        assert_eq!(document.info.pages.len(), 101);
-        assert!(document.allows_copying());
-        app.quick_tool = pdfcraft_ui_egui::QuickTool::Select;
-        let view = &mut app.views[0].view;
-        view.fit = pdfcraft_ui_egui::canvas::Fit::Page;
-        view.continuous = false;
-        app
-    });
-    let mut frames = Vec::new();
-    let mut copies = Vec::new();
-    for (page, first, last) in [(9, 157, 313), (20, 71, 194), (42, 16, 137)] {
-        h.state_mut().views[0].go_to_page(page);
-        crate::support::wait_until(&mut h, "visible magazine text", |app| {
-            let view = &app.views[0];
-            !app.render_pending()
-                && [first, last].into_iter().all(|glyph| view.glyph_screen_pos(page, glyph).is_some_and(|p| view.viewport_rect().contains(p)))
-        });
-        let endpoint = |h: &Harness<'static, PdfCraftApp>, glyph| h.state().views[0].glyph_screen_pos(page, glyph).expect("drag endpoint");
-        let to = endpoint(&h, last);
-        // A glyph center can be covered by an interactive PDF link or another page part.
-        // Find an unobstructed start point in the currently displayed text.
-        let start = (first..last).find(|&glyph| {
-            let from = endpoint(&h, glyph);
-            if from.distance(to) < 24.0 {
-                return false;
-            }
-            h.hover_at(from);
-            h.run_steps(1);
-            h.output().platform_output.cursor_icon == egui::CursorIcon::Text
-        });
-        let start =
-            start.unwrap_or_else(|| panic!("no selectable start on page {}, last cursor {:?}", page + 1, h.output().platform_output.cursor_icon));
-        for attempt in 0..8 {
-            let view = &h.state().views[0];
-            let from = view.glyph_screen_pos(page, start).expect("drag start");
-            let to = view.glyph_screen_pos(page, last).expect("drag end");
-            h.event(Event::ModifiersChanged(Modifiers::NONE));
-            h.hover_at(from);
-            h.run_steps(1);
-            h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-            let pressed = text(&h).is_some();
-            for step in 1..=16 {
-                let begin = Instant::now();
-                h.hover_at(from.lerp(to, step as f32 / 16.0));
-                h.run_steps(1);
-                frames.push(begin.elapsed());
-            }
-            let dragged = text(&h).is_some();
-            h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-            h.run_steps(1);
-            let expected = text(&h).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-                panic!(
-                    "pointer selected no text on page {} in trial {} from {from:?} to {to:?} (press={pressed}, drag={dragged})",
-                    page + 1,
-                    attempt + 1
-                )
-            });
-            let writes = clipboard.writes().len();
-            let begin = Instant::now();
-            assert!(h.execute("edit.copy"));
-            h.step();
-            copies.push(begin.elapsed());
-            assert!(clipboard.writes().len() > writes);
-            assert_eq!(clipboard.copied().as_deref(), Some(expected.as_str()));
-            // Clear between trials so the next press starts an ordinary drag.
-            h.key_press(egui::Key::Escape);
-            h.run_steps(30);
+// Generated in memory from the geometry reported by KenM76 in
+// https://github.com/storytold/pdfcraft/pull/9325#pullrequestreview-6344607041.
+// The coordinates are in points on a 585 by 774 page. No external fonts or files.
+fn credits(contacts: bool) -> (String, Vec<String>, Vec<String>) {
+    let mut stream = String::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut put = |x: f64, y: f64, size: f64, label: &str| {
+        stream.push_str(&format!("BT /F1 {size} Tf 1 0 0 1 {x:.2} {y:.2} Tm ({label}) Tj ET\n"));
+    };
+    for n in 1..=if contacts { 24 } else { 22 } {
+        let start = if contacts { 374. } else { 654. };
+        if n == 1 {
+            put(345.23, start, 6., "SECTION ONE");
         }
+        if n == 13 {
+            put(344.73, start - 99.1, 6., "SECTION TWO");
+        }
+        let y = start - 8.7 - 7.2 * f64::from(n - 1) - if n > 12 { 12.7 } else { 0. };
+        // Left names end at 361.2. The labels sit 0.8 pt lower than the names.
+        let (x, pad, suffix) = match n % 4 {
+            0 => (271.55, 0, " / AREA"),
+            1 if contacts => (206.80, 19, " / LONGER AREA NAME"),
+            1 => (233.21, 0, " / LONGER AREA NAME"),
+            2 => (289.33, 0, ""),
+            _ if contacts => (206.78, 39, " / MID AREA"),
+            _ => (260.99, 0, " / MID AREA"),
+        };
+        let label = format!("LEFT ROLE {n:02}{suffix}");
+        let name = format!(" Left Name {n:02}");
+        put(x, y - 0.8, 5., &format!("{}{label}", " ".repeat(pad)));
+        put(323.51, y, 6., &name);
+        left.push(label + &name);
+
+        let (x, suffix) = match n % 3 {
+            0 => (425.89, " / AREA"),
+            1 => (408.11, ""),
+            _ => (464.23, " / LONGER AREA NAME"),
+        };
+        let label = format!("RIGHT ROLE {n:02}{suffix}");
+        let name = format!(" Right Name {n:02}");
+        put(370.6, y - 0.8, 5., &label);
+        put(x, y, 6., &name);
+        right.push(label + &name);
     }
-    for (name, samples) in [("pointer-frame", &mut frames), ("copy-frame", &mut copies)] {
-        samples.sort_unstable();
-        let ms = |p: usize| samples[(p * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0;
-        println!("ui-selection-benchmark\t{name}\t{}\t{:.3}\t{:.3}\t{:.3}", samples.len(), ms(50), ms(95), ms(100));
+    for i in 0..if contacts { 55 } else { 48 } {
+        put(40., 674. - 11.3 * f64::from(i), 9.4, &format!("Body prose line {:02} of the left column.", i + 1));
     }
+    if contacts {
+        put(258.34, 154.8, 5., "A spanning line of text across the block alpha beta gamma delta epsilon zeta theta kappa lambda");
+        put(274.74, 148.3, 5., "A spanning line of text across the block alpha beta gamma delta epsilon zeta theta");
+        put(341.63, 137.8, 6., "CONTACT HEAD");
+    }
+    (stream, left, right)
+}
+
+fn credit_page(stream: &str) -> Harness<'static, PdfCraftApp> {
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 585 774] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>")
+        .stream("", stream)
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+        .build();
+    let mut h = opened("credits.pdf", bytes);
+    h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::Page;
+    h.run_steps(3);
+    h
+}
+
+fn check_endpoints(h: &mut Harness<'static, PdfCraftApp>, [x, y, u, v]: [f32; 4], expected: &[String]) {
+    let rect = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x, y| rect.min + vec2(rect.width() * x / 585., rect.height() * y / 774.);
+    let (a, b) = (at(x, y), at(u, v));
+    for (from, to) in [(a, b), (b, a)] {
+        drag(h, from, to, Modifiers::NONE);
+        assert_eq!(text(h).unwrap(), expected.join("\n"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+    }
+}
+
+#[test]
+fn staggered_credit_labels_stay_with_their_names_past_a_section_break() {
+    let (stream, mut left, mut right) = credits(false);
+    let mut h = credit_page(&stream);
+    let mut across = left[11..].to_vec();
+    across[0] = "eft Name 12".into();
+    across.extend_from_slice(&right[..14]);
+    across.push("RIGHT R".into());
+    left[0] = "eft Name 01".into();
+    left[21] = "LEFT ROLE 22 Le".into();
+    right[0] = "ROLE 01 Right Name 01".into();
+    right[21] = "RIGHT R".into();
+    check_endpoints(&mut h, [330., 126.7, 330., 290.6], &left);
+    check_endpoints(&mut h, [390., 126.7, 390., 290.6], &right);
+    check_endpoints(&mut h, [330., 205.9, 390., 240.2], &across);
+}
+
+#[test]
+fn relative_line_moves_beside_a_blank_preserve_the_short_contact() {
+    let (mut stream, _, _) = credits(true);
+    // Each column is one text object. Offsets are relative to the preceding line
+    // in the scaled text space. One and Three each skip a different baseline.
+    let mut column = |name: &str, x: f64, skip: usize, steps: &[(f64, usize)]| {
+        let mut lines = vec![format!("{name} 01 alpha")];
+        stream.push_str(&format!("BT /F1 1 Tf 5 0 0 5 {x} 131.2 Tm ({}) Tj\n", lines[0]));
+        for (i, &(dx, words)) in steps.iter().enumerate() {
+            let n = i + 2;
+            let dy = if n == skip { -2.4 } else { -1.2 };
+            let suffix = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"][..words].join(" ");
+            let extra = if n == 7 && name == "Two" { " narrow" } else { "" };
+            let line = format!("{name} {n:02}{extra} {suffix}");
+            stream.push_str(&format!("{dx} {dy} Td ({line}) Tj\n"));
+            lines.push(line);
+        }
+        stream.push_str("ET\n");
+        lines
+    };
+    let mut one =
+        column("One", 242.09, 7, &[(-5.864, 5), (1.723, 4), (0., 4), (-1.723, 5), (4.752, 2), (1.112, 1), (-2.918, 3), (-4.03, 6), (4.03, 3)]);
+    let mut two = column("Two", 350.893, 0, &[(-4.141, 4), (1.223, 3), (1.806, 2), (-4.752, 5), (2.946, 3), (0.139, 2), (-1.362, 4), (4.141, 1)]);
+    column(
+        "Three",
+        457.285,
+        8,
+        &[(-5.864, 5), (0., 5), (0., 5), (1.723, 4), (0., 4), (-1.723, 5), (5.864, 1), (-5.864, 5), (0., 5), (0., 5), (4.752, 2)],
+    );
+    let mut h = credit_page(&stream);
+    one[0] = "1 alpha".into();
+    one[9] = "One 10 alpha".into();
+    two[0] = "1 alpha".into();
+    two[8] = "Two 09".into();
+    check_endpoints(&mut h, [257., 640.8, 257., 700.8], &one);
+    check_endpoints(&mut h, [366., 640.8, 366., 688.8], &two);
 }

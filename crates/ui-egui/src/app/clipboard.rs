@@ -11,8 +11,8 @@ use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool
 /// ([`PdfCraftApp::offer_clip_content`]) and copies go out through egui's platform output, which
 /// eframe's web runner hands to the page. Only text goes out; the browser takes no other flavour from
 /// a canvas app.
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::Clipboard {
+#[cfg(target_arch = "wasm32")]
+pub(super) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::Clipboard {
     use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard};
     let (pass, out, wake) = (ctx.clone(), ctx.clone(), ctx.clone());
     let events = EventClipboard::new(
@@ -123,20 +123,19 @@ impl PdfCraftApp {
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
     /// A text field's or an image's copy this frame, and the document closing, drop it instead
     /// (called at the end of the frame, so it sees this frame's copies).
-    pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context, inline: bool) {
+    pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context) {
         let copied = ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))));
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
-        let views = &self.views;
-        self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
-        // Web queues have no worker lanes. Drop stale requests before reading any pages.
-        if inline {
-            self.text_copies.run_inline(1);
-        }
         while let Some(done) = self.text_copies.try_recv() {
             if !copied && open(&self.views, &done.key) && !done.result.is_empty() {
+                if let Some(clip) = &mut self.page_clipboard {
+                    clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(done.result.clone()));
+                }
                 self.put_text(&done.result);
             }
         }
+        let views = &self.views;
+        self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
     }
 
     /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in
@@ -485,10 +484,9 @@ impl PdfCraftApp {
             if !self.may_copy(id) {
                 return false;
             }
-            let Some(config) = self.session.render_config(id) else { return false };
             let job = |v: &crate::DocView, doc: &pdfcraft_engine::Document| match waiting {
-                Some(span) if !v.session.all_text => DocumentCopyJob::of_selection(v, doc, config, span),
-                _ => DocumentCopyJob::of(v, doc, config),
+                Some(span) if !v.session.all_text => DocumentCopyJob::of_selection(v, doc, span),
+                _ => DocumentCopyJob::of(v, doc),
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
             self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.text(cancel).unwrap_or_default());
@@ -497,6 +495,9 @@ impl PdfCraftApp {
         let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };
         if !self.may_copy(id) {
             return false;
+        }
+        if let Some(clip) = &mut self.page_clipboard {
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
         }
         let html = self
             .views

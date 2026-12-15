@@ -502,11 +502,53 @@ impl Cutter<'_> {
         row_count(inside.iter(), median(&mut heights).unwrap_or(h)) >= PROSE_LINES
     }
 
+    /// Short headings centred on a repeated gutter can share the body size.
+    /// Require both columns to run flush along it. A single aligned word gap
+    /// or a wider line crossing the gutter is not enough.
+    fn headed_gutter(&self, ink: &[usize], sized: &[usize], h: f32) -> Option<(f32, f32)> {
+        let wide = |&i: &usize| self.items[i].bbox[2] - self.items[i].bbox[0] >= PROSE_WIDTH * h;
+        let lines: Vec<_> = sized.iter().copied().filter(wide).collect();
+        if lines.len() == sized.len() || lines.len() < CROSSING {
+            return None;
+        }
+        let rows = self.by_row(&lines);
+        let gap = self.gutters(ink, &lines, h, false).into_iter().find(|&(a, b)| {
+            let mut heads = 0;
+            for r in sized.iter().map(|&i| self.items[i].bbox).filter(|r| r[0] < b && r[2] > a) {
+                if r[0] >= a || r[2] <= b || !(a..=b).contains(&((r[0] + r[2]) * 0.5)) {
+                    return false;
+                }
+                heads += 1;
+            }
+            heads > 0
+                && heads <= rows.len() / CROSSING
+                && self.column(&rows, a, true, h).is_some_and(|c| c.flush)
+                && self.column(&rows, b, false, h).is_some_and(|c| c.flush)
+        })?;
+        // Separate a neighbouring article before cutting this block. It may
+        // bridge the break between two different grids stacked beside it.
+        let block = bounds(self.items, &lines)?;
+        let all = self.by_row(ink);
+        let outer = valleys(ink.iter().map(|&i| (self.items[i].bbox[0], self.items[i].bbox[2])).collect());
+        Some(
+            outer
+                .into_iter()
+                .take(TRIES)
+                .find(|&(a, b)| {
+                    b - a >= GUTTER * h
+                        && (b <= block[0] || a >= block[2])
+                        && self.column(&all, if b <= block[0] { a } else { b }, b <= block[0], h).is_some_and(|c| c.fill >= FULL)
+                })
+                .unwrap_or(gap),
+        )
+    }
+
     /// The widest gutter of region `ink`, whose body text `body` is of size `h`: in the body text, else in the text of
     /// the next most used size that no line of the body spans, so two columns of small print beside the body still
     /// part, and a table in small print under a paragraph does not part its lines.
     fn any_gutter(&self, ink: &[usize], body: &[usize], h: f32, width: f32) -> Option<(f32, f32)> {
         self.gutter(ink, body, h)
+            .or_else(|| self.headed_gutter(ink, body, h))
             .or_else(|| {
                 // A single short caption in the body face can cross an otherwise clear gutter.
                 // Require full columns and only one crossing, leaving the caption on its left.
@@ -550,7 +592,7 @@ impl Cutter<'_> {
                     let sized: Vec<usize> =
                         ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - s).abs() <= BODY_SIZE * s).collect();
                     let clear: Vec<(f32, f32)> = self.gutters(ink, &sized, s, false).into_iter().filter(|&v| !self.straddled(body, v)).collect();
-                    self.pick(ink, &clear)
+                    self.pick(ink, &clear).or_else(|| self.headed_gutter(ink, &sized, s).filter(|&v| !self.straddled(body, v)))
                 })
             })
             // A smaller sidebar may have no peer in its type size. Look between

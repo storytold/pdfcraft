@@ -4210,6 +4210,83 @@ fn a_subset_keeps_its_font_for_glyphs_left_to_the_default_width() {
     assert!(text::replace_block(&mut doc, 0, 0, "Graz").unwrap().substituted.is_some());
 }
 
+/// Inter with the glyphs of `dropped` (Inter's glyph ids) left empty, as a subsetter leaves the
+/// glyphs it drops: their `loca` entries start where the next glyph does.
+fn inter_without(dropped: &[usize]) -> Vec<u8> {
+    let mut bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let be16 = |b: &[u8], at: usize| usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
+    let be32 = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+    let table = |b: &[u8], tag: &[u8]| (0..be16(b, 4)).map(|i| 12 + i * 16).find(|at| &b[*at..*at + 4] == tag).map(|at| be32(b, at + 8)).unwrap();
+    let (head, loca) = (table(&bytes, b"head"), table(&bytes, b"loca"));
+    assert_eq!(be16(&bytes, head + 50), 1, "long loca offsets");
+    for &gid in dropped {
+        let next = loca + (gid + 1) * 4;
+        let end: [u8; 4] = bytes[next..next + 4].try_into().unwrap();
+        bytes[loca + gid * 4..loca + gid * 4 + 4].copy_from_slice(&end);
+    }
+    bytes
+}
+
+/// A subset simple TrueType font whose `/Widths` gives every code from 32 to 126 a width, the
+/// dropped glyphs' too (#4038): only its program says which glyphs it kept.
+fn subset_with_full_widths_page() -> Document {
+    // Inter's glyph ids: w 984, e 614.
+    subset_page_with_program(&inter_without(&[984, 614]))
+}
+
+fn subset_page_with_program(program: &[u8]) -> Document {
+    let mut doc = text_page("BT /F3 20 Tf 72 700 Td (20) Tj ET");
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), program)));
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("TrueType")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"FirstChar".to_vec(), Object::Int(32)),
+        (b"LastChar".to_vec(), Object::Int(126)),
+        (b"Widths".to_vec(), Object::Array(vec![Object::Int(600); 95])),
+        (b"Encoding".to_vec(), Object::name("WinAnsiEncoding")),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F3".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    doc
+}
+
+#[test]
+fn letters_a_subset_dropped_take_another_font_whatever_its_widths_say() {
+    let doc = subset_with_full_widths_page();
+    // Glyphs the subset has: the font stays.
+    let mut kept = doc.clone();
+    assert_eq!(text::replace_block(&mut kept, 0, 0, "2020").unwrap().substituted, None);
+    assert_eq!(text::text_lines(&reopen(&kept), 0).unwrap().iter().find(|l| l.text == "2020").unwrap().font, "F3");
+    // `w` and `e` have widths but no glyphs: written in the subset, they would draw as boxes.
+    let mut grown = doc.clone();
+    assert!(text::replace_block(&mut grown, 0, 0, "20wwewewe").unwrap().substituted.is_some(), "the new letters need another font");
+    let lines = text::text_lines(&reopen(&grown), 0).unwrap();
+    assert!(lines.iter().filter(|l| !l.text.trim().is_empty()).all(|l| l.font != "F3"), "{lines:?}");
+}
+
+#[test]
+fn a_subset_with_no_cmap_keeps_its_font_for_what_its_widths_cover() {
+    // The program says nothing about which codes it draws (the renderer finds the glyphs by
+    // other means), so `/Widths` decides, as before: the font stays.
+    let mut bytes = inter_without(&[984, 614]);
+    let tags = (0..usize::from(u16::from_be_bytes([bytes[4], bytes[5]]))).map(|i| 12 + i * 16);
+    let at = tags.into_iter().find(|at| &bytes[*at..*at + 4] == b"cmap").unwrap();
+    bytes[at..at + 4].copy_from_slice(b"xmap");
+    let mut doc = subset_page_with_program(&bytes);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "20wwewewe").unwrap().substituted, None);
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.iter().find(|l| l.text == "20wwewewe").unwrap().font, "F3", "{lines:?}");
+}
+
 #[test]
 fn spaces_in_another_subset_do_not_split_a_line() {
     let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello) Tj /F2 12 Tf ( ) Tj /F1 12 Tf (world) Tj ET");
@@ -9022,6 +9099,117 @@ fn hebrew_edits_are_drawn_right_to_left_and_keep_their_right_edge() {
     assert!((line.rect[0] - before[0]).abs() < 0.5, "left-aligned: {:?} vs {before:?}", line.rect);
 }
 
+/// #2582: a one-row paragraph aligned to the right margin kept its left edge, so longer text ran
+/// past the edge it was aligned to and then wrapped into whatever column was left over.
+#[test]
+fn a_one_row_paragraph_aligned_to_the_right_margin_keeps_its_right_edge() {
+    // The page is 600 wide, so the right margin is at 564, and "15 October 2026" is 89.388 wide.
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[2] - 564.0).abs() < 0.01, "the row starts on the right margin: {before:?}");
+
+    // Shorter text stays at the old right edge, and starts further right.
+    let mut doc = text_page(row);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "October").unwrap().substituted, None);
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert_eq!(line.text, "October");
+    assert!((line.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], line.rect[2]);
+    assert!(line.rect[0] > before[0] + 1.0, "shorter text starts further right: {:?} vs {before:?}", line.rect);
+
+    // Longer text grows to the left; once it no longer fits, every row ends at the same edge and
+    // none of them starts left of the left margin.
+    let mut doc = text_page(row);
+    text::replace_block(
+        &mut doc,
+        0,
+        0,
+        "15 October 2026 with many more words added so that this single row has to become much much longer than the page is wide",
+    )
+    .unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[2] - before[2]).abs() < 0.5, "row right edge {} → {}", before[2], line.rect[2]);
+        assert!(line.rect[0] >= 36.0 - 0.5, "row runs off the left margin: {:?}", line.rect);
+    }
+}
+
+/// #2582: an alignment asked for on a detected right-aligned row is measured from the left edge,
+/// so it must not take the row's right-anchored box: the text would run off the page.
+#[test]
+fn an_alignment_asked_for_on_a_right_aligned_row_stays_on_the_page() {
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    for align in [Align::Center, Align::Left, Align::Justify] {
+        let mut doc = text_page(row);
+        let style = text::BlockStyle { align: Some(align), ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("15 October 2026 with many more words added to this row"), &style).unwrap();
+        for line in text::text_lines(&reopen(&doc), 0).unwrap() {
+            assert!(line.rect[2] <= 600.0, "{align:?} runs off the page: {:?}", line.rect);
+        }
+    }
+}
+
+/// #2582: the other evidence that a one-row paragraph is right-aligned — its right edge lines up
+/// with other text's right edge on the page, and its own left edge lines up with nothing.
+#[test]
+fn a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge() {
+    // Two paragraphs 140pt apart, so they are not one block: both end at x = 400.
+    let page = "BT /F1 12 Tf 333.964 740 Td (Chapter one) Tj ET \
+                BT /F1 12 Tf 351.976 600 Td (Contents) Tj ET";
+    let doc = text_page(page);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "the two rows are separate paragraphs: {blocks:?}");
+    let before = blocks[0].rect;
+    assert!((before[2] - 400.0).abs() < 0.01, "{before:?}");
+
+    let mut doc = text_page(page);
+    text::replace_block(&mut doc, 0, 0, "Chapter one and a good deal more besides").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let edited = lines.iter().find(|l| l.rect[1] > 700.0).expect("the edited row");
+    assert!((edited.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], edited.rect[2]);
+    assert!(edited.rect[0] < before[0] - 1.0, "longer text grows left: {:?} vs {before:?}", edited.rect);
+}
+
+/// The other half of #2582: a row with no evidence of right alignment keeps growing to the right
+/// from its left edge. Anchoring it on the wrong edge would move text in documents that are fine.
+#[test]
+fn a_one_row_paragraph_at_the_left_margin_still_grows_to_the_right() {
+    let row = "BT /F1 12 Tf 36 700 Td (Dear reader,) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[0] - 36.0).abs() < 0.01, "{before:?}");
+
+    let mut doc = text_page(row);
+    text::replace_block(&mut doc, 0, 0, "Dear reader, here is a much longer salutation that runs on").unwrap();
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert!((line.rect[0] - before[0]).abs() < 0.5, "left edge {} → {}", before[0], line.rect[0]);
+    assert!(line.rect[2] > before[2] + 1.0, "longer text grows right: {:?} vs {before:?}", line.rect);
+    assert!(line.rect[2] <= 564.0 + 0.5, "and stops at the right margin: {:?}", line.rect);
+}
+
+/// The tolerance that recognises a right-aligned row is a rounding tolerance, not the text size.
+/// A document states its own font size, and one claiming a large size must not be able to widen
+/// that tolerance until every row on the page looks right-aligned (#2582).
+#[test]
+fn an_oversized_font_does_not_make_every_row_look_right_aligned() {
+    // 60pt: "Dear reader," is 336.8 wide, so this row runs from 280 to 616.8 — within 53pt of the
+    // right margin at 564, which a tolerance taken from the font size (60) would swallow.
+    let row = "BT /F1 60 Tf 280 700 Td (Dear reader,) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[0] - 280.0).abs() < 0.01, "{before:?}");
+    assert!((before[2] - 616.8).abs() < 0.1, "{before:?}");
+    assert!((616.8_f64 - 564.0).abs() < 60.0, "the size alone would match the right margin");
+
+    // So it keeps its left edge: every row it wraps to starts at the old left edge, rather than
+    // ending at the old right one.
+    let mut doc = text_page(row);
+    text::replace_block(&mut doc, 0, 0, "Dear reader, and hello").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap to show the difference: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[0] - before[0]).abs() < 1.0, "row left edge {} → {}", before[0], line.rect[0]);
+    }
+}
+
 /// A generated Type 3 font numbers its glyphs from 1, so code 32 is a character, not the space:
 /// justified rows are stretched after each space, never with word spacing.
 #[test]
@@ -9321,6 +9509,51 @@ fn build(objs: &[&str]) -> Document {
 
 fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// Word processors draw italic in a face that has none by leaning the letters through the text
+/// matrix (`1 0 0.2679 1 x y Tm`, 15 degrees) or the CTM, and the font's name says nothing of it.
+/// Reading for export takes such text as italic, whichever way its baseline turns. Text leaning
+/// left or barely, sheared past 45 degrees, or mirrored, stays upright, and editing reads the face
+/// as it is.
+#[test]
+fn reading_takes_letters_the_matrix_leans_as_italic() {
+    let content = [
+        "BT /F1 10 Tf 72 700 Td (Upright) Tj ET",
+        "BT /F1 10 Tf 1 0 0.2679 1 72 640 Tm (Leaning) Tj ET",
+        "q 1 0 0.2126 1 0 0 cm BT /F1 10 Tf 72 580 Td (Sheared) Tj ET Q",
+        "BT /F1 10 Tf 0 1 -1 0.2679 300 300 Tm (Turned) Tj ET",
+        "BT /F1 10 Tf 0 1 -1 0 400 300 Tm (Standing) Tj ET",
+        "BT /F1 10 Tf 1 0 -0.2679 1 72 520 Tm (Back) Tj ET",
+        "BT /F1 10 Tf 1 0 0.05 1 72 460 Tm (Barely) Tj ET",
+        "BT /F1 10 Tf 1 0 1.5 1 72 400 Tm (Flat) Tj ET",
+        "BT /F1 10 Tf -1 0 0.2679 1 300 240 Tm (Mirrored) Tj ET",
+        "BT /F1 10 Tf 1 0 0.2679 -1 72 340 Tm (Flipped) Tj ET",
+    ]
+    .join("\n");
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("", &content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]);
+    let read: Vec<(String, bool)> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| (b.text, b.italic)).collect();
+    for (word, italic) in [
+        ("Upright", false),
+        ("Leaning", true),
+        ("Sheared", true),
+        ("Turned", true),
+        ("Standing", false),
+        ("Back", false),
+        ("Barely", false),
+        ("Flat", false),
+        ("Mirrored", false),
+        ("Flipped", false),
+    ] {
+        assert!(read.contains(&(word.to_string(), italic)), "{word} should read italic: {italic}; {read:?}");
+    }
+    assert!(text::text_blocks(&doc, 0).unwrap().iter().all(|b| !b.italic), "editing reads the upright face it draws with");
 }
 
 /// #314: text and images drawn by (nested) form XObjects are read for export, placed through
@@ -15227,6 +15460,87 @@ fn styled_existing_justification_is_refused_instead_of_silently_left_aligning() 
     assert!(error.to_string().contains("justification"));
     assert_eq!(page_content_bytes(&doc, 0), before);
     assert_eq!(page_content_bytes(&reopen(&doc), 0), before);
+}
+
+/// Two table cells side by side on one baseline, each in its own clipping path, are two
+/// paragraphs: one rewritten at the first cell's `BT` would be clipped away.
+#[test]
+fn text_in_different_clips_is_not_one_block() {
+    let cells = "q 50 700 m 110 700 l 110 740 l 50 740 l h W* n BT /F1 12 Tf 0 0 1 rg 1 0 0 1 70 712 Tm (Note1) Tj ET Q\n\
+                 q 115 700 m 540 700 l 540 740 l 115 740 l h W* n BT /F1 22 Tf 0 g 1 0 0 1 120 712 Tm (Heading FAQ) Tj ET Q";
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    let mut doc = text_page(cells);
+    assert_eq!(texts(&doc), ["Note1", "Heading FAQ"]);
+    // Editing the heading rewrites it in its own cell, where its clip still shows it.
+    text::replace_block(&mut doc, 0, 1, "Changed FAQ").unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(texts(&doc), ["Note1", "Changed FAQ"]);
+    let heading = text::text_blocks(&doc, 0).unwrap()[1].rect;
+    assert!(heading[0] > 115.0 && heading[2] < 540.0, "{heading:?}");
+    // The same two runs under one clip still read as one paragraph.
+    let one = "q 50 700 490 40 re W n BT /F1 12 Tf 1 0 0 1 70 712 Tm (Note1) Tj ET BT /F1 12 Tf 1 0 0 1 110 712 Tm (Heading FAQ) Tj ET Q";
+    assert_eq!(texts(&text_page(one)), ["Note1 Heading FAQ"]);
+}
+
+/// Setting a clip that is already in force changes nothing, so text before and after it, in the
+/// same clip, stays one paragraph (two lines) and one line (two words).
+#[test]
+fn setting_the_same_clip_again_does_not_split_a_paragraph() {
+    let clip = "50 600 400 150 re W n";
+    let cases = [
+        // Nested, two lines.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (First line) Tj ET q {clip} BT /F1 12 Tf 1 0 0 1 72 686 Tm (Second line) Tj ET Q Q"), 1),
+        // Repeated without `q`/`Q`, two lines.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (First line) Tj ET {clip} BT /F1 12 Tf 1 0 0 1 72 686 Tm (Second line) Tj ET Q"), 1),
+        // Nested, two words on one baseline.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET q {clip} BT /F1 12 Tf 1 0 0 1 106 700 Tm (world) Tj ET Q Q"), 1),
+        // Repeated, two words on one baseline.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET {clip} BT /F1 12 Tf 1 0 0 1 106 700 Tm (world) Tj ET Q"), 1),
+    ];
+    for (content, blocks) in cases {
+        let doc = text_page(&content);
+        let found = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+        assert_eq!(found.len(), blocks, "{content}: {found:?}");
+    }
+    let words = text::text_blocks(
+        &text_page(&format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET {clip} BT /F1 12 Tf 1 0 0 1 106 700 Tm (world) Tj ET Q")),
+        0,
+    )
+    .unwrap();
+    assert_eq!(words[0].text, "Hello world");
+}
+
+/// A signature row from a real report: a ":" between two clipped cells is not merged into either
+/// of them, so neither cell loses a letter at the join.
+#[test]
+fn a_mark_between_two_clipped_cells_joins_neither() {
+    let row = "q 92.9 700 66.9 20 re W n BT /F1 10 Tf 1 0 0 1 93 705 Tm (Approved by) Tj ET Q\n\
+               BT /F1 9 Tf 1 0 0 1 157.3 705 Tm (:) Tj ET\n\
+               q 163.4 700 123.5 20 re W n BT /F1 9 Tf 1 0 0 1 163.4 705 Tm (Dr. Smith) Tj ET Q";
+    let texts = text::text_blocks(&text_page(row), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert!(texts.iter().any(|t| t == "Approved by"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Dr. Smith"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == ":"), "{texts:?}");
+}
+
+/// Two clipping paths with the same bounding box can show different halves of a cell: text under
+/// them is never one paragraph. Each even-odd clip cuts one half out of the cell and shows the other,
+/// where its text sits.
+#[test]
+fn clips_with_equal_bounds_but_different_shapes_are_not_one_block() {
+    let halves = "q 50 700 60 40 re 80 700 30 40 re W* n BT /F1 12 Tf 1 0 0 1 52 712 Tm (Left) Tj ET Q\n\
+                  q 50 700 60 40 re 50 700 30 40 re W* n BT /F1 12 Tf 1 0 0 1 82 712 Tm (Right) Tj ET Q";
+    let texts = text::text_blocks(&text_page(halves), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["Left", "Right"]);
+}
+
+/// A curve and line segments through the same points are different clipping paths.
+#[test]
+fn a_curved_clip_and_a_straight_one_through_the_same_points_are_not_one_block() {
+    let cells = "q 50 700 m 80 700 110 700 110 740 c 50 740 l h W n BT /F1 12 Tf 1 0 0 1 52 712 Tm (Left) Tj ET Q\n\
+                 q 50 700 m 80 700 l 110 700 l 110 740 l 50 740 l h W n BT /F1 12 Tf 1 0 0 1 82 712 Tm (Right) Tj ET Q";
+    let texts = text::text_blocks(&text_page(cells), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["Left", "Right"]);
 }
 
 /// Ungroup renames every kind of resource a content stream names, where the page already uses

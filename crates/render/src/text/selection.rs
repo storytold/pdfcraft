@@ -1,7 +1,7 @@
 //! Spatial queries and native glyph geometry for pointer selection.
 
-use super::{PageLayout, PageText, RegionKind, TextGlyph, quad_contains};
-use std::collections::{HashMap, HashSet};
+use super::{PageText, TextGlyph, layout::union, quad_contains};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// A quadrilateral in page view space, winding around its perimeter like a glyph quad.
@@ -19,30 +19,20 @@ pub struct DragHit {
 pub enum Selected {
     /// Reading order from the anchor to the focus, both included.
     Range(Range<usize>),
-    /// The anchor's reading flow only, in pieces: other text is read between them (a margin
+    /// Reading order in pieces, skipping interruptions in the endpoint flows (a margin
     /// note between two of a column's lines).
     Flow(Vec<Range<usize>>),
     /// Visual rows, as a drag across a table's cells takes them ([`PageText::visual_between`]).
     Rows(Vec<usize>),
-    /// Cells in their structure order. Each cell can have several native glyph runs.
-    Table(Vec<SelectedTableRow>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SelectedTableRow {
-    /// Each selected cell's first grid column and its glyph runs.
-    cells: Vec<(usize, Vec<Range<usize>>)>,
-    trailing_fields: usize,
 }
 
 impl Selected {
-    /// Apply the user's footer margin to the original indices, including disjoint table cells.
+    /// Apply the user's footer margin to the original indices, including disjoint runs.
     pub fn retain_above(&mut self, text: &PageText, bottom: f32) {
         let keep = |i: usize| text.glyphs.get(i).is_some_and(|g| g.above(bottom));
         let clip = |parts: &mut Vec<Range<usize>>| {
             let mut kept = Vec::<Range<usize>>::new();
             for run in parts.drain(..) {
-                // Adjacent runs can be separate native lines in the same cell.
                 let start = run.start;
                 for i in run.filter(|&i| keep(i)) {
                     if let Some(last) = kept.last_mut().filter(|r| i != start && r.end == i) {
@@ -62,22 +52,6 @@ impl Selected {
             }
             Self::Flow(parts) => clip(parts),
             Self::Rows(ids) => ids.retain(|&i| keep(i)),
-            Self::Table(rows) => {
-                let has_text = |row: &SelectedTableRow| row.cells.iter().any(|(_, runs)| !runs.is_empty());
-                rows.retain_mut(|row| {
-                    let blank = !has_text(row);
-                    for (i, (_, runs)) in row.cells.iter_mut().rev().enumerate() {
-                        if i == 0 && row.trailing_fields > 0 && runs.iter().cloned().flatten().any(|g| !keep(g)) {
-                            row.trailing_fields = 0;
-                        }
-                        clip(runs);
-                    }
-                    blank || has_text(row)
-                });
-                // Keep structural blanks only between the surviving endpoints.
-                rows.truncate(rows.iter().rposition(has_text).map_or(0, |i| i + 1));
-                rows.drain(..rows.iter().position(has_text).unwrap_or(0));
-            }
         }
     }
 
@@ -87,7 +61,6 @@ impl Selected {
             Self::Range(range) => range.clone().collect(),
             Self::Flow(parts) => parts.iter().cloned().flatten().collect(),
             Self::Rows(glyphs) => glyphs.clone(),
-            Self::Table(rows) => rows.iter().flat_map(|row| row.cells.iter().flat_map(|(_, runs)| runs.iter().cloned().flatten())).collect(),
         }
     }
 
@@ -97,58 +70,25 @@ impl Selected {
             Self::Range(range) => text.selection_quads(range.clone()),
             Self::Flow(parts) => text.selection_quads(parts.iter().cloned().flatten()),
             Self::Rows(glyphs) => text.selection_quads(glyphs.iter().copied()),
-            Self::Table(_) => {
-                let mut glyphs = self.glyphs();
-                glyphs.sort_unstable();
-                text.selection_quads(glyphs)
-            }
         }
     }
 
-    /// The text Copy gives for the selection: rows with their cells tab-separated. A merged cell is followed by an
-    /// empty field for each further column it covers, and a row continuing below a merged cell starts at its column,
-    /// so a pasted table keeps its columns.
+    /// Copy the same glyphs as the highlight in reading or visual row order.
     pub fn text(&self, text: &PageText) -> String {
         match self {
             Self::Range(range) => text.text_of(range.clone()),
             Self::Flow(parts) => text.text_for_glyphs(parts.iter().cloned().flatten(), f32::INFINITY),
             Self::Rows(glyphs) => text.column_text(glyphs),
-            Self::Table(rows) => rows
-                .iter()
-                .map(|row| {
-                    let mut line = String::new();
-                    // All rows of a multi-row paste share the same column origin.
-                    let mut column = if rows.len() == 1 { row.cells.first().map_or(0, |(c, _)| *c) } else { 0 };
-                    for (k, (at, runs)) in row.cells.iter().enumerate() {
-                        let fields = at.saturating_sub(column) + usize::from(k > 0 && *at <= column);
-                        line.extend(std::iter::repeat_n('\t', fields));
-                        line.push_str(&runs.iter().cloned().map(|part| text.text_of(part)).collect::<Vec<_>>().join(" "));
-                        column = *at;
-                    }
-                    line.extend(std::iter::repeat_n('\t', row.trailing_fields));
-                    line
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
         }
     }
 }
 
 /// A page's immutable hit-test index, built with its text layer.
 pub struct SelectionLayout {
-    graph: PageLayout,
+    lines: Vec<Line>,
     glyphs: Vec<usize>,
     tree: Option<Box<Node>>,
     flows: HashMap<usize, Flow>,
-    joined_clusters: Vec<Range<usize>>,
-    cells: Vec<CellRun>,
-}
-
-struct CellRun {
-    glyphs: Range<usize>,
-    table: usize,
-    row: usize,
-    cell: usize,
 }
 
 struct Flow {
@@ -241,25 +181,12 @@ impl Node {
 }
 
 impl SelectionLayout {
-    pub fn preserves_native_tables(&self, text: &PageText, native: &Self, original: &PageText) -> bool {
-        self.graph.preserves_native_tables(text, &native.graph, original)
-    }
-
-    /// Whether a layout model could change how the page `text` of this index reads ([`PageLayout::needs_layout_evidence`]).
-    pub fn needs_layout_evidence(&self, text: &PageText) -> bool {
-        self.graph.needs_layout_evidence(text)
-    }
-
     pub fn new(text: &PageText) -> Self {
-        Self::from_graph(text, text.layout_graph())
-    }
-
-    /// Build a hit index for a page's already reconstructed graph.
-    pub fn from_graph(text: &PageText, graph: PageLayout) -> Self {
+        let lines = flow_lines(text);
         let mut flows: HashMap<usize, Flow> = HashMap::new();
         // Per flow: its lines, and how many of them are a running-text line long.
         let mut long: HashMap<usize, (usize, usize)> = HashMap::new();
-        for line in graph.lines() {
+        for line in &lines {
             let Some(glyph) = text.glyphs.get(line.glyphs.start) else { continue };
             let flow =
                 flows.entry(line.flow).or_insert_with(|| Flow { direction: glyph.direction, rows: Vec::new(), runs: Vec::new(), prose: false });
@@ -277,88 +204,17 @@ impl SelectionLayout {
                 _ => flow.runs.push(line.glyphs.clone()),
             }
         }
-        let tabular: HashSet<usize> = graph
-            .lines()
-            .iter()
-            .filter(|line| matches!(graph.regions().get(line.region).map(|r| r.kind), Some(RegionKind::Table | RegionKind::Contents)))
-            .map(|line| line.flow)
-            .collect();
         for (id, flow) in &mut flows {
             flow.rows.sort_by(|a, b| a.cross.total_cmp(&b.cross));
             let (lines, long) = long.get(id).copied().unwrap_or_default();
-            flow.prose = long >= PROSE_LINES.min(lines) && long > 0 && !tabular.contains(id);
+            // A continuous column keeps its short list entries. Across interruptions,
+            // require most lines to be prose so a few headers interspersed with
+            // short table cells cannot take the whole column out of row selection.
+            flow.prose = long >= PROSE_LINES.min(lines) && (flow.runs.len() == 1 || long > lines - long);
         }
         let mut glyphs: Vec<_> = (0..text.glyphs.len()).filter(|&i| text.glyphs[i].rect.iter().all(|v| v.is_finite())).collect();
         let tree = Node::build(text, &mut glyphs, 0);
-        let mut joined_clusters: Vec<Range<usize>> = Vec::new();
-        for cluster in text.text_clusters().into_iter().map(|cluster| cluster.glyphs).filter(|glyphs| glyphs.len() > 1) {
-            match joined_clusters.last_mut() {
-                Some(previous) if cluster.start < previous.end => previous.end = previous.end.max(cluster.end),
-                _ => joined_clusters.push(cluster),
-            }
-        }
-        let mut cells = Vec::new();
-        for (table, body) in graph.tables().iter().enumerate() {
-            let first = cells.len();
-            for (row, body) in body.rows.iter().enumerate() {
-                for (cell, body) in body.cells.iter().enumerate() {
-                    cells.extend(body.glyphs.iter().cloned().map(|glyphs| CellRun { glyphs, table, row, cell }));
-                }
-            }
-            // Malformed tags may put parts of a grapheme in different cells. Keep
-            // the table region and use its visual rows for selection in that case.
-            if !joined_clusters.is_empty()
-                && cells[first..].iter().any(|run| {
-                    [run.glyphs.start, run.glyphs.end].into_iter().any(|boundary| {
-                        let i = joined_clusters.partition_point(|cluster| cluster.end <= boundary);
-                        joined_clusters.get(i).is_some_and(|cluster| cluster.start < boundary && boundary < cluster.end)
-                    })
-                })
-            {
-                cells.truncate(first);
-            }
-        }
-        cells.sort_unstable_by_key(|run| run.glyphs.start);
-        Self { graph, glyphs, tree, flows, joined_clusters, cells }
-    }
-
-    /// Keep a glyph range's endpoints on whole grapheme clusters.
-    pub fn whole_clusters(&self, range: Range<usize>) -> Range<usize> {
-        if range.is_empty() {
-            return range;
-        }
-        let start = self.cluster_at(range.start).map_or(range.start, |cluster| cluster.start);
-        let end = self.cluster_at(range.end - 1).map_or(range.end, |cluster| cluster.end);
-        start..end
-    }
-
-    fn cluster_at(&self, glyph: usize) -> Option<&Range<usize>> {
-        let next = self.joined_clusters.partition_point(|cluster| cluster.end <= glyph);
-        self.joined_clusters.get(next).filter(|cluster| cluster.contains(&glyph))
-    }
-
-    /// Resolve sorted visual-row glyphs to include every touched grapheme.
-    pub fn whole_cluster_rows(&self, mut glyphs: Vec<usize>) -> Selected {
-        if self.joined_clusters.is_empty() || glyphs.is_empty() {
-            return Selected::Rows(glyphs);
-        }
-        let mut extra = Vec::new();
-        let first = self.joined_clusters.partition_point(|cluster| cluster.end <= glyphs[0]);
-        let last = *glyphs.last().unwrap_or(&glyphs[0]);
-        for cluster in self.joined_clusters[first..].iter().take_while(|cluster| cluster.start <= last) {
-            let at = glyphs.partition_point(|&glyph| glyph < cluster.start);
-            if glyphs.get(at).is_some_and(|glyph| cluster.contains(glyph))
-                && glyphs.get(at..at + cluster.len()).is_none_or(|present| !present.iter().copied().eq(cluster.clone()))
-            {
-                extra.extend(cluster.clone());
-            }
-        }
-        if !extra.is_empty() {
-            glyphs.extend(extra);
-            glyphs.sort_unstable();
-            glyphs.dedup();
-        }
-        Selected::Rows(glyphs)
+        Self { lines, glyphs, tree, flows }
     }
 
     /// Hit actual glyph shapes, even when rotated glyphs' bounding boxes overlap.
@@ -378,15 +234,8 @@ impl SelectionLayout {
     }
 
     pub fn flow_of(&self, glyph: usize) -> Option<usize> {
-        self.graph.flow_of(glyph)
-    }
-
-    pub fn table_line_starts(&self) -> Vec<usize> {
-        self.graph.table_line_starts()
-    }
-
-    pub fn is_table_at(&self, glyph: usize) -> bool {
-        self.graph.is_table_at(glyph)
+        let i = self.lines.partition_point(|line| line.glyphs.end <= glyph);
+        self.lines.get(i).map(|line| line.flow)
     }
 
     /// One horizontal keyboard step can cross a note inserted between two
@@ -408,9 +257,9 @@ impl SelectionLayout {
     }
 
     /// The glyph a press at a view-space point anchors a selection on: the one under it, else
-    /// the nearest one ([`PageText::nearest`]).
-    pub fn press(&self, text: &PageText, at: [f32; 2]) -> Option<usize> {
-        self.inside(text, at).or_else(|| text.nearest(at[0], at[1]))
+    /// the nearest one above the footer margin ([`PageText::nearest_above`]).
+    pub fn press(&self, text: &PageText, at: [f32; 2], bottom: f32) -> Option<usize> {
+        self.inside(text, at).filter(|&i| text.glyphs[i].above(bottom)).or_else(|| text.nearest_above(at[0], at[1], bottom))
     }
 
     /// Where a drag from glyph `anchor` reaches with the pointer at view-space point `at`, and
@@ -424,136 +273,51 @@ impl SelectionLayout {
     /// order would not follow them, as their cells are read column by column.
     pub fn drag(&self, text: &PageText, anchor: usize, at: [f32; 2], active: Option<usize>) -> Option<(DragHit, Selected)> {
         let anchor_flow = self.flow_of(anchor)?;
-        let range = |head: usize| self.whole_clusters(anchor.min(head)..anchor.max(head).saturating_add(1));
-        let anchor_table = self.graph.table_region(anchor);
-        let by_rows = |head: usize| {
-            let head_table = self.graph.table_region(head);
-            if let Some(cells) = self.table_cells(anchor, head) {
-                return cells;
-            }
-            if let Some(region) = anchor_table.filter(|&region| head_table == Some(region)) {
-                return self.whole_cluster_rows(self.table_selection(text, region, anchor, head));
-            }
-            if anchor_table.is_some() || head_table.is_some() {
-                // Incomplete native tables can leave one of their cells outside the
-                // inferred region. A drag along that baseline can still enter the row.
-                let a = &text.glyphs[anchor];
-                let b = &text.glyphs[head];
-                let same_baseline = (center(a)[1] - center(b)[1]).abs() <= 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]);
-                if !same_baseline || anchor_table.is_some() && head_table.is_some() {
-                    return Selected::Range(range(head));
-                }
-            }
-            text.visual_between(anchor, head, Some(at[0])).map_or_else(|| Selected::Range(range(head)), |rows| self.whole_cluster_rows(rows))
-        };
+        let range = |head: usize| anchor.min(head)..anchor.max(head).saturating_add(1);
+        let by_rows = |head: usize| text.visual_between(anchor, head, Some(at[0])).map_or_else(|| Selected::Range(range(head)), Selected::Rows);
         if !self.flows.get(&anchor_flow).is_some_and(|flow| flow.prose) {
-            let glyph = self.press(text, at)?;
+            let glyph = self.press(text, at, f32::INFINITY)?;
             return Some((DragHit { glyph, flow: self.flow_of(glyph)? }, by_rows(glyph)));
         }
         let hit = self.focus(text, at, active.unwrap_or(anchor_flow))?;
-        if hit.flow == anchor_flow {
+        let selected = if self.flows.get(&hit.flow).is_some_and(|flow| flow.prose) {
             let whole = range(hit.glyph);
-            let parts = self.flow_ranges(hit.flow, whole.clone());
-            let selected = if parts.as_slice() == [whole.clone()] { Selected::Range(whole) } else { Selected::Flow(parts) };
-            return Some((hit, selected));
-        }
-        // Across flows, preserve reading order unless the endpoint belongs to the same physical table row.
-        let prose = self.flows.get(&hit.flow).is_some_and(|flow| flow.prose);
-        Some((hit, if prose { Selected::Range(range(hit.glyph)) } else { by_rows(hit.glyph) }))
+            self.interrupted(whole.clone()).unwrap_or(Selected::Range(whole))
+        } else {
+            by_rows(hit.glyph)
+        };
+        Some((hit, selected))
     }
 
-    fn cell_at(&self, glyph: usize) -> Option<&CellRun> {
-        let next = self.cells.partition_point(|run| run.glyphs.end <= glyph);
-        self.cells.get(next).filter(|run| run.glyphs.contains(&glyph))
-    }
-
-    /// Resolve two inclusive endpoints in the same table, including word-snapped drags.
-    pub fn table_cells(&self, anchor: usize, head: usize) -> Option<Selected> {
-        let a = self.cell_at(anchor)?;
-        let b = self.cell_at(head)?;
-        if a.table != b.table {
+    /// Keep a note between two runs of body text out of a drag or keyboard extension.
+    /// Crossing a gutter keeps the tail and head of the endpoint flows, plus everything
+    /// between those flows. When they interleave, use ordinary reading order.
+    pub fn interrupted(&self, range: Range<usize>) -> Option<Selected> {
+        let start = self.flow_of(range.start)?;
+        let end = self.flow_of(range.end.checked_sub(1)?)?;
+        let first = self.flows.get(&start)?;
+        let last = self.flows.get(&end)?;
+        if !first.prose || !last.prose || (first.runs.len() == 1 && last.runs.len() == 1) {
             return None;
         }
-        let (start, end) = if (a.row, a.cell, anchor) <= (b.row, b.cell, head) { (anchor, head) } else { (head, anchor) };
-        let (first, last) = (self.cell_at(start)?, self.cell_at(end)?);
-        let rows = &self.graph.tables()[a.table].rows;
-        let mut selected = Vec::new();
-        let endpoints = self.whole_clusters(start.min(end)..start.max(end) + 1);
-        // An endpoint can be shared by multiple Unicode graphemes painted by one glyph.
-        // The global glyph order need not match the structural order of the cells.
-        let cluster_start = self.cluster_at(start).map_or(start, |cluster| cluster.start);
-        let cluster_end = self.cluster_at(end).map_or(end + 1, |cluster| cluster.end);
-        if first.row == last.row && first.cell == last.cell {
-            let cell = &rows[first.row].cells[first.cell];
-            let runs: Vec<_> = cell
-                .glyphs
-                .iter()
-                .filter_map(|run| {
-                    let span = run.start.max(endpoints.start)..run.end.min(endpoints.end);
-                    (!span.is_empty()).then_some(span)
-                })
-                .collect();
-            let trailing_fields = if runs == cell.glyphs { cell.column_span - 1 } else { 0 };
-            return Some(Selected::Table(vec![SelectedTableRow { cells: vec![(cell.column, runs)], trailing_fields }]));
-        }
-        for (row, body) in rows.iter().enumerate().take(last.row + 1).skip(first.row) {
-            let from = if row == first.row { first.cell } else { 0 };
-            let to = if row == last.row { last.cell + 1 } else { body.cells.len() };
-            let mut cells = Vec::new();
-            for (cell, body) in body.cells.iter().enumerate().take(to).skip(from) {
-                let runs = body
-                    .glyphs
-                    .iter()
-                    .filter_map(|run| {
-                        let mut span = run.clone();
-                        if (row, cell) == (first.row, first.cell) {
-                            span.start = span.start.max(cluster_start);
-                        }
-                        if (row, cell) == (last.row, last.cell) {
-                            span.end = span.end.min(cluster_end);
-                        }
-                        (!span.is_empty()).then_some(span)
-                    })
-                    .collect();
-                cells.push((body.column, runs));
+        let mut parts = Self::flow_ranges(first, range.clone());
+        if start != end {
+            let left = first.runs.last()?.end;
+            let right = last.runs.first()?.start;
+            if left > right {
+                return None;
             }
-            let trailing_fields = if row == last.row {
-                let cell = &body.cells[last.cell];
-                if cells.last().is_some_and(|(_, runs)| *runs == cell.glyphs) { cell.column_span - 1 } else { 0 }
-            } else {
-                self.graph.tables()[a.table].columns.saturating_sub(cells.last().map_or(1, |(column, _)| column + 1))
-            };
-            selected.push(SelectedTableRow { cells, trailing_fields });
+            if left < right {
+                parts.push(left..right);
+            }
+            parts.extend(Self::flow_ranges(last, range.clone()));
         }
-        Some(Selected::Table(selected))
-    }
-
-    fn table_selection(&self, text: &PageText, region: usize, anchor: usize, head: usize) -> Vec<usize> {
-        let range = anchor.min(head)..=anchor.max(head);
-        let (a, b) = (&text.glyphs[anchor], &text.glyphs[head]);
-        if self.graph.row_of(anchor) == self.graph.row_of(head) || a.direction[0] < 0.9 || b.direction[0] < 0.9 {
-            return range.collect();
-        }
-        let [ax, ay] = center(a);
-        let [bx, by] = center(b);
-        let same_row = (ay - by).abs() <= 0.5 * (a.rect[3] - a.rect[1]).min(b.rect[3] - b.rect[1]);
-        let (upper, lower) = if (same_row && ax > bx) || (!same_row && ay > by) { (b, a) } else { (a, b) };
-        let [x0, top, _, top_end] = upper.rect;
-        let [_, bottom_start, x1, bottom] = lower.rect;
-        self.graph
-            .region_lines(region)
-            .iter()
-            .flat_map(|line| line.glyphs.clone())
-            .filter(|&i| {
-                let [x, y] = center(&text.glyphs[i]);
-                (top..=bottom).contains(&y) && (y > top_end || x >= x0) && (y < bottom_start || x <= x1)
-            })
-            .collect()
+        (parts.iter().map(Range::len).sum::<usize>() < range.len()).then_some(Selected::Flow(parts))
     }
 
     /// Resolve within a flow in nearby whitespace. A parallel neighbour takes focus only after
     /// the pointer moves into its glyphs. Once entered, the same rule applies on the way back.
-    pub fn focus(&self, text: &PageText, at: [f32; 2], active: usize) -> Option<DragHit> {
+    fn focus(&self, text: &PageText, at: [f32; 2], active: usize) -> Option<DragHit> {
         let flow = self.flows.get(&active)?;
         let near = Self::near_in_flow(flow, at);
         if let Some(glyph) = self.inside(text, at) {
@@ -603,8 +367,7 @@ impl SelectionLayout {
 
     /// Reading-order glyph ranges in the anchor's flow. Other regions may occur between
     /// these ranges in the PDF, for example margin notes between successive lines.
-    pub fn flow_ranges(&self, flow: usize, range: Range<usize>) -> Vec<Range<usize>> {
-        let Some(flow) = self.flows.get(&flow) else { return vec![range] };
+    fn flow_ranges(flow: &Flow, range: Range<usize>) -> Vec<Range<usize>> {
         let start = flow.runs.partition_point(|piece| piece.end <= range.start);
         flow.runs[start..]
             .iter()
@@ -617,7 +380,7 @@ impl SelectionLayout {
 impl PageText {
     /// Native glyph quads in glyph order, coalescing adjacent glyphs that share their long edges.
     /// A break in geometry or in the selected glyph sequence always starts a separate quad.
-    pub fn selection_quads(&self, selected: impl IntoIterator<Item = usize>) -> Vec<TextQuad> {
+    pub(super) fn selection_quads(&self, selected: impl IntoIterator<Item = usize>) -> Vec<TextQuad> {
         let mut result = Vec::new();
         let mut run: Option<(usize, TextQuad)> = None;
         for i in selected {
@@ -677,4 +440,87 @@ fn extend(span: &mut TextQuad, next: TextQuad) -> bool {
         span[3] = next[3];
     }
     true
+}
+
+struct Line {
+    glyphs: Range<usize>,
+    bounds: [f32; 4],
+    direction: [f32; 2],
+    flow: usize,
+}
+
+// Keep the native line order. Link a continuation past a note only when the
+// intervening text is outside the strip common to the two lines.
+fn flow_lines(text: &PageText) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    for (index, glyph) in text.glyphs.iter().enumerate() {
+        if index == 0 || text.line_of.get(index - 1) != text.line_of.get(index) {
+            lines.push(Line { glyphs: index..index + 1, bounds: glyph.rect, direction: glyph.direction, flow: lines.len() });
+        } else if let Some(line) = lines.last_mut() {
+            line.glyphs.end = index + 1;
+            union(&mut line.bounds, &glyph.rect);
+        }
+    }
+    const NEARBY_LINES: usize = 24;
+    for i in 1..lines.len() {
+        let next = &lines[i];
+        let earlier = &lines[..i];
+        let prev = (i.saturating_sub(NEARBY_LINES)..i).rev().find(|&j| {
+            let previous = &earlier[j];
+            if !continuation(previous, next) {
+                return false;
+            }
+            if j + 1 == i {
+                return true;
+            }
+            let a = frame(previous);
+            let b = frame(next);
+            (a[2] - a[0]).max(b[2] - b[0]) >= PROSE_EMS * (a[3] - a[1]).max(b[3] - b[1])
+                && earlier[j + 1..].iter().all(|other| {
+                    // A flow can only continue from its last line. A shared
+                    // heading must not connect the tops of adjacent columns.
+                    if other.flow == previous.flow {
+                        return false;
+                    }
+                    let parallel = dot(next.direction, other.direction).abs() > 0.9;
+                    let mid = box_center(other.bounds);
+                    let [x, y] = next.direction;
+                    let along = if x.abs() >= y.abs() { mid[0] * x.signum() } else { mid[1] * y.signum() };
+                    !parallel || along < a[0].max(b[0]) || along > a[2].min(b[2])
+                })
+        });
+        if let Some(j) = prev {
+            lines[i].flow = lines[j].flow;
+        }
+    }
+    lines
+}
+
+/// Project a line's bounds on its nearest writing axis and on the next-line axis.
+fn frame(line: &Line) -> [f32; 4] {
+    let [x, y] = line.direction;
+    let [x0, y0, x1, y1] = line.bounds;
+    if x.abs() >= y.abs() {
+        if x >= 0.0 { line.bounds } else { [-x1, -y1, -x0, -y0] }
+    } else if y >= 0.0 {
+        [y0, -x1, y1, -x0]
+    } else {
+        [-y1, x0, -y0, x1]
+    }
+}
+
+/// Same lane, in writing order, allowing a paragraph break.
+fn continuation(previous: &Line, next: &Line) -> bool {
+    let dot = previous.direction[0] * next.direction[0] + previous.direction[1] * next.direction[1];
+    if dot < 0.9 {
+        return false;
+    }
+    let a = frame(previous);
+    let b = frame(next);
+    let h = (a[3] - a[1]).max(b[3] - b[1]).max(0.1);
+    let narrow = (a[2] - a[0]).min(b[2] - b[0]);
+    let overlap = a[2].min(b[2]) - a[0].max(b[0]);
+    let gutter = b[1] - a[3];
+    let aligned = (b[0] - a[0]).abs() <= 2.0 * h || (b[2] - a[2]).abs() <= 2.0 * h;
+    b[1] + b[3] > a[1] + a[3] && (-0.65 * h..5.0 * h).contains(&gutter) && overlap > narrow * 0.35 && aligned
 }

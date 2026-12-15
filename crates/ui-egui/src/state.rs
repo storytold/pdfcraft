@@ -132,14 +132,32 @@ pub struct PageClip {
     pub from: DocId,
     pub name: String,
     pub bytes: std::sync::Arc<Vec<u8>>,
+    pub password: Option<String>,
     pub pages: Vec<usize>,
+    /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
+    /// detect when newer text or image content was copied afterwards.
+    pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
+    /// System-clipboard marker line naming the copied pages (e.g. `"1 page from b.pdf"`), so
+    /// Create ▸ Clipboard treats a page-copy marker on the system clipboard as the page copy
+    /// rather than newer text.
+    pub(crate) clipboard_marker: String,
+    /// Newer text or image copied inside PdfCraft since these pages were copied.
+    pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
+}
+
+impl PageClip {
+    /// Whether `clip` matches the system-clipboard state from when these pages were copied
+    /// (the clipboard as the page copy left it, an empty or unreadable clipboard read, or the
+    /// page-copy marker line).
+    pub(crate) fn matches_system_clip(&self, clip: &Option<crate::create_ui::Clip>) -> bool {
+        clip.is_none() || clip == &self.system_clip_at_copy || matches!(clip, Some(crate::create_ui::Clip::Text(t)) if t == &self.clipboard_marker)
+    }
 }
 
 /// One page of a whole-document copy: its text as read for display, to read, or not to try
 /// (reading it failed before).
 pub(crate) enum CopyPage {
-    /// Cached text and the table line starts to protect in cross-page selections.
-    Read(std::sync::Arc<pdfcraft_render::PageText>, Vec<usize>),
+    Read(std::sync::Arc<pdfcraft_render::PageText>),
     ToRead,
     Skip,
 }
@@ -149,52 +167,33 @@ pub(crate) enum CopyPage {
 /// selection across pages whose pages are not all read yet is one too, limited to its `span`.
 pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
-    sizes: Vec<[f32; 2]>,
     span: Option<crate::canvas::TextSpan>,
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
-    config: pdfcraft_render::RenderConfig,
+    password: Option<std::sync::Arc<str>>,
 }
 
 impl DocumentCopyJob {
-    pub(crate) fn of(v: &DocView, doc: &pdfcraft_engine::Document, config: pdfcraft_render::RenderConfig) -> DocumentCopyJob {
+    pub(crate) fn of(v: &DocView, doc: &pdfcraft_engine::Document) -> DocumentCopyJob {
         let pages = (0..v.page_count())
             .map(|p| match v.session.texts.get(&p) {
-                Some(t) => CopyPage::Read(t.clone(), Vec::new()),
+                Some(t) => CopyPage::Read(t.clone()),
                 None if v.session.text_failed.contains(&p) => CopyPage::Skip,
                 None => CopyPage::ToRead,
             })
             .collect();
         let bottoms = doc.info.pages.iter().map(|p| crate::canvas::selection_bottom(p.height, v.session.selection_footer_percent)).collect();
-        let sizes = doc.info.pages.iter().map(|p| [p.width, p.height]).collect();
-        DocumentCopyJob { pages, sizes, bottoms, span: None, bytes: doc.display.clone(), config }
+        DocumentCopyJob { pages, span: None, bottoms, bytes: doc.bytes.clone(), password: doc.password.as_deref().map(std::sync::Arc::from) }
     }
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
-    /// other page skipped except for the context needed to identify running heads and folios.
-    pub(crate) fn of_selection(
-        v: &DocView,
-        doc: &pdfcraft_engine::Document,
-        config: pdfcraft_render::RenderConfig,
-        mut span: crate::canvas::TextSpan,
-    ) -> DocumentCopyJob {
-        let mut job = DocumentCopyJob::of(v, doc, config);
-        let needed = span.context_pages(job.pages.len());
+    /// other page skipped.
+    pub(crate) fn of_selection(v: &DocView, doc: &pdfcraft_engine::Document, span: crate::canvas::TextSpan) -> DocumentCopyJob {
+        let mut job = DocumentCopyJob::of(v, doc);
         for (page, p) in job.pages.iter_mut().enumerate() {
-            if !needed.contains(&page) {
+            if page < span.start.0 || page > span.end.0 {
                 *p = CopyPage::Skip;
-            } else if (span.start.0..=span.end.0).contains(&page)
-                && let CopyPage::Read(_, tables) = p
-                && let Some(layout) = v.session.selection_layouts.get(&page)
-            {
-                *tables = layout.table_line_starts();
             }
-        }
-        // Store the visible endpoint clusters before leaving the UI's text snapshot.
-        for (is_start, endpoint) in [(true, &mut span.start), (false, &mut span.end)] {
-            let Some(index) = v.session.selection_layouts.get(&endpoint.0) else { continue };
-            let range = index.whole_clusters(endpoint.1..endpoint.1.saturating_add(1));
-            endpoint.1 = if is_start { range.start } else { range.end.saturating_sub(1) };
         }
         job.span = Some(span);
         job
@@ -203,8 +202,7 @@ impl DocumentCopyJob {
     /// The document's text in page order, a page per line run. Each page read here is let go
     /// once its text is taken, so a large document never holds every page's text layer at once.
     /// `None` when `cancel` was set.
-    pub(crate) fn text(mut self, cancel: &craft::host::queue::Cancel) -> Option<String> {
-        use pdfcraft_render::text::{FURNITURE_REACH, furniture, selection::SelectionLayout, without_furniture};
+    pub(crate) fn text(self, cancel: &craft::host::queue::Cancel) -> Option<String> {
         let mut renderer: Option<pdfcraft_render::PageRenderer> = None;
         let mut out = String::new();
         let mut push = |text: String| {
@@ -215,52 +213,39 @@ impl DocumentCopyJob {
                 out.push_str(&text);
             }
         };
+        // The glyphs taken from `page`: all of them, or the part a selection covers.
         let span = self.span;
-        let reach = if span.is_some_and(|s| s.start.0 != s.end.0) { FURNITURE_REACH } else { 0 };
-        let start = span.map_or(0, |s| s.start.0);
-        let end = span.map_or(self.pages.len(), |s| s.end.0.saturating_add(1).min(self.pages.len()));
-        let mut next = start.saturating_sub(reach);
-        let mut window = std::collections::BTreeMap::new();
-        for page in start..end {
+        let part = |page: usize, t: &pdfcraft_render::PageText| {
+            let range = match span {
+                Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
+                None => 0..t.glyphs.len(),
+            };
+            t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
+        };
+        for (page, p) in self.pages.into_iter().enumerate() {
             if cancel.is_cancelled() {
                 return None;
             }
-            window.retain(|&p, _| p >= page.saturating_sub(reach));
-            while next < self.pages.len() && next <= page.saturating_add(reach) {
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                let p = next;
-                next += 1;
-                let (t, graph, tables) = match std::mem::replace(&mut self.pages[p], CopyPage::Skip) {
-                    CopyPage::Read(text, tables) => (text, None, tables),
-                    CopyPage::Skip => continue,
-                    CopyPage::ToRead => {
-                        let r = renderer.get_or_insert_with(|| pdfcraft_render::PageRenderer::new(self.bytes.clone(), self.config.clone()));
-                        let Ok((t, graph)) = r.selection_page(p, None) else { continue };
-                        let tables = if reach != 0 && (start..end).contains(&p) { graph.table_line_starts() } else { Vec::new() };
-                        (std::sync::Arc::new(t), Some(graph), tables)
+            match p {
+                CopyPage::Read(t) => push(part(page, &t)),
+                CopyPage::ToRead => {
+                    let r = renderer.get_or_insert_with(|| {
+                        let config = pdfcraft_render::RenderConfig { password: self.password.clone(), ..Default::default() };
+                        pdfcraft_render::PageRenderer::new(self.bytes.clone(), config)
+                    });
+                    let req = pdfcraft_render::RenderRequest {
+                        page,
+                        kind: pdfcraft_render::RequestKind::Text,
+                        tile: None,
+                        scale: 1.0,
+                        tag: 0,
+                        preview: false,
+                    };
+                    if let Some(t) = r.render(req).text {
+                        push(part(page, &t));
                     }
-                };
-                let mut range = span.map_or_else(|| Some(0..t.glyphs.len()), |s| s.on(p, t.glyphs.len())).unwrap_or(0..0);
-                if range.len() != t.glyphs.len()
-                    && let Some(graph) = graph
-                {
-                    range = SelectionLayout::from_graph(&t, graph).whole_clusters(range);
                 }
-                window.insert(p, (t, range, tables));
-            }
-            let Some((text, range, tables)) = window.get(&page) else { continue };
-            if let Some(s) = span.filter(|_| reach != 0) {
-                let neighbors: Vec<_> = window.iter().filter(|&(&p, _)| p != page).map(|(&p, (t, ..))| (p, &**t, self.sizes[p])).collect();
-                let mut excluded = furniture(page, text, self.sizes[page], &neighbors);
-                excluded.retain(|line| tables.binary_search(&line.start).is_err());
-                let kept: Vec<_> = [s.start, s.end].into_iter().filter(|&(p, _)| p == page).map(|(_, g)| g).collect();
-                for part in without_furniture(range.clone(), &excluded, &kept) {
-                    push(text.text_above(part, self.bottoms[page]));
-                }
-            } else {
-                push(text.text_above(range.clone(), self.bottoms[page]));
+                CopyPage::Skip => {}
             }
         }
         Some(out)
@@ -391,52 +376,4 @@ pub enum OpenOutcome {
     /// The file could not be read or opened; the user was told this text, which the control
     /// reply carries too.
     Failed(String),
-}
-
-#[cfg(test)]
-mod copy_tests {
-    use super::{CopyPage, DocumentCopyJob};
-    use crate::canvas::TextSpan;
-    use craft::host::queue::Cancel;
-    use std::sync::Arc;
-
-    #[test]
-    fn a_background_copy_of_an_unread_middle_page_keeps_its_heading_and_skips_its_folio() {
-        let page = |content| {
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 6 0 R >> /Properties << /L1 10 0 R >> >> /Contents {content} 0 R >>"
-            )
-        };
-        let content = |n| format!("BT /F1 12 Tf 20 370 Td (Chapter {n}) Tj 0 -130 Td (Body {n}) Tj 0 -215 Td (Page {n}) Tj ET");
-        let bytes = Arc::new(
-            pdfcraft_testkit::Pdf::new()
-                .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [10 0 R] /D << /Order [10 0 R] >> >> >>")
-                .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>")
-                .obj(page(7))
-                .obj(page(8))
-                .obj(page(9))
-                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-                .stream("", content(1))
-                .stream("", format!("{} /OC /L1 BDC BT /F1 12 Tf 20 160 Td (Hidden layer) Tj ET EMC", content(2)))
-                .stream("", content(3))
-                .obj("<< /Type /OCG /Name (Optional text) >>")
-                .build(),
-        );
-        let config = pdfcraft_render::RenderConfig { layers: Arc::new(vec![(10, 0, false)]), ..Default::default() };
-        let mut control = pdfcraft_render::PageRenderer::new(bytes.clone(), Default::default());
-        assert!(!control.selection_page(1, None).unwrap().0.find("Hidden layer").is_empty());
-        let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), config.clone());
-        let first = Arc::new(renderer.selection_page(0, None).unwrap().0);
-        let last = Arc::new(renderer.selection_page(2, None).unwrap().0);
-        let span = TextSpan { start: (0, first.find("Body 1")[0].start), end: (2, last.find("Body 3")[0].end - 1) };
-        let job = DocumentCopyJob {
-            pages: vec![CopyPage::Read(first, Vec::new()), CopyPage::ToRead, CopyPage::Read(last, Vec::new())],
-            sizes: vec![[300., 400.]; 3],
-            bottoms: vec![f32::INFINITY; 3],
-            span: Some(span),
-            bytes,
-            config,
-        };
-        assert_eq!(job.text(&Cancel::new()).as_deref(), Some("Body 1\nChapter 2\nBody 2\nChapter 3\nBody 3"));
-    }
 }

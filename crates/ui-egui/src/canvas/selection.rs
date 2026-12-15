@@ -9,7 +9,6 @@ use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Pro
 use craft::ui::primitives::{Draw, PaintShape};
 use craft::ui::style::{ComponentStyle, Metrics, StyleColor, StyleCx};
 use pdfcraft_render::text::selection::{Selected, SelectionLayout, TextQuad};
-use pdfcraft_render::text::{FURNITURE_REACH, furniture, without_furniture};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -27,10 +26,6 @@ pub(crate) struct AppText<'a> {
     rotation: i32,
     /// The page's size in view space.
     size: (f64, f64),
-    /// The pages read so far up to [`FURNITURE_REACH`] either side, with their sizes: what tells this page's furniture.
-    neighbors: Vec<(usize, &'a PageText, [f32; 2])>,
-    /// The page furniture a selection across pages leaves out, found at most once per pass.
-    furniture: std::cell::OnceCell<Vec<Range<usize>>>,
     bottom: f32,
 }
 
@@ -45,8 +40,6 @@ impl<'a> AppText<'a> {
         Self {
             text,
             layout: None,
-            neighbors: Vec::new(),
-            furniture: std::cell::OnceCell::new(),
             bottom: selection_bottom(size.1, footer_percent),
             rotation: rotation.rem_euclid(360),
             size: (f64::from(size.0), f64::from(size.1)),
@@ -106,39 +99,9 @@ impl<'a> AppText<'a> {
             _ => None,
         };
         if let Some(rows) = rows {
-            return Some(match self.layout {
-                Some(layout) => layout.whole_cluster_rows(rows),
-                None => Selected::Rows(rows),
-            });
+            return Some(Selected::Rows(rows));
         }
-        let range = self.whole_clusters(selection.glyphs_on(page, self)?);
-        // Across pages, the text carried on from page to page is read without the running heads, folios and notices of
-        // the pages it passes; a furniture line the selection starts or ends on stays.
-        if let FwSpan::Run { anchor, head, head_page, .. } = selection.span
-            && head_page != selection.page
-        {
-            let kept: Vec<usize> = [(selection.page, anchor), (head_page, head)].into_iter().filter(|&(p, _)| p == page).map(|(_, g)| g).collect();
-            let size = [self.size.0 as f32, self.size.1 as f32];
-            let furniture = self.furniture.get_or_init(|| {
-                let mut lines = furniture(page, self.text, size, &self.neighbors);
-                if let Some(layout) = self.layout {
-                    lines.retain(|line| !layout.is_table_at(line.start));
-                }
-                lines
-            });
-            let pieces = without_furniture(range.clone(), furniture, &kept);
-            if pieces.len() != 1 || pieces.first() != Some(&range) {
-                return Some(Selected::Flow(pieces));
-            }
-        }
-        Some(Selected::Range(range))
-    }
-
-    fn whole_clusters(&self, range: Range<usize>) -> Range<usize> {
-        match self.layout {
-            Some(layout) => layout.whole_clusters(range),
-            None => range,
-        }
+        Some(Selected::Range(selection.glyphs_on(page, self)?))
     }
 
     /// Keep a single character step in the same paragraph across a margin note.
@@ -155,21 +118,11 @@ impl<'a> AppText<'a> {
     /// Word drags and Shift+Arrow supply exact glyph endpoints. Resolve them
     /// directly so a nearby glyph cannot replace either endpoint.
     pub(crate) fn adjusted(&self, selection: TextSelection) -> Option<Selected> {
-        let FwSpan::Run { anchor, head, head_page, .. } = selection.span else { return None };
+        let FwSpan::Run { head_page, .. } = selection.span else { return None };
         if selection.page != head_page {
             return None;
         }
-        let layout = self.layout?;
-        if let Some(cells) = layout.table_cells(anchor, head) {
-            return Some(cells);
-        }
-        let flow = layout.flow_of(anchor)?;
-        if layout.flow_of(head)? != flow {
-            return None;
-        }
-        let range = self.whole_clusters(selection.glyphs_on(selection.page, self)?);
-        let parts = layout.flow_ranges(flow, range);
-        (parts.len() > 1).then_some(Selected::Flow(parts))
+        self.layout?.interrupted(selection.glyphs_on(selection.page, self)?)
     }
 
     /// The focus, reading flow and resolved glyphs of a same-page drag.
@@ -194,10 +147,10 @@ impl PageTextSource for AppText<'_> {
 
     fn glyph_at(&self, p: Point) -> Option<usize> {
         let (x, y) = self.to_view(p);
-        self.layout
-            .and_then(|layout| layout.inside(self.text, [x, y]))
-            .filter(|&i| self.text.glyphs[i].above(self.bottom))
-            .or_else(|| self.text.nearest_above(x, y, self.bottom))
+        match self.layout {
+            Some(layout) => layout.press(self.text, [x, y], self.bottom),
+            None => self.text.nearest_above(x, y, self.bottom),
+        }
     }
 
     fn glyph_box_at(&self, p: Point) -> Option<usize> {
@@ -209,7 +162,7 @@ impl PageTextSource for AppText<'_> {
     }
 
     fn line_rects(&self, glyphs: Range<usize>) -> Vec<kurbo::Rect> {
-        self.text.line_rects_above(self.whole_clusters(glyphs), self.bottom).into_iter().map(|r| self.shown_rect(r)).collect()
+        self.text.line_rects_above(glyphs, self.bottom).into_iter().map(|r| self.shown_rect(r)).collect()
     }
 
     fn glyphs_in(&self, rect: kurbo::Rect) -> Vec<usize> {
@@ -218,8 +171,7 @@ impl PageTextSource for AppText<'_> {
 
     fn word_at(&self, glyph: usize) -> Option<Range<usize>> {
         let (first, last) = self.text.word_at(glyph)?;
-        let range = first..last.saturating_add(1);
-        Some(self.whole_clusters(range))
+        Some(first..last.saturating_add(1))
     }
 
     fn line_at(&self, glyph: usize) -> Option<Range<usize>> {
@@ -266,12 +218,6 @@ impl<'a> DocTexts<'a> {
         let rotation = rotation.into();
         let size = |page: usize| sizes.get(page).copied().unwrap_or_default();
         let mut pages: HashMap<usize, AppText<'a>> = texts.iter().map(|(&p, t)| (p, AppText::new(t, rotation, size(p), footer_percent))).collect();
-        for (&p, layer) in &mut pages {
-            layer.neighbors = (p.saturating_sub(FURNITURE_REACH)..=p.saturating_add(FURNITURE_REACH))
-                .filter(|&q| q != p)
-                .filter_map(|q| texts.get(&q).map(|t| (q, &**t, [size(q).0, size(q).1])))
-                .collect();
-        }
         for &p in failed {
             pages.entry(p).or_insert_with(|| AppText::new(&NO_TEXT, rotation, size(p), footer_percent));
         }
@@ -334,8 +280,15 @@ impl PointerSelection {
             );
             draw.clipped(band, |draw| {
                 for quad in self.quads_on(selection, placed.page, app) {
-                    let screen = quad.map(|[x, y]| placed.to_screen(app.to_shown(x, y)));
-                    draw.fill(&PaintShape::Polygon(screen.to_vec()), fill);
+                    let [a, b, c, d] = quad.map(|[x, y]| placed.to_screen(app.to_shown(x, y)));
+                    // Use the same rectangle primitive as Select All for horizontal text.
+                    // Keep the actual corners for rotated or skewed glyphs.
+                    let shape = if b == egui::pos2(c.x, a.y) && d == egui::pos2(a.x, c.y) {
+                        PaintShape::Rect(egui::Rect::from_two_pos(a, c), egui::CornerRadius::ZERO)
+                    } else {
+                        PaintShape::Polygon(vec![a, b, c, d])
+                    };
+                    draw.fill(&shape, fill);
                 }
             });
         }
@@ -449,7 +402,7 @@ pub(crate) enum ToolMarks {
 
 /// Reading-order text from glyph `start.1` on page `start.0` to glyph `end.1` on page `end.0`,
 /// both included, `start` first: what a reading-order selection covers, which a copy reads off
-/// the UI thread too ([`crate::state::DocumentCopyJob::of_selection`]).
+/// the UI thread too ([`crate::DocumentCopyJob::of_selection`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextSpan {
     pub(crate) start: (usize, usize),
@@ -457,21 +410,15 @@ pub(crate) struct TextSpan {
 }
 
 impl TextSpan {
-    /// Include facing-page evidence even when the selection starts or ends mid-document.
-    pub(crate) fn context_pages(self, count: usize) -> Range<usize> {
-        let reach = if self.start.0 == self.end.0 { 0 } else { FURNITURE_REACH };
-        self.start.0.saturating_sub(reach)..self.end.0.saturating_add(reach + 1).min(count)
-    }
-
     /// The glyphs covered on `page`, which has `len` glyphs: the rest of the first page, every
     /// page between whole, the last page up to its end glyph. `None` off its pages.
     pub(crate) fn on(&self, page: usize, len: usize) -> Option<Range<usize>> {
         if page < self.start.0 || page > self.end.0 {
             return None;
         }
-        let from = if page == self.start.0 { self.start.1.min(len) } else { 0 };
-        let to = if page == self.end.0 { self.end.1.saturating_add(1).min(len) } else { len };
-        (from < to).then_some(from..to)
+        let from = if page == self.start.0 { self.start.1 } else { 0 };
+        let to = if page == self.end.0 { self.end.1.saturating_add(1) } else { len };
+        Some(from..to.max(from))
     }
 }
 
@@ -509,20 +456,15 @@ impl PageSession {
         DocTexts::new(&self.texts, &self.text_failed, rotation, sizes, self.selection_footer_percent).with_layouts(&self.selection_layouts)
     }
 
-    /// Find may paint text even inside the selection exclusion margin.
-    pub(super) fn find_texts(&self, rotation: u16, sizes: &[(f32, f32)]) -> DocTexts<'_> {
-        DocTexts::new(&self.texts, &self.text_failed, rotation, sizes, 0).with_layouts(&self.selection_layouts)
-    }
-
     /// The text selection as markup quadrilaterals in user space, one entry per page with
     /// selected text: (page, quads). Empty when there is nothing to mark yet.
     pub(crate) fn selection_quads(&self, info: &DocInfo, rotation: u16) -> Vec<(usize, Vec<[f64; 8]>)> {
         let Some(s) = self.text.selection else { return Vec::new() };
-        if self.selection_unread(info.pages.len()) {
-            return Vec::new();
-        }
         let sizes = page_sizes(info);
         let texts = self.doc_texts(rotation, &sizes);
+        if !s.unread_pages(&texts).is_empty() {
+            return Vec::new();
+        }
         s.pages()
             .filter_map(|p| {
                 let page = info.pages.get(p)?;
@@ -551,14 +493,9 @@ impl PageSession {
         self.marks_waiting = None;
     }
 
-    /// The selection and the facing pages needed to classify its running heads and folios.
-    pub(super) fn selection_pages(&self, count: usize) -> Range<usize> {
-        let Some(s) = self.text.selection else { return 0..0 };
-        reading_span(&s).map_or_else(|| s.page..s.page.saturating_add(1), |span| span.context_pages(count))
-    }
-
-    fn selection_unread(&self, count: usize) -> bool {
-        self.selection_pages(count).any(|p| !self.texts.contains_key(&p) && !self.text_failed.contains(&p))
+    /// Whether a page the selection covers is still to be read, so a selection is never copied or marked short.
+    fn selection_unread(&self, geo: PageGeometry<'_>) -> bool {
+        self.text.selection.is_some_and(|s| !s.unread_pages(&self.doc_texts(geo.rotation, geo.sizes)).is_empty())
     }
 
     /// Whether the selection covers a page whose text could not be read ([`DocView::selection_has_unreadable_page`]).
@@ -582,37 +519,28 @@ impl PageSession {
             return ToolMarks::None;
         };
         if finished {
-            self.marks_waiting = Some((tool, sel, page));
+            self.marks_waiting = Some((tool, sel));
         }
-        let Some((pending, selection, pressed)) = self.marks_waiting else { return ToolMarks::None };
-        if pending != tool || selection != sel {
+        if !self.marks_waiting.as_ref().is_some_and(|(t, s)| *t == tool && *s == sel) {
             // The selection or the tool changed: the wait is over, so a drag passing back through
             // the selection it was for doesn't mark it before it is released.
             self.marks_waiting = None;
-            return ToolMarks::None;
-        }
-        if tool == QuickTool::Redact && !finished && self.mark_gesture != Default::default() {
             return ToolMarks::None;
         }
         if whole && self.selection_has_unreadable_page() {
             self.marks_waiting = None;
             return ToolMarks::Unreadable;
         }
-        let marks = self.selection_quads(info, geo.rotation);
-        if marks.is_empty() {
-            if !self.selection_unread(info.pages.len()) {
-                self.marks_waiting = None;
-            }
+        if self.selection_unread(geo) {
             return ToolMarks::None;
         }
-        let redact = tool == QuickTool::Redact;
-        let required = if redact { pressed } else { page };
-        if required.is_some_and(|page| !marks.iter().any(|(p, _)| *p == page)) {
-            // Markup is offered once per visible page. A redaction, in contrast, must
-            // include its original press page even after waiting for another layer.
-            if redact {
-                self.marks_waiting = None;
-            }
+        let marks = self.selection_quads(info, geo.rotation);
+        if marks.is_empty() {
+            // Every page is read and nothing is selected: nothing to wait for.
+            self.marks_waiting = None;
+            return ToolMarks::None;
+        }
+        if page.is_some_and(|page| !marks.iter().any(|(p, _)| *p == page)) {
             return ToolMarks::None;
         }
         self.marks_waiting = None;
@@ -633,11 +561,16 @@ impl DocView {
         self.session.doc_texts(self.view.rotation, &self.page_sizes)
     }
 
-    /// A selection missing text or facing-page context. Copy reads it off the UI
-    /// thread ([`crate::state::DocumentCopyJob::of_selection`]) rather than copying short or nothing.
+    /// Whether a page the selection covers is still to be read, so a selection is never copied or marked short.
+    fn selection_unread(&self) -> bool {
+        self.session.selection_unread(self.geometry())
+    }
+
+    /// A reading-order selection whose pages are not all read yet: Copy reads them off the UI
+    /// thread ([`crate::DocumentCopyJob::of_selection`]) rather than copying short or nothing.
     pub(crate) fn selection_waits_for_text(&self) -> Option<TextSpan> {
-        let span = reading_span(&self.session.text.selection?)?;
-        self.session.selection_unread(self.page_count()).then_some(span)
+        let s = self.session.text.selection.filter(|_| self.selection_unread())?;
+        reading_span(&s)
     }
 
     /// What a marking tool (a markup tool, Redact) marks for the text selection a drag, a
@@ -701,9 +634,6 @@ impl DocView {
         if self.session.all_text {
             return Some(self.whole_text(&HashMap::new())).filter(|x| !x.is_empty());
         }
-        if self.session.selection_unread(self.page_count()) {
-            return None;
-        }
         self.session.pointer_selection.text(&self.session.text.selection?, &self.doc_texts()).filter(|x| !x.is_empty())
     }
 
@@ -721,7 +651,7 @@ impl DocView {
         let texts = self.doc_texts();
         let pieces = self.session.pointer_selection.resolved_on(&s, s.page, texts.app(s.page)?)?;
         match pieces.as_ref() {
-            Selected::Rows(_) | Selected::Table(_) => None,
+            Selected::Rows(_) => None,
             pieces => Some((s.page, t.clone(), pieces.glyphs())),
         }
     }
@@ -853,7 +783,7 @@ pub(super) fn selection_bar(
         session.actions_dismissed = None;
         return false;
     };
-    if session.actions_dismissed == Some(selection) || session.selection_unread(info.pages.len()) {
+    if session.actions_dismissed == Some(selection) {
         return false;
     }
     let sizes = page_sizes(info);
@@ -942,36 +872,6 @@ pub(super) fn selection_bar(
 mod tests {
     use super::*;
 
-    /// A page of lines `(text, y)` at the left margin, one 6-point glyph per character on a 10-point em.
-    fn lines(rows: &[(&str, f32)]) -> PageText {
-        let mut text = PageText::default();
-        for (n, (line, y)) in rows.iter().enumerate() {
-            for (k, c) in line.chars().enumerate() {
-                let x = 60.0 + 6.0 * k as f32;
-                let rect = [x, *y, x + 6.0, y + 10.0];
-                let quad = [[x, y + 10.0], [x + 6.0, y + 10.0], [x + 6.0, *y], [x, *y]];
-                text.glyphs.push(pdfcraft_render::TextGlyph { text: c.to_string(), rect, quad, direction: [1.0, 0.0] });
-                text.line_of.push(n as u32);
-                text.space_before.push(false);
-            }
-        }
-        text
-    }
-
-    /// A selection across pages reads the text carried on from one page to the next without the running head and folio
-    /// of the pages it passes; a selection on one page keeps them.
-    #[test]
-    fn a_selection_across_pages_leaves_out_their_furniture() {
-        let page = |body: &str, folio: &str| Arc::new(lines(&[("RUNNING HEAD", 30.0), (body, 300.0), (folio, 750.0)]));
-        let texts = HashMap::from([(0, page("First page", "1 MAGAZINE")), (1, page("Second page", "2 MAGAZINE")), (2, page("Third", "3 MAGAZINE"))]);
-        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &[(600.0, 800.0); 3], 0);
-        let body = "RUNNING HEAD".len();
-        let across = TextSelection::new(0, FwSpan::run(body, 1, body + "Second page".len() - 1));
-        assert_eq!(PointerSelection::default().text(&across, &doc).as_deref(), Some("First page\nSecond page"));
-        let within = TextSelection::new(0, FwSpan::run(0, 0, texts[&0].glyphs.len() - 1));
-        assert_eq!(PointerSelection::default().text(&within, &doc).as_deref(), Some("RUNNING HEAD\nFirst page\n1 MAGAZINE"));
-    }
-
     #[test]
     fn footer_margin_keeps_rotated_hits_and_selection_rectangles_with_the_body() {
         let glyph = |word: &str, y: f32| pdfcraft_render::TextGlyph {
@@ -990,12 +890,42 @@ mod tests {
         let footer = layer.to_shown(15., 97.);
         assert_eq!(layer.glyph_box_at(footer), None);
         assert_eq!(layer.glyph_at(footer), Some(2));
-        assert_eq!(layer.focus(footer, 0, None).unwrap().0, 2);
         let page = layer.shown_rect([0., 0., 200., 100.]);
         assert_eq!(layer.glyphs_in(page), [0, 2]);
         assert_eq!(layer.line_rects(0..3), [layer.shown_rect(text.glyphs[0].rect), layer.shown_rect(text.glyphs[2].rect)]);
         assert_eq!(layer.text_of(0..3), "First\nLast");
         assert_eq!(AppText::new(&text, 90, (200., 200.), 10).text_of(0..3), text.text_of(0..3));
+    }
+
+    /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.
+    #[test]
+    fn selected_text_is_none_while_a_covered_page_is_unread() {
+        let mut texts = HashMap::new();
+        texts.insert(0, Arc::new(PageText { glyphs: Vec::new(), line_of: Vec::new(), space_before: Vec::new(), truncated: false }));
+        let sizes = [(300.0, 200.0); 2];
+        let selection = TextSelection::new(0, FwSpan::run(0, 1, 0));
+        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes, 0);
+        assert_eq!(selection.unread_pages(&doc), vec![1]);
+        assert_eq!(selection.text(&doc), None);
+        let failed = HashSet::from([1]);
+        let doc = DocTexts::new(&texts, &failed, 0, &sizes, 0);
+        assert!(selection.unread_pages(&doc).is_empty(), "a page that failed is not waited for");
+    }
+
+    /// A page of lines `(text, y)` at the left margin, one 6-point glyph per character on a 10-point em.
+    fn lines(rows: &[(&str, f32)]) -> PageText {
+        let mut text = PageText::default();
+        for (n, (line, y)) in rows.iter().enumerate() {
+            for (k, c) in line.chars().enumerate() {
+                let x = 60.0 + 6.0 * k as f32;
+                let rect = [x, *y, x + 6.0, y + 10.0];
+                let quad = [[x, y + 10.0], [x + 6.0, y + 10.0], [x + 6.0, *y], [x, *y]];
+                text.glyphs.push(pdfcraft_render::TextGlyph { text: c.to_string(), rect, quad, direction: [1.0, 0.0] });
+                text.line_of.push(n as u32);
+                text.space_before.push(false);
+            }
+        }
+        text
     }
 
     #[test]
@@ -1140,23 +1070,6 @@ mod tests {
     }
 
     #[test]
-    fn find_paints_a_whole_cluster_and_keeps_the_exact_match_range() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
-        let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
-        app.open_bytes(&egui::Context::default(), "find.pdf", None, bytes.as_ref().clone()).unwrap();
-        let session = &mut app.views.last_mut().unwrap().session;
-        let t = Arc::new(lines(&[("e\u{301}x", 380.)]));
-        session.selection_footer_percent = 10;
-        session.selection_layouts.insert(0, SelectionLayout::new(&t));
-        session.texts.insert(0, t.clone());
-        let marks = session.find_texts(0, &[(300., 400.)]);
-        let page = marks.app(0).unwrap();
-        let matched = t.find("e")[0].clone();
-        assert_eq!(matched, 0..1);
-        assert_eq!(page.line_rects(matched), [page.shown_rect([60., 380., 72., 390.])]);
-    }
-
-    #[test]
     fn failed_select_all_keeps_the_drag_on_the_previous_page() {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
@@ -1171,136 +1084,5 @@ mod tests {
         let before = v.selected_text().unwrap();
         assert!(!v.select_all());
         assert_eq!(v.selected_text(), Some(before));
-    }
-
-    #[test]
-    fn repeating_table_headers_are_content_in_both_copy_paths() {
-        use crate::state::DocumentCopyJob;
-        use craft::host::queue::Cancel;
-        let mut app = crate::PdfCraftApp::for_unit_tests();
-        let bytes = app.session.create_blank(300., 400., 3).unwrap();
-        app.open_bytes(&egui::Context::default(), "table.pdf", None, bytes.as_ref().clone()).unwrap();
-        let v = &mut app.views[0];
-        let doc = app.session.get(v.id).unwrap();
-        let mut text = lines(&[("HEAD", 4.), ("ABC", 24.), ("123", 38.), ("456", 52.), ("Body", 100.)]);
-        for row in text.glyphs[4..13].chunks_mut(3) {
-            for (i, glyph) in row.iter_mut().enumerate() {
-                let dx = 40. * i as f32;
-                glyph.rect[0] += dx;
-                glyph.rect[2] += dx;
-                for p in &mut glyph.quad {
-                    p[0] += dx;
-                }
-            }
-        }
-        let text = Arc::new(text);
-        for p in 0..2 {
-            v.session.selection_layouts.insert(p, SelectionLayout::new(&text));
-            v.session.texts.insert(p, text.clone());
-        }
-        assert!(v.session.selection_layouts[&1].is_table_at(4));
-        v.session.text.selection = Some(TextSelection::new(0, FwSpan::run(13, 1, 16)));
-        let span = v.selection_waits_for_text().unwrap();
-        let deferred = DocumentCopyJob::of_selection(v, doc, Default::default(), span).text(&Cancel::new());
-        v.session.texts.insert(2, Arc::new(PageText::default()));
-        let expected = Some("Body\nABC\n123\n456\nBody");
-        assert_eq!((v.selected_text().as_deref(), deferred.as_deref()), (expected, expected));
-    }
-
-    #[test]
-    fn copying_across_facing_pages_is_independent_of_cached_neighbors() {
-        use crate::{PdfCraftApp, state::DocumentCopyJob};
-        use craft::host::queue::Cancel;
-        let mut pdf =
-            pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>");
-        for content in 8..12 {
-            pdf = pdf.obj(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources << /Font << /F1 7 0 R >> >> /Contents {content} 0 R >>"
-            ));
-        }
-        pdf = pdf.obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-        for (i, footer) in ["7 JOURNAL", "OTHER", "9 JOURNAL", "OTHER"].iter().enumerate() {
-            pdf = pdf.stream("", format!("BT /F1 12 Tf 20 240 Td (Body {i}) Tj 0 -215 Td ({footer}) Tj ET"));
-        }
-        let mut app = PdfCraftApp::for_unit_tests();
-        app.open_bytes(&egui::Context::default(), "facing.pdf", None, pdf.build()).unwrap();
-        let v = app.views.last_mut().unwrap();
-        let doc = app.session.get(v.id).unwrap();
-        let mut renderer = pdfcraft_render::PageRenderer::new(doc.display.clone(), Default::default());
-        let mut read = |p| Arc::new(renderer.selection_page(p, None).unwrap().0);
-        v.session.texts = HashMap::from([(1, read(1)), (2, read(2)), (3, read(3))]);
-        v.session.text.selection = Some(TextSelection::new(2, FwSpan::run(0, 3, 5)));
-        let span = v.selection_waits_for_text().unwrap();
-        let cold = DocumentCopyJob::of_selection(v, doc, Default::default(), span).text(&Cancel::new());
-        assert_eq!(v.tool_marks(QuickTool::Redact, true, Some(2), true, &doc.info), ToolMarks::None);
-        assert!(v.session.selection_quads(&doc.info, 0).is_empty());
-        assert_eq!(v.selected_text(), None);
-        assert_eq!(super::super::text_demand(v, 2..4, false).1, [0, 1, 2, 3]);
-        v.session.texts.insert(0, read(0));
-        v.session.mark_gesture = crate::tools::redact_ui::tool::AreaMarkGesture::Box;
-        assert_eq!(v.tool_marks(QuickTool::Redact, false, None, true, &doc.info), ToolMarks::None);
-        v.session.mark_gesture = Default::default();
-        let ToolMarks::Marks(marks, head) = v.tool_marks(QuickTool::Redact, false, None, true, &doc.info) else {
-            panic!("waiting redaction was lost")
-        };
-        assert_eq!(head, 3);
-        assert_eq!(marks.len(), 2);
-        assert!(marks.iter().all(|(_, quads)| quads.len() == 1), "only body lines should be marked: {marks:?}");
-        assert_eq!(v.tool_marks(QuickTool::Redact, false, None, true, &doc.info), ToolMarks::None);
-        assert_eq!(v.session.selection_quads(&doc.info, 0), marks);
-        assert!(v.selection_waits_for_text().is_none());
-        assert_eq!(cold.as_deref(), Some("Body 2\nBody 3"));
-        assert_eq!(cold, v.selected_text());
-        v.session.text.selection = Some(TextSelection::new(3, FwSpan::run(5, 2, 0)));
-        assert_eq!(v.session.selection_quads(&doc.info, 0), marks);
-        v.session.texts.remove(&0);
-        let tool = QuickTool::Comment(comments::CommentTool::Highlight);
-        assert_eq!(v.tool_marks(tool, true, None, false, &doc.info), ToolMarks::None);
-        v.session.texts.insert(0, read(0));
-        assert_eq!(v.tool_marks(tool, false, None, false, &doc.info), ToolMarks::Marks(marks, 2));
-
-        // A web copy with both visible pages ready but a facing page still unread.
-        use craft::host::{
-            ManualJobs, Wake,
-            queue::{JobQueue, QueueOptions},
-        };
-        v.session.texts.remove(&0);
-        let options = QueueOptions { lanes: 0, ..Default::default() };
-        app.text_copies = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), options);
-        let ctx = egui::Context::default();
-        app.clipboard = crate::app::web_clipboard(&ctx);
-        assert!(app.copy_selected_text(0));
-        app.drain_text_copies(&ctx, true);
-        ctx.output(|output| {
-            assert!(matches!(output.commands.as_slice(), [egui::OutputCommand::CopyText(text)] if Some(text) == cold.as_ref()));
-        });
-    }
-
-    #[test]
-    fn a_redaction_rejected_on_its_press_page_stays_rejected() {
-        let mut app = crate::PdfCraftApp::for_unit_tests();
-        let bytes = app.session.create_blank(400., 400., 2).unwrap();
-        app.open_bytes(&egui::Context::default(), "two.pdf", None, bytes.as_ref().clone()).unwrap();
-        let v = app.views.last_mut().unwrap();
-        let doc = app.session.get(v.id).unwrap();
-        v.session.texts.insert(0, Arc::new(lines(&[("ABCDE", 40.)])));
-        v.session.text.selection = Some(TextSelection::new(0, FwSpan::run(0, 0, 4)));
-        assert_eq!(v.tool_marks(QuickTool::Redact, true, Some(1), true, &doc.info), ToolMarks::None);
-        assert_eq!(v.tool_marks(QuickTool::Redact, false, None, true, &doc.info), ToolMarks::None);
-    }
-
-    /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.
-    #[test]
-    fn selected_text_is_none_while_a_covered_page_is_unread() {
-        let mut texts = HashMap::new();
-        texts.insert(0, Arc::new(PageText { glyphs: Vec::new(), line_of: Vec::new(), space_before: Vec::new(), truncated: false }));
-        let sizes = [(300.0, 200.0); 2];
-        let selection = TextSelection::new(0, FwSpan::run(0, 1, 0));
-        let doc = DocTexts::new(&texts, &HashSet::new(), 0, &sizes, 0);
-        assert_eq!(selection.unread_pages(&doc), vec![1]);
-        assert_eq!(PointerSelection::default().text(&selection, &doc), None);
-        let failed = HashSet::from([1]);
-        let doc = DocTexts::new(&texts, &failed, 0, &sizes, 0);
-        assert!(selection.unread_pages(&doc).is_empty(), "a page that failed is not waited for");
     }
 }

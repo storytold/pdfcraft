@@ -116,7 +116,7 @@ mod tests {
             }
             app.copy_about_text();
             assert!(app.text_copies.finish(std::time::Duration::from_secs(1)));
-            app.drain_text_copies(&egui::Context::default(), false);
+            app.drain_text_copies(&egui::Context::default());
             let writes = recorded.lock().unwrap();
             assert_eq!(writes.len(), 1);
             assert!(std::str::from_utf8(&writes[0]).unwrap().starts_with("PdfCraft "));

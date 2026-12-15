@@ -47,19 +47,14 @@ impl AreaMarkResult {
             }
             // Across pages: a mark on each page it covers, once all are read; refused when one of
             // them could not be read, rather than leave it unmarked.
-            Self::Text { made_by, page } => Self::land_text(made_by, Some(page), session, info, geo),
-        }
-    }
-
-    /// The release supplies its page once. Later passes can complete a pending redaction.
-    pub(crate) fn land_text(made_by: QuickTool, release: Option<usize>, session: &mut PageSession, info: &DocInfo, geo: PageGeometry<'_>) {
-        match session.tool_marks(made_by, release.is_some(), release, made_by == QuickTool::Redact, info, geo) {
-            ToolMarks::Marks(marks, head) => {
-                session.clear_selection();
-                session.pending_marks = Some((made_by, marks, head));
-            }
-            ToolMarks::Unreadable => session.redaction_refused = true,
-            ToolMarks::None => {}
+            Self::Text { made_by, page } => match session.tool_marks(made_by, true, Some(page), made_by == QuickTool::Redact, info, geo) {
+                ToolMarks::Marks(marks, head) => {
+                    session.clear_selection();
+                    session.pending_marks = Some((made_by, marks, head));
+                }
+                ToolMarks::Unreadable => session.redaction_refused = true,
+                ToolMarks::None => {}
+            },
         }
     }
 }

@@ -6647,13 +6647,10 @@ dependencies = [
  "pdfcraft-fonts",
  "pdfcraft-geom",
  "pdfcraft-testkit",
- "rten",
  "serde",
- "sha2 0.11.1",
  "skrifa 0.44.0",
  "thiserror 2.0.21",
  "unicode-bidi",
- "unicode-segmentation",
  "url",
 ]
 
@@ -6689,6 +6686,7 @@ dependencies = [
  "ripemd",
  "rsa",
  "rustls-cng",
+ "schannel",
  "security-framework",
  "sha1 0.11.0",
  "sha2 0.11.1",

@@ -264,7 +264,7 @@ fn redraw_dedupe_work_is_bounded_on_hostile_pages() {
     const N: usize = 100_000;
     let glyph = |text: &str| {
         let quad = [[100.0, 110.0], [110.0, 110.0], [110.0, 100.0], [100.0, 100.0]];
-        (0, [1.0, 0.0], TextGlyph { text: text.into(), rect: [100.0, 100.0, 110.0, 110.0], quad, direction: [1.0, 0.0] }, Default::default())
+        (0, [1.0, 0.0], TextGlyph { text: text.into(), rect: [100.0, 100.0, 110.0, 110.0], quad, direction: [1.0, 0.0] })
     };
     let mut dev = TextDevice::new();
     // A genuine redraw first: it is still deduplicated within the budget.
@@ -4876,43 +4876,6 @@ fn a_tight_table_of_three_columns_reads_row_by_row() {
 }
 
 #[test]
-fn a_new_alignment_after_a_rejected_run_can_start_a_table() {
-    let mut t = PageText::default();
-    for row in 0..10 {
-        let dx = match row {
-            0 => 0.,
-            1..=3 => -6.,
-            _ => 6.,
-        };
-        let y = 10. + row as f32 * 14.;
-        word(&mut t.glyphs, "Line", 10. + dx, y, 6.);
-        word(&mut t.glyphs, if row < 4 { "1234" } else { "text" }, 90. + dx, y, 6.);
-        t.line_of.resize(t.glyphs.len(), row);
-    }
-    t.space_before.resize(t.glyphs.len(), false);
-    let graph = t.layout_graph();
-    let rows = &graph.tables()[0].rows;
-    assert_eq!(rows.iter().flat_map(|r| r.lines.iter().copied()).collect::<Vec<_>>(), [1, 2, 3]);
-}
-
-#[test]
-fn a_numeric_majority_counts_the_whole_compatible_run() {
-    for (count, text_only, expected) in [(24, 2..12, Some(24)), (6000, 2000..6000, None)] {
-        let mut t = PageText::default();
-        for row in 0..count {
-            let y = 10. + row as f32 * 14.;
-            let value = if text_only.contains(&row) { "text" } else { "1234" };
-            word(&mut t.glyphs, "Line", 10., y, 6.);
-            word(&mut t.glyphs, value, 90., y, 6.);
-            t.line_of.resize(t.glyphs.len(), row);
-        }
-        t.space_before.resize(t.glyphs.len(), false);
-        let graph = t.layout_graph();
-        assert_eq!(graph.tables().first().map(|table| table.rows.len()), expected);
-    }
-}
-
-#[test]
 fn a_rejected_prose_grid_can_end_on_the_first_numeric_row() {
     for pitch in [115., 125., 140., 160.] {
         let mut v = Vec::new();
@@ -4959,22 +4922,6 @@ fn a_table_resumes_at_the_second_row_after_a_pitch_change() {
             assert!(lines.contains(&format!("{cell}{n} {cell}{n} {cell}{n}")), "{lines:?}");
         }
     }
-}
-
-#[test]
-fn a_wide_column_does_not_break_off_the_shorter_labels() {
-    let mut v = Vec::new();
-    for row in 0..8 {
-        let y = 100. + 14. * row as f32;
-        let label = if row < 3 { "A" } else { "Longer label" };
-        for (x, cell) in [(20., label), (160., "15"), (195., "34"), (230., "8")] {
-            set(&mut v, cell, x, y, 10.);
-        }
-    }
-    let t = layout(v);
-    assert_eq!(text_lines(&t)[0], "A 15 34 8");
-    let graph = t.layout_graph();
-    assert!(matches!(graph.tables(), [table] if table.rows.len() == 8 && table.columns == 4));
 }
 
 #[test]
@@ -5146,580 +5093,6 @@ fn labels_over_a_table_make_no_gutter_between_its_cells() {
     }
 }
 
-/// The text snapshot ties each glyph to the draw that made it: the marked-content ID it was drawn under, its paint
-/// (an invisible OCR-style layer too), and the rules drawn beside it.
-#[test]
-fn a_text_snapshot_ties_glyphs_to_their_draws() {
-    let pdf =
-        marked_pages(&["/P <</MCID 3>> BDC BT /F1 12 Tf 20 250 Td (Ab) Tj ET EMC BT /F1 12 Tf 3 Tr 20 200 Td (C) Tj ET 1 w 20 180 m 220 180 l S"]);
-    let snapshot = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
-    assert_eq!(snapshot.text.plain_text(), "Ab\nC");
-    assert_eq!(snapshot.sources.len(), snapshot.text.glyphs.len());
-    let draw = |i: usize| snapshot.sources[i].draws.clone().next().and_then(|d| snapshot.draws.get(d as usize)).expect("a draw for each glyph");
-    assert_eq!((draw(0).mcid, draw(1).mcid, draw(2).mcid), (Some(3), Some(3), None));
-    assert_eq!((draw(0).paint, draw(2).paint), (GlyphPaint::Fill, GlyphPaint::Invisible));
-    assert!(draw(0).draw_ordinal < draw(1).draw_ordinal);
-    assert!(snapshot.rulings.iter().any(|r| r.stroked && r.bounds[2] - r.bounds[0] > 150.0), "the rule under the text");
-}
-
-#[test]
-fn excessive_mark_depth_hides_the_outer_mcid_only_until_unwound() {
-    let content = format!(
-        "/P <</MCID 3>> BDC {} BT /F1 12 Tf 20 250 Td (A) Tj ET {} BT /F1 12 Tf 20 200 Td (B) Tj ET EMC",
-        "/Span BMC ".repeat(140),
-        "EMC ".repeat(140)
-    );
-    let pdf = marked_pages(&[&content]);
-    let page = extract_page_snapshot(&pdf, 0, &InterpreterSettings::default()).unwrap();
-    assert_eq!(page.draws.iter().map(|d| d.mcid).collect::<Vec<_>>(), [None, Some(3)]);
-    assert!(page.evidence_truncated);
-}
-
-/// A page that draws a Form XObject keeps its tags when the form marks no content of its own (a logo, a rule): the
-/// interpreter cannot tell which stream a marked sequence came from only when a form or pattern carries MCIDs.
-#[test]
-fn a_form_without_marked_content_keeps_the_page_tags() {
-    use lopdf::{Document, Object, Stream, dictionary};
-
-    let mut doc = Document::with_version("1.7");
-    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
-    let pages = doc.new_object_id();
-    let root = doc.new_object_id();
-    let form = |doc: &mut Document, content: &str| {
-        doc.add_object(Stream::new(
-            dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()] },
-            content.as_bytes().to_vec(),
-        ))
-    };
-    let plain = form(&mut doc, "% MCID reference and BDC in a comment\n0 0 10 10 re f");
-    let marked = form(&mut doc, "/P <</MCID 0>> BDC 0 0 10 10 re f EMC");
-    let mut kids = Vec::new();
-    let mut nums = Vec::new();
-    let mut elements = Vec::new();
-    let artifact = form(&mut doc, "/Artifact << /Type /Layout >> BDC 0 0 10 10 re f EMC");
-    let named = form(&mut doc, "/P /Props BDC 0 0 10 10 re f EMC");
-    let named_artifact = form(&mut doc, "/Artifact /Props BDC 0 0 10 10 re f EMC");
-    for (id, properties) in [(named, dictionary! {"MCID" => 0}), (named_artifact, dictionary! {"Type" => "Layout"})] {
-        let stream = doc.get_object_mut(id).unwrap().as_stream_mut().unwrap();
-        stream.dict.set("Resources", dictionary! {"Properties" => dictionary! {"Props" => properties}});
-    }
-    let unknown = form(&mut doc, "/P /Missing BDC EMC");
-    let unreadable = form(&mut doc, "0 0 10 10 re f");
-    doc.get_object_mut(unreadable).unwrap().as_stream_mut().unwrap().dict.set("Filter", "UnknownFilter");
-    let oversized = form(&mut doc, &" ".repeat((4 << 20) + 1));
-    let cases = [plain, marked, artifact, named, named_artifact, unknown, unreadable, oversized];
-    for (number, drawn) in cases.into_iter().enumerate() {
-        let page = doc.new_object_id();
-        let heading = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "H1", "P" => root, "Pg" => page, "K" => 0 });
-        elements.push(Object::Reference(heading));
-        nums.extend([Object::Integer(number as i64), Object::Array(vec![heading.into()])]);
-        let content = doc.add_object(Stream::new(dictionary! {}, b"/H1 <</MCID 0>> BDC BT /F1 12 Tf 25 250 Td (Heading) Tj ET EMC /Fm1 Do".to_vec()));
-        doc.objects.insert(
-            page,
-            dictionary! {
-                "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
-                "Contents" => content, "StructParents" => number as i64,
-                "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}, "XObject" => dictionary! {"Fm1" => drawn}}
-            }
-            .into(),
-        );
-        kids.push(Object::Reference(page));
-    }
-    let tree = doc.add_object(dictionary! {"Nums" => nums});
-    doc.objects.insert(root, dictionary! {"Type" => "StructTreeRoot", "K" => elements, "ParentTree" => tree}.into());
-    doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => cases.len() as i64}.into());
-    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root});
-    doc.trailer.set("Root", catalog);
-    let mut bytes = Vec::new();
-    doc.save_to(&mut bytes).unwrap();
-    let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
-    let settings = InterpreterSettings::default();
-    for (page, form) in cases.into_iter().enumerate() {
-        let (_, graph) = extract_selection_page(&pdf, page, &settings, None).unwrap();
-        let safe = [plain, artifact, named_artifact].contains(&form);
-        assert_eq!(graph.regions()[0].kind, if safe { RegionKind::Heading } else { RegionKind::Text }, "page {page}");
-    }
-}
-
-#[test]
-fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
-    use lopdf::{Document, Object, Stream, dictionary};
-
-    let mut doc = Document::with_version("1.7");
-    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
-    let pages = doc.new_object_id();
-    let page = doc.new_object_id();
-    let other_page = doc.new_object_id();
-    let root = doc.new_object_id();
-    let table = doc.new_object_id();
-    let caption = doc.add_object(dictionary! {"Type" => "StructElem", "S" => "Legend", "P" => table, "Pg" => page, "K" => 4});
-    let header_row = doc.new_object_id();
-    let body_row = doc.new_object_id();
-    let header = doc.add_object(dictionary! {
-        "Type" => "StructElem", "S" => "TH", "P" => header_row, "Pg" => page, "K" => vec![Object::Integer(0), Object::Integer(3)],
-        "A" => dictionary! { "O" => "Table", "ColSpan" => 2 }
-    });
-    let a = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "TD", "P" => body_row, "Pg" => page, "K" => 1 });
-    let b = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "TD", "P" => body_row, "Pg" => page, "K" => 2 });
-    let title = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "MyTitle", "P" => root, "Pg" => other_page, "K" => 0 });
-    let empty_header = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "TH", "P" => header_row, "Pg" => page });
-    let empty_body = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "TD", "P" => body_row, "Pg" => page });
-    doc.objects
-        .insert(header_row, dictionary! {"Type" => "StructElem", "S" => "TR", "P" => table, "K" => vec![header.into(), empty_header.into()]}.into());
-    doc.objects
-        .insert(body_row, dictionary! {"Type" => "StructElem", "S" => "TR", "P" => table, "K" => vec![a.into(), b.into(), empty_body.into()]}.into());
-    doc.objects
-        .insert(table, dictionary! {"Type" => "StructElem", "S" => "Table", "P" => root, "K" => vec![header_row.into(), body_row.into()]}.into());
-    let table_parents = doc.add_object(Object::Array(vec![header.into(), a.into(), b.into(), header.into(), caption.into()]));
-    let table_key = doc.add_object(dictionary! {"Limits" => vec![0.into(), 0.into()], "Nums" => vec![0.into(), table_parents.into()]});
-    let title_key = doc.add_object(dictionary! {"Limits" => vec![1.into(), 1.into()], "Nums" => vec![1.into(), Object::Array(vec![title.into()])]});
-    let keys = doc.add_object(dictionary! {"Kids" => vec![table_key.into(), title_key.into()]});
-    doc.objects.insert(
-        root,
-        dictionary! {
-            "Type" => "StructTreeRoot", "K" => vec![table.into(), title.into()], "ParentTree" => keys, "RoleMap" => dictionary! {"MyTitle" => "H1", "Legend" => "Caption"},
-            "ClassMap" => dictionary! {"Wide" => dictionary! {"O" => "Table", "ColSpan" => 2}, "Narrow" => dictionary! {"O" => "Table", "ColSpan" => 1}}
-        }
-        .into(),
-    );
-    for (number, page, instructions) in [
-        (
-            0,
-            page,
-            "/Caption <</MCID 4>> BDC BT /F1 12 Tf 25 230 Td (Legend) Tj ET EMC
-             BT /F1 12 Tf 25 250 Td /TH <</MCID 0>> BDC (Spanning) Tj EMC ( ) Tj /TH <</MCID 3>> BDC (heading) Tj EMC ET
-             /TD <</MCID 1>> BDC BT /F1 12 Tf 25 210 Td (Alpha) Tj 0 -18 Td (continued) Tj ET EMC
-             /TD <</MCID 2>> BDC BT /F1 12 Tf 155 210 Td (Bravo) Tj ET EMC",
-        ),
-        (1, other_page, "/H1 <</MCID 0>> BDC BT /F1 12 Tf 25 250 Td (Scoped heading) Tj ET EMC"),
-    ] {
-        let content = doc.add_object(Stream::new(dictionary! {}, instructions.as_bytes().to_vec()));
-        doc.objects.insert(
-            page,
-            dictionary! {
-                "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
-                "Contents" => content, "StructParents" => number,
-                "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}}
-            }
-            .into(),
-        );
-    }
-    doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => vec![page.into(), other_page.into()], "Count" => 2}.into());
-    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root});
-    doc.trailer.set("Root", catalog);
-    for (classes, direct, at_end) in [
-        (Object::from("Narrow"), true, false),
-        (Object::from("Wide"), false, true),
-        (Object::Array(vec!["Narrow".into(), 1.into(), "Wide".into()]), false, false),
-    ] {
-        if at_end {
-            doc.get_object_mut(empty_body).unwrap().as_dict_mut().unwrap().remove(b"Pg");
-        }
-        let attributes = doc.get_object_mut(header).unwrap().as_dict_mut().unwrap();
-        attributes.set("C", classes);
-        if !direct {
-            attributes.remove(b"A");
-        }
-        let mut kids = vec![header_row.into(), body_row.into()];
-        kids.insert(if at_end { 2 } else { 0 }, caption.into());
-        doc.get_object_mut(table).unwrap().as_dict_mut().unwrap().set("K", kids);
-        let mut bytes = Vec::new();
-        doc.save_to(&mut bytes).unwrap();
-        let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
-        let settings = InterpreterSettings::default();
-
-        let (text, graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
-        assert!(graph.regions().iter().any(|r| r.kind == RegionKind::Caption));
-        let legend = text.find("Legend")[0].start;
-        assert!(text.find("heading")[0].end <= legend && legend < text.find("Alpha")[0].start, "{}", text.plain_text());
-        assert!(!graph.needs_layout_evidence(&text));
-        let [table] = graph.tables() else { panic!("tagged table missing: {:?}", graph.regions()) };
-        assert_eq!((table.rows.len(), table.columns), (2, 3));
-        assert!(table.rows.iter().all(|row| row.cells.last().is_some_and(|cell| cell.column == 2 && cell.glyphs.is_empty())));
-        assert_eq!(text.text_of(table.rows[0].cells[0].glyphs[0].clone()), "Spanning heading");
-        assert_eq!(table.rows[0].cells[0].column_span, 2);
-        assert!(table.rows[0].cells[0].header);
-        assert_eq!(table.rows[1].cells[0].glyphs.len(), 2);
-        let a = text.find("Alpha")[0].start;
-        let b = text.find("Bravo")[0].end - 1;
-        let at = |i: usize| glyph_midpoint(&text.glyphs[i]);
-        let index = selection::SelectionLayout::from_graph(&text, graph);
-        let (_, forward) = index.drag(&text, a, at(b), None).unwrap();
-        let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
-        assert_eq!(forward, reverse);
-        assert_eq!(forward.text(&text), "Alpha continued\tBravo");
-        let mut clipped = forward.clone();
-        clipped.retain_above(&text, 290.);
-        assert_eq!(clipped.text(&text), forward.text(&text));
-        let (_, second) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
-        assert_eq!(second.regions()[0].kind, RegionKind::Heading);
-        assert!(second.tables().is_empty());
-        let first = text.find("Spanning")[0].start;
-        let across = index.drag(&text, first, at(b), None).unwrap().1;
-        assert_eq!(across.text(&text), "Spanning heading\t\t\nAlpha continued\tBravo");
-        assert_eq!(index.drag(&text, b, at(first), None).unwrap().1, across);
-        let last = text.find("heading")[0].end - 1;
-        assert_eq!(index.drag(&text, first, at(last), None).unwrap().1.text(&text), "Spanning heading\t");
-    }
-
-    // An override beyond the attribute-list limit must not silently shift later columns.
-    let read = |doc: &mut Document| {
-        let mut bytes = Vec::new();
-        doc.save_to(&mut bytes).unwrap();
-        let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
-        extract_selection_page(&pdf, 0, &InterpreterSettings::default(), None).unwrap().1
-    };
-    let classes = |n| Object::Array(std::iter::repeat_n(Object::from("Narrow"), n).chain([Object::from("Wide")]).collect());
-    doc.get_object_mut(header).unwrap().as_dict_mut().unwrap().set("C", classes(31));
-    assert_eq!(read(&mut doc).tables()[0].rows[0].cells[0].column_span, 2);
-    doc.get_object_mut(header).unwrap().as_dict_mut().unwrap().set("C", classes(32));
-    assert!(read(&mut doc).tables().is_empty());
-
-    doc.get_object_mut(header).unwrap().as_dict_mut().unwrap().set("C", "Wide");
-    doc.get_object_mut(empty_header).unwrap().as_dict_mut().unwrap().set("C", "Wide");
-    let graph = read(&mut doc);
-    let empty = &graph.tables()[0].rows[0].cells[1];
-    assert!(empty.header && empty.column_span == 2 && empty.glyphs.is_empty());
-    let reference = dictionary! {"Type" => "MCR", "Pg" => other_page, "MCID" => 0};
-    doc.get_object_mut(empty_header).unwrap().as_dict_mut().unwrap().set("K", vec![Object::Dictionary(reference)]);
-    assert_eq!(read(&mut doc).tables()[0].columns, 2, "a cell on another page must not add trailing fields");
-}
-
-#[test]
-fn closed_vector_rulings_recover_a_sparse_untagged_table() {
-    let grid = "20 120 210 120 re 90 120 m 90 240 l 160 120 m 160 240 l
-                20 160 m 230 160 l 20 200 m 230 200 l S";
-    let labels = "BT /F1 12 Tf
-                  1 0 0 1 30 215 Tm (Alpha) Tj 1 0 0 1 176 215 Tm (Bravo) Tj
-                  1 0 0 1 30 175 Tm (Charlie) Tj 1 0 0 1 176 175 Tm (Delta) Tj
-                  1 0 0 1 30 135 Tm (Echo) Tj 1 0 0 1 176 135 Tm (Foxtrot) Tj ET";
-    let ruled = format!("{grid} {labels}");
-    let pdf = marked_pages(&[&ruled, labels]);
-    let settings = InterpreterSettings::default();
-    let (text, graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
-    let (control, no_rulings) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
-    assert!(text.has_same_glyphs(&control));
-    assert!(no_rulings.tables().iter().all(|table| !table.ordered_cells));
-    assert!(!graph.needs_layout_evidence(&text));
-    let [table] = graph.tables() else { panic!("ruled table missing: {:?}", graph.regions()) };
-    assert_eq!((table.rows.len(), table.columns), (3, 3));
-    assert!(table.rows.iter().all(|row| row.cells[1].glyphs.is_empty()));
-    let a = text.find("Alpha")[0].start;
-    let b = text.find("Foxtrot")[0].end - 1;
-    let at = |i: usize| glyph_midpoint(&text.glyphs[i]);
-    let index = selection::SelectionLayout::from_graph(&text, graph);
-    let (_, forward) = index.drag(&text, a, at(b), None).unwrap();
-    let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
-    assert_eq!(forward, reverse);
-    assert_eq!(forward.text(&text), "Alpha\t\tBravo\nCharlie\t\tDelta\nEcho\t\tFoxtrot");
-}
-
-#[test]
-fn model_promotion_preserves_native_words_and_ordered_list_items() {
-    let mut glyphs = Vec::new();
-    for (row, label) in ["1 alpha", "2 bravo", "3 charlie"].into_iter().enumerate() {
-        set(&mut glyphs, label, 20.0, 50.0 + 16.0 * row as f32, 10.0);
-    }
-    let native = layout(glyphs);
-    assert!(native.preserves_native_reading(&native));
-    let mut split = native.clone();
-    let mid = native.find("alpha")[0].start + 2;
-    split.space_before[mid] = true;
-    assert!(!split.preserves_native_reading(&native));
-    let mut moved = native.clone();
-    let first = native.line_of.partition_point(|&row| row == 0);
-    moved.glyphs.rotate_left(first);
-    moved.line_of.rotate_left(first);
-    moved.space_before.rotate_left(first);
-    for row in &mut moved.line_of {
-        *row = (*row + 2) % 3;
-    }
-    assert!(moved.has_same_glyphs(&native));
-    assert!(!moved.preserves_native_reading(&native));
-
-    for word in ["can't", "well-being"] {
-        let mut glyphs = Vec::new();
-        set(&mut glyphs, word, 20., 50., 10.);
-        let native = layout(glyphs);
-        let mut split = native.clone();
-        let at = word.find(['\'', '-']).unwrap();
-        split.line_of[at..].fill(1);
-        assert!(!split.preserves_native_reading(&native), "{word}");
-    }
-}
-
-#[test]
-fn a_literal_space_separates_words_across_a_recognized_cell_boundary() {
-    use crate::vision::{VisionLayout, VisionTable};
-    let pdf = marked_pages(&["BT /F1 12 Tf 30 250 Td (A B) Tj 0 -20 Td (C D) Tj ET"]);
-    let table = VisionTable { region: 0, rows: vec![35., 56., 80.], columns: vec![25., 40., 55.], spans: vec![], header: vec![false; 2] };
-    let vision = VisionLayout { tables: vec![table], ..Default::default() };
-    let (text, graph) = extract_selection_page(&pdf, 0, &InterpreterSettings::default(), Some(&vision)).unwrap();
-    let [table] = graph.tables() else { panic!("missing table") };
-    assert!(table.ordered_cells);
-    let words: Vec<_> = table
-        .rows
-        .iter()
-        .flat_map(|row| &row.cells)
-        .map(|cell| cell.glyphs.iter().map(|r| text.text_of(r.clone())).collect::<String>().trim().to_owned())
-        .collect();
-    assert_eq!(words, ["A", "B", "C", "D"]);
-}
-
-#[test]
-fn a_table_continuation_does_not_repeat_the_previous_pages_rows() {
-    let mut t = PageText::default();
-    word(&mut t.glyphs, "AB", 10., 10., 6.);
-    t.line_of = vec![0, 0];
-    t.space_before = vec![false; 2];
-    let zone = graph::Zone { id: structure::RULE_ZONE_BASE, kind: RegionKind::Table, body: false };
-    let tags = [0, 1].map(|column| {
-        Some(structure::Tag {
-            zone,
-            cell: Some(structure::CellAddress { row: 7, column, row_span: 1, column_span: 1, header: false, grid_size: None }),
-        })
-    });
-    let graph = PageLayout::build(&t, PageLayout::native_lines(&t), &[Some(zone)], &tags, &Default::default());
-    assert_eq!(graph.tables()[0].rows.len(), 1);
-}
-
-#[test]
-fn the_whole_merged_cell_competes_for_a_word() {
-    use crate::vision::{TableSpan, VisionTable};
-    let mut glyphs: Vec<_> = (0..10).map(|i| g("x", 10. * i as f32, 5., 10. * (i + 1) as f32)).collect();
-    glyphs.extend([g("A", 5., 25., 15.), g("B", 35., 25., 45.), g("C", 65., 25., 75.)]);
-    let mut draws: Vec<_> = glyphs.into_iter().map(|glyph| (0, [1., 0.], glyph, Default::default())).collect();
-    let table = VisionTable {
-        region: 0,
-        rows: vec![0., 20., 40.],
-        columns: vec![0., 30., 60., 100.],
-        spans: vec![TableSpan { rows: 0..1, columns: 0..2 }],
-        header: vec![true, false],
-    };
-    let mut tags = Vec::new();
-    draws.push((0, [1., 0.], em_box("Caption", 0., -7., 90., 3.), Default::default()));
-    ruled::assign_recognized(&draws, &[table], &mut tags);
-    assert!(tags.last().unwrap().is_none(), "a caption centred above the crop must stay outside the header");
-    assert_eq!(tags.len(), draws.len());
-    for tag in &tags[..10] {
-        let cell = tag.unwrap().cell.unwrap();
-        assert_eq!((cell.column, cell.column_span), (0, 2));
-    }
-}
-
-#[test]
-fn clipping_the_middle_of_a_line_keeps_its_original_breaks() {
-    let mut t = PageText::default();
-    set(&mut t.glyphs, "ABCD", 0., 10., 10.);
-    t.line_of = vec![0, 0, 0, 1];
-    t.space_before = vec![false; 4];
-    t.glyphs[1].rect = [5., 50., 10., 60.];
-    let mut selected = selection::Selected::Range(0..4);
-    selected.retain_above(&t, 25.);
-    assert_eq!(selected.text(&t), "AC\nD");
-}
-
-#[test]
-fn a_footer_margin_preserves_blank_rows_between_selected_cells() {
-    use crate::vision::{VisionLayout, VisionTable};
-    let pdf = marked_pages(&["BT /F1 12 Tf 30 250 Td (A) Tj 16 0 Td (B) Tj -16 -40 Td (C) Tj 16 0 Td (D) Tj ET"]);
-    let table = VisionTable { region: 0, rows: vec![35., 56., 76., 100.], columns: vec![25., 40., 55.], spans: vec![], header: vec![false; 3] };
-    let vision = VisionLayout { tables: vec![table], ..Default::default() };
-    let (text, graph) = extract_selection_page(&pdf, 0, &InterpreterSettings::default(), Some(&vision)).unwrap();
-    let index = selection::SelectionLayout::from_graph(&text, graph);
-    let b = text.find("B")[0].start;
-    let d = text.find("D")[0].start;
-    assert_eq!(index.table_cells(b, d).unwrap().text(&text), "\tB\n\t\nC\tD");
-    assert_eq!(index.table_cells(b, b).unwrap().text(&text), "B");
-    let mut selected = index.table_cells(0, text.glyphs.len() - 1).unwrap();
-    assert_eq!(selected.text(&text), "A\tB\n\t\nC\tD");
-    selected.retain_above(&text, 280.);
-    assert_eq!(selected.text(&text), "A\tB\n\t\nC\tD");
-    selected.retain_above(&text, 65.);
-    assert_eq!(selected.text(&text), "A\tB");
-}
-
-/// A grid a table model recognized places a borderless table's glyphs into cells, as tags and rulings do: a header
-/// merged across two columns, a cell of two lines and an empty cell. Copy keeps the columns, the native glyphs and
-/// their quads are untouched, and the table only inferred from aligned lines gives way to the addressed one.
-#[test]
-fn a_recognized_grid_addresses_a_borderless_table() {
-    use crate::vision::{TableSpan, VisionLayout, VisionTable};
-    let content = "BT /F1 12 Tf
-                   1 0 0 1 20 250 Tm (Name) Tj 1 0 0 1 120 250 Tm (Results) Tj
-                   1 0 0 1 20 225 Tm (Alpha) Tj 1 0 0 1 120 225 Tm (12) Tj 1 0 0 1 200 225 Tm (34) Tj
-                   1 0 0 1 20 200 Tm (Bravo) Tj 1 0 0 1 120 200 Tm (56) Tj 1 0 0 1 200 200 Tm (78) Tj
-                   1 0 0 1 20 175 Tm (Charlie) Tj 1 0 0 1 120 175 Tm (90) Tj 1 0 0 1 200 175 Tm (11) Tj
-                   1 0 0 1 20 163 Tm (second) Tj
-                   1 0 0 1 20 140 Tm (Delta) Tj 1 0 0 1 200 140 Tm (22) Tj ET";
-    let pdf = marked_pages(&[content]);
-    let settings = InterpreterSettings::default();
-    let (native, native_graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
-    assert!(matches!(native_graph.tables(), [table] if !table.ordered_cells), "{:?}", native_graph.tables());
-    let grid = VisionTable {
-        region: 0,
-        rows: vec![38.0, 63.0, 88.0, 112.0, 145.0, 170.0],
-        columns: vec![15.0, 110.0, 190.0, 240.0],
-        spans: vec![TableSpan { rows: 0..1, columns: 1..3 }],
-        header: vec![true, false, false, false, false],
-    };
-    let vision = VisionLayout { tables: vec![grid], ..VisionLayout::default() };
-    assert!(native_graph.needs_layout_evidence(&native));
-    let mut partial = vision.clone();
-    // The inferred table is Alpha through Charlie. A crop ending after Alpha cuts through it.
-    partial.tables[0].rows.truncate(3);
-    partial.tables[0].header.truncate(2);
-    let (cropped, incomplete) = extract_selection_page(&pdf, 0, &settings, Some(&partial)).unwrap();
-    assert!(!incomplete.preserves_native_tables(&cropped, &native_graph, &native));
-    let mut duplicate = vision.clone();
-    let top = duplicate.tables[0].rows[0];
-    duplicate.tables[0].rows.insert(1, top);
-    duplicate.tables[0].header.insert(0, false);
-    let (_, rejected) = extract_selection_page(&pdf, 0, &settings, Some(&duplicate)).unwrap();
-    assert!(rejected.tables().iter().all(|table| !table.ordered_cells));
-    let (text, graph) = extract_selection_page(&pdf, 0, &settings, Some(&vision)).unwrap();
-    assert!(text.has_same_glyphs(&native));
-    assert!(graph.preserves_native_tables(&text, &native_graph, &native));
-    let [table] = graph.tables() else { panic!("recognized table missing: {:?}", graph.tables()) };
-    assert!(table.ordered_cells);
-    assert_eq!((table.rows.len(), table.columns), (5, 3));
-    assert_eq!(table.rows[0].cells.len(), 2, "the merged header covers the last column");
-    assert!(table.rows[0].cells.iter().all(|cell| cell.header) && table.rows[0].cells[1].column_span == 2);
-    assert_eq!(table.rows[3].cells[0].glyphs.len(), 2, "one cell of two lines");
-    assert!(table.rows[4].cells[1].glyphs.is_empty());
-    let start = text.find("Name")[0].start;
-    let end = text.find("22")[0].end - 1;
-    let at = |i: usize| glyph_midpoint(&text.glyphs[i]);
-    let index = selection::SelectionLayout::from_graph(&text, graph);
-    let (_, forward) = index.drag(&text, start, at(end), None).unwrap();
-    let (_, reverse) = index.drag(&text, end, at(start), None).unwrap();
-    assert_eq!(forward, reverse);
-    assert_eq!(forward.text(&text), "Name\tResults\t\nAlpha\t12\t34\nBravo\t56\t78\nCharlie second\t90\t11\nDelta\t\t22");
-    for (word, expected) in
-        [("Results", "Results\t"), ("esul", "esul"), ("Name", "Name"), ("Name\tResu", "Name\tResu"), ("Name\tResults", "Name\tResults\t")]
-    {
-        let first = text.find(word.split('\t').next().unwrap())[0].start;
-        let last = text.find(word.split('\t').next_back().unwrap())[0].end - 1;
-        for (a, b) in [(first, last), (last, first)] {
-            assert_eq!(index.drag(&text, a, at(b), None).unwrap().1.text(&text), expected);
-        }
-    }
-    let results = text.find("Results")[0].clone();
-    let mut clipped = index.table_cells(start, results.end - 1).unwrap();
-    let mut shifted = text.clone();
-    for g in &mut shifted.glyphs[results.start + 4..results.end] {
-        g.rect[1] += 100.;
-        g.rect[3] += 100.;
-    }
-    clipped.retain_above(&shifted, 80.);
-    assert_eq!(clipped.text(&shifted), "Name\tResu");
-    // A grid whose text falls in a single column is no table.
-    let thin = VisionTable { columns: vec![15.0, 110.0, 112.0], spans: Vec::new(), ..vision.tables[0].clone() };
-    let (_, unused) = extract_selection_page(&pdf, 0, &settings, Some(&VisionLayout { tables: vec![thin], ..VisionLayout::default() })).unwrap();
-    assert!(unused.tables().iter().all(|table| !table.ordered_cells));
-}
-
-/// Logical text maps back to glyphs through grapheme clusters, many to many: a ligature glyph holds two clusters, a
-/// letter and the combining mark drawn after it are one cluster of two glyphs, and the space a word gap puts between
-/// glyphs belongs to none.
-#[test]
-fn text_clusters_map_ligatures_and_combining_marks_to_their_glyphs() {
-    let mut v = vec![em_box("fi", 0.0, 0.0, 6.0, 10.0), em_box("e", 6.0, 0.0, 12.0, 10.0), em_box("\u{301}", 6.5, 0.0, 6.5, 10.0)];
-    v.push(em_box("x", 30.0, 0.0, 36.0, 10.0));
-    let t = layout(v);
-    let text = t.plain_text();
-    let clusters = t.text_clusters();
-    let of = |s: &str| clusters.iter().find(|c| &text[c.bytes.clone()] == s).map(|c| c.glyphs.clone());
-    assert_eq!(of("f"), Some(0..1));
-    assert_eq!(of("i"), of("f"));
-    assert_eq!(of("e\u{301}").map(|g| g.len()), Some(2));
-    assert!(clusters.iter().all(|c| !text[c.bytes.clone()].trim().is_empty()), "no cluster for a word gap: {clusters:?}");
-    let accent = of("e\u{301}").unwrap();
-    let index = selection::SelectionLayout::new(&t);
-    assert_eq!(index.whole_clusters(accent.end - 1..accent.end), accent);
-    let rows = index.whole_cluster_rows(vec![accent.end - 1]);
-    assert_eq!(rows.glyphs(), accent.collect::<Vec<_>>());
-    assert_eq!(rows.text(&t), "e\u{301}");
-}
-
-#[test]
-fn table_evidence_survives_partial_regions_and_unclassified_rows() {
-    use crate::vision::{LayoutClass, VisionRegion};
-    let mut v = Vec::new();
-    for row in 0..8 {
-        for x in [20., 60., 100.] {
-            set(&mut v, &format!("A{row}"), x, 100. + 14. * row as f32, 10.);
-        }
-    }
-    let t = layout(v);
-    let region = |class, y| VisionRegion { class, confidence: 0.96, quad: [[0., y], [140., y], [140., y + 28.], [0., y + 28.]] };
-    let top = region(LayoutClass::Table, 104.);
-    let fused = t.layout_graph_with_vision(std::slice::from_ref(&top));
-    assert!(matches!(fused.tables(), [table] if table.rows.len() == 8));
-    let split = t.layout_graph_with_vision(&[top, region(LayoutClass::Table, 160.)]);
-    assert!(matches!(split.tables(), [a, b] if a.rows.len() + b.rows.len() == 8));
-    let selected = selection::SelectionLayout::new(&t).drag(&t, 0, [109., 97.], None).unwrap().1;
-    assert_eq!(selected.text(&t), "A0\tA0\tA0");
-}
-
-#[test]
-fn explicit_spaces_do_not_hide_the_ink_from_layout_evidence() {
-    use crate::vision::{LayoutClass, VisionRegion};
-    let mut t = PageText::default();
-    set(&mut t.glyphs, &" x".repeat(24), 20., 100., 10.);
-    t.line_of = vec![0; 48];
-    t.space_before = vec![false; 48];
-    let region = VisionRegion { class: LayoutClass::Footer, confidence: 0.96, quad: [[0., 80.], [300., 80.], [300., 120.], [0., 120.]] };
-    let layout = t.layout_graph_with_vision(&[region]);
-    assert_eq!(layout.regions()[0].kind, RegionKind::Footer);
-}
-
-#[test]
-fn a_short_glyph_must_not_clip_a_slanted_neighbor() {
-    let mut t = PageText::default();
-    set(&mut t.glyphs, "AB", 0., 10., 10.);
-    t.line_of = vec![0, 0];
-    t.glyphs[0].quad[2][0] += 8.;
-    t.glyphs[1].quad[2][1] += 3.;
-    t.glyphs[1].quad[3][1] += 3.;
-    for range in [[0, 1], [1, 0]] {
-        let quads = t.selection_quads(range);
-        assert_eq!(quads.len(), 2);
-        assert!(quads.contains(&t.glyphs[0].quad));
-    }
-}
-
-/// A two-column table of long cells: the native layout takes its columns for two columns of running text.
-fn long_cell_table() -> PageText {
-    let mut v = Vec::new();
-    for row in 0..4u8 {
-        let base = 100.0 + f32::from(row) * 24.0;
-        set(&mut v, &format!("Term number {row} in words"), 40.0, base, 10.0);
-        set(&mut v, &format!("Description {row} that runs on in words"), 200.0, base, 10.0);
-    }
-    layout(v)
-}
-
-/// A table the layout model sees reads by rows: a drag from a cell across into the next column takes that row, not
-/// the rest of the first column, which is what the native graph alone does with cells of running text.
-#[test]
-fn a_table_the_model_sees_selects_by_rows() {
-    use crate::vision::{LayoutClass, VisionRegion};
-    let t = long_cell_table();
-    let first = t.find("Term number 0").first().map(|r| r.start).expect("first cell");
-    let end = t.find("Description 0").first().map(|r| r.end - 1).expect("its row's second cell");
-    let at = [(t.glyphs[end].rect[0] + t.glyphs[end].rect[2]) / 2.0, (t.glyphs[end].rect[1] + t.glyphs[end].rect[3]) / 2.0];
-    let row_of = |text: String| (text.contains("Term number 1"), text.contains("Description 0"));
-    let native = selection::SelectionLayout::new(&t);
-    let (_, selected) = native.drag(&t, first, at, None).expect("a selection");
-    assert_eq!(row_of(selected.text(&t)), (true, true), "native reading order runs down the first column");
-    let table = VisionRegion { class: LayoutClass::Table, confidence: 0.95, quad: [[30.0, 85.0], [420.0, 85.0], [420.0, 190.0], [30.0, 190.0]] };
-    let fused = selection::SelectionLayout::from_graph(&t, t.layout_graph_with_vision(&[table]));
-    assert!(fused.is_table_at(first));
-    let (_, selected) = fused.drag(&t, first, at, None).expect("a selection");
-    assert_eq!(row_of(selected.text(&t)), (false, true), "{:?}", selected.text(&t));
-}
-
 #[test]
 fn an_interleaved_margin_note_does_not_interrupt_a_body_selection() {
     let mut t = PageText::default();
@@ -5751,59 +5124,6 @@ fn an_interleaved_margin_note_does_not_interrupt_a_body_selection() {
 }
 
 #[test]
-fn a_table_drag_omits_the_neighboring_table_at_the_same_height() {
-    let mut t = PageText::default();
-    for (table, x) in [(0, 10.0), (1, 270.0)] {
-        for row in 0..3 {
-            let y = 10.0 + row as f32 * 14.0;
-            let name = if table == 0 { "Cell" } else { "Other" };
-            for (shift, label) in [(0.0, name), (80.0, "Count"), (160.0, "12")] {
-                word(&mut t.glyphs, label, x + shift, y, 6.0);
-            }
-            t.line_of.resize(t.glyphs.len(), table * 3 + row);
-        }
-    }
-    t.space_before.resize(t.glyphs.len(), false);
-    let graph = t.layout_graph();
-    assert_eq!(graph.tables().len(), 2);
-    assert!(graph.preserves_native_tables(&t, &graph, &t));
-    assert!(!PageLayout::default().preserves_native_tables(&t, &graph, &t));
-    assert!(graph.preserves_native_tables(&t, &PageLayout::default(), &t));
-    let index = selection::SelectionLayout::from_graph(&t, graph);
-    let (_, selected) = index.drag(&t, 0, [174.0, 43.0], None).unwrap();
-    let glyphs = selected.glyphs();
-    assert!(glyphs.len() > 2 * "CellCount12".len());
-    assert!(glyphs.iter().all(|&id| t.glyphs[id].rect[0] < 270.0));
-}
-
-/// Model output is untrusted: degenerate, self-crossing, non-finite, low-confidence, conflicting or too many regions
-/// leave every native line and glyph where it was, and a page is never read twice or partly.
-#[test]
-fn hostile_layout_evidence_keeps_every_native_line() {
-    use crate::vision::{LayoutClass, VisionRegion};
-    let t = long_cell_table();
-    let native = t.layout_graph();
-    let region = |class, confidence, quad| VisionRegion { class, confidence, quad };
-    let whole = [[0.0, 0.0], [500.0, 0.0], [500.0, 300.0], [0.0, 300.0]];
-    let crossed = [[0.0, 0.0], [500.0, 300.0], [500.0, 0.0], [0.0, 300.0]];
-    let sets = [
-        vec![region(LayoutClass::Table, f32::NAN, whole)],
-        vec![region(LayoutClass::Table, 0.9, [[f32::INFINITY, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])],
-        vec![region(LayoutClass::Table, 0.9, crossed)],
-        vec![region(LayoutClass::Table, 0.9, [[5.0, 5.0]; 4])],
-        vec![region(LayoutClass::Table, 0.6, whole)],
-        vec![region(LayoutClass::Table, 0.9, whole), region(LayoutClass::FigureTitle, 0.9, whole)],
-        vec![region(LayoutClass::Footnote, 0.9, whole); 301],
-    ];
-    for evidence in sets {
-        let fused = t.layout_graph_with_vision(&evidence);
-        let lines = |g: &PageLayout| g.lines().iter().map(|l| l.glyphs.clone()).collect::<Vec<_>>();
-        assert_eq!(lines(&fused), lines(&native), "{evidence:?}");
-        assert!(fused.regions().iter().all(|r| r.kind == RegionKind::Text), "{evidence:?}");
-    }
-}
-
-#[test]
 fn smaller_sidebar_text_stays_out_of_the_body_drag() {
     let mut glyphs = vec![em_box("Heading", 0., -15., 460., -5.)];
     for (x, h, width, label) in [(0., 10., 330., "Body"), (338., 7.5, 130., "Aside")] {
@@ -5818,7 +5138,98 @@ fn smaller_sidebar_text_stays_out_of_the_body_drag() {
     assert_eq!(selected.text(&t), "Body\nBody\nBody");
 }
 
-fn glyph_midpoint(glyph: &TextGlyph) -> [f32; 2] {
-    let [x0, y0, x1, y1] = glyph.rect;
-    [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
+/// A word space and the narrowest gutter have the same width in a 10 pt
+/// fixed-pitch face. Only the repeated, wide runs on both sides form columns.
+#[test]
+fn a_six_point_gutter_keeps_the_word_spaces_inside_each_column() {
+    let mut glyphs = Vec::new();
+    for row in 0..3 {
+        for (start, name) in [(80., "left"), (206., "next")] {
+            let y = 12. * row as f32;
+            for (i, c) in format!("{name} column entry {row}x").chars().enumerate() {
+                let x = start + i as f32 * 6.;
+                glyphs.push(em_box(&c.to_string(), x, y, x + 6., y + 10.));
+            }
+        }
+    }
+    assert_eq!(
+        text_lines(&layout(glyphs)),
+        [
+            "left column entry 0x",
+            "left column entry 1x",
+            "left column entry 2x",
+            "next column entry 0x",
+            "next column entry 1x",
+            "next column entry 2x"
+        ]
+    );
+}
+
+#[test]
+fn crossing_columns_keeps_the_same_body_runs_in_both_directions() {
+    // An intervening note is outside the column. Keep all of the next column
+    // up to the endpoint, even if it is higher than the start of the drag.
+    let mut t = PageText::default();
+    t.glyphs.extend([
+        em_box("First", 0., 0., 120., 10.),
+        em_box("Second", 0., 12., 120., 22.),
+        em_box("Note", 122., 24., 138., 34.),
+        em_box("Third", 0., 36., 120., 46.),
+        em_box("Next", 140., 0., 260., 10.),
+        em_box("Last", 140., 12., 260., 22.),
+    ]);
+    t.line_of.extend(0..6);
+    t.space_before.resize(6, false);
+    let index = selection::SelectionLayout::new(&t);
+    for (anchor, point) in [(1, [180., 5.]), (4, [60., 17.])] {
+        let (_, selected) = index.drag(&t, anchor, point, None).unwrap();
+        assert_eq!(selected.glyphs(), [1, 3, 4]);
+        assert_eq!(selected.text(&t), "Second\nThird\nNext");
+        assert_eq!(selected.quads(&t).len(), 3);
+    }
+}
+
+#[test]
+fn tall_table_cell_at_either_end_keeps_the_same_rows() {
+    let mut t = PageText::default();
+    t.glyphs.extend([em_box("A", 0., 0., 12., 8.), em_box("B", 0., 54., 12., 62.), em_box("C", 30., 0., 42., 8.), em_box("D", 30., 40., 42., 76.)]);
+    t.line_of.extend(0..4);
+    t.space_before.resize(4, false);
+    let index = selection::SelectionLayout::new(&t);
+    for (anchor, point) in [(0, [36., 58.]), (3, [6., 4.])] {
+        let (_, selected) = index.drag(&t, anchor, point, None).unwrap();
+        assert_eq!(selected.text(&t), "A\tC\nB\tD");
+    }
+}
+
+#[test]
+fn a_spanning_heading_cannot_join_the_two_flows_below_it() {
+    let mut t = PageText::default();
+    t.glyphs.push(em_box("Title", 0., 0., 260., 10.));
+    for (x, label) in [(0., "Left"), (140., "Right")] {
+        for y in [20., 34., 48.] {
+            t.glyphs.push(em_box(label, x, y, x + 120., y + 10.));
+        }
+    }
+    t.line_of.extend(0..7);
+    t.space_before.resize(7, false);
+    let index = selection::SelectionLayout::new(&t);
+    assert_ne!(index.flow_of(1), index.flow_of(4));
+    let (_, selected) = index.drag(&t, 1, [139., 39.], None).unwrap();
+    assert_eq!(selected.glyphs(), [1, 2]);
+}
+
+/// A label and the larger value beneath it are drawn together. Joining just the
+/// values into a wide row would move them all under the first label.
+#[test]
+fn a_grid_of_stacked_pairs_keeps_each_label_with_its_value() {
+    let mut glyphs = Vec::new();
+    for i in 0..9 {
+        let x = (i % 3) as f32 * 30.;
+        let y = (i / 3) as f32 * 28.;
+        glyphs.push(em_box(&format!("id{i}"), x, y, x + 12., y + 5.));
+        glyphs.push(em_box(&i.to_string(), x + 3., y + 9., x + 9., y + 21.));
+    }
+    let text = layout(glyphs);
+    assert_eq!(text_lines(&text), ["id0", "0", "id1", "1", "id2", "2", "id3", "3", "id4", "4", "id5", "5", "id6", "6", "id7", "7", "id8", "8"]);
 }

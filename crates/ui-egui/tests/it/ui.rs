@@ -276,6 +276,79 @@ fn tools_panel_side_preference_moves_and_persists() {
     assert_eq!(side(&mut h, "tools_side"), "left");
 }
 
+/// The side picked for a closed Tools pane is where it opens, and what Preferences shows next time (#9451).
+#[test]
+fn tools_panel_side_preference_applies_while_the_pane_is_closed() {
+    use pdfcraft_ui_egui::side_panels::command;
+    use serde_json::json;
+    let mut h = harness(|_| {});
+    command(h.state_mut(), false, &json!({"rail_side": "left"})).expect("the rail moves left");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Right");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(side(&mut h, "tools_side"), "right", "a closed pane reports the side it opens on");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+}
+
+/// A Tools pane closed while floating stays floating, where it was, when Preferences applies a change to another row.
+#[test]
+fn closed_floating_tools_pane_stays_floating_when_another_preference_changes() {
+    use craft::behavior::dock::{Floating, Layout, Node, Workspace};
+    use pdfcraft_ui_egui::side_panels::{PanelId, command};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let rect = egui::Rect::from_min_size(egui::pos2(320.0, 110.0), egui::vec2(120.0, 300.0));
+    let mut h = harness(move |app| {
+        let floating = Floating::single(1, vec![PanelId::Tools], 0, rect);
+        let layout = Layout::new(Some(Node::tabs(vec![PanelId::Document], 0)), vec![floating]);
+        app.dock = Arc::new(Workspace::new(layout));
+    });
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Animation effects", "Off");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    let layout = h.state().dock.layout();
+    let window = layout.floating.iter().find(|window| window.contains(&PanelId::Tools)).expect("the reopened Tools pane floats");
+    assert_eq!(window.rect, rect, "the pane reopens where it floated");
+}
+
+/// A closed Tools pane and the rail swapping sides in one Preferences OK: each ends on the side picked, though the
+/// closed pane last stood beside a rail panel that then moves away.
+#[test]
+fn tools_and_rail_sides_swap_in_one_preferences_ok_while_tools_is_closed() {
+    use pdfcraft_ui_egui::side_panels::command;
+    use serde_json::json;
+    let mut h = harness(|_| {});
+    command(h.state_mut(), false, &json!({"rail_side": "right", "panel": "tools", "edge": "left"})).expect("the sides are set");
+    // A side panel open on the rail's edge: the column a pane moved beside it and closed opens next to.
+    command(h.state_mut(), false, &json!({"panel": "comments", "open": true})).expect("Comments opens");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Right");
+    pick_preference(&mut h, None, "Navigation rail side", "Left");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(side(&mut h, "tools_side"), "right", "a closed pane reports the side it opens on");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+}
+
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
 /// and where it was drawn.
 fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, egui::Rect)> {
@@ -2891,4 +2964,205 @@ fn clicking_blank_page_view_returns_keyboard_from_zoom() {
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").focus();
     h.run_steps(3);
     assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Current page").is_focused(), "other controls retain intentional focus");
+}
+
+/// The texts painted this frame, those inside nested shapes (a tool's drawing) included.
+fn painted_texts_deep(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, egui::Rect)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, bool, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.elided, t.visual_bounding_rect())),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A 200 × 300 pt page with one line, from (50, 150) to (150, 150).
+fn one_line_pdf() -> Vec<u8> {
+    line_pages_pdf(1)
+}
+
+/// `pages` pages like [`one_line_pdf`]'s, sharing its content.
+fn line_pages_pdf(pages: usize) -> Vec<u8> {
+    let content = "1 w 50 150 m 150 150 l S";
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 4)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{}] /Count {pages} >>", kids.join(" ")),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ];
+    objects.extend((0..pages).map(|_| "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 3 0 R /Resources << >> >>".to_string()));
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+/// Move the pointer to `to` and run the frame it moves in, which is the one the measure tools draw
+/// the pointer's marker in. The first move of a pass can run twice (a hover tip opens), and the
+/// repeat has no motion, so a nearby move comes first.
+fn move_pointer(h: &mut Harness<'static, PdfCraftApp>, to: egui::Pos2) {
+    h.hover_at(to + egui::vec2(0.5, 0.0));
+    h.hover_at(to);
+    h.run_steps(1);
+}
+
+/// #6116: the snap marker shows where the first point will land, before any point is placed,
+/// as it does for the second.
+#[test]
+fn the_measure_snap_marker_shows_before_the_first_point() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plan.pdf", None, one_line_pdf()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "200").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-distance").unwrap();
+    });
+    h.run_steps(4);
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    // About a point off each end of the line (PDF y up), within the 6 px snap distance.
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0);
+    let label =
+        |h: &Harness<'static, PdfCraftApp>| painted_texts_deep(h).into_iter().find(|(text, _, _)| text == "Endpoint").map(|(_, _, rect)| rect);
+    let marked = |h: &Harness<'static, PdfCraftApp>| label(h).is_some();
+    move_pointer(&mut h, at(100.0, 250.0));
+    move_pointer(&mut h, at(51.0, 150.5));
+    assert!(h.state().views[0].session.measure.points.is_empty(), "nothing placed yet");
+    assert!(marked(&h), "the first point's snap is shown");
+    // It is drawn at the endpoint, its label beside it, not where the pointer is.
+    let (end, pointer) = (at(50.0, 150.0), at(52.5, 150.0));
+    move_pointer(&mut h, pointer);
+    let shown = label(&h).expect("the snap is shown");
+    assert!(
+        shown.left() > end.x && shown.left() - end.x < 10.0 && (shown.center().y - end.y).abs() < 12.0,
+        "{shown:?}, endpoint {end:?}, pointer {pointer:?}"
+    );
+    // Off the line, nothing to snap to: no marker.
+    move_pointer(&mut h, at(100.0, 250.0));
+    assert!(!marked(&h));
+    // The first point lands where the marker said, and the second still shows its own.
+    move_pointer(&mut h, at(51.0, 150.5));
+    h.drag_at(at(51.0, 150.5)); // press
+    h.drop_at(at(51.0, 150.5)); // release
+    h.run_steps(2);
+    let first = *h.state().views[0].session.measure.points.first().expect("the first point is placed");
+    assert!((first[0] - 50.0).abs() < 1e-6 && (first[1] - 150.0).abs() < 1e-6, "snapped to the endpoint: {first:?}");
+    move_pointer(&mut h, at(149.0, 149.5));
+    assert!(marked(&h), "the second point's snap is shown too");
+
+    // Every measuring tool shows it for its first point, and none does with snapping off.
+    for tool in ["measure-perimeter", "measure-area", "measure-calibrate", "measure-distance"] {
+        h.state_mut().set_option(&egui::Context::default(), "quick", tool).unwrap();
+        move_pointer(&mut h, at(51.0, 150.5));
+        assert!(h.state().views[0].session.measure.points.is_empty(), "{tool}: a new tool starts with no points");
+        assert!(marked(&h), "{tool}: the first point's snap is shown");
+    }
+    h.state_mut().views[0].session.measure.snap_enabled = false;
+    move_pointer(&mut h, at(149.0, 149.5));
+    assert!(!marked(&h), "no marker without Snap to drawing");
+
+    // With a point placed on one page, the pointer over another snaps there and says so: the next
+    // click starts a measurement on that page.
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plans.pdf", None, line_pages_pdf(2)).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-distance").unwrap();
+    });
+    h.run_steps(4);
+    let at = |h: &Harness<'static, PdfCraftApp>, page: usize, x: f32, y: f32| {
+        let r = h.state().views[0].page_screen_rect(page).expect("page on screen");
+        egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0)
+    };
+    let first = at(&h, 0, 100.0, 250.0);
+    move_pointer(&mut h, first);
+    h.drag_at(first); // press
+    h.drop_at(first); // release
+    h.run_steps(2);
+    assert_eq!((h.state().views[0].session.measure.page, h.state().views[0].session.measure.points.len()), (Some(0), 1));
+    let end = at(&h, 1, 50.0, 150.0);
+    let near = at(&h, 1, 51.0, 150.0);
+    move_pointer(&mut h, near);
+    let shown = label(&h).expect("the other page's snap is shown");
+    // Beside the endpoint on page 2: the label starts a screen-distance (the snap ring's radius) to its right.
+    assert!((shown.left() - end.x).abs() < 12.0 && (shown.center().y - end.y).abs() < 12.0, "{shown:?}, endpoint {end:?}");
+}
+
+/// #6116 review: Shift holds a point level or plumb with the measurement's last point, which only
+/// means something on that point's page. Over another page the point is where the pointer snaps,
+/// and the click that starts a measurement there places it exactly.
+#[test]
+fn shift_on_another_page_does_not_constrain_to_the_first_pages_points() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plans.pdf", None, line_pages_pdf(2)).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-distance").unwrap();
+    });
+    h.run_steps(4);
+    let at = |h: &Harness<'static, PdfCraftApp>, page: usize, x: f32, y: f32| {
+        let r = h.state().views[0].page_screen_rect(page).expect("page on screen");
+        egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0)
+    };
+    let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p); // press
+        h.drop_at(p); // release
+        h.run_steps(2);
+    };
+    // A first point on page 1, away from the line.
+    let p = at(&h, 0, 60.0, 250.0);
+    click(&mut h, p);
+    assert_eq!((h.state().views[0].session.measure.page, h.state().views[0].session.measure.points.len()), (Some(0), 1));
+    // Shift held, a click on page 2's endpoint starts there, on the endpoint.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    let p = at(&h, 1, 51.0, 150.5);
+    click(&mut h, p);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(1);
+    let m = &h.state().views[0].session.measure;
+    assert_eq!(m.page, Some(1));
+    let first = *m.points.first().expect("a point on page 2");
+    assert!((first[0] - 50.0).abs() < 1e-6 && (first[1] - 150.0).abs() < 1e-6, "on the endpoint, not held to page 1's point: {first:?}");
+}
+
+/// Shift can turn a snapped point off its target; the marker then no longer names it.
+#[test]
+fn shift_drops_the_snap_marker_when_it_moves_the_point_off_the_target() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plan.pdf", None, one_line_pdf()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-distance").unwrap();
+    });
+    h.run_steps(4);
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0);
+    let marked = |h: &Harness<'static, PdfCraftApp>, name: &str| painted_texts_deep(h).iter().any(|(text, _, _)| text == name);
+    let first = at(60.0, 250.0);
+    h.hover_at(first);
+    h.run_steps(1);
+    h.drag_at(first); // press
+    h.drop_at(first); // release
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1);
+    h.hover_at(at(150.0, 150.0));
+    h.run_steps(1);
+    assert!(marked(&h, "Endpoint"), "snapped to the line's end");
+    // The nearest 45-degree ray from the first point misses that end.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.run_steps(2);
+    assert!(!marked(&h, "Endpoint"), "the point is off the end, so it isn't named");
+    // Straight below the first point, on the line: Shift leaves the point there, still named.
+    h.hover_at(at(60.0, 150.0));
+    h.run_steps(1);
+    assert!(marked(&h, "Path"), "the point stays on its target");
 }

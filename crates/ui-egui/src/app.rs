@@ -44,8 +44,6 @@ mod window;
 #[cfg(target_os = "macos")]
 pub(crate) use metal_fullscreen::MetalFullscreen;
 
-#[cfg(test)]
-pub(crate) use clipboard::web_clipboard;
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
@@ -398,6 +396,7 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
+            show_signature_badges: true,
             text_links: true,
             selection_footer_percent: 0,
             always_default_view: false,
@@ -988,7 +987,7 @@ impl PdfCraftApp {
         }
         // A whole-document text copy read off the UI thread reaches the clipboard once its pages are read (after this
         // pass's own copies, which replace it).
-        self.drain_text_copies(&ctx, cfg!(target_arch = "wasm32"));
+        self.drain_text_copies(&ctx);
         // The native menu bar (macOS): its clicks fire as commands and it takes this pass's command states, last.
         crate::menus::frame(self, &ctx);
         // Screenshots are issued only after a settled pass that really drew the window.
