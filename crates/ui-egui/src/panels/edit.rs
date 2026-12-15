@@ -485,13 +485,8 @@ fn level_targets(app: &mut PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft
         if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index }) {
             return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index }]));
         }
-        let images = doc.page_images(page);
-        let image = images.get(index)?;
-        let mut added = objects.iter().filter(|o| o.target.kind == ObjectKind::Added && o.rect == image.rect);
-        return match (added.next(), added.next()) {
-            (Some(object), None) => Some((page, vec![object.target])),
-            _ => None,
-        };
+        let target = ObjectTarget { kind: ObjectKind::Added, index: doc.added_index_for_image(page, index)? };
+        return objects.iter().any(|o| o.target == target).then_some((page, vec![target]));
     }
     app.views
         .get(i)?

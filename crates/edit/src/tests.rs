@@ -2055,6 +2055,33 @@ fn added_text_and_images_are_page_content_that_stays_editable() {
     assert!(marks_present(&doc).is_empty());
 }
 
+#[test]
+fn added_pictures_map_to_their_own_stream_when_they_share_an_xobject_or_are_cropped() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] >>",
+    ]);
+    let mut d = Dict::new();
+    d.set(b"Type".to_vec(), Object::name("XObject"));
+    d.set(b"Subtype".to_vec(), Object::name("Image"));
+    d.set(b"Width".to_vec(), Object::Int(1));
+    d.set(b"Height".to_vec(), Object::Int(1));
+    d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+    let img = doc.add(Object::Stream(Stream::from_raw(d, vec![128])));
+    let plain = AddedImage::new([20.1234, 40.0, 120.1234, 90.0], img);
+    let cropped = AddedImage { crop: [0.1, 0.1, 0.1, 0.1], ..AddedImage::new([30.0, 50.0, 130.0, 100.0], img) };
+    add_content(&mut doc, 0, &Content::Image(plain)).unwrap();
+    add_content(&mut doc, 0, &Content::Image(cropped)).unwrap();
+    let images = page_images(&doc, 0).unwrap();
+    assert_eq!(images.len(), 2, "both added pictures share one XObject but draw in their own streams");
+    let mapped: Vec<usize> = (0..images.len())
+        .map(|index| crate::added_index_for_image(&doc, 0, index).unwrap().expect("an added picture has its own identity"))
+        .collect();
+    assert_eq!(mapped, [0, 1], "identity comes from the picture's own content stream, not its rounded or cropped box");
+}
+
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
 /// stays 100 K. The ink survives save and reopen; another colour drops it for good.
 #[test]

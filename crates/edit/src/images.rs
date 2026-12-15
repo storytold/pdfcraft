@@ -2591,6 +2591,23 @@ pub(crate) fn selectable_images(
         .collect())
 }
 
+/// The added item whose own content stream draws page image `image_index`, when one does.
+///
+/// A picture placed with Add content lives in its own `/Contents` entry; the selected picture's
+/// stream identifies that entry directly, even when pictures share an XObject, are cropped, or
+/// their drawn matrix was rounded.
+pub fn added_index_for_image(doc: &Document, page: usize, image_index: usize) -> Result<Option<usize>, EditError> {
+    let p = page_of(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let images = page_images(doc, page)?;
+    let Some(image) = images.get(image_index) else { return Ok(None) };
+    let Some(entry) = streams.get(image.stream).and_then(|s| s.entry.as_ref()) else { return Ok(None) };
+    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let mut matches = added.iter().enumerate().filter(|(_, a)| a.obj == entry);
+    let found = matches.next().map(|(index, _)| index);
+    Ok(found.filter(|_| matches.next().is_none()))
+}
+
 /// Whether an XObject drawn at or after operator `from` of the page's joined operators shows
 /// inside `rect` (user space).
 pub(crate) fn painted_over(doc: &Document, page: usize, rect: [f64; 4], from: usize) -> Result<bool, EditError> {

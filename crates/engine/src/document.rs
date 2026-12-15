@@ -336,6 +336,12 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The added item that draws page image `index` (0-based, as [`Self::page_images`] lists
+    /// them), when that picture is an Add content item and no other entry owns its stream.
+    pub fn added_index_for_image(&self, page: usize, index: usize) -> Option<usize> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::added_index_for_image(&e.cos, page, index).ok().flatten())
+    }
+
     /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
