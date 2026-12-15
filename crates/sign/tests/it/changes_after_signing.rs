@@ -64,7 +64,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_incremental};
-use pdfcraft_sign::{Modification, SignOptions, Status, Time, TrustStore, pkcs12, signatures};
+use pdfcraft_sign::{Modification, SignOptions, Status, Time, TrustStore, dss, pkcs12, signatures};
 
 use crate::pdf::{TestTsa, tsa_id};
 
@@ -312,6 +312,25 @@ fn set_approval_da(doc: &mut Document, da: &str) {
     doc.update_dict(r(6), |w| w.set(b"DA".to_vec(), PdfString::text(da))).unwrap();
 }
 
+/// The empty signature field "Approval" given an `/AS` of `state`.
+fn set_approval_as(doc: &mut Document, state: &str) {
+    doc.update_dict(r(6), |w| w.set(b"AS".to_vec(), Object::name(state))).unwrap();
+}
+
+/// A store whose extension key `/PolicyArtifacts` lists one artifact of its own (as PBAD stores
+/// do), added before signing.
+fn add_store_with_artifact(doc: &mut Document) {
+    let mut d = Dict::new();
+    d.set(b"Length".to_vec(), Object::Int(4));
+    let artifact = doc.add(Object::Stream(Stream::from_raw(d, b"data".to_vec())));
+    add_store(doc, vec![(b"PolicyArtifacts".as_slice(), Object::Array(vec![Object::Ref(artifact)]))]);
+}
+
+/// The store refreshed by PdfCraft with the signer's certificate.
+fn refresh_store(bytes: &[u8]) -> Vec<u8> {
+    dss::embed(&open(bytes), &dss::Evidence { certs: vec![id().certificate.raw.clone()], ..dss::Evidence::default() }).unwrap()
+}
+
 /// What a row must be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Expect {
@@ -426,6 +445,14 @@ const LEGITIMATE: &[Case] = &[
         rows: &[("Signature1", Valid), ("Approval", Valid)],
     },
     Case {
+        name: "a P=2 certification, then the empty field signed with its /AS changed with its appearance",
+        file: || {
+            let certified = sign_edited(&form(), Some(2), None, |doc| set_approval_as(doc, "Off"));
+            sign_edited(&certified, None, Some("Approval"), |doc| set_approval_as(doc, "On"))
+        },
+        rows: &[("Signature1", Valid), ("Approval", Valid)],
+    },
+    Case {
         name: "a P=1 certification, then a store with an extension's empty arrays (as in PDFBOX-3230)",
         file: || {
             edit_after(&sign(&form(), Some(1), None), |doc| {
@@ -433,6 +460,11 @@ const LEGITIMATE: &[Case] = &[
                 add_store(doc, vec![(b"PolicyArtifacts".as_slice(), empty()), (b"LpaArtifacts", empty()), (b"LpaSignatures", empty())]);
             })
         },
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
+        name: "a P=1 certification over a store whose extension key holds data, then the store refreshed",
+        file: || refresh_store(&sign_edited(&form(), Some(1), None, add_store_with_artifact)),
         rows: &[("Signature1", Valid)],
     },
 ];
@@ -540,6 +572,14 @@ const ATTACKS: &[Case] = &[
         rows: &[("Signature1", NotValid)],
     },
     Case {
+        name: "a P=2 certification, then the empty field's /AS changed with nothing signed",
+        file: || {
+            let certified = sign_edited(&form(), Some(2), None, |doc| set_approval_as(doc, "Off"));
+            edit_after(&certified, |doc| set_approval_as(doc, "On"))
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
         name: "a P=1 certification, then a store whose extension key holds data",
         file: || {
             edit_after(&sign(&form(), Some(1), None), |doc| {
@@ -547,6 +587,20 @@ const ATTACKS: &[Case] = &[
                 d.set(b"Length".to_vec(), Object::Int(4));
                 let artifact = doc.add(Object::Stream(Stream::from_raw(d, b"data".to_vec())));
                 add_store(doc, vec![(b"PolicyArtifacts".as_slice(), Object::Array(vec![Object::Ref(artifact)]))]);
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification over a store whose extension key holds data, then that key's list changed",
+        file: || {
+            edit_after(&sign_edited(&form(), Some(1), None, add_store_with_artifact), |doc| {
+                let mut d = Dict::new();
+                d.set(b"Length".to_vec(), Object::Int(5));
+                let other = doc.add(Object::Stream(Stream::from_raw(d, b"other".to_vec())));
+                let root = doc.root().unwrap();
+                let store = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").and_then(Object::as_ref)).unwrap();
+                doc.update_dict(store, |s| s.set(b"PolicyArtifacts".to_vec(), Object::Array(vec![Object::Ref(other)]))).unwrap();
             })
         },
         rows: &[("Signature1", NotValid)],

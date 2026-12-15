@@ -6,7 +6,7 @@
 //! | Operation | Levels | May touch |
 //! |---|---|---|
 //! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I` and `/TI`; rich text `/RV` only removed); its widgets' `/AS`, appearance and undrawn-text mark, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
-//! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags`, a parent field's inline `/Kids` gaining only it |
+//! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's `/AS`, appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags`, a parent field's inline `/Kids` gaining only it |
 //! | Add or change a comment | 3, approval | a non-widget, non-link annotation added to a page's `/Annots` (with its appearance and pop-up), an existing one changed, removed, moved or restacked |
 //! | Document timestamp | all | an invisible field, or a standalone dictionary, holding a `/DocTimeStamp` that signs the revision that writes it |
 //! | Validation data | all | the document security store, its data and `/VRI`, only added to |
@@ -243,16 +243,17 @@ impl Recogniser<'_> {
     /// Signing: a field or widget whose signature is new and signs the revision that writes it
     /// (#6771's rule). An existing one may gain only its value and, for a widget, the appearance
     /// that shows it: a name, an action or any other key changed with it is no signing (review of
-    /// #6771). The widget's appearance includes its `/DA`, which sets the new appearance's text
-    /// and which some signers rewrite with it (#6771's b04b4fe). A document timestamp in a widget
-    /// that draws nothing, or standing alone, is validation data every level permits (#6364).
+    /// #6771). The widget's appearance includes its `/AS`, as the classifier's does, and its
+    /// `/DA`, which sets the new appearance's text and which some signers rewrite with it
+    /// (#6771's b04b4fe). A document timestamp in a widget that draws nothing, or standing alone,
+    /// is validation data every level permits (#6364).
     fn sign_and_stamp(&mut self) {
         let (doc, old) = (self.doc, self.old);
         for c in &self.seen.changes {
             let Some(d) = c.now.as_dict() else { continue };
             let before = c.before.as_deref().and_then(Object::as_dict);
             if is_signature_field(doc, d) && gains_signature(doc, old, &self.seen.memo, c.num, d, before) {
-                let signed_keys: &[&[u8]] = if d.name(b"Subtype") == Some(b"Widget") { &[b"V", b"AP", b"DA"] } else { &[b"V", b"AP"] };
+                let signed_keys: &[&[u8]] = if d.name(b"Subtype") == Some(b"Widget") { &[b"V", b"AS", b"AP", b"DA"] } else { &[b"V", b"AP"] };
                 if before.is_some_and(|b| !same_entries(d, b, signed_keys)) {
                     continue;
                 }
