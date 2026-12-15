@@ -137,11 +137,12 @@ fn audit_partial_findings_match_the_tool() {
         assert!(!cli.status.success() && !tool.status.success());
         let cli_error = String::from_utf8_lossy(&cli.stderr);
         let tool_error = String::from_utf8_lossy(&tool.stderr);
-        let expected = format!("image audit incomplete: {reason}");
-        assert!(cli_error.contains(&expected), "{cli_error}");
-        assert!(tool_error.contains(&expected), "{tool_error}");
+        let (_, cli_status) = cli_error.split_once("image audit incomplete: ").expect(&cli_error);
+        let (_, tool_status) = tool_error.split_once("image audit incomplete: ").expect(&tool_error);
+        let (tool_status, tool_json) = tool_status.split_once("\nPartial findings: ").expect(&tool_error);
+        assert!(cli_status.contains(reason), "{cli_error}");
+        assert_eq!(cli_status.trim(), tool_status.trim());
         let cli_report: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
-        let (_, tool_json) = tool_error.split_once("Partial findings: ").unwrap();
         let tool_report: serde_json::Value = serde_json::from_str(tool_json.trim()).unwrap();
         assert_eq!(cli_report["count"], count);
         assert_eq!(cli_report["count"], tool_report["count"]);

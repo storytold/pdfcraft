@@ -158,10 +158,10 @@ impl State {
             b"Tr" => self.text_mode = op.num(0).unwrap_or(0.0) as i64,
             b"Tj" | b"TJ" | b"'" | b"\"" if (4..=7).contains(&self.text_mode) => self.unknown = true,
             b"cs" | b"sc" | b"scn" => self.color_unknown = true,
-            b"g" => self.color_unknown = !op.num(0).is_some_and(|v| v.is_finite()),
+            b"g" => self.color_unknown = !op.nums::<1>().is_some_and(|[v]| v.is_finite()),
             b"rg" => self.color_unknown = !op.nums::<3>().is_some_and(|v| v.iter().all(|n| n.is_finite())),
             b"k" => self.color_unknown = !op.nums::<4>().is_some_and(|v| v.iter().all(|n| n.is_finite())),
-            b"cm" if !Matrix::from_operands(&op.operands).is_some_and(|m| m.0.iter().all(|v| v.is_finite())) => self.unknown = true,
+            b"cm" if !op.nums::<6>().is_some_and(|m| m.iter().all(|v| v.is_finite())) => self.unknown = true,
             _ => {}
         }
     }

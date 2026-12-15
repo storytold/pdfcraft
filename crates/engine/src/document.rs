@@ -32,6 +32,9 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload), not
+    /// by a save or a change of how the pages are shown.
+    pub(crate) content_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -443,6 +446,13 @@ impl Document {
         self.generation
     }
 
+    /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
+    /// revert or reload. Unlike [`Self::edit_generation`], saving and display settings (hidden
+    /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
     /// The styles the document's text is set in, the largest first, for bookmarks from text
     /// styles (#1693).
     /// Empty when the document doesn't allow copying: the samples are its text.
@@ -484,9 +494,19 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::figures(&e.cos)).unwrap_or_default()
     }
 
+    /// [`Self::figures`], and whether the structure tree was too large to read whole.
+    pub fn figure_listing(&self) -> a11y::Listing<a11y::Figure> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::figure_listing(&e.cos))
+    }
+
     /// Reachable indirect structure tags, in document order.
     pub fn tags(&self) -> Vec<a11y::TagInfo> {
         self.editor.as_ref().map(|e| a11y::tags(&e.cos)).unwrap_or_default()
+    }
+
+    /// [`Self::tags`], and whether the structure tree was too large to read whole.
+    pub fn tag_listing(&self) -> a11y::Listing<a11y::TagInfo> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::tag_listing(&e.cos))
     }
 
     /// Marked-content items directly owned by one reachable indirect structure tag.
@@ -882,6 +902,13 @@ impl Document {
     /// Notes about damage repaired while opening (Document Properties ▸ Advanced, notices).
     pub fn repair_log(&self) -> Vec<String> {
         self.editor.as_ref().map(|e| e.cos.repair_log().to_vec()).unwrap_or_default()
+    }
+
+    /// Whether the repair log records something read other than the file says
+    /// ([`pdfcraft_cos::Document::structure_repaired`]): every note but the one that `/Perms`
+    /// disagrees with `/EncryptMetadata`, which changes nothing read.
+    pub fn structure_repaired(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.cos.structure_repaired())
     }
 
     /// Objects of the file that could not be read and read as null, one line each (see
