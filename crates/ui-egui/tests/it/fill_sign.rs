@@ -3128,7 +3128,10 @@ fn fill_sign_refuses_the_math_diameter_sign_with_advice() {
     assert_eq!(unchanged(&h), before, "a refusal is not an edit: no generation, dirty flag or undo step");
     assert!(items(&h).is_empty(), "the refused text adds no annotation");
     assert!(matches!(h.state().quick_tool, QuickTool::Fill(FillTool::Text)), "the tool stays for the next box");
-    // The supported character is added as typed.
+    // The supported character is added as typed. The refused draft is kept for retry, so
+    // cancel it first; otherwise the next box would append to it and be refused again.
+    fill_key(&mut h, egui::Key::Escape);
+    h.run_steps(2);
     click(&mut h, 50.0, 180.0);
     h.event(egui::Event::Text("Ø6.01".into()));
     h.run_steps(1);
