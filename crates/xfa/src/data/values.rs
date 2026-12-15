@@ -1,7 +1,7 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{data_path, parse_datasets, som_to_path};
+use super::path::{bound_data_path, data_path, has_global_excl_group, parse_datasets, som_to_path};
 use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
-use super::{DataPath, Dict, Document, ObjRef, Object, Template};
+use super::{DataNode, DataPath, Dict, Document, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
 #[derive(Clone, Debug, PartialEq)]
@@ -199,16 +199,25 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// [`bound_data_path`] when the template is known, else [`som_to_path`].
+fn bound_path_of(tpl: Option<&Template>, data: Option<&DataNode>, som: &str) -> DataPath {
+    match tpl {
+        Some(t) => bound_data_path(t, data, som),
+        None => som_to_path(som),
+    }
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
+    let has_global = tpl.is_some_and(has_global_excl_group);
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once and only for a global exclGroup or a time field.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
         let som = som_of(doc, f);
-        let path = path_of(tpl, &som);
+        let path = bound_path_of(tpl, if has_global { data().as_ref() } else { None }, &som);
         if path.is_empty() {
             continue;
         }
@@ -259,7 +268,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
-        let path = path_of(tpl, &som);
+        let path = bound_path_of(tpl, Some(&data), &som);
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();
         let value = match &f.data {
