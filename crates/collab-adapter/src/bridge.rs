@@ -28,6 +28,7 @@ use crate::durable::{Persist, RoomPersistence};
 use crate::host::{BridgeHost, BridgePeer, HostDriver, HostTransport, PeerId, Served};
 use crate::replica::{Replica, Submitted};
 use crate::room::{Accepted, RoomLoop};
+use crate::store::Store;
 use crate::view::PdfView;
 use crate::worker::{HostedLoop, InlineRoom, PUBLICATION_RETRY_MS, RoomStatus};
 use crate::worker_replica::WorkerReplica;
@@ -225,6 +226,16 @@ impl<C: Cabinet> BridgeRoom<C> {
         self.driver.room().room().save()
     }
 
+    /// Reopen the room on a store the reader caught up to (increment 1.43), and answer the
+    /// document bytes of that new base so the shell can replace its window in place.
+    pub fn rebase(&mut self, store: Store) -> Result<Vec<u8>, AdapterError> {
+        self.driver.room_mut().rebase(store)?;
+        let every = self.persistence.compact_every();
+        self.persistence = RoomPersistence::with_compaction(every);
+        self.persistence.adopt(self.driver.room().store())?;
+        self.base_bytes()
+    }
+
     /// Accept one change the window itself made: the same role, bounds, journal record and forced
     /// commit order a peer's submission takes.
     pub(crate) fn submit_local(&mut self, actor: &str, change: PdfChange) -> Result<Accepted, AdapterError> {
@@ -366,6 +377,20 @@ impl<C: Cabinet> PageReplica<C> {
             return Err(AdapterError::Invalid("only a reader tab follows another tab's journal".to_owned()));
         }
         self.core.follow(change)
+    }
+
+    /// Rebase this reader's copy onto a compacted store without reopening the page (increment
+    /// 1.43): the room adopts the store's snapshot plus tail, the window opens the new base, and
+    /// the bytes are returned for the shell to replace the document it shows in place. A writer
+    /// refuses: it never jumps over its own journal.
+    pub fn rebase_from(&mut self, store: Store) -> Result<Vec<u8>, AdapterError> {
+        if !self.read_only {
+            return Err(AdapterError::Invalid("only a reader tab rebases from the store".to_owned()));
+        }
+        let bytes = self.room.room_mut().rebase(store)?;
+        let status = RoomStatus::of(self.room.room());
+        self.core.rebase(bytes.clone(), status)?;
+        Ok(bytes)
     }
 
     /// The host's end of one participant's bridge: the page admits a peer when it connects.

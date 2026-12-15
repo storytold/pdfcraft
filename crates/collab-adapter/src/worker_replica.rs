@@ -32,6 +32,8 @@ pub struct WorkerReplica {
     worker: RoomWorker,
     /// The window's copy of the room's document: an edit is mapped against it and applied at once.
     window: PdfAdapter,
+    /// The document's name, kept so a rebased copy opens under the same name.
+    file: String,
     /// The author a submission carries, and the prefix of the `/NM` a new comment writes.
     actor: String,
     next_name: u64,
@@ -58,6 +60,7 @@ impl WorkerReplica {
         Ok(Self {
             worker,
             window,
+            file: file.to_owned(),
             actor: actor.into(),
             next_name: 0,
             pending: Vec::new(),
@@ -68,6 +71,23 @@ impl WorkerReplica {
             history: Vec::new(),
             redo: Vec::new(),
         })
+    }
+
+    /// Replace this copy's document with a base the store compacted to (increment 1.43): a reader
+    /// that fell behind opens the new bytes and starts its pending queue and history afresh, on the
+    /// same room handle. The room's status moves to the base's version. Only a reader calls this;
+    /// a writer never jumps over its own journal.
+    pub fn rebase(&mut self, bytes: Vec<u8>, status: RoomStatus) -> Result<(), AdapterError> {
+        let window = PdfAdapter::open(&self.file, bytes)?;
+        self.window = window;
+        self.status = status;
+        self.pending.clear();
+        self.answers.clear();
+        self.published = None;
+        self.refusals.clear();
+        self.history.clear();
+        self.redo.clear();
+        Ok(())
     }
 
     /// The room's last reported state: version, queue, conflict and participants.

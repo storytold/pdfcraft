@@ -16,6 +16,8 @@
 //!   with `PageReplica::reader`, never appends and cannot overwrite the owner's store (1.36);
 //! - the owner posts each appended line on the room's `BroadcastChannel` and the reader applies it on
 //!   that message, with the journal poll kept as the fallback (1.38);
+//! - a reader that fell past one or more compactions reads the store's latest snapshot plus tail
+//!   and the window replaces its document in place, so the browser page never reloads (1.43);
 //! - the write lease is a heartbeat both halves keep asking about (1.40): the owner touches its
 //!   record, a reader takes the room once the owner's tab is gone and reopens as its writer, and a
 //!   tab that lost the room writes nothing and reopens as a reader;
@@ -345,8 +347,13 @@ fn spawn_relay(
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    eframe::web_sys::console::warn_1(&format!("PdfCraft: this reader fell behind the room's beats: {error}; reloading").into());
-                    reload_page();
+                    // A beat that skips versions means a compaction happened between the lines; the
+                    // poll reads the store's snapshot plus tail and rebases the reader in place
+                    // (increment 1.43) instead of reloading the page.
+                    eframe::web_sys::console::warn_1(
+                        &format!("PdfCraft: this reader fell behind the room's beats: {error}; the poll will take the store's base").into(),
+                    );
+                    heard_wake.wake();
                 }
             }
         });
@@ -366,31 +373,66 @@ fn spawn_relay(
                 }
             };
             if state.snapshot > follow.borrow().version() {
-                eframe::web_sys::console::warn_1(
-                    &format!(
-                        "PdfCraft: the room's store stands at version {} past this reader's {}; reloading to its base",
-                        state.snapshot,
-                        follow.borrow().version()
-                    )
-                    .into(),
-                );
-                reload_page();
-                return;
+                // The owner compacted past this reader (once or many times): read the latest
+                // snapshot plus tail and rebase the reader in place instead of reloading the page.
+                match catch_up_from_store(&store, &feed, &follow).await {
+                    Ok(()) => {
+                        wake.wake();
+                        continue;
+                    }
+                    Err(error) => {
+                        eframe::web_sys::console::warn_1(
+                            &format!("PdfCraft: this reader could not read the room's compacted store: {error}; reloading").into(),
+                        );
+                        reload_page();
+                        return;
+                    }
+                }
             }
-            match follow.borrow_mut().take(&state.tail) {
+            let taken = follow.borrow_mut().take(&state.tail);
+            match taken {
                 Ok(changes) if !changes.is_empty() => {
                     feed.push_changes(changes);
                     wake.wake();
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    eframe::web_sys::console::warn_1(&format!("PdfCraft: this reader fell behind the room's journal: {error}; reloading").into());
-                    reload_page();
-                    return;
+                    // A gap here is a compaction the poll did not see through the version marker;
+                    // catch up from the store's snapshot plus tail rather than reloading the page.
+                    eframe::web_sys::console::warn_1(
+                        &format!("PdfCraft: this reader fell behind the room's journal: {error}; catching up from the store").into(),
+                    );
+                    match catch_up_from_store(&store, &feed, &follow).await {
+                        Ok(()) => {
+                            wake.wake();
+                            continue;
+                        }
+                        Err(catch_up) => {
+                            eframe::web_sys::console::warn_1(
+                                &format!("PdfCraft: this reader could not catch up from the room's store: {catch_up}; reloading").into(),
+                            );
+                            reload_page();
+                            return;
+                        }
+                    }
                 }
             }
         }
     });
+}
+
+/// A reader that fell past a compaction (increment 1.43): read the store's consistent snapshot and
+/// journal tail, rebuild the room on them, and hand the new base to the window through the feed.
+/// The cursor moves to the store's version; the browser page itself does not reload.
+#[cfg(target_arch = "wasm32")]
+async fn catch_up_from_store(store: &crate::store::BrowserStore, feed: &RelayFeed, follow: &Rc<RefCell<JournalFollow>>) -> Result<(), String> {
+    let stored = store.load().await?;
+    let snapshot = stored.snapshot.ok_or_else(|| "the room's store holds no snapshot".to_owned())?;
+    let rebased = Store::from_snapshot_with_tail(&snapshot, &stored.tail).map_err(|error| error.to_string())?;
+    let version = rebased.journal_version().map_err(|error| error.to_string())?;
+    feed.push_base(rebased);
+    follow.borrow_mut().rebase(version);
+    Ok(())
 }
 
 /// Wait on the page's clock. A browser has no blocking sleep and the shell owns the timer, so this

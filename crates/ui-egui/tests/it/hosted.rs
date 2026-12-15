@@ -770,3 +770,132 @@ fn a_reader_tab_follows_the_owner_journal_without_reopening() {
     let ctx = h.ctx.clone();
     assert!(!h.state_mut().apply_edit(&ctx, note_edit("mine", "tab-2")), "a reader tab does not write the room");
 }
+
+// ── increment 1.43: a reader catches up across compactions in place ─────────
+
+/// The owner compacts its journal twice while the reader is behind. The shell reads the store's
+/// latest snapshot plus tail and queues it as the reader's new base; the window rebases the room
+/// and replaces its document in place — same tab, same relay feed, all five notes — and the next
+/// owner line still follows. The old behaviour reloaded the page on the first compaction.
+#[test]
+fn a_reader_tab_catches_up_across_compactions_without_reopening() {
+    use pdfcraft_collab_adapter::replica::Replica;
+    use pdfcraft_collab_adapter::{BridgeRoom, Cabinet, JournalFollow, PageReplica, RelayFeed, RoomLoop, Seed, SnapshotSink, Store};
+
+    #[derive(Clone, Default)]
+    struct Sink {
+        state: Arc<std::sync::Mutex<Journal>>,
+    }
+
+    #[derive(Default, Clone)]
+    struct Journal {
+        snapshot: Option<Vec<u8>>,
+        tail: Vec<Vec<u8>>,
+    }
+
+    impl Sink {
+        fn state(&self) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
+            let state = self.state.lock().expect("the owner's store");
+            (state.snapshot.clone(), state.tail.clone())
+        }
+    }
+
+    impl SnapshotSink for Sink {
+        fn store(&mut self, _version: u64, snapshot: &[u8]) {
+            let mut state = self.state.lock().expect("the owner's store");
+            state.snapshot = Some(snapshot.to_vec());
+            state.tail.clear();
+        }
+
+        fn append(&mut self, _version: u64, record: &[u8]) {
+            self.state.lock().expect("the owner's store").tail.push(record.to_vec());
+        }
+
+        fn incremental(&self) -> bool {
+            true
+        }
+    }
+
+    let bytes = crate::support::fixtures::pdf_pages(1);
+    let seed = Seed { bytes: bytes.clone(), etag: None, cabinet_version: None };
+    let sink = Sink::default();
+    let room = RoomLoop::open_with(Box::new(PageCabinet::default()) as Box<dyn Cabinet>, "file-1", Store::in_memory(), Some(seed))
+        .expect("the owner's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_compaction_every(2);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut owner = PageReplica::new(bridge, "file-1", "owner").expect("the owner's window binds");
+    owner.tick(1_000).expect("the seed is stored");
+    owner.submit(&note_edit("one", "owner")).expect("the owner's first edit is queued");
+    owner.tick(1_100).expect("the owner journals its first edit");
+
+    // The reader opens at the owner's version 1.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let reader = PageReplica::reader(
+        BridgeRoom::new(
+            RoomLoop::open_with(Box::new(PageCabinet::default()) as Box<dyn Cabinet>, "file-1", store, None).expect("the reader's room opens"),
+        ),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the reader binds");
+    let mut follow = JournalFollow::after(reader.version());
+    let room_bytes = reader.base().expect("the reader's document saves");
+    let feed = RelayFeed::new();
+    let shell_feed = feed.clone();
+
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(crate::support::host());
+        app.open_bytes(&egui::Context::default(), "page.pdf", None, room_bytes.clone()).expect("the reader's document opens");
+        app.attach_page_room(reader);
+        app.attach_page_relay(shell_feed);
+        app
+    });
+    h.run_steps(3);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).expect("the reader's document").info.annotations.len(), 1, "the reader opens at the owner's version 1");
+
+    // Five more owner edits pass three compactions: the store's snapshot is at 6, no tail left.
+    for (index, contents) in ["two", "three", "four", "five", "six"].iter().enumerate() {
+        owner.submit(&note_edit(contents, "owner")).expect("the owner's edit is queued");
+        owner.tick(1_200 + index as u64 * 100).expect("the owner journals its edit");
+    }
+    let (snapshot, tail) = sink.state();
+    let compacted = Store::from_snapshot_with_tail(&snapshot.expect("the store compacted"), &tail).expect("the compacted store restores");
+    let version = compacted.journal_version().expect("the version reads");
+    assert_eq!(version, 6, "three compactions stand between the reader and the store");
+    assert!(follow.version() < version, "the store's base is past the reader's cursor");
+    assert!(follow.take(&tail).expect("nothing follows the snapshot").is_empty(), "the compacted store dropped the lines the reader missed");
+
+    // The shell hands the compacted store over as the new base and moves its cursor.
+    follow.rebase(version);
+    feed.push_base(compacted);
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].id, id, "the same tab stays open — no reload");
+    assert_eq!(
+        h.state().session.get(id).expect("the reader's document").info.annotations.len(),
+        6,
+        "every note the reader skipped arrives with the new base"
+    );
+    assert_eq!(h.state().views[0].page_room().map(|room| room.version()), Some(6), "the room stands at the new base");
+    assert!(h.state().views[0].page_relay().is_some(), "the reader keeps its journal feed");
+    assert!(h.state().views[0].page_room().is_some_and(|room| room.read_only()), "the caught-up tab is still a reader");
+
+    // The owner's next edit follows through the rebased cursor.
+    owner.submit(&note_edit("seven", "owner")).expect("the owner's seventh edit is queued");
+    owner.tick(2_000).expect("the owner journals its seventh edit");
+    let (_, tail) = sink.state();
+    let changes = follow.take(&tail).expect("the next line after the rebased cursor");
+    assert_eq!(changes.len(), 1, "only the line after the base");
+    feed.push_changes(changes);
+    h.run_steps(2);
+    assert_eq!(
+        h.state().session.get(id).expect("the reader's document").info.annotations.len(),
+        7,
+        "the reader follows the next owner line after catching up"
+    );
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().apply_edit(&ctx, note_edit("mine", "tab-2")), "a caught-up reader tab still does not write the room");
+}

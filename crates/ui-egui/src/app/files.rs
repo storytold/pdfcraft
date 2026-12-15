@@ -107,6 +107,35 @@ impl PdfCraftApp {
         }
     }
 
+    /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
+    /// version that can't be opened leaves the document as it was, and says so. The one place a
+    /// reload resets what the view holds about the old version (#431 uses it when the file
+    /// changes on disk; a page room catching up to a compacted store uses the same replacement,
+    /// increment 1.43). Answers whether the new version opened.
+    pub(crate) fn replace_document(&mut self, ctx: &egui::Context, i: usize, bytes: std::sync::Arc<Vec<u8>>) -> bool {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
+        match self.session.reload(id, bytes) {
+            Ok(()) => {
+                // Whatever was unsaved is gone, so there is nothing left to recover, and no
+                // signature placed since the last save is left to ask about locking (#2149).
+                self.forget_recovery(id);
+                self.placed_signatures.remove(&id);
+                if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
+                    view.document_replaced(ctx, &doc.info);
+                }
+                // What the form's scripts said while it opened, as on opening.
+                let out = self.session.take_js_output(id);
+                self.handle_js(ctx, id, out);
+                true
+            }
+            Err(e) => {
+                let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
+                self.notify_fmt("Couldn't reload {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
+                false
+            }
+        }
+    }
+
     /// Open a document and make it the active tab. Encrypted files raise the password prompt.
     pub fn open_bytes(&mut self, ctx: &egui::Context, name: &str, path: Option<String>, bytes: Vec<u8>) -> Result<(), String> {
         self.startup_superseded = true;

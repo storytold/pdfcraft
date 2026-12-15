@@ -1540,3 +1540,41 @@ after the click; the frames between keep the document dirty and the room pending
 truth of it. A `409` there is the same conflict surface as any other.
 
 Increment 1.42 (2026-12-14): a peer's participant row is a focusable list item that jumps to that peer's page on click, Enter/Space or AccessKit (labels non-selectable; the local row stays plain); see STATUS for the gate; next: the pin drop when `craft-libs#8139`/`#8201` land (both OPEN).
+
+## Increment 1.43: the page room's two limits lifted (2026-12-15)
+
+The page room of 1.37–1.41 had two limits left in `STATUS`'s Next: a reader that fell past a
+compaction reloaded the whole browser page, and a duplicated tab copied the owner's lease token and
+so both tabs read the room as their own. Both are lifted in place:
+
+- `relay.rs` — `JournalFollow::rebase(version)` moves the reader's cursor onto the version a
+  compacted store stands at; `RelayFeed::push_base(Store)` queues the rebased store for the window
+  (and drops the change queue it supersedes, because the base contains it), `take_base()` hands it
+  over, and `is_empty()` counts it.
+- `worker_replica.rs` / `room.rs` / `control.rs` / `bridge.rs` — `PageReplica::rebase_from(store)`
+  rebuilds a reader's room from the store's snapshot plus tail (`RoomLoop::rebase` replays the new
+  base and journal, `Control::rebase` swaps the store, `WorkerReplica::rebase` reopens the window's
+  copy) and returns the new base bytes; a writer refuses. `BridgeRoom::rebase` keeps the transport
+  and re-adopts the persistence cursor.
+- `crates/ui-egui/src/app.rs` / `app/reload.rs` — `page_room_tick` takes a rebased store from the
+  feed, rebases the room and replaces the document in place through `reload_view` (same tab, page
+  room and relay kept; the browser page does not reload).
+- `apps/pdfcraft-web/src/page_room.rs` — a poll (or a beat) that sees the store past the reader's
+  cursor reads the latest snapshot plus tail through `BrowserStore::load`, builds
+  `Store::from_snapshot_with_tail`, pushes it as the new base and moves the cursor; only a store
+  that cannot be read falls back to `reload_page`.
+- `lease.rs` — `Opening { Keep, Rotate }` and `Lease::opening(twin_live)` / `Lease::renew(token)`:
+  a stored token with a live twin that answers on the room's lease channel is a duplicated tab,
+  which takes a fresh token and is refused the held room; a reload has no twin and keeps its token.
+- `apps/pdfcraft-web/src/store.rs` — `tab_lease` probes `<database>-lease` for a stored token and
+  answers probes for its own; a duplicate rotates the session token and logs honestly; the channel
+  stays with the store.
+
+Tests: adapter — `a_reader_catches_up_across_compactions_from_the_store` (two compactions, the old
+cursor refuses the tail, `rebase_from` lands at version 5 with all five notes and still follows the
+next line) and `a_duplicated_tab_does_not_share_the_owners_lease` (same token reads the fresh
+record as `mine`; a live twin rotates and its claim is refused, a reload keeps the room); ui-egui
+`it` — `a_reader_tab_catches_up_across_compactions_without_reopening` (same tab, room and feed,
+document replaced in place, next line follows, writes still refused). Gate and heads in `STATUS`.
+
+Next: the pin drops to the merge commit when `craft-libs#8139`/`#8201` land (both OPEN).

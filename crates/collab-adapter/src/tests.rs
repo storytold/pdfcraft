@@ -3639,6 +3639,101 @@ fn a_reader_tab_takes_the_room_when_the_writer_leaves() {
     assert!(!owner_lease.free(Some(&taken), owner_gone + 100.0), "the old owner no longer holds the room");
 }
 
+/// A duplicated tab copies the tab's session storage and therefore its token (increment 1.43):
+/// the record alone would read the owner's fresh record as its own, so both tabs would think they
+/// hold the room. The shell asks the room's channel whether a live tab answers to the token; a
+/// live twin rotates the duplicate to a fresh token, which the owner's live record refuses (an
+/// honest reader), while a reload with no twin keeps its token and the room.
+#[test]
+fn a_duplicated_tab_does_not_share_the_owners_lease() {
+    use crate::lease::{LEASE_MS, Lease, Opening};
+
+    let now = 1_000.0;
+    let owner = Lease::new("tab-1");
+    let duplicate = Lease::new("tab-1");
+    let record = owner.record(now);
+    // Both tabs hold the same token, so to the old rule the owner's record is `mine` for both.
+    assert!(duplicate.mine(&record), "a duplicated tab copied the token from the owner");
+    assert!(duplicate.free(Some(&record), now), "by the token alone the duplicate reads the room as its own");
+
+    // Another live page answered the probe for this token: this tab is a duplicate and rotates.
+    assert_eq!(duplicate.opening(true), Opening::Rotate, "a live twin on the same token is a duplicated tab");
+    let rotated = duplicate.renew("tab-1-copy");
+    assert!(!rotated.mine(&record), "the rotated token is not the owner's");
+    assert!(!rotated.free(Some(&record), now), "the owner's fresh record is foreign to the duplicate");
+    assert_eq!(rotated.claim(Some(&record), now), None, "the duplicate is honestly refused while the owner lives");
+
+    // A reload has no live twin: the owner keeps its token and the room.
+    assert_eq!(owner.opening(false), Opening::Keep, "a reload of the owner is not a duplicate");
+    assert_eq!(owner.claim(Some(&record), now), Some(owner.record(now)));
+
+    // Once the owner's tab has gone the rotated duplicate may still take the room.
+    let gone = now + LEASE_MS + 1.0;
+    assert_eq!(rotated.claim(Some(&record), gone), Some(rotated.record(gone)));
+}
+
+/// A reader tab that fell behind more than one compaction catches up from the store's latest
+/// snapshot plus tail without reopening the page (increment 1.43): the journal lines read back
+/// from the store skip the versions the reader never saw, but the reader rebases its room and
+/// cursor onto the compacted store, shows every note, and follows the next owner line.
+#[test]
+fn a_reader_catches_up_across_compactions_from_the_store() {
+    use crate::bridge::{BridgeRoom, PageReplica};
+    use crate::relay::JournalFollow;
+    use crate::replica::Replica;
+
+    let sink = RecordingSink::default();
+    let room = RoomLoop::open_with(FakeCabinet::default(), "file-1", Store::in_memory(), Some(room_seed())).expect("the owner's room opens");
+    let mut bridge = BridgeRoom::new(room);
+    bridge.set_compaction_every(2);
+    bridge.set_snapshot_sink(Box::new(sink.clone()));
+    let mut owner = PageReplica::new(bridge, "file-1", "owner").expect("the owner's window binds");
+    owner.tick(1_000).expect("the seed is stored");
+    owner.submit(&note_edit("one", "owner")).expect("the owner's first edit is queued");
+    owner.tick(1_100).expect("the owner journals its first edit");
+
+    // The reader opens the store at the owner's version 1.
+    let (snapshot, tail) = sink.state();
+    let store = Store::from_snapshot_with_tail(&snapshot.expect("the owner stored a snapshot"), &tail).expect("the store restores");
+    let mut reader = PageReplica::reader(
+        BridgeRoom::new(RoomLoop::open_with(FakeCabinet::default(), "file-1", store, None).expect("the reader's room opens")),
+        "file-1",
+        "tab-2",
+    )
+    .expect("the reader binds");
+    let mut follow = JournalFollow::after(reader.version());
+    assert_eq!((reader.version(), reader.view().annotations.len()), (1, 1));
+
+    // Five more edits pass three compactions: the store's snapshot moves to 6 with no tail left.
+    for (index, contents) in ["two", "three", "four", "five", "six"].iter().enumerate() {
+        owner.submit(&note_edit(contents, "owner")).expect("the owner's edit is queued");
+        owner.tick(1_200 + index as u64 * 100).expect("the owner journals its edit");
+    }
+    let (snapshot, tail) = sink.state();
+    let compacted = Store::from_snapshot_with_tail(&snapshot.expect("the store compacted"), &tail).expect("the compacted store restores");
+    assert_eq!(compacted.journal_version().expect("the version reads"), 6, "three compactions stand between the reader and the store");
+    assert!(follow.version() < compacted.journal_version().expect("the version reads"), "the store's base is past the reader's cursor");
+    assert!(follow.take(&tail).expect("nothing follows the snapshot").is_empty(), "the compacted store dropped the lines the reader missed");
+
+    // The shell rebuilds the room from the compacted store and rebases the reader onto it.
+    let version = compacted.journal_version().expect("the version reads");
+    let bytes = reader.rebase_from(compacted).expect("the reader rebases onto the store's base");
+    follow.rebase(version);
+    assert_eq!((reader.version(), follow.version()), (6, 6), "the room and the cursor stand at the new base");
+    assert_eq!(reader.view().annotations.len(), 6, "every note the reader skipped arrives with the new base");
+    assert_eq!(reader.base().expect("the rebased window saves"), bytes, "the shell gets the new base bytes for the document");
+    assert!(reader.read_only(), "a caught-up reader is still refused writes");
+
+    // The next owner line follows through the rebased cursor like any other.
+    owner.submit(&note_edit("seven", "owner")).expect("the owner's seventh edit is queued");
+    owner.tick(2_000).expect("the owner journals its seventh edit");
+    let (_, tail) = sink.state();
+    let changes = follow.take(&tail).expect("the next line after the rebased cursor");
+    assert_eq!(changes.len(), 1, "only the line after the new base");
+    assert!(reader.follow(&changes[0]).expect("the reader follows after the catch-up").is_some());
+    assert_eq!(reader.view().annotations.len(), 7, "the reader keeps following without another rebase");
+}
+
 /// The shell's half in these tests: a sink that keeps the snapshot and the lines after it, as a
 /// browser store would (`store` replaces both, `append` adds one).
 #[derive(Clone, Default)]

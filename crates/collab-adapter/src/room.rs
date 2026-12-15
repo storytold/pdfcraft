@@ -217,6 +217,32 @@ impl<C: Cabinet> RoomLoop<C> {
         })
     }
 
+    /// Reopen this room on another store (increment 1.43): a reader tab that fell behind a
+    /// compaction adopts the store's snapshot plus tail as its new base without reopening the page.
+    /// The room's document, version and epoch become the store's; the cabinet link and the file stay.
+    pub fn rebase(&mut self, store: Store) -> Result<(), AdapterError> {
+        let file = self.control.file().to_owned();
+        let replay = store.replay()?;
+        let base = replay.base.ok_or_else(|| AdapterError::Invalid("the room's new base cannot be read".to_owned()))?;
+        let mut room = PdfAdapter::open(&file, base)?;
+        let mut version = replay.version;
+        let mut since_bytes = 0;
+        for record in &replay.records {
+            room.apply(record.change.clone())?;
+            version = version.max(record.version);
+            since_bytes += serde_json::to_vec(&record.change.to_value()).map_or(0, |body| body.len());
+        }
+        self.control.rebase(store);
+        self.room = room;
+        self.version = version;
+        self.epoch = replay.epoch;
+        self.since_ops = replay.records.len();
+        self.since_bytes = since_bytes;
+        self.newest_ms = 0;
+        self.poisoned = None;
+        Ok(())
+    }
+
     /// The forced-commit policy the transport chose.
     pub fn set_policy(&mut self, policy: CommitPolicy) {
         self.policy = policy;

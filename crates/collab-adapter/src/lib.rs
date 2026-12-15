@@ -128,7 +128,7 @@ pub use hosted::{HostConfig, HostedReplica, HostedRoom};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::HttpCabinet;
 pub use hub::{DocSchema, HubAdapter, MERGE_KIND, PAGE_TREE_SCOPE, PdfSession, TextEdit};
-pub use lease::{LEASE_MS, Lease};
+pub use lease::{LEASE_MS, Lease, Opening};
 pub use page_client::{ClientLink, ClientRoom};
 pub use presence::{CARET_KIND, PAGE_KIND, PageCaret, PageSelection, Room, RoomPeer};
 pub use relay::{JournalFollow, RelayBeat, RelayFeed, journal_change};

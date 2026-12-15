@@ -150,6 +150,11 @@ impl<C: Cabinet> CabinetLink<C> {
         Self { cabinet, file: file.into(), version, expected: Some(etag.into()), last: None }
     }
 
+    /// The file this link commits, as the room was opened with it.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     /// The version the cabinet has for the file; the next commit is `version + 1`.
     pub fn version(&self) -> u64 {
         self.version

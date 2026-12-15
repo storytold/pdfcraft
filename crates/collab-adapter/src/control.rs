@@ -75,6 +75,20 @@ impl<C: Cabinet> Control<C> {
         &self.store
     }
 
+    /// The file this room commits, kept beside the cabinet link.
+    pub fn file(&self) -> &str {
+        self.link.file()
+    }
+
+    /// Replace the store with a base a reader caught up to (increment 1.43). The link keeps its
+    /// file; the publication queue and the conflict are for a writer and are cleared.
+    pub(crate) fn rebase(&mut self, store: Store) {
+        self.store = store;
+        self.queue.clear();
+        self.conflict = None;
+        self.store_fault = None;
+    }
+
     /// The version and epoch of the committed base.
     pub fn base_state(&self) -> (u64, u64) {
         self.store.base_state()

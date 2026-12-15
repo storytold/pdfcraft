@@ -24,9 +24,13 @@
 //!
 //! A record this build cannot read — a different format, a hand-edited value — is not a live claim:
 //! [`Lease::free`] lets the tab take the room, because refusing would leave the room writerless for
-//! every tab after the one that wrote it. Two tabs that share a token (a browser that copies a tab
-//! and its session storage) cannot be told apart by the lease; the store's version-keyed lines still
-//! hold at most one line per version.
+//! every tab after the one that wrote it.
+//!
+//! A duplicated tab copies its session storage and therefore its token, so the record alone cannot
+//! tell it from a reload of the owner — both see the record as `mine`. Increment 1.43 adds
+//! [`Lease::opening`]: the shell asks the room's channel whether another live page answers to the
+//! token; a live twin means this page is a duplicate, which takes a fresh token
+//! ([`Lease::renew`]) and is refused the held room, while a reload with no twin keeps its token.
 
 /// How long a writer's lease holds after its last write. A tab that went away stops touching the
 /// record, and a tab that is still open touches it every few seconds; the difference is the room's
@@ -38,6 +42,16 @@
 /// every switch. Ninety seconds is a minute and a half of silence: longer than a hidden tab's
 /// heartbeat, shorter than a person's patience for the room to pass to the tab they are looking at.
 pub const LEASE_MS: f64 = 90_000.0;
+
+/// What opening the room finds about this tab's token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opening {
+    /// This tab's token is its own: a first visit, or a reload with no other live page holding it.
+    Keep,
+    /// Another live page answered with the same token: a duplicated tab copied the session
+    /// storage. It must rotate to a fresh token instead of sharing the owner's lease.
+    Rotate,
+}
 
 /// One tab's claim on a room's store: the token every record it writes carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +69,21 @@ impl Lease {
     /// The token every record this lease writes starts with.
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// The lease with a fresh token, after a duplicated tab was told apart from a reload
+    /// (increment 1.43). A fresh token is foreign to the owner's live record, so [`free`](Self::free)
+    /// refuses this tab the room until the owner's lease runs out.
+    pub fn renew(&self, token: impl Into<String>) -> Self {
+        Self::new(token)
+    }
+
+    /// What a token that came back from the tab's session storage means (increment 1.43):
+    /// `twin_live` is whether another live page answered a probe for the same token on the room's
+    /// channel. A live twin makes this page a duplicated tab — rotating the token is the only way
+    /// two tabs do not both read the owner's record as `mine` — while no answer is a reload.
+    pub fn opening(&self, twin_live: bool) -> Opening {
+        if twin_live { Opening::Rotate } else { Opening::Keep }
     }
 
     /// The record to persist at `now`: the token, a colon, then the millisecond.

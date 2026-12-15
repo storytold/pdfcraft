@@ -35,13 +35,20 @@
 //! reload of the owner is still the owner — without that, every reload would make the tab a reader
 //! for one lease period.
 //!
+//! Increment 1.43 tells a duplicated tab from a reload: a duplicated tab copies the session storage
+//! and with it the token, so the record alone looks like the owner's own. On open a tab that found
+//! a stored token probes the room's lease channel; a live tab answering with that token means this
+//! is a duplicate, which rotates to a fresh token (`Opening::Rotate`), stores it and is honestly
+//! refused the held room as a reader. A reload finds no live twin and keeps its token and the room.
+//!
 //! Where the write fails (a private window with storage refused, a quota) the page keeps working
 //! in memory and the next reload starts the room again from `?file=`; the console says why. The
 //! values are the adapter's own bytes, never JSON built here.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use pdfcraft_collab_adapter::Lease;
+use pdfcraft_collab_adapter::{Lease, Opening};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -82,6 +89,9 @@ pub struct BrowserStore {
     /// This tab's claim on the room: the token every record it writes carries. It survives a reload
     /// (the tab's session storage holds it), so the owner that reloads is still the owner.
     lease: Lease,
+    /// The room's lease channel: it answers a duplicated tab's token probe and stays alive with the
+    /// store (increment 1.43).
+    _lease_channel: Option<Rc<web_sys::BroadcastChannel>>,
 }
 
 impl BrowserStore {
@@ -105,7 +115,8 @@ impl BrowserStore {
         let value =
             JsFuture::from(await_request(request.dyn_ref::<IdbRequest>().ok_or("the open request is not an IdbRequest")?)).await.map_err(describe)?;
         let db = value.dyn_into::<IdbDatabase>().map_err(describe)?;
-        Ok(Self { db: Rc::new(db), lease: Lease::new(tab_token(name)) })
+        let (lease, lease_channel) = tab_lease(name).await;
+        Ok(Self { db: Rc::new(db), lease, _lease_channel: lease_channel })
     }
 
     /// The snapshot and the journal lines after it, as the last writer left them. Both requests are
@@ -207,25 +218,111 @@ impl BrowserStore {
     }
 }
 
-/// This tab's token for the room's lease: random on the tab's first visit to the room, then kept in
-/// the tab's session storage, so a reload of the owner still finds its own record (increment 1.40).
-/// Session storage is per tab and nothing sends it anywhere. A browser that refuses it (a private
-/// window) hands out a token per page load and a reloaded owner waits one lease period for the room
-/// back, which the reader's poll then does.
-fn tab_token(database: &str) -> String {
+/// This tab's token for the room's lease (increments 1.40 and 1.43): random on the tab's first visit
+/// to the room, then kept in the tab's session storage, so a reload of the owner still finds its own
+/// record. A duplicated tab copies the session storage, so a stored token is probed on the room's
+/// lease channel: a live tab answering it means this is a duplicate, which rotates to a fresh token
+/// and is refused the held room instead of sharing the owner's lease. Session storage is per tab and
+/// nothing sends it anywhere. A browser that refuses it (a private window) hands out a token per
+/// page load and a reloaded owner waits one lease period for the room back, which the reader's poll
+/// then does.
+async fn tab_lease(database: &str) -> (Lease, Option<Rc<web_sys::BroadcastChannel>>) {
+    let channel = web_sys::BroadcastChannel::new(&format!("{database}-lease")).ok().map(Rc::new);
+    let lease = match session_token(database) {
+        Some(existing) => {
+            let candidate = Lease::new(existing);
+            let twin = match &channel {
+                Some(channel) => probe_token(channel, candidate.token()).await,
+                None => false,
+            };
+            match candidate.opening(twin) {
+                Opening::Keep => candidate,
+                Opening::Rotate => {
+                    let fresh = new_token();
+                    store_session_token(database, &fresh);
+                    eframe::web_sys::console::warn_1(&JsValue::from_str(
+                        "PdfCraft: this tab was duplicated with the room's session token; taking a fresh token and leaving the room to its owner",
+                    ));
+                    candidate.renew(fresh)
+                }
+            }
+        }
+        None => {
+            let fresh = new_token();
+            store_session_token(database, &fresh);
+            Lease::new(fresh)
+        }
+    };
+    if let Some(channel) = &channel {
+        answer_token_probes(channel, lease.token());
+    }
+    (lease, channel)
+}
+
+fn new_token() -> String {
+    format!("{:.0}-{:.0}", js_sys::Date::now(), js_sys::Math::random() * 1e12)
+}
+
+fn session_token(database: &str) -> Option<String> {
     let key = format!("{database}-token");
-    let storage = web_sys::window().and_then(|window| window.session_storage().ok().flatten());
-    if let Some(storage) = &storage
-        && let Ok(Some(token)) = storage.get_item(&key)
-        && !token.is_empty()
-    {
-        return token;
+    let storage = web_sys::window().and_then(|window| window.session_storage().ok().flatten())?;
+    storage.get_item(&key).ok().flatten().filter(|token| !token.is_empty())
+}
+
+fn store_session_token(database: &str, token: &str) {
+    let key = format!("{database}-token");
+    if let Some(storage) = web_sys::window().and_then(|window| window.session_storage().ok().flatten()) {
+        let _ = storage.set_item(&key, token);
     }
-    let token = format!("{:.0}-{:.0}", js_sys::Date::now(), js_sys::Math::random() * 1e12);
-    if let Some(storage) = &storage {
-        let _ = storage.set_item(&key, &token);
+}
+
+/// Answer a duplicated tab's probe on the room's lease channel (increment 1.43): a live page with
+/// this token says so, and the new page rotates its token instead of sharing the lease.
+fn answer_token_probes(channel: &Rc<web_sys::BroadcastChannel>, token: &str) {
+    let probe = format!("probe:{token}");
+    let reply = format!("here:{token}");
+    let channel = Rc::clone(channel);
+    let handler = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+        if event.data().as_string().as_deref() == Some(probe.as_str()) {
+            let _ = channel.post_message(&JsValue::from_str(&reply));
+        }
+    });
+    channel.set_onmessage(Some(handler.as_ref().unchecked_ref()));
+    handler.forget();
+}
+
+/// Whether another live page answers to `token` within a short window. The original tab answers on
+/// the same channel; a reload has no other page and hears nothing.
+async fn probe_token(channel: &Rc<web_sys::BroadcastChannel>, token: &str) -> bool {
+    let expect = format!("here:{token}");
+    let heard = Rc::new(Cell::new(false));
+    let heard_in = Rc::clone(&heard);
+    let handler = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+        if event.data().as_string().as_deref() == Some(expect.as_str()) {
+            heard_in.set(true);
+        }
+    });
+    channel.set_onmessage(Some(handler.as_ref().unchecked_ref()));
+    let _ = channel.post_message(&JsValue::from_str(&format!("probe:{token}")));
+    for _ in 0..15 {
+        if heard.get() {
+            break;
+        }
+        sleep_ms(20).await;
     }
-    token
+    channel.set_onmessage(None);
+    drop(handler);
+    heard.get()
+}
+
+/// Wait on a timer; the probe's reply arrives on the page's task queue, so the wait yields to it.
+async fn sleep_ms(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        if let Some(window) = web_sys::window() {
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    let _ = JsFuture::from(promise).await;
 }
 
 /// Write the record a change needs into the room's lease, inside a transaction the caller opened.

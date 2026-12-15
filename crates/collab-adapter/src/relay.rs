@@ -21,6 +21,11 @@
 //! same [`JournalFollow`] cursor. The poll stays the fallback — a channel message can be lost, and a
 //! reader that opens after the owner's change has nothing to receive — so neither path is trusted
 //! over the store; they only differ in latency.
+//!
+//! Increment 1.43 lets a reader that fell past one or more compactions catch up without reopening
+//! the page: the shell reads the store's latest snapshot plus its tail, hands the rebuilt [`Store`]
+//! through [`RelayFeed::push_base`], and moves the cursor to the snapshot's version
+//! ([`JournalFollow::rebase`]); the window replaces its document in place from the new base.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -28,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply::AdapterError;
 use crate::change::PdfChange;
-use crate::store::JournalRecord;
+use crate::store::{JournalRecord, Store};
 
 /// One journal line the owner appended, decoded to the version it produced and its change. The body
 /// is the same wire value a peer receives, so a hand-edited line is refused like a hand-built body.
@@ -100,6 +105,13 @@ impl JournalFollow {
         self.last
     }
 
+    /// Move the cursor to the version a compacted store's snapshot and tail stand at (increment
+    /// 1.43): the reader rebuilt its room from that store, so the next beat or poll names the line
+    /// after it. The version only moves forward, exactly like an applied line.
+    pub fn rebase(&mut self, version: u64) {
+        self.last = self.last.max(version);
+    }
+
     /// One beat off the room's broadcast channel: the same cursor rules as a poll, so the fast path
     /// and the fallback cannot disagree. A beat that repeats an applied version is quiet, and a beat
     /// that skips a version is refused exactly as a skipped journal line is — the channel is only a
@@ -139,6 +151,10 @@ impl JournalFollow {
 #[derive(Clone, Default)]
 pub struct RelayFeed {
     changes: Arc<Mutex<Vec<PdfChange>>>,
+    /// A compacted store the reader must adopt as its new base (increment 1.43). The base contains
+    /// every change queued before it, so pushing one drops those queued changes; changes appended
+    /// after it stay in `changes` and are applied on top of the new base.
+    base: Arc<Mutex<Option<Store>>>,
 }
 
 impl RelayFeed {
@@ -157,14 +173,28 @@ impl RelayFeed {
         self.lock().extend(changes);
     }
 
+    /// Queue a rebased store for the window (increment 1.43): the reader fell past a compaction and
+    /// read the latest snapshot plus tail instead of reloading the page. Anything still waiting in
+    /// the change queue was built on the old base and is inside this one, so it is dropped.
+    pub fn push_base(&self, store: Store) {
+        self.lock().clear();
+        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
+    }
+
+    /// Take the rebased store waiting for the window, if any: the window rebases its page room and
+    /// replaces its document in place before applying the changes queued after it.
+    pub fn take_base(&self) -> Option<Store> {
+        self.base.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
     /// Take every change waiting since the last call, oldest first.
     pub fn drain(&self) -> Vec<PdfChange> {
         std::mem::take(&mut *self.lock())
     }
 
-    /// Whether the window has changes to apply.
+    /// Whether the window has changes or a rebased base to apply.
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.lock().is_empty() && self.base.lock().unwrap_or_else(PoisonError::into_inner).is_none()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<PdfChange>> {
