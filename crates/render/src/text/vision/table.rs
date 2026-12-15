@@ -34,16 +34,34 @@ pub struct TableSpan {
 
 impl VisionTable {
     pub(crate) fn valid_grid(&self) -> bool {
+        self.span_map().is_some()
+    }
+
+    /// Validate the partition once and index its merged cells by grid position.
+    pub(crate) fn span_map(&self) -> Option<Vec<Option<&TableSpan>>> {
         let axis =
             |lines: &[f32], max| (2..=max + 1).contains(&lines.len()) && lines.iter().all(|v| v.is_finite()) && lines.windows(2).all(|w| w[0] < w[1]);
-        axis(&self.rows, MAX_TABLE_ROWS)
+        (axis(&self.rows, MAX_TABLE_ROWS)
             && axis(&self.columns, MAX_TABLE_COLUMNS)
             && self.header.len() == self.rows.len() - 1
             && self.spans.len() <= (self.rows.len() - 1) * (self.columns.len() - 1)
             && self
                 .spans
                 .iter()
-                .all(|s| !s.rows.is_empty() && s.rows.end < self.rows.len() && !s.columns.is_empty() && s.columns.end < self.columns.len())
+                .all(|s| !s.rows.is_empty() && s.rows.end < self.rows.len() && !s.columns.is_empty() && s.columns.end < self.columns.len()))
+        .then_some(())?;
+        let width = self.columns.len() - 1;
+        let mut spans = vec![None; width * (self.rows.len() - 1)];
+        for span in &self.spans {
+            for r in span.rows.clone() {
+                for c in span.columns.clone() {
+                    if spans[r * width + c].replace(span).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(spans)
     }
 
     /// The bounds of the whole grid as `[x0, y0, x1, y1]`.

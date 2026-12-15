@@ -332,6 +332,24 @@ fn word_drag_preserves_the_trailing_field_of_a_spanning_header() {
         }
         drag(&mut h, start, end, Modifiers::NONE);
         assert_eq!(text(&h).as_deref(), Some("Name\tResults\t"));
+        if !reverse {
+            h.key_press_modifiers(Modifiers::SHIFT, egui::Key::ArrowLeft);
+            h.run_steps(2);
+            assert_eq!(text(&h).as_deref(), Some("Name\tResult"));
+            h.key_press_modifiers(Modifiers::SHIFT, egui::Key::ArrowRight);
+            h.run_steps(2);
+            assert_eq!(text(&h).as_deref(), Some("Name\tResults\t"));
+            h.run_steps(60);
+            let at = glyph(&h, 7);
+            h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+            h.hover_at(at);
+            h.run_steps(1);
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+                h.run_steps(1);
+            }
+            assert_eq!(text(&h).as_deref(), Some("Name\tResu"));
+        }
     }
 }
 

@@ -458,7 +458,7 @@ fn render_page<'a>(
         let options = match req.tile {
             // Tiles are bounded by construction, so the page itself may be arbitrarily large.
             Some(t) => {
-                let scale = req.scale.clamp(0.01, 400.0);
+                let scale = tile_scale(req.scale);
                 let (tw, th) = (t.w.clamp(1, 4096), t.h.clamp(1, 4096));
                 RasterOptions {
                     scale: [scale, scale],
@@ -531,6 +531,10 @@ fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)
         Ok((width, height, rgba, text)) => RenderedPage { request: req, width, height, rgba, error: None, text, warnings, millis },
         Err((e, _)) => RenderedPage { request: req, width: 0, height: 0, rgba: Pixels::default(), error: Some(e), text: None, warnings, millis },
     }
+}
+
+fn tile_scale(requested: f32) -> f32 {
+    requested.clamp(0.01, 400.0)
 }
 
 fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<RenderWarning>>>) -> InterpreterSettings {
@@ -725,7 +729,11 @@ impl PageRenderer {
             let (x0, y0) = ((x0 - margin).max(0.), (y0 - margin).max(0.));
             let (x1, y1) = ((x1 + margin).min(width), (y1 + margin).min(height));
             let mut timer = SelectionTimer::start();
-            let scale = edge / (x1 - x0).max(y1 - y0);
+            let requested = edge / (x1 - x0).max(y1 - y0);
+            let scale = tile_scale(requested);
+            if scale > requested {
+                return Err(VisionError::Raster);
+            }
             let tile = Tile {
                 x: (x0 * scale).floor() as u32,
                 y: (y0 * scale).floor() as u32,
@@ -735,9 +743,9 @@ impl PageRenderer {
             let raster = self.render_with_policy(RenderRequest { page, scale, tile: Some(tile), ..RenderRequest::default() }, true);
             timer.phase("table-raster");
             if raster.error.is_some() || !raster.warnings.is_empty() {
-                continue;
+                return Err(VisionError::Raster);
             }
-            let Ok(rgb) = opaque_rgb(raster.width, raster.height, &raster.rgba) else { continue };
+            let rgb = opaque_rgb(raster.width, raster.height, &raster.rgba)?;
             let image = VisionImage { width: raster.width, height: raster.height, rgb: &rgb };
             if let Some(mut table) = provider.recognize(image, region)? {
                 for (lines, origin) in [(&mut table.columns, tile.x), (&mut table.rows, tile.y)] {
@@ -784,7 +792,15 @@ impl PageRenderer {
         let analysis = recognition.then(|| RenderConfig { system_fonts: false, reading_colors: Default::default(), ..self.config.clone() });
         let config = analysis.as_ref().unwrap_or(&self.config);
         let analysis_settings = analysis.as_ref().map(RenderConfig::settings);
-        let settings = warning_settings(analysis_settings.as_ref().unwrap_or(&self.settings), warnings.clone());
+        let mut settings = warning_settings(analysis_settings.as_ref().unwrap_or(&self.settings), warnings.clone());
+        if recognition {
+            // Display can tolerate a missing picture. Do not infer layout from it.
+            let report = settings.warning_sink;
+            settings.warning_sink = Arc::new(move |warning| match warning {
+                InterpreterWarning::ImageDecodeFailure => report(InterpreterWarning::ContentTruncated),
+                other => report(other),
+            });
+        }
         let r = render_page(pdf, &cache, &settings, config, req);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {

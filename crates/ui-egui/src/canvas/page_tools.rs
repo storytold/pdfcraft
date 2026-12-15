@@ -535,7 +535,7 @@ impl ToolFinish {
         if let Some(mark) = area_mark {
             session.marks_waiting = None;
             mark.land(session, cx.info, cx.geometry());
-        } else if let Some((tool, selection)) = session.marks_waiting {
+        } else if let Some((tool, selection, _)) = session.marks_waiting {
             if self.text_tool != Some(tool) || session.text.selection != Some(selection) {
                 session.marks_waiting = None;
             } else if tool == QuickTool::Redact {

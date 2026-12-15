@@ -223,7 +223,47 @@ mod tests {
         assert_eq!(calls.iter().map(|c| c.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 0, 1]);
         assert!(calls[6].1 < calls[0].1);
         assert!(layout.tables.is_empty());
+        layout.regions.truncate(1);
+        layout.regions[0].quad = [[40., 20.], [41., 20.], [41., 21.], [40., 21.]];
+        let tiny = Ambiguous(std::sync::Mutex::default());
+        renderer.analyze_tables(0, &mut layout, &tiny)?;
+        let calls = tiny.0.into_inner().map_err(|_| VisionError::Raster)?;
+        assert_eq!(calls[1].1, 400);
         Ok(())
+    }
+
+    #[test]
+    fn a_failed_image_cannot_supply_a_completed_layout_or_table_crop() {
+        struct Empty;
+        impl TableProvider for Empty {
+            fn revision(&self) -> &'static str {
+                "test"
+            }
+            fn recognize(&self, _: VisionImage<'_>, _: usize) -> Result<Option<VisionTable>, VisionError> {
+                Ok(None)
+            }
+        }
+        impl LayoutProvider for Empty {
+            fn revision(&self) -> &'static str {
+                "test"
+            }
+            fn detect(&self, _: VisionImage<'_>) -> Result<Vec<VisionRegion>, VisionError> {
+                Ok(vec![])
+            }
+        }
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /Im 5 0 R >> >> /Contents 4 0 R >>")
+            .stream("", "q 40 0 0 40 0 0 cm /Im Do Q")
+            .stream("/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", "broken")
+            .build();
+        let mut renderer = PageRenderer::new(Arc::new(pdf), RenderConfig::default());
+        let region = VisionRegion { class: LayoutClass::Table, confidence: 1.0, quad: [[0., 0.], [40., 0.], [40., 40.], [0., 40.]] };
+        let mut layout = VisionLayout { regions: vec![region], tables: vec![] };
+        let page = renderer.analyze_layout(0, &Empty);
+        let grid = renderer.analyze_tables(0, &mut layout, &Empty);
+        assert!(matches!(page, Err(VisionError::Raster)) && matches!(grid, Err(VisionError::Raster)), "{page:?} {grid:?}");
     }
 
     #[test]

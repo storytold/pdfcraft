@@ -2070,9 +2070,11 @@ fn names_beside_their_descriptions_read_row_by_row() {
     }
     let read = layout(v).plain_text();
     let at = |s: String| read.find(&s).unwrap_or_else(|| panic!("{s:?} in {read:?}"));
-    for row in 0..5 {
+    for row in 0..6 {
         assert!(at(format!("Name {row} date")) < at(format!("string {row} ")), "{read}");
-        assert!(at(format!("string {row} ")) < at(format!("Name {} date", row + 1)), "{read}");
+        if row < 5 {
+            assert!(at(format!("string {row} ")) < at(format!("Name {} date", row + 1)), "{read}");
+        }
     }
 }
 
@@ -4860,6 +4862,56 @@ fn a_tight_table_of_three_columns_reads_row_by_row() {
 }
 
 #[test]
+fn a_numeric_majority_counts_the_whole_compatible_run() {
+    for (count, text_only, expected) in [(24, 2..12, Some(24)), (6000, 2000..6000, None)] {
+        let mut t = PageText::default();
+        for row in 0..count {
+            let y = 10. + row as f32 * 14.;
+            let value = if text_only.contains(&row) { "text" } else { "1234" };
+            word(&mut t.glyphs, "Line", 10., y, 6.);
+            word(&mut t.glyphs, value, 90., y, 6.);
+            t.line_of.resize(t.glyphs.len(), row);
+        }
+        t.space_before.resize(t.glyphs.len(), false);
+        let graph = t.layout_graph();
+        assert_eq!(graph.tables().first().map(|table| table.rows.len()), expected);
+    }
+}
+
+#[test]
+fn a_rejected_prose_grid_can_end_on_the_first_numeric_row() {
+    for pitch in [115., 125., 140., 160.] {
+        let mut v = Vec::new();
+        for (row, y) in [80., 100., 120., 132., 144.].into_iter().enumerate() {
+            for j in 0..3 {
+                let word = if row < 2 { "abcdefghijklmnopqr".into() } else { format!("{row}{j}") };
+                set(&mut v, &word, 20. + pitch * j as f32, y, 10.);
+            }
+        }
+        let lines = text_lines(&layout(v));
+        for n in 2..5 {
+            assert!(lines.contains(&format!("{n}0 {n}1 {n}2")), "{pitch} {lines:?}");
+        }
+    }
+}
+
+#[test]
+fn a_timeline_with_one_missing_description_keeps_its_years() {
+    let mut v = Vec::new();
+    for year in 2017..=2024 {
+        let y = 22. * (year - 2016) as f32;
+        set(&mut v, &year.to_string(), 20., y, 10.);
+        if year != 2020 {
+            set(&mut v, &format!("full description {year}"), 60., y, 10.);
+        }
+    }
+    let lines = text_lines(&layout(v));
+    assert_eq!(lines[0], "2017 full description 2017", "{lines:?}");
+    assert_eq!(lines[3], "2020");
+    assert_eq!(lines[7], "2024 full description 2024");
+}
+
+#[test]
 fn a_table_resumes_at_the_second_row_after_a_pitch_change() {
     for cell in ["N", "000000000000000000"] {
         let mut v = Vec::new();
@@ -5101,7 +5153,7 @@ fn a_form_without_marked_content_keeps_the_page_tags() {
             content.as_bytes().to_vec(),
         ))
     };
-    let plain = form(&mut doc, "0 0 10 10 re f");
+    let plain = form(&mut doc, "% MCID reference and BDC in a comment\n0 0 10 10 re f");
     let marked = form(&mut doc, "/P <</MCID 0>> BDC 0 0 10 10 re f EMC");
     let mut kids = Vec::new();
     let mut nums = Vec::new();
@@ -5183,7 +5235,7 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
         (
             0,
             page,
-            "/Caption <</MCID 4>> BDC BT /F1 12 Tf 25 275 Td (Legend) Tj ET EMC
+            "/Caption <</MCID 4>> BDC BT /F1 12 Tf 25 230 Td (Legend) Tj ET EMC
              BT /F1 12 Tf 25 250 Td /TH <</MCID 0>> BDC (Spanning) Tj EMC ( ) Tj /TH <</MCID 3>> BDC (heading) Tj EMC ET
              /TD <</MCID 1>> BDC BT /F1 12 Tf 25 210 Td (Alpha) Tj 0 -18 Td (continued) Tj ET EMC
              /TD <</MCID 2>> BDC BT /F1 12 Tf 155 210 Td (Bravo) Tj ET EMC",
@@ -5209,6 +5261,9 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
         (Object::from("Wide"), false, true),
         (Object::Array(vec!["Narrow".into(), 1.into(), "Wide".into()]), false, false),
     ] {
+        if at_end {
+            doc.get_object_mut(empty_body).unwrap().as_dict_mut().unwrap().remove(b"Pg");
+        }
         let attributes = doc.get_object_mut(header).unwrap().as_dict_mut().unwrap();
         attributes.set("C", classes);
         if !direct {
@@ -5224,6 +5279,8 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
 
         let (text, graph) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
         assert!(graph.regions().iter().any(|r| r.kind == RegionKind::Caption));
+        let legend = text.find("Legend")[0].start;
+        assert!(text.find("heading")[0].end <= legend && legend < text.find("Alpha")[0].start, "{}", text.plain_text());
         assert!(!graph.needs_layout_evidence(&text));
         let [table] = graph.tables() else { panic!("tagged table missing: {:?}", graph.regions()) };
         assert_eq!((table.rows.len(), table.columns), (2, 3));
@@ -5247,9 +5304,31 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
         assert_eq!(second.regions()[0].kind, RegionKind::Heading);
         assert!(second.tables().is_empty());
         let first = text.find("Spanning")[0].start;
+        let across = index.drag(&text, first, at(b), None).unwrap().1;
+        assert_eq!(across.text(&text), "Spanning heading\t\t\nAlpha continued\tBravo");
+        assert_eq!(index.drag(&text, b, at(first), None).unwrap().1, across);
         let last = text.find("heading")[0].end - 1;
         assert_eq!(index.drag(&text, first, at(last), None).unwrap().1.text(&text), "Spanning heading\t");
     }
+
+    // An override beyond the attribute-list limit must not silently shift later columns.
+    let read = |doc: &mut Document| {
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+        extract_selection_page(&pdf, 0, &InterpreterSettings::default(), None).unwrap().1
+    };
+    let classes = |n| Object::Array(std::iter::repeat_n(Object::from("Narrow"), n).chain([Object::from("Wide")]).collect());
+    doc.get_object_mut(header).unwrap().as_dict_mut().unwrap().set("C", classes(31));
+    assert_eq!(read(&mut doc).tables()[0].rows[0].cells[0].column_span, 2);
+    doc.get_object_mut(header).unwrap().as_dict_mut().unwrap().set("C", classes(32));
+    assert!(read(&mut doc).tables().is_empty());
+
+    doc.get_object_mut(header).unwrap().as_dict_mut().unwrap().set("C", "Wide");
+    doc.get_object_mut(empty_header).unwrap().as_dict_mut().unwrap().set("C", "Wide");
+    let graph = read(&mut doc);
+    let empty = &graph.tables()[0].rows[0].cells[1];
+    assert!(empty.header && empty.column_span == 2 && empty.glyphs.is_empty());
 }
 
 #[test]
@@ -5326,6 +5405,79 @@ fn a_literal_space_separates_words_across_a_recognized_cell_boundary() {
     assert_eq!(words, ["A", "B", "C", "D"]);
 }
 
+#[test]
+fn a_table_continuation_does_not_repeat_the_previous_pages_rows() {
+    let mut t = PageText::default();
+    word(&mut t.glyphs, "AB", 10., 10., 6.);
+    t.line_of = vec![0, 0];
+    t.space_before = vec![false; 2];
+    let zone = graph::Zone { id: structure::RULE_ZONE_BASE, kind: RegionKind::Table, body: false };
+    let tags = [0, 1].map(|column| {
+        Some(structure::Tag {
+            zone,
+            cell: Some(structure::CellAddress { row: 7, column, row_span: 1, column_span: 1, header: false, grid_size: None }),
+        })
+    });
+    let graph = PageLayout::build(&t, PageLayout::native_lines(&t), &[Some(zone)], &tags, &Default::default());
+    assert_eq!(graph.tables()[0].rows.len(), 1);
+}
+
+#[test]
+fn the_whole_merged_cell_competes_for_a_word() {
+    use crate::vision::{TableSpan, VisionTable};
+    let mut glyphs: Vec<_> = (0..10).map(|i| g("x", 10. * i as f32, 5., 10. * (i + 1) as f32)).collect();
+    glyphs.extend([g("A", 5., 25., 15.), g("B", 35., 25., 45.), g("C", 65., 25., 75.)]);
+    let mut draws: Vec<_> = glyphs.into_iter().map(|glyph| (0, [1., 0.], glyph, Default::default())).collect();
+    let table = VisionTable {
+        region: 0,
+        rows: vec![0., 20., 40.],
+        columns: vec![0., 30., 60., 100.],
+        spans: vec![TableSpan { rows: 0..1, columns: 0..2 }],
+        header: vec![true, false],
+    };
+    let mut tags = Vec::new();
+    draws.push((0, [1., 0.], em_box("Caption", 0., -7., 90., 3.), Default::default()));
+    ruled::assign_recognized(&draws, &[table], &mut tags);
+    assert!(tags.last().unwrap().is_none(), "a caption centred above the crop must stay outside the header");
+    assert_eq!(tags.len(), draws.len());
+    for tag in &tags[..10] {
+        let cell = tag.unwrap().cell.unwrap();
+        assert_eq!((cell.column, cell.column_span), (0, 2));
+    }
+}
+
+#[test]
+fn clipping_the_middle_of_a_line_keeps_its_original_breaks() {
+    let mut t = PageText::default();
+    set(&mut t.glyphs, "ABCD", 0., 10., 10.);
+    t.line_of = vec![0, 0, 0, 1];
+    t.space_before = vec![false; 4];
+    t.glyphs[1].rect = [5., 50., 10., 60.];
+    let mut selected = selection::Selected::Range(0..4);
+    selected.retain_above(&t, 25.);
+    assert_eq!(selected.text(&t), "AC\nD");
+}
+
+#[test]
+fn a_footer_margin_preserves_blank_rows_between_selected_cells() {
+    use crate::vision::{VisionLayout, VisionTable};
+    let pdf = marked_pages(&["BT /F1 12 Tf 30 250 Td (A) Tj 16 0 Td (B) Tj -16 -40 Td (C) Tj 16 0 Td (D) Tj ET"]);
+    let table = VisionTable { region: 0, rows: vec![35., 56., 76., 100.], columns: vec![25., 40., 55.], spans: vec![], header: vec![false; 3] };
+    let vision = VisionLayout { tables: vec![table], ..Default::default() };
+    let (text, graph) = extract_selection_page(&pdf, 0, &InterpreterSettings::default(), Some(&vision)).unwrap();
+    let index = selection::SelectionLayout::from_graph(&text, graph);
+    let b = text.find("B")[0].start;
+    let d = text.find("D")[0].start;
+    assert_eq!(index.table_cells(b, d).unwrap().text(&text), "\tB\n\t\nC\tD");
+    assert_eq!(index.table_cells(b, b).unwrap().text(&text), "B");
+    let mut selected = index.table_cells(0, text.glyphs.len() - 1).unwrap();
+    assert_eq!(selected.text(&text), "A\tB\n\t\nC\tD");
+    selected.retain_above(&text, 280.);
+    assert_eq!(selected.text(&text), "A\tB\n\t\nC\tD");
+    selected.retain_above(&text, 65.);
+    assert_eq!(selected.text(&text), "A\tB");
+}
+
 /// A grid a table model recognized places a borderless table's glyphs into cells, as tags and rulings do: a header
 /// merged across two columns, a cell of two lines and an empty cell. Copy keeps the columns, the native glyphs and
 /// their quads are untouched, and the table only inferred from aligned lines gives way to the addressed one.
@@ -5356,8 +5508,8 @@ fn a_recognized_grid_addresses_a_borderless_table() {
     // The inferred table is Alpha through Charlie. A crop ending after Alpha cuts through it.
     partial.tables[0].rows.truncate(3);
     partial.tables[0].header.truncate(2);
-    let (_, incomplete) = extract_selection_page(&pdf, 0, &settings, Some(&partial)).unwrap();
-    assert!(!incomplete.preserves_native_tables(&native_graph));
+    let (cropped, incomplete) = extract_selection_page(&pdf, 0, &settings, Some(&partial)).unwrap();
+    assert!(!incomplete.preserves_native_tables(&cropped, &native_graph, &native));
     let mut duplicate = vision.clone();
     let top = duplicate.tables[0].rows[0];
     duplicate.tables[0].rows.insert(1, top);
@@ -5366,7 +5518,7 @@ fn a_recognized_grid_addresses_a_borderless_table() {
     assert!(rejected.tables().iter().all(|table| !table.ordered_cells));
     let (text, graph) = extract_selection_page(&pdf, 0, &settings, Some(&vision)).unwrap();
     assert!(text.has_same_glyphs(&native));
-    assert!(graph.preserves_native_tables(&native_graph));
+    assert!(graph.preserves_native_tables(&text, &native_graph, &native));
     let [table] = graph.tables() else { panic!("recognized table missing: {:?}", graph.tables()) };
     assert!(table.ordered_cells);
     assert_eq!((table.rows.len(), table.columns), (5, 3));
@@ -5385,13 +5537,24 @@ fn a_recognized_grid_addresses_a_borderless_table() {
     let (_, reverse) = index.drag(&text, end, at(start), None).unwrap();
     assert_eq!(forward, reverse);
     assert_eq!(forward.text(&text), "Name\tResults\t\nAlpha\t12\t34\nBravo\t56\t78\nCharlie second\t90\t11\nDelta\t\t22");
-    for (word, expected) in [("Results", "Results\t"), ("esul", "esul"), ("Name", "Name"), ("Name\tResults", "Name\tResults\t")] {
+    for (word, expected) in
+        [("Results", "Results\t"), ("esul", "esul"), ("Name", "Name"), ("Name\tResu", "Name\tResu"), ("Name\tResults", "Name\tResults\t")]
+    {
         let first = text.find(word.split('\t').next().unwrap())[0].start;
         let last = text.find(word.split('\t').next_back().unwrap())[0].end - 1;
         for (a, b) in [(first, last), (last, first)] {
             assert_eq!(index.drag(&text, a, at(b), None).unwrap().1.text(&text), expected);
         }
     }
+    let results = text.find("Results")[0].clone();
+    let mut clipped = index.table_cells(start, results.end - 1).unwrap();
+    let mut shifted = text.clone();
+    for g in &mut shifted.glyphs[results.start + 4..results.end] {
+        g.rect[1] += 100.;
+        g.rect[3] += 100.;
+    }
+    clipped.retain_above(&shifted, 80.);
+    assert_eq!(clipped.text(&shifted), "Name\tResu");
     // A grid whose text falls in a single column is no table.
     let thin = VisionTable { columns: vec![15.0, 110.0, 112.0], spans: Vec::new(), ..vision.tables[0].clone() };
     let (_, unused) = extract_selection_page(&pdf, 0, &settings, Some(&VisionLayout { tables: vec![thin], ..VisionLayout::default() })).unwrap();
@@ -5459,8 +5622,12 @@ fn a_short_glyph_must_not_clip_a_slanted_neighbor() {
     set(&mut t.glyphs, "AB", 0., 10., 10.);
     t.line_of = vec![0, 0];
     t.glyphs[0].quad[2][0] += 8.;
+    t.glyphs[1].quad[2][1] += 3.;
+    t.glyphs[1].quad[3][1] += 3.;
     for range in [[0, 1], [1, 0]] {
-        assert_eq!(t.selection_quads(range).len(), 2);
+        let quads = t.selection_quads(range);
+        assert_eq!(quads.len(), 2);
+        assert!(quads.contains(&t.glyphs[0].quad));
     }
 }
 
@@ -5541,9 +5708,9 @@ fn a_table_drag_omits_the_neighboring_table_at_the_same_height() {
     t.space_before.resize(t.glyphs.len(), false);
     let graph = t.layout_graph();
     assert_eq!(graph.tables().len(), 2);
-    assert!(graph.preserves_native_tables(&graph));
-    assert!(!PageLayout::default().preserves_native_tables(&graph));
-    assert!(graph.preserves_native_tables(&PageLayout::default()));
+    assert!(graph.preserves_native_tables(&t, &graph, &t));
+    assert!(!PageLayout::default().preserves_native_tables(&t, &graph, &t));
+    assert!(graph.preserves_native_tables(&t, &PageLayout::default(), &t));
     let index = selection::SelectionLayout::from_graph(&t, graph);
     let (_, selected) = index.drag(&t, 0, [174.0, 43.0], None).unwrap();
     let glyphs = selected.glyphs();

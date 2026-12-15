@@ -589,7 +589,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
         let run = s.first;
         let (mut start, mut reach, mut core, mut ink) = (run.start, f32::NEG_INFINITY, f32::NEG_INFINITY, Vec::new());
         let mut after_hyphen = false;
-        let mut previous_zone = None;
+        let mut previous_zone: Option<usize> = None;
         for (i, g) in glyphs.iter().enumerate().take(run.end).skip(run.start) {
             if g.text.trim().is_empty() {
                 continue;
@@ -600,7 +600,8 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
             // between the letters, so only a hyphen counts.)
             let hung_gutter = after_hyphen && g.rect[0] - core >= GUTTER * s.h && gap > WORD_GAP * s.h;
             let zone = label(i);
-            let semantic_gap = gap >= WORD_GAP * s.h && previous_zone.zip(zone).is_some_and(|(a, b)| a != b);
+            let semantic_gap =
+                previous_zone.zip(zone).is_some_and(|(a, b)| a != b && (gap >= WORD_GAP * s.h || a.min(b) >= crate::vision::MAX_REGIONS));
             if !ink.is_empty() && (gap >= GUTTER * s.h || hung_gutter || semantic_gap) {
                 pieces.push((si, start));
                 items.push(piece(&items, s, &ink));
@@ -702,7 +703,7 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
     for from_left in [true, false] {
         let mut candidates = Vec::new();
         for (i, (&(owner, start), item)) in pieces.iter().zip(items).enumerate() {
-            if item.blank || item.letters.0 != 0 || item.letters.1 > 4 {
+            if item.blank || item.letters.0 != 0 || item.letters.1 > 3 {
                 continue;
             }
             let [x0, _, x1, bottom] = item.bbox;
@@ -887,4 +888,40 @@ fn joins_line(segs: &[Seg], last: Option<(usize, bool, bool)>, si: usize, first:
     let (p, s) = (segs.get(p)?, segs.get(si)?);
     let label = p_alone && p.bbox[2] - p.bbox[0] < SAME_LINE_GAP * p.h;
     (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode && p.region == s.region && p.zone == s.zone).then_some(p)
+}
+
+#[test]
+fn touching_addressed_tables_keep_distinct_lines() {
+    let mut v = Vec::new();
+    for i in 0..2 {
+        let x = 10. * i as f32;
+        v.push(TextGlyph {
+            text: "A".into(),
+            rect: [x, 0., x + 10., 10.],
+            quad: [[x, 10.], [x + 10., 10.], [x + 10., 0.], [x, 0.]],
+            direction: [1., 0.],
+        });
+    }
+    let base = crate::vision::MAX_REGIONS;
+    let (_, lines, _) = arrange(&v, &[Some(base), Some(base + 1)]);
+    assert_ne!(lines[0], lines[1]);
+}
+
+#[test]
+fn a_nested_script_uses_its_ultimate_hosts_column() {
+    let ink = |bbox: [f32; 4]| super::xycut::Item { bbox, h: bbox[3] - bbox[1], blank: false, host: None, letters: (20, 20) };
+    let mut items = Vec::new();
+    for i in 0..8 {
+        let y = 14. + 16. * i as f32;
+        items.push(ink([0., y, 96., y + 12.]));
+        items.push(ink([114., y, 210., y + 12.]));
+    }
+    items.push(ink([217., 13., 221., 21.]));
+    items.push(ink([226., 12.5, 229., 17.5]));
+    let (clusters, map) = clustered(&items);
+    let columns = super::xycut::regions(&clusters);
+    assert_ne!(columns[map[0]], columns[map[1]]);
+    for i in [16, 17] {
+        assert_eq!(columns[map[i]], columns[map[1]], "script {i}");
+    }
 }

@@ -60,9 +60,10 @@ fn key(text: &str, footer: bool) -> (String, Option<usize>) {
         }
     };
     match words.as_mut_slice() {
+        [n] if number(n) && n.len() > 3 => return (String::new(), None),
         [n] if number(n) => implicit(n),
-        [label, n] if label.eq_ignore_ascii_case("page") && number(n) => *n = "#",
-        [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => *n = "#",
+        [label, n] if label.eq_ignore_ascii_case("page") && number(n) => implicit(n),
+        [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => implicit(n),
         // A number in a masthead needs matching pagination on the next facing page.
         // Leave years literal and require a dated masthead for a trailing number.
         [n, rest @ ..] if number(n) && masthead(rest) => implicit(n),
@@ -79,7 +80,10 @@ fn repeats(a: &BandLine, b: &BandLine, page: usize, other: usize) -> bool {
         (None, None) => {}
         (Some(n), Some(m)) => {
             let distance = page.abs_diff(other);
-            if (distance != 2 && !(distance == 1 && a.key == "#")) || n.abs_diff(m) != distance || n.cmp(&m) != page.cmp(&other) {
+            if (distance != 2 && !(distance == 1 && (a.key == "#" || a.key.starts_with("page #"))))
+                || n.abs_diff(m) != distance
+                || n.cmp(&m) != page.cmp(&other)
+            {
                 return false;
             }
         }
@@ -153,8 +157,16 @@ mod tests {
         let a = page(&[("Chapter 1", 60.0, 30.0), ("Section 11", 60.0, 745.0)]);
         let b = page(&[("Chapter 2", 60.0, 30.0), ("Section 12", 60.0, 745.0)]);
         assert!(furniture(0, &a, size, &[(1, &b, size)]).is_empty());
-        for (one, two) in [("SECTION 11", "SECTION 12"), ("2024 TOTAL", "2025 TOTAL"), ("Dose 10 mg", "Dose 20 mg"), ("2024", "2025"), ("700", "200")]
-        {
+        for (one, two) in [
+            ("SECTION 11", "SECTION 12"),
+            ("2024 TOTAL", "2025 TOTAL"),
+            ("Dose 10 mg", "Dose 20 mg"),
+            ("2024", "2025"),
+            ("700", "200"),
+            ("Page 7", "Page 40"),
+            ("Page 7 of 50", "Page 40 of 50"),
+            ("2024", "2024"),
+        ] {
             let a = page(&[(one, 60., 745.)]);
             let b = page(&[(two, 60., 745.)]);
             assert!(furniture(0, &a, size, &[(1, &b, size)]).is_empty(), "{one} is content");
@@ -164,6 +176,9 @@ mod tests {
     #[test]
     fn running_heads_and_folios_repeat_with_their_figures_replaced() {
         let size = [600.0, 800.0];
+        for (one, two) in [("Page 7", "Page 8"), ("Page 7 of 50", "Page 8 of 50")] {
+            assert_eq!(furniture(0, &page(&[(one, 60., 745.)]), size, &[(1, &page(&[(two, 60., 745.)]), size)]).len(), 1);
+        }
         let first = page(&[("9", 300., 745.)]);
         let second = page(&[("10", 300., 745.)]);
         assert_eq!(furniture(0, &first, size, &[(1, &second, size)]).len(), 1);

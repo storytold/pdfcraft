@@ -129,9 +129,9 @@ fn merge(drawn: &[Drawn], text: String) -> Option<Drawn> {
     let rect = quad.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, p| {
         [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])]
     });
-    let start = drawn.iter().find(|d| !d.3.draws.is_empty()).map_or(0, |d| d.3.draws.start);
-    let end = drawn.iter().rfind(|d| !d.3.draws.is_empty()).map_or(start, |d| d.3.draws.end);
-    let source = GlyphSource { draws: start..end, actual_text: true };
+    // A replacement crossing the evidence limit cannot inherit its recorded prefix's cell.
+    let draws = if drawn.iter().all(|d| !d.3.draws.is_empty()) { first.3.draws.start..drawn.last()?.3.draws.end } else { 0..0 };
+    let source = GlyphSource { draws, actual_text: true };
     Some((quarter, u, TextGlyph { text, rect, quad, direction: first.2.direction }, source))
 }
 
@@ -741,7 +741,8 @@ fn extract(
     let c = p.intersected_crop_box();
     let mut ctx = Context::new(initial, Rect::new(0.0, 0.0, f64::from(w), f64::from(h)), &cache, p.xref(), settings);
     let mut dev = TextDevice::new();
-    let tags = super::structure::page_zones(pdf, p);
+    let mut declared = Default::default();
+    let tags = super::structure::page_zones(pdf, p, &mut declared);
     dev.evidence = (record_evidence || !tags.is_empty()).then(Evidence::default);
     dev.rules = detect_rules.then(super::ruled::Rules::default);
     dev.page = initial.transform_rect_bbox(Rect::new(c.x0, c.y0, c.x1, c.y1));
@@ -916,7 +917,7 @@ fn extract(
         emit(&mut text, &f.ids, &f.line_of, &f.space_before, None);
     }
     text.truncated = cut.load(std::sync::atomic::Ordering::Relaxed);
-    Ok(dev.evidence.unwrap_or_default().finish(text, sources, tag_zones))
+    Ok(dev.evidence.unwrap_or_default().finish(text, sources, tag_zones, declared))
 }
 
 /// A line turned a quarter from the page's main text, read in place among it.
@@ -992,4 +993,14 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
     }
     lines.sort_by_key(|l| l.at);
     (Some(main), lines.into_iter().peekable(), place)
+}
+
+#[test]
+fn a_partly_recorded_replacement_cannot_claim_one_cells_tag() {
+    let g = TextGlyph { text: "x".into(), rect: [0., 0., 10., 10.], quad: [[0., 10.], [10., 10.], [10., 0.], [0., 0.]], direction: [1., 0.] };
+    let source = GlyphSource { draws: 199_999..200_000, actual_text: false };
+    let pair = [(0, [1., 0.], g.clone(), source), (0, [1., 0.], g, GlyphSource::default())];
+    let actual = merge(&pair, "both".into()).unwrap();
+    assert_eq!(actual.2.text, "both");
+    assert!(actual.3.draws.is_empty());
 }

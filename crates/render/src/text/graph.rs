@@ -5,7 +5,11 @@ use std::{cmp::Ordering, collections::BTreeMap, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{PageText, TextGlyph, layout::union, structure::Tag};
+use super::{
+    PageText, TextGlyph,
+    layout::union,
+    structure::{DeclaredCells, Tag},
+};
 
 /// A region with one reading flow. A paragraph can cross a visual line break.
 #[derive(Clone, Debug)]
@@ -51,7 +55,9 @@ pub struct LayoutLine {
 
 #[derive(Clone, Debug)]
 pub struct LayoutTable {
+    /// The first region. A caption may interrupt the table without belonging to it.
     pub region: usize,
+    pub bounds: [f32; 4],
     pub rows: Vec<LayoutTableRow>,
     pub columns: usize,
     pub(super) ordered_cells: bool,
@@ -115,7 +121,7 @@ fn same_zone(a: Option<Zone>, b: Option<Zone>) -> bool {
 impl PageText {
     /// Build once when accepting a page text snapshot, or on demand outside interaction.
     pub fn layout_graph(&self) -> PageLayout {
-        PageLayout::build(self, PageLayout::native_lines(self), &[], &[])
+        PageLayout::build(self, PageLayout::native_lines(self), &[], &[], &Default::default())
     }
 
     /// Native glyph spans of the logical graphemes, in serialization order. Synthetic line
@@ -168,19 +174,30 @@ impl PageLayout {
 
     /// The hierarchy over native lines in reading order. An optional zone per line parts
     /// regions where the zone changes and supplies their roles.
-    pub(super) fn build(text: &PageText, lines: Vec<LayoutLine>, zones: &[Option<Zone>], tags: &[Option<Tag>]) -> Self {
+    pub(super) fn build(text: &PageText, lines: Vec<LayoutLine>, zones: &[Option<Zone>], tags: &[Option<Tag>], declared: &DeclaredCells) -> Self {
         let zone = |line: usize| zones.get(line).copied().flatten();
         let mut layout = Self { lines, ..Self::default() };
 
         // Aligned cell boundaries repeated on adjacent lines have priority over paragraph
         // geometry. A single wide word gap is not enough to imply a table.
+        // The same addressed table can resume after a caption. Index its lines once,
+        // keeping intervening regions out of the grid and unrelated table IDs apart.
+        let mut addressed = BTreeMap::<usize, Vec<usize>>::new();
+        for (i, z) in zones.iter().take(layout.lines.len()).enumerate() {
+            if let Some(z) = z.filter(|z| z.kind == RegionKind::Table && z.id >= crate::vision::MAX_REGIONS) {
+                addressed.entry(z.id).or_default().push(i);
+            }
+        }
         let mut line = 0;
+        let mut next_probe = 0;
         while line < layout.lines.len() {
             if let Some(z) = zone(line).filter(|z| z.kind == RegionKind::Table && z.id >= crate::vision::MAX_REGIONS) {
                 let end = (line + 1..layout.lines.len()).find(|&next| zone(next) != Some(z)).unwrap_or(layout.lines.len());
                 let region = layout.append_region(line..end, RegionKind::Table);
                 layout.append_paragraph(region, line..end);
-                if let Some(table) = addressed_table(text, region, &layout.lines, line..end, tags) {
+                if let Some(indices) = addressed.remove(&z.id)
+                    && let Some(table) = addressed_table(text, region, &layout.lines, &indices, tags, declared)
+                {
                     layout.tables.push(table);
                 }
                 line = end;
@@ -194,15 +211,16 @@ impl PageLayout {
                 None => true,
                 other => same_zone(owner, other),
             };
-            if zone(line).is_none_or(|z| z.body || z.kind == RegionKind::Table)
-                && let Some((kind, rows)) = repeated_cells(text, &layout.lines, line, aligned)
+            if line >= next_probe
+                && zone(line).is_none_or(|z| z.body || z.kind == RegionKind::Table)
+                && let Some((kind, rows)) = repeated_cells(text, &layout.lines, line, aligned, &mut next_probe)
             {
                 let end = line + rows.len();
                 let region = layout.append_region(line..end, kind);
                 layout.append_paragraph(region, line..end);
                 if kind == RegionKind::Table {
                     let columns = rows[0].cells.len();
-                    layout.tables.push(LayoutTable { region, rows, columns, ordered_cells: false });
+                    layout.tables.push(LayoutTable { region, bounds: layout.regions[region].bounds, rows, columns, ordered_cells: false });
                 }
                 line = end;
                 continue;
@@ -340,55 +358,40 @@ impl PageLayout {
     /// Whether a model-assisted graph keeps the native tables before it replaces the native snapshot: each native
     /// table needs a corresponding table, except that a table only inferred from aligned lines may instead lie within
     /// a table whose cells are addressed (by tags, rulings or a recognized grid), the stronger evidence.
-    pub fn preserves_native_tables(&self, native: &Self) -> bool {
+    pub fn preserves_native_tables(&self, text: &PageText, native: &Self, original: &PageText) -> bool {
         if native.tables.is_empty() {
             return true;
         }
         if native.tables.len().saturating_mul(self.tables.len()) > 65_536 {
             return false;
         }
-        // A bounding box can cover a missing middle row or almost all of a
-        // table whose last row was dropped. Use the occupied line bands too.
-        let bands: Vec<_> = self
-            .tables
-            .iter()
-            .map(|table| {
-                let mut bounds: Vec<_> = table
-                    .rows
-                    .iter()
-                    .filter(|_| table.ordered_cells)
-                    .flat_map(|row| &row.lines)
-                    .map(|&i| (self.lines[i].bounds[1], self.lines[i].bounds[3]))
-                    .collect();
-                bounds.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut merged: Vec<(f32, f32)> = Vec::new();
-                for (top, bottom) in bounds {
-                    if let Some(last) = merged.last_mut().filter(|last| top <= last.1) {
-                        last.1 = last.1.max(bottom);
-                    } else {
-                        merged.push((top, bottom));
-                    }
+        // A bounding box alone can hide a missing row or a clipped final column.
+        // Match physical glyphs with multiplicity, independent of graph order and cell boundaries.
+        fn ink<'a>(table: &LayoutTable, text: &'a PageText) -> BTreeMap<(&'a str, [[u32; 2]; 4]), usize> {
+            let mut counts = BTreeMap::new();
+            for run in table.rows.iter().flat_map(|row| &row.cells).flat_map(|cell| &cell.glyphs) {
+                for glyph in text.glyphs.get(run.clone()).unwrap_or_default().iter().filter(|g| !g.text.trim().is_empty()) {
+                    let key = (glyph.text.as_str(), glyph.quad.map(|p| p.map(f32::to_bits)));
+                    *counts.entry(key).or_default() += 1;
                 }
-                merged
-            })
-            .collect();
+            }
+            counts
+        }
+        let candidates: Vec<_> = self.tables.iter().map(|_| std::cell::OnceCell::new()).collect();
         let mut matched = vec![false; self.tables.len()];
         native.tables.iter().all(|table| {
-            let [x0, y0, x1, y1] = native.regions[table.region].bounds;
+            let [x0, y0, x1, y1] = table.bounds;
             let area = (x1 - x0) * (y1 - y0);
+            let required = std::cell::OnceCell::new();
+            let covers = |id: usize, other: &LayoutTable| {
+                let have = candidates[id].get_or_init(|| ink(other, text));
+                required.get_or_init(|| ink(table, original)).iter().all(|(g, n)| have.get(g).is_some_and(|count| count >= n))
+            };
             let absorbed = !table.ordered_cells
-                && self.tables.iter().zip(&bands).any(|(other, bands)| {
-                    let [a0, b0, a1, b1] = self.regions[other.region].bounds;
+                && self.tables.iter().enumerate().any(|(id, other)| {
+                    let [a0, b0, a1, b1] = other.bounds;
                     let inside = (x1.min(a1) - x0.max(a0)).max(0.0) * (y1.min(b1) - y0.max(b0)).max(0.0);
-                    other.ordered_cells
-                        && area > 0.0
-                        && inside >= 0.9 * area
-                        && table.rows.iter().flat_map(|row| &row.lines).all(|&id| {
-                            let [x, y, xx, yy] = native.lines[id].bounds;
-                            let mid = (y + yy) * 0.5;
-                            let i = bands.partition_point(|&(_, bottom)| bottom < mid);
-                            (a0..=a1).contains(&((x + xx) * 0.5)) && bands.get(i).is_some_and(|&(top, _)| top <= mid)
-                        })
+                    other.ordered_cells && area > 0.0 && inside >= 0.9 * area && covers(id, other)
                 });
             if absorbed {
                 return true;
@@ -401,11 +404,12 @@ impl PageLayout {
                 {
                     return false;
                 }
-                let [a0, b0, a1, b1] = self.regions[other.region].bounds;
+                let [a0, b0, a1, b1] = other.bounds;
                 let overlap = (x1.min(a1) - x0.max(a0)).max(0.0) * (y1.min(b1) - y0.max(b0)).max(0.0);
                 let union = area + (a1 - a0) * (b1 - b0) - overlap;
                 overlap > 0.0
                     && overlap >= 0.9 * union
+                    && covers(id, other)
                     && table.rows.iter().zip(&other.rows).all(|(row, candidate)| {
                         row.cells.iter().all(|cell| {
                             candidate.cells.binary_search_by_key(&cell.column, |entry| entry.column).ok().is_some_and(|index| {
@@ -430,12 +434,14 @@ impl PageLayout {
     /// could fill. A page of one flow of plain horizontal lines reads alike either way.
     pub fn needs_layout_evidence(&self, text: &PageText) -> bool {
         // Tags or closed rulings already address every cell on a table-only page.
-        // Count regions as well so an unaddressed table still triggers detection.
-        if !self.tables.is_empty()
-            && self.tables.iter().all(|t| t.ordered_cells)
-            && self.regions.iter().filter(|r| r.kind != RegionKind::Caption).count() == self.tables.len()
-        {
-            return false;
+        if !self.tables.is_empty() && self.tables.iter().all(|t| t.ordered_cells) {
+            let mut covered = vec![false; self.regions.len()];
+            for &line in self.tables.iter().flat_map(|t| &t.rows).flat_map(|row| &row.lines) {
+                covered[self.lines[line].region] = true;
+            }
+            if self.regions.iter().zip(covered).all(|(region, addressed)| addressed || region.kind == RegionKind::Caption) {
+                return false;
+            }
         }
         let mut flows = self.lines.iter().map(|line| line.flow);
         let first = flows.next();
@@ -495,14 +501,23 @@ impl PageLayout {
 }
 
 /// Preserve cell identity even when a cell occupies several visual lines.
-fn addressed_table(text: &PageText, region: usize, lines: &[LayoutLine], indices: Range<usize>, tags: &[Option<Tag>]) -> Option<LayoutTable> {
-    let first = tags.get(lines[indices.start].glyphs.clone())?.iter().flatten().next()?.zone;
+fn addressed_table(
+    text: &PageText,
+    region: usize,
+    lines: &[LayoutLine],
+    indices: &[usize],
+    tags: &[Option<Tag>],
+    declared: &DeclaredCells,
+) -> Option<LayoutTable> {
+    let mut bounds = lines[indices[0]].bounds;
+    let first = tags.get(lines[indices[0]].glyphs.clone())?.iter().flatten().next()?.zone;
     let mut cells = BTreeMap::new();
     let mut row_lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let mut columns = 0;
     let mut row_count = 0;
     let mut grid_size = None;
-    for line in indices {
+    for &line in indices {
+        union(&mut bounds, &lines[line].bounds);
         let span = lines[line].glyphs.clone();
         let membership = tags.get(span.clone())?;
         let mut start = span.start;
@@ -545,6 +560,9 @@ fn addressed_table(text: &PageText, region: usize, lines: &[LayoutLine], indices
     if let Some([rows, cols]) = grid_size {
         row_count = rows;
         columns = cols;
+        for &cell in declared.get(&first.id).into_iter().flatten() {
+            cells.entry((cell.row, cell.column)).or_insert_with(|| (cell, Vec::new()));
+        }
     }
     let mut rows: Vec<_> =
         (0..row_count).map(|row| LayoutTableRow { lines: row_lines.remove(&row).unwrap_or_default(), cells: Vec::new() }).collect();
@@ -576,8 +594,11 @@ fn addressed_table(text: &PageText, region: usize, lines: &[LayoutLine], indices
                 .filter_map(|column| cells.next_if(|cell| cell.column == column).or_else(|| (!covered[r * columns + column]).then(|| empty(column))))
                 .collect();
         }
+    } else if let Some(first) = rows.iter().position(|row| !row.cells.is_empty()) {
+        // A continuation has document-wide row numbers, but no grid for the preceding pages.
+        rows.drain(..first);
     }
-    Some(LayoutTable { region, rows, columns, ordered_cells: true })
+    Some(LayoutTable { region, bounds, rows, columns, ordered_cells: true })
 }
 
 /// Project a line's bounds on its nearest writing axis and on the next-line axis.
@@ -691,8 +712,8 @@ fn repeated_cells(
     lines: &[LayoutLine],
     first: usize,
     mut allowed: impl FnMut(usize) -> bool,
+    next_probe: &mut usize,
 ) -> Option<(RegionKind, Vec<LayoutTableRow>)> {
-    const EVIDENCE_ROWS: usize = 12;
     let first_cells = cells(text, lines, first)?;
     let height = |r: &[f32; 4]| (r[3] - r[1]).max(0.1);
     let compatible = |previous: &LayoutLine, next: &LayoutLine, row: &Cells| {
@@ -706,10 +727,12 @@ fn repeated_cells(
     let mut leader_rows = usize::from(first_cells.leaders);
     let columns = first_cells.bounds.len();
     let mut rows = vec![first_cells.row.clone()];
-    let mut candidates = (first + 1..lines.len())
+    let mut evidence = vec![(first_cells.numbers != 0, first_cells.leaders)];
+    let candidates = (first + 1..lines.len())
         .take_while(|&index| allowed(index))
         .map_while(|index| cells(text, lines, index).filter(|r| compatible(&lines[index - 1], &lines[index], r)));
-    for row in candidates.by_ref().take(EVIDENCE_ROWS - 1) {
+    for row in candidates {
+        evidence.push((row.numbers != 0, row.leaders));
         number_rows += usize::from(row.numbers != 0);
         leader_rows += usize::from(row.leaders);
         rows.push(row.row);
@@ -723,12 +746,19 @@ fn repeated_cells(
     } else if count >= 3 && (columns >= 3 || number_rows * 2 >= count) {
         RegionKind::Table
     } else {
+        // Find the earliest suffix that can still qualify without rebuilding every
+        // rejected row. Leave the final pair available for a change in alignment.
+        for (offset, (numeric, leader)) in evidence.into_iter().enumerate() {
+            number_rows -= usize::from(numeric);
+            leader_rows -= usize::from(leader);
+            let remaining = count - offset - 1;
+            if remaining <= 2 || number_rows * 2 >= remaining || (leader_rows >= 2 && leader_rows * 2 >= remaining) {
+                *next_probe = first + offset + 1;
+                break;
+            }
+        }
         return None;
     };
-    // Only an accepted run can look farther. Its rows are consumed together by the caller.
-    if count == EVIDENCE_ROWS {
-        rows.extend(candidates.map(|row| row.row));
-    }
     Some((kind, rows))
 }
 
@@ -739,29 +769,48 @@ mod tests {
     #[test]
     fn an_addressed_grid_must_cover_the_middle_and_last_native_rows() {
         let mut native = PageLayout::default();
+        let mut text = PageText::default();
         let mut rows = Vec::new();
         for i in 0..12 {
             let y = 10.0 * i as f32;
             native.lines.push(LayoutLine {
-                glyphs: i..i + 1,
+                glyphs: 2 * i..2 * i + 2,
                 bounds: [0.0, y, 30.0, y + 8.0],
                 paragraph: 0,
                 region: 0,
                 flow: 0,
                 direction: [1.0, 0.0],
             });
-            rows.push(LayoutTableRow { lines: vec![i], cells: Vec::new() });
+            let rect = native.lines[i].bounds;
+            for x in [0., 28.] {
+                text.glyphs.push(TextGlyph {
+                    text: "A".into(),
+                    rect,
+                    quad: [[x, y], [x + 2., y], [x + 2., y + 8.], [x, y + 8.]],
+                    direction: [1., 0.],
+                });
+            }
+            let cell = LayoutCell { column: 0, column_span: 1, row_span: 1, header: false, glyphs: vec![2 * i..2 * i + 2] };
+            rows.push(LayoutTableRow { lines: vec![i], cells: vec![cell] });
         }
         native.append_region(0..12, RegionKind::Table);
         native.regions[0].bounds = [0.0, 0.0, 30.0, 118.0];
-        native.tables.push(LayoutTable { region: 0, rows, columns: 3, ordered_cells: false });
+        native.tables.push(LayoutTable { region: 0, bounds: native.regions[0].bounds, rows, columns: 3, ordered_cells: false });
         let mut candidate = native.clone();
         candidate.tables[0].ordered_cells = true;
-        assert!(candidate.preserves_native_tables(&native));
+        let mut reordered = text.clone();
+        reordered.glyphs.reverse();
+        assert!(candidate.preserves_native_tables(&reordered, &native, &text));
+        let mut cropped = candidate.clone();
+        cropped.tables[0].bounds[2] = 28.2;
+        for row in &mut cropped.tables[0].rows {
+            row.cells[0].glyphs[0].end -= 1;
+        }
+        assert!(!cropped.preserves_native_tables(&text, &native, &text));
         for missing in [5, 11] {
             let mut incomplete = candidate.clone();
             incomplete.tables[0].rows.remove(missing);
-            assert!(!incomplete.preserves_native_tables(&native));
+            assert!(!incomplete.preserves_native_tables(&text, &native, &text));
         }
     }
 }

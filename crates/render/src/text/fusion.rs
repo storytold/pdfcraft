@@ -24,7 +24,7 @@ type Point = [f64; 2];
 impl NativePageText {
     /// Build the graph with page-local PDF roles ahead of model classification.
     pub fn layout_graph(&self, regions: &[VisionRegion]) -> PageLayout {
-        self.text.layout_graph_with_zones(regions, &self.tag_zones)
+        self.text.layout_graph_with_zones(regions, &self.tag_zones, &self.declared)
     }
 }
 
@@ -117,10 +117,15 @@ impl PageText {
     /// its native regions. Overlapping, unsure, malformed or too many predictions leave lines to the native graph,
     /// which is also what an empty `evidence` gives.
     pub fn layout_graph_with_vision(&self, evidence: &[VisionRegion]) -> PageLayout {
-        self.layout_graph_with_zones(evidence, &[])
+        self.layout_graph_with_zones(evidence, &[], &Default::default())
     }
 
-    fn layout_graph_with_zones(&self, evidence: &[VisionRegion], tags: &[Option<super::structure::Tag>]) -> PageLayout {
+    fn layout_graph_with_zones(
+        &self,
+        evidence: &[VisionRegion],
+        tags: &[Option<super::structure::Tag>],
+        declared: &super::structure::DeclaredCells,
+    ) -> PageLayout {
         let lines = PageLayout::native_lines(self);
         let candidates: Vec<_> = if evidence.len() <= MAX_PREDICTIONS && lines.len().saturating_mul(evidence.len()) <= MAX_COMPARISONS {
             evidence.iter().enumerate().filter_map(|(id, region)| Candidate::new(id, region)).collect()
@@ -128,7 +133,7 @@ impl PageText {
             Vec::new()
         };
         if candidates.is_empty() && tags.is_empty() {
-            return PageLayout::build(self, lines, &[], &[]);
+            return PageLayout::build(self, lines, &[], &[], declared);
         }
         let zones: Vec<Option<Zone>> = lines
             .iter()
@@ -159,7 +164,7 @@ impl PageText {
             })
             .collect();
         let effective = if zones.iter().all(|zone| zone.is_none_or(|z| z.body)) { &[][..] } else { &zones };
-        PageLayout::build(self, lines, effective, tags)
+        PageLayout::build(self, lines, effective, tags, declared)
     }
 
     /// The region that clearly holds `line`: covering [`COVERED`] of its sampled glyphs' area, and scoring [`MARGIN`]

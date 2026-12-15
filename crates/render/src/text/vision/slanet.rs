@@ -58,6 +58,7 @@ impl TableProvider for SlanetPlus {
 
 // Indices in inference.yml after merging the no-span <td></td> token.
 const ROW: usize = 5;
+const CLOSE_ROW: usize = 6;
 const OPEN: usize = 7;
 const CELL: usize = 48;
 const END: usize = 49;
@@ -67,6 +68,7 @@ fn decode(region: usize, size: [f32; 2], tokens: &[usize], boxes: &[[f32; 8]]) -
     let tokens = &tokens[..end];
     let (mut rows, mut cols, mut col, mut headers) = (0usize, 0usize, 0usize, 0usize);
     // Per-column first free row accounts for row spans without constructing a dense grid.
+    let mut in_row = false;
     let mut until = [0; MAX_TABLE_COLUMNS];
     let mut spans = Vec::new();
     let mut edges = [vec![Vec::new(); MAX_TABLE_COLUMNS + 1], vec![Vec::new(); MAX_TABLE_ROWS + 1]];
@@ -74,13 +76,18 @@ fn decode(region: usize, size: [f32; 2], tokens: &[usize], boxes: &[[f32; 8]]) -
     for (i, &token) in tokens.iter().enumerate() {
         match token {
             2 => headers = rows,
+            ROW if in_row => return None,
             ROW => {
+                in_row = true;
                 rows += 1;
                 if rows > MAX_TABLE_ROWS {
                     return None;
                 }
                 col = 0;
             }
+            CLOSE_ROW if in_row => in_row = false,
+            CLOSE_ROW => return None,
+            OPEN | CELL if !in_row => return None,
             OPEN | CELL => {
                 let row = rows.checked_sub(1)?;
                 while until.get(col).is_some_and(|&v| v > row) {
@@ -129,7 +136,7 @@ fn decode(region: usize, size: [f32; 2], tokens: &[usize], boxes: &[[f32; 8]]) -
             _ => {}
         }
     }
-    if rows < 2 || cols < 2 || until.iter().any(|&v| v > rows) || !complete_rows(&widths[..rows], cols, headers, &mut spans) {
+    if in_row || rows < 2 || cols < 2 || until.iter().any(|&v| v > rows) || !complete_rows(&widths[..rows], cols, headers, &mut spans) {
         return None;
     }
     // Robustly pool the two sides of each interior boundary across cells.
@@ -196,6 +203,14 @@ mod tests {
         assert_eq!(table.header, [true, false]);
         assert_eq!(table.spans.len(), 2);
         assert!(decode(0, [488., 488.], &tokens[..18], &boxes).is_none());
+        let mut late = tokens;
+        late.swap(15, 16);
+        let mut late_boxes = boxes;
+        late_boxes.swap(15, 16);
+        assert!(decode(0, [488., 488.], &late, &late_boxes).is_none());
+        let mut unclosed = tokens;
+        unclosed[16] = END;
+        assert!(decode(0, [488., 488.], &unclosed, &boxes).is_none());
         boxes[14][0] = f32::NAN;
         assert!(decode(0, [488., 488.], &tokens, &boxes).is_none());
     }

@@ -58,12 +58,22 @@ impl Selected {
             }
             Self::Flow(parts) => clip(parts),
             Self::Rows(ids) => ids.retain(|&i| keep(i)),
-            Self::Table(rows) => rows.retain_mut(|row| {
-                for (_, runs) in &mut row.cells {
-                    clip(runs);
-                }
-                row.cells.iter().any(|(_, runs)| !runs.is_empty())
-            }),
+            Self::Table(rows) => {
+                let has_text = |row: &SelectedTableRow| row.cells.iter().any(|(_, runs)| !runs.is_empty());
+                rows.retain_mut(|row| {
+                    let blank = !has_text(row);
+                    for (i, (_, runs)) in row.cells.iter_mut().rev().enumerate() {
+                        if i == 0 && row.trailing_fields > 0 && runs.iter().cloned().flatten().any(|g| !keep(g)) {
+                            row.trailing_fields = 0;
+                        }
+                        clip(runs);
+                    }
+                    blank || has_text(row)
+                });
+                // Keep structural blanks only between the surviving endpoints.
+                rows.truncate(rows.iter().rposition(has_text).map_or(0, |i| i + 1));
+                rows.drain(..rows.iter().position(has_text).unwrap_or(0));
+            }
         }
     }
 
@@ -97,15 +107,14 @@ impl Selected {
     pub fn text(&self, text: &PageText) -> String {
         match self {
             Self::Range(range) => text.text_of(range.clone()),
-            Self::Flow(parts) => parts.iter().cloned().map(|part| text.text_of(part)).collect::<Vec<_>>().join("\n"),
+            Self::Flow(parts) => text.text_for_glyphs(parts.iter().cloned().flatten(), f32::INFINITY),
             Self::Rows(glyphs) => text.column_text(glyphs),
             Self::Table(rows) => rows
                 .iter()
-                .enumerate()
-                .map(|(index, row)| {
+                .map(|row| {
                     let mut line = String::new();
-                    // The first row starts where the selection does; the others at the table's first column.
-                    let mut column = if index == 0 { row.cells.first().map_or(0, |(c, _)| *c) } else { 0 };
+                    // All rows of a multi-row paste share the same column origin.
+                    let mut column = if rows.len() == 1 { row.cells.first().map_or(0, |(c, _)| *c) } else { 0 };
                     for (k, (at, runs)) in row.cells.iter().enumerate() {
                         let fields = at.saturating_sub(column) + usize::from(k > 0 && *at <= column);
                         line.extend(std::iter::repeat_n('\t', fields));
@@ -228,8 +237,8 @@ impl Node {
 }
 
 impl SelectionLayout {
-    pub fn preserves_native_tables(&self, native: &Self) -> bool {
-        self.graph.preserves_native_tables(&native.graph)
+    pub fn preserves_native_tables(&self, text: &PageText, native: &Self, original: &PageText) -> bool {
+        self.graph.preserves_native_tables(text, &native.graph, original)
     }
 
     /// Whether a layout model could change how the page `text` of this index reads ([`PageLayout::needs_layout_evidence`]).
@@ -393,8 +402,11 @@ impl SelectionLayout {
         let anchor_table = self.graph.table_region(anchor);
         let by_rows = |head: usize| {
             let head_table = self.graph.table_region(head);
+            if let Some(cells) = self.table_cells(anchor, head) {
+                return cells;
+            }
             if let Some(region) = anchor_table.filter(|&region| head_table == Some(region)) {
-                return self.table_cells(anchor, head).unwrap_or_else(|| self.whole_cluster_rows(self.table_selection(text, region, anchor, head)));
+                return self.whole_cluster_rows(self.table_selection(text, region, anchor, head));
             }
             if anchor_table.is_some() || head_table.is_some() {
                 // Incomplete native tables can leave one of their cells outside the
@@ -480,7 +492,8 @@ impl SelectionLayout {
                 cells.push((body.column, runs));
             }
             let trailing_fields = if row == last.row {
-                body.cells[last.cell].column_span - 1
+                let cell = &body.cells[last.cell];
+                if cells.last().is_some_and(|(_, runs)| *runs == cell.glyphs) { cell.column_span - 1 } else { 0 }
             } else {
                 self.graph.tables()[a.table].columns.saturating_sub(cells.last().map_or(1, |(column, _)| column + 1))
             };

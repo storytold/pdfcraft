@@ -137,9 +137,13 @@ impl PageText {
     /// Reading-order text above a horizontal cutoff in the page's top-left-origin view space.
     /// Glyph indices continue to refer to the unfiltered text layer.
     pub fn text_above(&self, range: std::ops::Range<usize>, bottom: f32) -> String {
+        self.text_for_glyphs(range, bottom)
+    }
+
+    fn text_for_glyphs(&self, glyphs: impl Iterator<Item = usize>, bottom: f32) -> String {
         let mut s = String::new();
         let mut prev_line = None;
-        for i in range {
+        for i in glyphs {
             let Some(g) = self.glyphs.get(i) else { break };
             if !g.above(bottom) {
                 continue;

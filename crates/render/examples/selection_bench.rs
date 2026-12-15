@@ -435,7 +435,7 @@ fn audit_page(
                             kinds(&fused_graph),
                             millis(start.elapsed())
                         );
-                        if fused_graph.preserves_native_tables(&graph) && fused.preserves_native_reading(&layer) {
+                        if fused_graph.preserves_native_tables(&fused, &graph, &layer) && fused.preserves_native_reading(&layer) {
                             graph = fused_graph;
                             layer = fused;
                         } else {
@@ -527,7 +527,11 @@ fn inspect_tables(file: &Path, page: usize, provider: Option<&dyn LayoutProvider
         if fused.truncated || !fused.has_same_glyphs(&native) {
             return Err("hybrid extraction does not preserve the native glyphs".into());
         }
-        if graph.preserves_native_tables(&native_graph) && fused.preserves_native_reading(&native) { (fused, graph) } else { (native, native_graph) }
+        if graph.preserves_native_tables(&fused, &native_graph, &native) && fused.preserves_native_reading(&native) {
+            (fused, graph)
+        } else {
+            (native, native_graph)
+        }
     } else {
         (native, native_graph)
     };
@@ -535,7 +539,7 @@ fn inspect_tables(file: &Path, page: usize, provider: Option<&dyn LayoutProvider
         println!("glyph\t{:?}\t{:?}", glyph.rect, glyph.text);
     }
     for (table_id, table) in graph.tables().iter().enumerate() {
-        let bounds = graph.regions()[table.region].bounds;
+        let bounds = table.bounds;
         println!("table\t{table_id}\t{}\t{}\t{bounds:?}", table.rows.len(), table.columns);
         for (row_index, row) in table.rows.iter().enumerate() {
             for cell in &row.cells {

@@ -135,6 +135,26 @@ impl<'a> AppText<'a> {
         }
     }
 
+    /// Shift+Arrow supplies glyph endpoints without a pointer position. Resolve them
+    /// directly so a nearby glyph cannot replace the keyboard's exact destination.
+    pub(crate) fn adjusted(&self, selection: TextSelection) -> Option<Selected> {
+        let FwSpan::Run { anchor, head, head_page, .. } = selection.span else { return None };
+        if selection.page != head_page {
+            return None;
+        }
+        let layout = self.layout?;
+        if let Some(cells) = layout.table_cells(anchor, head) {
+            return Some(cells);
+        }
+        let flow = layout.flow_of(anchor)?;
+        if layout.flow_of(head)? != flow {
+            return None;
+        }
+        let range = self.whole_clusters(selection.glyphs_on(selection.page, self)?);
+        let parts = layout.flow_ranges(flow, range);
+        (parts.len() > 1).then_some(Selected::Flow(parts))
+    }
+
     /// The focus, reading flow and resolved glyphs of a same-page drag.
     pub(crate) fn focus(&self, at: Point, anchor: usize, active: Option<usize>) -> Option<(usize, Option<usize>, Option<Selected>)> {
         let (x, y) = self.to_view(at);
@@ -544,12 +564,16 @@ impl PageSession {
             return ToolMarks::None;
         };
         if finished {
-            self.marks_waiting = Some((tool, sel));
+            self.marks_waiting = Some((tool, sel, page));
         }
-        if !self.marks_waiting.as_ref().is_some_and(|(t, s)| *t == tool && *s == sel) {
+        let Some((pending, selection, pressed)) = self.marks_waiting else { return ToolMarks::None };
+        if pending != tool || selection != sel {
             // The selection or the tool changed: the wait is over, so a drag passing back through
             // the selection it was for doesn't mark it before it is released.
             self.marks_waiting = None;
+            return ToolMarks::None;
+        }
+        if tool == QuickTool::Redact && !finished && self.mark_gesture != Default::default() {
             return ToolMarks::None;
         }
         if whole && self.selection_has_unreadable_page() {
@@ -563,7 +587,14 @@ impl PageSession {
             }
             return ToolMarks::None;
         }
-        if page.is_some_and(|page| !marks.iter().any(|(p, _)| *p == page)) {
+        let redact = tool == QuickTool::Redact;
+        let required = if redact { pressed } else { page };
+        if required.is_some_and(|page| !marks.iter().any(|(p, _)| *p == page)) {
+            // Markup is offered once per visible page. A redaction, in contrast, must
+            // include its original press page even after waiting for another layer.
+            if redact {
+                self.marks_waiting = None;
+            }
             return ToolMarks::None;
         }
         self.marks_waiting = None;
@@ -950,7 +981,61 @@ mod tests {
     }
 
     #[test]
-    fn find_paints_a_whole_cluster_but_replaces_only_the_match() {
+    fn shift_left_shortens_a_drag_without_selecting_the_margin_note() {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400., 900.)).build_eframe(|cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = crate::PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(400., 400., 1).unwrap();
+            app.open_bytes(&cc.egui_ctx, "note.pdf", None, bytes.as_ref().clone()).unwrap();
+            app
+        });
+        h.run_steps(5);
+        let mut t = lines(&[
+            ("The paragraph begins on this line", 60.),
+            ("and runs through the next line,", 74.),
+            ("A note", 84.),
+            ("then continues below the margin", 88.),
+            ("and finishes on its fourth line.", 102.),
+        ]);
+        for i in t.find("A note")[0].clone() {
+            t.glyphs[i].rect[0] += 240.;
+            t.glyphs[i].rect[2] += 240.;
+            for p in &mut t.glyphs[i].quad {
+                p[0] += 240.;
+            }
+        }
+        let end = t.glyphs.len() - 1;
+        let v = &mut h.state_mut().views[0];
+        v.session.selection_layouts.insert(0, SelectionLayout::new(&t));
+        v.session.texts.insert(0, Arc::new(t));
+        let start = v.glyph_screen_pos(0, 0).unwrap();
+        let finish = v.glyph_screen_pos(0, end).unwrap();
+        for (pos, pressed) in [(start, true), (finish, false)] {
+            h.hover_at(pos);
+            h.run_steps(1);
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(2);
+        }
+        let before = h.state().views[0].selected_text().unwrap();
+        assert!(before.starts_with("The paragraph") && before.ends_with("fourth line.") && !before.contains("A note"), "{before:?}");
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
+        h.run_steps(2);
+        let v = &h.state().views[0];
+        assert_eq!(v.selected_text().as_deref(), before.strip_suffix('.'));
+        let quads = v.selection_quads_on(&h.state().session.get(v.id).unwrap().info, 0).unwrap();
+        assert_eq!(quads.len(), 4);
+        assert!(quads.iter().all(|q| q[2] < 300.));
+        h.run_steps(45);
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: finish, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT });
+            h.run_steps(1);
+        }
+        assert_eq!(h.state().views[0].selected_text(), Some(before));
+    }
+
+    #[test]
+    fn find_paints_a_whole_cluster_and_keeps_the_exact_match_range() {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
         app.open_bytes(&egui::Context::default(), "find.pdf", None, bytes.as_ref().clone()).unwrap();
@@ -1008,11 +1093,14 @@ mod tests {
         v.session.text.selection = Some(TextSelection::new(2, FwSpan::run(0, 3, 5)));
         let span = v.selection_waits_for_text().unwrap();
         let cold = DocumentCopyJob::of_selection(v, doc, Default::default(), span).text(&Cancel::new());
-        assert_eq!(v.tool_marks(QuickTool::Redact, true, None, true, &doc.info), ToolMarks::None);
+        assert_eq!(v.tool_marks(QuickTool::Redact, true, Some(2), true, &doc.info), ToolMarks::None);
         assert!(v.session.selection_quads(&doc.info, 0).is_empty());
         assert_eq!(v.selected_text(), None);
         assert_eq!(super::super::text_demand(v, 2..4, false).1, [0, 1, 2, 3]);
         v.session.texts.insert(0, read(0));
+        v.session.mark_gesture = crate::tools::redact_ui::tool::AreaMarkGesture::Box;
+        assert_eq!(v.tool_marks(QuickTool::Redact, false, None, true, &doc.info), ToolMarks::None);
+        v.session.mark_gesture = Default::default();
         let ToolMarks::Marks(marks, head) = v.tool_marks(QuickTool::Redact, false, None, true, &doc.info) else {
             panic!("waiting redaction was lost")
         };
@@ -1031,6 +1119,19 @@ mod tests {
         assert_eq!(v.tool_marks(tool, true, None, false, &doc.info), ToolMarks::None);
         v.session.texts.insert(0, read(0));
         assert_eq!(v.tool_marks(tool, false, None, false, &doc.info), ToolMarks::Marks(marks, 2));
+    }
+
+    #[test]
+    fn a_redaction_rejected_on_its_press_page_stays_rejected() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(400., 400., 2).unwrap();
+        app.open_bytes(&egui::Context::default(), "two.pdf", None, bytes.as_ref().clone()).unwrap();
+        let v = app.views.last_mut().unwrap();
+        let doc = app.session.get(v.id).unwrap();
+        v.session.texts.insert(0, Arc::new(lines(&[("ABCDE", 40.)])));
+        v.session.text.selection = Some(TextSelection::new(0, FwSpan::run(0, 0, 4)));
+        assert_eq!(v.tool_marks(QuickTool::Redact, true, Some(1), true, &doc.info), ToolMarks::None);
+        assert_eq!(v.tool_marks(QuickTool::Redact, false, None, true, &doc.info), ToolMarks::None);
     }
 
     /// A selection that covers a page whose text is not read yet gives no text: a copy waits instead of copying short.

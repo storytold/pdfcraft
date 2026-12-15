@@ -192,10 +192,10 @@ fn collect_grid_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], m
             let s = &segs[i];
             s.runs().any(|r| glyphs[r.start..r.end].windows(2).any(|p| p[1].rect[0] - p[0].rect[2] >= super::graph::CELL_GAP_HEIGHTS * s.h))
         };
-        if end - k >= min_rows
+        let accepted = end - k >= min_rows
             && (rows[k].len() >= GRID_COLUMNS || rows[k..end].iter().all(|row| row.iter().any(multiple)))
-            && !running_text(glyphs, segs, rows, k..end)
-        {
+            && !running_text(glyphs, segs, rows, k..end);
+        if accepted {
             let mut top = k;
             // A multiline header can occupy fewer columns than the body. Project nearby
             // lines onto the body columns before they get ordered as independent blocks.
@@ -233,8 +233,8 @@ fn collect_grid_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], m
                 joined.push(row.clone());
             }
         }
-        // A short false start can end on the first row at the new pitch.
-        k = if end - k < min_rows && end > k + 1 { end - 1 } else { end };
+        // A rejected run can end on the first row at the new pitch.
+        k = if !accepted && end > k + 1 { end - 1 } else { end };
     }
 }
 

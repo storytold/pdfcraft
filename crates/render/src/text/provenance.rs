@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use super::{GlyphDrawMode, PageText, PathDrawMode, Rect, structure::Tag};
+use super::{
+    GlyphDrawMode, PageText, PathDrawMode, Rect,
+    structure::{DeclaredCells, Tag},
+};
 
 const MAX_DRAW_RECORDS: usize = 200_000;
 const MAX_RULINGS: usize = 8_192;
@@ -15,6 +18,7 @@ pub struct NativePageText {
     pub draws: Vec<NativeGlyph>,
     pub rulings: Vec<Ruling>,
     pub evidence_truncated: bool,
+    pub(super) declared: DeclaredCells,
     pub(super) tag_zones: Vec<Option<Tag>>,
 }
 
@@ -132,7 +136,7 @@ impl Evidence {
         draws.iter().all(|draw| zone(draw) == Some(first)).then_some(first)
     }
 
-    pub(super) fn finish(self, text: PageText, sources: Vec<GlyphSource>, tag_zones: Vec<Option<Tag>>) -> NativePageText {
-        NativePageText { text, sources, draws: self.draws, rulings: self.rulings, evidence_truncated: self.truncated, tag_zones }
+    pub(super) fn finish(self, text: PageText, sources: Vec<GlyphSource>, tag_zones: Vec<Option<Tag>>, declared: DeclaredCells) -> NativePageText {
+        NativePageText { text, sources, draws: self.draws, rulings: self.rulings, evidence_truncated: self.truncated, tag_zones, declared }
     }
 }

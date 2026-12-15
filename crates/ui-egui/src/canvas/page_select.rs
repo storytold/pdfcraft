@@ -101,6 +101,13 @@ impl<'a> PageSelectTool<'a> {
         })
     }
 
+    fn adjust_selection(&mut self) {
+        self.selection.current = self.text.selection.and_then(|selection| {
+            let pieces = self.texts.app(selection.page)?.adjusted(selection)?;
+            Some((selection, pieces))
+        });
+    }
+
     fn move_focus(&mut self, pos: egui::Pos2) {
         let Some((page, anchor, active)) = self.selection.active else { return };
         let Some(placed) = self.page_at(pos) else { return };
@@ -152,6 +159,9 @@ impl CanvasTool for PageSelectTool<'_> {
         self.selection.before = self.selection.current.take();
         let capped = if self.cap_clicks && pointer.clicks > 2 { pointer.clicks(1) } else { *pointer };
         let action = self.framework().press(&capped, cx);
+        if capped.mods.shift {
+            self.adjust_selection();
+        }
         if action == ToolAction::Claimed
             && capped.clicks < 2
             && !capped.mods.alt
@@ -184,6 +194,8 @@ impl CanvasTool for PageSelectTool<'_> {
         self.framework().release(pointer, cx);
         if positioned.is_some() {
             self.text.selection = positioned;
+        } else if pointer.mods.shift {
+            self.adjust_selection();
         }
         if !self.selection.dragged && clicks < 2 && !pointer.mods.shift {
             self.framework().key(&ToolKey::Cancel, cx);
@@ -212,7 +224,7 @@ impl CanvasTool for PageSelectTool<'_> {
         let before = self.text.selection;
         let handled = self.framework().key(key, cx);
         if handled && self.text.selection != before {
-            self.selection.current = None;
+            self.adjust_selection();
         }
         handled
     }

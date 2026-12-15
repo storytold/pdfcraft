@@ -317,7 +317,8 @@ pub struct PageSession {
     pub(crate) actions_dismissed: Option<TextSelection>,
     /// A marking tool finished this text selection while a page it covers was still to be read
     /// (or none was drawn): it is marked once they are ([`DocView::tool_marks`]).
-    pub(crate) marks_waiting: Option<(QuickTool, TextSelection)>,
+    /// Redact also remembers the press page so a later frame cannot bypass its release check.
+    pub(crate) marks_waiting: Option<(QuickTool, TextSelection, Option<usize>)>,
     /// Text layers, extracted in the background on demand (selection, find, copy).
     pub(crate) texts: HashMap<usize, Arc<PageText>>,
     /// Layout snapshots built with those text layers and invalidated together.

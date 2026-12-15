@@ -168,10 +168,17 @@ pub(super) fn regions(items: &[Item]) -> Vec<u32> {
             *r = rank.get(*r as usize).copied().unwrap_or(*r);
         }
     }
-    // An item read with its host takes the host's region.
+    // A superscript can itself have a superscript. Resolve the chain independently
+    // of draw order, bounding the walk even on malformed or cyclic input.
     for (i, it) in items.iter().enumerate() {
-        if let Some(r) = it.host.and_then(|h| region.get(h).copied()) {
-            region[i] = r;
+        let Some(mut host) = it.host else { continue };
+        for _ in 0..32 {
+            let Some(parent) = items.get(host) else { break };
+            let Some(next) = parent.host else {
+                region[i] = region[host];
+                break;
+            };
+            host = next;
         }
     }
     region
@@ -293,7 +300,7 @@ fn valleys(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
 /// The stretches of the line that at most `k` of intervals `spans` cover, as `(start, end)`, left to right, the margins
 /// before the first and after the last unbounded: the valleys a few lines may run through.
 fn thin(spans: impl Iterator<Item = (f32, f32)>, k: usize) -> Vec<(f32, f32)> {
-    let mut events: Vec<(f32, i32)> = spans.flat_map(|(lo, hi)| [(lo, 1), (hi, -1)]).collect();
+    let mut events: Vec<(f32, i32)> = spans.filter(|(lo, hi)| lo < hi).flat_map(|(lo, hi)| [(lo, 1), (hi, -1)]).collect();
     // At one x, intervals end before others start: touching intervals leave no stretch between them.
     events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let (mut out, mut depth, mut open) = (Vec::new(), 0usize, Some(f32::NEG_INFINITY));
@@ -311,6 +318,11 @@ fn thin(spans: impl Iterator<Item = (f32, f32)>, k: usize) -> Vec<(f32, f32)> {
     }
     out.extend(open.map(|s| (s, f32::INFINITY)));
     out
+}
+
+#[test]
+fn a_zero_width_interval_does_not_cover_the_rest_of_the_page() {
+    assert_eq!(thin([(0., 10.), (12., 12.), (20., 30.)].into_iter(), 0), thin([(0., 10.), (20., 30.)].into_iter(), 0));
 }
 
 /// How many rows the boxes `boxes`, top to bottom, of text `h` high make: a box whose middle is a line height or more

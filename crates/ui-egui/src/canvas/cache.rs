@@ -202,9 +202,9 @@ mod semantic {
                     if find_page == Some(page) || protected.contains(&page) {
                         continue;
                     }
-                    if let Some((_, text, layout)) = semantic.ready.remove(&page) {
+                    if let Some((original, text, layout)) = semantic.ready.remove(&page) {
                         semantic.analyzed.insert(page);
-                        if self.session.selection_layouts.get(&page).is_some_and(|native| !layout.preserves_native_tables(native)) {
+                        if self.session.selection_layouts.get(&page).is_some_and(|native| !layout.preserves_native_tables(&text, native, &original)) {
                             log::debug!("page {} layout retained its native tables", page + 1);
                             continue;
                         }

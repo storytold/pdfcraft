@@ -5,7 +5,7 @@ use super::table::{MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};
 use super::{LayoutClass, MAX_REGIONS, MAX_TABLE_CROPS, TableSpan, VisionLayout, VisionRegion, VisionTable};
 
 const MAGIC: &[u8; 4] = b"PCVL";
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 
 impl VisionLayout {
     /// The layout as cache bytes ([`Self::from_bytes`] reads them back).
@@ -75,7 +75,9 @@ impl VisionLayout {
                 spans.push(TableSpan { rows: r0..r1, columns: c0..c1 });
             }
             let header = read.take(rows.len() - 1)?.iter().map(|&b| (b <= 1).then_some(b == 1)).collect::<Option<Vec<bool>>>()?;
-            tables.push(VisionTable { region, rows, columns, spans, header });
+            let table = VisionTable { region, rows, columns, spans, header };
+            table.valid_grid().then_some(())?;
+            tables.push(table);
         }
         read.0.is_empty().then_some(Self { regions, tables })
     }
@@ -149,6 +151,13 @@ mod tests {
         // Every truncation, a trailing byte, and a table pointing past the regions are all rejected.
         assert!((0..bytes.len()).all(|n| VisionLayout::from_bytes(&bytes[..n]).is_none()));
         assert!(VisionLayout::from_bytes(&[bytes.as_slice(), &[0]].concat()).is_none());
+        let mut overlap = layout.clone();
+        overlap.tables[0].spans.push(TableSpan { rows: 0..2, columns: 1..2 });
+        assert!(VisionLayout::from_bytes(&overlap.to_bytes()).is_none());
+        assert!(!overlap.tables[0].valid_grid());
+        let mut stale = bytes.clone();
+        stale[MAGIC.len()] = 3;
+        assert!(VisionLayout::from_bytes(&stale).is_none());
         let mut bad = bytes.clone();
         let table = 4 + 1 + 4 + 2 * 37 + 4;
         bad[table] = 9;

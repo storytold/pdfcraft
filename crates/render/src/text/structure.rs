@@ -46,7 +46,10 @@ struct Tables<'a> {
     budget: usize,
 }
 
-pub(super) fn page_zones(pdf: &Pdf, page: &Page<'_>) -> HashMap<i32, Tag> {
+/// Page-local table declarations that matter even when a cell contributes no glyphs.
+pub(super) type DeclaredCells = HashMap<usize, Vec<CellAddress>>;
+
+pub(super) fn page_zones(pdf: &Pdf, page: &Page<'_>, declared: &mut DeclaredCells) -> HashMap<i32, Tag> {
     let Some(parent_id) = page.raw().get::<i32>(b"StructParents").filter(|&id| id >= 0) else { return HashMap::new() };
     let Some(catalog) = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()) else { return HashMap::new() };
     let Some(root) = catalog.get::<Dict<'_>>(b"StructTreeRoot") else { return HashMap::new() };
@@ -80,6 +83,14 @@ pub(super) fn page_zones(pdf: &Pdf, page: &Page<'_>) -> HashMap<i32, Tag> {
             out.insert(mcid as i32, Tag { zone, cell });
         }
     }
+    for (id, table) in tables.layouts {
+        let (Some(zone), Some(table)) = (groups.get(&id), table) else { continue };
+        for cell in table.into_values() {
+            if cell.grid_size.is_some() && (cell.header || cell.row_span > 1 || cell.column_span > 1) {
+                declared.entry(zone.id).or_default().push(cell);
+            }
+        }
+    }
     out
 }
 
@@ -111,12 +122,32 @@ fn foreign_marks(resources: &Dict<'_>, depth: usize, budget: &mut (usize, usize)
             let properties = inner.as_ref().and_then(|r| r.get::<Dict<'_>>(b"Properties"));
             let marked_property =
                 properties.is_some_and(|p| p.keys().any(|k| p.get::<Dict<'_>>(k.as_ref()).is_some_and(|d| d.contains_key(b"MCID"))));
-            if content.windows(4).any(|w| w == b"MCID") || marked_property || inner.is_some_and(|r| foreign_marks(&r, depth + 1, budget, seen)) {
+            if has_marked_content(&content) || marked_property || inner.is_some_and(|r| foreign_marks(&r, depth + 1, budget, seen)) {
                 return true;
             }
         }
     }
     false
+}
+
+// Only BDC can start a sequence with an MCID. Skip comments, strings and
+// operands with the existing COS lexer. Leave opaque inline images conservative.
+fn has_marked_content(content: &[u8]) -> bool {
+    if !content.windows(3).any(|w| w == b"BDC") {
+        return false;
+    }
+    let mut lexer = craft_pdf::cos::Lexer::new(content, 0);
+    loop {
+        lexer.skip_ws();
+        if lexer.pos == content.len() {
+            return false;
+        }
+        match lexer.token() {
+            b"BDC" | b"BI" => return true,
+            b"" if lexer.object().is_err() => return true,
+            _ => {}
+        }
+    }
 }
 
 fn page_resources<'a>(page: &Page<'a>) -> Option<Dict<'a>> {
@@ -268,11 +299,15 @@ fn children<'a>(pdf: &'a Pdf, parent: &Dict<'a>, limit: usize, budget: &mut usiz
 // ISO 32000-1 §14.7.5. Resolve each property independently, in array order. Revision
 // numbers in either array are not attribute objects. Direct attributes override classes.
 fn table_spans(cell: &Dict<'_>, classes: &Dict<'_>, budget: &mut usize) -> Option<(usize, usize)> {
+    fn bounded<'a>(dict: &Dict<'a>, key: &[u8]) -> Option<Option<Array<'a>>> {
+        let list = dict.get::<Array<'a>>(key);
+        list.as_ref().is_none_or(|a| a.raw_iter().nth(32).is_none()).then_some(list)
+    }
     let (mut rows, mut columns) = (1, 1);
     let mut apply = |dict: &Dict<'_>, key: &[u8], budget: &mut usize| -> Option<()> {
         let single = dict.get::<Dict<'_>>(key);
-        let array = dict.get::<Array<'_>>(key);
-        let entries = array.iter().flat_map(|a| a.iter::<Object<'_>>().take(32)).filter_map(Object::into_dict);
+        let array = bounded(dict, key)?;
+        let entries = array.iter().flat_map(|a| a.iter::<Object<'_>>()).filter_map(Object::into_dict);
         for attrs in single.into_iter().chain(entries).filter(is_table_attributes) {
             *budget = budget.checked_sub(1)?;
             rows = attrs.get::<i32>(b"RowSpan").unwrap_or(rows);
@@ -280,8 +315,8 @@ fn table_spans(cell: &Dict<'_>, classes: &Dict<'_>, budget: &mut usize) -> Optio
         }
         Some(())
     };
-    let names = cell.get::<Array<'_>>(b"C");
-    let list = names.iter().flat_map(|a| a.iter::<Object<'_>>().take(32)).filter_map(Object::into_name);
+    let names = bounded(cell, b"C")?;
+    let list = names.iter().flat_map(|a| a.iter::<Object<'_>>()).filter_map(Object::into_name);
     for name in cell.get::<Name<'_>>(b"C").into_iter().chain(list) {
         *budget = budget.checked_sub(1)?;
         apply(classes, name.as_ref(), budget)?;
@@ -326,9 +361,11 @@ fn read_table(
         let mut column = 0;
         let children = children(pdf, node, MAX_TABLE_COLUMNS, budget)?;
         for cell in children {
-            // A structure table can continue on another page. Only materialize
-            // empty rows and columns when every cell is explicitly on this page.
-            page_local &= cell.get_ref(b"Pg").map(ObjectIdentifier::from) == page_id;
+            // An empty cell has no marked content and need not name a page.
+            // A cell with content on an unknown or different page still prevents padding.
+            if cell.contains_key(b"Pg") || cell.contains_key(b"K") {
+                page_local &= cell.get_ref(b"Pg").map(ObjectIdentifier::from) == page_id;
+            }
             let header = match mapped_role(&cell, roles)?.as_ref() {
                 b"TH" => true,
                 b"TD" => false,

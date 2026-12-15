@@ -254,9 +254,7 @@ pub(super) fn assign_recognized(glyphs: &[Drawn], tables: &[VisionTable], tags: 
 /// goes whole to the cell it overlaps most, so a column boundary the model drew through a word cannot part it. At least
 /// four cells must hold text, over two rows and two columns.
 fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>]) -> Option<Vec<(usize, CellAddress)>> {
-    if !table.valid_grid() {
-        return None;
-    }
+    let spans = table.span_map()?;
     let (xs, ys) = (&table.columns, &table.rows);
     // At least one row and one column, so every boundary lookup below has a band to land in.
     let [rows, columns] = [ys.len().checked_sub(1).filter(|&n| n > 0)?, xs.len().checked_sub(1).filter(|&n| n > 0)?];
@@ -267,7 +265,9 @@ fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>])
     let centre = |g: &TextGlyph| [(g.rect[0] + g.rect[2]) * 0.5, (g.rect[1] + g.rect[3]) * 0.5];
     let inside = |g: &TextGlyph| {
         let [cx, cy] = centre(g);
-        (x0 - reach..=x1 + reach).contains(&cx) && (y0 - reach..=y1 + reach).contains(&cy)
+        // The crop already includes the header margin. Extending it upwards again
+        // can assign the preceding caption to several unrelated header cells.
+        (x0 - reach..=x1 + reach).contains(&cx) && (y0..=y1 + reach).contains(&cy)
     };
     let band = |lines: &[f32], at: f32| lines.partition_point(|&line| line <= at).saturating_sub(1).min(lines.len() - 2);
     let mut out = Vec::new();
@@ -307,13 +307,23 @@ fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>])
         }
         let (rows_hit, columns_hit) = (band(ys, word[1])..=band(ys, word[3]), band(xs, word[0])..=band(xs, word[2]));
         let mut best = ((band(ys, centre(glyph)[1]), band(xs, centre(glyph)[0])), 0.0_f32);
+        // Score a merged cell once, at the first slot of it touched by the word.
+        let first = (*rows_hit.start(), *columns_hit.start());
         for row in rows_hit {
             for column in columns_hit.clone() {
+                let (top, left, bottom, right) = if let Some(span) = spans[row * columns + column] {
+                    if (row, column) != (span.rows.start.max(first.0), span.columns.start.max(first.1)) {
+                        continue;
+                    }
+                    (span.rows.start, span.columns.start, span.rows.end, span.columns.end)
+                } else {
+                    (row, column, row + 1, column + 1)
+                };
                 let area: f32 = glyphs[i..end]
                     .iter()
                     .map(|(_, _, g, _)| {
-                        let w = g.rect[2].min(xs[column + 1]) - g.rect[0].max(xs[column]);
-                        let h = g.rect[3].min(ys[row + 1]) - g.rect[1].max(ys[row]);
+                        let w = g.rect[2].min(xs[right]) - g.rect[0].max(xs[left]);
+                        let h = g.rect[3].min(ys[bottom]) - g.rect[1].max(ys[top]);
                         w.max(0.0) * h.max(0.0)
                     })
                     .sum();
@@ -323,7 +333,7 @@ fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>])
             }
         }
         let ((row, column), _) = best;
-        let cell = address(table, row, column, [rows, columns]);
+        let cell = address(table, row, column, [rows, columns], spans[row * columns + column]);
         for (id, (_, _, g, _)) in glyphs.iter().enumerate().take(end).skip(i) {
             if !g.text.trim().is_empty() {
                 occupied.insert((cell.row, cell.column));
@@ -337,9 +347,9 @@ fn recognized_cells(glyphs: &[Drawn], table: &VisionTable, tags: &[Option<Tag>])
 }
 
 /// The cell at grid row `row` and column `column`: the merged cell covering it, or that grid cell alone.
-fn address(table: &VisionTable, row: usize, column: usize, grid: [usize; 2]) -> CellAddress {
+fn address(table: &VisionTable, row: usize, column: usize, grid: [usize; 2], span: Option<&crate::vision::TableSpan>) -> CellAddress {
     let header = |rows: std::ops::Range<usize>| rows.into_iter().all(|r| table.header.get(r).copied().unwrap_or(false));
-    match table.spans.iter().find(|span| span.rows.contains(&row) && span.columns.contains(&column)) {
+    match span {
         Some(span) => CellAddress {
             row: span.rows.start,
             column: span.columns.start,
