@@ -14,17 +14,22 @@
 use std::io::{BufRead, Write};
 
 use base64::Engine as _;
+use craft_jsonrpc::{RpcError, error_response, process_legacy};
+use craft_mcp_server::{Incoming, read_message};
 use serde_json::{Value, json};
 
 use crate::{Automation, Content, ToolError};
 
 /// Protocol revisions we speak, newest first.
-pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+pub use craft_mcp_server::SUPPORTED_VERSIONS as PROTOCOL_VERSIONS;
 
 const PARSE_ERROR: i64 = -32700;
-const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
+
+/// Longest JSON-RPC request line [`McpServer::serve`] buffers into memory (16 MiB).
+pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 const INSTRUCTIONS: &str = "PdfCraft edits PDFs. Open a file with doc_open to get a document id, then inspect \
 (doc_info, text_extract, text_find, page_render) or edit it (page_*, doc_set_info). Edits are undoable \
@@ -60,14 +65,55 @@ pub const COMPACT_CORE_TOOLS: &[&str] = &[
 const TOOL_SEARCH: &str = "tool_search";
 const TOOL_CALL: &str = "tool_call";
 
-pub struct McpServer {
-    automation: Automation,
+/// Where a server's calls run. A plain [`Automation`] runs them all in its one session; plain
+/// `pdfcraft-cli mcp` routes them to the open window or a session without one (the CLI's `agents`
+/// module), and adds the tools that reach the window.
+pub trait Sessions {
+    /// The session the next document call (a tool or a resource) runs in. `Err` is that call's error.
+    fn session(&mut self) -> Result<&mut Automation, String>;
+
+    /// The tools this router adds, listed after the automation tools (MCP tool objects).
+    fn extra_tools(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
+    /// Runs an added tool; `None` for a name it doesn't add.
+    fn call_extra(&mut self, name: &str, args: &Value) -> Option<Result<Vec<Content>, String>> {
+        let _ = (name, args);
+        None
+    }
+
+    /// A sentence the server's instructions end with.
+    fn instructions(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl Sessions for Automation {
+    fn session(&mut self) -> Result<&mut Automation, String> {
+        Ok(self)
+    }
+}
+
+pub struct McpServer<S: Sessions = Automation> {
+    automation: S,
     compact: bool,
 }
 
 impl McpServer {
     pub fn new(automation: Automation) -> Self {
         Self { automation, compact: false }
+    }
+
+    pub fn automation(&self) -> &Automation {
+        &self.automation
+    }
+}
+
+impl<S: Sessions> McpServer<S> {
+    /// A server whose calls `sessions` routes.
+    pub fn routed(sessions: S) -> Self {
+        Self { automation: sessions, compact: false }
     }
 
     /// In compact mode `tools/list` returns only [`COMPACT_CORE_TOOLS`] plus `tool_search` and
@@ -78,19 +124,16 @@ impl McpServer {
         self
     }
 
-    pub fn automation(&self) -> &Automation {
-        &self.automation
-    }
-
     /// Serve until `input` reaches end of file.
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(reply) = self.handle_line(&line) {
-                writeln!(output, "{reply}")?;
+    pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        while let Some(incoming) = read_message(&mut input, MAX_LINE_BYTES)? {
+            let reply = match incoming {
+                Incoming::Line(line) => self.handle_line(&line),
+                Incoming::Refused(reply) => Some(reply),
+            };
+            if let Some(reply) = reply {
+                output.write_all(reply.as_bytes())?;
+                output.write_all(b"\n")?;
                 output.flush()?;
             }
         }
@@ -99,28 +142,27 @@ impl McpServer {
 
     /// Handle one JSON-RPC message; returns the serialized reply, if one is due.
     pub fn handle_line(&mut self, line: &str) -> Option<String> {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
         let reply = match serde_json::from_str::<Value>(line) {
             Ok(msg) => self.handle(&msg),
-            Err(e) => Some(error(Value::Null, PARSE_ERROR, &format!("parse error: {e}"))),
+            Err(e) => Some(error_response(Value::Null, RpcError::new(PARSE_ERROR, format!("parse error: {e}")))),
         };
         reply.map(|r| r.to_string())
     }
 
     /// Handle one parsed message. Notifications (no `id`) get no reply.
     pub fn handle(&mut self, msg: &Value) -> Option<Value> {
-        let Some(obj) = msg.as_object() else { return Some(error(Value::Null, INVALID_REQUEST, "expected a JSON-RPC request object")) };
-        let id = obj.get("id").cloned();
-        let Some(method) = obj.get("method").and_then(Value::as_str) else {
-            // A response to something we sent (we send no requests) or garbage.
-            return id.map(|id| error(id, INVALID_REQUEST, "missing method"));
-        };
-        let params = obj.get("params").cloned().unwrap_or(Value::Null);
-        let id = id?; // notifications/initialized, notifications/cancelled, …: nothing to answer
-        let result = if method == "tools/call" { guarded_tool(|| self.dispatch(method, &params)) } else { self.dispatch(method, &params) };
-        Some(match result {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err((code, message)) => error(id, code, &message),
-        })
+        process_legacy(
+            msg,
+            |req| {
+                let params = req.params.cloned().unwrap_or(Value::Null);
+                guarded_dispatch(req.method, || self.dispatch(req.method, &params)).map_err(|(code, message)| RpcError::new(code, message))
+            },
+            |_| {},
+        )
     }
 
     fn dispatch(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
@@ -132,7 +174,11 @@ impl McpServer {
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false, "subscribe": false } },
                     "serverInfo": { "name": "pdfcraft", "title": "PdfCraft", "version": env!("CARGO_PKG_VERSION"), "websiteUrl": pdfcraft_engine::links::APP_PAGE },
-                    "instructions": if self.compact { format!("{INSTRUCTIONS}{COMPACT_INSTRUCTIONS}") } else { INSTRUCTIONS.to_string() },
+                    "instructions": format!(
+                        "{INSTRUCTIONS}{}{}",
+                        if self.compact { COMPACT_INSTRUCTIONS } else { "" },
+                        self.automation.instructions().map(|more| format!(" {more}")).unwrap_or_default()
+                    ),
                 }))
             }
             "ping" => Ok(json!({})),
@@ -153,7 +199,14 @@ impl McpServer {
                         Ok(pair) => pair,
                         Err(message) => return Ok(tool_error(&message)),
                     };
-                    return Ok(match self.automation.call(&inner, &inner_args) {
+                    if let Some(result) = self.automation.call_extra(&inner, &inner_args) {
+                        return Ok(extra_result(&inner, result));
+                    }
+                    let session = match self.automation.session() {
+                        Ok(session) => session,
+                        Err(message) => return Ok(tool_error(&message)),
+                    };
+                    return Ok(match session.call(&inner, &inner_args) {
                         Ok(content) => tool_content(&inner, content),
                         Err(ToolError::UnknownTool(t)) => tool_error(&format!("unknown tool {t:?}; use tool_search to find the right name")),
                         Err(e) => tool_error(&e.to_string()),
@@ -168,13 +221,20 @@ impl McpServer {
                         .unwrap_or_default();
                     check_keys(name, &args, &keys).map_err(|e| (INVALID_PARAMS, e))?;
                 }
-                match self.automation.call(name, &args) {
+                if let Some(result) = self.automation.call_extra(name, &args) {
+                    return Ok(extra_result(name, result));
+                }
+                let session = match self.automation.session() {
+                    Ok(session) => session,
+                    Err(message) => return Ok(tool_error(&message)),
+                };
+                match session.call(name, &args) {
                     Ok(content) => Ok(tool_content(name, content)),
                     Err(ToolError::UnknownTool(t)) => Err((INVALID_PARAMS, format!("unknown tool {t:?}"))),
                     Err(e) => Ok(tool_error(&e.to_string())),
                 }
             }
-            "resources/list" => Ok(json!({ "resources": self.resource_list() })),
+            "resources/list" => Ok(json!({ "resources": self.resource_list()? })),
             "resources/templates/list" => Ok(json!({ "resourceTemplates": resource_templates() })),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).ok_or((INVALID_PARAMS, "resources/read needs a uri".to_string()))?;
@@ -185,16 +245,28 @@ impl McpServer {
     }
 }
 
-impl McpServer {
-    /// What `tools/list` returns: every tool, or in compact mode the core set and the meta tools.
+impl<S: Sessions> McpServer<S> {
+    /// What `tools/list` returns: every tool, or in compact mode the core set and the meta tools;
+    /// then the router's own tools.
     fn tool_list(&self) -> Vec<Value> {
         let all = crate::tools();
-        if !self.compact {
-            return all.iter().map(tool_json).collect();
-        }
-        let mut out: Vec<Value> = COMPACT_CORE_TOOLS.iter().filter_map(|n| all.iter().find(|t| t.name == *n)).map(tool_json).collect();
-        out.extend(meta_tools());
+        let mut out: Vec<Value> = if self.compact {
+            let mut out: Vec<Value> = COMPACT_CORE_TOOLS.iter().filter_map(|n| all.iter().find(|t| t.name == *n)).map(tool_json).collect();
+            out.extend(meta_tools());
+            out
+        } else {
+            all.iter().map(tool_json).collect()
+        };
+        out.extend(self.automation.extra_tools());
         out
+    }
+}
+
+/// A router tool's result, as the agent reads it.
+fn extra_result(name: &str, result: Result<Vec<Content>, String>) -> Value {
+    match result {
+        Ok(content) => tool_content(name, content),
+        Err(message) => tool_error(&message),
     }
 }
 
@@ -328,6 +400,15 @@ fn guarded_tool(f: impl FnOnce() -> Result<Value, (i64, String)>) -> Result<Valu
     pdfcraft_engine::guard(f).unwrap_or_else(|message| Ok(tool_error(&format!("internal error: {message}"))))
 }
 
+/// Last-resort boundary for every JSON-RPC method: tool calls report panics in the tool result
+/// (`isError: true`), while resource and protocol methods report a JSON-RPC internal error.
+fn guarded_dispatch(method: &str, f: impl FnOnce() -> Result<Value, (i64, String)>) -> Result<Value, (i64, String)> {
+    if method == "tools/call" {
+        return guarded_tool(f);
+    }
+    pdfcraft_engine::guard(f).unwrap_or_else(|message| Err((INTERNAL_ERROR, format!("internal error: {message}"))))
+}
+
 fn tool_content(name: &str, content: Vec<Content>) -> Value {
     let failed = matches!(name, "command_batch" | "doc_batch")
         && content.iter().any(|c| match c {
@@ -383,9 +464,11 @@ fn resource_templates() -> Value {
     ])
 }
 
-impl McpServer {
-    fn resource_list(&mut self) -> Vec<Value> {
-        let docs = self.automation.call("doc_list", &json!({})).ok().and_then(|c| match c.into_iter().next() {
+impl<S: Sessions> McpServer<S> {
+    fn resource_list(&mut self) -> Result<Vec<Value>, (i64, String)> {
+        // A route that can't be used is the call's error, not an empty session.
+        let session = self.automation.session().map_err(|e| (INVALID_PARAMS, e))?;
+        let docs = session.call("doc_list", &json!({})).ok().and_then(|c| match c.into_iter().next() {
             Some(Content::Json(v)) => v["documents"].as_array().cloned(),
             _ => None,
         });
@@ -408,7 +491,7 @@ impl McpServer {
             json!({"uri":"pdfcraft://document","name":"Open documents","mimeType":"application/json","description":"Session document state, as doc_inspect without arguments."}),
             json!({"uri":"pdfcraft://commands","name":"Command catalog","mimeType":"application/json","description":"Commands and mapped tool schemas, as command_list without arguments."}),
         ]);
-        out
+        Ok(out)
     }
 
     fn read_resource(&mut self, uri: &str) -> Result<Value, (i64, String)> {
@@ -417,7 +500,8 @@ impl McpServer {
             "pdfcraft://commands" => Some("command_list"),
             _ => None,
         } {
-            let content = self.automation.call(tool, &json!({})).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
+            let content =
+                self.automation.session().map_err(|e| (INVALID_PARAMS, e))?.call(tool, &json!({})).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
             let value = content
                 .into_iter()
                 .find_map(|c| match c {
@@ -428,6 +512,7 @@ impl McpServer {
             return Ok(json!({"uri":uri,"mimeType":"application/json","text":value.to_string()}));
         }
         let r = parse_uri(uri).ok_or((INVALID_PARAMS, format!("unknown resource {uri:?}")))?;
+        let session = self.automation.session().map_err(|e| (INVALID_PARAMS, e))?;
         let call = |a: &mut Automation, tool: &str, args: Value| a.call(tool, &args).map_err(|e| (INVALID_PARAMS, e.to_string()));
         let json_of = |c: Vec<Content>| c.into_iter().find_map(|c| if let Content::Json(v) = c { Some(v) } else { None }).unwrap_or(Value::Null);
         let text_of = |v: &Value, headings: bool| {
@@ -443,15 +528,15 @@ impl McpServer {
         };
         Ok(match r {
             Resource::Info(doc) => {
-                let v = json_of(call(&mut self.automation, "doc_info", json!({ "doc": doc }))?);
+                let v = json_of(call(session, "doc_info", json!({ "doc": doc }))?);
                 json!({ "uri": uri, "mimeType": "application/json", "text": serde_json::to_string_pretty(&v).unwrap_or_default() })
             }
             Resource::Text(doc) => {
-                let v = json_of(call(&mut self.automation, "text_extract", json!({ "doc": doc }))?);
+                let v = json_of(call(session, "text_extract", json!({ "doc": doc }))?);
                 json!({ "uri": uri, "mimeType": "text/plain", "text": text_of(&v, true) })
             }
             Resource::PageText(doc, page) => {
-                let v = json_of(call(&mut self.automation, "text_extract", json!({ "doc": doc, "pages": [page] }))?);
+                let v = json_of(call(session, "text_extract", json!({ "doc": doc, "pages": [page] }))?);
                 json!({ "uri": uri, "mimeType": "text/plain", "text": text_of(&v, false) })
             }
             Resource::PageImage(doc, page, dpi) => {
@@ -459,18 +544,13 @@ impl McpServer {
                 if let Some(d) = dpi {
                     args["dpi"] = json!(d);
                 }
-                let png = call(&mut self.automation, "page_render", args)?
-                    .into_iter()
-                    .find_map(|c| if let Content::Png { data, .. } = c { Some(data) } else { None });
+                let png =
+                    call(session, "page_render", args)?.into_iter().find_map(|c| if let Content::Png { data, .. } = c { Some(data) } else { None });
                 let png = png.ok_or((INVALID_PARAMS, "the page could not be rendered".to_string()))?;
                 json!({ "uri": uri, "mimeType": "image/png", "blob": base64::engine::general_purpose::STANDARD.encode(png) })
             }
         })
     }
-}
-
-fn error(id: Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
 fn tool_json(t: &crate::ToolDef) -> Value {
@@ -479,7 +559,7 @@ fn tool_json(t: &crate::ToolDef) -> Value {
         "title": t.title,
         "description": t.description,
         "inputSchema": t.input_schema,
-        "annotations": { "title": t.title, "readOnlyHint": t.read_only, "destructiveHint": t.destructive, "idempotentHint": t.read_only || matches!(t.name, "doc_save" | "doc_optimize" | "doc_export_data" | "measure_export" | "doc_export_images" | "doc_export_office" | "doc_export_all_images" | "doc_export_text" | "image_save"), "openWorldHint": false },
+        "annotations": { "title": t.title, "readOnlyHint": t.read_only, "destructiveHint": t.destructive, "idempotentHint": t.read_only || matches!(t.name, "doc_save" | "doc_optimize" | "doc_export_data" | "measure_export" | "doc_export_images" | "doc_export_office" | "doc_export_all_images" | "doc_export_text" | "image_save" | "bookmark_export"), "openWorldHint": false },
     })
 }
 
@@ -509,7 +589,12 @@ fn call_result(content: Vec<Content>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Resource, first_sentence, parse_uri};
+    use std::io::{BufReader, Read as _};
+
+    use serde_json::{Value, json};
+
+    use super::{McpServer, Resource, first_sentence, parse_uri};
+    use crate::Automation;
 
     #[test]
     fn conventions_panic_is_a_tool_error() {
@@ -518,6 +603,38 @@ mod tests {
         assert!(r["content"][0]["text"].as_str().unwrap().contains("synthetic tool failure"));
         let next = super::guarded_tool(|| Ok(serde_json::json!({"ok":true}))).unwrap();
         assert_eq!(next["ok"], true);
+    }
+
+    #[test]
+    fn guarded_dispatch_catches_resource_and_protocol_panics() {
+        for method in ["resources/read", "resources/list", "resources/templates/list", "initialize"] {
+            let (code, msg) = super::guarded_dispatch(method, || panic!("synthetic {method} failure")).unwrap_err();
+            assert_eq!(code, -32603, "{method}");
+            assert!(msg.contains(&format!("synthetic {method} failure")), "{msg}");
+        }
+        let ok = super::guarded_dispatch("resources/list", || Ok(json!({"resources": []}))).unwrap();
+        assert_eq!(ok["resources"], json!([]));
+    }
+
+    #[test]
+    fn serve_answers_non_utf8_and_overlong_lines_and_keeps_serving() {
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } }
+        })
+        .to_string();
+        let tail = format!("\n{init}\n");
+        let stream = (&b"\xff\n"[..]).chain(std::io::repeat(b'a').take(64 * 1024 * 1024)).chain(tail.as_bytes());
+        let mut out = Vec::new();
+        McpServer::new(Automation::new()).serve(BufReader::new(stream), &mut out).unwrap();
+        let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert_eq!(replies[1]["error"]["code"], -32600);
+        assert_eq!(replies[2]["id"], 1);
+        assert_eq!(replies[2]["result"]["serverInfo"]["name"], "pdfcraft");
     }
 
     #[test]
@@ -539,5 +656,71 @@ mod tests {
         assert_eq!(parse_uri("pdfcraft://doc/3/page/2/text"), Some(Resource::PageText(3, 2)));
         assert_eq!(parse_uri("pdfcraft://doc/x/info"), None);
         assert_eq!(parse_uri("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn stdio_initialize_negotiation_transcript() {
+        let mut lines: Vec<Value> = super::PROTOCOL_VERSIONS
+            .iter()
+            .enumerate()
+            .map(|(i, version)| {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": i + 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "parity-client", "version": "1.0"}},
+                })
+            })
+            .collect();
+        lines.push(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "initialize",
+            "params": {"protocolVersion": "1999-01-01", "capabilities": {}, "clientInfo": {"name": "parity-client", "version": "1.0"}},
+        }));
+        lines.push(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        lines.push(json!({"jsonrpc": "2.0", "id": 100, "method": "ping", "params": {}}));
+        let input: String = lines.iter().map(|v| v.to_string() + "\n").collect();
+
+        let mut out = Vec::new();
+        McpServer::new(Automation::new()).serve(BufReader::new(input.as_bytes()), &mut out).unwrap();
+
+        let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(replies.len(), super::PROTOCOL_VERSIONS.len() + 2);
+        for (i, version) in super::PROTOCOL_VERSIONS.iter().enumerate() {
+            assert_eq!(replies[i]["id"], i + 1);
+            assert_eq!(replies[i]["result"]["protocolVersion"], *version);
+            assert_eq!(replies[i]["result"]["serverInfo"]["name"], "pdfcraft");
+        }
+        let fallback = &replies[super::PROTOCOL_VERSIONS.len()];
+        assert_eq!(fallback["id"], 99);
+        assert_eq!(fallback["result"]["protocolVersion"], super::PROTOCOL_VERSIONS[0]);
+        let ping = &replies[super::PROTOCOL_VERSIONS.len() + 1];
+        assert_eq!(ping["id"], 100);
+        assert_eq!(ping["result"], json!({}));
+    }
+
+    #[test]
+    fn stdio_cancel_and_batch_transcript() {
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1,\"reason\":\"client\"}}\n",
+            "[]\n",
+            "[{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":9}}]\n",
+            "[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}]\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{}}\n"
+        );
+        let mut out = Vec::new();
+        McpServer::new(Automation::new()).serve(BufReader::new(input.as_bytes()), &mut out).unwrap();
+
+        let replies: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(replies.len(), 4, "{replies:?}");
+        assert_eq!(replies[0]["id"], 1);
+        assert_eq!(replies[0]["result"]["serverInfo"]["name"], "pdfcraft");
+        assert_eq!(replies[1]["id"], Value::Null);
+        assert_eq!(replies[1]["error"]["code"], -32600);
+        assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
+        assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
     }
 }
