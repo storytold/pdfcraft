@@ -1198,6 +1198,49 @@ impl PdfCraftApp {
         }
     }
 
+    /// Apply one reader tab's journal feed to its page room (increment 1.43): a rebased compacted
+    /// store first — the latest snapshot plus tail becomes the room's new base and its bytes come
+    /// back for the caller to replace the document in place — then the changes queued after it.
+    #[cfg(feature = "collab")]
+    fn apply_page_relay(
+        relay: &pdfcraft_collab_adapter::RelayFeed,
+        room: &mut pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>,
+        index: usize,
+        followed: &mut Vec<(usize, pdfcraft_engine::Edit)>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let rebased = match relay.take_base() {
+            Some(store) => Some(room.rebase_from(store).map_err(|error| error.to_string())?),
+            None => None,
+        };
+        for change in relay.drain() {
+            match room.follow(&change) {
+                Ok(Some(edit)) => followed.push((index, edit)),
+                Ok(None) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(rebased)
+    }
+
+    /// Replace each reader tab's document with the base its rebased room opened, keeping the tab,
+    /// the page room and the journal feed attached to it (increment 1.43).
+    #[cfg(feature = "collab")]
+    fn apply_rebased_documents(&mut self, ctx: &egui::Context, rebased: Vec<(usize, Vec<u8>)>) {
+        for (index, bytes) in rebased {
+            let Some(view) = self.views.get_mut(index) else { continue };
+            let page = view.page.take();
+            let relay = view.relay.take();
+            let opened = self.replace_document(ctx, index, std::sync::Arc::new(bytes));
+            if let Some(view) = self.views.get_mut(index) {
+                view.page = page;
+                view.relay = relay;
+                if !opened {
+                    view.presence.sync_failed("the room's new base could not be opened".to_owned());
+                }
+            }
+        }
+    }
+
     /// Tick each page room this window serves (increment 1.29): the inline loop on the page's own
     /// clock, then the answers it produced. A participant's change becomes the window edit that
     /// shows it (the replica's `catch_up` reads it on the app's existing cadence), the cabinet's
@@ -1246,30 +1289,10 @@ impl PdfCraftApp {
                 // applied to this copy and becomes the window edit that shows it. A reader never
                 // submits it, so the owner's order is not re-sent and the store is not written.
                 if let Some(relay) = view.relay.as_ref() {
-                    // A compaction past the reader's cursor (increment 1.43): the store's latest
-                    // snapshot plus tail becomes the room's new base, and the document is replaced
-                    // in place below — the browser page itself does not reload.
-                    let mut rebase_failed = false;
-                    if let Some(store) = relay.take_base() {
-                        match room.rebase_from(store) {
-                            Ok(bytes) => rebased.push((index, bytes)),
-                            Err(error) => {
-                                failure = Some(error.to_string());
-                                rebase_failed = true;
-                            }
-                        }
-                    }
-                    if !rebase_failed {
-                        for change in relay.drain() {
-                            match room.follow(&change) {
-                                Ok(Some(edit)) => followed.push((index, edit)),
-                                Ok(None) => {}
-                                Err(error) => {
-                                    failure = Some(error.to_string());
-                                    break;
-                                }
-                            }
-                        }
+                    match Self::apply_page_relay(relay, room, index, &mut followed) {
+                        Ok(Some(bytes)) => rebased.push((index, bytes)),
+                        Ok(None) => {}
+                        Err(error) => failure = Some(error),
                     }
                 }
                 // The cabinet's last refusal is the same conflict surface a hosted Save shows.
@@ -1331,19 +1354,7 @@ impl PdfCraftApp {
         }
         // A reader that caught up past a compaction replaces its document with the new base and
         // keeps the room and its journal feed attached to the same tab (increment 1.43).
-        for (index, bytes) in rebased {
-            let Some(view) = self.views.get_mut(index) else { continue };
-            let page = view.page.take();
-            let relay = view.relay.take();
-            let opened = self.replace_document(ctx, index, std::sync::Arc::new(bytes));
-            if let Some(view) = self.views.get_mut(index) {
-                view.page = page;
-                view.relay = relay;
-                if !opened {
-                    view.presence.sync_failed("the room's new base could not be opened".to_owned());
-                }
-            }
-        }
+        self.apply_rebased_documents(ctx, rebased);
         for (index, edit) in followed {
             self.apply_remote_edit(ctx, index, edit);
         }
