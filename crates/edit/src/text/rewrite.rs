@@ -1243,7 +1243,8 @@ pub(crate) fn rewrite_block_from(
     // Where a right-aligned line ends, from the paragraph's left edge (user space): the row's
     // advance, which is its box less the slant across its height. The new text's box overhangs its
     // advance as far, so it ends where the old box did (review on #10059).
-    let right_edge = if anchored_right { ((frame[2] - frame[0]) - first.slant().abs() * (frame[3] - frame[1])).max(0.0) } else { width };
+    let overhang = first.slant().abs() * (frame[3] - frame[1]);
+    let right_edge = if anchored_right { ((frame[2] - frame[0]) - overhang).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
     let type3 = if !reuse && needs_type3(&flat) {
@@ -1276,6 +1277,8 @@ pub(crate) fn rewrite_block_from(
     } else {
         width
     };
+    // The rows it wraps into overhang their advance as far, so they have that much less room.
+    let width = if anchored_right { (width - overhang).max(0.0) } else { width };
     let right_edge = if anchored_right { right_edge } else { width };
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
     let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, |s| advance.of(s));

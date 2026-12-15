@@ -9297,6 +9297,22 @@ fn a_slanted_row_on_the_right_margin_keeps_its_right_edge() {
     }
 }
 
+/// The same slanted right-aligned row given more text than fits wraps, and every row's box, slant
+/// included, stays between the displayed margins (review on #10059).
+#[test]
+fn a_slanted_right_aligned_row_wraps_inside_the_displayed_margins() {
+    let text = "W ".repeat(48) + "WW W";
+    for (rotation, matrix, origin) in [(0, "1 0 0.6 0.8", "468.132 400"), (270, "0 -1 0.8 -0.6", "300 131.868")] {
+        let (left, right) = if rotation == 0 { (36.0, 564.0) } else { (-764.0, -36.0) };
+        let rows = turned_row(rotation, matrix, origin, "15 October 2026", Some(&text));
+        assert!(rows.len() > 1, "{rotation}: {} rows", rows.len());
+        for row in rows {
+            let frame = row.frame_rect();
+            assert!(frame[0] >= left - 0.5 && frame[2] <= right + 0.5, "{rotation}: {frame:?} outside {left}..{right}");
+        }
+    }
+}
+
 /// #10025: the other evidence of right alignment, on a turned page. Two turned rows end level on
 /// screen, away from the margin, and the edited one keeps that right edge.
 #[test]
