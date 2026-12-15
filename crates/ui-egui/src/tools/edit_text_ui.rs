@@ -213,7 +213,6 @@ impl TypingHistory {
     }
 
     /// Whether an Undo would change the box.
-    #[cfg(test)]
     pub(crate) fn can_undo(&self) -> bool {
         self.run.is_some() || self.history.can_undo()
     }
