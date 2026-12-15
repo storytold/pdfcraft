@@ -225,7 +225,10 @@ impl Session {
         };
         // The preview runs the image decoders over the document's own bytes; a panic in one is
         // a count of nothing, not a crash.
-        guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
+        crate::doc_state::guard_logged("previewing the colour conversion", || {
+            pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()
+        })
+        .unwrap_or_default()
     }
 
     /// What Convert spots to process would change in `id` for `inks`, and what it would refuse,
@@ -347,7 +350,7 @@ impl Session {
         // as Image already printed them): the vector print drew only appearance streams, so a
         // text box without one was on screen but not on paper. ISO 32000-2 §12.5.3: an
         // annotation with the Print flag is printed.
-        if let Some(displayed) = guard(|| crate::document::as_displayed(&cos)).ok().flatten() {
+        if let Some(displayed) = crate::doc_state::guard_logged("drawing the print copy", || crate::document::as_displayed(&cos)).flatten() {
             cos = displayed;
         }
         // #3046: the layers print as they are shown. Once the Layers panel (or a set-layer
@@ -569,6 +572,15 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page
+    /// clipboard), authenticated with `password` if encrypted and enforcing document assembly
+    /// permissions.
+    pub fn extract_from_bytes(&self, name: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>, pages: &[usize]) -> Result<Arc<Vec<u8>>, EditError> {
+        let src = open_source_with(name, bytes, password)?;
+        let out = pdfcraft_organize::extract_pages(&src, pages)?;
+        self.write_new(&out)
+    }
+
     /// Split the document into several new PDFs.
     pub fn split(&self, id: DocId, by: &pdfcraft_organize::SplitBy) -> Result<Vec<SplitPart>, EditError> {
         let src = self.cos(id)?;
@@ -607,8 +619,11 @@ impl Session {
         self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
+    /// The document's object model, for copying its pages out: refused when its page tree is not
+    /// the one shown ([`crate::document::Document::check_page_tree`]).
     fn cos(&self, id: DocId) -> Result<&pdfcraft_cos::Document, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        doc.check_page_tree()?;
         doc.editor.as_ref().map(|e| &e.cos).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))
     }
 
