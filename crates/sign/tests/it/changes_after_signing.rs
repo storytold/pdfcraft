@@ -586,7 +586,9 @@ const ATTACKS: &[Case] = &[
     },
     Case {
         name: "a P=1 certification, then an approval signature",
-        file: || counter_sign(&sign(&form(), Some(1), None)),
+        // `sign` refuses to sign a P=1 certification (#2298); a signer that ignores it is played
+        // by hand, with a real signature of the revision that adds it.
+        file: || crate::pdf::approve_by_hand(&sign(&form(), Some(1), None), &id(), [150, 230, 280, 270], "Approval2"),
         rows: &[("Signature1", NotValid)],
     },
     Case {

@@ -700,6 +700,85 @@ fn add_sig_widget(doc: &mut Document, v: Option<&[(&[u8], Object)]>, rect: [i64;
     .unwrap();
 }
 
+/// `bytes` approved by `id` in a new signature field at `rect` on page 3 (object 3 in the test
+/// files), visible with an opaque appearance unless `rect` is empty. `sign` refuses a document
+/// certified with no changes allowed (#2298), so the signature is put in by hand, as a signer
+/// that ignores the certification would: the field, its widget and its value are written as one
+/// revision whose `/ByteRange` covers all of it, and `/Contents` holds `id`'s CMS signature over
+/// those bytes. It is a real approval signature of the revision that adds it.
+pub(crate) fn approve_by_hand(bytes: &[u8], id: &DigitalId, rect: [i64; 4], name: &str) -> Vec<u8> {
+    /// Room for the CMS signature, in bytes.
+    const ROOM: usize = 8192;
+    let placeholder_range =
+        || Object::Array(vec![Object::Int(0), Object::Int(9_999_999_999), Object::Int(9_999_999_999), Object::Int(9_999_999_999)]);
+    let mut out = edit_after(bytes, |doc| {
+        let value = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Sig")),
+            (b"Filter".to_vec(), Object::name("Adobe.PPKLite")),
+            (b"SubFilter".to_vec(), Object::name("ETSI.CAdES.detached")),
+            (b"ByteRange".to_vec(), placeholder_range()),
+            (b"Contents".to_vec(), Object::String(PdfString { bytes: vec![0; ROOM], hex: true })),
+        ]);
+        let v = doc.add(Object::Dict(value));
+        let mut w = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Annot")),
+            (b"Subtype".to_vec(), Object::name("Widget")),
+            (b"FT".to_vec(), Object::name("Sig")),
+            (b"T".to_vec(), Object::String(PdfString::text(name))),
+            (b"Rect".to_vec(), Object::Array(rect.map(Object::Int).to_vec())),
+            (b"P".to_vec(), Object::Ref(ObjRef { num: 3, generation: 0 })),
+            (b"F".to_vec(), Object::Int(4)),
+            (b"V".to_vec(), Object::Ref(v)),
+        ]);
+        if rect[2] > rect[0] && rect[3] > rect[1] {
+            let ap = opaque_appearance(doc);
+            w.set(b"AP".to_vec(), Object::Dict(dict_of(vec![("N", Object::Ref(ap))])));
+        }
+        let wr = doc.add(Object::Dict(w));
+        doc.update_dict(ObjRef { num: 3, generation: 0 }, |pg| {
+            let mut a = pg.get(b"Annots").and_then(Object::as_array).cloned().unwrap_or_default();
+            a.push(Object::Ref(wr));
+            pg.set(b"Annots".to_vec(), Object::Array(a));
+        })
+        .unwrap();
+        let add_field = |form: &mut Dict| {
+            if let Some(Object::Array(fields)) = form.get_mut(b"Fields") {
+                fields.push(Object::Ref(wr));
+            }
+        };
+        let root = doc.root().unwrap();
+        match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap() {
+            Object::Ref(form) => doc.update_dict(form, add_field).unwrap(),
+            _ => doc
+                .update_dict(root, |c| {
+                    if let Some(Object::Dict(form)) = c.get_mut(b"AcroForm") {
+                        add_field(form);
+                    }
+                })
+                .unwrap(),
+        }
+    });
+    // The placeholder value, written last, is the revision's only run of that many zeros.
+    let zeros = [b"<".as_slice(), &vec![b'0'; 2 * ROOM], b">"].concat();
+    let start = out.windows(zeros.len()).rposition(|w| w == zeros.as_slice()).expect("the placeholder /Contents");
+    let stop = start + zeros.len();
+    let range = format!("0 {start} {stop} {}", out.len() - stop);
+    let prefix = b"/ByteRange [";
+    let at = out.windows(prefix.len()).rposition(|w| w == prefix).unwrap() + prefix.len();
+    let end = at + out[at..].iter().position(|b| *b == b']').unwrap();
+    assert!(range.len() <= end - at, "no room for {range} in the placeholder /ByteRange");
+    let mut text = range.into_bytes();
+    text.resize(end - at, b' ');
+    out[at..end].copy_from_slice(&text);
+    let alg = id.key.preferred_digest();
+    let digest = alg.digest(&[&out[..start], &out[stop..]]);
+    let cms = pdfcraft_sign::cms::sign_detached(&id.key, &id.certificate, &id.chain, alg, &digest).unwrap();
+    let hex: Vec<u8> = cms.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
+    assert!(hex.len() <= 2 * ROOM, "the signature does not fit");
+    out[start + 1..start + 1 + hex.len()].copy_from_slice(&hex);
+    out
+}
+
 /// Under P=1, a signature added after signing breaks the certification unless it is an invisible
 /// document timestamp. A visible overlay, an unsigned widget, an approval signature and a visible
 /// widget wearing a timestamp /SubFilter each break it; a genuine document timestamp does not.
@@ -726,8 +805,11 @@ fn only_an_invisible_document_timestamp_survives_a_no_changes_certification() {
         assert_ne!(s.status, Status::Valid, "{what}");
     }
     // A real approval signature, visible or not, is signing, which P=1 does not allow either.
-    for (what, rect) in [("visible approval signature", opts().rect), ("invisible approval signature", None)] {
-        let approved = pdfcraft_sign::sign(&open(&signed), &id, &SignOptions { rect, ..opts() }).unwrap();
+    // `sign` refuses to add one (#2298), so it is put in by hand ([`approve_by_hand`]).
+    for (what, rect) in [("visible approval signature", [150, 100, 280, 140]), ("invisible approval signature", [0, 0, 0, 0])] {
+        let approved = approve_by_hand(&signed, &id, rect, "Approval2");
+        let own = signatures(&open(&approved), &approved, &trust).into_iter().find(|s| s.field == "Approval2").unwrap();
+        assert_eq!(own.status, Status::Valid, "{what}: the approval itself is a real signature: {:?}", own.details);
         let s = check(&approved);
         assert!(matches!(&s.modification, Modification::Disallowed(k) if k.contains(&kind::SIGNATURE)), "{what}: {:?}", s.modification);
         assert_ne!(s.status, Status::Valid, "{what}");
@@ -4786,7 +4868,9 @@ fn certify_level_one_forbids_adding_signature_fields_or_counter_signing() {
     });
     let first_p1 = signatures(&open(&counter_p1), &counter_p1, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
     assert_eq!(first_p1.status, Status::Invalid, "{:?}", first_p1.modification);
-    assert_eq!(first_p1.modification, Modification::Disallowed(vec![kind::SIGNATURE]));
+    // The placeholder signs no revision, so the empty field's widget gaining it is an annotation
+    // change (#6755), and the new signature dictionary is a signature change.
+    assert_eq!(first_p1.modification, Modification::Disallowed(vec![kind::COMMENTS, kind::SIGNATURE]));
 
     // Adding an RFC 3161 document timestamp to a P = 1 certified document is permitted for
     // long-term validation and keeps the certifying signature valid.
