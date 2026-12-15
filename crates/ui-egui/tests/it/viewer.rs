@@ -2582,6 +2582,24 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     assert_eq!(name, "scan p1 img1.png");
     let png = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().into_rgba8();
     assert_eq!(png.into_raw(), vec![255, 0, 0, 255, 0, 0, 255, 255]);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(30);
+    crate::support::wait_until(&mut h, "caption glyphs", |app| app.views[i].glyph_screen_pos(0, 3).is_some());
+    let from = h.state().views[i].glyph_screen_pos(0, 1).unwrap();
+    let to = h.state().views[i].glyph_screen_pos(0, 3).unwrap();
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    // Even when the picture is already known, a slow press over the caption can become a drag.
+    h.run_steps(3);
+    assert!(h.state().views[i].session.picked_image.is_none());
+    h.hover_at(to);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert!(h.state().views[i].selected_text().is_some_and(|text| text.starts_with("WW")));
+    assert!(h.state().views[i].session.picked_image.is_none());
 }
 
 /// A picture in Edit text & images, right-clicked so its menu is open (in a tall window, so the
