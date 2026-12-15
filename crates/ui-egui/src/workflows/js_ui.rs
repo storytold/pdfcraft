@@ -21,6 +21,12 @@ pub struct JsConsole {
 /// script engine's own limit), so only runs in quick succession reach it.
 const MAX_WAITING_MESSAGES: usize = 100;
 
+/// How long one frame may spend running timers that fell due together before the rest wait for
+/// the next frame (#7896): about half a frame at 60 Hz, so the window keeps drawing while they
+/// catch up. It is checked between runs: the first due timer always runs, and one run can still
+/// take longer.
+const TIMER_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 /// The script notice on screen, so its end is known for the app's own: one message is shown at a time, each
 /// when the one before it has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +295,8 @@ impl PdfCraftApp {
         let Some((i, id)) = self.active_ids() else { return };
         let now_ms = ctx.input(|input| input.time) * 1000.0;
         let page = self.views[i].current();
+        let started = web_time::Instant::now();
+        let mut within_frame = || started.elapsed() < TIMER_FRAME_BUDGET;
         // The page's actions, then its timers, if what the actions asked for left the viewer as it
         // was: a page they went to runs its close and open actions (next frame) before any timer,
         // and a dialog they opened holds the timers too.
@@ -302,7 +310,11 @@ impl PdfCraftApp {
             let before: Option<(String, Vec<String>)> = self.views[i].session.forms.focus.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            let run = if timers { self.session.run_timers(id, now_ms) } else { self.session.show_page(id, page, now_ms) };
+            let run = if timers {
+                self.session.run_timers_while(id, now_ms, pdfcraft_engine::MAX_TIMER_RUNS, &mut within_frame)
+            } else {
+                self.session.show_page(id, page, now_ms)
+            };
             if run.is_empty() {
                 continue;
             }
