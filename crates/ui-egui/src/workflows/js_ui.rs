@@ -506,12 +506,12 @@ impl PdfCraftApp {
 mod doc_error_notice_tests {
     use super::*;
 
-    /// The off note is drawn by the app's own faces. Opening the console with JavaScript off
+    /// The off texts are drawn by the app's own faces. Opening the console with JavaScript off
     /// crashed when no installed face had its arrow (`PDFCRAFT_SYSTEM_FONTS=0`, or a system
     /// without one): egui 0.37 panics on a missing glyph. Checked against the bundled faces
     /// only, so an installed face that happens to have the character can't hide it (#5880).
     #[test]
-    fn the_javascript_off_note_has_glyphs_in_the_bundled_faces() {
+    fn the_javascript_off_texts_have_glyphs_in_the_bundled_faces() {
         crate::i18n::set_current(crate::i18n::Lang::EN);
         let mut fonts = egui::epaint::text::Fonts::new(
             egui::epaint::text::TextOptions::default(),
@@ -519,6 +519,15 @@ mod doc_error_notice_tests {
         );
         let note = crate::workflows::js_dialogs::javascript_off_note();
         assert!(fonts.has_glyphs(&egui::FontId::proportional(11.0), note), "a bundled face draws every character of {note:?}");
+        // The console draws the engine's own message in monospace (js_dialogs): the same arrow
+        // must be there too (#9939). The message is taken from the engine so it cannot go stale.
+        let mut session = pdfcraft_engine::Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("off.pdf", None, bytes, None).unwrap();
+        session.set_javascript(false);
+        let pdfcraft_engine::EditError::Invalid(msg) = session.run_javascript(id, "1 + 1;", None).unwrap_err() else { panic!("expected Invalid") };
+        let message = format!("Error: {msg}");
+        assert!(fonts.has_glyphs(&egui::FontId::monospace(12.0), &message), "a bundled monospace face draws every character of {message:?}");
     }
 
     /// A native app with a visible synthetic blank document and no renderer.
