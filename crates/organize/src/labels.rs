@@ -120,18 +120,26 @@ pub fn page_label_ranges(doc: &Document) -> Vec<LabelRange> {
     checked_ranges(doc).unwrap_or_default()
 }
 
-// Borrow direct objects instead of cloning complete untrusted dictionaries or arrays.
-fn with_label_object<T>(doc: &Document, object: &Object, f: impl FnOnce(&Object) -> Result<T, OrganizeError>) -> Result<T, OrganizeError> {
-    let Object::Ref(r) = object else { return f(object) };
+/// Borrow direct objects and charge every reference lookup to the shared tree budget.
+/// This bounds repeated aliases across ranges as well as each individual chain.
+fn with_label_object<T>(
+    doc: &Document,
+    object: &Object,
+    left: &mut usize,
+    f: impl FnOnce(&Object, &mut usize) -> Result<T, OrganizeError>,
+) -> Result<T, OrganizeError> {
+    let Object::Ref(r) = object else { return f(object, left) };
     let mut seen = HashSet::from([*r]);
+    label_work(left, 1)?;
     let mut object = doc.get(*r);
     while let Object::Ref(r) = object.as_ref() {
         if seen.len() >= MAX_LABEL_TREE_DEPTH || !seen.insert(*r) {
             return Err(invalid_label("a number tree reference is cyclic or too deeply nested"));
         }
+        label_work(left, 1)?;
         object = doc.get(*r);
     }
-    f(&object)
+    f(&object, left)
 }
 
 fn label_work(left: &mut usize, count: usize) -> Result<(), OrganizeError> {
@@ -159,18 +167,18 @@ fn read_label_node(
     {
         return Err(invalid_label("the number tree repeats a node or contains a cycle"));
     }
-    with_label_object(doc, node, |node| {
+    with_label_object(doc, node, left, |node, left| {
         let Some(d) = node.as_dict() else { return Ok(()) };
         if let Some(nums) = d.get(b"Nums") {
-            with_label_object(doc, nums, |nums| {
+            with_label_object(doc, nums, left, |nums, left| {
                 let Some(nums) = nums.as_array() else { return Ok(()) };
                 label_work(left, nums.len().div_ceil(2))?;
                 for pair in nums.as_chunks::<2>().0 {
                     let Some(start) = pair[0].as_int().and_then(|n| usize::try_from(n).ok()) else { continue };
-                    with_label_object(doc, &pair[1], |spec| {
+                    with_label_object(doc, &pair[1], left, |spec, left| {
                         let Some(spec) = spec.as_dict() else { return Ok(()) };
                         let prefix = match spec.get(b"P") {
-                            Some(prefix) => with_label_object(doc, prefix, |p| match p.as_string() {
+                            Some(prefix) => with_label_object(doc, prefix, left, |p, _| match p.as_string() {
                                 Some(p) if p.bytes.len() > MAX_PREFIX_BYTES => Err(invalid_label("a raw prefix exceeds 2050 bytes")),
                                 Some(p) => Ok(p.to_text()),
                                 None => Ok(String::new()),
@@ -183,8 +191,19 @@ fn read_label_node(
                         // A prefix object shared by many ranges is copied into each: count every copy.
                         *prefix_left =
                             prefix_left.checked_sub(prefix.len()).ok_or_else(|| invalid_label("decoded prefixes exceed 4 MiB in total"))?;
-                        let style = spec.name(b"S").map_or(LabelStyle::None, LabelStyle::from_name);
-                        let first = spec.int(b"St").unwrap_or(1).max(1);
+                        // These scalar entries may be indirect too. Reading only direct values
+                        // would silently change untouched labels when an edit rewrites the tree.
+                        let style = match spec.get(b"S") {
+                            Some(style) => {
+                                with_label_object(doc, style, left, |s, _| Ok(s.as_name().map_or(LabelStyle::None, LabelStyle::from_name)))?
+                            }
+                            None => LabelStyle::None,
+                        };
+                        let first = match spec.get(b"St") {
+                            Some(first) => with_label_object(doc, first, left, |s, _| Ok(s.as_int().unwrap_or(1)))?,
+                            None => 1,
+                        }
+                        .max(1);
                         let first = if style == LabelStyle::None {
                             // /St has no effect without /S; keep the existing compatibility clamp.
                             first.min(i64::from(u32::MAX)) as u32
@@ -199,7 +218,7 @@ fn read_label_node(
             })?;
         }
         if let Some(kids) = d.get(b"Kids") {
-            with_label_object(doc, kids, |kids| {
+            with_label_object(doc, kids, left, |kids, left| {
                 let Some(kids) = kids.as_array() else { return Ok(()) };
                 label_work(left, kids.len())?;
                 if !kids.is_empty() && depth == MAX_LABEL_TREE_DEPTH {
@@ -346,6 +365,13 @@ fn longest_roman(lo: u64, hi: u64) -> u64 {
     head.max(tail).max(middle)
 }
 
+/// Whether a tree of `ranges` entries, as [`set_page_label_ranges`] writes it, reads back within
+/// the shared budget: the reader charges the node, its reference, one per entry and one per
+/// entry's indirect label dictionary.
+fn written_tree_fits(ranges: usize) -> bool {
+    ranges.checked_mul(2).and_then(|n| n.checked_add(2)).is_some_and(|work| work <= MAX_LABEL_TREE_WORK)
+}
+
 /// Replace all label ranges (an empty list removes `/PageLabels`).
 pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), OrganizeError> {
     pages_root(doc)?;
@@ -356,15 +382,17 @@ pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Resul
         })?;
         return Ok(());
     }
-    if ranges.len() >= MAX_LABEL_TREE_WORK {
+    if !written_tree_fits(ranges.len()) {
         return Err(invalid_label("the number tree has too many entries"));
     }
     // Validate every range and all effective labels before changing any document object.
+    let mut prefix_left = MAX_PREFIX_TOTAL_BYTES;
     for r in ranges {
         if r.first == 0 || i64::try_from(r.start).is_err() {
             return Err(invalid_label("range starts and first numbers must be valid positive PDF integers"));
         }
         r.label(r.start)?;
+        prefix_left = prefix_left.checked_sub(r.prefix.len()).ok_or_else(|| invalid_label("decoded prefixes exceed 4 MiB in total"))?;
     }
     let mut sorted = ranges.to_vec();
     sorted.sort_by_key(|r| r.start);
@@ -450,21 +478,126 @@ pub fn number_pages(doc: &mut Document, from: usize, to: usize, style: LabelStyl
     }
     // Drop ranges that only continue the previous one.
     let mut merged: Vec<LabelRange> = Vec::new();
+    let mut prefix_left = MAX_PREFIX_TOTAL_BYTES;
     for r in ranges {
-        let continues = merged.last().is_some_and(|p| {
-            p.style == r.style
-                && p.prefix == r.prefix
-                && r.start.checked_sub(p.start).and_then(|n| u32::try_from(n).ok()).and_then(|n| p.first.checked_add(n)) == Some(r.first)
-        });
-        if !continues {
-            merged.push(r);
-        }
+        push_merged_range(&mut merged, &mut prefix_left, r)?;
     }
     // Plain 1, 2, 3 everywhere is what a document without labels shows: remove them.
     if merged.len() == 1 && merged[0] == default_range() {
         merged.clear();
     }
     set_page_label_ranges(doc, &merged)
+}
+
+fn push_merged_range(merged: &mut Vec<LabelRange>, prefix_left: &mut usize, r: LabelRange) -> Result<(), OrganizeError> {
+    let continues = merged.last().is_some_and(|p| {
+        p.style == r.style
+            && p.prefix == r.prefix
+            && match r.style {
+                LabelStyle::None => p.first == r.first,
+                _ => r.start.checked_sub(p.start).and_then(|n| u32::try_from(n).ok()).and_then(|n| p.first.checked_add(n)) == Some(r.first),
+            }
+    });
+    if !continues {
+        if !written_tree_fits(merged.len().saturating_add(1)) {
+            return Err(invalid_label("the number tree has too many entries"));
+        }
+        *prefix_left = prefix_left.checked_sub(r.prefix.len()).ok_or_else(|| invalid_label("decoded prefixes exceed 4 MiB in total"))?;
+        merged.push(r);
+    }
+    Ok(())
+}
+
+/// Decimal numbering that shows the source page's physical number (`src_page` is 0-based).
+fn source_physical_range(dst_start: usize, src_page: usize) -> LabelRange {
+    LabelRange { start: dst_start, style: LabelStyle::Decimal, prefix: String::new(), first: u32::try_from(src_page.saturating_add(1)).unwrap_or(1) }
+}
+
+/// Whether `set_page_label_ranges` can store `r` while it covers `r.start..end` (`end` exclusive).
+/// Entry-count and aggregate-prefix limits stay hard errors in [`push_merged_range`].
+fn range_writable(r: &LabelRange, end: usize) -> bool {
+    r.label(r.start).is_ok() && check_spans(std::slice::from_ref(r), end).is_ok()
+}
+
+/// Append the label ranges that `pages` (0-based indices in `src`) carry when placed at
+/// `dst_start` in an output document. Sets `has_labels` when `src` has `/PageLabels`.
+pub(crate) fn collect_page_labels(
+    src: &Document,
+    pages: &[usize],
+    dst_start: usize,
+    out: &mut Vec<LabelRange>,
+    has_labels: &mut bool,
+) -> Result<(), OrganizeError> {
+    if pages.is_empty() {
+        return Ok(());
+    }
+    let mut src_ranges = checked_ranges(src).unwrap_or_default();
+    if !src_ranges.is_empty() {
+        *has_labels = true;
+    }
+    for r in &mut src_ranges {
+        // An empty prefix-only range shows each page's physical number in the source.
+        if r.style == LabelStyle::None && r.prefix.is_empty() {
+            r.style = LabelStyle::Decimal;
+            r.first = u32::try_from(r.start.saturating_add(1)).unwrap_or(1);
+        }
+    }
+    if src_ranges.first().is_none_or(|r| r.start > 0) {
+        src_ranges.insert(0, default_range());
+    }
+    let mut prefix_left = MAX_PREFIX_TOTAL_BYTES.saturating_sub(out.iter().map(|r| r.prefix.len()).sum::<usize>());
+    let mut i = 0;
+    while i < pages.len() {
+        let src_start = pages[i];
+        let mut len = 1;
+        while i + len < pages.len() && src_start.checked_add(len) == Some(pages[i + len]) {
+            len += 1;
+        }
+        let run_dst = dst_start + i;
+        let src_end = src_start.saturating_add(len);
+        let run_end = run_dst.saturating_add(len);
+        let idx = src_ranges.partition_point(|r| r.start <= src_start).saturating_sub(1);
+        let span_end = |following: Option<usize>| {
+            following
+                .filter(|start| *start > src_start && *start < src_end)
+                .and_then(|start| start.checked_sub(src_start).and_then(|delta| run_dst.checked_add(delta)))
+                .unwrap_or(run_end)
+        };
+        if let Some(first_range) = src_ranges.get(idx) {
+            let mapped = match first_range.number(src_start) {
+                Ok(first) => LabelRange { start: run_dst, style: first_range.style, prefix: first_range.prefix.clone(), first },
+                Err(_) => source_physical_range(run_dst, src_start),
+            };
+            let mapped = if range_writable(&mapped, span_end(src_ranges.get(idx + 1).map(|r| r.start))) {
+                mapped
+            } else {
+                source_physical_range(run_dst, src_start)
+            };
+            push_merged_range(out, &mut prefix_left, mapped)?;
+        }
+        let tail = src_ranges.get(idx + 1..).unwrap_or_default();
+        for (n, r) in tail.iter().enumerate() {
+            if r.start >= src_end {
+                break;
+            }
+            let Some(delta) = r.start.checked_sub(src_start) else { continue };
+            let Some(start) = run_dst.checked_add(delta) else { continue };
+            let inner = LabelRange { start, style: r.style, prefix: r.prefix.clone(), first: r.first };
+            let following = tail.get(n + 1).map(|next| next.start);
+            let inner = if range_writable(&inner, span_end(following)) { inner } else { source_physical_range(start, r.start) };
+            push_merged_range(out, &mut prefix_left, inner)?;
+        }
+        i += len;
+    }
+    Ok(())
+}
+
+/// Write collected page label ranges to `dst` when at least one source carried `/PageLabels`.
+pub(crate) fn finish_page_labels(dst: &mut Document, ranges: &[LabelRange], has_labels: bool) -> Result<(), OrganizeError> {
+    if has_labels && !ranges.is_empty() {
+        set_page_label_ranges(dst, ranges)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
