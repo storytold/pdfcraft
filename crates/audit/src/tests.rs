@@ -133,6 +133,18 @@ fn nested_same_winding_rectangles_report_one_cover_with_or_without_a_triangle() 
     assert_eq!(findings.len(), 2, "two separate fills are two covers, not deduplicated by text: {findings:?}");
 }
 
+/// The second rectangle is inside the first, but joins the third across the X. The fourth
+/// splits the union into thin bands, none of which covers enough of the X on its own.
+#[test]
+fn a_contained_rectangle_can_join_its_neighbour_to_cover_text() {
+    let content = b"BT /F1 13 Tf 100 300 Td (X) Tj ET\n0 g\n400 400 m 450 400 l 425 450 l h\n\
+                    84 300 20 12 re 94 302 10 7 re 104 302 20 7 re 122 304 22 2 re f\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "X");
+    assert_eq!(findings[0].rect, [94.0, 302.0, 124.0, 309.0]);
+}
+
 /// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
 /// the page's edges there instead of infinities (which JSON writes as `null`).
 #[test]
