@@ -61,7 +61,9 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
-    /// The password the document was opened with, to read the written copy back.
+    /// The pages shown, and the password the document was opened with: the copy must show them
+    /// all, or a page was lost on the way. The password also reads the copy back for newer content.
+    shown: usize,
     password: Option<String>,
 }
 
@@ -82,12 +84,13 @@ impl Session {
             cos: editor.cos.clone(),
             settings: settings.clone(),
             discard: discard.to_vec(),
-            password: doc.password.clone(),
             opts: SaveOptions {
                 mod_date: self.now().map(pdfcraft_cos::pdf_date),
                 object_streams: settings.effective_object_streams(),
                 ..SaveOptions::default()
             },
+            shown: doc.info.pages.len(),
+            password: doc.password.clone(),
         })
     }
 }
@@ -101,7 +104,7 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, mut settings, discard, opts, password } = self;
+        let OptimizeJob { mut cos, mut settings, discard, opts, shown, password } = self;
         // Newer content is listed from the written copy, which holds only what the file keeps.
         let listed = settings.listed_compatibility();
         settings.list_newer_content = false;
@@ -145,8 +148,19 @@ impl OptimizeJob {
         let all: Vec<pdfcraft_cos::ObjRef> = cos.object_numbers().into_iter().map(|n| pdfcraft_cos::ObjRef::new(n, cos.generation(n))).collect();
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
-        let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        let bytes = Arc::new(bytes);
+        let bytes = Arc::new(write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
+        // A damaged page tree can be rewritten so that it reads with a page fewer.
+        // A copy that doesn't read at all is a copy that can't be reopened; one that reads with
+        // another page count means the page tree is damaged.
+        match pdfcraft_render::page_count(bytes.clone(), password.as_deref()) {
+            Ok(pages) if pages == shown => {}
+            Ok(pages) => {
+                return Err(EditError::Invalid(format!(
+                    "this document's page tree is damaged: it shows {shown} page(s), but the optimized copy would show {pages}, so it can't be optimized (nothing was written)"
+                )));
+            }
+            Err(e) => return Err(EditError::Reopen(e.to_string())),
+        }
         if let Ok(kept) = pdfcraft_cos::Document::open_with_password(bytes.clone(), password.as_deref()) {
             (report.newer_content, report.newer_content_unread) = optimize::newer_content(&kept, listed);
         }
