@@ -113,6 +113,19 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// [`guard`], reporting a caught panic on stderr and answering `None` for it. The report names only
+/// the operation `what`: the panic's message comes from arbitrary code and may hold document data.
+pub(crate) fn guard_logged<T>(what: &'static str, f: impl FnOnce() -> T) -> Option<T> {
+    match guard(f) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            // `eprintln!` panics on a broken stderr pipe, which would lose the caller's fallback.
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{what} failed: caught a panic\n"));
+            None
+        }
+    }
+}
+
 /// Validate the signature fields of `cos` (written as `bytes`).
 pub(crate) fn signatures_of(
     cos: &pdfcraft_cos::Document,
