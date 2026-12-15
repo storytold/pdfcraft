@@ -4795,6 +4795,35 @@ trailer << /Root 1 0 R >>
     assert!(matches!(a.call("accessibility_set_alt", &json!({ "doc": fd, "figure": 6, "alt": "x" })), Err(ToolError::Failed(_))));
 }
 
+/// #7459: Listing tags reads table attributes assigned through the structure class map.
+#[test]
+fn accessibility_tags_reads_table_attributes_from_classes() {
+    let dir = workdir("a11y-table-classes");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Type /StructTreeRoot /K 5 0 R /ClassMap 10 0 R >>",
+        "<< /Type /StructElem /S /Table /P 4 0 R /K 6 0 R /C [/Unknown /First /Second] >>",
+        "<< /Type /StructElem /S /TR /P 5 0 R /K [7 0 R 8 0 R 9 0 R] >>",
+        "<< /Type /StructElem /S /TH /P 6 0 R /C /Header >>",
+        "<< /Type /StructElem /S /TH /P 6 0 R /A [<< /O /Table /Scope /Row >> 3] /C /Header /R 3 >>",
+        "<< /Type /StructElem /S /TH /P 6 0 R /A [<< /O /Layout >> 2] /C [/Unknown /Header] /R 2 >>",
+        "<< /First << /O /Table /Summary (Opening hours by day) >> /Second << /O /Table /Summary (Other) >> /Header 11 0 R >>",
+        "[<< /O /Layout >> << /O /Table /Scope /Column >>]",
+    ]);
+    std::fs::write(dir.join("classed-table.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let fd = ok(&mut a, "doc_open", json!({ "path": "classed-table.pdf" }))["doc"].as_u64().unwrap();
+    let result = ok(&mut a, "accessibility_tags", json!({ "doc": fd }));
+    let tag = |object: u64| result["tags"].as_array().unwrap().iter().find(|tag| tag["object"] == object).unwrap();
+    assert_eq!(
+        [&tag(5)["summary"], &tag(7)["scope"], &tag(8)["scope"], &tag(9)["scope"]],
+        [&json!("Opening hours by day"), &json!("Column"), &json!("Row"), &json!("Column")],
+        "table summary and header scopes must follow direct attribute and class order",
+    );
+}
+
 /// A table's summary and a header cell's scope are set through `accessibility_set_tag_property`
 /// (#4103, #4104): the summary clears the table-summary finding, both are listed with the tags,
 /// undone, and saved.
@@ -6737,6 +6766,22 @@ fn redacting_through_tools() {
     assert!(matches!(a.call("redact_apply", &json!({ "doc": doc })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "find": "nowhere to be found" })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
+}
+
+/// #7893: an SSN typeset with en or em dashes is marked and removed like one with hyphens.
+#[test]
+fn redact_pattern_finds_numbers_typeset_with_dashes() {
+    let dir = workdir("redact-dashes");
+    std::fs::write(dir.join("memo.txt"), "Ref one 321-54-9876\nRef two 432\u{2013}65\u{2013}8765\nRef three 543\u{2014}76\u{2014}7654").unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "memo.txt" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "ssn" }));
+    assert_eq!(r["marked"].as_u64(), Some(3), "{r}");
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = page_text(&mut a, doc)[0].clone();
+    // The memo has no digits outside the three numbers, so none may be left.
+    assert!(!text.chars().any(|c| c.is_ascii_digit()), "{text}");
+    assert!(text.contains("Ref one") && text.contains("Ref two") && text.contains("Ref three"), "{text}");
 }
 
 #[test]
@@ -12404,6 +12449,47 @@ fn measurement_scale_ratio_takes_the_page_side_in_a_unit() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #7680: on a `/UserUnit 2` page one display point is half a user-space unit, so the factor a
+/// scale stores per user-space unit is twice the factor per point. The ratio text printed the
+/// stored one after "1 pt =": a 72-point line read 144 in beside "1 pt = 4 in".
+#[test]
+fn measurement_scale_ratio_is_worded_per_point_whatever_the_user_unit() {
+    let dir = workdir("measurement-user-unit");
+    let page = |attrs: &str| {
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &format!("<< /Type /Page /Parent 2 0 R {attrs} >>"),
+        ])
+    };
+    std::fs::write(dir.join("unit-1.pdf"), page("/MediaBox [0 0 108 72]")).unwrap();
+    std::fs::write(dir.join("unit-2.pdf"), page("/MediaBox [0 0 108 72] /UserUnit 2")).unwrap();
+    // A page whose box doesn't start at the origin: a point is a third of a unit, and the
+    // difference of two shifted coordinates is not exactly that.
+    std::fs::write(dir.join("unit-3.pdf"), page("/MediaBox [1 0 109 72] /UserUnit 3")).unwrap();
+    let mut a = auto(&dir);
+    let line = json!([[24, 72], [96, 72]]);
+    for (file, factor) in [("unit-1.pdf", 2.0), ("unit-2.pdf", 4.0), ("unit-3.pdf", 6.0)] {
+        let doc = ok(&mut a, "doc_open", json!({"path":file}))["doc"].as_u64().unwrap();
+        // Without a scale the page measures true size: a point is 1/72 in on every page.
+        assert_eq!(ok(&mut a, "measure_scale", json!({"doc":doc,"page":1}))["scale"]["ratio"], format!("1 pt = {} in", 1.0 / 72.0), "{file}");
+        for args in [json!({"units_per_point":2}), json!({"points":line,"distance":144}), json!({"page_distance":1,"page_unit":"pt","distance":2})] {
+            let mut args = args;
+            args["doc"] = json!(doc);
+            args["page"] = json!(1);
+            args["unit"] = json!("in");
+            let set = ok(&mut a, "measure_scale", args.clone());
+            assert_eq!(set["scale"]["ratio"], "1 pt = 2 in", "{file} {args}");
+            assert!((set["scale"]["x"].as_f64().unwrap() - factor).abs() < 1e-9, "{file} {args}");
+            let read = ok(&mut a, "measure_info", json!({"doc":doc,"page":1,"points":line}));
+            assert!((read["reading"]["value"].as_f64().unwrap() - 144.0).abs() < 1e-9, "{file} {args}");
+            // The scale read back from the page words the same ratio as the one just set.
+            assert_eq!(read["scale"]["ratio"], "1 pt = 2 in", "{file} {args}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measurements_bad_arguments_leave_document_and_history_unchanged() {
     let dir = workdir("measurement-errors");
@@ -16697,6 +16783,52 @@ fn comments_copy_and_paste_between_documents_through_tools() {
     assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 2, "the source is untouched");
 }
 
+/// #7684: a sticky note is NoRotate, so on a turned page it is drawn upright about its upper-left
+/// corner, not where its `/Rect` lies. A note pasted `at` a point is centred there as it is drawn,
+/// on a page turned any quarter (with a crop box off the origin), not one icon away from it.
+#[test]
+fn a_pasted_sticky_note_is_centred_at_the_point_on_a_turned_page() {
+    let page = |turn: u16| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 270] /CropBox [20 35 260 235] /Rotate {turn} >>");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".into(),
+        page(0),
+        page(90),
+        page(180),
+        page(270),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let dir = workdir("paste-turned-note");
+    std::fs::write(dir.join("turned.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "turned.pdf" }))["doc"].as_u64().unwrap();
+    // The note is made and copied on the unturned page 1.
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "note", "at": [20, 20], "contents": "Inspection note" }));
+    let listed = ok(&mut a, "comment_list", json!({ "doc": doc, "page": 1 }));
+    let pairs: Vec<Value> = listed["comments"].as_array().unwrap().iter().map(|c| json!([c["page"], c["index"]])).collect();
+    let xfdf = ok(&mut a, "comments_copy", json!({ "doc": doc, "comments": pairs }))["xfdf"].as_str().unwrap().to_owned();
+    assert!(xfdf.contains("norotate"), "a sticky note is NoRotate: {xfdf}");
+    for page in 1..=4 {
+        ok(&mut a, "comments_paste", json!({ "doc": doc, "page": page, "xfdf": xfdf, "at": [70, 65] }));
+        let list = ok(&mut a, "comment_list", json!({ "doc": doc, "page": page }));
+        let r: Vec<f64> =
+            list["comments"].as_array().unwrap().last().unwrap()["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        let centre = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+        assert!((centre[0] - 70.0).abs() < 0.01 && (centre[1] - 65.0).abs() < 0.01, "page {page}: drawn at {r:?}, centre {centre:?}");
+    }
+}
+
 /// A bitmap Type 3 font drawn with a flipped font matrix under a flipped text matrix (as TeX's
 /// bitmap fonts are): `text_lines` boxes a line by its glyphs' `d1` boxes (ISO 32000-2 §9.6.4),
 /// as high as the ink, not a 0.09-point sliver.
@@ -16918,6 +17050,30 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
 }
 
+/// A file with no cross-reference data whose catalog names a page tree that isn't there: opening
+/// it finds the page by scanning and keeps the rebuilt tree as a revision in memory, but the
+/// file on disk is still the damaged one. Its first save rewrites that file in full, so it is
+/// not reported as incremental; the next save appends to what was written, and is.
+#[test]
+fn a_save_of_a_repaired_file_reports_a_full_rewrite() {
+    const DAMAGED: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 9 0 R >>\nendobj\n2 0 obj\n<< /Type /Page /MediaBox [0 0 200 200] /Resources << >> /Contents 3 0 R >>\nendobj\n3 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let dir = workdir("save-repaired-incremental");
+    std::fs::write(dir.join("damaged.pdf"), DAMAGED).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "damaged.pdf" }))["doc"].as_u64().unwrap();
+    let first = ok(&mut a, "doc_save", json!({ "doc": doc, "full": false }));
+    let written = std::fs::read(dir.join("damaged.pdf")).unwrap();
+    assert!(!written.starts_with(DAMAGED), "the repaired file is rewritten in full");
+    assert_eq!(first["incremental"], false, "{first}");
+    ok(&mut a, "page_rotate", json!({ "doc": doc, "pages": [1], "degrees": 90 }));
+    let second = ok(&mut a, "doc_save", json!({ "doc": doc, "full": false }));
+    let appended = std::fs::read(dir.join("damaged.pdf")).unwrap();
+    assert!(appended.len() > written.len() && appended.starts_with(&written), "the next save appends");
+    assert_eq!(second["incremental"], true, "{second}");
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "damaged.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": reopened }))["pages"][0]["rotation"], 90, "the rotation is in the file");
+}
+
 /// #7687: an oversized source CropBox must not expose hidden artwork or change fit.
 #[test]
 fn pdf_watermark_uses_visible_source_crop_through_tools() {
@@ -17033,6 +17189,58 @@ fn page_insert_clipboard_inserts_text_image_and_doc_pages() {
         assert_eq!(u["document"]["pages"], expected);
     }
     assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"]);
+}
+
+#[test]
+fn editing_a_text_box_keeps_its_displayed_width_and_top_left() {
+    let dir = workdir("turned-text-box-refit");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 612, "height": 792, "pages": 5 }))["doc"].as_u64().unwrap();
+    let close = |actual: &[f64], expected: &[f64]| actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.01);
+    let listing = |a: &mut Automation, doc, page| ok(a, "comment_list", json!({ "doc": doc, "page": page }))["comments"][0].clone();
+    let rect = |comment: &Value| serde_json::from_value::<[f64; 4]>(comment["rect"].clone()).unwrap();
+    let placed = [100.0, 100.0, 280.0, 130.0];
+    let contents = "First\nSecond\nThird\nFourth\nFifth";
+
+    let mut expected = Vec::new();
+    for (page, degrees) in [(1, 0), (2, 90), (3, 180), (4, 270), (5, 90)] {
+        let rotate = |a: &mut Automation| ok(a, "page_rotate", json!({ "doc": doc, "pages": [page], "degrees": degrees }));
+        if degrees != 0 && page != 5 {
+            rotate(&mut a);
+        }
+        let added = ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": page, "type": "textbox", "rect": placed, "font_size": 12, "contents": "First" }),
+        )["comment"]
+            .clone();
+        // The last box was drawn before the page turned, so its own axes are still unrotated.
+        if page == 5 {
+            rotate(&mut a);
+        }
+        let before = rect(&listing(&mut a, doc, page));
+        if page != 5 {
+            assert!(close(&before, &placed), "rotation {degrees}: initial box {before:?}");
+        }
+
+        ok(&mut a, "comment_edit", json!({ "doc": doc, "page": page, "index": added["index"], "contents": contents }));
+        let after = rect(&listing(&mut a, doc, page));
+        if page == 5 {
+            assert!(close(&after[1..], &before[1..]) && after[0] < before[0], "box placed before rotation: {before:?} -> {after:?}");
+        } else {
+            assert!(close(&after[..3], &before[..3]), "rotation {degrees}: preserve the displayed top-left and width: {before:?} -> {after:?}");
+            assert!(after[3] > before[3], "rotation {degrees}: grow downward: {before:?} -> {after:?}");
+        }
+        expected.push((page, after));
+    }
+
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "edited.pdf" }))["doc"].as_u64().unwrap();
+    for (page, after) in expected {
+        let saved = listing(&mut a, reopened, page);
+        assert_eq!(saved["contents"], contents);
+        assert!(close(&rect(&saved), &after), "page {page}: the fitted rectangle survives reopen");
+    }
 }
 
 #[test]

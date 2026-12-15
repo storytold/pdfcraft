@@ -36,6 +36,7 @@ pub(crate) mod bars;
 mod cache;
 pub(super) mod crop;
 mod find;
+pub(crate) use find::note_escape;
 pub(super) mod image_pick;
 mod navigation;
 pub(crate) mod organize;
@@ -411,6 +412,8 @@ pub struct PageSession {
     pub area_pick: Option<(usize, [f32; 4])>,
     /// Fill & Sign text being typed.
     pub fill_text: Option<crate::fill_sign::TypeBox>,
+    /// Complete the Fill & Sign draft only after its queued edit applies.
+    pub(crate) fill_text_placement: Option<crate::fill_sign::TextPlacement>,
     /// The caret and selection in the Fill & Sign text being typed.
     pub fill_selection: craft::text::ui::editor::TextSelection,
     pub(crate) signature_drag: crate::signature_drag::SignatureDrag,
@@ -487,6 +490,7 @@ impl PageSession {
             sign: Default::default(),
             area_pick: None,
             fill_text: None,
+            fill_text_placement: None,
             fill_selection: Default::default(),
             signature_drag: Default::default(),
             box_drag: PageBoxDrag::default(),
@@ -1763,7 +1767,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // the user turned it off (#4035): the restrictions themselves, and Document Properties ▸
     // Security, stay as they are.
     let secured = show_secured_notice && doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
-    let repaired = !doc.repair_log().is_empty();
+    let repaired = doc.structure_repaired();
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();

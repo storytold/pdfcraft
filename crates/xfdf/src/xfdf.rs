@@ -337,7 +337,7 @@ fn xfdf_annot_children(doc: &Document, out: &mut String, d: &Dict, pi: usize, ap
     if let Some(pd) = d.get(b"Popup").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
         let r = nums_of(doc, pd.get(b"Rect"));
         if r.len() == 4 {
-            let open = matches!(pd.get(b"Open"), Some(Object::Bool(true)));
+            let open = pd.get(b"Open").is_some_and(|o| matches!(&*doc.resolve(o), Object::Bool(true)));
             let _ = write!(
                 out,
                 "<popup page=\"{pi}\" rect=\"{},{},{},{}\" open=\"{}\"/>",
@@ -692,6 +692,26 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
         }
     }
     bounds
+}
+
+/// Each comment's rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
+/// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
+/// rect (#7684).
+pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    let mut out = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_some() {
+            return;
+        }
+        if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
+            && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+        {
+            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
+            out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
+        }
+    });
+    out
 }
 
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
