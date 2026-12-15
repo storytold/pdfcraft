@@ -1450,7 +1450,8 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        let drawn_value = f.ui == Ui::Barcode || f.draws_data_as_text();
+        // A script can change a growing widget to non-interactive, making its bound value page text.
+        let drawn_value = f.ui == Ui::Barcode || f.draws_data_as_text() || (f.binds_data() && f.grows_with_text());
         if !embedded && !drawn_value {
             continue;
         }

@@ -301,7 +301,12 @@ impl Walker<'_> {
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
     /// as scripts read it) or its template default.
     fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        match data.and_then(|d| d.value_at(&data_path(tpl, som))) {
+        let path = data_path(tpl, som);
+        if f.pdf417.is_some() {
+            // The barcode and scripts both use the original value, including surrounding spaces.
+            return data.and_then(|d| d.text_at(&path)).map(str::to_owned).or_else(|| f.value.plain()).unwrap_or_default();
+        }
+        match data.and_then(|d| d.value_at(&path)) {
             Some(value) => {
                 let value = value.trim();
                 // An explicitly cleared field has no saved value or date to normalize.

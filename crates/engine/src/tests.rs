@@ -13716,6 +13716,32 @@ fn a_pdf417_barcode_reset_restores_the_complete_default() {
     assert_eq!(scan_pdf417(&session, id).getText(), default);
 }
 
+/// An invented form copies a barcode's template or dataset value through a script.
+#[test]
+fn xfa_scripts_copy_the_complete_pdf417_value() {
+    let template = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="source" presence="hidden" w="4in" h="1in"><value><text>  SAMPLE DEFAULT  </text></value>
+  <ui><barcode type="pdf417"/></ui></field>
+ <field name="copy" w="4in" h="1in"><ui><barcode type="pdf417" moduleWidth="1pt" moduleHeight="3pt"/></ui></field>
+ <field name="transfer" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">copy.rawValue = "COPY[" + source.rawValue + "]";</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><demo>{dataset}</demo></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    for (dataset, expected) in [("", "COPY[  SAMPLE DEFAULT  ]"), ("<source>  SAMPLE DATA  </source>", "COPY[  SAMPLE DATA  ]")] {
+        let xdp = template.replace("{dataset}", dataset);
+        let mut session = Session::new();
+        let id = session.open("synthetic-barcode-copy.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        session.apply(id, Edit::XfaEvent { som: "demo[0].transfer[0]".into(), activity: "click".into() }).unwrap();
+        assert_eq!(scan_pdf417(&session, id).getText(), expected);
+    }
+}
+
 /// This invented XFA form exercises a barcode that a button updates after the initial layout.
 #[test]
 fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
@@ -14310,6 +14336,32 @@ fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
     s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
     let after = text(&s);
     assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
+}
+
+/// An invented form changes a growing widget into page text, then updates it in another script.
+#[test]
+fn a_growing_xfa_field_redraws_after_becoming_non_interactive() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="note" w="4in"><ui><textEdit multiLine="1"/></ui><value><text>BEFORE CHANGE</text></value></field>
+ <field name="lock" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">note.access = "nonInteractive";</script></event></field>
+ <field name="update" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">note.rawValue = "AFTER CHANGE";</script></event></field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-growing-field.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    session.apply(id, Edit::XfaEvent { som: "form[0].lock[0]".into(), activity: "click".into() }).unwrap();
+    assert!(session.get(id).unwrap().form.iter().all(|field| field.name != "note"), "the field is drawn rather than shown as a widget");
+    assert!(page_texts(&session, id).join(" ").contains("BEFORE CHANGE"));
+    session.apply(id, Edit::XfaEvent { som: "form[0].update[0]".into(), activity: "click".into() }).unwrap();
+    let text = page_texts(&session, id).join(" ");
+    assert!(text.contains("AFTER CHANGE") && !text.contains("BEFORE CHANGE"), "{text}");
 }
 
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
