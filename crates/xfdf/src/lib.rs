@@ -36,7 +36,9 @@ use fdf::{ImportBudget, fdf_body, import_fdf, walk_fdf};
 use fdf::{MAX_FDF_BYTES, MAX_FDF_OBJECTS};
 #[cfg(test)]
 use xfdf::{LOCKED, find_by_name};
-pub use xfdf::{Outline, comment_count, comment_outlines, comments_bounds, export_xfdf, export_xfdf_comments, import_comments};
+pub use xfdf::{
+    Outline, comment_count, comment_outlines, comment_pages, comment_rects, comments_bounds, export_xfdf, export_xfdf_comments, import_comments,
+};
 use xfdf::{apply_values, import_xfdf};
 
 #[cfg(test)]
@@ -99,6 +101,9 @@ pub struct Report {
     /// What the import left out of a comment it did import, each as "name: why" (an appearance
     /// it could not read: the comment is drawn from its other entries instead).
     pub skipped: Vec<String>,
+    /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
+    /// so none is carried in. The comment itself is imported; each entry is its name.
+    pub actions_dropped: Vec<String>,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).
@@ -129,7 +134,7 @@ pub fn export_data(doc: &Document, format: Format) -> String {
             // A formula-like cell gets a leading `'`, as in `merge_csv`; import takes it off again.
             let q = |s: &str| {
                 let s = if csv_guarded(s) { format!("'{s}") } else { s.to_string() };
-                if s.contains('\t') {
+                if s.is_empty() || s.contains('\t') {
                     format!("\"{}\"", s.replace('"', "\"\""))
                 } else {
                     let mut out = String::new();

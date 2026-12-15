@@ -1,7 +1,7 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
-use super::{Arc, Automation, Edit, Value, block_overlapping, comments, content, json, tools};
+use super::{Arc, Automation, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
 
 /// One piece of a tool's result.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,11 +64,17 @@ impl Automation {
             "doc_bates_multi" => self.doc_bates_multi(&a)?,
             "doc_open" => self.doc_open(&a)?,
             "doc_batch" => self.doc_batch(&a)?,
+            // The listing reads session state only: whether a document may be saved in place
+            // is a filesystem check, so doc_open and doc_info report it, one document at a time.
             "doc_list" => json!({ "documents": self.session.docs().iter().map(summary).collect::<Vec<_>>() }),
             "doc_info" => {
                 let id = self.doc(&a)?.id;
+                let box_pages = if a.get("box_pages").is_some() { self.pages(&a, "box_pages")? } else { Vec::new() };
                 self.session.refresh_fonts(id);
-                info(self.doc(&a)?)
+                let doc = self.doc(&a)?;
+                let mut out = info(doc, &box_pages.into_iter().collect());
+                out["document"] = self.with_save_in_place(doc, out["document"].take());
+                out
             }
             "doc_close" => self.doc_close(&a)?,
             "doc_save" => self.doc_save(&a)?,
@@ -139,13 +145,13 @@ impl Automation {
                     Some(m) => pdfcraft_engine::camera_clean::Look::from_name(m)
                         .ok_or_else(|| ToolError::InvalidArgs(format!("unknown mode {m:?} (original, colour, greyscale, bw)")))?,
                 };
-                self.session.enhance_camera_page_at(id, page, corners, look, level).map_err(failed)?;
+                let ((), own) = self.session.with_own_js_output(id, |s| s.enhance_camera_page_at(id, page, corners, look, level)).map_err(failed)?;
                 let r = |v: f32| (v * 100.0).round() / 100.0;
                 let used: Vec<f32> = corners.iter().flat_map(|&[x, y]| info.user_to_view(x as f32, y as f32)).map(r).collect();
                 let mut out = summary(self.doc(&a)?);
                 out["corners"] = json!(used);
                 out["detected"] = json!(given.is_none());
-                out
+                a11y::with_warnings(out, own.errors)
             }
             "page_enhance_scan" => self.page_enhance_scan(&a)?,
             "page_delete" => {
@@ -415,17 +421,19 @@ impl Automation {
                 let doc = self.doc(&a)?;
                 let info = &doc.info.pages[page];
                 let r = |x: f32| (x as f64 * 100.0).round() / 100.0;
+                let opacities = doc.page_image_opacities(page);
                 let list: Vec<Value> = doc
                     .page_images(page)
                     .iter()
                     .enumerate()
                     .map(|(i, im)| {
+                        let opacity = opacities.get(i).copied();
                         let (u, v) = (info.user_to_view(im.rect[0] as f32, im.rect[1] as f32), info.user_to_view(im.rect[2] as f32, im.rect[3] as f32));
                         let visible = im.visible_rect.map(|rect| {
                             let (u, v) = (info.user_to_view(rect[0] as f32, rect[1] as f32), info.user_to_view(rect[2] as f32, rect[3] as f32));
                             [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))]
                         });
-                        json!({ "visible_rect": visible, "has_editor_crop": im.has_editor_crop(), "image": i + 1, "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))], "pixels": [im.width, im.height], "name": im.name, "kind": if im.is_form { "form" } else { "image" } })
+                        json!({ "visible_rect": visible, "has_editor_crop": im.has_editor_crop(), "image": i + 1, "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))], "pixels": [im.width, im.height], "name": im.name, "kind": if im.is_form { "form" } else { "image" }, "opacity": opacity })
                     })
                     .collect();
                 json!({ "page": page + 1, "count": list.len(), "images": list })
@@ -501,6 +509,12 @@ impl Automation {
                         "send_backward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::SendBackward),
                         "remove_crop" => ImageEdit::RemoveCrop,
                         "ungroup" => ImageEdit::Ungroup,
+                        "opacity" => ImageEdit::Opacity(
+                            a.get("opacity")
+                                .and_then(Value::as_f64)
+                                .filter(|o| (0.0..=1.0).contains(o))
+                                .ok_or_else(|| ToolError::InvalidArgs("opacity needs opacity: a number from 0 (transparent) to 1 (opaque)".into()))?,
+                        ),
                         "replace" => {
                             let path = self.resolve(a.str("path")?, false)?;
                             let bytes = read_input(&path)?;
@@ -702,21 +716,7 @@ impl Automation {
                 }
                 out
             }
-            "text_edit" => {
-                let page = self.page(&a)?;
-                let n = self.doc(&a)?.text_lines(page).len();
-                let line = a.int("line")?;
-                if line < 1 || line as usize > n {
-                    return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
-                }
-                let text = a.str("text")?.to_owned();
-                let mut out = self.apply(&a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
-                let after = self.doc(&a)?.text_lines(page);
-                if let Some(l) = after.get(line as usize - 1) {
-                    out["line"] = json!({ "text": l.text, "font": l.base_font });
-                }
-                out
-            }
+            "text_edit" => self.text_edit_line(&a)?,
             "text_script" => self.text_script(&a)?,
             "doc_audit_space" => {
                 let rows: Vec<Value> = self
@@ -750,6 +750,7 @@ impl Automation {
             "form_add_field" => self.form_add_field(&a)?,
             "form_add_field_table" => self.form_add_field_table(&a)?,
             "form_set_props" => self.form_set_props(&a)?,
+            "form_copy_field" => self.form_copy_field(&a)?,
             "form_delete_field" => self.form_delete_field(&a)?,
             "form_tab_order" => self.form_tab_order(&a)?,
             "form_calculation_order" => self.form_calculation_order(&a)?,
@@ -783,6 +784,7 @@ impl Automation {
             "content_copy" => self.content_copy(&a)?,
             "doc_print" => self.doc_print(&a)?,
             "doc_fix_hairlines" => self.fix_hairlines(&a)?,
+            "doc_rename_ink" => self.rename_ink(&a)?,
             "attachment_add" => {
                 let path = self.resolve(a.str("path")?, false)?;
                 let bytes = read_input(&path)?;
@@ -803,6 +805,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "doc_convert_colours" => self.convert_colours(&a)?,
+            "doc_convert_spots" => self.convert_spots(&a)?,
             "attachment_edit" => {
                 let key = a.opt_str("key")?;
                 let name = a.opt_str("name")?;
@@ -852,11 +855,18 @@ impl Automation {
             "measure_distance" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Distance)?,
             "measure_perimeter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Perimeter)?,
             "measure_area" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Area)?,
+            "measure_angle" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Angle)?,
+            "measure_radius" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Radius)?,
+            "measure_diameter" => self.measurement_add(&a, pdfcraft_engine::measure::Kind::Diameter)?,
             "measure_info" => self.measurement_info(&a)?,
             "measure_list" => self.measurement_list(&a)?,
             "measure_scale" => self.measurement_scale(&a)?,
             "measure_snap" => self.measurement_snap(&a)?,
             "measure_export" => self.measurement_export(&a)?,
+            "measure_groups" => self.measurement_groups(&a)?,
+            "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
+                self.measurement_group_edit(&a, name)?
+            }
             "comment_list" => self.comment_list(&a)?,
             "comment_add" => self.comment_add(&a)?,
             "stamp_custom" => self.stamp_custom(&a)?,
@@ -885,6 +895,7 @@ impl Automation {
             "action_list" => self.action_list()?,
             "pdfa_verify" => self.pdfa_verify(&a)?,
             "print_readiness" => self.print_readiness(&a)?,
+            "print_inks" => self.print_inks(&a)?,
             "doc_export_office" => self.doc_export_office(&a)?,
             "pdfa_convert" => self.pdfa_convert(&a)?,
             "standards_remove_id" => {
@@ -900,6 +911,9 @@ impl Automation {
             "doc_compare_mark" => self.doc_compare_mark(&a)?,
             "form_set_actions" => self.form_set_actions(&a)?,
             "ocr_status" => self.ocr_status()?,
+            "ocr_engines" => self.ocr_engines()?,
+            #[cfg(not(target_arch = "wasm32"))]
+            "ocr_models" => self.ocr_models(&a)?,
             "ocr_recognize_files" => self.ocr_recognize_files(&a)?,
             "ocr_words" => self.ocr_words(&a)?,
             "ocr_review_apply" => self.ocr_review_apply(&a)?,
@@ -916,6 +930,7 @@ impl Automation {
             "accessibility_tag_content" => self.accessibility_tag_content(&a)?,
             "accessibility_set_tag_property" => self.accessibility_set_tag_property(&a)?,
             "accessibility_mark_tag_artifact" => self.accessibility_mark_tag_artifact(&a)?,
+            "accessibility_mark_untagged_artifact" => self.accessibility_mark_untagged_artifact(&a)?,
             "accessibility_layout_table_to_blocks" => self.accessibility_layout_table_to_blocks(&a)?,
             "accessibility_move_tag" => self.accessibility_move_tag(&a)?,
             "sign_id_create" => self.sign_id_create(&a)?,
@@ -966,6 +981,63 @@ impl Automation {
             other => return Err(ToolError::UnknownTool(other.into())),
         };
         Ok(vec![Content::Json(out)])
+    }
+
+    /// `text_edit` by line number: replace the line's text.
+    fn text_edit_line(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let before = self.doc(a)?.text_lines(page);
+        let n = before.len();
+        let line = a.int("line")?;
+        if line < 1 || line as usize > n {
+            return Err(ToolError::InvalidArgs(format!("line {line} is out of range: page {} has {n} lines", page + 1)));
+        }
+        let text = a.str("text")?.to_owned();
+        // The information separators U+001C to U+001E are not white space to Rust, but the rewrite
+        // turns them into spaces, so they count as blank here too.
+        let wanted: String = text.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{1c}'..='\u{1e}')).collect();
+        let mut out = self.apply(a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
+        let doc = self.doc(a)?;
+        let after = doc.text_lines(page);
+        // The edited line is looked for in this order, and only a line that shows the requested
+        // text is echoed (a neighbour that took its number is never echoed, whatever the
+        // permissions): first the line at the edited line's old box (an overlay removed ahead of
+        // it shifts the numbers of the lines after it, not where it sits), then the first line
+        // that differs from the page as it was (lines are numbered in content order, and only the
+        // edited line and copies of it drawn on its baseline go), then the requested number.
+        // When no line shows the typed text (a right-to-left line may read back as another
+        // logical reading of it), the line at the old box or number still gives its font and
+        // index, without its text.
+        let edited = before.get(line as usize - 1).map(|e| (e.rect[0], e.rect[1]));
+        let exact = after
+            .iter()
+            .enumerate()
+            .find(|(_, l)| edited == Some((l.rect[0], l.rect[1])) && l.text.split_whitespace().collect::<String>() == wanted)
+            .or_else(|| {
+                let first_changed = before.iter().zip(&after).position(|(b, a)| b.text != a.text);
+                first_changed
+                    .into_iter()
+                    .chain([line as usize - 1])
+                    .filter_map(|i| after.get(i).map(|l| (i, l)))
+                    .find(|(_, l)| l.text.split_whitespace().collect::<String>() == wanted)
+            });
+        let shown = exact.is_some();
+        // Empty edits report only a surviving blank line; never label a neighbour as the removed line.
+        let found = if wanted.is_empty() {
+            exact
+        } else {
+            exact
+                .or_else(|| after.iter().enumerate().find(|(_, l)| edited == Some((l.rect[0], l.rect[1]))))
+                .or_else(|| after.get(line as usize - 1).map(|l| (line as usize - 1, l)))
+        };
+        if let Some((i, l)) = found {
+            // `index`: the edited line's 1-based number on the page as it is now.
+            out["line"] = json!({ "font": l.base_font, "index": i + 1 });
+            if shown && doc.allows_copying() {
+                out["line"]["text"] = json!(l.text);
+            }
+        }
+        Ok(out)
     }
 
     /// `text_script`: Format text ▸ Superscript or Subscript on a paragraph, or on a byte range
@@ -1037,7 +1109,7 @@ impl Automation {
             settings.despeckle = on;
         }
         let id = self.doc(a)?.id;
-        let report = self.session.enhance_scanned_pages(id, &pages, settings).map_err(failed)?;
+        let (report, own) = self.session.with_own_js_output(id, |s| s.enhance_scanned_pages(id, &pages, settings)).map_err(failed)?;
         let numbered = |p: &[usize]| p.iter().map(|p| p + 1).collect::<Vec<_>>();
         let skipped: Vec<Value> = report.skipped.iter().map(|k| json!({ "pages": numbered(&k.pages), "name": k.name, "reason": k.reason })).collect();
         let mut out = summary(self.doc(a)?);
@@ -1045,6 +1117,6 @@ impl Automation {
         out["images"] = json!(report.images);
         out["not_scanned"] = json!(numbered(&report.not_scanned));
         out["skipped"] = json!(skipped);
-        Ok(out)
+        Ok(a11y::with_warnings(out, own.errors))
     }
 }

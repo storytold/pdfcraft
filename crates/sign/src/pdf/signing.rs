@@ -1,4 +1,4 @@
-use super::listing::{mk_rotation, nums, sig_fields, text, walk_sig_fields};
+use super::listing::{DigestCache, mk_rotation, nums, sig_fields, text, walk_sig_fields};
 use super::{Certificate, Dict, DigestAlg, DigitalId, Document, HashSet, Object, PdfString, SaveOptions, SignError, SignedData, Stream};
 
 // ── signing ─────────────────────────────────────────────────────────────────────────────────
@@ -81,12 +81,72 @@ pub struct SignOptions {
     /// The signing time as a PDF date (`/M`), from the caller's clock.
     pub date: String,
     /// Certify with these DocMDP permissions (1 no changes, 2 form fill and signing, 3 also comments).
+    /// Refused when the document already holds a signature (see [`has_signatures`]).
     pub certify: Option<u8>,
     pub appearance: Appearance,
     /// The words of the labels the visible signature shows.
     pub appearance_labels: AppearanceLabels,
     /// A drawing, typed signature or image shown where the large name would be.
     pub graphic: Option<crate::graphic::Graphic>,
+}
+
+/// A document certified "no changes" (DocMDP `/P 1`, ISO 32000-2 §12.8.2.2, Table 257) permits no
+/// further signature, so signing it would make a document that reads as modified. The level is
+/// the certification signature's own, read from the revision that signature covers as the
+/// validator does: the catalog's `/Perms /DocMDP` link is not needed, and a later revision that
+/// rewrites `/P` or the link does not relax it (#1788).
+fn check_certification(doc: &Document) -> Result<(), SignError> {
+    let bytes = doc.bytes();
+    let cache = DigestCache::default();
+    let fields = sig_fields(doc);
+    let ends = doc.revision_ends();
+    let certified_now = fields.iter().filter_map(|field| field.signature(doc).map(|signature| (field, signature))).any(|(field, signature)| {
+        let range = nums(doc, &signature, b"ByteRange").filter(|b| b.len() == 4 && b.iter().all(|x| x.is_finite() && *x >= 0.0));
+        let signed = range.as_ref().and_then(|b| {
+            let covered = b[2] + b[3];
+            if !covered.is_finite() || covered <= 0.0 || covered > bytes.len() as f64 {
+                return None;
+            }
+            let covered = covered as usize;
+            let old = cache.revision(doc, bytes, covered)?;
+            let old_fields = sig_fields(&old);
+            old_fields.iter().find_map(|old_field| {
+                if old_field.name != field.name {
+                    return None;
+                }
+                let old_signature = old_field.signature(&old)?;
+                let matches_revision = nums(&old, &old_signature, b"ByteRange").is_some_and(|r| r.len() == 4 && r[2] + r[3] == covered as f64);
+                matches_revision.then(|| super::validate::docmdp_reference(&old, &old_signature))
+            })
+        });
+        // A signature whose signed revision is readable has the level that revision states; one
+        // whose revision is unreadable keeps the level it states now.
+        match signed {
+            Some(level) => level == Some(1),
+            None => super::validate::docmdp_reference(doc, &signature) == Some(1),
+        }
+    });
+    // A rewritten range, a changed level or a removed field or signature can hide the
+    // certification in the current file, whether or not any signature field remains, so
+    // scan the earlier revisions too.
+    let certified = certified_now
+        || ends.iter().copied().any(|end| {
+            if end > bytes.len() {
+                return false;
+            }
+            let Some(old) = cache.revision(doc, bytes, end) else { return false };
+            sig_fields(&old).iter().filter_map(|f| f.signature(&old)).any(|s| {
+                nums(&old, &s, b"ByteRange")
+                    .is_some_and(|r| r.len() == 4 && r.iter().all(|n| n.is_finite() && *n >= 0.0) && r[2] + r[3] == end as f64)
+                    && super::validate::docmdp_reference(&old, &s) == Some(1)
+            })
+        });
+    if certified {
+        return Err(SignError::Pdf(
+            "the document was certified with no changes allowed, so it can't be signed again; ask its author for an uncertified copy".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// What an encrypted document's permissions (ISO 32000-2 §7.6.4.2, Table 22) allow when it was
@@ -115,6 +175,9 @@ fn check_signing_permissions(doc: &Document, opts: &SignOptions) -> Result<(), S
     }
     Ok(())
 }
+
+/// Why a document that already holds a signature can't be certified.
+const CERTIFY_SIGNED: &str = "this document is already signed, so it can't be certified: a certification has to be the document's first signature (sign it without certifying instead)";
 
 /// Placeholder `/ByteRange` values: fixed width, patched after writing.
 const BR_MARK: [i64; 3] = [1_111_111_111, 2_222_222_222, 3_333_333_333];
@@ -181,9 +244,16 @@ fn sign_inner(
     if doc.encryption_changed() {
         return Err(SignError::Pdf("save the document's new security settings before signing it".into()));
     }
+    check_certification(doc)?;
     check_signing_permissions(doc, opts)?;
+    let earlier_signatures = has_signatures(doc);
+    // A document holds at most one certification, and approval signatures follow it (ISO 32000-2
+    // §12.8.1; §12.8.2.2.1: one signature field with a DocMDP transform). So only a document that
+    // holds no signature yet, a certification or a document timestamp included, can be certified.
+    if opts.certify.is_some() && earlier_signatures {
+        return Err(SignError::Pdf(CERTIFY_SIGNED.into()));
+    }
     let mut doc = doc.clone();
-    let earlier_signatures = has_signatures(&doc);
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
     let alg = id.key.preferred_digest();
     let reserve =
@@ -238,6 +308,9 @@ fn sign_inner(
             let f = f?;
             if f.signature(&doc).is_some() {
                 return Err(SignError::Pdf(format!("the field {:?} is already signed", f.name)));
+            }
+            if f.read_only() {
+                return Err(SignError::Pdf(format!("the field {:?} is read-only", f.name)));
             }
             if f.has_foreign_value(&doc) {
                 return Err(SignError::Pdf(format!("the value of the field {:?} is not a signature", f.name)));
@@ -480,6 +553,11 @@ pub fn display_date(pdf: &str) -> String {
         None => String::new(),
     };
     format!("{}.{}.{} {}:{}:{}{tz}", g(0..4), g(4..6), g(6..8), g(8..10), g(10..12), g(12..14))
+}
+
+/// [`display_date`] of a PDF date, or `None` when the date is not a real one (month 13, hour 25...).
+pub fn display_date_checked(pdf: &str) -> Option<String> {
+    crate::der::time_from_pdf(pdf).map(|_| display_date(pdf))
 }
 
 /// The visible signature: the signer's name large on the left, or the graphic in its place, and

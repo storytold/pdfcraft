@@ -1231,7 +1231,59 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
-        let result = self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields));
+        // Console input is the user's, not the document's: only filling a field in is allowed
+        // without modify permission; any other change to a field (its flags, look, geometry,
+        // items or actions) is a change to the form (Table 22, bit 4).
+        let properties = |c: &FieldChange| {
+            // Spelled out so a property added to `FieldChange` must be placed here.
+            let FieldChange {
+                name: _,
+                object: _,
+                value: _,
+                formatted: _,
+                read_only,
+                required,
+                display,
+                rect,
+                stroke_color,
+                text_size,
+                line_width,
+                border_style,
+                user_name,
+                icon,
+                text_color,
+                fill_color,
+                caption,
+                options,
+                actions,
+            } = c;
+            read_only.is_some()
+                || required.is_some()
+                || display.is_some()
+                || rect.is_some()
+                || stroke_color.is_some()
+                || text_size.is_some()
+                || line_width.is_some()
+                || border_style.is_some()
+                || user_name.is_some()
+                || icon.is_some()
+                || text_color.is_some()
+                || fill_color.is_some()
+                || caption.is_some()
+                || options.is_some()
+                || !actions.is_empty()
+        };
+        let console = target.is_none() && event_name.is_none() && !opening;
+        // Without fill-forms permission too, the edit's own check names that refusal.
+        let fill_only = {
+            let doc = self.get(id).ok_or(EditError::NoDocument)?;
+            doc.allows_form_filling() && !doc.allows_modification()
+        };
+        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
+            Err(EditError::NotPermitted("changes to the document"))
+        } else {
+            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
+        };
         if discard || result.is_err() {
             self.invalidate_javascript(id);
         }
@@ -1658,7 +1710,7 @@ mod review_tests {
         assert_eq!(outcome.changed.len(), 1);
         assert_eq!(
             changes(&before, &outcome.changed, &outcome.formatted),
-            vec![FieldChange { name: "duplicate".into(), value: Some(vec!["updated".into()]), ..Default::default() }]
+            vec![FieldChange { name: "duplicate".into(), value: Some(vec!["updated".into()]), formatted: true, ..Default::default() }]
         );
         assert!(changes(&before, &[], &formatted).is_empty());
         let mut missing = first;
