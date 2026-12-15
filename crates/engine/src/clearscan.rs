@@ -243,6 +243,19 @@ impl ClearScanCursor {
         PreparedStep::Advance(self.advance(false))
     }
 
+    fn fail_page(
+        &mut self,
+        page: usize,
+        done: usize,
+        total: usize,
+        reason: &str,
+        progress: &mut impl FnMut(ClearScanProgress) -> bool,
+    ) -> PreparedStep {
+        self.report.push(failed_page(page, reason));
+        let _ = progress(ClearScanProgress { page, done: done.saturating_add(1), total, stage: "done" });
+        PreparedStep::Advance(self.advance(false))
+    }
+
     fn prepare_step(&mut self, progress: &mut impl FnMut(ClearScanProgress) -> bool) -> PreparedStep {
         let Some(page) = self.pages.get(self.index).copied() else {
             return PreparedStep::Advance(Some(self.finish(false)));
@@ -253,8 +266,7 @@ impl ClearScanCursor {
             return PreparedStep::Advance(Some(self.finish(true)));
         }
         let Some(info) = self.infos.get(page).cloned() else {
-            self.report.push(failed_page(page, "the page is not in the document"));
-            return PreparedStep::Advance(self.advance(false));
+            return self.fail_page(page, done, total, "the page is not in the document", progress);
         };
         if self.settings.skip_text_pages && page_has_text(&mut self.renderer, page) {
             return self.skip_page(page, done, total, "the page already contains text".into(), progress);
@@ -263,25 +275,21 @@ impl ClearScanCursor {
             return self.skip_page(page, done, total, reason, progress);
         }
         let Some(geometry) = self.geometries.get(page).copied() else {
-            self.report.push(failed_page(page, "page geometry is missing"));
-            return PreparedStep::Advance(self.advance(false));
+            return self.fail_page(page, done, total, "page geometry is missing", progress);
         };
         let native = self.native.get(page).copied().flatten();
         let req_scale = render_scale(self.settings.dpi, &info, native);
         let eff_scale = pdfcraft_render::effective_scale(info.width, info.height, req_scale);
         let shot = self.renderer.render(RenderRequest { page, scale: req_scale, ..Default::default() });
         if let Some(error) = shot.error {
-            self.report.push(failed_page(page, &format!("page {} could not be rendered: {error}", page.saturating_add(1))));
-            return PreparedStep::Advance(self.advance(false));
+            return self.fail_page(page, done, total, &format!("page {} could not be rendered: {error}", page.saturating_add(1)), progress);
         }
         if shot.width == 0 || shot.height == 0 {
-            self.report.push(failed_page(page, "the rendered page is empty"));
-            return PreparedStep::Advance(self.advance(false));
+            return self.fail_page(page, done, total, "the rendered page is empty", progress);
         }
         let ppp = 1.0 / f64::from(eff_scale);
         if !eff_scale.is_finite() || eff_scale <= 0.0 || !ppp.is_finite() || ppp <= 0.0 {
-            self.report.push(failed_page(page, "the page scale is not a finite number"));
-            return PreparedStep::Advance(self.advance(false));
+            return self.fail_page(page, done, total, "the page scale is not a finite number", progress);
         }
         PreparedStep::Ready(Box::new(ReadyStep { page, done, total, shot, geometry, ppp }))
     }
@@ -1398,5 +1406,76 @@ mod tests {
         assert_clearscan_skipped(wrap(b"", b"\n1 1 1 rg 4 4 10 10 re f\n"), "vector");
         assert_clearscan_skipped(wrap(b"1 0 0 rg 0 0 32 32 re f\n", b""), "vector");
         assert_clearscan_skipped(wrap(b"1 1 1 rg 0 0 32 32 re B\n", b""), "vector");
+    }
+
+    #[test]
+    fn prepare_step_failures_emit_done_progress_events() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 200.0, 2).expect("blank");
+        let id = session.open("two.pdf", None, bytes, None).expect("open");
+        let settings = ClearScanSettings { skip_text_pages: false, ..ClearScanSettings::default() };
+
+        // Missing info on page 0 followed by a skipped page 1.
+        let mut cursor = session.clearscan_job(id, &[], settings.clone()).expect("job").cursor();
+        cursor.infos.clear();
+        cursor.pages = vec![0];
+        let mut events = Vec::new();
+        let built = cursor
+            .step_with_recognizer(
+                |e| {
+                    events.push((e.page, e.done, e.total, e.stage));
+                    true
+                },
+                |_| Ok(Vec::new()),
+            )
+            .expect("step")
+            .expect("finished");
+        assert_eq!(events, vec![(0, 0, 1, "render"), (0, 1, 1, "done")]);
+        assert!(built.report.pages[0].error.is_some());
+
+        // Missing geometry on page 0 followed by skipped page 1.
+        let mut cursor = session.clearscan_job(id, &[], settings.clone()).expect("job").cursor();
+        cursor.skip_reasons = vec![None, Some("skipped for test".into())];
+        cursor.geometries.clear();
+        let mut events = Vec::new();
+        let first = cursor.step_with_recognizer(
+            |e| {
+                events.push((e.page, e.done, e.total, e.stage));
+                true
+            },
+            |_| Ok(Vec::new()),
+        );
+        assert!(first.expect("page 0").is_none());
+        let built = cursor
+            .step_with_recognizer(
+                |e| {
+                    events.push((e.page, e.done, e.total, e.stage));
+                    true
+                },
+                |_| Ok(Vec::new()),
+            )
+            .expect("page 1")
+            .expect("finished");
+        assert_eq!(events, vec![(0, 0, 2, "render"), (0, 1, 2, "done"), (1, 1, 2, "render"), (1, 1, 2, "skipped"), (1, 2, 2, "done")]);
+        assert!(built.report.pages[0].error.as_deref().is_some_and(|e| e.contains("geometry")));
+        assert!(built.report.pages[1].skipped.is_some());
+
+        // Render error branch (corrupt bytes in renderer).
+        let mut cursor = session.clearscan_job(id, &[0], settings).expect("job").cursor();
+        cursor.skip_reasons = vec![None];
+        cursor.renderer = PageRenderer::new(Arc::new(b"not a pdf".to_vec()), RenderConfig::default());
+        let mut events = Vec::new();
+        let built = cursor
+            .step_with_recognizer(
+                |e| {
+                    events.push((e.page, e.done, e.total, e.stage));
+                    true
+                },
+                |_| Ok(Vec::new()),
+            )
+            .expect("step")
+            .expect("finished");
+        assert_eq!(events, vec![(0, 0, 1, "render"), (0, 1, 1, "done")]);
+        assert!(built.report.pages[0].error.as_deref().is_some_and(|e| e.contains("could not be rendered")));
     }
 }
