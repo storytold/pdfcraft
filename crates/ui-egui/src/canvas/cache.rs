@@ -466,6 +466,8 @@ impl DocView {
                 }
             });
         }
+        #[cfg(target_arch = "wasm32")]
+        queue.run_inline(1);
     }
 
     /// Drop text layers nothing can still need. Keep visible, selected and matched pages plus
