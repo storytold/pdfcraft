@@ -426,6 +426,10 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     };
     // Assign every cell-like block to its nearest column (within tolerance).
     let mut rows: Vec<Vec<(usize, usize)>> = Vec::new(); // (column index, block index), top to bottom
+    // Each row's vertical span, and each block's row.
+    let mut row_spans: Vec<[f64; 2]> = Vec::new();
+    let mut row_of: Vec<Option<usize>> = vec![None; blocks.len()];
+    let from = continued_from(blocks);
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     order.sort_by(|a, b| blocks[*b].rect[3].total_cmp(&blocks[*a].rect[3]).then(blocks[*a].rect[0].total_cmp(&blocks[*b].rect[0])));
     for &bi in &order {
@@ -433,22 +437,51 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         if !cell_like(bi, b) {
             continue;
         }
-        let Some(ci) = column_at(b.rect[0]) else { continue };
+        let Some(ci) = column_at(b.rect[0]) else {
+            // A block that runs on from a cell on its line (a link, a word in another font) is
+            // more of that cell, though it starts at no column's edge.
+            let cell_from = from.get(bi).copied().flatten().and_then(|ai| Some((ai, row_of.get(ai).copied().flatten()?)));
+            if let Some((ai, r)) = cell_from
+                && let Some(ci) = rows.get(r).and_then(|row| row.iter().find(|(_, i)| *i == ai)).map(|(ci, _)| *ci)
+            {
+                if let Some(row) = rows.get_mut(r) {
+                    row.push((ci, bi));
+                }
+                if let Some(span) = row_spans.get_mut(r) {
+                    *span = [span[0].min(b.rect[1]), span[1].max(b.rect[3])];
+                }
+                if let Some(slot) = row_of.get_mut(bi) {
+                    *slot = Some(r);
+                }
+            }
+            continue;
+        };
         let joins = rows
             .last()
             .and_then(|row| row.first())
-            .map(|(_, fi)| {
+            .zip(row_spans.last())
+            .map(|((_, fi), span)| {
                 let rb = &blocks[*fi];
                 let overlap = rb.rect[3].min(b.rect[3]) - rb.rect[1].max(b.rect[1]);
-                overlap > 0.5 * (rb.rect[3] - rb.rect[1]).min(b.rect[3] - b.rect[1])
+                // Or the block lies within the row's height: the next line of a cell beside a
+                // taller one (a cell's text wraps onto a second line while the first cell holds one).
+                let within = span[1].min(b.rect[3]) - span[0].max(b.rect[1]);
+                overlap > 0.5 * (rb.rect[3] - rb.rect[1]).min(b.rect[3] - b.rect[1]) || within > 0.5 * (b.rect[3] - b.rect[1])
             })
             .unwrap_or(false);
         if joins {
             if let Some(row) = rows.last_mut() {
                 row.push((ci, bi));
             }
+            if let Some(span) = row_spans.last_mut() {
+                *span = [span[0].min(b.rect[1]), span[1].max(b.rect[3])];
+            }
         } else {
             rows.push(vec![(ci, bi)]);
+            row_spans.push([b.rect[1], b.rect[3]]);
+        }
+        if let Some(slot) = row_of.get_mut(bi) {
+            *slot = rows.len().checked_sub(1);
         }
     }
     // Runs of consecutive rows that have two or more distinct columns are tables.
@@ -485,7 +518,13 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             }
             for (_ci, bi) in row {
                 let b = &blocks[bi];
-                let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
+                // The column the block starts at, or else the one it sits in (a heading centred over its
+                // column, a word that runs on from a cell's text).
+                let Some(slot) =
+                    edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL).or_else(|| edges.iter().rposition(|e| *e <= b.rect[0] + COL_TOL))
+                else {
+                    continue;
+                };
                 let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
                 let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span };
                 match slots.get_mut(slot) {
@@ -553,10 +592,20 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         .map(|row| {
             // A block that continues another adds no column of its own, and the cells of a table row
             // sit side by side: blocks that overlap are a paragraph's lines, not cells (#2806).
+            // A cell's lines (one block each when the cell's text wraps) are taken together.
             let cells: Vec<(usize, usize)> = row.iter().copied().filter(|(_, bi)| !cont.get(*bi).copied().unwrap_or(false)).collect();
-            let mut spans: Vec<[f64; 2]> = cells.iter().filter_map(|(_, bi)| blocks.get(*bi)).map(|b| [b.rect[0], b.rect[2]]).collect();
-            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            let apart = spans.windows(2).all(|w| w[1][0] >= w[0][1] - COL_TOL);
+            let mut spans: Vec<(usize, [f64; 2])> =
+                cells.iter().filter_map(|(c, bi)| blocks.get(*bi).map(|b| (*c, [b.rect[0], b.rect[2]]))).collect();
+            spans.sort_by_key(|s| s.0);
+            spans.dedup_by(|b, a| {
+                let same = a.0 == b.0;
+                if same {
+                    a.1 = [a.1[0].min(b.1[0]), a.1[1].max(b.1[1])];
+                }
+                same
+            });
+            spans.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            let apart = spans.windows(2).all(|w| w[1].1[0] >= w[0].1[1] - COL_TOL);
             let mut cs: Vec<usize> = cells.iter().map(|(c, _)| *c).collect();
             cs.sort_unstable();
             cs.dedup();
@@ -582,9 +631,65 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         if end < rows.len() && rows[end].len() == 1 && spans_run(&run_edges(&rows[start..end]), rows[end][0].1) {
             pieces.push(rows[end].clone());
         }
+        if let Some(head) = heading_line(blocks, &pieces, &run_edges(&pieces), &consumed, &cell_like) {
+            pieces.insert(0, head.into_iter().map(|bi| (usize::MAX, bi)).collect());
+        }
         flush(&mut pieces, &mut out, &mut consumed, &mut budget);
     }
     (out, consumed)
+}
+
+/// The line of column headings just above a table whose rows are `pieces` and whose columns start
+/// at `edges`, when they are set off their columns' left edges (centred, as a browser sets a
+/// table's headings), so the rows never took them: the blocks on the nearest line above, no
+/// farther than three of its lines, that are not yet in a table, each within one column of the
+/// table's width, in two columns or more.
+fn heading_line(
+    blocks: &[Block],
+    pieces: &[Vec<(usize, usize)>],
+    edges: &[f64],
+    consumed: &[bool],
+    cell_like: &dyn Fn(usize, &Block) -> bool,
+) -> Option<Vec<usize>> {
+    let (Some(&left), Some(_)) = (edges.first(), edges.get(1)) else { return None };
+    let ours = |bi: usize| pieces.iter().flatten().any(|(_, i)| *i == bi);
+    let used = || pieces.iter().flatten().filter_map(|(_, i)| blocks.get(*i));
+    let top = used().map(|b| b.rect[3]).fold(f64::NEG_INFINITY, f64::max);
+    let right = used().map(|b| b.rect[2]).fold(f64::NEG_INFINITY, f64::max) + COL_TOL;
+    if !top.is_finite() {
+        return None;
+    }
+    let above: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(bi, b)| {
+            !ours(*bi)
+                && !consumed.get(*bi).copied().unwrap_or(true)
+                && cell_like(*bi, b)
+                && b.rotation.abs() <= 0.1
+                && b.rect[1] >= top - COL_TOL
+                && b.rect[1] - top <= 3.0 * b.size
+        })
+        .map(|(bi, _)| bi)
+        .collect();
+    let nearest = above.iter().filter_map(|&bi| blocks.get(bi)).min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]))?;
+    let on_line = |b: &Block| {
+        let overlap = nearest.rect[3].min(b.rect[3]) - nearest.rect[1].max(b.rect[1]);
+        overlap > 0.5 * (nearest.rect[3] - nearest.rect[1]).min(b.rect[3] - b.rect[1])
+    };
+    let line: Vec<usize> = above.into_iter().filter(|&bi| blocks.get(bi).is_some_and(on_line)).collect();
+    let mut columns = Vec::with_capacity(line.len());
+    for &bi in &line {
+        let b = blocks.get(bi)?;
+        // Within the table's width, and within one column: no column edge falls inside it.
+        if b.rect[0] < left - COL_TOL || b.rect[2] > right || edges.iter().any(|e| *e > b.rect[0] + COL_TOL && *e < b.rect[2] - COL_TOL) {
+            return None;
+        }
+        columns.push(edges.iter().rposition(|e| *e <= b.rect[0] + COL_TOL)?);
+    }
+    columns.sort_unstable();
+    columns.dedup();
+    (columns.len() >= 2).then_some(line)
 }
 
 /// The dominant text rotation on `page` (in degrees, counterclockwise), weighted by character
