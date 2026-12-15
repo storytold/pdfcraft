@@ -1,6 +1,7 @@
-use super::common::{MAX_DEPTH, SUBTYPES, rect_strict, text_of};
+use super::common::{MAX_DEPTH, rect_strict, text_of};
 use super::xfdf::{add_popup, apply_values, find_by_name, place};
 use super::*;
+use craft_xfdf::grammar::fdf_annot_skip_key;
 
 fn pdf_string(s: &str) -> Vec<u8> {
     let mut v = Vec::new();
@@ -105,7 +106,7 @@ impl<'a> FdfCopy<'a> {
         let stamp = dict.name(b"Subtype") == Some(b"Stamp".as_slice());
         let mut out = Dict::new();
         for (key, value) in dict.iter() {
-            if matches!(key.as_slice(), b"P" | b"Popup" | b"IRT" | b"Parent" | b"FS" | b"Sound") || (key.as_slice() == b"AP" && !stamp) {
+            if fdf_annot_skip_key(key.as_slice(), stamp) {
                 continue;
             }
             self.dict_entry(&mut out, key, value, 1)?;
@@ -560,6 +561,16 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         // anyway points into the file and is replaced below, so it is not copied (nor what it
         // reaches).
         src.remove(b"P");
+        // An action (/A) or additional-actions dictionary (/AA) is code or a launch target from an
+        // untrusted file, and the XFDF import never carries one: neither is copied. The drop is
+        // recorded so it is not silent.
+        let mut had_action = false;
+        for key in [b"A".as_slice(), b"AA".as_slice()] {
+            had_action |= src.remove(key).is_some();
+        }
+        if had_action {
+            report.actions_dropped.push(text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string()));
+        }
         // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
