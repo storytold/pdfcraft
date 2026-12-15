@@ -203,6 +203,19 @@ impl Automation {
         Ok(doc)
     }
 
+    /// The open document with unsaved changes whose file is `path`. Opening the file again still
+    /// reads it (to check what was written, or to unlock it with another password), but the new
+    /// copy lacks those changes and saving either over the file replaces the other's, so the
+    /// result names it (#9102).
+    pub(crate) fn unsaved_doc_of(&self, path: &Path) -> Option<DocId> {
+        let canonical = std::fs::canonicalize(path).ok();
+        self.session
+            .docs()
+            .iter()
+            .find(|d| d.dirty && d.path.as_deref().is_some_and(|p| craft::platform::open::same_file(Path::new(p), path, canonical.as_deref())))
+            .map(|d| d.id)
+    }
+
     pub(crate) fn doc_open(&mut self, a: &Args) -> Result<Value> {
         let requested = a.str("path")?;
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file under
@@ -213,12 +226,16 @@ impl Automation {
             None => (requested, None),
         };
         let path = self.resolve(requested, false)?;
+        let unsaved_copy = self.unsaved_doc_of(&path);
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
         let errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
         let mut value = summary(doc);
+        if let Some(copy) = unsaved_copy {
+            value["unsaved_copy"] = json!(copy.0);
+        }
         if let Some(destination) = destination {
             let (applied, destination, warning) = crate::links::destination_report(doc, destination);
             value["destination_applied"] = json!(applied);
