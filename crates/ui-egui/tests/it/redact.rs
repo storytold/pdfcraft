@@ -191,7 +191,9 @@ fn undoing_saved_redactions_does_not_save_over_the_redacted_copy() {
     let elsewhere = dir.join("contract_restored.pdf");
     pick(&files, &elsewhere);
     let ctx_h = h.ctx.clone();
-    assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save asks where instead of writing over the copy");
+    assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save asks about the marks the Undo brought back");
+    h.run_steps(3);
+    h.get_by_label("Save with marks").click();
     h.run_steps(3);
     assert_eq!(files.file(&copy).unwrap(), saved, "the redacted copy is left as it was");
     assert!(files.file(&elsewhere).is_some(), "the restored version is written where the user chose");
@@ -280,7 +282,9 @@ fn undoing_delivered_redactions_asks_where() {
     let elsewhere = dir.join("contract_restored.pdf");
     pick(&files, &elsewhere);
     let ctx_h = h.ctx.clone();
-    assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save asks where after Undo past a delivered step");
+    assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save asks about the marks the Undo brought back");
+    h.run_steps(3);
+    h.get_by_label("Save with marks").click();
     h.run_steps(3);
     assert!(files.file(&elsewhere).is_some());
     // A new Apply after Undo past a delivered step cannot be redone back to the delivered one.
@@ -387,6 +391,8 @@ fn undoing_saved_redactions_while_the_save_dialog_is_open_asks_again() {
     assert!(files.answer(Picked::Paths(vec![copy.clone()])).is_some(), "first Save dialog is open");
     h.run_steps(3);
     assert_eq!(files.file(&copy).unwrap(), saved, "the first answer was discarded when redactions changed");
+    h.get_by_label("Save with marks").click();
+    h.run_steps(3);
     assert!(files.answer(Picked::Paths(vec![elsewhere.clone()])).is_some(), "Save asked again and waits for the user");
     // The write runs on a worker: step until it has landed.
     crate::support::wait_until(&mut h, "the save to land", |_| files.file(&elsewhere).is_some());
@@ -425,6 +431,8 @@ fn undoing_apply_redactions_while_the_save_dialog_is_open_asks_again() {
     assert!(files.answer(Picked::Paths(vec![copy.clone()])).is_some(), "first Save dialog is open");
     h.run_steps(3);
     assert!(files.file(&copy).is_none(), "the first answer was discarded when redactions were undone");
+    h.get_by_label("Save with marks").click();
+    h.run_steps(3);
     assert!(files.answer(Picked::Paths(vec![elsewhere.clone()])).is_some(), "Save asked again and waits for the user");
     // The write runs on a worker: step until it has landed.
     crate::support::wait_until(&mut h, "the save to land", |_| files.file(&elsewhere).is_some());
@@ -479,9 +487,14 @@ fn undoing_apply_redactions_saves_in_place_again() {
     h.execute("edit.undo");
     h.run_steps(3);
     let ctx_h = h.ctx.clone();
-    assert!(h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "with the redactions undone, Save writes in place");
+    assert!(!h.state_mut().save_active(&ctx_h, SaveTarget::InPlace), "Save asks about the marks the Undo brought back");
+    h.run_steps(3);
+    h.get_by_label("Save with marks").click();
+    h.run_steps(5);
     let s = h.state();
-    assert_eq!(s.session.get(s.views[0].id).unwrap().name, "contract.pdf");
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!(doc.name, "contract.pdf", "still the opened file, not a copy");
+    assert!(!doc.dirty, "the in-place save wrote the document");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
