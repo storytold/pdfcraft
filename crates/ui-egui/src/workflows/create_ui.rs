@@ -324,15 +324,17 @@ impl PdfCraftApp {
             }
         };
         match destination {
-            Some(path) => self.write_optimized(path, name, folder, bytes, saved),
-            None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
+            Some(path) => self.write_optimized(id, path, name, folder, bytes, saved),
+            None => self.ask_where_to_save_optimized(id, name, folder, bytes, saved),
         }
     }
 
-    /// Write an optimized copy to `path`. The copy can have taken minutes: a place that has gone bad since doesn't
-    /// lose it, so a failed write asks again.
+    /// Write an optimized copy of document `id` to `path`. The copy can have taken minutes: a place that has gone
+    /// bad since doesn't lose it, so a failed write asks again. The copy carries the document's Mark-of-the-Web, as a
+    /// Save As copy does (#7887); when it may not, the notice says so in place of the saving.
     fn write_optimized(
         &mut self,
+        id: pdfcraft_engine::DocId,
         path: String,
         name: String,
         folder: Option<PathBuf>,
@@ -340,18 +342,35 @@ impl PdfCraftApp {
         saved: impl FnOnce(&mut Self, String) + 'static,
     ) {
         match self.host.files().write(Path::new(&path), &bytes, WriteIntent::SaveAs) {
-            Ok(_) => saved(self, path),
+            Ok(taken_by_host) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let zone_lost = (!taken_by_host)
+                    .then(|| {
+                        let copy = self.session.get(id).and_then(|d| d.path.as_deref()).is_none_or(|p| !crate::same_file(p, &path));
+                        self.mark_copy(id, Path::new(&path), copy)
+                    })
+                    .flatten();
+                #[cfg(target_arch = "wasm32")]
+                let _ = (id, taken_by_host);
+                saved(self, path.clone());
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(lost) = zone_lost {
+                    log::warn!("{path}: the optimized copy may not carry the document's internet zone: {lost:?}");
+                    self.notify(lost.saved_message(&path));
+                }
+            }
             Err(e) => {
                 self.notify_fmt("Couldn't write {path}: {e}", &[("path", &path), ("e", &e.to_string())]);
-                self.ask_where_to_save_optimized(name, folder, bytes, saved);
+                self.ask_where_to_save_optimized(id, name, folder, bytes, saved);
             }
         }
     }
 
-    /// Ask where an optimized copy goes and write it there, asking again until it is written or
-    /// the question is cancelled.
+    /// Ask where an optimized copy of document `id` goes and write it there, asking again until it
+    /// is written or the question is cancelled.
     fn ask_where_to_save_optimized(
         &mut self,
+        id: pdfcraft_engine::DocId,
         name: String,
         folder: Option<PathBuf>,
         bytes: Arc<Vec<u8>>,
@@ -363,7 +382,7 @@ impl PdfCraftApp {
         }
         self.pick_file(request, None, move |app, _, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
-                app.write_optimized(path.to_string_lossy().into_owned(), name, folder, bytes, saved);
+                app.write_optimized(id, path.to_string_lossy().into_owned(), name, folder, bytes, saved);
             }
         });
     }

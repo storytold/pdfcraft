@@ -619,9 +619,9 @@ impl craft::host::Files for DiskSaves {
 }
 
 /// #7887: a Save As copy of a document from the internet gets the same zone: the one its file had
-/// when it opened, so deleting the file meanwhile doesn't take it away. A save in place
-/// replaces the file through craft's atomic writer, which keeps the zone there; this test's file
-/// service is not that writer, so the in-place half is tested with that writer, in craft-atomic.
+/// when it opened, so deleting the file meanwhile doesn't take it away. A save in place is left to
+/// craft's atomic writer, which will keep the zone there once storytold/craft-libs#4854 lands; that
+/// half is tested there, not here.
 #[cfg(windows)]
 #[test]
 fn save_as_keeps_the_documents_zone() {
@@ -656,6 +656,60 @@ HostUrl=https://example.test/x.pdf
     assert!(files.exists(&copy), "the copy is written to disk");
     assert_eq!(read_zone(&copy).as_deref(), Some(zone.as_bytes()), "the copy carries the document's zone");
     let _ = std::fs::remove_file(mail);
+    let _ = std::fs::remove_file(copy);
+}
+
+/// #7887: Reduce File Size writes a copy of the whole document, as Save As does, so the copy gets
+/// the zone the document's file had when it opened, even with that file deleted meanwhile.
+#[cfg(windows)]
+#[test]
+fn a_reduced_copy_keeps_the_documents_zone() {
+    use pdfcraft_platform::zone::read_zone;
+    // An uncompressed content stream long enough that the reduced copy is smaller (none is saved
+    // otherwise).
+    let content = format!("BT /F1 12 Tf 20 250 Td (Minutes) Tj ET\n{}", "q Q\n".repeat(500));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mail = temp_path("zone-reduce-from-mail.pdf");
+    let copy = temp_path("zone-reduce-copy.pdf");
+    let _ = std::fs::remove_file(&copy);
+    std::fs::write(&mail, &pdf).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/minutes.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let files = std::sync::Arc::new(DiskSaves::default());
+    let host = support::host_with(std::sync::Arc::new(craft::host::InlineJobs), files.clone());
+    let opened = mail.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "zone-reduce-from-mail.pdf", Some(opened), pdf).expect("fixture opens");
+        app
+    });
+    h.run_steps(2);
+    std::fs::remove_file(&mail).unwrap();
+    files.picks.queue(craft::host::Picked::Paths(vec![copy.clone()]));
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(6);
+    assert!(copy.is_file(), "the reduced copy is written to disk");
+    assert_eq!(read_zone(&copy).as_deref(), Some(zone.as_bytes()), "the reduced copy carries the document's zone");
     let _ = std::fs::remove_file(copy);
 }
 

@@ -246,6 +246,8 @@ impl Automation {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id =
             self.session.open(name, Some(path.to_string_lossy().into_owned()), std::sync::Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
+        // Its Mark-of-the-Web, as doc_open records it (#7887): the copies it is saved to carry it.
+        self.record_opened_zone(id, &path);
         let opened = self.session.get(id).ok_or_else(|| failed("the linked document vanished"))?;
         let (destination_applied, destination_value, warning) = destination_report(opened, destination);
         let mut display_path = path.to_string_lossy().into_owned();

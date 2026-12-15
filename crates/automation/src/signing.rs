@@ -319,8 +319,7 @@ impl Automation {
         // A signed copy of a document from the internet keeps its Mark-of-the-Web, as a saved copy
         // does (#7887): the zone the document's file had when it opened. Not its own file, which
         // the atomic writer replaces in place.
-        let copy = self.doc(a)?.path.as_deref().is_none_or(|p| std::path::Path::new(p) != out);
-        let zone_lost = if copy { self.opened_zones.get(&doc_id).and_then(|zone| crate::documents::zone_warning(&out, zone)) } else { None };
+        let zone_lost = self.mark_copy(doc_id, &out);
         let path = out.to_string_lossy().into_owned();
         self.session.mark_signed(doc_id, signed.clone(), Some(path.clone())).map_err(failed)?;
         // Then its postSign scripts; what they change is a change after signing, not saved yet.

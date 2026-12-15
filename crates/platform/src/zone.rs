@@ -43,8 +43,9 @@ pub fn zone_from(source: Option<&Path>) -> Option<Vec<u8>> {
     }
 }
 
-/// Give `target` the zone `zone`, as [`zone_from`] returned it, with [`mark_from`]'s guarantees:
-/// Windows only, best effort, and `NotFound` rather than creating a missing `target`.
+/// Give `target` the zone `zone`, as [`zone_from`] or [`zone_of`] returned it, with
+/// [`mark_from`]'s guarantees: Windows only, best effort, and `NotFound` rather than creating a
+/// missing `target`.
 pub fn mark_with(target: &Path, zone: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -71,9 +72,9 @@ pub fn mark_with(target: &Path, zone: &[u8]) -> std::io::Result<()> {
 /// copies it writes later (Save As, Sign as…) carry it even after the file was moved, deleted or
 /// saved in place meanwhile. `Ok(Some(_))` when the file has a zone; `Ok(None)` when it has none,
 /// a local file whose copies stay local (unlike [`zone_from`], no zone is made up); and an error
-/// when a `Zone.Identifier` stream exists but can't be read, so the caller can say a copy may have
-/// lost its zone rather than take the file for a local one. Give a copy the zone with
-/// [`mark_with`]. `Ok(None)` off Windows.
+/// when a `Zone.Identifier` stream exists but can't be read, so the caller doesn't take the file
+/// for a local one ([`mark_unread`]). Give a copy the zone with [`mark_with`]. `Ok(None)` off
+/// Windows.
 pub fn zone_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     #[cfg(windows)]
     {
@@ -83,6 +84,20 @@ pub fn zone_of(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     {
         let _ = path;
         Ok(None)
+    }
+}
+
+/// Give `copy`, written from a document whose file had a zone that couldn't be read when it opened
+/// ([`zone_of`] failed), a zone all the same: the file's own, read again from `file` (the
+/// document's file) now, in case what held it has let go, or else [`INTERNET_ZONE`], the zone a
+/// file of unknown origin gets (#3990), so the copy is never taken for a local file. `Ok(true)`
+/// when the copy has the file's own zone, `Ok(false)` when it has the Internet zone instead (the
+/// caller says so: the file's zone may have said more, such as where it came from). Fails as
+/// [`mark_with`] does. Nothing is written off Windows.
+pub fn mark_unread(copy: &Path, file: Option<&Path>) -> std::io::Result<bool> {
+    match file.map(zone_of) {
+        Some(Ok(Some(zone))) => mark_with(copy, &zone).map(|()| true),
+        _ => mark_with(copy, INTERNET_ZONE.as_bytes()).map(|()| false),
     }
 }
 
@@ -265,6 +280,29 @@ mod tests {
         assert!(err.to_string().contains("could not be read"), "{err}");
         drop(held);
         assert_eq!(zone_of(&source).unwrap().as_deref(), Some(INTERNET_ZONE.as_bytes()), "once readable, the zone is read");
+    }
+
+    /// A copy of a document whose zone couldn't be read at open gets the file's zone when it reads
+    /// now, and the Internet zone when it still doesn't (or there is no file): never no zone.
+    #[test]
+    fn a_copy_of_a_document_with_an_unread_zone_is_never_left_local() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = Dir::new("unread-copy");
+        let source = dir.0.join("from mail.pdf");
+        std::fs::write(&source, b"%PDF").unwrap();
+        let zone = "[ZoneTransfer]\r\nZoneId=4\r\nHostUrl=https://example.test/x.pdf\r\n";
+        std::fs::write(zone_stream(&source), zone).unwrap();
+        let copy = dir.0.join("copy.pdf");
+        std::fs::write(&copy, b"%PDF").unwrap();
+        assert!(mark_unread(&copy, Some(&source)).unwrap(), "a zone that reads now is the file's own");
+        assert_eq!(read_zone(&copy).as_deref(), Some(zone.as_bytes()));
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(zone_stream(&source)).unwrap();
+        assert!(!mark_unread(&copy, Some(&source)).unwrap(), "a zone still unread is not the file's own");
+        drop(held);
+        assert_eq!(read_zone(&copy).as_deref(), Some(INTERNET_ZONE.as_bytes()), "the copy is marked as from the internet");
+        std::fs::write(zone_stream(&copy), b"").unwrap();
+        assert!(!mark_unread(&copy, None).unwrap());
+        assert_eq!(read_zone(&copy).as_deref(), Some(INTERNET_ZONE.as_bytes()));
     }
 
     #[test]

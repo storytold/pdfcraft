@@ -255,6 +255,12 @@ impl PdfCraftApp {
         let Some(id) = self.views.last().map(|v| v.id) else { return };
         let path = entry.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned());
         self.session.mark_recovered(id, path.clone());
+        // The original's Mark-of-the-Web, as opening that file records it (#7887): a recovered
+        // document is saved with Save As, and that copy carries it. Only read: the sidecar names
+        // the path, so nothing is written through it here (#3923).
+        if let Some(original) = &entry.meta.original {
+            self.record_opened_zone(id, original);
+        }
         if path.is_some() {
             self.recovered_paths.insert(id);
         }

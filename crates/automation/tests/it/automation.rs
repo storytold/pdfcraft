@@ -8176,6 +8176,62 @@ fn link_edit_keeps_a_links_own_zoom_outside_the_range_it_writes() {
     assert_eq!(link(&mut a, 1)["zoom"], json!(6400.0));
 }
 
+/// #7887, Windows: every copy of a whole document that a tool writes carries the zone the
+/// document's file had when it opened, as doc_save's copy does: what doc_reduce and doc_optimize
+/// write after the file was deleted, and a copy of a document that link_open opened.
+#[cfg(windows)]
+#[test]
+fn reduced_optimized_and_linked_copies_keep_the_documents_zone() {
+    use pdfcraft_platform::zone::read_zone;
+    let (_base, root) = sandbox("zone-copies");
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/minutes.pdf\r\n";
+    let mark = |p: &Path| std::fs::write(format!("{}:Zone.Identifier", p.display()), zone).unwrap();
+    // An uncompressed content stream long enough that the reduced copy is smaller (doc_reduce
+    // writes none otherwise).
+    let content = format!("BT /F1 12 Tf 20 250 Td (Minutes) Tj ET\n{}", "q Q\n".repeat(500));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mail = root.join("from mail.pdf");
+    std::fs::write(&mail, &pdf).unwrap();
+    mark(&mail);
+    let mut a = auto(&root);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "from mail.pdf" }))["doc"].as_u64().unwrap();
+    std::fs::remove_file(&mail).unwrap();
+    let reduced = ok(&mut a, "doc_reduce", json!({ "doc": doc, "path": "reduced.pdf" }));
+    assert_eq!(reduced["written"], json!(true), "{reduced}");
+    assert_eq!(read_zone(&root.join("reduced.pdf")).as_deref(), Some(zone.as_bytes()), "the reduced copy: {reduced}");
+    let optimized = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "optimized.pdf" }));
+    assert_eq!(read_zone(&root.join("optimized.pdf")).as_deref(), Some(zone.as_bytes()), "the optimized copy: {optimized}");
+    assert!(reduced.get("warnings").is_none() && optimized.get("warnings").is_none(), "{reduced} {optimized}");
+    // A document a link opens records its zone as doc_open does.
+    std::fs::write(root.join("target.pdf"), fixture(2)).unwrap();
+    mark(&root.join("target.pdf"));
+    std::fs::write(root.join("source.pdf"), remote_link_pdf("target.pdf", None)).unwrap();
+    let source = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
+    let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+    let target = opened["document"]["doc"].as_u64().unwrap();
+    std::fs::remove_file(root.join("target.pdf")).unwrap();
+    let saved = ok(&mut a, "doc_save", json!({ "doc": target, "path": "target copy.pdf" }));
+    assert_eq!(read_zone(&root.join("target copy.pdf")).as_deref(), Some(zone.as_bytes()), "a linked document's copy: {saved}");
+}
+
 /// #4168: a Launch action whose file is a PDF (here with Windows `\` separators, relative to the
 /// source as a remote link is) opens that PDF in PdfCraft through link_open, within the root; one
 /// naming a program is listed but never followed.

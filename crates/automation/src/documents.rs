@@ -216,13 +216,7 @@ impl Automation {
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
-        // The file's Mark-of-the-Web, read while the file is where it opened from: the copies
-        // the document is saved or signed to carry it (#7887).
-        match pdfcraft_platform::zone::zone_of(&path) {
-            Ok(Some(zone)) => self.opened_zones.insert(id, Ok(zone)),
-            Ok(None) => self.opened_zones.remove(&id),
-            Err(e) => self.opened_zones.insert(id, Err(e.to_string())),
-        };
+        self.record_opened_zone(id, &path);
         let errors = self.session.take_js_errors(id);
         let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
         let mut value = summary(doc);
@@ -279,11 +273,11 @@ impl Automation {
         // file had when it opened (`doc_open`), so a file moved, deleted or saved in place since
         // doesn't take it away. Best effort, as for a saved attachment: some volumes (FAT32, exFAT,
         // some shares) keep no zone. The save still stands, and the result says so.
-        let zone = if same_file { None } else { self.opened_zones.get(&id).cloned() };
+        let zone = if same_file { None } else { self.copy_zone(id) };
         let mut zone_lost = None;
         let write = |path: &Path, bytes: &[u8]| -> Result<()> {
             write(path, bytes)?;
-            zone_lost = zone.as_ref().and_then(|zone| zone_warning(path, zone));
+            zone_lost = zone.as_ref().and_then(|zone| zone.mark(path));
             Ok(())
         };
         // Saving to a new file is a full rewrite unless asked otherwise, like Save As.
@@ -617,6 +611,8 @@ impl Automation {
             }
         }
         write_atomic(&path, &bytes)?;
+        // An optimized copy carries the document's Mark-of-the-Web, as a saved copy does (#7887).
+        let zone_lost = self.mark_copy(id, &path);
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }
         }
@@ -680,6 +676,9 @@ impl Automation {
         });
         if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
             o.extend(e.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        if let Some(warning) = zone_lost {
+            out["warnings"] = json!([warning]);
         }
         Ok(out)
     }
@@ -1044,16 +1043,66 @@ impl Automation {
     }
 }
 
-/// Give `copy`, a file just written from a document, the zone the document's file had when it
-/// opened (#7887): `zone` as `doc_open` recorded it, the zone or why it couldn't be read. Best
-/// effort: the warning for the result when the copy may not carry the zone.
-pub(crate) fn zone_warning(copy: &Path, zone: &std::result::Result<Vec<u8>, String>) -> Option<String> {
-    match zone {
-        Ok(zone) => pdfcraft_platform::zone::mark_with(copy, zone).err().map(|e| {
+impl Automation {
+    /// Record the Mark-of-the-Web of document `id`, just opened from its file at `path`, which
+    /// the read root allowed (#7887): read while the file is where it opened from, so the copies
+    /// the document is saved, signed, reduced or optimized to carry it ([`Self::copy_zone`]).
+    pub(crate) fn record_opened_zone(&mut self, id: DocId, path: &Path) {
+        match pdfcraft_platform::zone::zone_of(path) {
+            Ok(Some(zone)) => self.opened_zones.insert(id, Ok(zone)),
+            Ok(None) => self.opened_zones.remove(&id),
+            Err(e) => self.opened_zones.insert(id, Err(e.to_string())),
+        };
+    }
+
+    /// The zone a copy of document `id` (a file other than its own) gets, taken before the copy
+    /// is written: what [`Self::record_opened_zone`] recorded, and, when the zone couldn't be read
+    /// then, the document's file to read it from again, held to the read root as `doc_open` held
+    /// it. `None` for a local document or one opened from no file.
+    pub(crate) fn copy_zone(&self, id: DocId) -> Option<CopyZone> {
+        let zone = self.opened_zones.get(&id)?.clone();
+        let file = zone.is_err().then(|| self.session.get(id).and_then(|d| d.path.clone())).flatten().and_then(|p| self.resolve(&p, false).ok());
+        Some(CopyZone { zone, file })
+    }
+
+    /// Give `path`, just written from document `id` (sign_document, doc_reduce, doc_optimize), the
+    /// document's zone when it is a copy, as doc_save gives one (#7887). Not the document's own
+    /// file, which the atomic writer replaces in place. The warning for the result, if any.
+    pub(crate) fn mark_copy(&self, id: DocId, path: &Path) -> Option<String> {
+        let own = self.session.get(id).and_then(|d| d.path.as_deref()).is_some_and(|p| Path::new(p) == path);
+        if own {
+            return None;
+        }
+        self.copy_zone(id)?.mark(path)
+    }
+}
+
+/// The Mark-of-the-Web a copy of a document gets (#7887), from [`Automation::copy_zone`].
+pub(crate) struct CopyZone {
+    /// The zone the document's file had when it opened, or why a zone it had couldn't be read.
+    zone: std::result::Result<Vec<u8>, String>,
+    /// The document's file, to read an unread zone from again.
+    file: Option<PathBuf>,
+}
+
+impl CopyZone {
+    /// Give `copy`, a file just written from the document, the zone: the one recorded at open;
+    /// else the file's, read again now; else the Internet zone, so the copy is never taken for a
+    /// local file ([`pdfcraft_platform::zone::mark_unread`]). Best effort: the warning for the
+    /// result when the copy may not carry the document's zone.
+    pub(crate) fn mark(&self, copy: &Path) -> Option<String> {
+        let unwritten = |e: std::io::Error| {
             format!(
                 "the copy was saved without the document's internet zone (its Zone.Identifier stream could not be written: {e}), so Windows treats the copy as a local file"
             )
-        }),
-        Err(why) => Some(format!("the copy may have lost the document's internet zone: {why}")),
+        };
+        match &self.zone {
+            Ok(zone) => pdfcraft_platform::zone::mark_with(copy, zone).err().map(unwritten),
+            Err(why) => match pdfcraft_platform::zone::mark_unread(copy, self.file.as_deref()) {
+                Ok(true) => None,
+                Ok(false) => Some(format!("the copy was given the Internet zone, as the document's own zone could not be copied: {why}")),
+                Err(e) => Some(unwritten(e)),
+            },
+        }
     }
 }

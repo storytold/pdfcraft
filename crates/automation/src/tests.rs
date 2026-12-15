@@ -431,8 +431,8 @@ fn invalid_save_bytes_never_reach_publication_or_mark_saved() {
 /// #7887: a copy of a document from the internet, saved under another name with doc_save or
 /// signed to one with sign_document, gets the same zone; a local document's copy gets none. The
 /// zone is read when doc_open opens the file, so a copy made after the file was deleted still
-/// carries it. A save in place replaces the file through craft's atomic writer, which keeps the
-/// zone there (storytold/craft-libs#4854), so that half is tested in craft-atomic.
+/// carries it. A save in place is left to craft's atomic writer, which will keep the zone there
+/// once storytold/craft-libs#4854 lands; that half is tested there, not here.
 #[cfg(windows)]
 #[test]
 fn doc_save_keeps_the_documents_zone() {
@@ -470,17 +470,25 @@ fn doc_save_keeps_the_documents_zone() {
     assert_eq!(read_zone(&root.join("signed.pdf")).as_deref(), Some(zone.as_bytes()), "a signed copy carries the zone: {signed}");
     assert!(signed.get("warnings").is_none(), "{signed}");
     // A zone that exists but can't be read when the file opens (another handle holds it without
-    // sharing) is not taken for a local document: the copy is saved, and the result warns that its
-    // zone may be lost.
+    // sharing) is not taken for a local document. It is read again when the copy is made: once
+    // the handle has gone, the copy gets the file's own zone; while it is still held, the copy
+    // gets the Internet zone and the result says the document's own couldn't be copied.
     {
         use std::os::windows::fs::OpenOptionsExt;
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(0).open(format!("{}:Zone.Identifier", mail.display())).unwrap();
         std::fs::write(&mail, numbered_pages(2)).unwrap();
         std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(format!("{}:Zone.Identifier", mail.display())).unwrap();
+        let held = hold();
         let id = json(&mut a, "doc_open", json!({"path": "from mail.pdf"}))["doc"].as_u64().unwrap();
         drop(held);
+        let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "read later.pdf"}));
+        assert_eq!(read_zone(&root.join("read later.pdf")).as_deref(), Some(zone.as_bytes()), "the zone is read again for the copy: {saved}");
+        assert!(saved.get("warnings").is_none(), "{saved}");
+        let held = hold();
+        let id = json(&mut a, "doc_open", json!({"path": "from mail.pdf"}))["doc"].as_u64().unwrap();
         let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "unread zone.pdf"}));
-        assert!(root.join("unread zone.pdf").exists(), "the copy is saved");
+        drop(held);
+        assert_eq!(read_zone(&root.join("unread zone.pdf")).as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "{saved}");
         assert!(saved["warnings"].to_string().contains("could not be read"), "{saved}");
     }
     let local = root.join("local.pdf");

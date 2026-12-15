@@ -1096,6 +1096,37 @@ fn a_saved_attachment_carries_the_documents_zone() {
     }
 }
 
+/// Windows: what is taken out of a document carries the zone its file had when it opened (#7887),
+/// not what is at its path later: a document whose file was deleted since (or saved in place, or
+/// moved) still passes on its own zone, here a Restricted one that says where it came from, to a
+/// saved attachment and to an attachment's tab.
+#[cfg(windows)]
+#[test]
+fn an_attachment_carries_the_zone_its_document_had_when_it_opened() {
+    let dir = AttachmentDir::new();
+    let outer = attachment_pdf("inner.pdf", &fixture(1));
+    let mail = dir.0.join("restricted.pdf");
+    std::fs::write(&mail, &outer).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=4\r\nHostUrl=https://mail.example/restricted.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "restricted.pdf", Some(mail.to_string_lossy().into_owned()), outer).unwrap();
+    h.steps(2);
+    let parent = h.state().views.last().unwrap().id;
+    std::fs::remove_file(&mail).unwrap();
+    let saved = dir.0.join("saved.pdf");
+    h.state_mut().attachment_action(&ctx, parent, 0, false);
+    h.answer(Picked::Paths(vec![saved.clone()]));
+    assert_eq!(zone_of(&saved).as_deref(), Some(zone.as_bytes()), "the saved attachment");
+    h.state_mut().attachment_action(&ctx, parent, 0, true);
+    h.steps(2);
+    let inner = h.state().views.last().unwrap().id;
+    assert_ne!(inner, parent, "the attachment opens as a tab of its own");
+    assert_eq!(h.state().attachment_zone(inner), Some(zone.as_bytes()), "the attachment's tab");
+}
+
 /// Windows: a PDF attachment opened in a tab, by the reader or as the document a portfolio
 /// presents first, keeps the Mark-of-the-Web of the document it came from, so what Split, Extract
 /// and Save As write from that tab carries it, or the Internet zone when the document has none
