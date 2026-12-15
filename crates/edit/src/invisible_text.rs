@@ -124,7 +124,7 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
     // a state: nothing from there on is changed.
     let upto = first_op_after_damage(&streams, &pieces, &ops);
     let xobjects = page_resource(doc, &p.dict, b"XObject");
-    let scope = Scope { xobjects: &xobjects, outer: None };
+    let scope = Scope { owner: None, xobjects: &xobjects, outer: None };
     let properties = page_resource(doc, &p.dict, b"Properties");
     // The marked content open now: whether each carries `/ActualText`, and how many do.
     let mut spans: Vec<bool> = Vec::new();
@@ -181,7 +181,7 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
             }
             b"Do" => {
                 if let Some(name) = op.last_name() {
-                    let form = forms.text_of(&scope, name, modes.mode, 0);
+                    let (form, _) = forms.text_of(&scope, name, modes.mode, 0);
                     if !damaged && !named && text.is_none() && form.only_invisible_text {
                         edits.push((op.span.clone(), Vec::new()));
                         removed.forms += 1;
@@ -312,15 +312,41 @@ fn opens_actual_text(doc: &Document, op: &Op, properties: &Dict) -> bool {
 /// The XObject names a form looks up, innermost first: its own `/XObject` resources, then those
 /// of what draws it, out to the page's. A renderer falls back the same way, name by name.
 struct Scope<'a> {
+    /// The form whose resources these are; `None` for the page's.
+    owner: Option<ObjRef>,
     xobjects: &'a Dict,
     outer: Option<&'a Scope<'a>>,
 }
 
 impl Scope<'_> {
-    fn get(&self, name: &[u8]) -> Option<&Object> {
-        self.xobjects.get(name).or_else(|| self.outer.and_then(|o| o.get(name)))
+    /// The XObject `name` and how many scopes out it was found (0: the innermost).
+    fn find(&self, name: &[u8]) -> Option<(&Object, usize)> {
+        match self.xobjects.get(name) {
+            Some(entry) => Some((entry, 0)),
+            None => self.outer.and_then(|o| o.find(name)).map(|(entry, out)| (entry, out + 1)),
+        }
+    }
+
+    /// Whose the first `n` scopes are, innermost first (all of them, if there are fewer), `None`
+    /// standing for the page. Nothing if one is a form without an object number: it can't be
+    /// told from another.
+    fn owners(&self, n: usize) -> Option<Vec<Option<ObjRef>>> {
+        let mut owners = Vec::new();
+        let mut next = Some(self);
+        while let Some(scope) = next.filter(|_| owners.len() < n) {
+            if scope.owner.is_none() && scope.outer.is_some() {
+                return None;
+            }
+            owners.push(scope.owner);
+            next = scope.outer;
+        }
+        Some(owners)
     }
 }
+
+/// How many of the scopes a name was looked up in, innermost first, an answer depends on. A name
+/// found in none of them depends on all: an outer one could have it.
+const ALL_SCOPES: usize = usize::MAX;
 
 /// What a form drawn in some text rendering mode draws, as far as invisible text goes.
 #[derive(Clone, Copy)]
@@ -337,41 +363,52 @@ const NO_TEXT: FormText = FormText { invisible: 0, only_invisible_text: false };
 /// What a form that can't be read counts as: some invisible text that has to stay.
 const UNREAD: FormText = FormText { invisible: 1, only_invisible_text: false };
 
-/// The forms one page draws, each read once per text rendering mode however often it is drawn,
-/// against one decode allowance.
+/// The forms one page draws, against one decode allowance. A form is read once per text rendering
+/// mode however often it is drawn, and again only where what it draws can differ: drawn by other
+/// forms whose resources its names reach.
 struct Forms<'d> {
     doc: &'d Document,
     budget: DecodeBudget,
-    read: HashMap<(ObjRef, i64), FormText>,
+    /// What a form drew in a text rendering mode, by whose the scopes were that it depended on.
+    read: HashMap<(ObjRef, i64, Vec<Option<ObjRef>>), FormText>,
+    /// How many scopes a form's readings in a mode depended on, each count once.
+    depends: HashMap<(ObjRef, i64), Vec<usize>>,
     visits: usize,
 }
 
 impl<'d> Forms<'d> {
     fn new(doc: &'d Document) -> Self {
-        Self { doc, budget: DecodeBudget::page(), read: HashMap::new(), visits: 0 }
+        Self { doc, budget: DecodeBudget::page(), read: HashMap::new(), depends: HashMap::new(), visits: 0 }
     }
 
     /// What the XObject `name` (looked up in `scope`) draws in text rendering mode `mode` (a form
-    /// starts from the state it is drawn in), `depth` forms deep. Past [`MAX_DEPTH`] or
-    /// [`MAX_VISITS`], or a form that does not decode, counts as [`UNREAD`].
-    fn text_of(&mut self, scope: &Scope<'_>, name: &[u8], mode: i64, depth: usize) -> FormText {
+    /// starts from the state it is drawn in), `depth` forms deep, and how many of `scope`'s scopes
+    /// that depends on ([`ALL_SCOPES`]). Past [`MAX_DEPTH`] or [`MAX_VISITS`], or a form that
+    /// does not decode, counts as [`UNREAD`].
+    fn text_of(&mut self, scope: &Scope<'_>, name: &[u8], mode: i64, depth: usize) -> (FormText, usize) {
         let doc = self.doc;
-        let Some(entry) = scope.get(name) else { return NO_TEXT };
+        let Some((entry, out)) = scope.find(name) else { return (NO_TEXT, ALL_SCOPES) };
+        // The scopes out to the one that has the name.
+        let reach = out + 1;
         let key = match entry {
             Object::Ref(r) => Some((*r, mode)),
             _ => None,
         };
-        if let Some(known) = key.and_then(|k| self.read.get(&k)) {
-            return *known;
+        let known = key.and_then(|(r, mode)| {
+            let counts = self.depends.get(&(r, mode))?;
+            counts.iter().find_map(|&depends| self.read.get(&(r, mode, scope.owners(depends)?)).map(|&found| (found, depends)))
+        });
+        if let Some((found, depends)) = known {
+            return (found, reach.max(depends));
         }
         let resolved = doc.resolve(entry);
-        let Object::Stream(stream) = &*resolved else { return NO_TEXT };
+        let Object::Stream(stream) = &*resolved else { return (NO_TEXT, reach) };
         if stream.dict.get(b"Subtype").and_then(Object::as_name) != Some(&b"Form"[..]) {
-            return NO_TEXT;
+            return (NO_TEXT, reach);
         }
         self.visits += 1;
-        let found = if depth >= MAX_DEPTH || self.visits > MAX_VISITS {
-            UNREAD
+        let (found, inner_reach) = if depth >= MAX_DEPTH || self.visits > MAX_VISITS {
+            (UNREAD, 0)
         } else {
             match self.budget.decode(stream) {
                 Ok(data) => {
@@ -379,22 +416,30 @@ impl<'d> Forms<'d> {
                     let resources = stream.dict.get(b"Resources").map(|r| doc.resolve(r));
                     let own = resources.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"XObject")).map(|x| doc.resolve(x));
                     let empty = Dict::new();
-                    let inner = Scope { xobjects: own.as_deref().and_then(Object::as_dict).unwrap_or(&empty), outer: Some(scope) };
+                    let xobjects = own.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
+                    let inner = Scope { owner: key.map(|(r, _)| r), xobjects, outer: Some(scope) };
                     self.read_form(&inner, &data, mode, depth)
                 }
-                Err(_) => UNREAD,
+                Err(_) => (UNREAD, 0),
             }
         };
-        if let Some(k) = key {
-            self.read.insert(k, found);
+        // The form's own scope comes first in `inner_reach`; the rest are `scope`'s. What the form
+        // drew holds wherever those scopes are the same.
+        let depends = inner_reach.saturating_sub(1);
+        if let (Some((r, mode)), Some(owners)) = (key, scope.owners(depends)) {
+            let counts = self.depends.entry((r, mode)).or_default();
+            if !counts.contains(&depends) {
+                counts.push(depends);
+            }
+            self.read.insert((r, mode, owners), found);
         }
-        found
+        (found, reach.max(depends))
     }
 
     /// [`Self::text_of`] for a form's content `data`, its names looked up in `scope`.
-    fn read_form(&mut self, scope: &Scope<'_>, data: &[u8], mode: i64, depth: usize) -> FormText {
+    fn read_form(&mut self, scope: &Scope<'_>, data: &[u8], mode: i64, depth: usize) -> (FormText, usize) {
         let mut modes = Modes::new(mode);
-        let (mut shows, mut invisible, mut paints_else) = (0usize, 0usize, false);
+        let (mut shows, mut invisible, mut paints_else, mut reach) = (0usize, 0usize, false, 0usize);
         for op in parse(data).ops {
             if is_show(&op) {
                 shows += 1;
@@ -404,14 +449,16 @@ impl<'d> Forms<'d> {
             } else if op.is("Do") {
                 paints_else = true;
                 if let Some(nested) = op.last_name() {
-                    invisible = invisible.saturating_add(self.text_of(scope, nested, modes.mode, depth + 1).invisible);
+                    let (drawn, needs) = self.text_of(scope, nested, modes.mode, depth + 1);
+                    invisible = invisible.saturating_add(drawn.invisible);
+                    reach = reach.max(needs);
                 }
             } else if paints(&op) {
                 paints_else = true;
             }
             modes.step(&op);
         }
-        FormText { invisible, only_invisible_text: !paints_else && shows > 0 && invisible == shows }
+        (FormText { invisible, only_invisible_text: !paints_else && shows > 0 && invisible == shows }, reach)
     }
 }
 

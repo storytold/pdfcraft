@@ -857,7 +857,10 @@ impl OcrSteps {
                 .unwrap_or_default();
             (all, has_own_text(r, page))
         };
-        if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && own {
+        // Edit's own reading asks about another program's earlier recognition even with Force OCR,
+        // which it takes over from the Recognize Text dialog: reading the page would add a second
+        // layer beside the first.
+        if settings.skip_text_pages && !existing.is_empty() && own {
             if self.job.offer_replacing
                 && !settings.replace_invisible_text
                 && has_own_visible_text(r, page) == Ok(false)
@@ -868,7 +871,9 @@ impl OcrSteps {
             {
                 return Err(skip(ONLY_AN_EARLIER_RECOGNITION));
             }
-            return Err(skip("the page already contains text"));
+            if !settings.force_ocr {
+                return Err(skip("the page already contains text"));
+            }
         }
         // A page whose earlier recognition can't come off whole is not read: the new words would
         // sit beside what stays of it.
@@ -2034,8 +2039,9 @@ mod tests {
     }
 
     /// Edit's own reading (a job offering to replace) passes over a page whose only text is
-    /// another program's earlier recognition with its own reason, so Edit can ask first. Not this
-    /// app's own layer, and not without the offer: those pages are skipped for their text.
+    /// another program's earlier recognition with its own reason, so Edit can ask first, also with
+    /// Force OCR (Edit takes it over from the Recognize Text dialog). Not this app's own layer, and
+    /// not without the offer: those pages are skipped for their text.
     #[test]
     fn edit_s_own_reading_tells_another_program_s_earlier_recognition() {
         let (r, fake) = fake_recognizers();
@@ -2043,12 +2049,15 @@ mod tests {
         let foreign = s.open("foreign.pdf", None, pdf_of_pages(&["BT /F1 12 Tf 3 Tr 20 100 Td (earlier) Tj ET"], ""), None).unwrap();
         let (own, own_id) = scan_with_an_earlier_layer();
         let edit_s = OcrSettings { skip_text_pages: true, native_text_only: true, ..Default::default() };
-        let offered = |s: &Session, id: DocId, offer: bool| {
-            let mut job = s.ocr_job(id, &[], edit_s.clone()).unwrap();
+        let offered_with = |s: &Session, id: DocId, offer: bool, settings: &OcrSettings| {
+            let mut job = s.ocr_job(id, &[], settings.clone()).unwrap();
             job.offer_replacing = offer;
             job.run(&r, |_, _| true)
         };
+        let offered = |s: &Session, id: DocId, offer: bool| offered_with(s, id, offer, &edit_s);
         assert_eq!(why_skipped(&offered(&s, foreign, true)), Some(ONLY_AN_EARLIER_RECOGNITION));
+        let forced = OcrSettings { force_ocr: true, ..edit_s.clone() };
+        assert_eq!(why_skipped(&offered_with(&s, foreign, true, &forced)), Some(ONLY_AN_EARLIER_RECOGNITION), "with Force OCR");
         assert_eq!(why_skipped(&offered(&s, foreign, false)), Some("the page already contains text"));
         assert_eq!(why_skipped(&offered(&own, own_id, true)), Some("the page already contains text"), "this app's own layer");
         assert_eq!(fake.calls(), 0, "nothing was read");

@@ -10,6 +10,15 @@ use super::*;
 /// starts with `Bare`: it has resources of its own without `/XObject`, so it looks names up
 /// where it is drawn.
 fn page(content: &str, forms: &[(&str, &str)]) -> Document {
+    page_with(content, &forms.iter().map(|&(name, data)| (name, data, None)).collect::<Vec<_>>())
+}
+
+/// A form for [`page_with`]: its name, its content and, if given, its own `/XObject` resources
+/// (each a name and the form, or `Im1`, it names).
+type Form<'a> = (&'a str, &'a str, Option<&'a [(&'a str, &'a str)]>);
+
+/// [`page`], with forms that can have `/XObject` resources of their own instead.
+fn page_with(content: &str, forms: &[Form<'_>]) -> Document {
     let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len());
     let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
@@ -20,10 +29,17 @@ fn page(content: &str, forms: &[(&str, &str)]) -> Document {
         stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "0"),
     ];
     let first = objs.len() + 1;
-    let names: String = forms.iter().enumerate().map(|(k, (name, _))| format!(" /{name} {} 0 R", first + k)).collect();
+    let names: String = forms.iter().enumerate().map(|(k, (name, ..))| format!(" /{name} {} 0 R", first + k)).collect();
     let xobjects = format!("/XObject << /Im1 6 0 R{names} >>");
-    for (name, data) in forms {
-        let own = if name.starts_with("Bare") { "" } else { xobjects.as_str() };
+    let number = |target: &str| forms.iter().position(|(name, ..)| *name == target).map_or(6, |k| first + k);
+    for (name, data, given) in forms {
+        let own = match given {
+            Some(entries) => {
+                format!("/XObject <<{} >>", entries.iter().map(|(key, target)| format!(" /{key} {} 0 R", number(target))).collect::<String>())
+            }
+            None if name.starts_with("Bare") => String::new(),
+            None => xobjects.clone(),
+        };
         objs.push(stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> {own} >>"), data));
     }
     let properties = "/Properties << /Named << /ActualText (old words) >> >>";
@@ -147,6 +163,35 @@ fn a_form_named_in_the_resources_of_what_draws_it_counts() {
     assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
     assert!(remove_invisible_text(&mut doc, 0).is_err());
     assert!(content(&doc).contains("(first)"), "nothing changed");
+}
+
+/// What a form without `/XObject` resources of its own draws depends on where it is drawn. Drawn
+/// by one form whose `/Leaf` is an image and by another whose `/Leaf` is a form of invisible
+/// text, the second drawing's invisible text counts, whichever comes first.
+#[test]
+fn a_form_that_looks_names_up_where_it_is_drawn_counts_for_each_drawing() {
+    let by_image: &[(&str, &str)] = &[("BareShared", "BareShared"), ("Leaf", "Im1")];
+    let by_layer: &[(&str, &str)] = &[("BareShared", "BareShared"), ("Leaf", "Layer")];
+    let forms = [
+        ("ByImage", "/BareShared Do", Some(by_image)),
+        ("ByLayer", "/BareShared Do", Some(by_layer)),
+        ("BareShared", "/Leaf Do", None),
+        ("Layer", "BT /F1 9 Tf 3 Tr 10 600 Td (rest) Tj ET", None),
+    ];
+    for order in ["/ByImage Do /ByLayer Do", "/ByLayer Do /ByImage Do"] {
+        let doc = page_with(&format!("BT /F1 9 Tf 3 Tr 10 700 Td (first) Tj ET {order}"), &forms);
+        assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays, "{order}");
+    }
+}
+
+/// A form drawn many times from the same place is read once, though its names reach the page's
+/// resources: each reading counts against the limit on forms read for a page, past which the page
+/// would be refused.
+#[test]
+fn a_form_drawn_again_and_again_from_one_place_is_read_once() {
+    let stamps = "/BareStamp Do ".repeat(600);
+    let doc = page(&format!("BT /F1 9 Tf 3 Tr 10 700 Td (first) Tj ET {stamps}"), &[("BareStamp", "q /Im1 Do Q")]);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::Removable);
 }
 
 /// Invisible text in a content stream damaged partway can't be taken off: the stream would be
