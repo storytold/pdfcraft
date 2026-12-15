@@ -6,7 +6,7 @@ use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{CommandSearch, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _, TooltipSpec};
 use craft::ui::layout_components::Row;
 use craft::ui::menu::HelpEntry;
 use craft::ui::patterns::panels::CommandPalette;
@@ -58,6 +58,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let document_buttons = ui.available_width() >= 200.0;
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
+        // Greyed out while there is nothing to save (#5307); ⌘S still saves.
+        let may_save = app.active.is_none_or(|i| app.save_has_work(i));
         let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
@@ -72,7 +74,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 // Production puts the search first and the document buttons at the right edge.
                 if document_buttons {
                     IconButton::command(IconId::new("info"), "file.properties").show(ui);
-                    IconButton::command(IconId::new("save"), "file.save").show(ui);
+                    let mut save = IconButton::command(IconId::new("save"), "file.save").enabled(may_save);
+                    if !may_save {
+                        save = save.tooltip(TooltipSpec::new(tl!("Save")).disabled_text(tl!("No changes to save")));
+                    }
+                    save.show(ui);
                     IconButton::command(IconId::new("printer"), "print.dialog").show(ui);
                 }
             })
