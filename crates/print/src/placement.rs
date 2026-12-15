@@ -149,6 +149,10 @@ pub fn cropped(placed: &Placement, size: (f64, f64)) -> Cropped {
         lo = (lo.0.min(x), lo.1.min(y));
         hi = (hi.0.max(x), hi.1.max(y));
     }
-    let past = |v: f64| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    // Geometry that overflowed to infinity or NaN can't be placed on any paper: it doesn't fit.
+    if corners.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Cropped { left: f64::INFINITY, right: f64::INFINITY, top: f64::INFINITY, bottom: f64::INFINITY };
+    }
+    let past = |v: f64| v.max(0.0);
     Cropped { left: past(-lo.0), right: past(hi.0 - size.0), top: past(hi.1 - size.1), bottom: past(-lo.1) }
 }

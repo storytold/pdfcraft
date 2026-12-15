@@ -69,3 +69,12 @@ fn a_renumbered_page_keeps_its_move() {
     assert!(!p.is_moved(5));
     assert!(impose(&fixture(1), &actual(vec![0], moved(0, -40.0, 30.0))).is_ok());
 }
+
+/// A custom scale too big to place the page overflows to infinity: it is cut off, not a fit.
+#[test]
+fn a_page_scaled_past_any_paper_does_not_fit() {
+    let huge = Settings { paper: (612.0, 792.0), positions: moved(0, 1.0, 0.0), ..settings(vec![0], Layout::Size(SizeMode::Custom(1e308))) };
+    let sheets = layout(&[(612.0, 792.0)], &huge).unwrap();
+    let c = cropped(&sheets[0].placed[0], sheets[0].size);
+    assert!(!c.fits(), "{c:?}");
+}
