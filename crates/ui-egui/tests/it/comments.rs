@@ -1727,6 +1727,79 @@ fn no_thickness_in_text_box_properties_takes_the_circle_away() {
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Rectangle, "the default for new text boxes");
 }
 
+/// A polygon without a fill: choosing a fill colour in Properties enables Fill opacity in the same dialog, and one OK
+/// applies both, without first applying the colour and opening Properties again (#9480).
+#[test]
+fn a_fill_chosen_in_properties_takes_its_opacity_in_the_same_dialog() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(|_| {});
+    let shape = pdfcraft_engine::Shape::Polygon { vertices: vec![[60.0, 60.0], [200.0, 60.0], [130.0, 160.0]], cloud: false };
+    let style = pdfcraft_engine::Style::default_for(&shape);
+    assert_eq!(style.fill, None, "the polygon starts without a fill");
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: String::new(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    let fill_opacity_off = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Slider, "Fill opacity").accesskit_node().is_disabled();
+    assert!(fill_opacity_off(&h), "no fill, nothing for its opacity to set");
+    set_prop(&mut h, PROP_FILL, FieldValue::Color([0.0, 0.6, 0.2]));
+    assert!(!fill_opacity_off(&h), "the fill just chosen can take an opacity");
+    set_prop(&mut h, "fill_opacity", FieldValue::Number(40.0));
+    accept_props(&mut h);
+    let s = h.state();
+    let p = s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap();
+    assert!(p.fill.is_some(), "the fill is on");
+    assert_eq!((p.opacity, p.fill_opacity), (1.0, Some(0.4)), "the line stays opaque, the fill takes 40 %");
+}
+
+/// A text box without a border or a fill: a Thickness set in Properties enables Border opacity in the same
+/// dialog, and one OK applies both.
+#[test]
+fn a_border_set_in_properties_takes_its_opacity_in_the_same_dialog() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let mut h = harness(|_| {});
+    let shape = pdfcraft_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
+    let mut style = pdfcraft_engine::Style::default_for(&shape);
+    style.width = 0.0;
+    style.fill = None;
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: "Pos. 3".into(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    let border_opacity_off =
+        |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Slider, "Border opacity").accesskit_node().is_disabled();
+    assert!(border_opacity_off(&h), "no border, nothing for its opacity to set");
+    set_prop(&mut h, "width", FieldValue::Number(2.0));
+    assert!(!border_opacity_off(&h), "the border just set can take an opacity");
+    set_prop(&mut h, "opacity", FieldValue::Number(50.0));
+    accept_props(&mut h);
+    let s = h.state();
+    let p = s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap();
+    assert_eq!((p.width, p.opacity), (Some(2.0), 0.5), "the border is on and takes 50 %");
+}
+
 /// A filled rectangle's line and fill, and a text box's text, border and fill, each take an
 /// opacity of their own in Properties; Make Properties Default carries them into the tool, so
 /// the next rectangle is drawn with a see-through fill and an opaque line.
@@ -1825,6 +1898,30 @@ const REVIEW_FIXTURE: &[u8] = b"%PDF-1.7
 15 0 obj << /Type /Annot /Subtype /Text /Rect [20 100 40 120] /NM (late-reply) /IRT 8 0 R /T (Reader) /Contents (Late thread reply) >> endobj
 trailer << /Root 1 0 R >>
 %%EOF";
+
+#[test]
+fn comments_header_keeps_replies_visible_and_searches_from_its_first_action() {
+    let mut h = harness_with_bytes(REVIEW_FIXTURE.to_vec(), |app| {
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+    });
+    let reply = h.get_by_label("3 replies").rect();
+    assert!(reply.bottom() <= field(&h, "Add a comment").rect().top(), "the composer leaves the reply count visible");
+    let actions = ["Search comments", "Filter comments", "More options", "Close Comments"].map(|name| h.get_by_label(name).rect());
+    assert!(actions.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "the four actions are ordered without overlap: {actions:?}");
+    let role = h.get_by_label("Search comments").accesskit_node().role();
+    h.get_by_label("Search comments").click();
+    h.run_steps(3);
+    field(&h, "Search comments").click();
+    h.run_steps(2);
+    field(&h, "Search comments").type_text("needle");
+    h.run_steps(3);
+    h.get_by_label_contains("First root");
+    assert!(h.query_all_by_label_contains("Duplicate root").next().is_none());
+    h.get_by_role_and_label(role, "Search comments").click();
+    h.run_steps(3);
+    h.get_by_label_contains("Duplicate root");
+    assert!(h.query_all_by_role_and_label(Role::TextInput, "Search comments").next().is_none());
+}
 
 #[test]
 fn the_panel_preserves_threads_source_order_and_unfiltered_page_counts() {

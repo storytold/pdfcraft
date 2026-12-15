@@ -113,6 +113,31 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
+/// the page's edges there instead of infinities (which JSON writes as `null`).
+#[test]
+fn a_cover_with_infinite_edges_reports_the_page_edges() {
+    let content = b"BT /F1 24 Tf 72 700 Td (SECRET) Tj ET\n0 g\nq 1e300 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.covered_text, "SECRET");
+    assert!(f.rect.iter().all(|v| v.is_finite()), "every edge is a number: {:?}", f.rect);
+    assert_eq!((f.rect[0], f.rect[2]), (0.0, 612.0), "the infinite x edges are the page's");
+    assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
+}
+
+/// A cover with one infinite edge and its finite edge off the page keeps an ordered box.
+#[test]
+fn a_reported_rect_stays_ordered_when_the_finite_edge_is_off_the_page() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let inf = f64::INFINITY;
+    assert_eq!(crate::reported([-inf, 690.0, -100.0, 720.0], crop), [-100.0, 690.0, -100.0, 720.0]);
+    assert_eq!(crate::reported([700.0, 690.0, inf, 720.0], crop), [700.0, 690.0, 700.0, 720.0]);
+    assert_eq!(crate::reported([-inf, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([-inf, -inf, inf, inf], crop), crop);
+}
+
 #[test]
 fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     // A no-op `cm` inside the path must not drop the pending rectangle (#1333).
@@ -125,6 +150,150 @@ fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
         assert_eq!(findings[0].rect, [100.0, 688.0, 320.0, 720.0]);
         assert_eq!(findings[0].covered_text, "SECRET DATA 123");
     }
+}
+
+/// #9421: a subpath the audit cannot read as a rectangle still paints. Here a polygon with an
+/// extra corner on its bottom edge, or a curved shape, lies over the text, and two rectangles
+/// would cut a hole over it on their own. The text is painted over an odd number of times
+/// (even-odd), or with a winding of one (nonzero), so it is hidden and must be found.
+#[test]
+fn a_hole_painted_over_by_a_subpath_that_is_no_rectangle_still_hides_the_text() {
+    let text = "BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n";
+    let polygon = "100 688 m 210 688 l 320 688 l 320 720 l 100 720 l h\n";
+    let curve = "100 688 m 320 688 l 320 720 l 100 720 l 100 700 100 690 100 688 c h\n";
+    for (shape, rects, fill) in [
+        (polygon, "90 680 240 50 re 100 688 220 32 re", "f*"),
+        (polygon, "90 680 240 50 re 320 688 -220 32 re", "f"),
+        (curve, "90 680 240 50 re 100 688 220 32 re", "f*"),
+    ] {
+        // The shape first or last in the path: a fill paints it either way.
+        for content in [format!("{text}{shape}{rects} {fill}\n"), format!("{text}{rects}\n{shape}{fill}\n")] {
+            let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+            // Both rectangles now count as painted, and each lies over the text.
+            assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+        }
+    }
+    // Three rectangles of different heights side by side cover a word together, though each
+    // covers a third of it: a triangle elsewhere in the fill must not keep them apart.
+    let side_by_side = "100 688 34 32 re 134 686 34 36 re 168 690 34 30 re";
+    for shape in ["", "400 400 m 450 400 l 425 450 l h\n"] {
+        let content = format!("{text}{side_by_side}\n{shape}f*\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    }
+    // A big cover with a small box jutting out of its side: their union is cut into bands, each
+    // too thin for the words the big one covers whole. Each rectangle still counts by itself.
+    let content = format!("{text}100 688 220 32 re 90 700 20 10 re\n400 400 m 450 400 l 425 450 l h\nf\n");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert!(findings.iter().any(|f| f.covered_text.contains("SECRET")), "{content}: {findings:?}");
+    // Corners on one line enclose nothing, so they leave the hole as it is (mtlcl410's PDFBOX-770
+    // page): a line drawn out and back, or three corners in a row.
+    for flat in ["400 400 m 450 400 l 425 400 l h\n", "400 400 m 450 450 l 500 500 l h\n"] {
+        let content = format!("{text}90 680 240 50 re 100 688 220 32 re\n{flat}f*\n");
+        assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty(), "{content}");
+    }
+    // The same rectangles alone still leave the text in their hole.
+    let content = format!("{text}90 680 240 50 re 100 688 220 32 re f*\n");
+    assert!(audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run").is_empty());
+}
+
+/// A polygon encloses an area unless every corner is on one line, whatever its signed area: the
+/// two lobes of a figure eight cancel in a shoelace sum, yet both are painted (#9421).
+#[test]
+fn a_polygon_encloses_an_area_unless_its_corners_are_on_one_line() {
+    use crate::cover::encloses_area;
+    assert!(encloses_area(&[[400.0, 400.0], [450.0, 450.0], [450.0, 400.0], [400.0, 450.0]]), "figure eight");
+    assert!(encloses_area(&[[0.0, 0.0], [10.0, 0.0], [5.0, 3.0]]), "triangle");
+    assert!(!encloses_area(&[[400.0, 400.0], [450.0, 400.0], [425.0, 400.0]]), "out and back");
+    assert!(!encloses_area(&[[400.0, 400.0], [450.0, 450.0], [500.0, 500.0]]), "three in a row");
+    assert!(!encloses_area(&[[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]), "one point");
+    assert!(!encloses_area(&[[0.0, 0.0], [5.0, 5.0]]), "one segment");
+}
+
+/// #9418: a cover drawn as many thin strips side by side in one fill hides the words as one
+/// box does, however many strips there are. Each strip alone covers too little of a word.
+#[test]
+fn a_cover_of_a_hundred_thin_strips_is_found() {
+    let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n".to_vec();
+    for i in 0..100 {
+        content.extend_from_slice(format!("{} 688 2.25 32 re\n", 100.0 + 2.25 * f64::from(i)).as_bytes());
+    }
+    content.extend_from_slice(b"f\n");
+    let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"), "covered_text was {:?}", findings[0].covered_text);
+}
+
+/// #9418's own widths: a strip's right edge is `x + w` in floating point, the next one's left edge
+/// is parsed from the file, and for most decimal widths the two differ by rounding noise.
+#[test]
+fn strips_with_inexact_decimal_widths_are_found_and_joined() {
+    // Strip counts below and above the pair-by-pair limit, each long enough to cover the words.
+    for (width, counts) in
+        [(2.2, [30, 60, 100, 300]), (2.3, [30, 60, 100, 300]), (3.7, [30, 60, 100, 300]), (1.1, [60, 100, 300, 600]), (0.6, [100, 300, 600, 900])]
+    {
+        for count in counts {
+            let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n".to_vec();
+            for i in 0..count {
+                content.extend_from_slice(format!("{} 688 {width} 32 re\n", 100.0 + width * f64::from(i)).as_bytes());
+            }
+            content.extend_from_slice(b"f\n");
+            let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+            assert_eq!(findings.len(), 1, "{count} strips of {width}: {findings:?}");
+            assert!(findings[0].covered_text.contains("SECRET"), "{count} strips of {width}: {:?}", findings[0].covered_text);
+        }
+    }
+}
+
+/// A staircase built against the sweep joins two pieces per round (one along x, one along y). The
+/// sweep gives up once a round joins only a small share of the fill, so a page cannot make the
+/// audit sort a large fill over and over: the staircase is left partly unjoined.
+#[test]
+fn a_staircase_does_not_keep_the_sweep_going() {
+    let pieces: Vec<[f64; 4]> = (1..=40)
+        .flat_map(|s| [[s as f64, 0.0, s as f64 + 1.0, s as f64], [0.0, s as f64, s as f64 + 1.0, s as f64 + 1.0]])
+        .chain([[0.0, 0.0, 1.0, 1.0]])
+        .collect();
+    let count = pieces.len();
+    let kept = crate::cover::join_touching(pieces);
+    assert!(kept.len() < count, "the first round still joins");
+    assert!(kept.len() > 1, "{} rectangles left", kept.len());
+}
+
+/// The join is a sweep, not a pass over every pair: tens of thousands of strips in a row join at
+/// once, and so do rows of strips stacked into one block.
+#[test]
+fn touching_rectangles_join_in_rows_and_then_columns() {
+    let row = |y: f64, n: usize| (0..n).map(move |i| [i as f64, y, i as f64 + 1.0, y + 1.0]);
+    let started = std::time::Instant::now();
+    assert_eq!(crate::cover::join_touching(row(0.0, 60_000).collect()), [[0.0, 0.0, 60_000.0, 1.0]]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "a sweep, not every pair");
+    // Ten rows of ten unit squares: rows first, then the rows of equal width into one block.
+    let block: Vec<_> = (0..10).flat_map(|y| row(f64::from(y), 10)).collect();
+    assert_eq!(crate::cover::join_touching(block), [[0.0, 0.0, 10.0, 10.0]]);
+    // Thirteen pieces of a 6 x 6 square join into it pair by pair; sweeping rows and columns
+    // alone would leave six pieces here, so a fill this small is joined pair by pair as before.
+    let pieces = [
+        [3, 5, 4, 6],
+        [0, 0, 2, 4],
+        [2, 0, 3, 6],
+        [0, 4, 1, 6],
+        [4, 4, 5, 5],
+        [5, 1, 6, 6],
+        [5, 0, 6, 1],
+        [4, 0, 5, 1],
+        [1, 4, 2, 6],
+        [4, 1, 5, 3],
+        [3, 0, 4, 5],
+        [4, 3, 5, 4],
+        [4, 5, 5, 6],
+    ];
+    let pieces = pieces.iter().map(|r| r.map(f64::from)).collect();
+    assert_eq!(crate::cover::join_touching(pieces), [[0.0, 0.0, 6.0, 6.0]]);
+    // Overlapping and touching join; a gap, or a different height, does not.
+    let mut kept = crate::cover::join_touching(vec![[0.0, 0.0, 2.0, 1.0], [1.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
+    kept.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+    assert_eq!(kept, [[0.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
 }
 
 #[test]
@@ -1186,6 +1355,21 @@ fn grid_work_past_the_page_bound_is_refused() {
     let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], -1)];
     let result = crate::cover::painted(rects, true, &mut work);
     assert!(matches!(result, Err(crate::AuditError::TooMuchPathWork)), "{result:?}");
+}
+
+/// A whole fill's union only refines the covers its rectangles already give, so when the page's
+/// allowance is spent it keeps the rectangles instead of failing the audit. The page counts whole
+/// fills apart from the other fills, which keep their full allowance.
+#[test]
+fn a_whole_fill_past_the_page_bound_keeps_its_rectangles() {
+    let rects = vec![([0.0, 0.0, 2.0, 2.0], 1), ([1.0, 1.0, 3.0, 3.0], 1)];
+    let mut work = usize::MAX / 2;
+    let result = crate::cover::painted_whole(rects.clone(), &mut work).expect("no error");
+    assert_eq!(result, vec![[0.0, 0.0, 2.0, 2.0], [1.0, 1.0, 3.0, 3.0]]);
+    assert_eq!(work, usize::MAX / 2);
+    let mut work = 0;
+    crate::cover::painted_whole(rects, &mut work).expect("no error");
+    assert!(work > 0);
 }
 
 /// The renderer takes an operator's operands from the end and ignores surplus ones before them:
