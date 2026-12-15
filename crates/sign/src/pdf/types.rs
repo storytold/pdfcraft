@@ -286,7 +286,7 @@ pub const WORDINGS: &[&str] = &[
     "The signature's timestamp token does not cover the signature value.",
     "The signature's timestamp token could not be verified ({}).",
     "The embedded timestamp token is valid and its authority is trusted; trusted time is {}.",
-    "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the signing time claimed by the signer is used instead.",
+    "The signature carries an unverified timestamp ({}): the timestamp authority is not trusted for timestamps, so the signing time claimed by the signer is used instead.",
     // What the document's own revocation evidence says about the signer.
     "The signer's certificate has been revoked ({}).",
     "The document's embedded revocation information shows that the signer's certificate has not been revoked.",
@@ -303,7 +303,7 @@ pub const WORDINGS: &[&str] = &[
     "The document has been modified since this timestamp was applied, but the changes are permitted ({}).",
     "The document has been altered since this timestamp was applied in ways it does not permit ({}).",
     "The timestamp token is valid and its authority is trusted.",
-    "The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates.",
+    "The timestamp token is valid, but the timestamp authority is not trusted for timestamps.",
     // What the list itself could not read.
     "This form has too many fields, or a field name too long, for PdfCraft to read them all. Any signature among the rest is not listed, so the document is treated as signed.",
     // The one line that stands for all of it.

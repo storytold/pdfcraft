@@ -172,8 +172,12 @@ fn children(s: &SignatureInfo) -> Vec<Child> {
         && (!s.doc_timestamp || c.may_timestamp())
     {
         let c = Box::new(c.clone());
-        let trust = if s.doc_timestamp { PanelAction::TrustTsa(c) } else { PanelAction::Trust(c) };
-        lines.push(Child::Button(tl!("Add to trusted certificates").into(), trust));
+        let (label, trust) = if s.doc_timestamp {
+            (tl!("Trust for timestamps"), PanelAction::TrustTsa(c))
+        } else {
+            (tl!("Add to trusted certificates"), PanelAction::Trust(c))
+        };
+        lines.push(Child::Button(label.into(), trust));
     }
     lines.push(Child::Button(tl!("View signed version").into(), PanelAction::ViewSigned { len: s.signed_len, revision: s.revision }));
     if let Some(c) = &s.certificate {

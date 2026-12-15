@@ -501,7 +501,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
             .push(Detail::of("The embedded timestamp token is valid and its authority is trusted; trusted time is {}.", Fill::Value(t.to_string())));
     } else if let Some(t) = unverified_time {
         info.details.push(Detail::of(
-            "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the signing time claimed by the signer is used instead.",
+            "The signature carries an unverified timestamp ({}): the timestamp authority is not trusted for timestamps, so the signing time claimed by the signer is used instead.",
             Fill::Value(t.to_string()),
         ));
     }
@@ -771,8 +771,7 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
             info.status = Status::Unknown;
         } else {
             info.status = Status::Unknown;
-            info.details
-                .push(Detail::plain("The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates."));
+            info.details.push(Detail::plain("The timestamp token is valid, but the timestamp authority is not trusted for timestamps."));
         }
     }
 }

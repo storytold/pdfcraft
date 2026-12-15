@@ -161,12 +161,20 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &pdfcraft_engine::TrustS
                     let signer = trusted.signers.iter().any(|x| x.raw == c.raw);
                     let tsa = trusted.tsas.iter().any(|x| x.raw == c.raw);
                     let anchored = v.chain.iter().any(|x| trusted.certs.iter().any(|y| y.raw == x.raw));
+                    // An entry the certificate can't be used for (one added by `sign_trust`, or an old
+                    // root migrated as a signer) trusts nothing, so the tab says so rather than that it
+                    // is trusted.
+                    let (can_sign, can_stamp) = (c.signing_problem().is_none(), c.may_timestamp());
                     Text::new(if root {
                         tl!("This certificate is in your list of trusted certificates.")
-                    } else if signer {
+                    } else if signer && can_sign {
                         tl!("You trust signatures made with this certificate. It does not vouch for any other certificate.")
-                    } else if tsa {
+                    } else if signer {
+                        tl!("This certificate is in your trusted signers, but it can't be used to sign documents, so no signature made with it is trusted.")
+                    } else if tsa && can_stamp {
                         tl!("You trust timestamps made with this certificate. It is not trusted as a signer and does not vouch for any other certificate.")
+                    } else if tsa {
+                        tl!("This certificate is in your trusted timestamp authorities, but it can't be used for time stamping, so no timestamp made with it is trusted.")
                     } else if anchored {
                         tl!("This certificate is trusted through a certificate above it in the chain.")
                     } else {
@@ -176,14 +184,22 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &pdfcraft_engine::TrustS
                     // A signer can be trusted for timestamps too; the sentence above names only the
                     // first, and with both the button below is gone, so say the second as well.
                     if !root && signer && tsa {
-                        Text::new(tl!("You also trust timestamps made with this certificate.")).show(ui);
+                        Text::new(if can_stamp {
+                            tl!("You also trust timestamps made with this certificate.")
+                        } else {
+                            tl!("It is also in your trusted timestamp authorities, but it can't be used for time stamping, so no timestamp made with it is trusted.")
+                        })
+                        .show(ui);
                     }
-                    if !root && !signer && Button::new(tl!("Add to Trusted Certificates")).show(ui).clicked() {
+                    // Trusting as a signer is offered only for a certificate that may sign
+                    // documents: for any other (an issuing authority, a timestamp authority) the
+                    // entry would change no verdict.
+                    if !root && !signer && can_sign && Button::new(tl!("Add to Trusted Certificates")).show(ui).clicked() {
                         *trust = Some(CertTrust::Signer(c.clone()));
                     }
                     // Trusting an authority's timestamps is its own choice too (#6786), offered
                     // for a certificate issued for time stamping.
-                    if !root && !tsa && c.may_timestamp() {
+                    if !root && !tsa && can_stamp {
                         Text::new(tl!(
                             "Trusting this certificate for timestamps makes the times it stamps trusted, so signatures it timestamped are judged at that time. It does not make it a trusted signer or vouch for other certificates."
                         ))
@@ -222,7 +238,9 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &pdfcraft_engine::TrustS
 /// Shows the Certificate Viewer while the app holds one. Export… keeps it open; OK, Escape and the close action
 /// drop it.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let trusted = app.session.trust().clone();
+    // Borrowed, not cloned: the store holds every certificate of every loaded trust list, and the
+    // viewer is drawn every frame.
+    let trusted = app.session.trust();
     let Some(v) = app.cert_viewer.as_mut() else { return };
     v.selected = v.selected.min(v.chain.len().saturating_sub(1));
     let mut trust = None;
@@ -232,7 +250,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let shown = Dialog::new(tl!("Certificate Viewer"))
         .opened(Bind::bound(&mut open))
         .buttons([FooterButton::new(tl!("Export…"), DialogRole::Other).stays_open(true), FooterButton::new(tl!("OK"), DialogRole::Accept)])
-        .show(ui, |ui, _| body(ui, v, &trusted, &mut trust));
+        .show(ui, |ui, _| body(ui, v, trusted, &mut trust));
     let export = if shown.output.picked == Some(0) { v.chain.get(v.selected).cloned() } else { None };
     let close = shown.output.closed.is_some();
     match trust {

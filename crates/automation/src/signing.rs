@@ -409,6 +409,8 @@ impl Automation {
         // Which certificates are already in, by their bytes: a set, so a bundle of many distinct
         // certificates isn't compared against every one before it.
         let mut known: std::collections::HashSet<Vec<u8>> = certs.iter().map(|c| c.raw.clone()).collect();
+        // What this call adds comes after this point in the list.
+        let before = certs.len();
         let paths: Vec<String> = match a.get("paths") {
             None => Vec::new(),
             Some(v) => v
@@ -425,7 +427,10 @@ impl Automation {
             let lower = p.to_ascii_lowercase();
             let found = if lower.ends_with(".p12") || lower.ends_with(".pfx") {
                 let id = sign::pkcs12::open(&bytes, a.opt_str("password")?.unwrap_or("")).map_err(failed)?;
-                std::iter::once(id.certificate).chain(id.chain).collect()
+                // As roots, the identity's issuers come with it, as importing a CA's chain does.
+                // As a signer or a timestamp authority only the identity itself is meant: its
+                // issuers can't sign documents or stamp, so their entries would trust nothing.
+                if scope == "root" { std::iter::once(id.certificate).chain(id.chain).collect() } else { vec![id.certificate] }
             } else {
                 sign::x509::load_certificates(&bytes).map_err(failed)?
             };
@@ -437,9 +442,11 @@ impl Automation {
         }
         // A timestamp-only entry for a certificate that is not issued for time stamping is kept,
         // as asked, but can never make trusted time: say so rather than report it as trusted.
+        // Only for what this call added, so an entry from an earlier call isn't warned of again.
         let warnings: Vec<String> = if scope == "tsa" {
             certs
                 .iter()
+                .skip(before)
                 .filter(|c| !c.may_timestamp())
                 .map(|c| format!("{} is not issued for time stamping, so its timestamps are never trusted time.", c.display_name()))
                 .collect()

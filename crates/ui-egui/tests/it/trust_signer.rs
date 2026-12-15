@@ -209,6 +209,27 @@ fn saving_removes_the_old_trust_list_from_config_toml() {
     assert_eq!(scopes(&reread).1, vec![signer.raw.clone()], "the signer is still trusted");
 }
 
+/// The extended key usages for time stamping and for signing (e-mail protection, which a document
+/// signer's certificate may carry).
+const TIME_STAMPING: &str = "1.3.6.1.5.5.7.3.8";
+const EMAIL_PROTECTION: &str = "1.3.6.1.5.5.7.3.4";
+
+/// An old root entry that can both stamp and sign documents keeps both uses when migrated: it
+/// becomes a timestamp authority and a signer, so neither its timestamps nor its signatures lose
+/// trust (#6788 pre-review). It still becomes no root.
+#[test]
+fn an_old_entry_that_can_stamp_and_sign_is_migrated_into_both_scopes() {
+    let both = TestTsa::with_usages(&[TIME_STAMPING, EMAIL_PROTECTION]).id.certificate;
+    assert!(both.may_timestamp() && both.signing_problem().is_none(), "the certificate can do both");
+    let mut config = PdfCraftSettings::default();
+    config.signature.trusted = Some(vec![pdfcraft_engine::sign::x509::to_pem(&both)]);
+    let mut app = app();
+    app.apply_settings(&config);
+    let (roots, signers, tsas) = scopes(&app);
+    assert!(roots.is_empty(), "no old entry is a root");
+    assert!(signers.contains(&both.raw) && tsas.contains(&both.raw), "both scopes: {signers:?} {tsas:?}");
+}
+
 /// A deterministic timestamp authority: a self-signed certificate issued for time stamping alone,
 /// answering RFC 3161 requests in-process at a fixed time.
 struct TestTsa {
@@ -218,6 +239,11 @@ struct TestTsa {
 
 impl TestTsa {
     fn new() -> Self {
+        Self::with_usages(&[TIME_STAMPING])
+    }
+
+    /// The same, with the extended key usages `usages` (object identifiers).
+    fn with_usages(usages: &[&str]) -> Self {
         use pdfcraft_engine::sign::{Certificate, DigitalId, Name, PrivateKey, Time, der};
         let key = PrivateKey::generate_p256().unwrap();
         let name = Name::build("Test TSA", "", "PdfCraft Tests", "", "US");
@@ -225,7 +251,9 @@ impl TestTsa {
         let sig_alg = key.signature_algorithm(alg);
         let from = Time { year: 2026, month: 10, day: 2, hour: 0, minute: 0, second: 0 };
         let until = Time { year: 2036, ..from };
-        let eku = der::seq(&[&der::oid("2.5.29.37"), &der::boolean(true), &der::octets(&der::seq(&[&der::oid("1.3.6.1.5.5.7.3.8")]))]);
+        let usages: Vec<Vec<u8>> = usages.iter().map(|o| der::oid(o)).collect();
+        let usages: Vec<&[u8]> = usages.iter().map(Vec::as_slice).collect();
+        let eku = der::seq(&[&der::oid("2.5.29.37"), &der::boolean(true), &der::octets(&der::seq(&usages))]);
         let tbs = der::seq(&[
             &der::explicit(0, &der::int(2)),
             &der::uint(&[0x31]),
@@ -309,7 +337,8 @@ fn one_click_trust_on_a_document_timestamp_trusts_its_authority_for_timestamps()
     h.run_steps(1);
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
-    h.get_by_label("Add to trusted certificates").click();
+    assert!(h.query_by_label("Add to trusted certificates").is_none(), "a document timestamp offers no signer trust");
+    h.get_by_label("Trust for timestamps").click();
     h.run_steps(3);
 
     let session = &h.state().session;

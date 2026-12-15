@@ -665,13 +665,16 @@ impl PdfCraftApp {
     ///
     /// Releases before scoped trust kept one list, `trusted`, whose every entry was a root. Its
     /// entries are migrated, wherever they come from (0.23's `config.toml` or the older `app.ron`
-    /// import): each becomes a trusted signer, so a signature made with it stays valid while a
-    /// certificate it issued is no longer trusted until the user trusts it as a root; one issued
-    /// for time stamping that cannot sign documents becomes a trusted timestamp authority, so the
-    /// timestamps it made stay trusted time. When the scoped lists are there too (written by this
-    /// release, then the file went back to a 0.23 build that added `trusted`), both are kept: the
-    /// scoped lists as they are, and the old entries migrated into them. Nothing is lost, and no
-    /// old entry becomes a root.
+    /// import), into the narrow scopes each can be used for, never as a root: one issued for time
+    /// stamping becomes a trusted timestamp authority, so the timestamps it made stay trusted time;
+    /// one that can sign documents becomes a trusted signer, so a signature made with it stays
+    /// valid; one that can do both becomes both. One that can do neither (an issuing authority)
+    /// becomes a signer entry, which keeps it listed but makes nothing valid. What an entry no
+    /// longer does is vouch: a signature or timestamp made with a certificate it issued is no
+    /// longer trusted until the user trusts it as a root. When the scoped lists are there too
+    /// (written by this release, then the file went back to a 0.23 build that added `trusted`),
+    /// both are kept: the scoped lists as they are, and the old entries migrated into them. Nothing
+    /// is lost, and no old entry becomes a root.
     fn apply_trust_settings(&mut self, s: &settings::Signature) {
         let read = |pems: &Option<Vec<String>>| -> Option<Vec<pdfcraft_engine::sign::Certificate>> {
             pems.as_ref()
@@ -683,9 +686,12 @@ impl PdfCraftApp {
         }
         let (roots, mut signers, mut tsas) = (roots.unwrap_or_default(), signers.unwrap_or_default(), tsas.unwrap_or_default());
         for c in legacy.unwrap_or_default() {
-            let list = if c.may_timestamp() && c.signing_problem().is_some() { &mut tsas } else { &mut signers };
-            if !list.iter().any(|x| x.raw == c.raw) {
-                list.push(c);
+            let stamps = c.may_timestamp();
+            let signs = c.signing_problem().is_none() || !stamps;
+            for (list, wanted) in [(&mut tsas, stamps), (&mut signers, signs)] {
+                if wanted && !list.iter().any(|x| x.raw == c.raw) {
+                    list.push(c.clone());
+                }
             }
         }
         self.update_trust(|trust| {

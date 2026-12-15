@@ -9388,6 +9388,41 @@ fn sign_trust_clear_keeps_trust_lists_and_a_tsa_entry_that_cannot_stamp_warns() 
     assert!(t.get("warnings").is_none(), "a signer needs no time stamping: {t}");
 }
 
+/// #6788 pre-review: a `.p12` trusted as a signer or a timestamp authority adds its own
+/// certificate only. Its issuers can't sign documents or stamp, so as signer or timestamp entries
+/// they would trust nothing; as roots they come with it, as before. A warning names only what the
+/// call added, so an entry from an earlier call isn't warned of again.
+#[test]
+fn sign_trust_takes_only_the_identity_from_a_p12_under_a_narrow_scope_and_warns_once() {
+    let dir = workdir("sign-trust-p12-chain");
+    let mut a = auto(&dir);
+    // Ada Lovelace's identity, which embeds the test root that issued it.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/chain.p12"), dir.join("chain.p12")).unwrap();
+    ok(&mut a, "sign_id_create", json!({ "name": "Grace Hopper", "key": "p256", "password": "secret12", "path": "grace.p12" }));
+    let lens = |t: &Value| ["trusted", "trusted_signers", "trusted_tsas"].map(|k| t[k].as_array().map_or(usize::MAX, Vec::len));
+    let warnings = |t: &Value| t["warnings"].as_array().cloned().unwrap_or_default();
+    let mut trust_chain = |scope: &str| {
+        ok(&mut a, "sign_trust", json!({ "clear": true }));
+        ok(&mut a, "sign_trust", json!({ "paths": ["chain.p12"], "password": "test", "scope": scope }))
+    };
+    let root = lens(&trust_chain("root"))[0];
+    assert!(root > 1, "as roots the identity's issuers come with it");
+    let signer = trust_chain("signer");
+    assert_eq!(lens(&signer), [0, 1, 0], "the identity only: {signer}");
+    let tsa = trust_chain("tsa");
+    assert_eq!(lens(&tsa), [0, 0, 1], "the identity only: {tsa}");
+    assert_eq!(warnings(&tsa).len(), 1, "{tsa}");
+
+    // A second certificate under the same scope: the warning names it, not Ada's again.
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["grace.p12"], "password": "secret12", "scope": "tsa" }));
+    assert_eq!(lens(&t), [0, 0, 2], "{t}");
+    let said = warnings(&t);
+    assert!(said.len() == 1 && said[0].as_str().is_some_and(|w| w.contains("Grace Hopper")), "{t}");
+    // The same certificate again adds nothing, and says nothing.
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["grace.p12"], "password": "secret12", "scope": "tsa" }));
+    assert!(t.get("warnings").is_none(), "{t}");
+}
+
 /// The decoded text of every visible signature appearance (Helvetica forms) in a signed file.
 fn signature_appearances(path: &Path) -> String {
     use pdfcraft_cos::{Document, ObjRef, Object};

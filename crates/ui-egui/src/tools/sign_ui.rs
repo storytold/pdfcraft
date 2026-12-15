@@ -800,6 +800,11 @@ mod tests {
     /// A self-signed certificate issued for time stamping alone (its extended key usage), as a
     /// timestamp authority's is: it may stamp, and cannot sign documents.
     fn timestamping_certificate() -> Certificate {
+        certificate_for(&["1.3.6.1.5.5.7.3.8"])
+    }
+
+    /// A self-signed certificate with the extended key usages `usages` (object identifiers).
+    fn certificate_for(usages: &[&str]) -> Certificate {
         use sign::der;
         let key = PrivateKey::generate_p256().unwrap();
         let name = Name::build("Test TSA", "", "PdfCraft Tests", "", "US");
@@ -807,7 +812,9 @@ mod tests {
         let sig_alg = key.signature_algorithm(alg);
         let from = sign::Time { year: 2026, month: 10, day: 2, hour: 0, minute: 0, second: 0 };
         let until = sign::Time { year: 2036, ..from };
-        let eku = der::seq(&[&der::oid("2.5.29.37"), &der::boolean(true), &der::octets(&der::seq(&[&der::oid("1.3.6.1.5.5.7.3.8")]))]);
+        let usages: Vec<Vec<u8>> = usages.iter().map(|o| der::oid(o)).collect();
+        let usages: Vec<&[u8]> = usages.iter().map(Vec::as_slice).collect();
+        let eku = der::seq(&[&der::oid("2.5.29.37"), &der::boolean(true), &der::octets(&der::seq(&usages))]);
         let tbs = der::seq(&[
             &der::explicit(0, &der::int(2)),
             &der::uint(&[0x31]),
@@ -855,7 +862,9 @@ mod tests {
     #[test]
     fn the_trust_tab_says_a_signer_is_also_trusted_for_timestamps() {
         use egui_kittest::kittest::Queryable;
-        let (cert, _) = signer_and_root();
+        // Issued for time stamping and for signing (e-mail protection), so both entries trust.
+        let cert = certificate_for(&["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.4"]);
+        assert!(cert.may_timestamp() && cert.signing_problem().is_none());
         let both = cert.clone();
         let h = viewer_on_trust_tab(cert, move |app| {
             app.trust_signer(both.clone());
@@ -865,12 +874,33 @@ mod tests {
         h.get_by_label("You also trust timestamps made with this certificate.");
     }
 
+    /// #6788 pre-review: an entry the certificate can't be used for (a signer entry for a
+    /// certificate that can't sign, a timestamp entry for one that can't stamp, as `sign_trust` or
+    /// the migration of old settings may add) trusts nothing, and the Trust tab says so.
+    #[test]
+    fn the_trust_tab_says_when_an_entry_trusts_nothing() {
+        use egui_kittest::kittest::Queryable;
+        let (signer, root) = signer_and_root();
+        let tsa_entry = signer.clone();
+        let h = viewer_on_trust_tab(signer, move |app| app.trust_tsa(tsa_entry));
+        h.get_by_label("This certificate is in your trusted timestamp authorities, but it can't be used for time stamping, so no timestamp made with it is trusted.");
+        assert!(h.query_by_label_contains("You trust timestamps").is_none());
+        let signer_entry = root.clone();
+        let h = viewer_on_trust_tab(root, move |app| app.trust_signer(signer_entry));
+        h.get_by_label(
+            "This certificate is in your trusted signers, but it can't be used to sign documents, so no signature made with it is trusted.",
+        );
+        assert!(h.query_by_label_contains("You trust signatures").is_none());
+    }
+
     /// #6774 and #6788 reviews: each of the Trust tab's buttons trusts the certificate for what it
-    /// names, and for nothing else.
+    /// names, and for nothing else. Trusting as a signer is offered only for a certificate that
+    /// can sign documents: an issuing authority's or a timestamp authority's entry would trust
+    /// nothing.
     #[test]
     fn each_trust_tab_button_trusts_its_own_scope() {
         use egui_kittest::kittest::Queryable;
-        let (_, root) = signer_and_root();
+        let (signer, root) = signer_and_root();
         let tsa = timestamping_certificate();
         let raws = |c: &[Certificate]| c.iter().map(|c| c.raw.clone()).collect::<Vec<_>>();
         let click = |cert: &Certificate, label: &str| {
@@ -881,7 +911,11 @@ mod tests {
             (raws(s.trusted_certificates()), raws(s.trusted_signers()), raws(s.trusted_tsas()))
         };
         let one = |c: &Certificate| vec![c.raw.clone()];
-        assert_eq!(click(&root, "Add to Trusted Certificates"), (vec![], one(&root), vec![]), "a signer only");
+        assert_eq!(click(&signer, "Add to Trusted Certificates"), (vec![], one(&signer), vec![]), "a signer only");
+        for cannot_sign in [&root, &tsa] {
+            let h = viewer_on_trust_tab(cannot_sign.clone(), |_| {});
+            assert!(h.query_by_label("Add to Trusted Certificates").is_none(), "{}: no signer trust offered", cannot_sign.display_name());
+        }
         assert_eq!(click(&root, "Trust as a Root Certificate"), (one(&root), vec![], vec![]), "a root");
         assert_eq!(click(&tsa, "Trust for Timestamps"), (vec![], vec![], one(&tsa)), "a timestamp authority only");
     }
@@ -901,11 +935,12 @@ mod tests {
                 let _ = panel(ui, std::slice::from_ref(&sig), &mut open);
             });
             h.run_steps(3);
-            h.query_by_label("Add to trusted certificates").is_some()
+            // What the row offers: signer trust, timestamp trust, by the button that names it.
+            (h.query_by_label("Add to trusted certificates").is_some(), h.query_by_label("Trust for timestamps").is_some())
         };
-        assert!(offered(signer.clone(), false), "an Unknown signature offers its signer");
-        assert!(!offered(signer, true), "a document timestamp whose certificate cannot stamp offers nothing");
-        assert!(offered(timestamping_certificate(), true), "a timestamping authority is offered");
+        assert_eq!(offered(signer.clone(), false), (true, false), "an Unknown signature offers its signer");
+        assert_eq!(offered(signer, true), (false, false), "a document timestamp whose certificate cannot stamp offers nothing");
+        assert_eq!(offered(timestamping_certificate(), true), (false, true), "a timestamping authority is offered, for timestamps");
     }
 
     #[test]
