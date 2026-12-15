@@ -16,6 +16,8 @@ pub struct CompareState {
     pub result: Comparison,
     /// Regions that look different (page, user-space box), page n against page n.
     pub visual: Vec<(usize, [f64; 4])>,
+    /// Names of the compared documents that have no text (scans).
+    pub textless: Vec<String>,
     pub selected: Option<usize>,
     /// Side by side: the old file on the left, the new on the right, scrolled and zoomed
     /// together.
@@ -98,7 +100,10 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, state: &Option<CompareState>,
     };
     let mut action = None;
     let c = &s.result;
-    if c.identical() {
+    if let Some(name) = s.textless.first() {
+        // No text to compare is not "no differences": say so (the visual differences below still apply).
+        ui.label(pdfcraft_engine::compare::no_text_message(name));
+    } else if c.identical() {
         ui.label(tl!("No differences in the text."));
     }
     ui.horizontal_wrapped(|ui| {
@@ -203,6 +208,7 @@ impl PdfCraftApp {
                     new,
                     result,
                     visual,
+                    textless: textless.clone(),
                     selected: None,
                     side_by_side,
                     leader: 1,
