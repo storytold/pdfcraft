@@ -143,7 +143,17 @@ impl OptimizeJob {
         step(OptimizeStage::Writing)?;
         let bytes = Arc::new(write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
         // A damaged page tree can be rewritten so that it reads with a page fewer.
-        pdfcraft_render::check_pages(bytes.clone(), password.as_deref(), shown).map_err(|e| EditError::Reopen(e.to_string()))?;
+        // A copy that doesn't read at all is a copy that can't be reopened; one that reads with
+        // another page count means the page tree is damaged.
+        match pdfcraft_render::page_count(bytes.clone(), password.as_deref()) {
+            Ok(pages) if pages == shown => {}
+            Ok(pages) => {
+                return Err(EditError::Invalid(format!(
+                    "this document's page tree is damaged: it shows {shown} page(s), but the optimized copy would show {pages}, so it can't be optimized (nothing was written)"
+                )));
+            }
+            Err(e) => return Err(EditError::Reopen(e.to_string())),
+        }
         Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
     }
 }

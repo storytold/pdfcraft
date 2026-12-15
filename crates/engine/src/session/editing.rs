@@ -450,11 +450,15 @@ impl Session {
         // the page edit is refused before it is kept. Counted from the pages shown when the edit
         // began (`doc.info`, refreshed only once the edit is kept), not from `cx.pages`, which an
         // XFA run of the edit moves to the page count its layout left.
+        // The bytes written for the check are what the refresh below would write again, so a full
+        // refresh takes them over instead of writing the file a second time.
+        let mut checked_bytes = None;
         if let Some(expected) = pages_after(&edit, doc.info.pages.len()) {
             let written = write_incremental(&next, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()));
-            let written = written.inspect_err(|_| discard_edit_callbacks(&cx))?;
-            let read = pdfcraft_render::page_count(Arc::new(written), doc.password.as_deref());
+            let written = Arc::new(written.inspect_err(|_| discard_edit_callbacks(&cx))?);
+            let read = pdfcraft_render::page_count(written.clone(), doc.password.as_deref());
             page_count_after(&edit, expected, read).inspect_err(|_| discard_edit_callbacks(&cx))?;
+            checked_bytes = Some(written);
         }
         let mut notices = edit_notices(&edit, &editor.cos, &next);
         // Places applied redactions left that still hold the removed text, and what became of
@@ -472,8 +476,12 @@ impl Session {
         }
         editor.redo.clear();
         Self::adopt_keys(doc);
-        let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
-            .unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let refreshed = guard(|| match checked_bytes {
+            Some(bytes) if scope == Scope::Full => Self::refresh_written(doc, bytes),
+            _ if scope == Scope::Content => Self::refresh_content(doc, Some(&edit)),
+            _ => Self::refresh_scoped(doc, scope),
+        })
+        .unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
@@ -811,21 +819,34 @@ impl Session {
 
     /// Rebuild working bytes, inspection and renderer from the current edit state.
     pub(crate) fn refresh(doc: &mut Document) -> Result<(), EditError> {
-        Self::refresh_with_indexes(doc, true, true, false)
+        Self::refresh_with_indexes(doc, true, true, false, None)
+    }
+
+    /// [`Self::refresh`] for bytes already written from the editor's current state (what a page
+    /// edit's check wrote and read), which are not written again.
+    fn refresh_written(doc: &mut Document, written: Arc<Vec<u8>>) -> Result<(), EditError> {
+        Self::refresh_with_indexes(doc, true, true, false, Some(written))
     }
 
     /// [`Self::refresh`] after a full rewrite renumbered the objects: the user's layer choices
     /// follow their layers to the new numbers instead of being looked up by the old ones.
     pub(super) fn refresh_renumbered(doc: &mut Document) -> Result<(), EditError> {
-        Self::refresh_with_indexes(doc, true, true, true)
+        Self::refresh_with_indexes(doc, true, true, true, None)
     }
 
     /// Reinspect a link edit while preserving the page-content marker scan cache.
     fn refresh_links(doc: &mut Document) -> Result<(), EditError> {
-        Self::refresh_with_indexes(doc, false, true, false)
+        Self::refresh_with_indexes(doc, false, true, false, None)
     }
 
-    fn refresh_with_indexes(doc: &mut Document, invalidate_markers: bool, invalidate_links: bool, renumbered: bool) -> Result<(), EditError> {
+    /// `written` are the editor's current bytes when the caller has them already.
+    fn refresh_with_indexes(
+        doc: &mut Document,
+        invalidate_markers: bool,
+        invalidate_links: bool,
+        renumbered: bool,
+        written: Option<Arc<Vec<u8>>>,
+    ) -> Result<(), EditError> {
         #[cfg(test)]
         crate::record_full_refresh();
         // A full refresh may follow structural or annotation changes: cached appearances
@@ -836,7 +857,9 @@ impl Session {
         Self::release_working(doc);
         sync_xfa_state(doc);
         let Some(editor) = doc.editor.as_mut() else { return Ok(()) };
-        let bytes = if editor.cos.is_modified() {
+        let bytes = if let Some(written) = written {
+            written
+        } else if editor.cos.is_modified() {
             Arc::new(write_incremental(&editor.cos, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?)
         } else {
             editor.cos.bytes().clone()

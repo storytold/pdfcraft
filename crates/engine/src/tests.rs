@@ -17094,7 +17094,10 @@ fn an_optimized_copy_that_reads_with_another_page_count_is_refused() {
     let id = s.open("paren.pdf", None, Arc::new(pdf), None).expect("opens");
     assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the fixture still shows 1 page");
     match s.optimized_bytes(id, &optimize::Settings::default(), &[]) {
-        Err(EditError::Reopen(m)) => assert!(m.contains("page count from 1"), "{m}"),
+        Err(EditError::Invalid(m)) => {
+            assert!(m.contains("page tree is damaged: it shows 1 page(s), but the optimized copy would show 2"), "{m}");
+            assert!(m.contains("nothing was written") && !m.contains("reopened"), "{m}");
+        }
         Err(e) => panic!("refused for another reason: {e}"),
         Ok((bytes, _)) => panic!("the copy was handed back, reading {:?} page(s)", pdfcraft_render::page_count(bytes, None)),
     }
