@@ -7602,3 +7602,32 @@ ci`: 9/11 steps, 10511 tests 10510 passed; known reds: upstream `crates/render` 
 Next: pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); local
 slice — page-room limits 1.37–1.41 (reader more than one compaction behind reloads; duplicated
 tab shares the lease token).
+
+## Increment 1.43: page-room limits lifted, drift `4f358ba2b` merged (2026-12-15)
+
+The two page-room limits left in the previous Next are closed. A reader past one or more compactions
+no longer reloads the browser page: `JournalFollow::rebase` moves its cursor, `RelayFeed::push_base`/
+`take_base` carry the store's latest snapshot plus tail, `PageReplica::rebase_from` rebuilds the
+reader's room (`RoomLoop::rebase`, `Control::rebase`, `WorkerReplica::rebase`) and `page_room_tick`
+replaces the document in place through `replace_document`, keeping the tab, page room and journal
+feed; `apps/pdfcraft-web` reads the compacted store on a snapshot-ahead poll or a gap. A duplicated
+tab no longer shares the lease token: `Lease::opening`/`renew` and the `<room>-lease`
+`BroadcastChannel` probe rotate a copied session token, so the duplicate is honestly refused the
+held room while a reload keeps its token.
+
+Drift `origin/main` `4f358ba2b` (+7, 6 files +149/−8: Create PDF from copied pages, Pages panel
+copy/cut and clipboard #6129/#6555) merged `--no-ff` as `ecbbe6ff3` (truth) and `93964eb30`
+(upstream-ready); the one conflict `crates/engine/src/session/files.rs` kept both `extract_template`
+and `extract_from_bytes`. 0 behind; `.github` (fork base), the `craft-live` pin `83724dbd` and
+`Cargo.lock` are unchanged. Truth head `407846629`, upstream-ready head `902ba8ade`.
+
+Tests: adapter 140/140 (`a_reader_catches_up_across_compactions_from_the_store`,
+`a_duplicated_tab_does_not_share_the_owners_lease`); ui-egui `it` with `--features collab` 1805/1805
+(9 skipped), including `a_reader_tab_catches_up_across_compactions_without_reopening`; wasm32
+check/clippy `pdfcraft-web --features collab`. Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022): fmt/metadata --locked clean, `xtask layers` 41, `cargo xtask ci`
+10/11 — nextest 10536/10536 (33 skipped), doctests clean; the only red is the known upstream
+`crates/render` clippy (`needless_borrows_for_generic_args`, stable 1.99.1), not touched.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local page-room slice 1.37–1.41 is closed, nothing in the project queue blocks on it.
