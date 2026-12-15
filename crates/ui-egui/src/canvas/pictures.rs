@@ -250,10 +250,12 @@ impl DocPages<'_> {
         move || {
             let mut renderer = PageRenderer::new(bytes, config);
             let out = renderer.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: PRINT_TAG, preview: false });
-            if out.error.is_some() || out.width == 0 || out.height == 0 {
+            let size = [out.width as usize, out.height as usize];
+            let whole = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
+            if out.error.is_some() || size.contains(&0) || whole != Some(out.rgba.len()) {
                 return None;
             }
-            let image = texture_image([out.width as usize, out.height as usize], out.rgba);
+            let image = texture_image(size, out.rgba);
             Some(if grey { grayscale(image) } else { image })
         }
     }

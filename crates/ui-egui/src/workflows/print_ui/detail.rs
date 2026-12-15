@@ -61,10 +61,15 @@ impl DetailTasks {
         }
     }
 
-    /// Drops the drawing under way and the pictures shown.
-    fn stop(&mut self) {
+    /// Drops the drawing under way; the pictures shown stay until a new one lands.
+    fn cancel(&mut self) {
         self.drawings.reprioritize(|_, _| None);
         self.drawing = None;
+    }
+
+    /// Drops the drawing under way and the pictures shown.
+    fn stop(&mut self) {
+        self.cancel();
         self.shown.clear();
     }
 }
@@ -124,7 +129,7 @@ impl PdfCraftApp {
 
     /// Starts drawing `request` on the sheet the dialog shows, dropping any drawing still under way.
     fn draw_detail(&mut self, request: DetailRequest) {
-        self.print_tasks.detail.stop();
+        self.print_tasks.detail.cancel();
         let Some((_, id)) = self.active_ids() else { return };
         let Some(plans) = self.detail_plans(id, &request) else { return };
         let pages = DocPages::new(&self.session, id);
