@@ -2601,6 +2601,31 @@ fn page_size_hint_stays_visible_under_a_stationary_pointer() {
     }
 }
 
+/// #9968: the badge is painted only. A press on its text takes no focus and a Hand drag from it
+/// still moves the page.
+#[test]
+fn page_size_hint_takes_no_pointer_input_or_focus() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "page-size.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Hand;
+    let corner = h.state().views[0].viewport_rect().left_bottom() + egui::vec2(80.0, -80.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(corner)]);
+    let badge = page_size_badge(&h).expect("the badge appears in the bottom-left hover zone");
+    let before = h.state().views[0].view.offset;
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let grabbed = badge.center();
+    let released = grabbed + egui::vec2(0.0, -120.0);
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(grabbed), button(grabbed, true)]);
+    let focused = h.ctx.memory(|m| m.focused());
+    assert!(focused.is_none_or(|id| egui::text_edit::TextEditState::load(&h.ctx, id).is_none()), "the badge text takes no focus from the press");
+    support::input::native_input(&mut h, [egui::Event::PointerMoved(released)]);
+    support::input::native_input(&mut h, [button(released, false)]);
+    h.run_steps(4);
+    let after = h.state().views[0].view.offset;
+    assert!(after.1 > before.1, "the Hand drag started on the badge moves the page down: {before:?} -> {after:?}");
+}
+
 #[test]
 fn page_size_hint_hides_under_a_covering_layer() {
     let mut app = crate::control::new_app();
