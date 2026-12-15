@@ -1110,7 +1110,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Some(resource) = xo.get(name) else { continue };
             let obj = doc.resolve(resource);
             let Object::Stream(s) = &*obj else { continue };
-            let is_form = s.dict.name(b"Subtype") == Some(b"Form");
+            let is_form = crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Form");
             let (matrix, bounds) = if is_form {
                 let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
                     v.as_array().and_then(|a| {
@@ -1136,7 +1136,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                     None => Matrix::IDENTITY,
                 };
                 (matrix.then(&ctm), bounds)
-            } else if s.dict.name(b"Subtype") == Some(b"Image") {
+            } else if crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                 (ctm, [0.0, 0.0, 1.0, 1.0])
             } else {
                 continue;
@@ -1224,7 +1224,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let Some(r) = drawn.and_then(Object::as_ref) else { continue };
                 let obj = doc.get(r);
                 let Object::Stream(s) = &*obj else { continue };
-                if s.dict.name(b"Subtype") != Some(b"Image") {
+                if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
                 if out.len() >= MAX_PAGE_IMAGES {
