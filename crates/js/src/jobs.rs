@@ -67,6 +67,9 @@ impl BoundedJobQueue {
 
 impl JobExecutor for BoundedJobQueue {
     fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+        // In Boa 0.22, `FinalizationRegistryCleanupJob` is a `NativeAsyncJob` enqueued on registry
+        // construction that suspends waiting for GC; ECMAScript makes cleanup callbacks optional,
+        // so ignoring it avoids failing `new FinalizationRegistry(...)` in this synchronous sandbox.
         if matches!(job, Job::FinalizationRegistryCleanupJob(_)) {
             return;
         }
@@ -112,26 +115,26 @@ impl JobExecutor for BoundedJobQueue {
 #[derive(Default)]
 struct RejectionTracker {
     unhandled: RefCell<Vec<JsObject<Promise>>>,
-    unhandled_overflow: Cell<bool>,
-    scopes: RefCell<Vec<(Vec<JsObject<Promise>>, bool)>>,
+    unhandled_overflow: Cell<usize>,
+    scopes: RefCell<Vec<(Vec<JsObject<Promise>>, usize)>>,
 }
 
 impl RejectionTracker {
     fn reset(&self) {
         self.unhandled.borrow_mut().clear();
-        self.unhandled_overflow.set(false);
+        self.unhandled_overflow.set(0);
         self.scopes.borrow_mut().clear();
     }
 
     fn push_scope(&self) {
         let outer = std::mem::take(&mut *self.unhandled.borrow_mut());
-        let overflow = self.unhandled_overflow.replace(false);
+        let overflow = self.unhandled_overflow.replace(0);
         self.scopes.borrow_mut().push((outer, overflow));
     }
 
     fn pop_scope(&self) {
         self.unhandled.borrow_mut().clear();
-        self.unhandled_overflow.set(false);
+        self.unhandled_overflow.set(0);
         if let Some((outer, overflow)) = self.scopes.borrow_mut().pop() {
             *self.unhandled.borrow_mut() = outer;
             self.unhandled_overflow.set(overflow);
@@ -148,15 +151,36 @@ impl RejectionTracker {
                 if list.len() < MAX_UNHANDLED_REJECTIONS {
                     list.push(promise.clone());
                 } else {
-                    self.unhandled_overflow.set(true);
+                    self.unhandled_overflow.set(self.unhandled_overflow.get().saturating_add(1));
                 }
             }
             OperationType::Handle => {
-                self.unhandled.borrow_mut().retain(|existing| !JsObject::equals(existing, promise));
-                // Removing from saved outer scopes prevents `pop_scope()` from restoring a rejection
-                // that an inner step caught.
-                for (outer, _) in self.scopes.borrow_mut().iter_mut() {
-                    outer.retain(|existing| !JsObject::equals(existing, promise));
+                let mut removed = {
+                    let mut list = self.unhandled.borrow_mut();
+                    let before = list.len();
+                    list.retain(|existing| !JsObject::equals(existing, promise));
+                    list.len() < before
+                };
+                if !removed {
+                    // Removing from saved outer scopes prevents `pop_scope()` from restoring a rejection
+                    // that an inner step caught.
+                    let mut scopes = self.scopes.borrow_mut();
+                    for (outer, _) in scopes.iter_mut().rev() {
+                        let before = outer.len();
+                        outer.retain(|existing| !JsObject::equals(existing, promise));
+                        if outer.len() < before {
+                            removed = true;
+                            break;
+                        }
+                    }
+                    if !removed {
+                        let current_overflow = self.unhandled_overflow.get();
+                        if current_overflow > 0 {
+                            self.unhandled_overflow.set(current_overflow - 1);
+                        } else if let Some((_, outer_overflow)) = scopes.iter_mut().rev().find(|(_, count)| *count > 0) {
+                            *outer_overflow -= 1;
+                        }
+                    }
                 }
             }
         }
@@ -166,7 +190,7 @@ impl RejectionTracker {
         let mut list = self.unhandled.borrow_mut();
         let first = list.first().cloned();
         list.clear();
-        let overflow = self.unhandled_overflow.replace(false);
+        let overflow = self.unhandled_overflow.replace(0);
         let message = if let Some(promise) = first {
             Some(match JsPromise::from_object(promise.upcast()) {
                 Ok(promise) => match promise.state() {
@@ -176,7 +200,7 @@ impl RejectionTracker {
                 Err(_) => "unhandled promise rejection".to_string(),
             })
         } else {
-            overflow.then(|| "script unhandled promise rejection tracking limit exceeded".to_string())
+            (overflow > 0).then(|| "script unhandled promise rejection tracking limit exceeded".to_string())
         };
         message.map(|msg| JsNativeError::error().with_message(msg).into())
     }

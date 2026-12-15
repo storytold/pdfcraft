@@ -3095,14 +3095,19 @@ fn infinite_promise_microtask_chain_and_sync_throw_do_not_hang_or_leak() {
     assert_eq!(clean.result.as_deref(), Some("undefined"));
 }
 
-/// Handling up to 64 rejected promises succeeds, while overflowing the rejection tracker fails the
-/// run even if the tracked 64 promises later attach handlers.
+/// Handling rejected promises past the 64-entry tracked list succeeds once every rejection is
+/// handled (including via `Promise.all`), while leaving an overflowed rejection unhandled still
+/// fails even if the first 64 tracked promises attach handlers.
 #[test]
 fn unhandled_promise_rejection_tracking_overflow_reports_an_error() {
     let event = Event::doc("Console");
     let ok =
         go("var ps = []; for (var i = 0; i < 64; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
     assert_eq!(ok.error, None, "{ok:?}");
+
+    let all_handled_over_limit =
+        go("var ps = []; for (var i = 0; i < 80; i++) ps.push(Promise.reject(i)); Promise.all(ps).catch(function () {});", &event);
+    assert_eq!(all_handled_over_limit.error, None, "{all_handled_over_limit:?}");
 
     let overflow =
         go("var ps = []; for (var i = 0; i < 65; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
