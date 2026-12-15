@@ -12219,6 +12219,50 @@ fn copy_image_finds_a_picture_inside_form_artwork_under_text() {
     assert!(d.page_image_copy_file(0, 1).is_err());
 }
 
+/// Copy Image (#10127): a picture inside grouped Form artwork whose `/Width`, `/Height` or
+/// `/Subtype` is a reference to another object is found as when they are written in place, alone
+/// in its group and next to a smaller picture. Pasting a picture (`is_picture`) reads such a size
+/// the same way.
+#[test]
+fn copy_image_finds_a_form_picture_whose_size_is_given_by_reference() {
+    let jpeg = jpeg_bytes();
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    for picture in ["/Subtype /Image /Width 8 0 R /Height 2", "/Subtype /Image /Width 3 /Height 9 0 R", "/Subtype 10 0 R /Width 3 /Height 2"] {
+        for tiny in [false, true] {
+            let resources = if tiny { "/Im1 6 0 R /Tiny 7 0 R" } else { "/Im1 6 0 R" };
+            let objs: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 5 0 R >> >> >>".to_vec(),
+                stream("", b"q 100 0 0 100 50 50 cm /Fm1 Do Q"),
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {resources} >> >>"), b"/Im1 Do"),
+                stream(&format!("/Type /XObject {picture} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"), &jpeg),
+                stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+                b"3".to_vec(),
+                b"2".to_vec(),
+                b"/Image".to_vec(),
+            ];
+            let mut s = Session::new();
+            let id = s.open("form.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+            let d = s.get(id).unwrap();
+            let case = format!("{picture}, tiny {tiny}");
+            assert_eq!(d.page_image_at(0, [100.0, 100.0]), Some(0), "{case}");
+            assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg.clone()), "{case}");
+            // Pasting reads only the size through a reference: it checks pictures PdfCraft wrote
+            // itself, whose /Subtype is always in place.
+            if picture.contains("/Subtype /Image") {
+                let cos = &d.editor.as_ref().unwrap().cos;
+                assert!(crate::copy_image::is_picture(cos, pdfcraft_cos::ObjRef::new(6, 0), &jpeg), "{case}");
+            }
+        }
+    }
+}
+
 /// Copy Image reads a JBIG2 image's `/JBIG2Globals`: here they hold the page information, and the
 /// image's own stream only an extension segment decoders skip, so it has a picture only through
 /// them. Its default pixel is black.
