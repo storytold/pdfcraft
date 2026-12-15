@@ -34,8 +34,8 @@ fn main() {
         // Resource 2 is the PDF document icon, which the installer registers as the document
         // icon (`rpdf.exe,-2`) and the Shell paints on PDF files.
         .set_icon_with_id("../../assets/app-icon/rpdf-document.ico", "2")
-        .set("ProductName", "rpdf")
-        .set("FileDescription", "rpdf PDF workbench")
+        .set("ProductName", "rPdf")
+        .set("FileDescription", "rPdf PDF workbench")
         .set("LegalCopyright", "Copyright (c) the rpdf contributors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "rpdf.exe")
         .set("InternalName", "rpdf");

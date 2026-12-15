@@ -639,7 +639,7 @@ pub fn run(paths: Vec<PathBuf>) -> Result<(), cpui::Error> {
         shell.open_path(path);
     }
     let mut options =
-        Options::new("rpdf").size(1280.0, 860.0).min_size(720.0, 480.0).app_id("com.rpdf.app").themes(crate::theme::light(), crate::theme::dark());
+        Options::new("rPdf").size(1280.0, 860.0).min_size(720.0, 480.0).app_id("com.rpdf.app").themes(crate::theme::light(), crate::theme::dark());
     if let Some(icon) = window_icon() {
         options = options.icon(icon);
     }

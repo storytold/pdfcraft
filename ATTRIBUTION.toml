@@ -1515,7 +1515,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Master artwork; every other app-icon file is rendered from it (packaging/icons.sh)"
-sha256 = "27745c021830f82c033b0f15f2d8d9f8e099138743297887ff7e2c9e7ed069da"
+sha256 = "51ce7576f168baa7e6999893cf36401a47a831a6b7eb39d630d97288d32ecdc0"
 
 [[asset]]
 path = "assets/app-icon/rpdf-small.svg"
@@ -1526,7 +1526,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "README header and assets/app-icon/README.md"
-sha256 = "b524df1a583f8034a5a23836955e4fb423e0149429d695e80d95e5056f408678"
+sha256 = "377043b09f4499f91ac2cd73831d2370228e2e8bbe13b0cc0d1671f3f6ae1a26"
 
 [[asset]]
 path = "assets/app-icon/rpdf-1024.png"
@@ -1537,7 +1537,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Runtime window/Dock icon on macOS (apps/rpdf-egui/src/main.rs)"
-sha256 = "68ac6730b8990d07503351d32eacea81e9ec171a7a6f09daf52d6555d8245c8a"
+sha256 = "5988a9c7b54eb6c7e2118b667c238c7625b36061b950a7c977d7bf4daa1c2d4d"
 
 [[asset]]
 path = "assets/app-icon/rpdf.icns"
@@ -1548,7 +1548,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "macOS app bundle icon"
-sha256 = "fca7e7a0e34cc5c5ecae5bca97ee896aac68c4a34b088bc3a0b3271484f23974"
+sha256 = "4d773d5d17c4be675ca8e60feabef0a804ae4d53cf6451dbd8cd324625486a43"
 
 [[asset]]
 path = "assets/app-icon/rpdf.ico"
@@ -1559,7 +1559,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Embedded in rpdf.exe by apps/rpdf-egui/build.rs (Explorer, taskbar, Start menu, Alt-Tab)"
-sha256 = "709271d66e07710a3f785ea21b0c85c5228eaf8bebe5058bc0f71f9ef20749eb"
+sha256 = "ad3b8cdbcd1cba1dd979c396f15911f9cd93fdbb6ea7fdb4a972577230be09e3"
 
 [[asset]]
 path = "assets/app-icon/rpdf-nightly-1024.png"
@@ -1570,7 +1570,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Runtime window/Dock icon for rpdf Nightly on macOS (apps/rpdf-egui/src/main.rs)"
-sha256 = "7a9ef45c0a3239584f28517740587a8ab029c11bd1462ea708e5875c96e2fe53"
+sha256 = "d9a674c772e4f640a7e1b63b4569178073070ba377a3ef00fdfb0dacc41fffe9"
 
 [[asset]]
 path = "assets/app-icon/rpdf-nightly.icns"
@@ -1581,7 +1581,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "macOS rpdf Nightly app bundle icon (packaging/macos/nightly.sh)"
-sha256 = "51392518f539474c67aa3aa6e119eb814ea9aa221e0841baf90f8ebb1c168e8d"
+sha256 = "e0e8745b0e752f5edfb811d28a9e5aaf2fd27ad64a760de53a82e502b5423aa4"
 
 [[asset]]
 path = "assets/app-icon/rpdf-nightly.ico"
@@ -1592,7 +1592,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Embedded in Nightly rpdf.exe by apps/rpdf-egui/build.rs"
-sha256 = "b984192f9417a11a5f7fbfdbaaaf1a1f2a33cb714e7fa2079aa4be01ac2f6c17"
+sha256 = "987bbecab7895a24f261fcd3d2aff3fcb3d9212faa41a2e4048ea4b96a5dd935"
 
 [[asset]]
 path = "assets/app-icon/rpdf-nightly.png"
@@ -1603,7 +1603,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Runtime window icon and Linux/AppImage/Flatpak icon for rpdf Nightly"
-sha256 = "d73ed05f534074cd0cc267fcfcac07b66919331d4331c060521721b77e00b800"
+sha256 = "14183329b285ab13140b29a668b3bdeeb62ce04f94d2a693784649353679e924"
 
 [[asset]]
 path = "assets/app-icon/rpdf-document.svg"
@@ -1614,7 +1614,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Master artwork for the Windows PDF file type icon; rendered by packaging/icons.sh, without fonts or external images"
-sha256 = "1bddae30038717853300a3ea05e2a458d7dfd940972e3b9dd6e61247a628ba34"
+sha256 = "906936f23b2f4f8ccf4cb75f867be35a595b0e1b041ceadce59f11f69c3e15e0"
 
 [[asset]]
 path = "assets/app-icon/rpdf-document.ico"
@@ -1625,7 +1625,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Embedded in rpdf.exe as resource 2; the Windows installer uses it for rpdf.Document and Applications/rpdf.exe PDF file associations"
-sha256 = "910be5e0ecdc94ce00368077ca1bef449bd5d62a75516feeb37884296c6fac4d"
+sha256 = "fcf5ef5d4d9ed522bd8d0482d642b1b7471d5d2cfedfa94bd12e51a0e281848a"
 
 [[asset]]
 path = "assets/app-icon/hicolor/16x16/apps/ai.storyteller.rpdf.png"
@@ -1636,7 +1636,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "660d2aace45ec1a28bc7e3708eab71ffee5cb1203f57a6256f7bd7c727193567"
+sha256 = "55e1da886173efa6f160b1b4a6dcbb2c46b3d1b32d007d41eabb8c23257905a1"
 
 [[asset]]
 path = "assets/app-icon/hicolor/24x24/apps/ai.storyteller.rpdf.png"
@@ -1647,7 +1647,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "1989441bdcc8d1df0d73cfe7eb836e9211abaa0fd7fd6ec7e4634bfcd472995d"
+sha256 = "e3f87c4ddb259c7955ab4e54f8173f92a66e14a957e0a5af4bf0eb69074cfc3f"
 
 [[asset]]
 path = "assets/app-icon/hicolor/32x32/apps/ai.storyteller.rpdf.png"
@@ -1658,7 +1658,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "7fd1ac555f7f6b13ef3fba2696dfb86900cfcb7f7b669aece38590bf2306cf2e"
+sha256 = "0296b84d42feed04dcf5137e648ab673b14bd1ac2c89a09374a8f81230cc6a50"
 
 [[asset]]
 path = "assets/app-icon/hicolor/48x48/apps/ai.storyteller.rpdf.png"
@@ -1669,7 +1669,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "784ef3bd9f9e479cb2df22a0aee259a441a9c358390e646639c3a0ed79d41288"
+sha256 = "f0da109011e31288bda0ab8c997488e532feb6ff2af379d3389564027235ca7d"
 
 [[asset]]
 path = "assets/app-icon/hicolor/64x64/apps/ai.storyteller.rpdf.png"
@@ -1680,7 +1680,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "deb1a9f849549d3f0652fb6d3c30b6eb6ea54498eaea8c1007d901bbafe7067c"
+sha256 = "768c1fa467764aa0a6018224dcf3d6b42c6bb3b8c5be25439ca6b5cf0dee96f7"
 
 [[asset]]
 path = "assets/app-icon/hicolor/128x128/apps/ai.storyteller.rpdf.png"
@@ -1691,7 +1691,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "1933bbeaea290497facd328e917dafcc433d0c0caa9f1e207aa45ac1e430898c"
+sha256 = "d495ce38c3639d627baca6d550693ac372ebff2fb9dd574478a65ac88222b5e7"
 
 [[asset]]
 path = "assets/app-icon/hicolor/256x256/apps/ai.storyteller.rpdf.png"
@@ -1702,7 +1702,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop); runtime window icon on Windows and Linux (apps/rpdf-egui/src/main.rs)"
-sha256 = "47094c09fb77eb35d465eee46445626a4d78c7ef50629cc7d04a602de3e144e9"
+sha256 = "fe4a5eb78a3a7d8ecadee652afbc3082a7237891bf079de49603e348de39d3d2"
 
 [[asset]]
 path = "assets/app-icon/hicolor/512x512/apps/ai.storyteller.rpdf.png"
@@ -1713,7 +1713,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "dea8010a8b41011aba054d3bfb8b790da57bc958c60869f508e1bbd288d3f280"
+sha256 = "7c311dfb7023c71ec66d691e3a5f7a7055e01993c402fba64ee8cf6be94da795"
 
 [[asset]]
 path = "assets/app-icon/hicolor/scalable/apps/ai.storyteller.rpdf.svg"
@@ -1724,7 +1724,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
 usage = "Linux hicolor theme icon (packaging/linux/ai.storyteller.rpdf.desktop)"
-sha256 = "27745c021830f82c033b0f15f2d8d9f8e099138743297887ff7e2c9e7ed069da"
+sha256 = "51ce7576f168baa7e6999893cf36401a47a831a6b7eb39d630d97288d32ecdc0"
 
 [[asset]]
 path = "docs/images/rpdf-bookmarks.png"
@@ -2020,7 +2020,7 @@ sha256 = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5"
 [[build_input]]
 name = "craft-i18n"
 option = "CRAFT_I18N_DIR"
-title = "Interface translations: craft-i18n catalogs (locales/<code>/common.tsv and rpdf.tsv) for the 36 non-English interface languages registered in rpdf"
+title = "Interface translations: craft-i18n catalogs (locales/<code>/common.tsv and pdfcraft.tsv) for the 36 non-English interface languages registered in rpdf"
 author = "The craft-i18n translators, including every translator of rpdf's former in-repo catalogs (crates/ui-egui/src/i18n/*.tsv, migrated at rpdf@ecdd1e6)"
 source = "https://github.com/storytold/craft-i18n (pinned by commit in craft-i18n.rev, which CI, releases and the flatpak manifests read)"
 licence = "MIT OR Apache-2.0"
@@ -2117,4 +2117,4 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "French drawn by crates/ui-cpui: `cargo xtask french` turns it and the craft-i18n catalogue into the generated table crates/ui-cpui/src/text/fr.rs. Refresh sha256 (`sha256sum crates/ui-cpui/fr-extra.tsv`) whenever a sentence is added or changed"
-sha256 = "3e6565c49a80db5252f0cb8e7e794fad0f9dfc4f1f7cf63921edd89c06c9b411"
+sha256 = "f576c4d25c92a6d6296f8291557ae24b31c28909410510496e1c46339e1a9c04"

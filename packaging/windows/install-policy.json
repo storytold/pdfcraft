@@ -88,7 +88,7 @@
       "-1",
       "Software\\rpdf\\Capabilities",
       "ApplicationDescription",
-      "Open-source PDF workbench"
+      "rPdf PDF workbench"
     ],
     [
       "-1",
@@ -124,7 +124,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.pdf\\shell\\rpdf.Edit",
       "",
-      "Edit with rpdf"
+      "Edit with rPdf"
     ],
     [
       "-1",
@@ -148,7 +148,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.png\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -166,7 +166,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.jpg\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -184,7 +184,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.jpeg\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -202,7 +202,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.tif\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -220,7 +220,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.tiff\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -238,7 +238,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.gif\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -256,7 +256,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.bmp\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -274,7 +274,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.jp2\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -292,7 +292,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.j2k\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",
@@ -310,7 +310,7 @@
       "-1",
       "Software\\Classes\\SystemFileAssociations\\.jpx\\shell\\rpdf.CreatePdf",
       "",
-      "Create PDF with rpdf\u2026"
+      "Create PDF with rPdf\u2026"
     ],
     [
       "-1",

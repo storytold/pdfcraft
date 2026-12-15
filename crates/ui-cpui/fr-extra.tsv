@@ -1,4 +1,4 @@
-# Français (fr) : les phrases propres à l’interface cpui de rpdf.
+# Français (fr) : les phrases propres à l’interface cpui de rPdf.
 # Trois colonnes comme les catalogues craft-i18n : context <TAB> English <TAB> French.
 
 	 ({} lines)	 ({} lignes)
@@ -150,7 +150,7 @@
 	Password to open the document	Mot de passe pour ouvrir le document
 	Pasted the pages	Pages collées
 	Pasted {} comments on page {}	{} commentaires collés sur la page {}
-	rpdf {}	rpdf {}
+	rPdf {}	rPdf {}
 	Permissions password, to lift the restrictions	Mot de passe d’autorisations, pour lever les restrictions
 	Pick a field in the Fields panel first	Choisissez d’abord un champ dans le panneau Champs
 	Pick the pages the document is split before	Choisissez les pages avant lesquelles le document est fractionné
@@ -215,7 +215,7 @@
 	The file has {} pages; {} are needed	Le fichier a {} pages ; {} sont nécessaires
 	The form actions	Les actions de formulaire
 	The hidden information is removed; save to write it	Les informations masquées sont supprimées ; enregistrez pour les écrire
-	The interface uses cpui; pages are rasterized on the CPU by the rpdf engine.	L’interface utilise cpui ; les pages sont rastérisées sur le processeur par le moteur rpdf.
+	The interface uses cpui; pages are rasterized on the CPU by the rPdf engine.	L’interface utilise cpui ; les pages sont rastérisées sur le processeur par le moteur rPdf.
 	The media box cannot be removed	La MediaBox ne peut pas être supprimée
 	The new redaction marks will look like this	Les nouvelles marques de biffure auront cet aspect
 	The order the calculated fields run in	L’ordre dans lequel les champs calculés s’exécutent
@@ -399,5 +399,5 @@ chrome	Hide the tools	Masquer les outils
 chrome	Show the fields	Afficher les champs
 chrome	This document has {} interactive form fields.	Ce document contient {} champs de formulaire interactifs.
 forms	Field actions	Actions du champ
-dialogs	About rpdf	À propos de rpdf
-dialogs	rpdf {}	rpdf {}
+dialogs	About rPdf	À propos de rPdf
+dialogs	rPdf {}	rPdf {}

@@ -15,7 +15,7 @@ release: ${RELEASE}
 section: graphics
 priority: optional
 maintainer: ${RPDF_MAINTAINER}
-vendor: Learning Machines LLC
+vendor: rPdf
 homepage: https://getartcraft.com/apps/rpdf
 license: MIT OR Apache-2.0
 description: |-

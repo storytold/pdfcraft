@@ -10,7 +10,7 @@
 //!
 //! - `CRAFT_I18N_DIR`, a craft-i18n checkout (storytold/craft-i18n, at the SHA in
 //!   `craft-i18n.rev`): `craft_i18n.rs` holds `CRAFT_I18N`, one (locale, shared catalog, rpdf
-//!   catalog) entry per locale that has a `rpdf.tsv`. Unset, or not a checkout (a warning),
+//!   catalog) entry per locale that has a `pdfcraft.tsv`. Unset, or not a checkout (a warning),
 //!   it is empty and the interface is English only; with `CRAFT_I18N_REQUIRED=1` (CI and releases)
 //!   that is an error instead. Recipe: craft-i18n's `docs/integration.md`.
 
@@ -36,8 +36,9 @@ fn main() {
     }
 }
 
-/// The catalog this app reads in each locale: `locales/<locale>/rpdf.tsv`.
-const APP_CATALOG: &str = "rpdf.tsv";
+/// The catalog this app reads in each locale: `locales/<locale>/pdfcraft.tsv`. The file keeps
+/// the app's upstream name: it belongs to craft-i18n, which still ships it as `pdfcraft.tsv`.
+const APP_CATALOG: &str = "pdfcraft.tsv";
 
 /// `CRAFT_I18N` from `CRAFT_I18N_DIR`: the `Embedded` list the craft-i18n crate reads.
 fn craft_i18n() -> String {

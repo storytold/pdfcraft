@@ -14,7 +14,7 @@ fn main() {
         // gets the reason in a dialog, and a terminal run still reads it on standard error.
         eprintln!("rpdf: {why}");
         let _ = rfd::MessageDialog::new()
-            .set_title("rpdf")
+            .set_title("rPdf")
             .set_description(format!("The window could not be opened: {why}"))
             .set_level(rfd::MessageLevel::Error)
             .set_buttons(rfd::MessageButtons::Ok)

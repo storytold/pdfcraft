@@ -438,7 +438,7 @@ pub fn empty_state(shell: &mut Shell, ui: &mut Ui<'_>) {
     let recent = shell.settings.recent.clone();
     ui.column().fill().items_center().justify_center().gap(8.0).p(24.0).children(|ui| {
         ui.container(Style::column().w(360.0).gap(10.0).p(24.0).items_center()).rounded_lg().bg_surface().bordered().shadow_sm().children(|ui| {
-            ui.title("rpdf");
+            ui.title("rPdf");
             ui.text(tr("Open a PDF, or drop one here.")).muted();
             if ui.button(tr("Open…")).icon(IconName::FolderOpen).primary().clicked() {
                 shell.ask("file.open");

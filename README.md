@@ -1,4 +1,4 @@
-# rpdf
+# rPdf
 
 A PDF reader and editor drawn entirely on the CPU: no GPU, no web view. The window, the menus,
 the panels and the page view are painted by [`cpui`](https://crates.io/crates/cpui) 0.3, and the

@@ -65,7 +65,7 @@ fn key(dialog: &Dialog) -> Option<&'static str> {
 fn title(dialog: &Dialog) -> &str {
     match dialog {
         Dialog::None => "",
-        Dialog::About => tr("About rpdf"),
+        Dialog::About => tr("About rPdf"),
         Dialog::Shortcuts => tr("Keyboard shortcuts"),
         Dialog::Unsaved { .. } => tr("Unsaved changes"),
         Dialog::Properties => tr("Document properties"),
@@ -178,9 +178,9 @@ fn prompt(ui: &mut Ui<'_>, label: &str, text: &mut String, outcome: &mut Outcome
 
 fn about(ui: &mut Ui<'_>) {
     ui.column().w(360.0).gap(6.0).children(|ui| {
-        ui.text(fill("rpdf {}", &[&env!("CARGO_PKG_VERSION")]));
+        ui.text(fill("rPdf {}", &[&env!("CARGO_PKG_VERSION")]));
         ui.text(tr("A PDF reader and editor whose interface is drawn on the CPU.")).muted();
-        ui.text(tr("The interface uses cpui; pages are rasterized on the CPU by the rpdf engine.")).muted();
+        ui.text(tr("The interface uses cpui; pages are rasterized on the CPU by the rPdf engine.")).muted();
     });
 }
 
