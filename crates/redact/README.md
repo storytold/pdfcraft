@@ -194,7 +194,10 @@ once its copy of the header's settings is taken off (#5785). The original -- wit
 along the way to it that is only a reference to the next -- stays only while a page still shows
 it: lists it in `/Contents` (directly or through such an object), or, when the original is a form XObject, draws it with
 `Do` (directly, through other forms, annotation appearances or inherited resources) or shows it
-as an annotation's appearance (`/N`, `/R` or `/D`; other keys are never shown). `/Subtype` and
+as an annotation's appearance (`/N`, `/R` or `/D`; other keys are never shown). Only an
+annotation a viewer or printer draws counts: not one that is Hidden, a pop-up, Invisible and of a
+type that isn't standard, or NoView without Print. If a viewer shows such an annotation after
+all, it shows the redacted copy. `/Subtype` and
 `/PatternType` are read by reference too, as the renderer reads them. Each name is looked up where the stream using it draws from, as
 the interpreter reads it, so the same name in a dictionary nothing draws from keeps nothing.
 Such a page is left as it was. An original a page reaches only through a tiling pattern, a soft
@@ -208,7 +211,8 @@ It refuses (`RedactError::Refused`) when an original sits where a page could dra
 through its `/Contents` (in a resource dictionary's `/XObject`, `/Pattern` or `/CharProcs`, an
 appearance, or a soft mask's `/G`, named there directly or through an object that is only a
 reference to it) and what the pages draw can't be told: a page listed twice in
-the page tree, a stream that won't decode, or more to read than one walk allows. An original named nowhere like that, such as one only an orphan
+the page tree, a stream that won't decode or has bytes the parser can't read (or an inline
+image whose end is a guess), or more to read than one walk allows. An original named nowhere like that, such as one only an orphan
 page or `/Pages` node outside the page tree lists, is pointed at its copy without reading the
 pages (#7922).
 

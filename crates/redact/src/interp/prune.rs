@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{
     DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical, num,
     overlaps, page_streams, res_dict,
@@ -200,12 +202,17 @@ fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], index: &HashMap<Obj
     // Streams still to read, and resource dictionaries still to look through.
     let mut streams: Vec<ObjRef> = Vec::new();
     let mut dicts: Vec<Dict> = vec![res.clone()];
+    let mut read_appearances = AppearancesRead::default();
     for page in pages {
         let dict = doc.get(*page).as_dict().cloned().unwrap_or_default();
         let (_, content) = page_streams(doc, &dict, index.get(page).copied().unwrap_or(0)).ok()?;
         // One stream may end with a name its `Do` begins the next with: read them as one.
         note(Pieces::join(&content).data());
-        streams.extend(appearances(doc, &dict));
+        // Every annotation's, drawn or not: a name one draws stays.
+        appearances(doc, &dict, false, &mut read_appearances, |look| {
+            streams.push(look);
+            Some(())
+        });
     }
     let mut budget = DecodeBudget::page();
     let mut read = HashSet::new();
@@ -241,23 +248,73 @@ fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], index: &HashMap<Obj
     Some(drawn)
 }
 
-/// The appearance streams of a page's annotations: each of /N, /R and /D, which is an appearance
-/// or a dictionary of them by state.
-fn appearances(doc: &Document, page: &Dict) -> Vec<ObjRef> {
-    let mut found = Vec::new();
-    let annots = page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
-    for annot in annots {
-        let ap = doc.resolve(&annot).as_dict().and_then(|a| a.get(b"AP")).map(|ap| doc.resolve(ap)).and_then(|ap| ap.as_dict().cloned());
+/// What [`appearances`] has read already, across the pages of one walk.
+#[derive(Default)]
+struct AppearancesRead {
+    /// `/Annots` arrays and annotations held by reference.
+    annots: HashSet<ObjRef>,
+    /// Dictionaries of appearances by state held by reference.
+    states: HashSet<ObjRef>,
+}
+
+/// Gives `found` the appearance streams of a page's annotations: each of /N, /R and /D, which is
+/// an appearance or a dictionary of them by state. With `drawn_only`, only those of annotations a
+/// viewer or printer draws ([`annotation_drawn`]). An `/Annots` array, annotation or dictionary of
+/// states that `read` holds already is passed over, so many pages or annotations sharing one are
+/// read once. Stops, with `None`, when `found` does.
+fn appearances(doc: &Document, page: &Dict, drawn_only: bool, read: &mut AppearancesRead, mut found: impl FnMut(ObjRef) -> Option<()>) -> Option<()> {
+    let Some(annots) = page.get(b"Annots") else { return Some(()) };
+    if annots.as_ref().is_some_and(|r| !read.annots.insert(r)) {
+        return Some(());
+    }
+    let annots = doc.resolve(annots);
+    for annot in annots.as_array().map(Vec::as_slice).unwrap_or_default() {
+        if annot.as_ref().is_some_and(|r| !read.annots.insert(r)) {
+            continue;
+        }
+        let annot = doc.resolve(annot);
+        let Some(annot) = annot.as_dict() else { continue };
+        if drawn_only && !annotation_drawn(doc, annot) {
+            continue;
+        }
+        let Some(ap) = annot.get(b"AP").map(|ap| doc.resolve(ap)) else { continue };
+        let Some(ap) = ap.as_dict() else { continue };
         // Only these are shown; a private key holds nothing a viewer draws.
-        let ap = ap.unwrap_or_default();
         for look in [b"N".as_slice(), b"R", b"D"].iter().filter_map(|k| ap.get(k)) {
-            match look.as_ref() {
-                Some(r) if matches!(&*doc.resolve(look), Object::Stream(_)) => found.push(r),
-                _ => found.extend(doc.resolve(look).as_dict().into_iter().flat_map(|states| states.iter().filter_map(|(_, v)| v.as_ref()))),
+            let held = doc.resolve(look);
+            match (look.as_ref(), &*held) {
+                (Some(r), Object::Stream(_)) => found(r)?,
+                (r, Object::Dict(states)) => {
+                    if r.is_some_and(|r| !read.states.insert(r)) {
+                        continue;
+                    }
+                    for r in states.iter().filter_map(|(_, v)| v.as_ref()) {
+                        found(r)?;
+                    }
+                }
+                _ => {}
             }
         }
     }
-    found
+    Some(())
+}
+
+/// Whether a viewer or a printer draws the annotation `annot`, as the renderer and the print path
+/// read its flags (`/F`) and `/Subtype`: neither draws one that is Hidden (bit 2), a pop-up, or
+/// Invisible (bit 1) and of a type that isn't standard, and a viewer doesn't draw one that is
+/// NoView (bit 6), which only a printer draws, with Print (bit 3) set.
+fn annotation_drawn(doc: &Document, annot: &Dict) -> bool {
+    const INVISIBLE: i64 = 1;
+    const HIDDEN: i64 = 2;
+    const PRINT: i64 = 4;
+    const NO_VIEW: i64 = 32;
+    let flags = int_at(doc, annot, b"F").unwrap_or(0);
+    let subtype = name_at(doc, annot, b"Subtype");
+    let standard = subtype.as_deref().is_some_and(|s| crate::ANNOTATION_SUBTYPES.contains(&s));
+    flags & HIDDEN == 0
+        && subtype.as_deref() != Some(b"Popup")
+        && (flags & INVISIBLE == 0 || standard)
+        && (flags & NO_VIEW == 0 || flags & PRINT != 0)
 }
 
 /// The form XObjects the pages draw ([`forms_pages_draw`]).
@@ -276,8 +333,9 @@ pub(crate) struct FormsDrawn {
 /// The form XObjects some page draws (#7922), from its content, its annotations' appearances and
 /// the forms, tiling patterns, soft masks and Type 3 glyphs those draw in turn ([`FormWalk`]),
 /// sorted into those it paints and those it only selects. A page with no resources anywhere is
-/// read too, for its annotations' appearances. Fails closed, as [`unlink_doomed`] does, when that
-/// can't be told: a page listed twice in the page tree, a stream that won't decode, or the budget
+/// read too, for its annotations' appearances, of those annotations a viewer or printer draws.
+/// Fails closed, as [`unlink_doomed`] does, when that can't be told: a page listed twice in the
+/// page tree, a stream that won't decode or that the parser can't read all of, or the budget
 /// spent.
 pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError> {
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
@@ -302,13 +360,13 @@ pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError
     }
     let mut forms = FormsDrawn::default();
     for (res, users) in groups {
-        FormWalk::new(doc, res, &mut forms).pages(&users, &index).ok_or_else(|| RedactError::Refused(CANT_TELL.into()))?;
+        FormWalk::new(doc, &res, &mut forms).pages(&users, &index).ok_or_else(|| RedactError::Refused(CANT_TELL.into()))?;
     }
     Ok(forms)
 }
 
 /// Why [`forms_pages_draw`] refuses: what the pages draw can't all be read.
-pub(crate) const CANT_TELL: &str = "which content streams the pages still draw can't be told (a page listed twice, a stream that won't decode, or too much to read), so a redacted page's original content can't be proven gone";
+pub(crate) const CANT_TELL: &str = "which content streams the pages still draw can't be told (a page listed twice, a stream that won't decode or can't all be read, or too much to read), so a redacted page's original content can't be proven gone";
 
 /// `r` and every object along the chain of objects that are nothing but a reference to the next,
 /// as [`Document::resolve`] follows it: the last is what the renderer reads.
@@ -347,9 +405,15 @@ struct Uses {
 }
 
 impl Uses {
-    fn of(data: &[u8]) -> Self {
+    /// What `data` uses. `None` when the parser can't read all of it: bytes it skips, or an inline
+    /// image whose end is a guess, may hide a name the renderer reads.
+    fn of(data: &[u8]) -> Option<Self> {
+        let parsed = pdfcraft_content::parse(data);
+        if parsed.skipped > 0 || parsed.ambiguous_images > 0 {
+            return None;
+        }
         let mut uses = Self::default();
-        for op in &pdfcraft_content::parse(data).ops {
+        for op in &parsed.ops {
             let (set, name) = match op.op.as_slice() {
                 b"Do" => (&mut uses.xobjects, op.last_name()),
                 b"scn" | b"SCN" => (&mut uses.patterns, op.operands.last().and_then(Object::as_name)),
@@ -359,7 +423,35 @@ impl Uses {
             };
             set.extend(name.map(<[u8]>::to_vec));
         }
-        uses
+        Some(uses)
+    }
+}
+
+/// The lists of one resource dictionary that [`FormWalk`] looks names up in, each resolved once
+/// for the dictionary rather than for every stream that draws from it.
+struct ResourceLists {
+    xobjects: Dict,
+    patterns: Dict,
+    fonts: Dict,
+    states: Dict,
+}
+
+impl ResourceLists {
+    fn of(doc: &Document, res: &Dict) -> Self {
+        Self {
+            xobjects: res_dict(doc, res, b"XObject"),
+            patterns: res_dict(doc, res, b"Pattern"),
+            fonts: res_dict(doc, res, b"Font"),
+            states: res_dict(doc, res, b"ExtGState"),
+        }
+    }
+}
+
+/// `o`, or the object it references: one written in place is read where it is, not copied.
+fn in_place<'o>(doc: &Document, o: &'o Object, held: &'o mut Option<Arc<Object>>) -> &'o Object {
+    match o {
+        Object::Ref(_) => held.insert(doc.resolve(o)),
+        _ => o,
     }
 }
 
@@ -370,17 +462,19 @@ const MAX_QUEUED: usize = 1 << 20;
 /// stream uses is looked up where that stream draws from, as the interpreter reads it: its own
 /// /Resources, or, with none, those of what draws it (a Type 3 glyph: its font's, then those).
 /// So a name nothing uses in a dictionary keeps nothing, though a stream drawing from another
-/// dictionary uses the same name there. Within one walk each stream is decoded once, and walked
-/// once for each dictionary it draws from and each of [`FormsDrawn`]'s sets it counts towards,
-/// all charged to the walk's own budget (a page's). Each resource dictionary the pages draw
-/// through gets its own walk and budget, so a form many such dictionaries draw is decoded once for
-/// each: the work is bounded per dictionary, not for the document as a whole.
+/// dictionary uses the same name there. Each page's content is decoded within that page's own
+/// allowance, as Apply reads a page it redacts. Within one walk each stream those draw is decoded
+/// once, and walked once for each dictionary it draws from and each of [`FormsDrawn`]'s sets it
+/// counts towards, all charged to the walk's own budget (a page's). Each resource dictionary the
+/// pages draw through gets its own walk and budget, so a form many such dictionaries draw is
+/// decoded once for each: the work is bounded per dictionary, not for the document as a whole.
 struct FormWalk<'a> {
     doc: &'a Document,
     /// The resource dictionaries streams draw from, the pages' first.
-    scopes: Vec<Dict>,
-    /// The dictionary each stream or Type 3 font with /Resources of its own has in `scopes`.
-    owned: HashMap<ObjRef, usize>,
+    scopes: Vec<Rc<ResourceLists>>,
+    /// The dictionary each stream or Type 3 font has in `scopes`: `None` with no /Resources of
+    /// its own.
+    owned: HashMap<ObjRef, Option<usize>>,
     /// Streams still to visit, each with the dictionary of what draws it, and whether it is
     /// reached only through a selection ([`FormsDrawn::selected`]).
     pending: Vec<(ObjRef, usize, bool)>,
@@ -393,22 +487,24 @@ struct FormWalk<'a> {
 }
 
 impl<'a> FormWalk<'a> {
-    fn new(doc: &'a Document, res: Dict, forms: &'a mut FormsDrawn) -> Self {
+    fn new(doc: &'a Document, res: &Dict, forms: &'a mut FormsDrawn) -> Self {
         let (owned, pending, visited, uses) = Default::default();
-        Self { doc, scopes: vec![res], owned, pending, visited, uses, queued: 0, budget: DecodeBudget::page(), forms }
+        let scopes = vec![Rc::new(ResourceLists::of(doc, res))];
+        Self { doc, scopes, owned, pending, visited, uses, queued: 0, budget: DecodeBudget::page(), forms }
     }
 
     /// Walk what `pages` draw. `None` when that can't be told.
     fn pages(mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Option<()> {
         let doc = self.doc;
+        let mut read = AppearancesRead::default();
         for page in pages {
             let dict = doc.get(*page).as_dict().cloned().unwrap_or_default();
             let (_, content) = page_streams(doc, &dict, index.get(page).copied().unwrap_or(0)).ok()?;
             // One stream may end with a name its `Do` begins the next with: read them as one.
-            self.follow(0, &Uses::of(Pieces::join(&content).data()), false)?;
-            for look in appearances(doc, &dict) {
-                self.reach(look, 0, false)?;
-            }
+            self.follow(0, &Uses::of(Pieces::join(&content).data())?, false)?;
+            // An annotation nothing draws keeps nothing: if a viewer shows it after all, it shows
+            // the redacted copy.
+            appearances(doc, &dict, true, &mut read, |look| self.reach(look, 0, false))?;
         }
         while let Some((r, outer, selected)) = self.pending.pop() {
             if !self.visited.insert((r, outer, selected)) {
@@ -422,15 +518,12 @@ impl<'a> FormWalk<'a> {
             let used = match self.uses.get(&r) {
                 Some(used) => Rc::clone(used),
                 None => {
-                    let used = Rc::new(Uses::of(&self.budget.decode_strict(doc, s).ok()?));
+                    let used = Rc::new(Uses::of(&self.budget.decode_strict(doc, s).ok()?)?);
                     self.uses.insert(r, Rc::clone(&used));
                     used
                 }
             };
-            let scope = match s.dict.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) {
-                Some(own) => self.own(r, own),
-                None => outer,
-            };
+            let scope = s.dict.get(b"Resources").and_then(|own| self.own(r, own)).unwrap_or(outer);
             self.follow(scope, &used, selected)?;
         }
         Some(())
@@ -454,72 +547,77 @@ impl<'a> FormWalk<'a> {
         Some(())
     }
 
-    /// The place in `scopes` of `res`, the /Resources `owner` has of its own.
-    fn own(&mut self, owner: ObjRef, res: Dict) -> usize {
-        *self.owned.entry(owner).or_insert_with(|| {
-            self.scopes.push(res);
+    /// The place in `scopes` of `res`, the /Resources `owner` has, read once for each owner:
+    /// `None` when it isn't a dictionary, which is no resources of its own.
+    fn own(&mut self, owner: ObjRef, res: &Object) -> Option<usize> {
+        if let Some(&place) = self.owned.get(&owner) {
+            return place;
+        }
+        let res = self.doc.resolve(res);
+        let place = res.as_dict().map(|res| {
+            self.scopes.push(Rc::new(ResourceLists::of(self.doc, res)));
             self.scopes.len() - 1
-        })
+        });
+        self.owned.insert(owner, place);
+        place
     }
 
     /// Queue what a stream drawing from `scope` draws with `used`, and note the forms among it.
     /// What a pattern, soft mask or font draws is reached only through a selection, as is all
-    /// that a stream already reached that way (`selected`) draws.
+    /// that a stream already reached that way (`selected`) draws. Only the entries `used` names
+    /// are read.
     fn follow(&mut self, scope: usize, used: &Uses, selected: bool) -> Option<()> {
         let doc = self.doc;
-        let res = self.scopes.get(scope).cloned().unwrap_or_default();
-        let stream = |o: &Object| match &*doc.resolve(o) {
-            Object::Stream(s) => Some(s.dict.clone()),
-            _ => None,
-        };
-        let xobjects = res_dict(doc, &res, b"XObject");
-        for r in used.xobjects.iter().filter_map(|n| xobjects.get(n)).filter_map(Object::as_ref) {
-            if stream(&Object::Ref(r)).is_some_and(|d| name_at(doc, &d, b"Subtype").as_deref() == Some(b"Form")) {
+        let Some(res) = self.scopes.get(scope).map(Rc::clone) else { return Some(()) };
+        let stream_where = |r: ObjRef, test: &dyn Fn(&Dict) -> bool| matches!(&*doc.resolve(&Object::Ref(r)), Object::Stream(s) if test(&s.dict));
+        for r in used.xobjects.iter().filter_map(|n| res.xobjects.get(n)).filter_map(Object::as_ref) {
+            if stream_where(r, &|d| name_at(doc, d, b"Subtype").as_deref() == Some(b"Form")) {
                 self.reach(r, scope, selected)?;
             }
         }
-        let patterns = res_dict(doc, &res, b"Pattern");
-        for r in used.patterns.iter().filter_map(|n| patterns.get(n)).filter_map(Object::as_ref) {
-            if stream(&Object::Ref(r)).is_some_and(|d| int_at(doc, &d, b"PatternType") == Some(1)) {
+        for r in used.patterns.iter().filter_map(|n| res.patterns.get(n)).filter_map(Object::as_ref) {
+            if stream_where(r, &|d| int_at(doc, d, b"PatternType") == Some(1)) {
                 self.reach(r, scope, true)?;
             }
         }
-        let fonts = res_dict(doc, &res, b"Font");
-        let mut selected_fonts: Vec<Object> = used.fonts.iter().filter_map(|n| fonts.get(n)).cloned().collect();
-        let states = res_dict(doc, &res, b"ExtGState");
-        for gs in used.states.iter().filter_map(|n| states.get(n)) {
-            let gs = doc.resolve(gs);
-            let Some(gs) = gs.as_dict() else { continue };
+        let mut selected_fonts: Vec<&Object> = used.fonts.iter().filter_map(|n| res.fonts.get(n)).collect();
+        // A graphics state can select a font too, as `/Font [font size]`, with no `Tf`.
+        let mut state_fonts: Vec<Object> = Vec::new();
+        for gs in used.states.iter().filter_map(|n| res.states.get(n)) {
+            let mut held = None;
+            let Some(gs) = in_place(doc, gs, &mut held).as_dict() else { continue };
             let mask = gs.get(b"SMask").map(|m| doc.resolve(m));
             if let Some(r) = mask.as_ref().and_then(|m| m.as_dict()).and_then(|m| m.reference(b"G")) {
                 self.reach(r, scope, true)?;
             }
-            // A graphics state can select a font too, as `/Font [font size]`, with no `Tf`.
             let font = gs.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_array().and_then(|a| a.first().cloned()));
-            selected_fonts.extend(font);
+            state_fonts.extend(font);
         }
-        for f in &selected_fonts {
-            let font = doc.resolve(f);
-            let Some(font) = font.as_dict().filter(|f| name_at(doc, f, b"Subtype").as_deref() == Some(b"Type3")) else { continue };
+        selected_fonts.extend(&state_fonts);
+        for f in selected_fonts {
+            let mut held = None;
+            let Some(font) = in_place(doc, f, &mut held).as_dict().filter(|f| name_at(doc, f, b"Subtype").as_deref() == Some(b"Type3")) else {
+                continue;
+            };
             // The glyphs look names up in the font's /Resources, or with none, in `scope`.
-            let glyphs = match font.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()) {
-                None => scope,
-                Some(own) => match f.as_ref() {
-                    Some(owner) => self.own(owner, own),
-                    // A font written in place has no number to hold its dictionary by: each look
-                    // is a new one, charged like a form so fonts naming each other can't go round
-                    // for ever.
-                    None => {
+            let glyphs = match (font.get(b"Resources"), f.as_ref()) {
+                (None, _) => scope,
+                (Some(own), Some(owner)) => self.own(owner, own).unwrap_or(scope),
+                // A font written in place has no number to hold its dictionary by: each look is a
+                // new one, charged like a form so fonts naming each other can't go round for ever.
+                (Some(own), None) => match doc.resolve(own).as_dict() {
+                    None => scope,
+                    Some(own) => {
                         if !self.budget.enter_form() {
                             return None;
                         }
-                        self.scopes.push(own);
+                        self.scopes.push(Rc::new(ResourceLists::of(doc, own)));
                         self.scopes.len() - 1
                     }
                 },
             };
-            let procs = font.get(b"CharProcs").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
-            for r in procs.iter().filter_map(|(_, v)| v.as_ref()) {
+            let procs = font.get(b"CharProcs").map(|c| doc.resolve(c));
+            for r in procs.as_deref().and_then(Object::as_dict).into_iter().flat_map(|p| p.iter().filter_map(|(_, v)| v.as_ref())) {
                 self.reach(r, glyphs, true)?;
             }
         }

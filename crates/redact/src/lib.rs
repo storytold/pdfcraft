@@ -324,7 +324,7 @@ pub(crate) fn subtype(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
 }
 
 /// The annotation types (ISO 32000-2 Table 171).
-const ANNOTATION_SUBTYPES: [&[u8]; 28] = [
+pub(crate) const ANNOTATION_SUBTYPES: [&[u8]; 28] = [
     b"Text",
     b"Link",
     b"FreeText",

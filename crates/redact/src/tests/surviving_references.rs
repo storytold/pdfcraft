@@ -1356,37 +1356,26 @@ fn a_content_stream_another_page_draws_through_an_alias_stays_after_redaction() 
 
 /// The unmarked page draws the original through an object that is only a reference to it: as a
 /// form its resources name, or as an annotation's appearance (#7922). That alias sits where a page
-/// draws, so the page keeps the original and never shows the redacted copy; if what the pages draw
-/// can't be told, Apply refuses instead.
+/// draws, so the page keeps the original and never shows the redacted copy.
 #[test]
 fn a_content_stream_another_page_draws_through_an_alias_in_its_resources_or_appearance_stays() {
     let mark_rect = [[90.0, 90.0, 170.0, 115.0]];
     let mut form =
         content_another_page_names("", "/Resources << /Font << /F1 6 0 R >> /XObject << /S 9 0 R >> >>", b"/S Do", vec![b"5 0 R".to_vec()]);
-    match apply(&mut form, None) {
-        Ok(report) => {
-            assert!(report.glyphs > 0, "nothing was redacted");
-            assert_eq!(under(&mut form, 0, &mark_rect), 0, "the marked page still shows it");
-            assert!(shows_token(&form, 9), "the unmarked page's form shows the redacted copy");
-            assert!(full_save_holds(&form, b"SECRETTOKEN"), "the unmarked page lost the form it draws");
-        }
-        Err(refused) => assert!(matches!(refused, RedactError::Refused(_)), "{refused:?}"),
-    }
+    assert!(apply(&mut form, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert_eq!(under(&mut form, 0, &mark_rect), 0, "the marked page still shows it");
+    assert!(shows_token(&form, 9), "the unmarked page's form shows the redacted copy");
+    assert!(full_save_holds(&form, b"SECRETTOKEN"), "the unmarked page lost the form it draws");
     let mut appearance = content_another_page_names(
         "",
         "/Annots [9 0 R]",
         b"",
         vec![b"<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 10 0 R >> >>".to_vec(), b"5 0 R".to_vec()],
     );
-    match apply(&mut appearance, None) {
-        Ok(report) => {
-            assert!(report.glyphs > 0, "nothing was redacted");
-            assert_eq!(under(&mut appearance, 0, &mark_rect), 0, "the marked page still shows it");
-            assert!(shows_token(&appearance, 10), "the appearance on the unmarked page shows the redacted copy");
-            assert!(full_save_holds(&appearance, b"SECRETTOKEN"), "the unmarked page lost the appearance it shows");
-        }
-        Err(refused) => assert!(matches!(refused, RedactError::Refused(_)), "{refused:?}"),
-    }
+    assert!(apply(&mut appearance, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert_eq!(under(&mut appearance, 0, &mark_rect), 0, "the marked page still shows it");
+    assert!(shows_token(&appearance, 10), "the appearance on the unmarked page shows the redacted copy");
+    assert!(full_save_holds(&appearance, b"SECRETTOKEN"), "the unmarked page lost the appearance it shows");
 }
 
 /// Whether the stream object `alias` leads to, as a reader follows it, still draws `SECRETTOKEN`:
@@ -1482,4 +1471,58 @@ fn a_header_cm_stream_named_elsewhere_leaves_the_saved_file() {
     apply(&mut doc, None).unwrap();
     assert!(!full_save_holds(&doc, b"SECRET9"), "the original cm stream kept the header's settings");
     assert!(content(&doc, 0).contains("(AB)"), "the rest of the page stays");
+}
+
+/// An annotation no viewer or printer draws -- Hidden, neither viewed nor printed, a pop-up, or
+/// Invisible and of a type that isn't standard -- doesn't keep the original as its appearance: it
+/// leaves the saved file (#7922). One that is printed though not viewed, or Invisible and of a
+/// standard type, still shows it, so the original stays.
+#[test]
+fn an_appearance_no_viewer_or_printer_draws_does_not_keep_the_original_content() {
+    for (case, annot, kept) in [
+        ("hidden, though printed", "/Subtype /Square /F 6", false),
+        ("neither viewed nor printed", "/Subtype /Square /F 32", false),
+        ("a pop-up", "/Subtype /Popup /F 4", false),
+        ("invisible, of a private type", "/Subtype /Private /F 5", false),
+        ("printed though not viewed", "/Subtype /Square /F 36", true),
+        ("invisible, of a standard type", "/Subtype /Square /F 1", true),
+    ] {
+        let mut doc = content_another_page_names(
+            "",
+            "/Annots [9 0 R]",
+            b"",
+            vec![format!("<< /Type /Annot {annot} /Rect [0 0 300 300] /AP << /N 5 0 R >> >>").into_bytes()],
+        );
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        assert_eq!(full_save_holds(&doc, b"SECRETTOKEN"), kept, "{case}: whether the original stays");
+    }
+}
+
+/// Many annotations share one dictionary of appearance states, so counted once for each of them
+/// its entries are more references than the walk queues: it is read once, and Apply goes ahead
+/// (#7922).
+#[test]
+fn annotations_sharing_one_large_dictionary_of_appearance_states_read_it_once() {
+    let states: String = (0..1100).map(|i| format!("/S{i} 5 0 R ")).collect();
+    let annots: String = (0..1000).map(|_| "<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 9 0 R >> >> ").collect();
+    let mut doc = content_another_page_names("", &format!("/Annots [{annots}]"), b"", vec![format!("<< {states}>>").into_bytes()]);
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(full_save_holds(&doc, b"SECRETTOKEN"), "the annotations lost the appearance they show");
+}
+
+/// The unmarked page names the original as a form, and its content, or a form it draws, has bytes
+/// the parser can't read: what it draws can't be told, so Apply refuses rather than guess (#7922).
+#[test]
+fn unreadable_bytes_where_a_page_could_draw_the_original_refuse_the_redaction() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let nested = "/Resources << /XObject << /Outer 9 0 R >> >>";
+    let outer = |data: &[u8]| vec![stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /S 5 0 R >> >>", data)];
+    for (case, mut doc) in [
+        ("after the page's Do", content_another_page_names("", own, b"/S Do )", vec![])),
+        ("before the page's Do", content_another_page_names("", own, b") /S Do", vec![])),
+        ("in a form the page draws", content_another_page_names("", nested, b"/Outer Do", outer(b"/S Do )"))),
+    ] {
+        let out = apply(&mut doc, None);
+        assert!(matches!(out, Err(RedactError::Refused(_))), "{case}: {out:?}");
+    }
 }
