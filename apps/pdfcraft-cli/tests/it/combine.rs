@@ -58,8 +58,23 @@ fn combine_warns_of_the_scripts_a_file_brought() {
     let stderr = String::from_utf8_lossy(&warned.stderr);
     assert!(warned.status.success(), "{stderr}");
     assert!(out.is_file(), "the combine is written: {stderr}");
-    let line = stderr.lines().find(|l| l.starts_with("warning: scripted:")).unwrap_or_else(|| panic!("no warning for the scripted file: {stderr}"));
+    let named = |p: &std::path::Path| format!("warning: {}:", p.display());
+    let line = stderr.lines().find(|l| l.starts_with(&named(&scripted))).unwrap_or_else(|| panic!("no warning for the scripted file: {stderr}"));
     assert!(line.contains("JavaScript 1") && line.contains("Launch 1"), "{line}");
-    assert!(!stderr.contains("warning: plain:"), "{stderr}");
+    assert!(!stderr.contains(&named(&plain)), "{stderr}");
+
+    // Two files of one name in different folders: the warning names the one that brought scripts
+    // by the path it was given.
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (quiet_report, scripted_report) = (a.join("report.pdf"), b.join("report.pdf"));
+    std::fs::copy(&plain, &quiet_report).unwrap();
+    std::fs::copy(&scripted, &scripted_report).unwrap();
+    let warned = run(&[&quiet_report, &scripted_report]);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success(), "{stderr}");
+    assert!(stderr.lines().any(|l| l.starts_with(&named(&scripted_report))), "the scripted file is named by its path: {stderr}");
+    assert!(!stderr.contains(&named(&quiet_report)), "{stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }

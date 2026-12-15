@@ -315,8 +315,8 @@ pub(crate) fn combine(args: &[String]) -> Result<(), CliError> {
     let combined = pdfcraft_engine::Session::new().combine_reporting(&sources).map_err(|e| e.to_string())?;
     write_pdf(Path::new(out), &combined.bytes)?;
     // The scripts and launch actions each file's pages brought: kept, as they belong to the pages,
-    // and said (#9785).
-    for (name, carried) in &combined.actions_carried {
+    // and said (#9785), naming the file as it was given (two files may share a name).
+    for (name, (_, carried)) in inputs.iter().zip(&combined.actions_carried).filter(|(_, (_, c))| !c.is_empty()) {
         let types: Vec<String> = carried.by_type().iter().map(|(t, n)| format!("{t} {n}")).collect();
         let n = carried.total();
         let _ = writeln!(

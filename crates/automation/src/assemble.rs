@@ -13,12 +13,12 @@ fn carried_json(carried: &pdfcraft_organize::CarriedActions) -> Value {
 /// The `actions_carried` of a combine's result: [`carried_json`] for all sources together, with
 /// `files` listing each source that brought some (its name and counts), or `None` when none did.
 fn combined_carried_json(sources: &[(String, pdfcraft_organize::CarriedActions)]) -> Option<Value> {
-    if sources.is_empty() {
+    if sources.iter().all(|(_, carried)| carried.is_empty()) {
         return None;
     }
     let mut all = pdfcraft_organize::CarriedActions::default();
     let mut files = Vec::new();
-    for (name, carried) in sources {
+    for (name, carried) in sources.iter().filter(|(_, carried)| !carried.is_empty()) {
         all.add(carried);
         let mut file = carried_json(carried);
         file["name"] = json!(name);

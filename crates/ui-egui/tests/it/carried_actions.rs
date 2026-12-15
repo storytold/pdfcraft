@@ -91,3 +91,22 @@ fn creating_a_pdf_from_several_files_tells_of_their_scripts() {
     let shown = notices(&h);
     assert!(shown.iter().any(|n| n.contains("JavaScript 1")), "the script is told: {shown:?}");
 }
+
+/// Inserting two files at once whose pages bring a script each tells of both scripts, not of one.
+#[test]
+fn an_insert_of_several_files_tells_of_all_their_scripts() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let scripted = || {
+        pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /AA << /O << /S /JavaScript /JS (1;) >> >> >>",
+        ])
+    };
+    let files = vec![("one.pdf".into(), scripted()), ("two.pdf".into(), scripted())];
+    h.state_mut().use_files(&ctx, FilePurpose::InsertPages, files);
+    h.run_steps(4);
+    let shown = notices(&h);
+    assert!(shown.iter().any(|n| n.contains("JavaScript 2")), "both scripts are told: {shown:?}");
+}

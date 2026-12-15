@@ -8,8 +8,9 @@ use crate::{EditError, SourceProblem};
 pub type CombineSource = (String, Arc<Vec<u8>>, Option<String>);
 
 /// What a combine produced: the new PDF bytes, the fields renamed to keep colliding names
-/// separate (old fully-qualified name → new one), in order across the sources, and each source
-/// (by title) whose pages brought actions that run code or reach outside the document.
+/// separate (old fully-qualified name → new one), in order across the sources, and every source
+/// (by title), in order, with the actions its pages brought that run code or reach outside the
+/// document (none for most).
 #[derive(Debug)]
 pub struct Combined {
     pub bytes: Arc<Vec<u8>>,

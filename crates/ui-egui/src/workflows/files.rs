@@ -455,6 +455,9 @@ impl PdfCraftApp {
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let start = chosen.unwrap_or(after).min(count);
         let mut at = start;
+        // What the files' pages brought, said once for all of them (two files' equal notices
+        // would show as one card).
+        self.carried_in_insert = Some(Default::default());
         for file in files {
             let (name, bytes) = match file {
                 Ok(file) => file,
@@ -474,6 +477,9 @@ impl PdfCraftApp {
                 }
                 Err(e) => self.notify_error(e),
             }
+        }
+        if let Some(carried) = self.carried_in_insert.take().filter(|c| !c.is_empty()) {
+            self.notify(carried_actions_message(&carried));
         }
         if at > start
             && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))

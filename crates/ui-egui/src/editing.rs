@@ -303,12 +303,16 @@ impl PdfCraftApp {
                         pdfcraft_engine::EditNotice::ActionsCarried(carried) => crate::files::carried_actions_message(carried),
                     });
                 }
-                // The scripts and launch actions inserted pages brought (#9785), whatever came first.
+                // The scripts and launch actions inserted pages brought (#9785), whatever came first;
+                // an insert of several files says them all together, after the last.
                 if let Some(carried) = notices.iter().find_map(|n| match n {
                     pdfcraft_engine::EditNotice::ActionsCarried(c) => Some(*c),
                     _ => None,
                 }) {
-                    self.notify(crate::files::carried_actions_message(&carried));
+                    match &mut self.carried_in_insert {
+                        Some(all) => all.add(&carried),
+                        None => self.notify(crate::files::carried_actions_message(&carried)),
+                    }
                 }
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);

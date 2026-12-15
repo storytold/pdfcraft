@@ -82,9 +82,9 @@ pub struct CombineOutcome {
     pub doc: Document,
     /// Every field renamed while combining.
     pub renamed_fields: Vec<(String, String)>,
-    /// Each source (its title) whose pages brought actions that run code or reach outside the
-    /// document, with how many of each type, in the order the sources were added. A file split
-    /// around others is one source.
+    /// Every source (its title), in the order the sources were added, with how many actions that
+    /// run code or reach outside the document its pages brought, by type (none for most). A file
+    /// split around others is one source.
     pub actions_carried: Vec<(String, CarriedActions)>,
 }
 
@@ -138,7 +138,7 @@ pub struct Combiner {
     field_conflicts: FieldConflicts,
     /// What adding sources renamed (old → new fully-qualified field name), in order.
     renamed_fields: Vec<(String, String)>,
-    /// The sources (by title) whose pages brought actions, and what they brought, in order.
+    /// Every source added (by title), in order, and the actions its pages brought.
     actions_carried: Vec<(String, CarriedActions)>,
 }
 
@@ -205,9 +205,7 @@ impl Combiner {
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
-        if !imported.actions_carried.is_empty() {
-            self.actions_carried.push((title.to_string(), imported.actions_carried));
-        }
+        self.actions_carried.push((title.to_string(), imported.actions_carried));
         if let Some(first) = imported.pages.first() {
             let outline = source_outline(src, imported.page_map);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
@@ -309,9 +307,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
-        if !imported.actions_carried.is_empty() {
-            actions_carried.push((file.title.to_string(), imported.actions_carried));
-        }
+        actions_carried.push((file.title.to_string(), imported.actions_carried));
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
         }

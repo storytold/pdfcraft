@@ -14,7 +14,8 @@ use super::{Document, HashSet, MAX_COPY_DEPTH, ObjRef, Object};
 ///
 /// The unit is the stored action: an action stored as an object of its own (by reference) counts
 /// once however many triggers or chains name it; one written inline counts once per place it is
-/// written, so a page inserted twice brings its inline actions twice.
+/// written, so an annotation or additional-actions dictionary that several places name counts
+/// its inline actions once, and a page inserted twice brings its inline actions twice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CarriedActions {
     /// `JavaScript` actions.
@@ -90,9 +91,10 @@ impl CarriedActions {
 const MAX_ALIAS_HOPS: usize = 32;
 
 /// The actions `pages` of `doc` hold, just copied with their annotations (`annots`). An annotation
-/// or field listed through an object that holds only a reference to it (an alias) counts as itself.
+/// or field listed through an object that holds only a reference to it (an alias) counts as itself,
+/// once however many entries lead to it.
 pub(super) fn carried_actions(doc: &Document, pages: &[ObjRef], annots: impl IntoIterator<Item = ObjRef>) -> CarriedActions {
-    let mut c = Counter { doc, seen: HashSet::new(), out: CarriedActions::default() };
+    let mut c = Counter { doc, seen: HashSet::new(), additional: HashSet::new(), out: CarriedActions::default() };
     for page in pages {
         if let Some(aa) = doc.get(*page).as_dict().and_then(|d| d.get(b"AA")) {
             c.additional(aa);
@@ -100,7 +102,12 @@ pub(super) fn carried_actions(doc: &Document, pages: &[ObjRef], annots: impl Int
     }
     // The fields counted already: widgets of one field share it.
     let mut fields = HashSet::new();
+    // The annotations counted already: an alias and the annotation it names are one.
+    let mut counted = HashSet::new();
     for a in annots {
+        if !counted.insert(c.terminal(a)) {
+            continue;
+        }
         let annot = doc.resolve(&Object::Ref(a));
         let Some(d) = annot.as_dict() else { continue };
         if let Some(action) = d.get(b"A") {
@@ -111,8 +118,8 @@ pub(super) fn carried_actions(doc: &Document, pages: &[ObjRef], annots: impl Int
         }
         // A widget's fields, up the field tree, as deep as a copy goes, each field once. Only a
         // widget's: another annotation's `/Parent` (a pop-up's) is the annotation it belongs to,
-        // counted as an annotation already.
-        if d.name(b"Subtype") != Some(b"Widget") {
+        // counted as an annotation already. The type may itself be given by reference.
+        if d.get(b"Subtype").map(|s| doc.resolve(s)).as_deref().and_then(Object::as_name) != Some(b"Widget") {
             continue;
         }
         let mut parent = d.reference(b"Parent");
@@ -134,6 +141,9 @@ struct Counter<'a> {
     /// Action objects counted already, by the object a reference leads to (two triggers may share
     /// one, an alias may name it, or a chain loop back).
     seen: HashSet<ObjRef>,
+    /// Additional-actions dictionaries stored as objects of their own and counted already, by the
+    /// object a reference leads to (several pages, annotations or fields may share one).
+    additional: HashSet<ObjRef>,
     out: CarriedActions,
 }
 
@@ -151,6 +161,11 @@ impl Counter<'_> {
 
     /// An additional-actions dictionary: one action per trigger.
     fn additional(&mut self, aa: &Object) {
+        if let Some(r) = aa.as_ref()
+            && !self.additional.insert(self.terminal(r))
+        {
+            return;
+        }
         let aa = self.doc.resolve(aa);
         for (_, action) in aa.as_dict().into_iter().flat_map(|d| d.iter()) {
             self.action(action);

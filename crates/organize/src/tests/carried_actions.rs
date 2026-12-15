@@ -64,7 +64,8 @@ fn inserted_pages_count_the_scripts_and_launch_actions_they_bring() {
 }
 
 /// Combine says which source brought what: a field's keystroke script above a widget and the
-/// Launch action chained after a link's script count for their file, and a plain file has no entry.
+/// Launch action chained after a link's script count for their file, and a plain file's entry is
+/// empty (one entry per source, in order).
 #[test]
 fn combine_counts_carried_actions_per_source_through_fields_and_chains() {
     let b: Vec<String> = vec![
@@ -79,7 +80,8 @@ fn combine_counts_carried_actions_per_source_through_fields_and_chains() {
     ];
     let form = open(build(&b, "/Root 1 0 R"));
     let out = combine_with(&[("Plain", &doc_a()), ("Form", &form)], FieldConflicts::Rename).unwrap();
-    let [(title, carried)] = out.actions_carried.as_slice() else { panic!("one source carried actions: {:?}", out.actions_carried) };
+    let [(plain, nothing), (title, carried)] = out.actions_carried.as_slice() else { panic!("one entry per source: {:?}", out.actions_carried) };
+    assert_eq!((plain.as_str(), nothing.is_empty()), ("Plain", true));
     assert_eq!(title, "Form");
     assert_eq!((carried.javascript, carried.launch), (2, 1), "{carried:?}");
 }
@@ -165,4 +167,49 @@ fn an_action_type_given_by_reference_counts() {
     let carried =
         carried_by(&page_with("4 0 R", &["<< /Type /Annot /Subtype /Link /Rect [10 10 100 100] /A << /S 5 0 R /F (run.exe) >> >>", "/Launch"]));
     assert_eq!(carried.launch, 1, "{carried:?}");
+}
+
+/// A widget whose type is given by reference is still a widget: its field's script counts.
+#[test]
+fn a_widget_typed_by_reference_counts_its_fields_scripts() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        format!("<< /FT /Tx /T (total) /Kids [5 0 R] /AA << /K {} >> >>", js("KEY")),
+        "<< /Type /Annot /Subtype 6 0 R /Rect [10 10 100 30] /Parent 4 0 R >>".into(),
+        "/Widget".into(),
+    ];
+    let carried = carried_by(&open(build(&b, "/Root 1 0 R")));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+}
+
+/// An annotation listed both directly and through an object that holds only a reference to it is
+/// one annotation: its inline script counts once.
+#[test]
+fn an_annotation_listed_directly_and_through_an_alias_counts_once() {
+    let carried = carried_by(&page_with(
+        "4 0 R 5 0 R",
+        &["5 0 R", "<< /Type /Annot /Subtype /Square /Rect [10 10 100 100] /AA << /PV << /S /JavaScript /JS (1;) >> >> >>"],
+    ));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+}
+
+/// An additional-actions dictionary stored once and shared by two annotations holds its inline
+/// script once: it counts once. Two annotations with dictionaries of their own count twice.
+#[test]
+fn a_shared_additional_actions_dictionary_counts_its_inline_script_once() {
+    let carried = carried_by(&page_with(
+        "4 0 R 5 0 R",
+        &[
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 100 100] /AA 6 0 R >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 110 100 200] /AA 6 0 R >>",
+            "<< /PV << /S /JavaScript /JS (1;) >> >>",
+        ],
+    ));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+
+    let own = "<< /Type /Annot /Subtype /Square /Rect [10 10 100 100] /AA << /PV << /S /JavaScript /JS (1;) >> >> >>";
+    let carried = carried_by(&page_with("4 0 R 5 0 R", &[own, own]));
+    assert_eq!(carried.javascript, 2, "{carried:?}");
 }
