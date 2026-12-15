@@ -5760,7 +5760,10 @@ fn an_ordinary_paragraph_drag_refusal_never_rewrites_the_text() {
     let id = h.state().views[0].id;
     let bytes = h.state().session.get(id).unwrap().bytes.clone();
     let generation = h.state().session.get(id).unwrap().edit_generation();
-    drag_paragraph(&mut h, "Clipping text", [30.0, -20.0]);
+    // The paragraph has no box, so the drag starts an area selection over empty page space (which
+    // may select the paragraph, see `a_refused_delete_keeps_the_object_selection`) and grabs nothing.
+    let (from, to) = paragraph_drag_points(&h, "Clipping text", [30.0, -20.0]);
+    drag(&mut h, from, to);
     let doc = h.state().session.get(id).unwrap();
     assert_eq!(doc.bytes, bytes);
     assert_eq!(doc.edit_generation(), generation);
