@@ -99,6 +99,9 @@ pub struct Report {
     /// What the import left out of a comment it did import, each as "name: why" (an appearance
     /// it could not read: the comment is drawn from its other entries instead).
     pub skipped: Vec<String>,
+    /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
+    /// so none is carried in. The comment itself is imported; each entry is its name.
+    pub actions_dropped: Vec<String>,
 }
 
 /// Form data as XML, CSV or tab-delimited text (Acrobat's Export data formats).
@@ -129,7 +132,7 @@ pub fn export_data(doc: &Document, format: Format) -> String {
             // A formula-like cell gets a leading `'`, as in `merge_csv`; import takes it off again.
             let q = |s: &str| {
                 let s = if csv_guarded(s) { format!("'{s}") } else { s.to_string() };
-                if s.contains('\t') {
+                if s.is_empty() || s.contains('\t') {
                     format!("\"{}\"", s.replace('"', "\"\""))
                 } else {
                     let mut out = String::new();

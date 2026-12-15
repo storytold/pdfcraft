@@ -273,6 +273,14 @@ impl PdfCraftApp {
     /// Start signing: the rectangle (or field) is known; show Sign with a Digital ID, after a
     /// dynamic form's preSign scripts for the field.
     pub fn start_signing(&mut self, ctx: &egui::Context, page: usize, rect: Option<[f64; 4]>, field: Option<String>, certify: Option<u8>) {
+        // A repaired file that must be saved before it is signed says so now, before the signer
+        // picks an ID, types a password and chooses where to save (#6759).
+        if let Some((_, doc)) = self.active_ids()
+            && let Err(e) = self.session.check_signable(doc)
+        {
+            self.notify_error(e);
+            return;
+        }
         self.refresh_os_key_store_ids();
         let mut draft = SignDraft::new(page, rect, field.clone(), certify, &self.digital_ids);
         draft.graphic = match &self.sign_graphic {
@@ -675,6 +683,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -727,6 +736,7 @@ impl PdfCraftApp {
                 self.session.set_reading_colors(new, self.reading_colors);
                 let Some(doc) = self.session.get(new) else { return };
                 let mut view = DocView::new(new, &doc.info, self.view_defaults, self.highlight_fields);
+                view.session.selection_footer_percent = self.selection_footer_percent;
                 if self.full_screen() {
                     view.enter_full_screen(self.full_screen_fill);
                 }
@@ -1005,6 +1015,22 @@ mod tests {
             modification: sign::Modification::None,
             verdict_shown: false,
             details: Vec::new(),
+        }
+    }
+
+    /// A `/M` that is not a real date is shown as unknown, not as its out-of-range digits.
+    #[test]
+    fn an_out_of_range_signing_date_is_shown_as_unknown() {
+        let line = |date: &str| {
+            let info = SignatureInfo { date: Some(date.into()), ..signature(None, SignatureStatus::Unknown) };
+            panel::children(&info).into_iter().find_map(|c| match c {
+                panel::Child::Pair("Signing time", v) => Some(v),
+                _ => None,
+            })
+        };
+        assert_eq!(line("D:20261002120000Z").as_deref(), Some("2026.10.02 12:00:00 Z"));
+        for bad in ["D:20241399250000Z", "D:20261002120060Z", "D:20240431120000Z", "not a date"] {
+            assert_eq!(line(bad).as_deref(), Some("Unknown"), "{bad}");
         }
     }
 

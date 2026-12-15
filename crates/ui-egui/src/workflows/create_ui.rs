@@ -115,7 +115,8 @@ impl PdfCraftApp {
         self.session.set_reading_colors(id, self.reading_colors);
         let info = &self.session.get(id).ok_or_else(|| tl!("the new document could not be opened").to_string())?.info;
         let (initial, has_comments) = (self.session.get(id).map(|d| d.initial_view()).unwrap_or_default(), !info.annotations.is_empty());
-        let view = crate::DocView::new(id, info, self.view_defaults, self.highlight_fields);
+        let mut view = crate::DocView::new(id, info, self.view_defaults, self.highlight_fields);
+        view.session.selection_footer_percent = self.selection_footer_percent;
         self.views.push(view);
         let index = self.views.len() - 1;
         self.active = Some(index);
