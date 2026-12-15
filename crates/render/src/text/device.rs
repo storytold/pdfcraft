@@ -67,24 +67,31 @@ struct StrokePass {
     /// What is left of [`MAX_STROKE_WORK`] for this page.
     budget: usize,
     /// The strokes of the pass followed now that repeat a fill. A pass is a repeat only as a
-    /// whole: if a later stroke of it repeats nothing, these are text too and are put back, so
-    /// line layout and the `/ActualText` redraw check in `TextDevice::finish` see the whole run.
+    /// whole: if a later stroke of it repeats nothing before the fills it repeats run out, these
+    /// are text too and are put back, so line layout and the `/ActualText` redraw check in
+    /// `TextDevice::finish` see the whole run.
     held: Vec<Drawn>,
 }
 
 impl StrokePass {
     /// Takes stroked glyph `d`: held while its pass repeats glyphs in `drawn` at or after `from`,
-    /// otherwise added to `drawn` after what the pass held.
+    /// otherwise added to `drawn`, after what the pass held unless the pass repeated the glyphs
+    /// drawn to the last one (the interpreter strokes a run right after filling it).
     fn stroke(&mut self, drawn: &mut Vec<Drawn>, from: usize, d: Drawn) {
         if self.after_fill {
             self.held.clear();
         }
+        let whole = !self.after_fill && self.next == Some(drawn.len());
         if self.repeats(drawn, from, &d.2) {
             self.held.push(d);
+            return;
+        }
+        if whole {
+            self.held.clear();
         } else {
             drawn.append(&mut self.held);
-            drawn.push(d);
         }
+        drawn.push(d);
     }
 
     /// Ends the pass followed, as an `/ActualText` span opens or closes: the glyphs it is

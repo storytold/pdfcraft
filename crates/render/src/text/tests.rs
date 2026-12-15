@@ -635,6 +635,14 @@ fn a_stroke_pass_that_repeats_a_fill_in_part_is_read_whole() {
     assert!(!text.contains('b'), "{text:?}");
 }
 
+/// A stroke pass that repeats its fill to the end is a whole repeat: stroked text that follows
+/// it and repeats nothing is text of its own, and the repeat stays out.
+#[test]
+fn a_whole_repeat_stays_out_when_stroked_text_follows() {
+    let pdf = marked_pages(&["BT /F1 10 Tf 2 Tr 30 200 Td (window ) Tj 1 Tr (other) Tj ET"]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "window other");
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {
