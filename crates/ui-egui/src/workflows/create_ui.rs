@@ -110,6 +110,8 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         if let (DialogResult::Ok(answer), Some(target)) = (result, target) {
             if app.active_ids().is_some_and(|(_, id)| id == target) {
                 let quality = answer.fields.text(QUALITY).and_then(ReduceQuality::from_name).unwrap_or_default();
+                app.reduce_quality = quality;
+                app.save_settings();
                 app.reduce_with_quality(ctx, quality);
             } else {
                 app.notify_tr("The active document changed. Choose Reduce file size again.");
@@ -320,7 +322,7 @@ impl PdfCraftApp {
         crate::dialogs::host::open(self, dialog);
     }
 
-    /// Remember the confirmed choice and ask where to save before starting the background job.
+    /// Ask where to save before starting the background job with the confirmed quality.
     fn reduce_with_quality(&mut self, ctx: &egui::Context, quality: ReduceQuality) {
         use crate::optimize_ui::OptimizeKind::Reduce;
         if self.optimize_run.is_some() {
@@ -335,8 +337,6 @@ impl PdfCraftApp {
             return;
         }
         let Some((_, id)) = self.active_ids() else { return };
-        self.reduce_quality = quality;
-        self.save_settings();
         let settings = quality.settings();
         // What can't run says so now, before asking where to save.
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {

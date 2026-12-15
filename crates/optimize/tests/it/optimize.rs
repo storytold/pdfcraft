@@ -5,8 +5,8 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
 use pdfcraft_filters::{Filter, Params};
 use pdfcraft_optimize::{
-    Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, MonoSettings, OptimizeError, ReduceQuality, Settings, SpaceCategory, audit_space,
-    effective_resolutions, optimize,
+    Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, MonoSettings, OptimizeError, ReduceQuality, Settings, SpaceCategory,
+    audit_space, effective_resolutions, optimize,
 };
 
 /// What image `s` decodes to, its fax or JBIG2 data included, with no limit on the work: the
@@ -83,6 +83,20 @@ fn stream(doc: &Document, r: ObjRef) -> Stream {
         Object::Stream(s) => s.clone(),
         _ => panic!("not a stream"),
     }
+}
+
+#[test]
+fn print_preserves_a_jpeg_soft_mask_also_drawn_as_a_picture() {
+    let mut doc = Document::new_empty();
+    let mask = image(&mut doc, 600, 600, 1, true, None);
+    let base = image(&mut doc, 600, 600, 3, true, Some(mask));
+    // The base is a resource but the page only paints its mask as a picture.
+    page(&mut doc, &[("Mask", mask), ("Base", base)], "q 72 0 0 72 0 0 cm /Mask Do Q");
+    let before = stream(&doc, mask);
+    optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
+    let after = stream(&doc, mask);
+    assert_eq!(after.dict.int(b"Width"), before.dict.int(b"Width"));
+    assert_eq!(after.raw, before.raw);
 }
 
 #[test]

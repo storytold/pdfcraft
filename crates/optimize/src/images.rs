@@ -1487,9 +1487,23 @@ pub(crate) fn run(
     // indexed image's palette says which of its samples a resampled one keeps, which they may
     // change: one used where the walk didn't look may be drawn so.
     let packs = settings.mono.compression != MonoCompression::Retain;
-    let checked: HashSet<u32> =
+    let mut checked: HashSet<u32> =
         ppi.keys().filter(|r| (packs && device_rgb(doc, **r)) || (settings.mono.downsample && indexed(doc, **r))).map(|r| r.num).collect();
-    defaults.extend(used_elsewhere(doc, &checked, &read));
+    let mut jpeg_only = HashSet::new();
+    if matches!(settings.color.compression, Compression::JpegOnly(_)) || matches!(settings.gray.compression, Compression::JpegOnly(_)) {
+        for r in ppi.keys() {
+            if let Object::Stream(s) = &*doc.get(*r)
+                && is_dct(s) == Some(true)
+                && let Some(n) = s.dict.get(b"ColorSpace").and_then(|cs| components(doc, cs))
+                && matches!((if n == 1 { &settings.gray } else { &settings.color }).compression, Compression::JpegOnly(_))
+            {
+                jpeg_only.insert(r.num);
+            }
+        }
+        checked.extend(&jpeg_only);
+    }
+    let elsewhere = used_elsewhere(doc, &checked, &read);
+    defaults.extend(&elsewhere);
     // Soft masks are processed with their image, not on their own.
     let masks: HashSet<ObjRef> = ppi
         .keys()
@@ -1518,7 +1532,14 @@ pub(crate) fn run(
         &mut out,
         &pictures,
         &|doc, rest| batch_len(doc, rest, &smask_uses, holds),
-        &|doc, r, ppi, budget| decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget),
+        &|doc, r, ppi, budget| {
+            // A JPEG held outside the page walk can also mask a picture we never measured.
+            if jpeg_only.contains(&r.num) && elsewhere.contains(&r.num) {
+                Decision::Stays { refused: false }
+            } else {
+                decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget)
+            }
+        },
         progress,
     )?;
     share(out.doc, &mut out.group, out.report);
