@@ -178,6 +178,10 @@ pub(crate) struct Scope<'a> {
     pub hidden_text: Option<[f64; 4]>,
     /// Sanitize: optional content groups that are off; content marked with them is removed.
     pub hidden_layers: HashSet<ObjRef>,
+    /// Sanitize: the groups `/OCProperties /OCGs` lists. A visibility expression's operand that
+    /// names one is that group, whatever its `/Type` reads as: the renderer evaluates a listed group
+    /// by its identity.
+    pub listed_layers: HashSet<ObjRef>,
     /// Whether this pass is evaluating optional-content rules. An empty off set is meaningful:
     /// policies such as `/AllOff` can still hide content when every group is on.
     pub layers_enabled: bool,
@@ -236,6 +240,7 @@ impl<'a> Scope<'a> {
             images,
             hidden_text: None,
             hidden_layers: HashSet::new(),
+            listed_layers: HashSet::new(),
             layers_enabled: false,
             retained_off_layers: HashSet::new(),
             ocmd_cache: HashMap::new(),

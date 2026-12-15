@@ -17,7 +17,8 @@
 //! **Classifying and placing.** A read that classifies (`/Subtype`, `/Type`) follows a reference to
 //! a reference, as the renderer does. A read that places content (`/Matrix`, `/BBox`) keeps the
 //! one-hop rule of 4f107a6f4, since Poppler follows no further: it reads through these getters too,
-//! and refuses a value whose [`Held::hops`] or [`Nums::hops`] is above 1.
+//! and refuses a value whose [`Held::hops`] or [`Nums::hops`] is above 1. Nothing checks that for
+//! it: a placing read has to.
 //!
 //! The getters are built from public `craft-pdf` API, and may move to `craft_pdf::cos::Document` as
 //! inherent methods with the same names.
@@ -192,10 +193,11 @@ pub trait Read {
     /// `d[key]` as a number.
     fn num_of(&self, d: &Dict, key: &[u8]) -> Result<Option<f64>, Unread>;
 
-    /// `d[key]` as an array of numbers. Every entry is read the same way, and one that isn't a
-    /// number (`null` included) is an error, not dropped. It reads every entry: a caller that wants
-    /// a fixed length checks [`Read::array_of`]'s length first.
-    fn nums_of(&self, d: &Dict, key: &[u8]) -> Result<Option<Nums>, Unread>;
+    /// `d[key]` as an array of at most `max` numbers. Every entry is read the same way, and one
+    /// that isn't a number (`null` included) is an error, not dropped. A longer array is
+    /// [`Unread::WrongType`] before any entry is read, so a read on a hot path (`/Matrix`, `/BBox`)
+    /// costs at most `max` entries whatever the file holds.
+    fn nums_of(&self, d: &Dict, key: &[u8], max: usize) -> Result<Option<Nums>, Unread>;
 
     /// `d[key]` as an array.
     fn array_of<'a>(&self, d: &'a Dict, key: &[u8]) -> Result<Option<Held<'a, [Object]>>, Unread>;
@@ -206,7 +208,17 @@ pub trait Read {
     /// The last reference of the chain `d[key]` starts: the identity of the object reached, as
     /// `/Parent`, `/IRT` and `/Pg` are compared. A value written in place has none, and is
     /// [`Unread::WrongType`].
+    ///
+    /// Both sides of an identity comparison must be read the same way. An `/IRT` read with this
+    /// gives the object its chain reaches, so the `/Annots` entry it is compared with is read with
+    /// [`Read::target`], not as the entry's first reference: `6 0 R`, where object 6 is `7 0 R`,
+    /// is 7 both ways.
     fn target_of(&self, d: &Dict, key: &[u8]) -> Result<Option<ObjRef>, Unread>;
+
+    /// [`Read::target_of`] for a value already in hand, such as an array's entry: the last
+    /// reference of the chain `o` starts. A value written in place has none, and is
+    /// [`Unread::WrongType`].
+    fn target(&self, o: &Object) -> Result<Option<ObjRef>, Unread>;
 }
 
 /// What a chain of references starting at `first` leads to: the object, unless null, the last
@@ -273,8 +285,11 @@ impl Read for Document {
         self.value_of(d, key)?.map(|h| h.as_f64().ok_or(Unread::WrongType)).transpose()
     }
 
-    fn nums_of(&self, d: &Dict, key: &[u8]) -> Result<Option<Nums>, Unread> {
+    fn nums_of(&self, d: &Dict, key: &[u8], max: usize) -> Result<Option<Nums>, Unread> {
         let Some(array) = self.array_of(d, key)? else { return Ok(None) };
+        if array.len() > max {
+            return Err(Unread::WrongType);
+        }
         let mut hops = array.hops();
         let mut values = Vec::with_capacity(array.len());
         for entry in array.iter() {
@@ -294,13 +309,17 @@ impl Read for Document {
     }
 
     fn target_of(&self, d: &Dict, key: &[u8]) -> Result<Option<ObjRef>, Unread> {
-        match d.get(key) {
-            None | Some(Object::Null) => Ok(None),
-            Some(Object::Ref(r)) => {
+        d.get(key).map_or(Ok(None), |o| self.target(o))
+    }
+
+    fn target(&self, o: &Object) -> Result<Option<ObjRef>, Unread> {
+        match o {
+            Object::Null => Ok(None),
+            Object::Ref(r) => {
                 let (held, last, _) = chase(self, *r)?;
                 Ok(held.map(|_| last))
             }
-            Some(_) => Err(Unread::WrongType),
+            _ => Err(Unread::WrongType),
         }
     }
 }

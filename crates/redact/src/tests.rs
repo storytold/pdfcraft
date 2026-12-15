@@ -7314,6 +7314,39 @@ fn a_membership_dictionary_with_an_indirect_type_is_evaluated() {
     ));
 }
 
+/// A visibility expression names a listed group whose `/Type` lies past the references a read
+/// follows. The renderer evaluates a listed group by its identity and reads no `/Type`, so the
+/// block shows while the group is on: Remove Hidden Information keeps it then, and removes it
+/// when the group is off.
+#[test]
+fn a_listed_group_whose_type_is_past_the_reference_limit_is_evaluated_by_identity() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    // Group 7's `/Type` is 9 0 R; objects 9 to `last - 1` each refer to the next, and `last` is
+    // the name: one reference more than a read follows.
+    let first = 9;
+    let last = first + u32::try_from(pdfcraft_cos::read::MAX_REFERENCES).unwrap();
+    let mut extra = vec![b"<< /Type /OCMD /VE [/And 7 0 R] >>".to_vec()];
+    extra.extend((first..=last).map(|n| if n == last { b"/OCG".to_vec() } else { format!("{} 0 R", n + 1).into_bytes() }));
+    let mut shown = Vec::new();
+    for off in [false, true] {
+        let config = if off { vec![("OFF", Object::Array(vec![Object::Ref(ObjRef::new(7, 0))]))] } else { Vec::new() };
+        let mut doc = layer_state_page(config, "8 0 R", extra.clone());
+        let group = Dict::from_iter([(b"Type".to_vec(), Object::Ref(ObjRef::new(first, 0)))]);
+        doc.set_existing(ObjRef::new(7, 0), Object::Dict(group)).unwrap();
+        let counted = scan(&doc).iter().any(|(h, n)| *h == Hidden::HiddenLayers && *n > 0);
+        // With nothing hidden there is nothing to remove, and the file is left as it was.
+        match remove_hidden(&mut doc, &[Hidden::HiddenLayers]) {
+            Ok(_) => {}
+            Err(e) => assert!(!off && e == RedactError::NothingToApply, "{e:?}"),
+        }
+        let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let kept = pdfcraft_edit::text_lines(&saved, 0).unwrap().iter().any(|line| line.text.contains("SECRET"));
+        assert_eq!(counted, off, "found as hidden only while the group is off (off: {off})");
+        shown.push(kept);
+    }
+    assert_eq!(shown, [true, false], "the block stays while its group is on and goes while it is off");
+}
+
 /// An invisible OCR-style text layer drawn in a Type3 font (what the OCR output writes for
 /// characters beyond WinAnsi) is redacted like any other text: its glyphs are hit-tested by
 /// their real advances, removed, and the verifier passes.

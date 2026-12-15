@@ -108,7 +108,7 @@ fn null_and_absent_read_as_none_directly_and_by_reference() {
     for key in [b"Null".as_slice(), b"NullRef", b"Nowhere", b"Absent"] {
         assert!(doc.value_of(&d, key).unwrap().is_none(), "{}", String::from_utf8_lossy(key));
         assert!(doc.name_of(&d, key).unwrap().is_none());
-        assert!(doc.nums_of(&d, key).unwrap().is_none());
+        assert!(doc.nums_of(&d, key, 6).unwrap().is_none());
     }
 }
 
@@ -132,7 +132,7 @@ fn a_value_of_the_wrong_type_is_an_error_not_an_absent_value() {
     assert!(matches!(doc.dict_of(&d, b"Name"), Err(Unread::WrongType)));
     assert!(matches!(doc.array_of(&d, b"Dict"), Err(Unread::WrongType)));
     // Every entry of a list of numbers is read, and one that isn't a number fails the list.
-    assert_eq!(doc.nums_of(&d, b"Arr"), Err(Unread::WrongType));
+    assert_eq!(doc.nums_of(&d, b"Arr", 6), Err(Unread::WrongType));
     // A value written in place has no identity to compare.
     assert_eq!(doc.target_of(&d, b"Direct"), Err(Unread::WrongType));
 }
@@ -143,12 +143,32 @@ fn numbers_given_by_reference_are_read_and_their_hops_counted() {
         "<< /Direct [1 0 0 1 5 6] /Entry [1 0 0 1 2 0 R 6] /Deep 3 0 R >>",
         &[(2, 0, Some("5")), (3, 0, Some("4 0 R")), (4, 0, Some("[1 0 0 1 5 6]"))],
     );
-    let direct = doc.nums_of(&d, b"Direct").unwrap().unwrap();
-    let entry = doc.nums_of(&d, b"Entry").unwrap().unwrap();
-    let deep = doc.nums_of(&d, b"Deep").unwrap().unwrap();
+    let direct = doc.nums_of(&d, b"Direct", 6).unwrap().unwrap();
+    let entry = doc.nums_of(&d, b"Entry", 6).unwrap().unwrap();
+    let deep = doc.nums_of(&d, b"Deep", 6).unwrap().unwrap();
     assert_eq!(&*entry, &*direct);
     assert_eq!(&*deep, &*direct);
     assert!(direct.hops() < entry.hops() && entry.hops() < deep.hops(), "the one-hop rule can tell each apart");
+}
+
+#[test]
+fn numbers_past_the_bound_are_refused_before_any_entry_is_read() {
+    // The seventh entry can't be loaded: read, it would be that error.
+    let (doc, d) = dict_in("<< /Seven [1 0 0 1 5 6 2 0 R] >>", &[(2, 0, None)]);
+    assert_eq!(doc.nums_of(&d, b"Seven", 7), Err(Unread::Unloadable(ObjRef::new(2, 0))), "within the bound every entry is read");
+    assert_eq!(doc.nums_of(&d, b"Seven", 6), Err(Unread::WrongType), "past it, none is");
+}
+
+#[test]
+fn an_entry_and_a_key_that_reach_one_object_have_the_same_identity() {
+    // `/Annots [6 0 R]`, where object 6 is `7 0 R`, and a reply's `/IRT 6 0 R`: both name object 7.
+    let (doc, d) = dict_in("<< /Annots [2 0 R] /IRT 2 0 R /Direct [<< >>] >>", &[(2, 0, Some("3 0 R")), (3, 0, Some("<< /Subtype /Text >>"))]);
+    let entry = doc.array_of(&d, b"Annots").unwrap().unwrap();
+    let first = entry.first().unwrap();
+    assert_eq!(doc.target(first).unwrap(), doc.target_of(&d, b"IRT").unwrap());
+    assert_ne!(first.as_ref(), doc.target_of(&d, b"IRT").unwrap(), "the entry's first reference is another identity");
+    let direct = doc.array_of(&d, b"Direct").unwrap().unwrap();
+    assert_eq!(doc.target(direct.first().unwrap()), Err(Unread::WrongType), "a value written in place has none");
 }
 
 #[test]

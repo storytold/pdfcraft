@@ -7,8 +7,17 @@
 //! references. A crate's test lists the direct reads it still has, each with why, and fails on a new
 //! one and on a listed one that is gone ([`problems`]).
 //!
-//! This is a text scan: an alias, a macro or a read split over statements passes it. It is a
-//! tripwire for reviewers, not a proof.
+//! This is a text scan, a tripwire for reviewers and not a proof. These pass it:
+//!
+//! - an alias, a macro, or a read split over statements;
+//! - a key that isn't a literal: a resource looked up by its name (`xobjects.get(&name)`);
+//! - one step through a reference with `Document::get`, then a type check:
+//!   `let Object::Stream(s) = &*doc.get(r)` reads one reference where the renderer follows a chain.
+//!   This is the shape of #7791's own reproduction (`interp.rs` `xobject`, and `prune.rs`,
+//!   `type3.rs` the same way).
+//!
+//! An exception names a (file, function, key), not a line, so a new read of a listed key in a
+//! listed function passes too.
 
 use std::path::{Path, PathBuf};
 
@@ -34,8 +43,10 @@ pub struct DirectRead {
 /// The `Object` readers that see only a value written in place.
 const AS_READS: [&str; 6] = ["as_name", "as_int", "as_f64", "as_array", "as_dict", "as_ref"];
 
-/// What, in a closure or function given to `map` or `and_then`, reads through references.
-const RESOLVING: [&str; 6] = ["resolve", "follow", "dict(", "held", "_of(", "get("];
+/// The calls that read a value through its references. A closure or function given to a method
+/// after the read resolves the value when it calls one of these, as a whole name (`as_dict(` is no
+/// call of `dict`), before any reader in [`AS_READS`].
+const RESOLVING: [&str; 8] = ["resolve", "resolve_strict", "resolve_chain", "follow", "followed", "target", "with_held", "dict"];
 
 /// Each direct read in the non-test source under `src`: test files (`tests.rs`, `tests_*.rs`,
 /// `*_tests.rs`, a `tests/` directory, and files declared under `#[cfg(test)]`) and test items
@@ -145,11 +156,18 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     while let Some((n, line)) = lines.next() {
         let trimmed = line.trim();
         if trimmed == "#[cfg(test)]" {
-            let at = indent(line);
-            let Some((_, item)) = lines.by_ref().find(|(_, l)| !l.trim_start().starts_with("#[")) else { break };
-            if !item.trim_end().ends_with(';') {
-                let close = format!("{}}}", " ".repeat(at));
-                lines.by_ref().find(|(_, l)| l.trim_end() == close);
+            // The test item, and only it: up to a `;` before any brace opens, or to the line that
+            // closes every brace it opened.
+            let mut braces = Braces::default();
+            for (_, l) in lines.by_ref() {
+                let l = l.trim();
+                if !braces.opened && l.starts_with("#[") {
+                    continue;
+                }
+                braces.count(l);
+                if braces.closed() || (!braces.opened && braces.string.is_none() && l.ends_with(';')) {
+                    break;
+                }
             }
             continue;
         }
@@ -171,6 +189,82 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     kept
 }
 
+/// The braces an item opens and closes, read line by line: strings, character literals and line
+/// comments left out.
+#[derive(Default)]
+struct Braces {
+    depth: usize,
+    /// Whether a brace has opened.
+    opened: bool,
+    /// In a string: whether it is raw, and how many `#` close it.
+    string: Option<(bool, usize)>,
+}
+
+impl Braces {
+    fn count(&mut self, line: &str) {
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if let Some((raw, hashes)) = self.string {
+                match c {
+                    '\\' if !raw => {
+                        chars.next();
+                    }
+                    '"' => {
+                        let mut closing = 0;
+                        while closing < hashes && chars.next_if_eq(&'#').is_some() {
+                            closing += 1;
+                        }
+                        if closing == hashes {
+                            self.string = None;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => self.string = Some((false, 0)),
+                'r' if matches!(chars.peek(), Some('"' | '#')) => {
+                    let mut hashes = 0;
+                    while chars.next_if_eq(&'#').is_some() {
+                        hashes += 1;
+                    }
+                    if chars.next_if_eq(&'"').is_some() {
+                        self.string = Some((true, hashes));
+                    }
+                }
+                // `'{'` and `'\''`; a lifetime has no closing quote.
+                '\'' => {
+                    let mut ahead = chars.clone();
+                    let literal = match ahead.next() {
+                        Some('\\') => {
+                            ahead.next();
+                            ahead.any(|q| q == '\'')
+                        }
+                        Some(_) => ahead.next() == Some('\''),
+                        None => false,
+                    };
+                    if literal {
+                        chars = ahead;
+                    }
+                }
+                '/' if chars.peek() == Some(&'/') => break,
+                '{' => {
+                    self.depth += 1;
+                    self.opened = true;
+                }
+                '}' => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether every brace opened has closed.
+    fn closed(&self) -> bool {
+        self.opened && self.depth == 0 && self.string.is_none()
+    }
+}
+
 /// The text from just after an opening parenthesis to its match, or to the end.
 fn call_argument(text: &str) -> &str {
     let mut depth = 0usize;
@@ -183,6 +277,48 @@ fn call_argument(text: &str) -> &str {
         }
     }
     text
+}
+
+/// Where `text` first names one of `names` as a whole name (no letter, digit or `_` either side),
+/// followed by `(` when `call`, and which.
+fn first_name<'n>(text: &str, names: &[&'n str], call: bool) -> Option<(usize, &'n str)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    names
+        .iter()
+        .filter_map(|name| {
+            let at = text.match_indices(name).map(|(at, _)| at).find(|&at| {
+                let rest = &text[at + name.len()..];
+                !text[..at].ends_with(word) && if call { rest.starts_with('(') } else { !rest.starts_with(word) }
+            })?;
+            Some((at, *name))
+        })
+        .min()
+}
+
+/// The reader in [`AS_READS`] that the method chain `after` a read uses on the value in place, if
+/// one does before a call in [`RESOLVING`]: as a method (`.as_name()`), or in what a method is given
+/// (`.and_then(Object::as_int)`, `.map(|v| v.as_dict())`). Methods given neither (`.cloned()`,
+/// `.unwrap_or(&Object::Null)`, `.map(|v| { seen += 1; v })`) are read past.
+fn read_in_chain(after: &str) -> Option<&'static str> {
+    let mut rest = after;
+    loop {
+        let call = rest.strip_prefix('?').unwrap_or(rest).strip_prefix('.')?;
+        let (method, open) = call.split_at(call.find(|c: char| !(c.is_alphanumeric() || c == '_'))?);
+        let inner = open.strip_prefix('(')?;
+        if let Some(read) = AS_READS.iter().find(|r| **r == method) {
+            return Some(read);
+        }
+        let argument = call_argument(inner);
+        let read = first_name(argument, &AS_READS, false);
+        let resolving = first_name(argument, &RESOLVING, true);
+        match (read, resolving) {
+            (Some((_, read)), None) => return Some(read),
+            (Some((at, read)), Some((resolved_at, _))) if at < resolved_at => return Some(read),
+            (_, Some(_)) => return None,
+            (None, None) => {}
+        }
+        rest = inner.get(argument.len() + 1..)?;
+    }
 }
 
 /// The direct reads on one line of code, as (key, form).
@@ -201,17 +337,8 @@ fn reads_in(text: &str) -> Vec<(String, String)> {
         let rest = &text[at + 7..];
         let Some((key, after)) = rest.split_once("\")") else { continue };
         let before = &text[..at];
+        let read = read_in_chain(after).map(|r| format!("get … {r}"));
         let after = after.strip_prefix('?').unwrap_or(after);
-        let read = AS_READS.iter().find(|r| after.starts_with(&format!(".{r}("))).map(|r| format!("get … {r}")).or_else(|| {
-            let argument = ["map(", "and_then(", "filter_map(", "is_some_and(", "map_or("]
-                .iter()
-                .find_map(|m| after.strip_prefix('.').and_then(|a| a.strip_prefix(m)))
-                .map(call_argument)?;
-            if RESOLVING.iter().any(|r| argument.contains(r)) {
-                return None;
-            }
-            AS_READS.iter().find(|r| argument.contains(*r)).map(|r| format!("get … {r}"))
-        });
         let matched = (before.rfind("Some(Object::").is_some_and(|v| before[v..].contains(" = ")))
             || (after.starts_with(", Some(Object::") && before.contains("matches!("))
             || (before.trim_end().rsplit(' ').any(|w| w == "match") && after.trim_start().starts_with('{'));
@@ -319,5 +446,93 @@ fn after(d: &Dict) {
         let problems = problems(&found, &allowed, "LIST");
         assert_eq!(problems.len(), 1);
         assert!(problems.iter().all(|p| p.contains("fn gone")));
+    }
+
+    /// The keys `source` reads in place, as the scan finds them.
+    fn keys(source: &str) -> Vec<String> {
+        direct_reads_in("x.rs", source).into_iter().map(|r| r.key).collect()
+    }
+
+    #[test]
+    fn a_closure_that_reads_in_place_is_found_whatever_it_calls_after() {
+        // Each closure reads the value in place first; `as_dict(`, `.get(0)` and `index_of(` are no
+        // calls that resolve it.
+        let found = keys(
+            r#"
+fn f(doc: &Document, d: &Dict) {
+    let a = d.get(b"Resources").and_then(|r| r.as_dict());
+    let b = d.get(b"Decode").and_then(|v| v.as_array()?.get(0));
+    let c = d.get(b"Widths").and_then(|v| v.as_array().map(|a| index_of(a)));
+    let e = d.get(b"Kids").and_then(|v| v.as_array().map(|a| doc.resolve(&a[0])));
+    let g = d.get(b"Font").and_then(|f| doc.resolve(f).as_dict().cloned());
+}
+"#,
+        );
+        for key in ["Resources", "Decode", "Widths", "Kids"] {
+            assert!(found.iter().any(|k| k == key), "{key} not found in {found:?}");
+        }
+        assert!(!found.iter().any(|k| k == "Font"), "a value resolved before it is read is no direct read: {found:?}");
+    }
+
+    #[test]
+    fn a_read_after_a_method_that_does_not_resolve_is_found() {
+        let found = keys(
+            r#"
+fn f(doc: &Document, d: &Dict) {
+    let a = d.get(b"Count").map(|v| { seen += 1; v }).and_then(Object::as_int);
+    let b = d.get(b"Subtype").cloned().and_then(|o| o.as_name().map(<[u8]>::to_vec));
+    let c = d.get(b"Type").unwrap_or(&Object::Null).as_name();
+    let e = d.get(b"Rect").cloned().map(|v| doc.resolve(&v)).and_then(|v| v.as_array().cloned());
+}
+"#,
+        );
+        for key in ["Count", "Subtype", "Type"] {
+            assert!(found.iter().any(|k| k == key), "{key} not found in {found:?}");
+        }
+        assert!(!found.iter().any(|k| k == "Rect"), "a chain that resolves the value is no direct read: {found:?}");
+    }
+
+    #[test]
+    fn a_test_item_leaves_out_only_itself() {
+        // A one-line item, one whose `}` ends on its own line, and a test-only statement spread over
+        // lines, each before production code that reads in place.
+        let found = keys(
+            r#"
+#[cfg(test)]
+fn one_line() -> u32 { 1 }
+
+fn first(d: &Dict) {
+    let a = d.name(b"First");
+}
+
+#[cfg(test)]
+fn helper() {}
+fn second(d: &Dict) {
+    let a = d.name(b"Second");
+}
+
+fn third(d: &Dict) {
+    #[cfg(test)]
+    PASSES.with(|n| {
+        n.set(d.name(b"InTest"));
+    });
+    let a = d.name(b"Third");
+}
+
+#[cfg(test)]
+mod tests {
+    fn t(d: &Dict) {
+        let s = "}";
+        let c = '}';
+        d.name(b"InTestModule");
+    }
+}
+
+fn fourth(d: &Dict) {
+    let a = d.name(b"Fourth");
+}
+"#,
+        );
+        assert_eq!(found, ["First", "Second", "Third", "Fourth"]);
     }
 }

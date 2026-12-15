@@ -37,8 +37,9 @@ let bytes = write_full(&doc, &SaveOptions::default())?;         // garbage-colle
 ```
 
 **Reading a key through references** (`pdfcraft_cos::read::Read`, #7791): `doc.name_of(d, b"Subtype")`,
-`int_of`, `num_of`, `nums_of`, `array_of`, `dict_of`, `value_of` and `target_of` follow a chain of
-references as the renderer does, up to `MAX_REFERENCES`. Each returns `Result<Option<_>, Unread>`:
+`int_of`, `num_of`, `nums_of` (with a length bound), `array_of`, `dict_of`, `value_of`, `target_of`, and
+`follow` and `target` for a value in hand, follow a chain of references as the renderer does, up to
+`MAX_REFERENCES`. Each returns `Result<Option<_>, Unread>`:
 `Ok(None)` for an absent key or `null` (a reference to no object, or to another generation, is
 `null`), and an error for an object that can't be loaded, a cycle, a longer chain or the wrong type.
 `Dict::name` and `Dict::int` read only a value written in place. This module is the crate's one

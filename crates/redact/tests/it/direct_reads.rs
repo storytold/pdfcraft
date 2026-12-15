@@ -19,6 +19,14 @@ const REMOVES_IMAGE: &str = "unread, the whole image is removed instead of clear
 /// The dictionary read was made just above with these values resolved and written back.
 const RESOLVED_ABOVE: &str = "read from a dictionary whose values were resolved and written back just above";
 
+/// The value is read through `Document::resolve` in the same chain before it is matched against
+/// an `Object` variant; the scan reports the match without looking at what comes between.
+const RESOLVED_IN_CHAIN: &str = "resolved in the same chain before it is matched: not a direct read, the scan can't tell";
+
+/// `match d.get(key) { None => …, Some(c) => match resolve(c) … }`: the value is resolved in the
+/// match arm, which the line scan doesn't read.
+const RESOLVED_IN_ARM: &str = "resolved in the match arm: not a direct read, the line scan doesn't read the arms";
+
 /// The direct reads redaction still has: (file under `src/`, function, key, why).
 const DIRECT_READS: [Allowed; 105] = [
     ("elsewhere.rs", "attachments", "Subtype", STAGE_3),
@@ -50,7 +58,7 @@ const DIRECT_READS: [Allowed; 105] = [
     ("lib.rs", "overlay_look", "Q", "the overlay text's look only: a value by reference takes this function's defaults (centred, not repeated)"),
     ("lib.rs", "overlay_look", "Repeat", "the overlay text's look only: a value by reference takes this function's defaults (centred, not repeated)"),
     ("lib.rs", "named_popup", "Popup", STAGE_3),
-    ("lib.rs", "page_streams_within", "Contents", STAGE_3),
+    ("lib.rs", "page_streams_within", "Contents", RESOLVED_IN_ARM),
     ("lib.rs", "resource_source", "Parent", STAGE_3),
     ("lib.rs", "apply_within", "IRT", STAGE_3),
     ("lib.rs", "apply_within", "Parent", STAGE_3),
@@ -81,8 +89,8 @@ const DIRECT_READS: [Allowed; 105] = [
     ("sanitize.rs", "drop_page_annotations", "Subtype", STAGE_3),
     ("sanitize.rs", "drop_page_annotations", "Parent", STAGE_3),
     ("sanitize.rs", "remove_counted", "PageMode", STAGE_3),
-    ("sanitize.rs", "remove_counted", "OCGs", STAGE_3),
-    ("sanitize.rs", "remove_counted", "Configs", STAGE_3),
+    ("sanitize.rs", "remove_counted", "OCGs", RESOLVED_IN_CHAIN),
+    ("sanitize.rs", "remove_counted", "Configs", RESOLVED_IN_CHAIN),
     ("tags.rs", "by_mcid", "MCID", STAGE_3),
     ("tags.rs", "mcid_of", "Type", STAGE_3),
     ("tags.rs", "mcid_of", "Pg", STAGE_3),
@@ -108,7 +116,7 @@ const DIRECT_READS: [Allowed; 105] = [
     ("type3.rs", "collect_type3_fonts", "Subtype", STAGE_3),
     ("verify/extract.rs", "new", "Subtype", STAGE_3),
     ("verify/extract.rs", "new", "BaseFont", STAGE_3),
-    ("verify/extract.rs", "page_content", "Contents", STAGE_3),
+    ("verify/extract.rs", "page_content", "Contents", RESOLVED_IN_ARM),
     ("verify/extract.rs", "scope", "Subtype", STAGE_3),
     (
         "verify/geometry.rs",
@@ -117,7 +125,7 @@ const DIRECT_READS: [Allowed; 105] = [
         "an unrecognised mark has its appearance checked, not exempted: the proof fails rather than passes",
     ),
     ("verify/geometry.rs", "run", "Subtype", STAGE_3),
-    ("verify/geometry.rs", "hidden_images", "SMask", STAGE_3),
+    ("verify/geometry.rs", "hidden_images", "SMask", RESOLVED_IN_CHAIN),
     ("verify/geometry.rs", "hidden_images", "Subtype", STAGE_3),
     ("verify/geometry.rs", "has_image", "Subtype", STAGE_3),
     ("verify/geometry.rs", "image_cleared", "Width", STAGE_3),
@@ -127,7 +135,7 @@ const DIRECT_READS: [Allowed; 105] = [
     ("verify/geometry.rs", "image_cleared", "BitsPerComponent", STAGE_3),
     ("verify/sweep.rs", "binary_stream", "Subtype", STAGE_3),
     ("verify/sweep.rs", "binary_stream", "Type", STAGE_3),
-    ("verify/sweep.rs", "id_spellings", "ID", STAGE_3),
+    ("verify/sweep.rs", "id_spellings", "ID", RESOLVED_IN_CHAIN),
     ("verify/sweep.rs", "sweep_objects", "Type", STAGE_3),
     ("verify/sweep.rs", "sweep_objects", "EF", STAGE_3),
     ("verify/util.rs", "filter_names", "Filter", STAGE_3),

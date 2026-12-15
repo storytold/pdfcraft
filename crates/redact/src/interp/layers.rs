@@ -56,7 +56,7 @@ impl<'a> Scope<'a> {
             self.retained_off_layers.extend(groups.iter().filter(|g| self.hidden_layers.contains(g)).copied());
             if let Some(expression) = d.get(b"VE") {
                 let mut referenced = HashSet::new();
-                if Self::collect_hidden_expression_groups(doc, expression, &self.hidden_layers, 0, &mut HashSet::new(), &mut 4096, &mut referenced) {
+                if self.collect_hidden_expression_groups(doc, expression, 0, &mut HashSet::new(), &mut 4096, &mut referenced) {
                     self.retained_off_layers.extend(referenced);
                 } else {
                     // If an expression cannot be fully walked, preserve every off group so that
@@ -84,9 +84,9 @@ impl<'a> Scope<'a> {
     }
 
     fn collect_hidden_expression_groups(
+        &self,
         doc: &Document,
         expression: &Object,
-        hidden_layers: &HashSet<ObjRef>,
         depth: usize,
         path: &mut HashSet<ObjRef>,
         budget: &mut usize,
@@ -97,6 +97,15 @@ impl<'a> Scope<'a> {
         }
         *budget -= 1;
         let reference = expression.as_ref();
+        // A listed group is that group, as the renderer reads it, whatever its `/Type` reads as.
+        if let Some(r) = reference
+            && self.listed_layers.contains(&r)
+        {
+            if self.hidden_layers.contains(&r) {
+                found.insert(r);
+            }
+            return true;
+        }
         if let Some(r) = reference
             && !path.insert(r)
         {
@@ -106,7 +115,7 @@ impl<'a> Scope<'a> {
         let complete = match &*resolved {
             Object::Dict(d) if has_type(doc, d, b"OCG") => {
                 if let Some(r) = reference
-                    && hidden_layers.contains(&r)
+                    && self.hidden_layers.contains(&r)
                 {
                     found.insert(r);
                 }
@@ -120,7 +129,7 @@ impl<'a> Scope<'a> {
                     _ => None,
                 };
                 operands.is_some_and(|operands| {
-                    operands.iter().all(|item| Self::collect_hidden_expression_groups(doc, item, hidden_layers, depth + 1, path, budget, found))
+                    operands.iter().all(|item| self.collect_hidden_expression_groups(doc, item, depth + 1, path, budget, found))
                 })
             }
             _ => false,
@@ -146,6 +155,14 @@ impl<'a> Scope<'a> {
         }
         *budget -= 1;
         let reference = expression.as_ref();
+        // A listed group is evaluated by its identity, as the renderer evaluates it: its `/Type` is
+        // not read, so one the reader can't reach (a cycle, a chain past the limit) doesn't make an
+        // expression the renderer shows unreadable, and its block removed.
+        if let Some(r) = reference
+            && self.listed_layers.contains(&r)
+        {
+            return Some(!self.hidden_layers.contains(&r));
+        }
         // A reference to a reference is no listed group: the renderer rejects the alias, so it
         // is not taken as visible because the object it names isn't hidden.
         if reference.is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
@@ -201,6 +218,10 @@ impl<'a> Scope<'a> {
         if let Some(r) = expression.as_ref() {
             if self.hidden_layers.contains(&r) {
                 return true;
+            }
+            // A listed group that is on, as `visibility_expression` reads it.
+            if self.listed_layers.contains(&r) {
+                return false;
             }
             if matches!(*doc.get(r), Object::Ref(_)) {
                 return true;
