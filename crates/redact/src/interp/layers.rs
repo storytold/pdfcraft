@@ -1,3 +1,5 @@
+use pdfcraft_cos::read::Read;
+
 use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope};
 
 impl<'a> Scope<'a> {
@@ -266,7 +268,8 @@ pub(super) fn strip_hidden_layers(doc: &Document, scope: &mut Scope<'_>, ops: Ve
 }
 
 /// Is this dictionary's `/Type` the given name? An indirect `/Type` is followed, as a viewer
-/// follows it: a group or membership dictionary must not escape classification through one.
+/// follows it: a group or membership dictionary must not escape classification through one. One
+/// that can't be read is no name, as before.
 fn has_type(doc: &Document, d: &Dict, name: &[u8]) -> bool {
-    d.get(b"Type").is_some_and(|t| crate::resolve_chain(doc, t).as_name() == Some(name))
+    doc.name_of(d, b"Type").ok().flatten().is_some_and(|t| *t == *name)
 }

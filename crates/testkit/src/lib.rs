@@ -22,10 +22,14 @@
 //! assert!(bytes.ends_with(b"%%EOF\n"));
 //! ```
 //!
+//! [`direct_reads`] is the source scan crates use to keep reads that skip references out (#7791).
+//!
 //! This crate is test scaffolding (`Class::Testkit` in `xtask/src/layers.rs`): a dev-dependency
 //! only, never compiled into the product.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+pub mod direct_reads;
 
 /// A small PDF with a classic cross-reference table, built one object at a time.
 ///

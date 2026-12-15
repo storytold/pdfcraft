@@ -36,6 +36,15 @@ let bytes = write_incremental(&doc, &SaveOptions::default())?;  // append a revi
 let bytes = write_full(&doc, &SaveOptions::default())?;         // garbage-collected rewrite
 ```
 
+**Reading a key through references** (`pdfcraft_cos::read::Read`, #7791): `doc.name_of(d, b"Subtype")`,
+`int_of`, `num_of`, `nums_of`, `array_of`, `dict_of`, `value_of` and `target_of` follow a chain of
+references as the renderer does, up to `MAX_REFERENCES`. Each returns `Result<Option<_>, Unread>`:
+`Ok(None)` for an absent key or `null` (a reference to no object, or to another generation, is
+`null`), and an error for an object that can't be loaded, a cycle, a longer chain or the wrong type.
+`Dict::name` and `Dict::int` read only a value written in place. This module is the crate's one
+addition to the re-export; the getters can move to `craft_pdf::cos::Document` later under the same
+names.
+
 Both writers **return the bytes**; the caller decides where they go, which is what lets the engine
 produce a working file in memory after every edit and keep saving atomic.
 

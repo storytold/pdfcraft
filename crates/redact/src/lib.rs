@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use pdfcraft_cos::read::Read;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 pub mod codes;
@@ -317,9 +318,11 @@ pub(crate) fn annots_of(doc: &Document, page: &Dict) -> Vec<Object> {
 }
 
 /// An annotation's `/Subtype`, resolved: it may be an indirect reference (ISO 32000-2 §7.3.10),
-/// and the audit reads it that way, so a mark it reports must not be one [`apply`] passes over.
+/// and the audit reads it that way, so a mark it reports must not be one [`apply`] passes over. One
+/// that can't be read (an object that won't load, a cycle, not a name) reads as none, as it did
+/// through `Document::resolve`; what it should mean instead is #7791's fail-closed stage.
 pub(crate) fn subtype(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
-    d.get(b"Subtype").and_then(|s| doc.resolve(s).as_name().map(<[u8]>::to_vec))
+    doc.name_of(d, b"Subtype").ok().flatten().map(|n| n.to_vec())
 }
 
 /// The annotation types (ISO 32000-2 Table 171).
@@ -1293,17 +1296,16 @@ pub fn clear_marks(doc: &mut Document, pages: Option<&[usize]>) -> Result<usize,
     Ok(targets.len())
 }
 
-/// `o` with a chain of references followed, as a viewer follows it, to at most 16 links (so a
-/// reference cycle ends): hidden-layer state must not escape classification through one.
+/// `o` with a chain of references followed, as the renderer follows it
+/// ([`MAX_REFERENCES`](pdfcraft_cos::read::MAX_REFERENCES) of them, so a cycle ends): hidden-layer
+/// state must not escape classification through one. A value that can't be read (an object that
+/// won't load, a cycle, a longer chain) reads as null, which its callers read as no name, as they
+/// read the reference a cycle ended at before.
 pub(crate) fn resolve_chain(doc: &pdfcraft_cos::Document, o: &pdfcraft_cos::Object) -> std::sync::Arc<pdfcraft_cos::Object> {
-    let mut o = doc.resolve(o);
-    for _ in 0..16 {
-        if !matches!(*o, pdfcraft_cos::Object::Ref(_)) {
-            break;
-        }
-        o = doc.resolve(&o);
+    match doc.follow(o) {
+        Ok(Some(held)) => held.to_arc(),
+        Ok(None) | Err(_) => std::sync::Arc::new(pdfcraft_cos::Object::Null),
     }
-    o
 }
 
 /// The name to save a document under after [`apply`]: `_Redacted` before the extension, as

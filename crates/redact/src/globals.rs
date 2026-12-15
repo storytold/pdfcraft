@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use pdfcraft_cos::read::{Read, Unread};
 use pdfcraft_cos::{CosError, DECODE_PARMS_KEYS, Dict, Document, ImageBudget, MAX_JBIG2_GLOBALS, Object, Stream, reachable_objects};
 
 /// The references followed from `/JBIG2Globals` towards a stream, so that a ring of them ends.
@@ -22,17 +23,17 @@ pub(crate) fn kept(doc: &Document) -> Result<HashSet<u32>, CosError> {
     reachable_objects(doc)
 }
 
-/// `o`, or what references lead to from it. A ring of them ends as a reference, which is no dictionary.
+/// `o`, or what references lead to from it. A ring of them, or a chain longer than the renderer
+/// follows ([`MAX_REFERENCES`](pdfcraft_cos::read::MAX_REFERENCES)), ends as a reference, which is
+/// no dictionary; a reference to no object, or to one that can't be loaded, reads as null, as
+/// `Document::get` reads it.
 pub(crate) fn followed(doc: &Document, o: &Object) -> Arc<Object> {
-    let mut at = doc.resolve(o);
-    for _ in 0..MAX_HOPS {
-        let next = match &*at {
-            Object::Ref(next) => *next,
-            _ => break,
-        };
-        at = doc.get(next);
+    match doc.follow(o) {
+        Ok(Some(held)) => held.to_arc(),
+        Ok(None) | Err(Unread::Unloadable(_) | Unread::WrongType) => Arc::new(Object::Null),
+        Err(Unread::Cycle(at)) => Arc::new(Object::Ref(at)),
+        Err(Unread::TooDeep) => Arc::new(o.clone()),
     }
-    at
 }
 
 /// The most one run may spend finding what shares a dictionary with what left: objects fetched,
