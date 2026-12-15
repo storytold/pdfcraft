@@ -1442,6 +1442,7 @@ fn a_dropped_action_many_entries_run_is_rewritten_once() {
     let before = saved(&doc).len();
     assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
     assert!(!full_save_holds(&doc, b"SHAREDSECRETV"), "the reset actions kept the redacted field");
+    assert!(full_save_holds(&doc, script.as_bytes()), "the button no longer runs the script the chain ends in");
     assert!(saved(&doc).len() < 3 * before, "the shared action was copied once per entry");
 }
 
@@ -1724,4 +1725,141 @@ fn an_image_another_page_still_draws_keeps_its_tag() {
     assert_eq!(apply(&mut doc, None).unwrap().images_removed, 1);
     assert!(full_save_holds(&doc, b"IMAGESECRET"), "the second page still draws the image");
     assert!(full_save_holds(&doc, b"SHAREDFIGUREALT"), "the second page's figure keeps its description");
+}
+
+/// A field lists two widgets in `/Kids`, neither naming a `/Parent`: one on the page under the
+/// mark, and one no page lists, which a structure element tags (`/OBJR`, #7885). The field goes
+/// with all its widgets: the tag must not keep the unlisted one, and what it holds, in the saved
+/// file.
+#[test]
+fn a_tagged_widget_no_page_lists_leaves_with_its_field() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R] >> /StructTreeRoot 10 0 R /MarkInfo << /Marked true >>",
+        "",
+        "/Annots [8 0 R]",
+        vec![
+            b"<< /FT /Tx /T (ssn) /V (UNLISTEDSECRETV) /Kids [8 0 R 9 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Rect [200 200 250 220] /Contents (UNLISTEDSECRETW) >>".to_vec(),
+            b"<< /Type /StructTreeRoot /K [11 0 R] >>".to_vec(),
+            b"<< /Type /StructElem /S /Form /P 10 0 R /K << /Type /OBJR /Obj 9 0 R >> >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    for secret in [b"UNLISTEDSECRETW".as_slice(), b"UNLISTEDSECRETV"] {
+        assert!(!full_save_holds(&doc, secret), "{} stayed in the saved file", String::from_utf8_lossy(secret));
+    }
+}
+
+/// The page fills with a tiling pattern and draws an image, both under the mark. Its own
+/// resources shadow a `/Pages` node's, which still name the pattern, whose cell draws the same
+/// image; a figure tags the image (`/OBJR`, #7885). Once the pattern is unlinked from the node,
+/// nothing draws the image: its tag must not keep it in the saved file.
+#[test]
+fn an_image_only_an_unlinked_patterns_cell_drew_loses_its_tag() {
+    let cell = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /XObject << /Im 5 0 R >> >>";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 7 0 R /MarkInfo << /Marked true >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Pattern << /P0 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> /Pattern << /P0 6 0 R >> >> >>"
+            .to_vec(),
+        stream("", b"q 100 0 0 100 0 0 cm /Im Do Q /Pattern cs /P0 scn 0 100 200 20 re f"),
+        stream("/Type /XObject /Subtype /Image /Width 11 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"IMAGESECRET"),
+        stream(cell, b"q 10 0 0 10 0 0 cm /Im Do Q"),
+        b"<< /Type /StructTreeRoot /K [8 0 R] >>".to_vec(),
+        b"<< /Type /StructElem /S /Figure /P 7 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 5 0 R /Pg 3 0 R >> >>".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[-5.0, -5.0, 205.0, 125.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.patterns_removed, report.images_removed), (1, 1));
+    assert!(!full_save_holds(&doc, b"IMAGESECRET"), "the figure's object reference kept the original image");
+}
+
+/// The redacted image is written as `5 1 obj` while the cross-reference table says generation 0;
+/// the page draws it as `5 0 R` and a figure tags it as `5 1 R` (#7885). Both reach it in a full
+/// save, so the figure's reference goes like one under the page's generation.
+#[test]
+fn a_figure_tagging_a_redacted_image_by_another_generation_loses_it() {
+    let content = "q 100 0 0 100 0 0 cm /Im Do Q";
+    let mut doc = with_generations(&[
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>"),
+        (2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >>"),
+        (4, 0, &format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())),
+        (
+            5,
+            1,
+            "<< /Type /XObject /Subtype /Image /Width 11 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 11 >>\nstream\nIMAGESECRET\nendstream",
+        ),
+        (6, 0, "<< /Type /StructTreeRoot /K [7 0 R] >>"),
+        (7, 0, "<< /Type /StructElem /S /Figure /P 6 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 5 1 R /Pg 3 0 R >> >>"),
+    ]);
+    mark(&mut doc, 0, &[[-5.0, -5.0, 120.0, 120.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().images_removed, 1);
+    assert!(!full_save_holds(&doc, b"IMAGESECRET"), "the figure's object reference kept the original image");
+}
+
+/// Many links the mark misses each run a reset action written in place that resets only the
+/// redacted field, then an action held by reference with a long key, then another (#7885). Each
+/// link's action becomes a copy of that action, keys and all: past what one redaction copies, it
+/// is refused, or the saved file grows by no more than that.
+#[test]
+fn the_keys_of_an_action_copied_into_many_entries_count_toward_the_allowance() {
+    const LINKS: u32 = 1_000;
+    let key = "k".repeat(20_000);
+    let mut extra = vec![
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (KEYSSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        format!("<< /S /Named /N /FirstPage /{key} true >>").into_bytes(),
+        b"<< /S /Named /N /NextPage >>".to_vec(),
+    ];
+    for _ in 0..LINKS {
+        extra.push(b"<< /Type /Annot /Subtype /Link /Rect [200 200 250 220] /A << /S /ResetForm /Fields [7 0 R] /Next [8 0 R 9 0 R] >> >>".to_vec());
+    }
+    let annots: String = std::iter::once(7).chain(10..10 + LINKS).map(|n| format!("{n} 0 R ")).collect();
+    let mut doc = page_with(b"", "/AcroForm << /Fields [7 0 R] >>", "", &format!("/Annots [{annots}]"), extra);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    // Measured without object streams, which would compress the copies away.
+    let plain = |doc: &Document| write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    let before = plain(&doc);
+    match apply(&mut doc, None) {
+        Err(RedactError::Refused(reason)) => {
+            assert!(reason.contains("chain"), "{reason}");
+            assert!(plain(&doc) == before, "a refused redaction changes nothing");
+        }
+        Ok(_) => {
+            assert!(!full_save_holds(&doc, b"KEYSSECRETV"), "the reset actions kept the redacted field");
+            let grown = plain(&doc).len().saturating_sub(before.len());
+            assert!(grown <= crate::reachable::MAX_COPIED, "the links' actions copied {grown} bytes, past one allowance");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A button the mark misses runs a reset action that resets only the redacted field, then an
+/// action held by reference whose own `/Next` is a list held by reference, holding one more such
+/// reset action (#7885). The button runs the action in its place, with that list cleaned too: the
+/// redaction succeeds.
+#[test]
+fn a_list_an_action_run_in_a_dropped_ones_place_holds_by_reference_is_cleaned() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R] >>",
+        "",
+        "/Annots [7 0 R 8 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (NEXTLISTSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [200 200 250 220] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R] /Next [9 0 R << /S /Named /N /NextPage >>] >> >>"
+                .to_vec(),
+            b"<< /S /Named /N /FirstPage /Next 10 0 R >>".to_vec(),
+            b"[<< /S /ResetForm /Fields [7 0 R] >>]".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    let fields = pdfcraft_forms::fields(&doc);
+    let button = fields.iter().find(|f| f.name == "go").map(|f| f.button.clone());
+    assert_eq!(button, Some(Some(pdfcraft_forms::af::ButtonAction::Named("FirstPage".into()))), "the action runs in the dropped one's place");
+    assert!(!full_save_holds(&doc, b"NEXTLISTSECRETV"), "the reset actions kept the redacted field");
 }

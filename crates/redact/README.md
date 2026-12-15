@@ -169,7 +169,7 @@ This limits appearance generation; it is not a limit on the input PDF or the who
 Structure cleanup resolves named MCIDs and indirect content references. Form content
 references are updated to the cleaned copy; unchanged sibling descriptions remain. The structure
 tree's object references (`/OBJR`) to the annotations and form fields `apply` removes (a field
-separate from its widgets included), and to the images and forms it removes that nothing draws any
+separate from its widgets included, and a widget of a removed field that no page lists), and to the images and forms it removes that nothing draws any
 more, are dropped, as Sanitize drops them, so a full rewrite of a tagged PDF can't keep a removed
 comment, field value or image. An image or form another page still draws stays in the file, and so
 do its tags and their descriptions. A tree where that can't be done (an element written in place,
@@ -179,8 +179,10 @@ annotation reachable.
 Form actions name what they act on by reference: a ResetForm or SubmitForm action's `/Fields` and a
 Hide action's `/T` lose the annotations and fields `apply` removes, wherever the action is (an
 annotation's `/A` or `/AA`, a page or the document, a `/Next` chain). A reset or submit action that
-named only removed fields goes, and the actions after it run in its place: an empty `/Fields` would
-read as every field. A dropped action held by reference is rewritten once, in place, and every
+acts on the fields it lists, and listed only removed ones, goes, and the actions after it run in
+its place: an empty `/Fields` would read as every field. One that acts on every field but those it
+lists (its Include/Exclude flag set) stays with its list emptied, acting on every field left. A
+dropped action held by reference is rewritten once, in place, and every
 entry that ran it keeps its reference. Gathering those actions stops at 65,536 actions and `/Next`
 entries read and at 16 MiB copied, both counted over the whole redaction rather than each pass
 (the actions after a dropped action written in place, or a list held by reference, are copied
@@ -192,9 +194,9 @@ with no kids goes with them, whether or not the form lists it as a field, as an 
 without kids does (one that names no `/Parent` too, though its own parent still lists it), and so
 do the structure tree's object references to it; a field that still lists a surviving kid in
 `/Kids` stays. That includes a field the form's own deletion left without kids: deleting a field
-that names no `/Parent` takes it out of the `/Kids` that list it but leaves the field above. Any
-other reference that would still keep a removed annotation or field in a full save makes `apply`
-fail with `RedactError::StillReferred`, which names an object that holds it and is not removed
+takes it out of every `/Kids` that lists it, also that of a field its `/Parent` doesn't name (it
+names none, or a stale one), but leaves that field. Any other reference that would still keep a
+removed annotation or field in a full save makes `apply` fail with `RedactError::StillReferred`, which names an object that holds it and is not removed
 itself. `apply_with` runs a caller's cleanup just before that check, for references the caller's
 own records hold to removed annotations (the engine drops its measurement-group entries there).
 

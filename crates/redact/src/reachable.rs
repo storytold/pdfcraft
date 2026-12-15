@@ -67,8 +67,9 @@ pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>, emp
             let form = pdfcraft_forms::fields(doc);
             childless.iter().copied().filter(|c| form.iter().any(|f| f.obj == *c)).collect()
         };
-        // The form takes a deleted field that names no `/Parent` out of the `/Kids` that list it,
-        // which can leave a field above it without kids that no pass here empties.
+        // The form takes a deleted field out of every `/Kids` that lists it, also that of a field
+        // its `/Parent` doesn't name (it names none, or a stale one), which can leave that field
+        // without kids that no pass here empties.
         let chains: HashSet<ObjRef> = listed.iter().flat_map(|f| crate::field_and_ancestors(doc, *f)).collect();
         let owners = listing_owners(doc, &chains)?;
         let mut deleted = Vec::new();
@@ -187,9 +188,9 @@ pub(crate) fn listing_owners(doc: &Document, fields: &HashSet<ObjRef>) -> Result
 }
 
 /// The fields of `owners` (from [`listing_owners`]) that listed kids and list none now, other than
-/// those `removed` already holds: the form's deletion of a kid that names no `/Parent` takes it
-/// out of every `/Kids` that lists it, but leaves the field above it, and the value its kids
-/// inherited, in the form. In object-number order.
+/// those `removed` already holds: the form's deletion of a kid takes it out of every `/Kids` that
+/// lists it, also that of a field its `/Parent` doesn't name (it names none, or a stale one), but
+/// leaves that field, and the value its kids inherited, in the form. In object-number order.
 pub(crate) fn emptied_owners(doc: &Document, owners: &HashMap<u32, Vec<ObjRef>>, removed: &HashSet<ObjRef>) -> Vec<ObjRef> {
     let found: HashSet<ObjRef> = owners.values().flatten().copied().filter(|o| !removed.contains(o) && crate::left_without_kids(doc, *o)).collect();
     let mut emptied: Vec<ObjRef> = found.into_iter().collect();
@@ -549,6 +550,18 @@ impl<'a> Cleaner<'a> {
         self.doc.resolve(a).as_dict().cloned()
     }
 
+    /// [`Self::charge_copy`] for the dictionary `a` is or refers to, as this pass leaves it, its
+    /// keys included.
+    fn charge_dict_of(&self, a: &Object) -> bool {
+        if let Some(r) = a.as_ref()
+            && let Some(rewritten) = self.rewritten.borrow().get(&r.num)
+        {
+            return self.charge_copy([rewritten]);
+        }
+        let resolved = self.doc.resolve(a);
+        self.charge_copy([&*resolved])
+    }
+
     /// One action that runs `actions` in order, for an entry that holds one action (`/A`, an `/AA`
     /// trigger, `/OpenAction`): the first dictionary, with the rest after its own `/Next`. What
     /// comes before it isn't an action and goes; the last entry stands alone whatever it is.
@@ -560,15 +573,21 @@ impl<'a> Cleaner<'a> {
         if rest.is_empty() {
             return Some(first);
         }
-        let head = self.dict_of(&first)?;
-        // A head held by reference is copied here, and so is a `/Next` list it holds by reference.
-        if first.as_ref().is_some() && !self.charge_copy(head.iter().map(|(_, v)| v)) {
+        // A head held by reference is copied here, its keys too, and so is a `/Next` list it holds
+        // by reference: each is charged before it is copied.
+        if first.as_ref().is_some() && !self.charge_dict_of(&first) {
             return None;
         }
+        let head = self.dict_of(&first)?;
         let mut head = self.dict(&head, depth + 1).unwrap_or(head);
         let mut next = match head.get(b"Next") {
             Some(n) => match &*self.doc.resolve(n) {
-                Object::Array(items) if n.as_ref().is_none() || self.charge_copy(items) => items.clone(),
+                // Written in place, `dict` above cleaned it.
+                Object::Array(items) if n.as_ref().is_none() => items.clone(),
+                // Held by reference, it is cleaned here, as `successors` cleans one.
+                Object::Array(items) if self.charge(items.len()) && self.charge_copy(items) => {
+                    self.actions(items, depth + 1).unwrap_or_else(|| items.clone())
+                }
                 Object::Array(_) => return None,
                 _ => vec![n.clone()],
             },

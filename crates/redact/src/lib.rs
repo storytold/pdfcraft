@@ -823,11 +823,16 @@ fn apply_within(
     let mut deleted_fields: HashSet<ObjRef> = HashSet::new();
     let mut deleted_own: HashSet<ObjRef> = HashSet::new();
     // What lists these fields and the ancestors that may go with them, read before the form
-    // deletes them: a field above one that names no `/Parent` can be left without kids (#7885).
+    // deletes them: a field whose `/Kids` list one whose `/Parent` doesn't name it (it names none,
+    // or a stale one) can be left without kids (#7885).
     let chains: HashSet<ObjRef> = doomed_fields.iter().flat_map(|f| field_and_ancestors(doc, *f)).collect();
     let owners = reachable::listing_owners(doc, &chains)?;
+    // The widgets of the deleted fields: one no page lists leaves no page, so only this says it
+    // went with its field, which a structure element tagging it would otherwise keep (#7885).
+    let mut deleted_widgets: HashSet<ObjRef> = HashSet::new();
     for field in &doomed_fields {
-        if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == *field) {
+        if let Some(f) = pdfcraft_forms::fields(doc).into_iter().find(|f| f.obj == *field) {
+            deleted_widgets.extend(f.widgets.iter().map(|w| w.obj));
             deleted_fields.extend(field_and_ancestors(doc, *field));
             deleted_own.insert(*field);
             pdfcraft_forms::delete_field_object(doc, *field)?;
@@ -869,6 +874,7 @@ fn apply_within(
     let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() { HashSet::new() } else { kept_by_form(doc) };
     let removed: HashSet<ObjRef> = gone
         .into_iter()
+        .chain(deleted_widgets)
         .chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f) || left_without_kids(doc, *f)))
         .collect();
     report.tags += tags::drop_object_refs(doc, &removed)?;
@@ -905,18 +911,24 @@ fn apply_within(
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
+    // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
+    interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
     // An image or form the rewrite dropped or replaced that nothing draws any more stays only
     // through the structure tree: a figure's `/OBJR` would keep the original's samples or text
-    // (#7885), so those references go. One another page still draws stays in the file whatever
-    // its tags say, and so do its tags and their descriptions.
+    // (#7885), so those references go, under every generation that reaches it in a full save.
+    // Read once the pruned patterns are unlinked: a cell no page uses any more draws nothing. One
+    // another page still draws stays in the file whatever its tags say, and so do its tags and
+    // their descriptions.
     if !doomed_xobjects.is_empty() {
         let doomed: HashSet<u32> = doomed_xobjects.iter().map(|r| r.num).collect();
         let drawn = reachable::kept_past_tags(doc, &doomed);
-        let undrawn: HashSet<ObjRef> = doomed_xobjects.iter().filter(|r| !drawn.contains(&r.num)).copied().collect();
+        let undrawn: HashSet<ObjRef> = doomed_xobjects
+            .iter()
+            .filter(|r| !drawn.contains(&r.num))
+            .flat_map(|r| std::iter::once(*r).chain(doc.accepted_generations(r.num).into_iter().map(|g| ObjRef::new(r.num, g))))
+            .collect();
         report.tags += tags::drop_object_refs(doc, &undrawn)?;
     }
-    // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
-    interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
