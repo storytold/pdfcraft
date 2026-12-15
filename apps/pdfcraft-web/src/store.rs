@@ -281,10 +281,10 @@ fn store_session_token(database: &str, token: &str) {
 fn answer_token_probes(channel: &Rc<web_sys::BroadcastChannel>, token: &str) {
     let probe = format!("probe:{token}");
     let reply = format!("here:{token}");
-    let channel = Rc::clone(channel);
+    let reply_channel = Rc::clone(channel);
     let handler = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
         if event.data().as_string().as_deref() == Some(probe.as_str()) {
-            let _ = channel.post_message(&JsValue::from_str(&reply));
+            let _ = reply_channel.post_message(&JsValue::from_str(&reply));
         }
     });
     channel.set_onmessage(Some(handler.as_ref().unchecked_ref()));
