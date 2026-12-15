@@ -3117,6 +3117,34 @@ fn a_stencil_masks_decode_array_can_hold_references() {
     assert_eq!(export(&format!("[{} 0]", "9".repeat(400))), identity);
 }
 
+/// A chain longer than any decoder takes is refused before its `/DecodeParms` are read: entries
+/// that all name one large dictionary would otherwise be copied once for each filter.
+#[test]
+fn a_filter_chain_longer_than_any_decoder_takes_is_refused_before_its_parameters_are_read() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    let mut doc = Document::new_empty();
+    let mut big = Dict::new();
+    for i in 0..2_000 {
+        big.set(format!("Key{i}").into_bytes(), Object::Int(i));
+    }
+    let big = doc.add(Object::Dict(big));
+    let image = |n: usize| {
+        let mut d = Dict::new();
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"); n]));
+        d.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Ref(big); n]));
+        Stream::from_raw(d, pdfcraft_filters::encode_flate(&[0x80]))
+    };
+    let long = doc.add(Object::Stream(image(pdfcraft_filters::MAX_CHAIN + 1)));
+    assert!(crate::image_file(&doc, long).is_err());
+    let huge = doc.add(Object::Stream(image(4_000)));
+    assert!(crate::image_file(&doc, huge).is_err());
+}
+
 /// A mask of other proportions than its image is scaled to it, however far apart they are: the
 /// first two shapes asked for 160 GB on the way, in a file of a kilobyte, and that aborted the
 /// process. The third would ask for 10 GB if it went across first, which is why the way round

@@ -138,13 +138,17 @@ fn filters(doc: &Document, s: &Stream) -> Result<Vec<Vec<u8>>, String> {
     match s.dict.get(b"Filter").map(|f| doc.resolve(f)).as_deref() {
         None | Some(Object::Null) => Ok(Vec::new()),
         Some(Object::Name(n)) => Ok(vec![n.to_vec()]),
+        // Before anything is resolved or copied for each filter: no decoder takes a longer chain.
+        Some(Object::Array(a)) if a.len() > pdfcraft_filters::MAX_CHAIN => {
+            Err(format!("/Filter lists more than {} filters", pdfcraft_filters::MAX_CHAIN))
+        }
         Some(Object::Array(a)) => a.iter().map(|f| doc.resolve(f).as_name().map(<[u8]>::to_vec)).collect::<Option<Vec<_>>>().ok_or_else(invalid),
         Some(_) => Err(invalid()),
     }
 }
 
-/// Rewrites `s` with direct `/Filter`, `/DecodeParms`, and optional image dimension entries so
-/// shared decoders see resolved metadata instead of indirect references.
+/// Rewrites `s` with a direct `/Filter` and optional direct image dimension entries so shared
+/// decoders see resolved metadata instead of indirect references.
 fn normalized_stream(doc: &Document, s: &Stream, f: &[Vec<u8>], with_image_dims: bool) -> Stream {
     let mut dict = s.dict.clone();
     dict.set(b"Filter".to_vec(), Object::Array(f.iter().cloned().map(Object::Name).collect()));
@@ -155,32 +159,8 @@ fn normalized_stream(doc: &Document, s: &Stream, f: &[Vec<u8>], with_image_dims:
             }
         }
     }
-    if let Some(dp) = dict.get(b"DecodeParms").map(|p| doc.resolve(p)) {
-        let resolve_parm = |d: &Dict| {
-            let mut out = d.clone();
-            for k in [b"Predictor".as_slice(), b"Colors", b"BitsPerComponent", b"Columns", b"EarlyChange", b"K", b"Rows"] {
-                if let Some(v) = dict_int(doc, d, k) {
-                    out.set(k.to_vec(), Object::Int(v));
-                }
-            }
-            Object::Dict(out)
-        };
-        match &*dp {
-            Object::Dict(d) => dict.set(b"DecodeParms".to_vec(), resolve_parm(d)),
-            Object::Array(a) => {
-                let resolved = a
-                    .iter()
-                    .take(f.len())
-                    .map(|e| match &*doc.resolve(e) {
-                        Object::Dict(d) => resolve_parm(d),
-                        other => other.clone(),
-                    })
-                    .collect();
-                dict.set(b"DecodeParms".to_vec(), Object::Array(resolved));
-            }
-            _ => {}
-        }
-    }
+    // `/DecodeParms` is left to `Document::with_direct_parms`, which the decoders go through and
+    // which copies only the few small values they read.
     Stream { dict, raw: s.raw.clone() }
 }
 
