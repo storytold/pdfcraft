@@ -390,12 +390,14 @@ fn sign_inner(
     // The appearance. Widgets of a duplicated field that share a box and rotation share one
     // appearance stream, while a widget with its own size or `/MK /R` gets one drawn to fit.
     let mut drawn: Vec<([u64; 4], i64, ObjRef)> = Vec::new();
+    // The font program and the signature image are embedded once for all the streams.
+    let mut shared = SharedParts::default();
     for (widget, rect, turn) in widgets {
         let key = rect.map(f64::to_bits);
         let ap_ref = match drawn.iter().find(|&&(k, t, _)| k == key && t == turn) {
             Some(&(_, _, r)) => r,
             None => {
-                let ap = appearance(&mut doc, rect, turn, &name, &id.certificate, opts)?;
+                let ap = appearance(&mut doc, rect, turn, &name, &id.certificate, opts, &mut shared)?;
                 let r = doc.add(Object::Stream(ap));
                 drawn.push((key, turn, r));
                 r
@@ -527,6 +529,14 @@ pub fn display_date(pdf: &str) -> String {
     format!("{}.{}.{} {}:{}:{}{tz}", g(0..4), g(4..6), g(6..8), g(8..10), g(10..12), g(12..14))
 }
 
+/// What the appearance streams of one signing share: the embedded font (its resource
+/// dictionary, tag and metrics) and the signature image, each added to the document once.
+#[derive(Default)]
+struct SharedParts {
+    font: Option<(Dict, String, pdfcraft_fonts::pdf::Metrics)>,
+    image: Option<ObjRef>,
+}
+
 /// The visible signature: the signer's name large on the left, or the graphic in its place, and
 /// the details on the right (Acrobat's standard layout), in Helvetica, or in the bundled Inter
 /// font when a detail needs characters beyond Western European. A graphic with no details beside
@@ -538,7 +548,15 @@ pub fn display_date(pdf: &str) -> String {
 ///
 /// `turn` is the widget's `/MK /R` (0, 90, 180 or 270; anything else counts as 0): the layout is
 /// drawn upright in the box as turned by it, and a `/Matrix` maps that box onto `rect`.
-fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &Certificate, opts: &SignOptions) -> Result<Stream, SignError> {
+fn appearance(
+    doc: &mut Document,
+    rect: [f64; 4],
+    turn: i64,
+    name: &str,
+    cert: &Certificate,
+    opts: &SignOptions,
+    shared: &mut SharedParts,
+) -> Result<Stream, SignError> {
     use pdfcraft_fonts::{first_undrawable, helvetica_width, inter_width, literal, undrawable_message, win_ansi, wrap, wrap_with};
     let turn = if matches!(turn, 90 | 180 | 270) { turn } else { 0 };
     let (rw, rh) = ((rect[2] - rect[0]).max(0.0), (rect[3] - rect[1]).max(0.0));
@@ -614,14 +632,19 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
     let mut image = None;
     let mut fonts = Dict::new();
     let (font_tag, metrics) = if needs_unicode {
-        let tag = pdfcraft_fonts::embedding::embed(doc, &mut fonts, pdfcraft_fonts::INTER_REGULAR, "Inter")
-            .map_err(|e| SignError::Pdf(format!("failed to embed signature font: {e}")))?;
-        let font_dict = fonts
-            .get(tag.as_bytes())
-            .map(|o| doc.resolve(o))
-            .and_then(|o| o.as_dict().cloned())
-            .ok_or_else(|| SignError::Pdf("embedded signature font dictionary not found".into()))?;
-        let m = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
+        if shared.font.is_none() {
+            let tag = pdfcraft_fonts::embedding::embed(doc, &mut fonts, pdfcraft_fonts::INTER_REGULAR, "Inter")
+                .map_err(|e| SignError::Pdf(format!("failed to embed signature font: {e}")))?;
+            let font_dict = fonts
+                .get(tag.as_bytes())
+                .map(|o| doc.resolve(o))
+                .and_then(|o| o.as_dict().cloned())
+                .ok_or_else(|| SignError::Pdf("embedded signature font dictionary not found".into()))?;
+            let m = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
+            shared.font = Some((fonts.clone(), tag, m));
+        }
+        let (dict, tag, m) = shared.font.clone().ok_or_else(|| SignError::Pdf("embedded signature font not found".into()))?;
+        fonts = dict;
         (tag, Some(m))
     } else {
         let mut font = Dict::new();
@@ -646,7 +669,7 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         };
         let right_w = (w - right_x - pad).max(1.0);
         if let Some(g) = &opts.graphic {
-            let (ops, im) = g.draw(doc, [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)])?;
+            let (ops, im) = g.draw(doc, [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)], &mut shared.image)?;
             out.extend(ops.bytes());
             image = im;
         }
@@ -919,6 +942,41 @@ mod tests {
         let signed_many_doc = Document::open(Arc::new(signed_many))?;
         for (idx, w) in widgets.iter().enumerate() {
             assert_ne!(ap_ref_of(&signed_many_doc, *w)?, placeholders[idx], "widget {idx} kept placeholder");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn widgets_with_their_own_appearance_share_the_font_and_the_image() -> Result<(), Box<dyn std::error::Error>> {
+        let doc = multi_widget_sig_doc()?;
+        let f = sig_fields(&doc).into_iter().next().ok_or("missing Sig field")?;
+        let widgets: Vec<ObjRef> = f.widgets.iter().filter_map(|(r, _)| *r).collect();
+        let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ec-p256.p12"))?;
+        let id = crate::pkcs12::open(&p12, "test")?;
+        let opts = SignOptions {
+            field: Some("Sig".into()),
+            date: "D:20261027120000Z".into(),
+            // Characters Helvetica can't draw, so the Inter font is embedded.
+            reason: Some("Подпись".into()),
+            appearance: Appearance { reason: true, ..Appearance::default() },
+            graphic: Some(crate::graphic::Graphic::Image { width: 2, height: 2, rgba: vec![0; 16].into() }),
+            ..SignOptions::default()
+        };
+        let signed = Document::open(Arc::new(sign(&doc, &id, &opts)?))?;
+        // The first and last widgets differ in size and rotation, so each has its own stream.
+        let (first, last) = (ap_ref_of(&signed, widgets[0])?, ap_ref_of(&signed, widgets[2])?);
+        assert_ne!(first, last);
+        let resource = |ap: ObjRef, kind: &[u8]| -> Result<Vec<ObjRef>, Box<dyn std::error::Error>> {
+            let obj = signed.get(ap);
+            let Object::Stream(s) = &*obj else { return Err("appearance is not a stream".into()) };
+            let res = signed.resolve(s.dict.get(b"Resources").ok_or("no resources")?);
+            let group = signed.resolve(res.as_dict().and_then(|r| r.get(kind)).ok_or("no resource group")?);
+            Ok(group.as_dict().ok_or("resource group is not a dictionary")?.iter().filter_map(|(_, o)| o.as_ref()).collect())
+        };
+        for kind in [&b"XObject"[..], &b"Font"[..]] {
+            let (a, b) = (resource(first, kind)?, resource(last, kind)?);
+            assert!(!a.is_empty(), "the appearance has no {}", String::from_utf8_lossy(kind));
+            assert_eq!(a, b, "the two streams should share their {}", String::from_utf8_lossy(kind));
         }
         Ok(())
     }
