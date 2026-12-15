@@ -57,8 +57,8 @@ milestone = "M1"
 status = "shipped"
 commands = ["file.open"]
 tools = ["doc_open"]
-evidence = ["craft-pdf::cos/document/tests.rs::damaged_xref_is_reconstructed", "craft-pdf::cos/parser.rs::indirect_stream_with_wrong_length_recovers", "craft-pdf::cos/document/tests.rs::self_referential_length_does_not_overflow", "crates/engine/src/tests.rs::a_repaired_file_is_rewritten_by_save_even_without_edits", "crates/automation/tests/it/automation.rs::saving_a_repaired_file_puts_the_repair_on_disk", "crates/engine/src/tests.rs::a_signed_repaired_file_keeps_its_bytes_when_saved_without_edits", "craft-pdf::cos/document/tests.rs::a_table_numbered_from_1_that_begins_with_object_0_is_read_from_0", "crates/render/src/raster/tests.rs::an_update_cut_off_before_its_trailer_shows_its_pages_as_the_model_reads_them", "craft-pdf::cos/document/tests.rs::an_update_without_prev_is_rebuilt_with_its_page_tree_and_a_repair_note", "crates/render/src/inspect/core.rs::an_update_without_prev_shows_the_page_tree_and_says_it_was_rebuilt", "craft-pdf::cos/document/tests.rs::a_hybrid_update_without_prev_is_rebuilt_too", "crates/render/src/inspect/core.rs::a_hybrid_update_without_prev_is_rebuilt_as_the_document_model_rebuilds_it", "crates/render/tests/object_load_logging.rs::encrypted_container_errors_are_counted_and_bounded", "crates/render/tests/object_load_logging.rs::lookup_warnings_share_the_load_budget", "crates/render/tests/object_load_logging.rs::metadata_lookup_warnings_stay_silent", "crates/render/tests/object_load_logging.rs::compressed_lengths_share_the_eager_load_budget", "crates/render/tests/object_load_logging.rs::encrypted_object_streams_share_the_load_budget", "crates/render/tests/object_load_logging.rs::compressed_lengths_metadata_does_not_start_diagnostic_batches", "crates/render/tests/object_load_logging.rs::compatibility_inspection_gets_a_fresh_budget_on_every_open", "crates/render/tests/object_load_logging.rs::malformed_objects_log_bounded_details_and_an_exact_summary", "crates/render/tests/object_load_logging.rs::ordinary_and_object_stream_failures_share_one_log_budget", "crates/render/tests/object_load_logging.rs::deferred_stream_length_errors_share_the_load_budget", "crates/render/tests/object_load_logging.rs::object_stream_member_warnings_are_bounded_across_all_streams", "crates/render/tests/object_load_logging.rs::strict_error_still_reports_the_suppressed_diagnostics", "crates/render/tests/object_load_logging.rs::concurrent_document_reads_have_independent_budgets"]
-notes = "The eager lopdf compatibility reader shares eight details across object errors, deferred missing/broken Length errors, object-stream warnings and encrypted skips, then emits a category summary at the highest observed severity (#2670 item 11). Encrypted object-stream containers share one warning budget for the load; failed containers contribute to failure/stream totals. Lookup-depth and cycle warnings share that budget and respect metadata-only silence. Indirect compressed-Length lookups share the same budget; lightweight metadata lookups do not create diagnostic batches. The summary is also emitted before strict refusal; concurrent reads have independent budgets. Recovery, small-file diagnostics and other parser warnings are unchanged. Direct ObjectStream calls have their own budget; this is not a global log limit or a repair for every damaged file. Save and doc_save write a reconstructed file in full even when nothing was edited, so the repair reaches the disk and the saved file opens without one (#1937); a signed one keeps its bytes, so its signatures stay valid. A repair does not mark the document as having unsaved changes, so closing it does not offer to save the repaired file. A classic table numbered 1 n that begins with object 0's free entry is read from 0 (#2676) and logged. A last update cut off before its trailer (objects after a last `startxref` more than 4 KiB from the end) is rebuilt from object headers by the renderer as by the document model, so both show its latest objects. A file whose last update has no /Prev (ISO 32000-2 §7.5.6, §7.5.8.2), so that its page tree is cut off the chain, (a hybrid section's /XRefStm stream counts as part of the same update) is rebuilt from its object headers by the document model and the renderer alike, with a repair note and an open warning (the signed PDFBOX-2720 and PDFBOX-2942 files)."
+evidence = ["craft-pdf::cos/document/tests.rs::damaged_xref_is_reconstructed", "craft-pdf::cos/parser.rs::indirect_stream_with_wrong_length_recovers", "craft-pdf::cos/document/tests.rs::self_referential_length_does_not_overflow", "crates/engine/src/tests.rs::a_repaired_file_is_rewritten_by_save_even_without_edits", "crates/automation/tests/it/automation.rs::saving_a_repaired_file_puts_the_repair_on_disk", "crates/engine/src/tests.rs::a_signed_repaired_file_keeps_its_bytes_when_saved_without_edits", "craft-pdf::cos/document/tests.rs::a_table_numbered_from_1_that_begins_with_object_0_is_read_from_0", "crates/render/src/raster/tests.rs::an_update_cut_off_before_its_trailer_shows_its_pages_as_the_model_reads_them", "craft-pdf::cos/document/tests.rs::an_update_without_prev_is_rebuilt_with_its_page_tree_and_a_repair_note", "crates/render/src/inspect/core.rs::an_update_without_prev_shows_the_page_tree_and_says_it_was_rebuilt", "craft-pdf::cos/document/tests.rs::a_hybrid_update_without_prev_is_rebuilt_too", "crates/render/src/inspect/core.rs::a_hybrid_update_without_prev_is_rebuilt_as_the_document_model_rebuilds_it", "crates/render/tests/object_load_logging.rs::encrypted_container_errors_are_counted_and_bounded", "crates/render/tests/object_load_logging.rs::lookup_warnings_share_the_load_budget", "crates/render/tests/object_load_logging.rs::metadata_lookup_warnings_stay_silent", "crates/render/tests/object_load_logging.rs::compressed_lengths_share_the_eager_load_budget", "crates/render/tests/object_load_logging.rs::encrypted_object_streams_share_the_load_budget", "crates/render/tests/object_load_logging.rs::compressed_lengths_metadata_does_not_start_diagnostic_batches", "crates/render/tests/object_load_logging.rs::compatibility_inspection_gets_a_fresh_budget_on_every_open", "crates/render/tests/object_load_logging.rs::malformed_objects_log_bounded_details_and_an_exact_summary", "crates/render/tests/object_load_logging.rs::ordinary_and_object_stream_failures_share_one_log_budget", "crates/render/tests/object_load_logging.rs::deferred_stream_length_errors_share_the_load_budget", "crates/render/tests/object_load_logging.rs::object_stream_member_warnings_are_bounded_across_all_streams", "crates/render/tests/object_load_logging.rs::strict_error_still_reports_the_suppressed_diagnostics", "crates/render/tests/object_load_logging.rs::concurrent_document_reads_have_independent_budgets", "crates/engine/src/tests.rs::page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked", "crates/engine/src/session/editing.rs::page_edits_say_how_many_pages_they_leave", "crates/engine/src/session/editing.rs::only_another_page_count_is_called_a_damaged_page_tree", "crates/engine/src/tests.rs::an_optimized_copy_that_reads_with_another_page_count_is_refused"]
+notes = "The eager lopdf compatibility reader shares eight details across object errors, deferred missing/broken Length errors, object-stream warnings and encrypted skips, then emits a category summary at the highest observed severity (#2670 item 11). Encrypted object-stream containers share one warning budget for the load; failed containers contribute to failure/stream totals. Lookup-depth and cycle warnings share that budget and respect metadata-only silence. Indirect compressed-Length lookups share the same budget; lightweight metadata lookups do not create diagnostic batches. The summary is also emitted before strict refusal; concurrent reads have independent budgets. Recovery, small-file diagnostics and other parser warnings are unchanged. Direct ObjectStream calls have their own budget; this is not a global log limit or a repair for every damaged file. On a damaged page tree that shows a different number of pages than the editor walks, page edits (rotate, delete, move, reverse, boxes, insert, duplicate, replace, page templates), Extract and Split are refused with nothing changed; a rotate, box, move, reverse or delete whose result would read with another page count, and an optimized copy that would, are refused too (a result that doesn't read at all is refused as one that can't be opened, with the reader's reason). Save and doc_save write a reconstructed file in full even when nothing was edited, so the repair reaches the disk and the saved file opens without one (#1937); a signed one keeps its bytes, so its signatures stay valid. A repair does not mark the document as having unsaved changes, so closing it does not offer to save the repaired file. A classic table numbered 1 n that begins with object 0's free entry is read from 0 (#2676) and logged. A last update cut off before its trailer (objects after a last `startxref` more than 4 KiB from the end) is rebuilt from object headers by the renderer as by the document model, so both show its latest objects. A file whose last update has no /Prev (ISO 32000-2 §7.5.6, §7.5.8.2), so that its page tree is cut off the chain, (a hybrid section's /XRefStm stream counts as part of the same update) is rebuilt from its object headers by the document model and the renderer alike, with a repair note and an open warning (the signed PDFBOX-2720 and PDFBOX-2942 files)."
 
 [[feature]]
 id = "core.malformed-input-safety"
@@ -1237,7 +1237,7 @@ milestone = "M3"
 status = "shipped"
 commands = []
 tools = []
-evidence = ["crates/ui-egui/tests/it/control.rs::page_size_shows_while_the_pointer_is_in_the_bottom_left_quadrant"]
+evidence = ["crates/ui-egui/tests/it/control.rs::page_size_shows_while_the_pointer_is_in_the_bottom_left_quadrant", "crates/ui-egui/tests/it/ui.rs::page_size_hint_stays_visible_under_a_stationary_pointer", "crates/ui-egui/tests/it/ui.rs::page_size_hint_hides_under_a_covering_layer"]
 notes = "While the pointer is in the bottom-left quadrant of the page view, a small label shows the current page's size (after /Rotate and /UserUnit) in the Preferences unit, formatted as in Document Properties (#1855). It never takes clicks and hides when the pointer leaves. Acrobat's trigger is the corner itself and may differ in exact area and wording (not compared with real Acrobat); the size of the current page only, not of the page under the pointer; no headless tool (page sizes are in document info)."
 
 [[feature]]
@@ -1429,8 +1429,8 @@ milestone = "M3"
 status = "shipped"
 commands = ["edit.find"]
 tools = ["text_find"]
-evidence = ["crates/ui-egui/tests/it/ui.rs::find_counts_matches_across_pages", "crates/ui-egui/tests/it/ui.rs::find_reports_no_matches", "crates/automation/tests/it/automation.rs::open_inspect_render_and_find", "crates/render/src/text/tests.rs::identity_v_columns_are_searchable_in_reading_order", "crates/render/src/text/tests.rs::toc_leaders_do_not_hide_word_gaps", "crates/render/src/text/tests.rs::short_tracked_ellipses_remain_searchable", "crates/render/tests/it/search.rs::find_skips_soft_hyphens_and_zero_width_characters", "crates/render/tests/it/search.rs::find_joins_a_word_divided_at_a_line_end_soft_hyphen", "crates/render/tests/it/search.rs::a_zero_width_space_is_a_word_boundary_for_whole_words", "crates/render/tests/it/search.rs::a_chinese_or_japanese_word_divided_by_a_line_end_is_found_on_both_lines", "crates/render/tests/it/search.rs::a_line_break_stays_a_space_beside_latin_or_hangul_and_between_side_by_side_text", "crates/render/tests/it/search.rs::a_word_divided_between_vertical_columns_is_found_in_both", "crates/render/tests/it/search.rs::each_unspaced_range_joins_and_spaced_scripts_do_not", "crates/render/tests/it/search.rs::a_soft_hyphen_and_a_chinese_or_japanese_line_end_combine", "crates/render/src/text/tests.rs::thai_marks_drawn_one_glyph_at_a_time_keep_their_place_and_words", "crates/render/tests/it/search.rs::a_ligature_matches_its_letters", "crates/render/tests/it/search.rs::a_word_divided_by_a_line_end_hyphen_matches_whole_and_as_written", "crates/automation/tests/it/find_text.rs::text_find_matches_ligatures_and_words_divided_at_a_line_end"]
-notes = "Horizontal and WMode 1 vertical text are grouped independently, including a horizontal heading above right-to-left vertical columns. Dotted TOC leaders preserve word spaces for phrase search (#3086), while short tracked ellipses remain intact and searchable; sparse lines and condensed OCR gaps below the existing height-based threshold remain limitations. Combining marks (Mn/Me) of left-to-right scripts drawn right after their letter stay with it in content order, and Thai or Indic word gaps without a space glyph are found as spaces (#6517). Complex interleaved flows still use a geometric reading-order heuristic. Soft hyphens, zero width spaces and joiners, word joiners and U+FEFF inside a word are skipped, in the page and in the query; a skipped zero width space still ends a word for Whole words only. A line break reads as no word break when the line ends in a soft hyphen, or when it runs on between two Chinese or Japanese characters (East Asian Wide, Fullwidth or Halfwidth, not Hangul and not fullwidth Latin letters or digits), so a divided word is found, in horizontal lines and in vertical columns that continue to the left; the break stays a space beside Latin or Korean text and between text set side by side on one line or in staggered cells. A Latin ligature (U+FB00–FB06) matches its letters, and a word divided by a hyphen (U+002D or U+2010) between letters at a line end matches whole, highlighted on both lines, as well as with the hyphen. Missing: accent-insensitive matching (an unaccented query finding accented text; an open pull request adds it)."
+evidence = ["crates/ui-egui/tests/it/viewer.rs::find_shortcut_searches_the_selected_text", "crates/ui-egui/tests/it/viewer.rs::find_shortcut_searches_a_selection_over_three_lines", "crates/ui-egui/tests/it/viewer.rs::find_shortcut_ignores_a_select_all_of_the_document", "crates/ui-egui/src/canvas/tests.rs::a_selection_is_a_search_phrase_on_one_line", "crates/ui-egui/src/canvas/tests.rs::find_for_a_selection_searches_from_the_page_the_reader_is_on", "crates/ui-egui/src/canvas/tests.rs::find_for_a_selection_searches_from_the_selections_page", "crates/ui-egui/tests/it/ui.rs::find_counts_matches_across_pages", "crates/ui-egui/tests/it/ui.rs::find_reports_no_matches", "crates/automation/tests/it/automation.rs::open_inspect_render_and_find", "crates/render/src/text/tests.rs::identity_v_columns_are_searchable_in_reading_order", "crates/render/src/text/tests.rs::toc_leaders_do_not_hide_word_gaps", "crates/render/src/text/tests.rs::short_tracked_ellipses_remain_searchable", "crates/render/tests/it/search.rs::find_skips_soft_hyphens_and_zero_width_characters", "crates/render/tests/it/search.rs::find_joins_a_word_divided_at_a_line_end_soft_hyphen", "crates/render/tests/it/search.rs::a_zero_width_space_is_a_word_boundary_for_whole_words", "crates/render/tests/it/search.rs::a_chinese_or_japanese_word_divided_by_a_line_end_is_found_on_both_lines", "crates/render/tests/it/search.rs::a_line_break_stays_a_space_beside_latin_or_hangul_and_between_side_by_side_text", "crates/render/tests/it/search.rs::a_word_divided_between_vertical_columns_is_found_in_both", "crates/render/tests/it/search.rs::each_unspaced_range_joins_and_spaced_scripts_do_not", "crates/render/tests/it/search.rs::a_soft_hyphen_and_a_chinese_or_japanese_line_end_combine", "crates/render/src/text/tests.rs::thai_marks_drawn_one_glyph_at_a_time_keep_their_place_and_words", "crates/render/tests/it/search.rs::a_ligature_matches_its_letters", "crates/render/tests/it/search.rs::a_word_divided_by_a_line_end_hyphen_matches_whole_and_as_written", "crates/automation/tests/it/find_text.rs::text_find_matches_ligatures_and_words_divided_at_a_line_end"]
+notes = "Horizontal and WMode 1 vertical text are grouped independently, including a horizontal heading above right-to-left vertical columns. Dotted TOC leaders preserve word spaces for phrase search (#3086), while short tracked ellipses remain intact and searchable; sparse lines and condensed OCR gaps below the existing height-based threshold remain limitations. Combining marks (Mn/Me) of left-to-right scripts drawn right after their letter stay with it in content order, and Thai or Indic word gaps without a space glyph are found as spaces (#6517). Complex interleaved flows still use a geometric reading-order heuristic. Soft hyphens, zero width spaces and joiners, word joiners and U+FEFF inside a word are skipped, in the page and in the query; a skipped zero width space still ends a word for Whole words only. A line break reads as no word break when the line ends in a soft hyphen, or when it runs on between two Chinese or Japanese characters (East Asian Wide, Fullwidth or Halfwidth, not Hangul and not fullwidth Latin letters or digits), so a divided word is found, in horizontal lines and in vertical columns that continue to the left; the break stays a space beside Latin or Korean text and between text set side by side on one line or in staggered cells. A Latin ligature (U+FB00–FB06) matches its letters, and a word divided by a hyphen (U+002D or U+2010) between letters at a line end matches whole, highlighted on both lines, as well as with the hyphen. Missing: accent-insensitive matching (an unaccented query finding accented text; an open pull request adds it). Ctrl+F (⌘F) with text selected in the document opens the bar with that text as the search, on one line (lines and runs of spaces become one space, as the page search reads them; a selection over 200 characters, such as Select All, is not taken), and runs it at once from the selection's page (#5141); with nothing selected it opens with the last search."
 
 [[feature]]
 id = "view.find-next-previous"
@@ -1700,8 +1700,8 @@ milestone = "M3"
 status = "shipped"
 commands = ["view.theme", "view.theme.light", "view.theme.dark"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/theme.rs::toolbar_and_view_menu_share_three_state_preferences"]
-notes = "Toolbar and Display theme share three choices and a preference setter; manual choices exit system mode. Every text colour meets WCAG AA (4.5:1) on every surface in both themes; glyphs are pixel-aligned for sharper text at 100–150 % scaling."
+evidence = ["crates/ui-egui/tests/it/theme.rs::toolbar_and_view_menu_share_three_state_preferences", "crates/ui-egui/src/theme/tests.rs::text_is_readable_on_every_surface", "crates/ui-egui/src/theme/tests.rs::macos_embedded_glyph_heights_follow_font_outlines_at_ui_scales", "crates/ui-egui/src/theme/tests.rs::macos_font_raster_policy_keeps_logical_layout_and_glyph_coverage", "crates/ui-egui/src/theme/tests.rs::macos_font_policy_keeps_other_settings_font_bytes_and_fallbacks"]
+notes = "Toolbar and Display theme share three choices and a preference setter; manual choices exit system mode. Every text colour meets WCAG AA (4.5:1) on every surface in both themes; glyph origins are pixel-aligned for sharper text at 100–150 % scaling. Native macOS uses unhinted outlines for the four bundled primary UI faces to avoid excessive vertical fitting at small sizes (#4002), preserving logical layout, font bytes and fallback policy. Native AppKit menu typography and the reporter's exact Auto/display configuration remain unqualified."
 
 [[feature]]
 id = "view.theme-system"
@@ -1920,8 +1920,8 @@ milestone = "M7"
 status = "shipped"
 commands = ["edit.edit_text"]
 tools = ["text_edit"]
-evidence = ["crates/edit/src/tests.rs::japanese_fallback_reports_the_face_after_save_and_reopen", "crates/edit/src/tests.rs::japanese_paragraph_keeps_ideographic_spaces", "crates/edit/src/tests.rs::paragraphs_are_found_and_rewrapped", "crates/edit/src/tests.rs::text_lines_are_found_and_replaced_in_place", "crates/ui-egui/tests/it/editing.rs::editing_existing_text_in_place", "crates/automation/tests/it/automation.rs::editing_existing_text_through_tools"]
-notes = "edited paragraphs are rewrapped to the box width with the font's own advance widths and the original line spacing, starting at the original text matrix; text state and fill colour restored after; a single line grows to the right margin; U+3000 ideographic spaces are preserved (including paragraph edges and repeated spaces); Japanese Type 3 fallback reports its face through FontDescriptor/FontName after editing and save/reopen; source family/weight matching remains limited (#184)"
+evidence = ["crates/edit/src/tests.rs::japanese_fallback_reports_the_face_after_save_and_reopen", "crates/edit/src/tests.rs::japanese_paragraph_keeps_ideographic_spaces", "crates/edit/src/tests.rs::paragraphs_are_found_and_rewrapped", "crates/edit/src/tests.rs::text_lines_are_found_and_replaced_in_place", "crates/edit/src/tests.rs::a_one_row_paragraph_aligned_to_the_right_margin_keeps_its_right_edge", "crates/edit/src/tests.rs::a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge", "crates/edit/src/tests.rs::a_one_row_paragraph_at_the_left_margin_still_grows_to_the_right", "crates/edit/src/tests.rs::an_oversized_font_does_not_make_every_row_look_right_aligned", "crates/ui-egui/tests/it/editing.rs::editing_existing_text_in_place", "crates/automation/tests/it/automation.rs::editing_existing_text_through_tools"]
+notes = "edited paragraphs are rewrapped to the box width with the font's own advance widths and the original line spacing, starting at the original text matrix; text state and fill colour restored after; a single line grows to the right margin from its left edge, unless the row is right-aligned — its right edge sits on the right margin, or lines up with the right edge of other text on the page while its own left edge lines up with nothing — in which case it keeps that right edge and grows left, wrapping each row to the same edge (#2582); a row aligned to an arbitrary right edge with nothing on the page to line up with is still not recognised, and the styled multi-run path still treats a one-row paragraph as left-aligned; U+3000 ideographic spaces are preserved (including paragraph edges and repeated spaces); Japanese Type 3 fallback reports its face through FontDescriptor/FontName after editing and save/reopen; source family/weight matching remains limited (#184)"
 
 [[feature]]
 id = "edit.text-move-resize"
@@ -1944,8 +1944,8 @@ milestone = "M7"
 status = "shipped"
 commands = ["edit.edit_text"]
 tools = ["text_paragraphs"]
-evidence = ["crates/edit/src/tests.rs::paragraphs_are_found_and_rewrapped", "crates/edit/src/tests.rs::a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it", "crates/edit/src/tests.rs::a_blank_line_keeps_the_next_paragraph", "crates/edit/src/tests.rs::a_grown_paragraph_does_not_swallow_the_next_one", "crates/automation/tests/it/automation.rs::a_blank_line_stays_a_separate_paragraph_through_tools", "crates/automation/tests/it/automation.rs::paragraph_grouping_survives_save_and_reopen_through_tools", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_only_paragraph_stays_one_block", "crates/edit/src/tests.rs::a_partial_rewrite_closes_before_the_operator_that_follows_the_paragraph", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_last_marked_paragraph_stays_inside_its_region", "crates/edit/src/tests.rs::a_partial_rewrite_keeps_the_next_marked_region_closed", "crates/edit/src/tests.rs::a_partial_rewrite_of_an_unmarked_paragraph_leaves_the_marked_neighbour_closed", "crates/edit/src/tests.rs::a_partial_rewrite_inside_one_marked_region_leaves_the_neighbour_inside_it", "crates/edit/src/tests.rs::a_partial_rewrite_inside_one_text_object_keeps_the_neighbour", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_last_paragraph_in_one_text_object_keeps_the_one_before_it", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_middle_paragraph_in_one_text_object_keeps_both_neighbours", "crates/automation/tests/it/automation.rs::a_shared_text_object_keeps_both_paragraphs_through_tools", "crates/automation/tests/it/automation.rs::a_partial_rewrite_of_the_last_paragraph_stays_one_through_tools", "crates/edit/src/tests.rs::text_lines_are_found_and_replaced_in_place", "crates/ui-egui/tests/it/editing.rs::editing_existing_text_in_place", "crates/automation/tests/it/automation.rs::editing_existing_text_through_tools"]
-notes = "lines grouped into paragraphs by stream, font, size, left alignment and regular baseline spacing; a blank line (about twice the paragraph's own leading) stays a separate paragraph, and editing the first one leaves the next in place (#2517). An explicit TL is that leading. Without one, Td does not set it: three or more rows at one repeated step stay one paragraph, and a single wider gap stays a break. A rewrite marks the whole paragraph, including a row it leaves in the source, so adding a row does not absorb the next paragraph on a later edit. When the paragraph is the last text on the page, that marker closes after the paragraph's last ET, so a kept source row stays inside it. When the next paragraph shares that text object, the marker opens after BT and closes before the neighbour's text. When the rewritten paragraph is the last one in that text object, the marker opens after the preceding paragraph and closes before the shared ET. The extra marker is not added when the paragraph is already one marked region and the next line is in a different region. Hyphenated line ends are joined. A row opening with a list marker starts its own item, and the row a list item wraps onto continues it at its hanging indent, so editing one item never takes the items after it. Still open: a larger heading joined to smaller body lines (#1756) and cells in different columns (#1680, #2478). Two rows and no third step still cannot be told from a paragraph break when there is no TL."
+evidence = ["crates/edit/src/tests.rs::paragraphs_are_found_and_rewrapped", "crates/edit/src/tests.rs::a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it", "crates/edit/src/tests.rs::a_blank_line_keeps_the_next_paragraph", "crates/edit/src/tests.rs::a_grown_paragraph_does_not_swallow_the_next_one", "crates/edit/src/paragraph_grouping_tests.rs::separates_a_heading_from_the_smaller_body_under_it", "crates/automation/tests/it/automation.rs::a_blank_line_stays_a_separate_paragraph_through_tools", "crates/automation/tests/it/automation.rs::paragraph_grouping_survives_save_and_reopen_through_tools", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_only_paragraph_stays_one_block", "crates/edit/src/tests.rs::a_partial_rewrite_closes_before_the_operator_that_follows_the_paragraph", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_last_marked_paragraph_stays_inside_its_region", "crates/edit/src/tests.rs::a_partial_rewrite_keeps_the_next_marked_region_closed", "crates/edit/src/tests.rs::a_partial_rewrite_of_an_unmarked_paragraph_leaves_the_marked_neighbour_closed", "crates/edit/src/tests.rs::a_partial_rewrite_inside_one_marked_region_leaves_the_neighbour_inside_it", "crates/edit/src/tests.rs::a_partial_rewrite_inside_one_text_object_keeps_the_neighbour", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_last_paragraph_in_one_text_object_keeps_the_one_before_it", "crates/edit/src/tests.rs::a_partial_rewrite_of_the_middle_paragraph_in_one_text_object_keeps_both_neighbours", "crates/automation/tests/it/automation.rs::a_shared_text_object_keeps_both_paragraphs_through_tools", "crates/automation/tests/it/automation.rs::a_partial_rewrite_of_the_last_paragraph_stays_one_through_tools", "crates/edit/src/tests.rs::text_lines_are_found_and_replaced_in_place", "crates/ui-egui/tests/it/editing.rs::editing_existing_text_in_place", "crates/automation/tests/it/automation.rs::editing_existing_text_through_tools"]
+notes = "lines grouped into paragraphs by stream, font, size, left alignment and regular baseline spacing; a blank line (about twice the paragraph's own leading) stays a separate paragraph, and editing the first one leaves the next in place (#2517). An explicit TL is that leading. Without one, Td does not set it: three or more rows at one repeated step stay one paragraph, and a single wider gap stays a break. A rewrite marks the whole paragraph, including a row it leaves in the source, so adding a row does not absorb the next paragraph on a later edit. When the paragraph is the last text on the page, that marker closes after the paragraph's last ET, so a kept source row stays inside it. When the next paragraph shares that text object, the marker opens after BT and closes before the neighbour's text. When the rewritten paragraph is the last one in that text object, the marker opens after the preceding paragraph and closes before the shared ET. The extra marker is not added when the paragraph is already one marked region and the next line is in a different region. Hyphenated line ends are joined. A row opening with a list marker starts its own item, and the row a list item wraps onto continues it at its hanging indent, so editing one item never takes the items after it. A row distinctly smaller than the one above it, which opens rows of its own size at a leading that differs from the step down to it, starts a new paragraph: a heading stays apart from its body, so editing it leaves the body in place (#1756), while a title block at one even step stays one region. Still open: cells in different columns (#1680, #2478). Two rows and no third step still cannot be told from a paragraph break when there is no TL."
 
 [[feature]]
 id = "edit.font-reuse-substitution"
@@ -2060,8 +2060,8 @@ milestone = "M7"
 status = "shipped"
 commands = ["edit.text"]
 tools = ["page_add_text", "content_update"]
-evidence = ["crates/ui-egui/tests/it/content.rs::typing_moving_styling_and_deleting_added_content", "crates/ui-egui/tests/it/content.rs::clicking_elsewhere_keeps_the_text_and_starts_a_new_box", "crates/automation/tests/it/automation.rs::adding_content_through_tools", "crates/edit/src/tests.rs::added_text_and_images_are_page_content_that_stays_editable", "crates/engine/src/tests.rs::added_text_and_images_render_and_stay_editable", "crates/edit/src/tests.rs::added_arabic_text_is_shaped_in_display_order_and_stays_searchable", "crates/automation/tests/it/automation.rs::thai_text_through_tools_saves_reopens_extracts_and_renders", "crates/ui-egui/tests/it/content.rs::typing_thai_text_keeps_marks_and_commits_to_page", "crates/edit/src/tests.rs::added_thai_text_wraps_between_dictionary_words", "crates/automation/tests/it/automation.rs::added_arabic_text_keeps_copy_search_and_editor_order_after_retyping_and_reopen", "crates/edit/src/tests.rs::added_hebrew_text_is_drawn_right_to_left_and_stays_searchable", "crates/automation/tests/it/automation.rs::hebrew_text_through_tools_saves_reopens_extracts_and_renders", "crates/edit/src/tests.rs::gray_and_cmyk_added_text_writes_g_and_k_until_it_is_recoloured", "crates/automation/tests/it/automation.rs::added_text_takes_a_cmyk_or_gray_ink_through_tools", "crates/ui-egui/src/editing/tests.rs::recolouring_print_ink_text_in_its_box_drops_the_ink_without_an_empty_step"]
-notes = "page content, editable later (retype, move, restyle); standard fonts, Windows-1252 text. The colour is RGB, or for print files gray or CMYK (#6440: page_add_text / content_update gray or cmyk, painted with g / k so black can be 100 K, kept through save and reopen; choosing another colour later, also from the Format panel, drops the ink for good and paints in RGB, while choosing the colour the ink already shows (black on 100 K) keeps it; content_update color always paints in RGB). Arabic text is shaped with the craft-fonts Arab face (Type 3 outlines with ToUnicode) and laid out in bidirectional display order; per-line ActualText keeps copy, search and editor text in typing order through retyping and save/reopen; it is drawn regular whatever the bold/italic setting, and typing in the box is still left to right (misc.rtl-ui). Hebrew (#128) takes the same path with the craft-fonts Hebr face (Noto Sans Hebrew): right-to-left display order, points and cantillation kept on their letter as one glyph, ToUnicode and per-line ActualText; regular style only, and right-to-left scripts other than Arabic and Hebrew are not covered. Thai Add Text uses the craft-fonts Thai face, with shaped clusters and ToUnicode; Thai is regular style; rows end between dictionary words (ICU4X), and a word wider than the row breaks between clusters; forms/Fill and Sign are not covered. Each click on the page keeps the box being typed and starts a new one; Done and Discard beside the box"
+evidence = ["crates/ui-egui/tests/it/content.rs::typing_moving_styling_and_deleting_added_content", "crates/ui-egui/tests/it/content.rs::clicking_elsewhere_keeps_the_text_and_starts_a_new_box", "crates/ui-egui/tests/it/content.rs::the_pin_keeps_add_text_selected_after_done", "crates/automation/tests/it/automation.rs::adding_content_through_tools", "crates/edit/src/tests.rs::added_text_and_images_are_page_content_that_stays_editable", "crates/engine/src/tests.rs::added_text_and_images_render_and_stay_editable", "crates/edit/src/tests.rs::added_arabic_text_is_shaped_in_display_order_and_stays_searchable", "crates/automation/tests/it/automation.rs::thai_text_through_tools_saves_reopens_extracts_and_renders", "crates/ui-egui/tests/it/content.rs::typing_thai_text_keeps_marks_and_commits_to_page", "crates/edit/src/tests.rs::added_thai_text_wraps_between_dictionary_words", "crates/automation/tests/it/automation.rs::added_arabic_text_keeps_copy_search_and_editor_order_after_retyping_and_reopen", "crates/edit/src/tests.rs::added_hebrew_text_is_drawn_right_to_left_and_stays_searchable", "crates/automation/tests/it/automation.rs::hebrew_text_through_tools_saves_reopens_extracts_and_renders", "crates/edit/src/tests.rs::gray_and_cmyk_added_text_writes_g_and_k_until_it_is_recoloured", "crates/automation/tests/it/automation.rs::added_text_takes_a_cmyk_or_gray_ink_through_tools", "crates/ui-egui/src/editing/tests.rs::recolouring_print_ink_text_in_its_box_drops_the_ink_without_an_empty_step"]
+notes = "page content, editable later (retype, move, restyle); standard fonts, Windows-1252 text. The colour is RGB, or for print files gray or CMYK (#6440: page_add_text / content_update gray or cmyk, painted with g / k so black can be 100 K, kept through save and reopen; choosing another colour later, also from the Format panel, drops the ink for good and paints in RGB, while choosing the colour the ink already shows (black on 100 K) keeps it; content_update color always paints in RGB). Arabic text is shaped with the craft-fonts Arab face (Type 3 outlines with ToUnicode) and laid out in bidirectional display order; per-line ActualText keeps copy, search and editor text in typing order through retyping and save/reopen; it is drawn regular whatever the bold/italic setting, and typing in the box is still left to right (misc.rtl-ui). Hebrew (#128) takes the same path with the craft-fonts Hebr face (Noto Sans Hebrew): right-to-left display order, points and cantillation kept on their letter as one glyph, ToUnicode and per-line ActualText; regular style only, and right-to-left scripts other than Arabic and Hebrew are not covered. Thai Add Text uses the craft-fonts Thai face, with shaped clusters and ToUnicode; Thai is regular style; rows end between dictionary words (ICU4X), and a word wider than the row breaks between clusters; forms/Fill and Sign are not covered. Each click on the page keeps the box being typed and starts a new one; Done and Discard beside the box. With the quick bar's pin on (the same \"Keep tool selected\" button and setting as the comment tools, #4863) Done leaves Add text selected, so each click on the page starts another box; unpinned, Done goes back to Select. The pin does not change what Esc does (it cancels the open box)."
 
 [[feature]]
 id = "edit.find-replace"
@@ -2794,7 +2794,7 @@ status = "shipped"
 commands = ["page.insert_blank"]
 tools = ["page_insert_blank"]
 evidence = ["crates/organize/src/tests.rs::inserts_blank_page", "crates/ui-egui/tests/it/editing.rs::insert_blank_page_after_selection", "crates/engine/src/tests.rs::insert_blank_between_pages_keeps_both_neighbours"]
-notes = ""
+notes = "Inserts a page with an empty /Resources at the chosen position; the tool takes the neighbouring page's size by default (Letter for an empty file) and accepts 1 to 14,400 points on a side. The cited tests check page order and the neighbours."
 
 [[feature]]
 id = "organize.insert-from-file"
@@ -3142,7 +3142,7 @@ status = "shipped"
 commands = []
 tools = []
 evidence = ["crates/organize/src/tests.rs::links_are_rewired_to_copied_pages_or_dropped", "crates/organize/src/tests.rs::named_destinations_are_resolved_to_the_copies"]
-notes = ""
+notes = "Copied pages' link and GoTo destinations are pointed at the copies. A link to a page that was not copied loses its destination instead of dangling, and named destinations are resolved against the source name tree and become explicit ones. Other action types (URI, Launch, JavaScript) are copied as they are. Tests cover one GoTo and one named destination."
 
 [[feature]]
 id = "organize.preserve-fields"
@@ -3154,7 +3154,7 @@ status = "shipped"
 commands = []
 tools = []
 evidence = ["crates/organize/src/tests.rs::form_fields_come_along_and_are_registered"]
-notes = ""
+notes = "Copied widgets keep their field hierarchy and the top-level fields are added to the destination /AcroForm's /Fields. Only /Fields is written: a new /AcroForm gets nothing else (no /DR, /DA, /NeedAppearances or /CO calculation order), and /XFA is not handled. A colliding name is renamed (Name-1, Name-2) for Combine and Insert from File and merged for Duplicate, Replace, Extract and Split. The cited test checks one text field's value and parent."
 
 [[feature]]
 id = "organize.preserve-layers"
@@ -3166,7 +3166,7 @@ status = "shipped"
 commands = []
 tools = []
 evidence = ["crates/organize/src/tests.rs::layers_are_registered_with_their_default_state"]
-notes = ""
+notes = "Layers (optional content groups) that copied pages use are added to the destination's /OCProperties. Its /OCGs array receives the copied groups, and its default /D configuration receives /ON or /OFF (from the source's /D /OFF) and /Order. Extracting pages that use none adds none. Each layer is appended flat to /Order, so the source's layer-panel nesting is not kept; other configurations, radio-button groups (/RBGroups), locking and the base state are not carried. The cited test covers one hidden layer."
 
 [[feature]]
 id = "organize.preserve-inherited"
@@ -3178,7 +3178,7 @@ status = "shipped"
 commands = []
 tools = []
 evidence = ["crates/organize/src/tests.rs::inherited_attributes_travel_with_copied_pages"]
-notes = ""
+notes = "Attributes pages inherit from the page tree (the cited test checks rotation, MediaBox and resources) are copied onto the page, so it looks the same outside its tree; resources split between the page and the tree travel together (#1628). Other inheritable keys are not tested one by one."
 
 [[feature]]
 id = "organize.preserve-attachments"
@@ -3190,7 +3190,7 @@ status = "shipped"
 commands = []
 tools = ["doc_combine", "page_insert_file"]
 evidence = ["crates/organize/src/tests.rs::combine_nests_source_bookmarks_and_keeps_attachments", "crates/engine/tests/it/insert_attachments.rs::inserted_catalog_attachments_follow_native_undo_redo", "crates/engine/tests/it/insert_attachments.rs::inserting_into_a_document_without_attachments_retains_other_names"]
-notes = "Also preserved by Insert from File, including native undo/redo and existing destination name trees. This covers catalog EmbeddedFiles, not PDF 2.0 associated-file relationships (AF)."
+notes = "Combine keeps the source documents' embedded files in one EmbeddedFiles tree and disambiguates a repeated name (notes.txt, notes.txt (2)); a file split around another is attached once. Also preserved by Insert from File, including native undo/redo and existing destination name trees. This covers catalog EmbeddedFiles, not PDF 2.0 associated-file relationships (AF). Whether Extract Pages carries attachments is not covered by a test."
 
 [[feature]]
 id = "organize.preserve-separations"
@@ -3370,7 +3370,7 @@ status = "shipped"
 commands = []
 tools = ["bookmark_rename"]
 evidence = ["crates/ui-egui/tests/it/bookmarks.rs::new_rename_reorder_indent_delete_and_undo", "crates/organize/src/tests.rs::bookmarks_add_rename_move_delete", "crates/organize/src/tests.rs::bookmark_edits_keep_unknown_keys_and_touch_few_objects"]
-notes = "The inline editor opens with the whole title selected, so typing replaces it at once (#5529); a caret the user moves afterwards is kept by later frames. UI tests lost in the craft framework port (#8160), still to replace: `escape_cancels_a_rename`, `typing_replaces_the_title_when_the_editor_opens`, `a_rename_editor_keeps_the_users_caret_across_frames`."
+notes = "Changes /Title only: colour, style, actions and unknown keys stay, and only that object is rewritten (tested). In the Bookmarks panel (Escape cancels) and as the bookmark_rename tool, undoable. The inline editor opens with the whole title selected, so typing replaces it at once (#5529); a caret the user moves afterwards is kept by later frames. UI tests lost in the craft framework port (#8160), still to replace: `escape_cancels_a_rename`, `typing_replaces_the_title_when_the_editor_opens`, `a_rename_editor_keeps_the_users_caret_across_frames`."
 
 [[feature]]
 id = "organize.bookmark-delete"
@@ -3382,7 +3382,7 @@ status = "shipped"
 commands = []
 tools = ["bookmark_delete"]
 evidence = ["crates/ui-egui/tests/it/bookmarks.rs::new_rename_reorder_indent_delete_and_undo", "crates/organize/src/tests.rs::bookmarks_add_rename_move_delete", "crates/engine/src/tests.rs::bookmark_edits_show_in_the_viewer_undo_and_save"]
-notes = ""
+notes = "Removes the bookmark and everything under it, relinks its siblings and recomputes /Count. An incremental save leaves the removed items in the file as unreferenced objects; only a full rewrite drops them. There is no option to delete a bookmark and keep its children."
 
 [[feature]]
 id = "organize.bookmark-move"
@@ -3394,7 +3394,7 @@ status = "shipped"
 commands = []
 tools = ["bookmark_move"]
 evidence = ["crates/ui-egui/tests/it/bookmarks.rs::new_rename_reorder_indent_delete_and_undo", "crates/organize/src/tests.rs::bookmarks_add_rename_move_delete", "crates/engine/src/tests.rs::bookmark_edits_show_in_the_viewer_undo_and_save", "crates/automation/tests/it/automation.rs::bookmarks_through_tools"]
-notes = ""
+notes = "Moves a bookmark to a position under a parent by path, relinking /Parent, /Prev, /Next, /First and /Last and recounting. The cited UI test covers reordering and indenting through the panel and the tool test the tool; whether dragging with the pointer is tested is not established here."
 
 [[feature]]
 id = "organize.bookmark-set-destination"
@@ -3406,7 +3406,7 @@ status = "shipped"
 commands = []
 tools = ["bookmark_set_page"]
 evidence = ["crates/organize/src/tests.rs::bookmarks_add_rename_move_delete", "crates/engine/src/tests.rs::bookmark_edits_show_in_the_viewer_undo_and_save", "crates/automation/tests/it/automation.rs::bookmarks_through_tools"]
-notes = ""
+notes = "Points the bookmark at a page, as a GoTo with /XYZ null null null (the reader's zoom and position are kept), and removes a competing /A action. A position or zoom cannot be set on an existing bookmark (a new bookmark can take a position); an existing bookmark's other destination types and named destinations are replaced, not edited. The automation tool sets the page only."
 
 [[feature]]
 id = "organize.bookmark-appearance"
@@ -3758,7 +3758,7 @@ status = "shipped"
 commands = ["comment.underline"]
 tools = ["comment_add"]
 evidence = ["crates/annot/src/tests.rs::every_tool_creates_a_drawable_comment", "crates/ui-egui/tests/it/comments.rs::a_selection_made_first_is_marked_when_a_tool_is_picked"]
-notes = ""
+notes = "A TextMarkup annotation over the selected text quads, with a drawn appearance: a line near the bottom of each quad (0.5 to 3 pt thick, 7% of the quad's height) in the default blue. The cited tests are generic ones (every tool makes a drawable comment); none checks the line's position on a rendered page. Squiggly is a separate tool."
 
 [[feature]]
 id = "comment.strikeout"
@@ -3770,7 +3770,7 @@ status = "shipped"
 commands = ["comment.strikeout"]
 tools = ["comment_add"]
 evidence = ["crates/ui-egui/tests/it/comments.rs::a_selection_made_first_is_marked_when_a_tool_is_picked", "crates/annot/src/tests.rs::every_tool_creates_a_drawable_comment"]
-notes = ""
+notes = "A TextMarkup annotation over the selected text quads, with a line through each quad at 42% of its height, in the default red. The cited tests are generic ones (every tool makes a drawable comment); none checks the line's position on a rendered page. Strike-through that replaces text is a separate path with its own /IT."
 
 [[feature]]
 id = "comment.squiggly"
@@ -4094,7 +4094,7 @@ status = "shipped"
 commands = ["comment.line"]
 tools = []
 evidence = ["crates/ui-egui/tests/it/comment_pin.rs::pin_from_quick_bar_survives_restart_and_unpinning", "crates/ui-egui/tests/it/control.rs::comment_pin_is_reported_and_persistent"]
-notes = "The annotation quick bar's shared pin survives restarts as a boolean setting (#4253); unpinning is remembered too. Old settings default to one-shot use, and malformed values keep the current choice. UI-only preference, reachable through opt-in ui.set key=comment-tool-pinned and reported by ui.state.comment_tool_pinned. Startup uses Select; the shared pin applies when an annotation tool is picked. Independent per-tool pins and restoring the active tool are outside this preference. UI tests lost in the craft framework port (#8160), still to replace: `legacy_settings_keep_the_default_and_other_preferences`, `malformed_pin_values_preserve_the_current_choice`."
+notes = "The annotation quick bar's shared pin survives restarts as a boolean setting (#4253); unpinning is remembered too. Old settings default to one-shot use, and malformed values keep the current choice. UI-only preference, reachable through opt-in ui.set key=comment-tool-pinned and reported by ui.state.comment_tool_pinned. Startup uses Select; the shared pin applies when an annotation tool is picked, and also keeps Add text selected after Done (#4863). Independent per-tool pins and restoring the active tool are outside this preference. UI tests lost in the craft framework port (#8160), still to replace: `legacy_settings_keep_the_default_and_other_preferences`, `malformed_pin_values_preserve_the_current_choice`."
 
 [[feature]]
 id = "comment.author-identity"
@@ -4584,8 +4584,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["measure.snap"]
 tools = ["measure_snap"]
-evidence = ["crates/automation/tests/it/automation.rs::measurement_snap_tool_covers_all_targets", "crates/measure/src/tests.rs::nested_forms_transforms_curves_and_cycles_are_bounded", "crates/measure/src/tests.rs::snap_paths_endpoints_midpoints_and_intersections"]
-notes = "Paths, endpoints, midpoints and intersections of painted vector geometry, including transformed Form XObjects. Cubics flattened to 0.2 user units. Bounded extraction and dense-intersection limits are reported. Raster/text outlines, clipping and optional-content visibility are not interpreted."
+evidence = ["crates/automation/tests/it/automation.rs::measurement_snap_tool_covers_all_targets", "crates/measure/src/tests.rs::nested_forms_transforms_curves_and_cycles_are_bounded", "crates/measure/src/tests.rs::snap_paths_endpoints_midpoints_and_intersections", "crates/ui-egui/tests/it/ui.rs::the_measure_snap_marker_shows_before_the_first_point", "crates/ui-egui/tests/it/ui.rs::shift_on_another_page_does_not_constrain_to_the_first_pages_points"]
+notes = "Paths, endpoints, midpoints and intersections of painted vector geometry, including transformed Form XObjects. On the page, a marker names the snap target for every point, the first included (#6116). Cubics flattened to 0.2 user units. Bounded extraction and dense-intersection limits are reported. Raster/text outlines, clipping and optional-content visibility are not interpreted."
 
 [[feature]]
 id = "comment.measure-info-panel"
@@ -5032,8 +5032,8 @@ milestone = "M6"
 status = "shipped"
 commands = ["form.flatten"]
 tools = ["doc_flatten"]
-evidence = ["crates/edit/src/tests.rs::flattening_draws_appearances_into_the_page_and_removes_the_comments", "crates/edit/src/tests.rs::flattening_keeps_a_valued_widget_it_cannot_draw", "crates/engine/src/tests.rs::flattening_keeps_the_look_and_drops_the_objects", "crates/automation/tests/it/automation.rs::flattening_through_tools"]
-notes = "widgets drawn into content and pruned from the field tree; a widget with no appearance to draw (none stored, or none for its selected state) stays a live field rather than losing its value, so a form with such fields is not fully flattened — Acrobat regenerates appearances first, which PdfCraft does not yet do here"
+evidence = ["crates/edit/src/tests.rs::flattening_draws_appearances_into_the_page_and_removes_the_comments", "crates/edit/src/tests.rs::flattening_keeps_a_valued_widget_it_cannot_draw", "crates/edit/src/tests.rs::flattening_lists_the_field_of_a_widget_it_leaves_and_prunes_its_tree", "crates/edit/src/tests.rs::flattening_lists_only_trees_it_reaches_from_a_widget_left_on_a_page", "crates/engine/src/tests.rs::flattening_keeps_the_look_and_drops_the_objects", "crates/automation/tests/it/automation.rs::flattening_through_tools"]
+notes = "widgets drawn into content and pruned from the field tree, including trees /Fields does not list (a hidden widget left on its page stays a field, its tree listed in /Fields when the /Parent links up to its top are matched by /Kids; no form dictionary is made when none is left); a widget with no appearance to draw (none stored, or none for its selected state) stays a live field when its field has a value, its own /V or one inherited from a parent, rather than losing it (one with no value has nothing to lose and is removed), so a form with such fields is not fully flattened — Acrobat regenerates appearances first, which PdfCraft does not yet do here"
 
 [[feature]]
 id = "form.prepare-form-mode"
@@ -6566,8 +6566,8 @@ milestone = "M9"
 status = "shipped"
 commands = ["sign.panel"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/signing.rs::drawing_a_signature_creating_an_id_signing_and_trusting", "crates/ui-egui/tests/it/signing.rs::certifying_without_a_visible_signature", "crates/ui-egui/src/canvas/tests.rs::signature_badges_keep_signed_visible_widgets_on_the_page"]
-notes = "signed/valid, problems, invalid and certified bars; visible signed widgets also carry a separate viewer validation overlay. Trust and explicit validation invalidate view caches without editing saved document artwork; recognised named-layer appearances are redrawn only in the display copy, exports and print paths."
+evidence = ["crates/ui-egui/tests/it/signing.rs::drawing_a_signature_creating_an_id_signing_and_trusting", "crates/ui-egui/tests/it/signing.rs::certifying_without_a_visible_signature", "crates/ui-egui/src/canvas/tests.rs::signature_badges_keep_signed_visible_widgets_on_the_page", "crates/ui-egui/tests/it/signing.rs::the_validation_marks_over_signatures_can_be_turned_off"]
+notes = "signed/valid, problems, invalid and certified bars; visible signed widgets also carry a separate viewer validation overlay, which Preferences can turn off for every document (#4221, --signature-badges; kept in the settings) without changing validation or the Signatures panel. Trust and explicit validation invalidate view caches without editing saved document artwork; recognised named-layer appearances are redrawn only in the display copy, exports and print paths."
 
 [[feature]]
 id = "sign.signature-properties"
@@ -7726,7 +7726,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/optimize/tests/it/optimize.rs::images_are_measured_where_drawn_and_downsampled"]
-notes = ""
+notes = "Removes /Thumb from every page when the setting is on (the default) and counts them; the cited test asserts the count on a document with two. Only pages are looked at; a /Thumb elsewhere stays."
 
 [[feature]]
 id = "optimize.discard-tags"
@@ -7738,7 +7738,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/optimize/tests/it/optimize.rs::discards_and_clean_up", "crates/ui-egui/tests/it/create.rs::the_pdf_optimizer_dialog_saves_an_optimized_copy"]
-notes = ""
+notes = "Removes the catalog's /StructTreeRoot and /MarkInfo and each page's /StructParents, and is off by default. A document with no /StructTreeRoot is left as it is: its /MarkInfo and page /StructParents stay. Marked-content ids in page content are not touched. Cited tests check that the tree is gone; they do not check what a tagged-PDF checker or screen reader makes of the result."
 
 [[feature]]
 id = "optimize.discard-bookmarks"
@@ -7750,7 +7750,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = ""
+notes = "Runs through Remove Hidden Information's Bookmarks category: removes the catalog's /Outlines and a PageMode of UseOutlines. Cited tests cover the category with the other hidden-information ones, not a document where only bookmarks are discarded."
 
 [[feature]]
 id = "optimize.discard-search-index"
@@ -7774,7 +7774,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/optimize/tests/it/optimize.rs::discards_and_clean_up"]
-notes = ""
+notes = "Removes these ViewerPreferences keys: PrintScaling, Duplex, PickTrayByPDFSize, PrintPageRange, NumCopies, PrintArea, PrintClip. Other preferences stay. Off by default. A print-related setting stored elsewhere is not touched."
 
 [[feature]]
 id = "optimize.discard-alternate-images"
@@ -7786,7 +7786,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/optimize/tests/it/optimize.rs::images_are_measured_where_drawn_and_downsampled"]
-notes = ""
+notes = "Removes /Alternates from every image XObject (on by default) and counts them in the report. None of the cited tests exercises it: no test builds an image with /Alternates, so the removal is untested."
 
 [[feature]]
 id = "optimize.discard-form-actions"
@@ -7810,7 +7810,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = ""
+notes = "Runs through Remove Hidden Information's Form fields category: fields without an appearance get one drawn first, then widgets are flattened into page content and /AcroForm is removed. The result is a one-way change: the fields and their values are no longer stored as fields. Cited tests cover the category together with others, not the flatten on its own with the appearance fallback."
 
 [[feature]]
 id = "optimize.discard-comments"
@@ -7822,7 +7822,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = ""
+notes = "Runs through Remove Hidden Information's Comments category: removes markup annotations and their pop-ups, and drops the structure-tree references to them. File attachment annotations belong to Attachments and redaction marks are kept. Acrobat's option is titled comments, forms and multimedia; forms go through Flatten form fields, and no multimedia (rich media, sound, movie) handling exists here."
 
 [[feature]]
 id = "optimize.discard-metadata"
@@ -7834,7 +7834,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/automation/tests/it/automation.rs::optimizing_through_tools", "crates/ui-egui/tests/it/create.rs::the_pdf_optimizer_dialog_saves_an_optimized_copy"]
-notes = ""
+notes = "Runs through Remove Hidden Information's Metadata category: removes the trailer's /Info and the /Metadata (XMP) streams of objects reachable from the catalog that own one; an unreachable object that owns either is not covered. Cited tests check the optimizer path, not each owner of XMP (image, font, form). The document gets a full rewrite, so the file's earlier revisions are not kept."
 
 [[feature]]
 id = "optimize.discard-attachments"
@@ -7846,7 +7846,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = ""
+notes = "Runs through Remove Hidden Information's Attachments category: removes the EmbeddedFiles name tree, associated files (/AF) and file attachment annotations. Tests cover it together with the other hidden-information categories, not on its own."
 
 [[feature]]
 id = "optimize.discard-private-data"
@@ -7858,7 +7858,7 @@ status = "shipped"
 commands = ["optimize.advanced"]
 tools = ["doc_optimize"]
 evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_removed", "crates/automation/tests/it/automation.rs::optimizing_through_tools"]
-notes = ""
+notes = "Runs through Remove Hidden Information's Private data category: removes /PieceInfo from the objects reachable from the catalog that own it, the catalog and pages included; an unreachable object keeps its /PieceInfo. Other producers' private keys that are not /PieceInfo stay."
 
 [[feature]]
 id = "optimize.discard-external-refs"

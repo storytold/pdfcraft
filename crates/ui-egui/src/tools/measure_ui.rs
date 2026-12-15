@@ -365,7 +365,12 @@ impl<'a> MeasureTool<'a> {
             && let Some(last) = self.view.points.last()
         {
             let turned = turn_to_45(kurbo::Point::new(last[0], last[1]), kurbo::Point::new(point[0], point[1]));
-            point = [turned.x, turned.y];
+            let held = [turned.x, turned.y];
+            // Turned off what it snapped to, the point is no longer that target: don't name it.
+            if measure::distance(held, point) > 1e-6 {
+                snap = None;
+            }
+            point = held;
         }
         Some((page, point, snap))
     }
@@ -492,31 +497,32 @@ impl CanvasTool for MeasureTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(style), Some(page)) = (cx.style(), self.view.page) else { return };
-        if self.view.points.is_empty() {
-            return;
-        }
+        let Some(style) = cx.style() else { return };
         let accent = style.color(style.tokens.color.accent.solid);
         let good = style.color(style.tokens.color.status.good.solid);
-        let screen = |p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
-        let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(p)).collect();
-        draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
-        if self.tool == Tool::Area
-            && let (Some(a), Some(b)) = (positions.first(), positions.last())
+        let screen = |page: usize, p: Point| self.pages.to_screen(page, self.pages.to_doc(page, p));
+        if let Some(page) = self.view.page
+            && !self.view.points.is_empty()
         {
-            draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+            let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
+            draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
+            if self.tool == Tool::Area
+                && let (Some(a), Some(b)) = (positions.first(), positions.last())
+            {
+                draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+            }
+            let side = draw.width(StrokeWidth::Heavy);
+            for &p in &positions {
+                draw.fill(&glyph::dot(p, side), accent);
+            }
         }
-        let side = draw.width(StrokeWidth::Heavy);
-        for &p in &positions {
-            draw.fill(&glyph::dot(p, side), accent);
-        }
-        let Some((hover_page, hover_point, snap)) = self.hover.filter(|(p, ..)| *p == page) else { return };
-        let _ = hover_page;
-        let Some(at) = screen(hover_point) else { return };
+        let Some((hover_page, hover_point, snap)) = self.hover else { return };
+        let Some(at) = screen(hover_page, hover_point) else { return };
         let label = |text: String, at: egui::Pos2, color| {
             let rect = egui::Rect::from_min_size(at, egui::vec2((cx.rect.right() - at.x).max(0.0), cx.slop * 2.0));
             draw.text(rect, &TextRun::new(text).color(color));
         };
+        // Where the next point lands, the first one included (#6116): it snaps before any is placed.
         if let Some(kind) = snap {
             draw.stroke(&PaintShape::Circle(at, cx.slop), StrokeWidth::Thin, good);
             let name = tl!(match kind {
@@ -527,7 +533,10 @@ impl CanvasTool for MeasureTool<'_> {
             });
             label(name.to_string(), at + egui::vec2(cx.slop, -cx.slop * 3.0), good);
         }
-        if let Some(reading) = &self.view.reading {
+        if self.view.page == Some(hover_page)
+            && !self.view.points.is_empty()
+            && let Some(reading) = &self.view.reading
+        {
             label(reading.label.clone(), at + egui::vec2(cx.slop, cx.slop), accent);
         }
     }
