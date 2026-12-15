@@ -224,6 +224,15 @@ impl CanvasTool for PageSelectTool<'_> {
         let before = self.text.selection;
         let handled = self.framework().key(key, cx);
         if handled && self.text.selection != before {
+            if let ToolKey::Nudge { direction, mods, .. } = key
+                && direction.y == 0.0
+                && mods.shift
+                && !mods.alt
+                && let (Some(previous), Some(current)) = (before, &mut self.text.selection)
+                && let Some(app) = self.texts.app(previous.page)
+            {
+                app.step(previous, current);
+            }
             self.adjust_selection();
         }
         handled

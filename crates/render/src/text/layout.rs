@@ -741,10 +741,20 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
                     end += 1;
                 }
                 let crosses_gap = || {
-                    lane[first..end].iter().any(|&(_, _, bottom, h, _)| {
-                        let at = baselines.partition_point(|&b| b < bottom - 0.35 * h);
-                        baselines.get(at).is_none_or(|&b| b > bottom + 0.35 * h)
-                    })
+                    // A missing item does not detach a list whose labels are
+                    // drawn directly before their descriptions.
+                    let labels = &lane[first..end];
+                    let leads_text = labels
+                        .iter()
+                        .any(|&(i, _, bottom, h, _)| items.get(i + 1).is_some_and(|it| it.letters.0 > 0 && (it.bbox[3] - bottom).abs() <= 0.35 * h));
+                    labels
+                        .iter()
+                        .filter(|&&(_, _, bottom, h, _)| {
+                            let at = baselines.partition_point(|&b| b < bottom - 0.35 * h);
+                            baselines.get(at).is_none_or(|&b| b > bottom + 0.35 * h)
+                        })
+                        .nth(usize::from(leads_text))
+                        .is_some()
                 };
                 if end - first >= 8 && crosses_gap() {
                     for &(i, ..) in &lane[first..end] {
@@ -780,10 +790,12 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
         let mut row = ink[start..end].to_vec();
         row.sort_by(|&a, &b| items[a].bbox[0].total_cmp(&items[b].bbox[0]));
         let mut open: Option<usize> = None;
+        // A Courier space is exactly 0.6 em. Compare edge positions so a
+        // rounded advance need not split the same word gap in just one column.
         for i in row {
             let it = &items[i];
             match open.and_then(|c| out.get_mut(c)) {
-                Some(c) if (it.h / c.h - 1.0).abs() < 0.35 && it.bbox[0] - c.bbox[2] < GUTTER * c.h.min(it.h) => {
+                Some(c) if (it.h / c.h - 1.0).abs() < 0.35 && it.bbox[0] <= c.bbox[2] + GUTTER * c.h.min(it.h) => {
                     union(&mut c.bbox, &it.bbox);
                     c.h = c.h.max(it.h);
                     c.letters = (c.letters.0.saturating_add(it.letters.0), c.letters.1.saturating_add(it.letters.1));

@@ -11,8 +11,8 @@ use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool
 /// ([`PdfCraftApp::offer_clip_content`]) and copies go out through egui's platform output, which
 /// eframe's web runner hands to the page. Only text goes out; the browser takes no other flavour from
 /// a canvas app.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::Clipboard {
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::Clipboard {
     use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard};
     let (pass, out, wake) = (ctx.clone(), ctx.clone(), ctx.clone());
     let events = EventClipboard::new(
@@ -123,16 +123,20 @@ impl PdfCraftApp {
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
     /// A text field's or an image's copy this frame, and the document closing, drop it instead
     /// (called at the end of the frame, so it sees this frame's copies).
-    pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context) {
+    pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context, inline: bool) {
         let copied = ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))));
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
+        let views = &self.views;
+        self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
+        // Web queues have no worker lanes. Drop stale requests before reading any pages.
+        if inline {
+            self.text_copies.run_inline(1);
+        }
         while let Some(done) = self.text_copies.try_recv() {
             if !copied && open(&self.views, &done.key) && !done.result.is_empty() {
                 self.put_text(&done.result);
             }
         }
-        let views = &self.views;
-        self.text_copies.reprioritize(|doc, priority| (!copied && open(views, doc)).then_some(priority));
     }
 
     /// Copy on the canvas: while preparing a form, the selected fields; with objects selected in

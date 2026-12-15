@@ -41,11 +41,15 @@ impl Selected {
         let keep = |i: usize| text.glyphs.get(i).is_some_and(|g| g.above(bottom));
         let clip = |parts: &mut Vec<Range<usize>>| {
             let mut kept = Vec::<Range<usize>>::new();
-            for i in parts.drain(..).flatten().filter(|&i| keep(i)) {
-                if let Some(last) = kept.last_mut().filter(|r| r.end == i) {
-                    last.end += 1;
-                } else {
-                    kept.push(i..i + 1);
+            for run in parts.drain(..) {
+                // Adjacent runs can be separate native lines in the same cell.
+                let start = run.start;
+                for i in run.filter(|&i| keep(i)) {
+                    if let Some(last) = kept.last_mut().filter(|r| i != start && r.end == i) {
+                        last.end += 1;
+                    } else {
+                        kept.push(i..i + 1);
+                    }
                 }
             }
             *parts = kept;
@@ -377,8 +381,30 @@ impl SelectionLayout {
         self.graph.flow_of(glyph)
     }
 
+    pub fn table_line_starts(&self) -> Vec<usize> {
+        self.graph.table_line_starts()
+    }
+
     pub fn is_table_at(&self, glyph: usize) -> bool {
         self.graph.is_table_at(glyph)
+    }
+
+    /// One horizontal keyboard step can cross a note inserted between two
+    /// runs of the same paragraph. Do not skip past the ends of the flow.
+    pub fn skip_interruption(&self, anchor: usize, from: usize, to: usize) -> Option<usize> {
+        let id = self.flow_of(anchor)?;
+        let flow = self.flows.get(&id)?;
+        if !flow.prose || self.flow_of(from)? != id || self.flow_of(to)? == id {
+            return None;
+        }
+        let next = flow.runs.partition_point(|run| run.end <= to);
+        if to < from { flow.runs.get(next.checked_sub(1)?).map(|r| r.end - 1) } else { flow.runs.get(next).map(|r| r.start) }
+    }
+
+    /// An excluded footer cannot be used to enter another column.
+    pub fn last_above(&self, text: &PageText, flow: usize, bottom: f32) -> Option<usize> {
+        let flow = self.flows.get(&flow).filter(|flow| flow.prose)?;
+        flow.runs.iter().rev().find_map(|r| r.clone().rfind(|&i| text.glyphs[i].above(bottom)))
     }
 
     /// The glyph a press at a view-space point anchors a selection on: the one under it, else

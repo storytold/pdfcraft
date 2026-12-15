@@ -453,13 +453,17 @@ fn courier_columns(left: &[&str], right: &[&str], right_x: u32, more: &str) -> V
 }
 
 fn courier_page(content: &str) -> Vec<u8> {
+    text_page(content, "Courier")
+}
+
+fn text_page(content: &str, font: &str) -> Vec<u8> {
     format!(
         "%PDF-1.7\n\
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
 4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
-5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj\n\
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /{font} >> endobj\n\
 trailer << /Root 1 0 R >>\n%%EOF",
         content.len()
     )
@@ -492,6 +496,78 @@ fn a_drag_down_small_credits_keeps_only_its_column() {
         drag(&mut h, at(41.5), at(194.3), Modifiers::NONE);
         let copied = text(&h).unwrap();
         assert!(copied.matches(own).count() >= 18 && !copied.contains(other) && !copied.contains("prose"), "{copied}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+    }
+}
+
+/// Right-aligned Helvetica credits with a 9.4 pt gutter (#2387).
+#[test]
+fn proportional_credits_keep_their_own_labels_and_names() {
+    let mut stream = String::new();
+    let mut expected = [Vec::new(), Vec::new()];
+    for row in 0..20 {
+        let y = 256.0 - 7.2 * row as f32 - 16.0 * (row / 10) as f32;
+        if row % 10 == 0 {
+            stream.push_str(&format!("BT /F1 7 Tf 166 {} Td (SECTION HEAD) Tj ET ", y + 10.));
+        }
+        for (col, side) in ["Left", "Right"].into_iter().enumerate() {
+            let long = row % 3 == col;
+            let (label, suffix) = if long { (" / LONGER AREA NAME", "A") } else { ("", "") };
+            expected[col].push(format!("{} ROLE {row:02}{label} {side} Name {row:02}{suffix}", side.to_uppercase()));
+            // Both label/name pairs end at 181.2 pt on the left.
+            let x = if side == "Right" {
+                190.6
+            } else if long {
+                49.485
+            } else {
+                109.612
+            };
+            stream.push_str(&format!(
+                "BT /F1 5 Tf {x} {y} Td ({} ROLE {row:02}{label} ) Tj /F1 6 Tf ({side} Name {row:02}{suffix}) Tj ET ",
+                side.to_uppercase()
+            ));
+        }
+    }
+    let mut h = opened("roles.pdf", text_page(&stream, "Helvetica"));
+    for (col, (first, last)) in [(51., 179.), (192., 328.)].into_iter().enumerate() {
+        let rect = h.state().views[0].page_screen_rect(0).unwrap();
+        let at = |x, y| rect.min + vec2(rect.width() * x / 400., rect.height() * y / 300.);
+        let (a, b) = (at(first, 42.), at(last, 194.));
+        for (from, to) in [(a, b), (b, a)] {
+            drag(&mut h, from, to, Modifiers::NONE);
+            assert_eq!(text(&h).unwrap(), expected[col].join("\n"));
+            h.key_press(egui::Key::Escape);
+            h.run_steps(4);
+        }
+    }
+}
+
+#[test]
+fn a_short_centred_line_beside_a_blank_stays_in_its_own_column() {
+    let mut stream = String::new();
+    let mut expected = [Vec::new(), Vec::new(), Vec::new()];
+    for row in 1..=15 {
+        for (col, name) in ["One", "Two", "Tri"].into_iter().enumerate() {
+            if col == 0 && row == 7 {
+                continue;
+            }
+            let n = expected[col].len() + 1;
+            let suffix = if col == 1 && row == 7 { "" } else { " gamma" };
+            let line = format!("{name} {n:02} narrow alpha beta{suffix}");
+            // 30 characters at 3.6 pt, with a 9 pt gutter.
+            let x = 10. + 117. * col as f32 + 1.8 * (30 - line.len()) as f32;
+            let y = 260. - 7.2 * row as f32;
+            stream.push_str(&format!("BT /F1 6 Tf {x} {y} Td ({line}) Tj ET "));
+            expected[col].push(line);
+        }
+    }
+    let mut h = opened("centred.pdf", courier_page(&stream));
+    for (col, lines) in expected.iter().enumerate() {
+        let rect = h.state().views[0].page_screen_rect(0).unwrap();
+        let at = |x, y| rect.min + vec2(rect.width() * (117. * col as f32 + x) / 400., rect.height() * y / 300.);
+        drag(&mut h, at(11.8, 45.4), at(116.2, 146.2), Modifiers::NONE);
+        assert_eq!(text(&h).unwrap(), lines.join("\n"));
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
     }
@@ -816,10 +892,12 @@ fn selection_frames_on_the_original_magazine() {
                     attempt + 1
                 )
             });
+            let writes = clipboard.writes().len();
             let begin = Instant::now();
             assert!(h.execute("edit.copy"));
             h.step();
             copies.push(begin.elapsed());
+            assert!(clipboard.writes().len() > writes);
             assert_eq!(clipboard.copied().as_deref(), Some(expected.as_str()));
             // Clear between trials so the next press starts an ordinary drag.
             h.key_press(egui::Key::Escape);

@@ -344,6 +344,8 @@ struct Column {
     width: f32,
     /// The median line's share of `width`.
     fill: f32,
+    /// Every running line reaches the gutter edge within a word space.
+    flush: bool,
     /// The top and bottom of its rows of running text.
     span: (f32, f32),
     /// Vertical spans of its rows of running text, top to bottom.
@@ -409,7 +411,8 @@ impl Cutter<'_> {
         let mut widths: Vec<f32> = rows.iter().map(|(r, _)| r[2] - r[0]).collect();
         let width = widths.iter().copied().fold(0.0, f32::max);
         let fill = median(&mut widths).unwrap_or(0.0) / width.max(f32::MIN_POSITIVE);
-        Some(Column { width, fill, span, rows: prose_rows })
+        let flush = prose.iter().all(|r| (r[if left { 2 } else { 0 }] - at).abs() < GUTTER * h);
+        Some(Column { width, fill, flush, span, rows: prose_rows })
     }
 
     /// Whether the vertical valley `(a, b)` among the items `ids` of size `h`, top to bottom, is a gutter: two columns of
@@ -432,7 +435,15 @@ impl Cutter<'_> {
             fill >= FULL && ratio(lh, rh) < 1.0 - BODY_SIZE && ratio(l.width / lh, r.width / rh) >= UNEVEN
         } else {
             let width = ratio(l.width, r.width);
-            let filled = if b - a >= WIDE * h { FILLED_WIDE } else { FILLED };
+            // Right-aligned credits facing left-aligned ones can be ragged on
+            // both outer edges. Require both inner edges to reach the gutter.
+            let filled = if b - a < WIDE * h {
+                FILLED
+            } else if l.flush && r.flush {
+                0.5
+            } else {
+                FILLED_WIDE
+            };
             (width >= ALIKE && fill >= filled) || (width >= UNEVEN && fill >= FULL)
         };
         level && columns && !self.occupied(ink, (a, b), h, (top, bottom))
@@ -573,7 +584,11 @@ impl Cutter<'_> {
         let parted = bands.iter().copied().find(|v| self.parting.iter().any(|p| p[1] >= v.0 && p[3] <= v.1 && p[0] < x1 && p[2] > x0));
         // Gutters are found in text of one size: captions, notes or headings set in another may be set across one.
         let body: Vec<usize> = ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - h).abs() <= BODY_SIZE * h).collect();
-        let gutter = if parted.is_some() { None } else { self.any_gutter(&ink, &body, h, x1 - x0) };
+        // A shared band of whitespace can also run through an unrelated
+        // column. Separate it first if the heading does not cross its gutter.
+        let gutter = self
+            .any_gutter(&ink, &body, h, x1 - x0)
+            .filter(|&(a, b)| parted.is_none_or(|(top, bottom)| !self.parting.iter().any(|p| p[1] >= top && p[3] <= bottom && p[0] < a && p[2] > b)));
         // A band break; else, where the region has no gutter, a narrower horizontal valley that parts two column
         // grids, one at least of which shows a gutter of its own (a box of three columns under a page of two).
         let band = parted

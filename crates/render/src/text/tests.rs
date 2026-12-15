@@ -2230,8 +2230,14 @@ fn a_heading_over_some_columns_parts_them_while_the_column_beside_it_runs_on() {
     set(&mut v, heading, 40.0, 155.0, 14.0);
     expected.push(heading.to_owned());
     prose_columns(&mut v, &mut expected, "l", 166.0, 4, (&[40.0, 212.0], 162.0), None);
+    let (mut shared_gap, mut shared_expected) = (v.clone(), expected.clone());
     prose_columns(&mut v, &mut expected, "s", 100.0, 10, (&[384.0], 162.0), None);
     assert_eq!(text_lines(&layout(v)), expected);
+    // A blank beside the heading does not make it span the third column.
+    for top in [100., 166.] {
+        prose_columns(&mut shared_gap, &mut shared_expected, "s", top, 4, (&[430.0], 162.0), None);
+    }
+    assert_eq!(text_lines(&layout(shared_gap)), shared_expected);
 }
 
 /// Two narrow-gutter columns drawn row by row, each row one run, every left line ending in a hyphen hung into the
@@ -2974,6 +2980,7 @@ fn spaced_subscripts_share_their_line_with_the_formula() {
         "BT /F1 10 Tf 1 0 0 1 40 300 Tm (F) Tj 1 0 0 1 49 300 Tm ([v]t) Tj 1 0 0 1 67 300 Tm (=0) Tj \
          /F1 7 Tf 1 0 0 1 46 298 Tm (r) Tj 1 0 0 1 63 298 Tm (i) Tj ET",
     );
+    assert_eq!(text.lines().count(), 1, "{text:?}");
     assert_eq!(text.split_whitespace().collect::<String>(), "Fr[v]ti=0", "{text:?}");
 }
 
@@ -4869,6 +4876,26 @@ fn a_tight_table_of_three_columns_reads_row_by_row() {
 }
 
 #[test]
+fn a_new_alignment_after_a_rejected_run_can_start_a_table() {
+    let mut t = PageText::default();
+    for row in 0..10 {
+        let dx = match row {
+            0 => 0.,
+            1..=3 => -6.,
+            _ => 6.,
+        };
+        let y = 10. + row as f32 * 14.;
+        word(&mut t.glyphs, "Line", 10. + dx, y, 6.);
+        word(&mut t.glyphs, if row < 4 { "1234" } else { "text" }, 90. + dx, y, 6.);
+        t.line_of.resize(t.glyphs.len(), row);
+    }
+    t.space_before.resize(t.glyphs.len(), false);
+    let graph = t.layout_graph();
+    let rows = &graph.tables()[0].rows;
+    assert_eq!(rows.iter().flat_map(|r| r.lines.iter().copied()).collect::<Vec<_>>(), [1, 2, 3]);
+}
+
+#[test]
 fn a_numeric_majority_counts_the_whole_compatible_run() {
     for (count, text_only, expected) in [(24, 2..12, Some(24)), (6000, 2000..6000, None)] {
         let mut t = PageText::default();
@@ -4980,7 +5007,11 @@ fn consecutive_list_labels_keep_their_descriptions() {
             format!("{i} a full description of the entry")
         })
         .collect();
-    assert_eq!(text_lines(&layout(glyphs)), expected);
+    assert_eq!(text_lines(&layout(glyphs.clone())), expected);
+    let mut missing = expected;
+    missing[3] = "4".into();
+    glyphs.retain(|g| g.rect[0] < 40. || g.rect[1] != 80.);
+    assert_eq!(text_lines(&layout(glyphs)), missing);
 }
 
 /// A small table set beside some lines of a column of running text makes no grid with them: the column reads on
@@ -5165,7 +5196,19 @@ fn a_form_without_marked_content_keeps_the_page_tags() {
     let mut kids = Vec::new();
     let mut nums = Vec::new();
     let mut elements = Vec::new();
-    for (number, drawn) in [plain, marked].into_iter().enumerate() {
+    let artifact = form(&mut doc, "/Artifact << /Type /Layout >> BDC 0 0 10 10 re f EMC");
+    let named = form(&mut doc, "/P /Props BDC 0 0 10 10 re f EMC");
+    let named_artifact = form(&mut doc, "/Artifact /Props BDC 0 0 10 10 re f EMC");
+    for (id, properties) in [(named, dictionary! {"MCID" => 0}), (named_artifact, dictionary! {"Type" => "Layout"})] {
+        let stream = doc.get_object_mut(id).unwrap().as_stream_mut().unwrap();
+        stream.dict.set("Resources", dictionary! {"Properties" => dictionary! {"Props" => properties}});
+    }
+    let unknown = form(&mut doc, "/P /Missing BDC EMC");
+    let unreadable = form(&mut doc, "0 0 10 10 re f");
+    doc.get_object_mut(unreadable).unwrap().as_stream_mut().unwrap().dict.set("Filter", "UnknownFilter");
+    let oversized = form(&mut doc, &" ".repeat((4 << 20) + 1));
+    let cases = [plain, marked, artifact, named, named_artifact, unknown, unreadable, oversized];
+    for (number, drawn) in cases.into_iter().enumerate() {
         let page = doc.new_object_id();
         let heading = doc.add_object(dictionary! { "Type" => "StructElem", "S" => "H1", "P" => root, "Pg" => page, "K" => 0 });
         elements.push(Object::Reference(heading));
@@ -5184,17 +5227,18 @@ fn a_form_without_marked_content_keeps_the_page_tags() {
     }
     let tree = doc.add_object(dictionary! {"Nums" => nums});
     doc.objects.insert(root, dictionary! {"Type" => "StructTreeRoot", "K" => elements, "ParentTree" => tree}.into());
-    doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => 2}.into());
+    doc.objects.insert(pages, dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => cases.len() as i64}.into());
     let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages, "StructTreeRoot" => root});
     doc.trailer.set("Root", catalog);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
     let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
     let settings = InterpreterSettings::default();
-    let (_, plain_page) = extract_selection_page(&pdf, 0, &settings, None).unwrap();
-    assert_eq!(plain_page.regions()[0].kind, RegionKind::Heading);
-    let (_, marked_page) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
-    assert_eq!(marked_page.regions()[0].kind, RegionKind::Text);
+    for (page, form) in cases.into_iter().enumerate() {
+        let (_, graph) = extract_selection_page(&pdf, page, &settings, None).unwrap();
+        let safe = [plain, artifact, named_artifact].contains(&form);
+        assert_eq!(graph.regions()[0].kind, if safe { RegionKind::Heading } else { RegionKind::Text }, "page {page}");
+    }
 }
 
 #[test]
@@ -5304,6 +5348,9 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
         let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
         assert_eq!(forward, reverse);
         assert_eq!(forward.text(&text), "Alpha continued\tBravo");
+        let mut clipped = forward.clone();
+        clipped.retain_above(&text, 290.);
+        assert_eq!(clipped.text(&text), forward.text(&text));
         let (_, second) = extract_selection_page(&pdf, 1, &settings, None).unwrap();
         assert_eq!(second.regions()[0].kind, RegionKind::Heading);
         assert!(second.tables().is_empty());
@@ -5333,6 +5380,9 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
     let graph = read(&mut doc);
     let empty = &graph.tables()[0].rows[0].cells[1];
     assert!(empty.header && empty.column_span == 2 && empty.glyphs.is_empty());
+    let reference = dictionary! {"Type" => "MCR", "Pg" => other_page, "MCID" => 0};
+    doc.get_object_mut(empty_header).unwrap().as_dict_mut().unwrap().set("K", vec![Object::Dictionary(reference)]);
+    assert_eq!(read(&mut doc).tables()[0].columns, 2, "a cell on another page must not add trailing fields");
 }
 
 #[test]
@@ -5386,6 +5436,16 @@ fn model_promotion_preserves_native_words_and_ordered_list_items() {
     }
     assert!(moved.has_same_glyphs(&native));
     assert!(!moved.preserves_native_reading(&native));
+
+    for word in ["can't", "well-being"] {
+        let mut glyphs = Vec::new();
+        set(&mut glyphs, word, 20., 50., 10.);
+        let native = layout(glyphs);
+        let mut split = native.clone();
+        let at = word.find(['\'', '-']).unwrap();
+        split.line_of[at..].fill(1);
+        assert!(!split.preserves_native_reading(&native), "{word}");
+    }
 }
 
 #[test]

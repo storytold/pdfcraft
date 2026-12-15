@@ -68,6 +68,7 @@ impl PageText {
             let g = &native.glyphs[i];
             positions.get(&(g.text.as_str(), identity(g))).copied().flatten()
         };
+        let word_char = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '‐' | '‑');
         let mut run = 0;
         let mut previous: Option<(u32, usize)> = None;
         let mut reversed = false;
@@ -76,8 +77,8 @@ impl PageText {
             let end = start + line.len();
             for i in start + 1..end {
                 if !native.space_before.get(i).copied().unwrap_or(true)
-                    && native.glyphs[i - 1].text.ends_with(char::is_alphanumeric)
-                    && native.glyphs[i].text.starts_with(char::is_alphanumeric)
+                    && native.glyphs[i - 1].text.ends_with(word_char)
+                    && native.glyphs[i].text.starts_with(word_char)
                     && let (Some(a), Some(b)) = (position(i - 1), position(i))
                     && (b != a + 1 || self.line_of[a] != self.line_of[b] || self.space_before.get(b) == Some(&true))
                 {

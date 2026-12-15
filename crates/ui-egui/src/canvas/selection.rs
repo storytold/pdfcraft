@@ -98,8 +98,8 @@ impl<'a> AppText<'a> {
         let rows = match selection.span {
             FwSpan::Column { from, to, .. } if page == selection.page => Some(self.glyphs_in(kurbo::Rect::from_points(from, to))),
             FwSpan::Run { anchor, head, head_page, end_x: Some(x), .. } if page == selection.page && page == head_page => {
-                if let Some(cells) = self.layout.and_then(|layout| layout.table_cells(anchor, head)) {
-                    return Some(cells);
+                if let Some(pieces) = self.adjusted(*selection) {
+                    return Some(pieces);
                 }
                 self.rows_between(anchor, head, x)
             }
@@ -119,7 +119,13 @@ impl<'a> AppText<'a> {
         {
             let kept: Vec<usize> = [(selection.page, anchor), (head_page, head)].into_iter().filter(|&(p, _)| p == page).map(|(_, g)| g).collect();
             let size = [self.size.0 as f32, self.size.1 as f32];
-            let furniture = self.furniture.get_or_init(|| furniture(page, self.text, size, &self.neighbors));
+            let furniture = self.furniture.get_or_init(|| {
+                let mut lines = furniture(page, self.text, size, &self.neighbors);
+                if let Some(layout) = self.layout {
+                    lines.retain(|line| !layout.is_table_at(line.start));
+                }
+                lines
+            });
             let pieces = without_furniture(range.clone(), furniture, &kept);
             if pieces.len() != 1 || pieces.first() != Some(&range) {
                 return Some(Selected::Flow(pieces));
@@ -135,8 +141,19 @@ impl<'a> AppText<'a> {
         }
     }
 
-    /// Shift+Arrow supplies glyph endpoints without a pointer position. Resolve them
-    /// directly so a nearby glyph cannot replace the keyboard's exact destination.
+    /// Keep a single character step in the same paragraph across a margin note.
+    pub(crate) fn step(&self, before: TextSelection, after: &mut TextSelection) {
+        if let FwSpan::Run { head: from, head_page, .. } = before.span
+            && let FwSpan::Run { anchor, ref mut head, .. } = after.span
+            && head_page == before.page
+            && let Some(next) = self.layout.and_then(|layout| layout.skip_interruption(anchor, from, *head))
+        {
+            *head = next;
+        }
+    }
+
+    /// Word drags and Shift+Arrow supply exact glyph endpoints. Resolve them
+    /// directly so a nearby glyph cannot replace either endpoint.
     pub(crate) fn adjusted(&self, selection: TextSelection) -> Option<Selected> {
         let FwSpan::Run { anchor, head, head_page, .. } = selection.span else { return None };
         if selection.page != head_page {
@@ -161,7 +178,8 @@ impl<'a> AppText<'a> {
         let Some(layout) = self.layout else { return Some((self.text.nearest_above(x, y, self.bottom)?, None, None)) };
         let (mut hit, mut selected) = layout.drag(self.text, anchor, [x, y], active)?;
         if !self.text.glyphs[hit.glyph].above(self.bottom) {
-            let nearest = self.text.nearest_above(x, y, self.bottom)?;
+            let flow = active.or_else(|| layout.flow_of(anchor))?;
+            let nearest = layout.last_above(self.text, flow, self.bottom).or_else(|| self.text.nearest_above(x, y, self.bottom))?;
             let [x0, y0, x1, y1] = self.text.glyphs[nearest].rect;
             (hit, selected) = layout.drag(self.text, anchor, [(x0 + x1) / 2.0, (y0 + y1) / 2.0], active)?;
         }
@@ -981,8 +999,44 @@ mod tests {
     }
 
     #[test]
-    fn shift_left_shortens_a_drag_without_selecting_the_margin_note() {
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400., 900.)).build_eframe(|cc| {
+    fn excluded_footer_cannot_take_a_drag_into_the_longer_column() {
+        let mut text = lines(&[
+            ("A paragraph begins here.", 20.),
+            ("It continues down here.", 34.),
+            ("And finishes here.", 48.),
+            ("The right column starts.", 20.),
+            ("It has a longer story.", 34.),
+            ("It continues here.", 48.),
+            ("More text in the right.", 62.),
+            ("Right column ends here.", 76.),
+            ("Footer", 94.),
+        ]);
+        for (g, &line) in text.glyphs.iter_mut().zip(&text.line_of) {
+            let dx = match line {
+                3..=7 => 155.,
+                8 => 100.,
+                _ => continue,
+            };
+            g.rect[0] += dx;
+            g.rect[2] += dx;
+            for p in &mut g.quad {
+                p[0] += dx;
+            }
+        }
+        let layout = SelectionLayout::new(&text);
+        let mut app = AppText::new(&text, 0, (400., 110.), 18);
+        app.layout = Some(&layout);
+        let (head, _, selection) = app.focus(Point::new(192., 99.), 0, None).unwrap();
+        assert_eq!(text.line_of[head], 2);
+        assert!(selection.unwrap().text(&text).ends_with("finishes here."));
+        let (_, right, _) = app.focus(Point::new(220., 81.), 0, None).unwrap();
+        let (head, _, selection) = app.focus(Point::new(192., 99.), 0, right).unwrap();
+        assert_eq!(text.line_of[head], 7);
+        assert!(selection.unwrap().text(&text).ends_with("Right column ends here."));
+    }
+
+    fn margin_note() -> egui_kittest::Harness<'static, crate::PdfCraftApp> {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400., 900.)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
             crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
             let mut app = crate::PdfCraftApp::for_unit_tests();
             let bytes = app.session.create_blank(400., 400., 1).unwrap();
@@ -1004,18 +1058,69 @@ mod tests {
                 p[0] += 240.;
             }
         }
-        let end = t.glyphs.len() - 1;
         let v = &mut h.state_mut().views[0];
         v.session.selection_layouts.insert(0, SelectionLayout::new(&t));
         v.session.texts.insert(0, Arc::new(t));
-        let start = v.glyph_screen_pos(0, 0).unwrap();
-        let finish = v.glyph_screen_pos(0, end).unwrap();
-        for (pos, pressed) in [(start, true), (finish, false)] {
+        h
+    }
+
+    fn note_drag(h: &mut egui_kittest::Harness<'static, crate::PdfCraftApp>, from: usize, to: usize, words: bool) {
+        let v = &h.state().views[0];
+        let start = v.glyph_screen_pos(0, from).unwrap();
+        let finish = v.glyph_screen_pos(0, to).unwrap();
+        let clicks = [(start, true), (start, false), (start, true), (finish, false)];
+        for &(pos, pressed) in &clicks[if words { 0 } else { 2 }..] {
             h.hover_at(pos);
             h.run_steps(1);
             h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run_steps(2);
         }
+    }
+
+    fn note_selection(app: &crate::PdfCraftApp) -> (String, Vec<usize>, Vec<[f64; 8]>) {
+        let v = &app.views[0];
+        let quads = v.selection_quads_on(&app.session.get(v.id).unwrap().info, 0).unwrap();
+        (v.selected_text().unwrap(), v.selected_glyphs().unwrap().2, quads)
+    }
+
+    #[test]
+    fn shift_arrows_skip_the_note_at_a_line_boundary() {
+        let mut h = margin_note();
+        let first = h.state().views[0].session.texts[&0].find("then continues")[0].start;
+        note_drag(&mut h, 0, first, false);
+        let before = note_selection(h.state());
+        assert!(before.0.ends_with("next line,\nt") && !before.0.contains("A note"));
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
+        h.run_steps(2);
+        let after = note_selection(h.state());
+        assert_eq!(after.0, before.0.strip_suffix("\nt").unwrap());
+        assert_eq!(after.1, before.1[..before.1.len() - 1]);
+        assert_eq!(after.2, before.2[..before.2.len() - 1]);
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(note_selection(h.state()), before);
+    }
+
+    #[test]
+    fn word_drags_skip_the_same_note_as_plain_drags_in_both_directions() {
+        let mut h = margin_note();
+        let last = h.state().views[0].session.texts[&0].find("fourth line")[0].end - 1;
+        note_drag(&mut h, 0, last, false);
+        let expected = note_selection(h.state());
+        assert!(expected.0.starts_with("The ") && expected.0.ends_with("fourth line") && !expected.0.contains("A note"));
+        for (from, to) in [(1, last - 1), (last - 1, 1)] {
+            let mut h = margin_note();
+            note_drag(&mut h, from, to, true);
+            assert_eq!(note_selection(h.state()), expected);
+        }
+    }
+
+    #[test]
+    fn shift_left_shortens_a_drag_without_selecting_the_margin_note() {
+        let mut h = margin_note();
+        let end = h.state().views[0].session.texts[&0].glyphs.len() - 1;
+        let finish = h.state().views[0].glyph_screen_pos(0, end).unwrap();
+        note_drag(&mut h, 0, end, false);
         let before = h.state().views[0].selected_text().unwrap();
         assert!(before.starts_with("The paragraph") && before.ends_with("fourth line.") && !before.contains("A note"), "{before:?}");
         h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowLeft);
@@ -1069,6 +1174,40 @@ mod tests {
     }
 
     #[test]
+    fn repeating_table_headers_are_content_in_both_copy_paths() {
+        use crate::state::DocumentCopyJob;
+        use craft::host::queue::Cancel;
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(300., 400., 3).unwrap();
+        app.open_bytes(&egui::Context::default(), "table.pdf", None, bytes.as_ref().clone()).unwrap();
+        let v = &mut app.views[0];
+        let doc = app.session.get(v.id).unwrap();
+        let mut text = lines(&[("HEAD", 4.), ("ABC", 24.), ("123", 38.), ("456", 52.), ("Body", 100.)]);
+        for row in text.glyphs[4..13].chunks_mut(3) {
+            for (i, glyph) in row.iter_mut().enumerate() {
+                let dx = 40. * i as f32;
+                glyph.rect[0] += dx;
+                glyph.rect[2] += dx;
+                for p in &mut glyph.quad {
+                    p[0] += dx;
+                }
+            }
+        }
+        let text = Arc::new(text);
+        for p in 0..2 {
+            v.session.selection_layouts.insert(p, SelectionLayout::new(&text));
+            v.session.texts.insert(p, text.clone());
+        }
+        assert!(v.session.selection_layouts[&1].is_table_at(4));
+        v.session.text.selection = Some(TextSelection::new(0, FwSpan::run(13, 1, 16)));
+        let span = v.selection_waits_for_text().unwrap();
+        let deferred = DocumentCopyJob::of_selection(v, doc, Default::default(), span).text(&Cancel::new());
+        v.session.texts.insert(2, Arc::new(PageText::default()));
+        let expected = Some("Body\nABC\n123\n456\nBody");
+        assert_eq!((v.selected_text().as_deref(), deferred.as_deref()), (expected, expected));
+    }
+
+    #[test]
     fn copying_across_facing_pages_is_independent_of_cached_neighbors() {
         use crate::{PdfCraftApp, state::DocumentCopyJob};
         use craft::host::queue::Cancel;
@@ -1119,6 +1258,22 @@ mod tests {
         assert_eq!(v.tool_marks(tool, true, None, false, &doc.info), ToolMarks::None);
         v.session.texts.insert(0, read(0));
         assert_eq!(v.tool_marks(tool, false, None, false, &doc.info), ToolMarks::Marks(marks, 2));
+
+        // A web copy with both visible pages ready but a facing page still unread.
+        use craft::host::{
+            ManualJobs, Wake,
+            queue::{JobQueue, QueueOptions},
+        };
+        v.session.texts.remove(&0);
+        let options = QueueOptions { lanes: 0, ..Default::default() };
+        app.text_copies = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), options);
+        let ctx = egui::Context::default();
+        app.clipboard = crate::app::web_clipboard(&ctx);
+        assert!(app.copy_selected_text(0));
+        app.drain_text_copies(&ctx, true);
+        ctx.output(|output| {
+            assert!(matches!(output.commands.as_slice(), [egui::OutputCommand::CopyText(text)] if Some(text) == cold.as_ref()));
+        });
     }
 
     #[test]

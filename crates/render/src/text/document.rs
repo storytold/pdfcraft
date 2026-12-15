@@ -53,21 +53,26 @@ fn key(text: &str, footer: bool) -> (String, Option<usize>) {
     let masthead = |words: &[&str]| {
         footer && words.iter().flat_map(|w| w.chars()).any(char::is_uppercase) && !words.iter().flat_map(|w| w.chars()).any(char::is_lowercase)
     };
-    let mut implicit = |word: &mut &str| {
-        if word.len() <= 3 && word.bytes().all(|b| b.is_ascii_digit()) {
-            folio = word.parse().ok();
+    let mut page_number = |word: &mut &str, explicit: bool| {
+        if (explicit || word.len() <= 3)
+            && word.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(n) = word.parse()
+        {
+            folio = Some(n);
             *word = "#";
         }
     };
     match words.as_mut_slice() {
         [n] if number(n) && n.len() > 3 => return (String::new(), None),
-        [n] if number(n) => implicit(n),
-        [label, n] if label.eq_ignore_ascii_case("page") && number(n) => implicit(n),
-        [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => implicit(n),
+        [n] if number(n) => page_number(n, false),
+        [label, n] if label.eq_ignore_ascii_case("page") && number(n) => page_number(n, true),
+        [label, n, of, total] if label.eq_ignore_ascii_case("page") && number(n) && of.eq_ignore_ascii_case("of") && number(total) => {
+            page_number(n, true)
+        }
         // A number in a masthead needs matching pagination on the next facing page.
         // Leave years literal and require a dated masthead for a trailing number.
-        [n, rest @ ..] if number(n) && masthead(rest) => implicit(n),
-        [rest @ .., n] if masthead(rest) && rest.iter().any(|w| w.len() == 4 && number(w)) => implicit(n),
+        [n, rest @ ..] if number(n) && masthead(rest) => page_number(n, false),
+        [rest @ .., n] if masthead(rest) && rest.iter().any(|w| w.len() == 4 && number(w)) => page_number(n, false),
         _ => {}
     }
     (words.join(" ").to_lowercase(), folio)
@@ -176,7 +181,7 @@ mod tests {
     #[test]
     fn running_heads_and_folios_repeat_with_their_figures_replaced() {
         let size = [600.0, 800.0];
-        for (one, two) in [("Page 7", "Page 8"), ("Page 7 of 50", "Page 8 of 50")] {
+        for (one, two) in [("Page 7", "Page 8"), ("Page 7 of 50", "Page 8 of 50"), ("Page 1000 of 1500", "Page 1001 of 1500")] {
             assert_eq!(furniture(0, &page(&[(one, 60., 745.)]), size, &[(1, &page(&[(two, 60., 745.)]), size)]).len(), 1);
         }
         let first = page(&[("9", 300., 745.)]);

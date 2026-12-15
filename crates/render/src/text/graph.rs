@@ -190,6 +190,8 @@ impl PageLayout {
         }
         let mut line = 0;
         let mut next_probe = 0;
+        // Charge overlapping retries to one extra pass over the page's glyphs.
+        let mut retry_budget = text.glyphs.len();
         while line < layout.lines.len() {
             if let Some(z) = zone(line).filter(|z| z.kind == RegionKind::Table && z.id >= crate::vision::MAX_REGIONS) {
                 let end = (line + 1..layout.lines.len()).find(|&next| zone(next) != Some(z)).unwrap_or(layout.lines.len());
@@ -213,7 +215,7 @@ impl PageLayout {
             };
             if line >= next_probe
                 && zone(line).is_none_or(|z| z.body || z.kind == RegionKind::Table)
-                && let Some((kind, rows)) = repeated_cells(text, &layout.lines, line, aligned, &mut next_probe)
+                && let Some((kind, rows)) = repeated_cells(text, &layout.lines, line, aligned, &mut next_probe, &mut retry_budget)
             {
                 let end = line + rows.len();
                 let region = layout.append_region(line..end, kind);
@@ -474,6 +476,16 @@ impl PageLayout {
         self.row_of(glyph).map(|row| self.lines[row].flow)
     }
 
+    /// Line starts in reading order. A repeated table row at the page
+    /// edge belongs to the content even when it resembles a running head.
+    pub fn table_line_starts(&self) -> Vec<usize> {
+        self.lines
+            .iter()
+            .filter(|l| matches!(self.regions[l.region].kind, RegionKind::Table | RegionKind::Contents))
+            .map(|l| l.glyphs.start)
+            .collect()
+    }
+
     pub fn is_table_at(&self, glyph: usize) -> bool {
         self.table_region(glyph).is_some()
     }
@@ -713,6 +725,7 @@ fn repeated_cells(
     first: usize,
     mut allowed: impl FnMut(usize) -> bool,
     next_probe: &mut usize,
+    retry_budget: &mut usize,
 ) -> Option<(RegionKind, Vec<LayoutTableRow>)> {
     let first_cells = cells(text, lines, first)?;
     let height = |r: &[f32; 4]| (r[3] - r[1]).max(0.1);
@@ -728,10 +741,14 @@ fn repeated_cells(
     let columns = first_cells.bounds.len();
     let mut rows = vec![first_cells.row.clone()];
     let mut evidence = vec![(first_cells.numbers != 0, first_cells.leaders)];
+    let mut next_alignment = lines.len();
     let candidates = (first + 1..lines.len())
         .take_while(|&index| allowed(index))
         .map_while(|index| cells(text, lines, index).filter(|r| compatible(&lines[index - 1], &lines[index], r)));
     for row in candidates {
+        if next_alignment == lines.len() && row.bounds.iter().zip(&first_cells.bounds).any(|(a, b)| a[0] != b[0] || a[2] != b[2]) {
+            next_alignment = first + rows.len();
+        }
         evidence.push((row.numbers != 0, row.leaders));
         number_rows += usize::from(row.numbers != 0);
         leader_rows += usize::from(row.leaders);
@@ -753,7 +770,15 @@ fn repeated_cells(
             leader_rows -= usize::from(leader);
             let remaining = count - offset - 1;
             if remaining <= 2 || number_rows * 2 >= remaining || (leader_rows >= 2 && leader_rows * 2 >= remaining) {
+                // A different reference can shorten or extend this very run.
                 *next_probe = first + offset + 1;
+                if next_alignment < *next_probe {
+                    let overlap = lines[first + count - 1].glyphs.end - lines[next_alignment].glyphs.start;
+                    if let Some(left) = retry_budget.checked_sub(overlap) {
+                        *retry_budget = left;
+                        *next_probe = next_alignment;
+                    }
+                }
                 break;
             }
         }
@@ -790,7 +815,7 @@ mod tests {
                     direction: [1., 0.],
                 });
             }
-            let cell = LayoutCell { column: 0, column_span: 1, row_span: 1, header: false, glyphs: vec![2 * i..2 * i + 2] };
+            let cell = LayoutCell { column: 0, column_span: 1, row_span: 1, header: false, glyphs: Vec::from([native.lines[i].glyphs.clone()]) };
             rows.push(LayoutTableRow { lines: vec![i], cells: vec![cell] });
         }
         native.append_region(0..12, RegionKind::Table);

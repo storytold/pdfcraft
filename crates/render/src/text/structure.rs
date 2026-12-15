@@ -116,13 +116,22 @@ fn foreign_marks(resources: &Dict<'_>, depth: usize, budget: &mut (usize, usize)
                 continue;
             }
             let Some(streams) = budget.0.checked_sub(1) else { return true };
+            // The decoder skips unknown filters. Bytes left encoded cannot
+            // establish that a Form has no MCID of its own.
+            if let Some(key) = [b"F".as_slice(), b"Filter"].into_iter().find(|k| dict.contains_key(k)) {
+                let known = stream.filters().len();
+                let declared = dict.get::<Array<'_>>(key).map_or(1, |a| a.raw_iter().take(known + 1).count());
+                if known != declared {
+                    return true;
+                }
+            }
             let Ok(content) = stream.decoded_within(budget.1) else { return true };
-            *budget = (streams, budget.1.saturating_sub(content.len()));
+            // Unfiltered streams are returned as-is, even above the decoder's limit.
+            let Some(bytes) = budget.1.checked_sub(content.len()) else { return true };
+            *budget = (streams, bytes);
             let inner = dict.get::<Dict<'_>>(b"Resources");
             let properties = inner.as_ref().and_then(|r| r.get::<Dict<'_>>(b"Properties"));
-            let marked_property =
-                properties.is_some_and(|p| p.keys().any(|k| p.get::<Dict<'_>>(k.as_ref()).is_some_and(|d| d.contains_key(b"MCID"))));
-            if has_marked_content(&content) || marked_property || inner.is_some_and(|r| foreign_marks(&r, depth + 1, budget, seen)) {
+            if has_marked_content(&content, properties.as_ref()) || inner.is_some_and(|r| foreign_marks(&r, depth + 1, budget, seen)) {
                 return true;
             }
         }
@@ -132,20 +141,37 @@ fn foreign_marks(resources: &Dict<'_>, depth: usize, budget: &mut (usize, usize)
 
 // Only BDC can start a sequence with an MCID. Skip comments, strings and
 // operands with the existing COS lexer. Leave opaque inline images conservative.
-fn has_marked_content(content: &[u8]) -> bool {
+fn has_marked_content(content: &[u8], properties: Option<&Dict<'_>>) -> bool {
+    use craft_pdf::cos::Object as Operand;
     if !content.windows(3).any(|w| w == b"BDC") {
         return false;
     }
     let mut lexer = craft_pdf::cos::Lexer::new(content, 0);
+    let mut operand = None;
     loop {
         lexer.skip_ws();
         if lexer.pos == content.len() {
             return false;
         }
         match lexer.token() {
-            b"BDC" | b"BI" => return true,
-            b"" if lexer.object().is_err() => return true,
-            _ => {}
+            b"BI" => return true,
+            b"" => {
+                let Ok(object) = lexer.object() else { return true };
+                operand = Some(object);
+            }
+            b"BDC" => {
+                // The last operand is a property list or its resource name. An
+                // unresolved list cannot rule out a collision with the page.
+                let marked = match operand.take() {
+                    Some(Operand::Dict(dict)) => dict.get(b"MCID").is_some(),
+                    Some(Operand::Name(name)) => properties.and_then(|p| p.get::<Dict<'_>>(&name)).is_none_or(|d| d.contains_key(b"MCID")),
+                    _ => true,
+                };
+                if marked {
+                    return true;
+                }
+            }
+            _ => operand = None,
         }
     }
 }
@@ -325,6 +351,25 @@ fn table_spans(cell: &Dict<'_>, classes: &Dict<'_>, budget: &mut usize) -> Optio
     (rows > 0 && columns > 0).then_some((rows as usize, columns as usize))
 }
 
+// A marked-content reference can override the cell's page. Only pad a
+// complete page-local grid, sharing the table traversal budget with /K.
+fn local_content(cell: &Dict<'_>, page: Option<ObjectIdentifier>, budget: &mut usize) -> bool {
+    let local = |item: Object<'_>| match item {
+        Object::Number(_) => true,
+        Object::Dict(d) => !d.contains_key(b"Pg") || d.get_ref(b"Pg").map(ObjectIdentifier::from) == page,
+        _ => false,
+    };
+    match cell.get::<Object<'_>>(b"K") {
+        Some(Object::Array(items)) => items.iter::<Object<'_>>().all(|item| {
+            let Some(left) = budget.checked_sub(1) else { return false };
+            *budget = left;
+            local(item)
+        }),
+        Some(item) => local(item),
+        None => !cell.contains_key(b"K"),
+    }
+}
+
 fn read_table(
     pdf: &Pdf,
     table: &Dict<'_>,
@@ -364,7 +409,7 @@ fn read_table(
             // An empty cell has no marked content and need not name a page.
             // A cell with content on an unknown or different page still prevents padding.
             if cell.contains_key(b"Pg") || cell.contains_key(b"K") {
-                page_local &= cell.get_ref(b"Pg").map(ObjectIdentifier::from) == page_id;
+                page_local = page_local && cell.get_ref(b"Pg").map(ObjectIdentifier::from) == page_id && local_content(&cell, page_id, budget);
             }
             let header = match mapped_role(&cell, roles)?.as_ref() {
                 b"TH" => true,
