@@ -1498,6 +1498,25 @@ fn an_appearance_no_viewer_or_printer_draws_does_not_keep_the_original_content()
     }
 }
 
+/// An annotation with no rectangle to place its appearance in -- none, one that isn't four
+/// numbers, or one with no area -- is drawn by no viewer or printer, viewed or printed only: it
+/// doesn't keep the original as its appearance (#7922).
+#[test]
+fn an_appearance_with_no_usable_rectangle_does_not_keep_the_original_content() {
+    for rect in ["", "/Rect [0 0 300]", "/Rect [0 0 300 (x)]", "/Rect 10 0 R", "/Rect [0 0 0 300]", "/Rect [0 300 300 300]"] {
+        for flags in ["/F 36", "/F 4", ""] {
+            let mut doc = content_another_page_names(
+                "",
+                "/Annots [9 0 R]",
+                b"",
+                vec![format!("<< /Type /Annot /Subtype /Square {flags} {rect} /AP << /N 5 0 R >> >>").into_bytes(), b"(rect)".to_vec()],
+            );
+            assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{rect} {flags}: nothing was redacted");
+            assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "{rect} {flags}: the original stays");
+        }
+    }
+}
+
 /// Many annotations share one dictionary of appearance states, so counted once for each of them
 /// its entries are more references than the walk queues: it is read once, and Apply goes ahead
 /// (#7922).

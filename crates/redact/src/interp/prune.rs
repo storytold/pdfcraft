@@ -302,7 +302,9 @@ fn appearances(doc: &Document, page: &Dict, drawn_only: bool, read: &mut Appeara
 /// Whether a viewer or a printer draws the annotation `annot`, as the renderer and the print path
 /// read its flags (`/F`) and `/Subtype`: neither draws one that is Hidden (bit 2), a pop-up, or
 /// Invisible (bit 1) and of a type that isn't standard, and a viewer doesn't draw one that is
-/// NoView (bit 6), which only a printer draws, with Print (bit 3) set.
+/// NoView (bit 6), which only a printer draws, with Print (bit 3) set. Nor does either draw one
+/// without a `/Rect` of four numbers to place its appearance in, and one with no area shows
+/// nothing, so neither counts.
 fn annotation_drawn(doc: &Document, annot: &Dict) -> bool {
     const INVISIBLE: i64 = 1;
     const HIDDEN: i64 = 2;
@@ -315,6 +317,7 @@ fn annotation_drawn(doc: &Document, annot: &Dict) -> bool {
         && subtype.as_deref() != Some(b"Popup")
         && (flags & INVISIBLE == 0 || standard)
         && (flags & NO_VIEW == 0 || flags & PRINT != 0)
+        && crate::rect_of(doc, annot.get(b"Rect")).is_some_and(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
 }
 
 /// The form XObjects the pages draw ([`forms_pages_draw`]).
