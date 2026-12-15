@@ -1940,7 +1940,7 @@ fn splice_with_marker(
 /// Source runs for a reflow with no text edit: join soft wraps without treating the changed
 /// separators as insertions (the diff limit in [`TextBlock::edited_spans`] otherwise falls back to
 /// one run for a paragraph of many wrapped rows and loses interior styles).
-fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
+fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
     let mut at = vec![usize::MAX; block.editor_text.len()];
     for (range, source) in &block.spans {
         for b in range.clone() {
@@ -1983,7 +1983,20 @@ fn reflow_sources(block: &TextBlock, draft: &str) -> Option<Vec<(std::ops::Range
             continue;
         }
         gap_left = 0;
-        while e < editor.len() && editor[e].1 != ch {
+        loop {
+            // A soft wrap removes the row's trailing hyphen: skip it and the wrap's newline before
+            // matching the next row's surviving characters. A hyphen before a typed break keeps
+            // its own row and is matched below.
+            if e < editor.len() && deleted_hyphens.contains(&editor[e].0) {
+                e += 1;
+                if editor.get(e).is_some_and(|(_, c)| *c == '\n') {
+                    e += 1;
+                }
+                continue;
+            }
+            if e >= editor.len() || editor[e].1 == ch {
+                break;
+            }
             // Only the wrap's own separators may disappear: a typed break or hyphen, or whitespace.
             if !(editor[e].1.is_whitespace() || editor[e].1 == '-') {
                 return None;
@@ -2075,15 +2088,31 @@ fn coalesce_contextual_sources(
 
 /// The source run each part of the draft is styled from: the ones given, which must cover the draft
 /// in order, on character boundaries, from the block's runs, or else the edit's own.
-fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
+fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle, lines: &[TextLine]) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
     if style.sources.is_empty() {
         // A width change with no text edit is a wrap normalization, not an edit: carry the source
         // runs character by character instead of diffing every joined boundary.
         if style.width.is_some()
             && (draft == block.reflow_text || draft == block.text)
-            && let Some(sources) = reflow_sources(block, draft)
         {
-            return Ok(sources);
+            let newlines: Vec<usize> = block.editor_text.char_indices().filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect();
+            let mut deleted_hyphens = Vec::new();
+            if newlines.len() + 1 == block.rows.len() {
+                for row in 1..block.rows.len() {
+                    let newline = newlines[row - 1];
+                    let removed = if draft == block.reflow_text {
+                        break_gap(block, lines, row).is_some()
+                    } else {
+                        true
+                    };
+                    if removed && newline > 0 && block.editor_text.as_bytes().get(newline - 1) == Some(&b'-') {
+                        deleted_hyphens.push(newline - 1);
+                    }
+                }
+            }
+            if let Some(sources) = reflow_sources(block, draft, &deleted_hyphens) {
+                return Ok(sources);
+            }
         }
         return Ok(block.edited_spans(draft));
     }
@@ -2126,7 +2155,7 @@ pub(crate) fn rewrite_styled_block(
     }
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
-    let sources = coalesce_contextual_sources(lines, draft, draft_sources(block, draft, style)?);
+    let sources = coalesce_contextual_sources(lines, draft, draft_sources(block, draft, style, lines)?);
     let source_lines = lines;
     let source_block = block;
     let mut styled = apply_range_styles(source_first, lines, sources, &ranges, style);
@@ -2517,8 +2546,20 @@ mod tests {
             spans: vec![(0..2, 0), (3..5, 1), (6..8, 2)],
             invisible: false,
         };
-        let sources = reflow_sources(&block, &block.reflow_text).expect("soft wraps reflow without a diff");
+        let sources = reflow_sources(&block, &block.reflow_text, &[]).expect("soft wraps reflow without a diff");
         assert_eq!(sources, vec![(0..3, 0), (3..6, 1), (6..8, 2)]);
+    }
+
+    /// A hyphen deleted by a soft wrap is skipped, so a surviving hyphen from the next row keeps
+    /// that row's run instead of matching the deleted one.
+    #[test]
+    fn a_hyphen_kept_after_a_wrapped_hyphen_keeps_its_own_run() {
+        let wrapped = block("a-\n-b", "a-b", vec![(0..2, 0), (3..5, 1)], 2);
+        let sources = reflow_sources(&wrapped, &wrapped.reflow_text, &[1]).expect("a wrapped hyphen reflows");
+        assert_eq!(sources, vec![(0..1, 0), (1..3, 1)]);
+        let typed = block("a-\nb", "a-\nb", vec![(0..2, 0), (3..4, 1)], 2);
+        let sources = reflow_sources(&typed, &typed.reflow_text, &[]).expect("a typed break with a hyphen reflows");
+        assert_eq!(sources, vec![(0..3, 0), (3..4, 1)]);
     }
 
     /// A long paragraph with a typed break widens without a diff: every word keeps its own run,
@@ -2540,7 +2581,7 @@ mod tests {
         let spans = words.iter().enumerate().map(|(i, _)| (i * 4..i * 4 + 3, i)).collect();
         let block = block(&editor, &reflow, spans, 40);
         let style = crate::text::BlockStyle { width: Some(500.0), ..Default::default() };
-        let sources = draft_sources(&block, &block.reflow_text, &style).unwrap();
+        let sources = draft_sources(&block, &block.reflow_text, &style, &[]).unwrap();
         for (i, w) in words.iter().enumerate() {
             let at = block.reflow_text.find(w.as_str()).unwrap();
             let run = sources.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s);
@@ -2553,12 +2594,15 @@ mod tests {
     #[test]
     fn a_wide_wrap_gap_and_a_space_between_runs_keep_their_runs() {
         let wide = block("aa\nbb", "aa  bb", vec![(0..2, 0), (3..5, 1)], 2);
-        assert_eq!(reflow_sources(&wide, &wide.reflow_text).expect("a two-space wrap reflows"), vec![(0..4, 0), (4..6, 1)]);
+        assert_eq!(reflow_sources(&wide, &wide.reflow_text, &[]).expect("a two-space wrap reflows"), vec![(0..4, 0), (4..6, 1)]);
         let between = block("aa bb", "aa bb", vec![(0..2, 0), (3..5, 1)], 1);
-        assert_eq!(reflow_sources(&between, &between.reflow_text).expect("an inter-run space reflows"), vec![(0..3, 0), (3..5, 1)]);
+        assert_eq!(reflow_sources(&between, &between.reflow_text, &[]).expect("an inter-run space reflows"), vec![(0..3, 0), (3..5, 1)]);
         // Two gap spaces, then the next row's own leading space (its run covers that space).
         let leading = block("aa\n bb", "aa   bb", vec![(0..2, 0), (3..6, 1)], 2);
-        assert_eq!(reflow_sources(&leading, &leading.reflow_text).expect("a wide wrap before a leading space reflows"), vec![(0..4, 0), (4..7, 1)]);
+        assert_eq!(
+            reflow_sources(&leading, &leading.reflow_text, &[]).expect("a wide wrap before a leading space reflows"),
+            vec![(0..4, 0), (4..7, 1)]
+        );
     }
 
     #[test]
