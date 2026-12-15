@@ -1,3 +1,5 @@
+use unicode_normalization::UnicodeNormalization;
+
 use super::layout::{Flow, along_baseline, arrange_flow, compatible, continues, from_upright, to_upright, union, unrolled};
 use super::{
     Affine, BezPath, BlendMode, ClipPath, Context, Device, Glyph, GlyphDrawMode, HashMap, Image, InterpreterCache, InterpreterSettings,
@@ -50,6 +52,11 @@ pub(super) struct TextDevice {
     partial_replacement: bool,
     /// What is left of [`MAX_ACTUAL_TEXT`] for this page.
     actual_budget: usize,
+    /// The font of the last glyph `draw_glyph` added to `glyphs`, with their count then: an accent
+    /// joins only a letter of its own font (see [`push_joining`]).
+    last_font: Option<(usize, u128)>,
+    /// The same for the glyphs of the open `/ActualText` replacement.
+    actual_font: Option<(usize, u128)>,
 }
 
 /// An `/ActualText` replacement: the glyph standing for it in `TextDevice::glyphs` (none for an
@@ -238,6 +245,8 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
+            last_font: None,
+            actual_font: None,
         }
     }
 
@@ -439,6 +448,115 @@ pub(super) fn ligature_letters(text: String) -> String {
     out
 }
 
+/// The combining mark a spacing accent character stands for when its glyph is drawn over a letter.
+/// TeX's `\accent` draws the accent as a glyph of its own (Computer Modern's built-in OT1 encoding
+/// names them `acute`, `grave`, `dieresis` and so on), and the glyph list reads those names as these
+/// spacing characters, which no Unicode normalization joins to a letter (#10047).
+fn combining_accent(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(match c {
+        '\u{B4}' => '\u{301}',
+        '`' => '\u{300}',
+        '\u{A8}' => '\u{308}',
+        '\u{2C6}' => '\u{302}',
+        '\u{2DC}' => '\u{303}',
+        '\u{2C7}' => '\u{30C}',
+        '\u{2DA}' => '\u{30A}',
+        '\u{B8}' => '\u{327}',
+        '\u{AF}' => '\u{304}',
+        '\u{2D8}' => '\u{306}',
+        '\u{2D9}' => '\u{307}',
+        '\u{2DD}' => '\u{30B}',
+        '\u{2DB}' => '\u{328}',
+        _ => return None,
+    })
+}
+
+/// Whether `text` is one letter, with any marks already on it: what an accent drawn over it joins.
+fn accent_base(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(char::is_alphabetic) && chars.all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
+}
+
+/// `letter` with the combining `mark` on it, composed where Unicode has the composed letter, as
+/// pdftotext writes it. TeX writes an accented i or j on the dotless letter (`\'{\i}`), which gets
+/// its dot back here: "í", not "ı" with an acute.
+fn accented(letter: &str, mark: char) -> String {
+    letter
+        .chars()
+        .map(|c| match c {
+            '\u{131}' => 'i',
+            '\u{237}' => 'j',
+            c => c,
+        })
+        .chain(std::iter::once(mark))
+        .nfc()
+        .collect()
+}
+
+/// Where glyph `g`'s box lies along direction `d` and across it.
+fn extent(g: &TextGlyph, d: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+    g.quad.iter().fold(([f64::INFINITY, f64::NEG_INFINITY], [f64::INFINITY, f64::NEG_INFINITY]), |(a, c), p| {
+        let (x, y) = (f64::from(p[0]), f64::from(p[1]));
+        let (along, across) = (x * d[0] + y * d[1], y * d[0] - x * d[1]);
+        ([a[0].min(along), a[1].max(along)], [c[0].min(across), c[1].max(across)])
+    })
+}
+
+/// Glyph `next` joined to `prev`, the glyph drawn just before it, when one is a spacing accent drawn
+/// over the other, a letter (#10047): both run the same way at about the same size, the accent is
+/// centred over the letter along the baseline, their baselines are less than half a line apart (an
+/// accent raised over a capital), and the letter doesn't have that accent yet. The accent can come first, as `\accent` draws it, or second.
+/// The letter keeps its box. An accent that only stands next to a letter, or one alone, stays as it
+/// is.
+fn join_accent(prev: &Drawn, next: &Drawn) -> Option<Drawn> {
+    let ((q, d, a), (nq, nd, b)) = (prev, next);
+    if q != nq || d[0] * nd[0] + d[1] * nd[1] < 0.999 {
+        return None;
+    }
+    let ((a0, a1), (b0, b1)) = (extent(a, *d), extent(b, *d));
+    let (letter, mark, on, over) = match (combining_accent(&a.text), combining_accent(&b.text)) {
+        (None, Some(mark)) if accent_base(&a.text) => (prev, mark, a0, b0),
+        (Some(mark), None) if accent_base(&b.text) => (next, mark, b0, a0),
+        _ => return None,
+    };
+    let (wa, wb, ha, hb) = (a0[1] - a0[0], b0[1] - b0[0], a1[1] - a1[0], b1[1] - b1[0]);
+    let apart = ((a1[0] + a1[1]) - (b1[0] + b1[1])).abs() / 2.0;
+    let fits = wa > 0.0 && wb > 0.0 && ha.min(hb) >= ha.max(hb) / 2.0;
+    // An accent wider than its letter reaches over the letter beside it too: it is centred on its own.
+    let centred = (on[0]..=on[1]).contains(&((over[0] + over[1]) / 2.0));
+    // A letter drawn twice (fake bold) gets its accent twice, and keeps it once.
+    let again = letter.2.text.nfd().any(|c| c == mark);
+    if !(fits && centred && !again && apart < ha.max(hb) / 2.0) {
+        return None;
+    }
+    let (lq, ld, l) = letter;
+    Some((*lq, *ld, TextGlyph { text: accented(&l.text, mark), ..l.clone() }))
+}
+
+/// Adds `drawn`, a glyph of `font`, to `list`, joined to the glyph before it when one is an accent
+/// over the other ([`join_accent`]). `last` holds the font of the glyph added before, with the
+/// length of `list` then: only a glyph of the same font, still last in `list`, takes the accent. An
+/// accent over a math italic variable (`\hat{x}`) comes from another font and stays a symbol of its
+/// own.
+/// A Type 3 font has no identity to compare, so its glyphs never join.
+fn push_joining(list: &mut Vec<Drawn>, last: &mut Option<(usize, u128)>, font: Option<u128>, drawn: Drawn) {
+    let same_font = font.is_some_and(|f| *last == Some((list.len(), f)));
+    if same_font
+        && let Some(prev) = list.last_mut()
+        && let Some(joined) = join_accent(prev, &drawn)
+    {
+        *prev = joined;
+    } else {
+        list.push(drawn);
+    }
+    *last = font.map(|f| (list.len(), f));
+}
+
 /// Whether `PDFCRAFT_TEXT_DEBUG` is set. `draw_glyph` runs once per glyph and `getenv` scans the
 /// whole environment under a lock, so read it once.
 fn text_debug() -> bool {
@@ -500,6 +618,10 @@ impl<'a> Device<'a> for TextDevice {
             let kind = if matches!(glyph, Glyph::Type3(_)) { "t3" } else { "ol" };
             eprintln!("{kind} {text:?} transform={:?} glyph_transform={:?}", transform.as_coeffs(), glyph_transform.as_coeffs());
         }
+        let font = match glyph {
+            Glyph::Outline(g) => Some(g.font_cache_key()),
+            Glyph::Type3(_) => None,
+        };
         let advance = match glyph {
             // A vertical font's advance runs down the column; across it, the glyph is as wide as
             // its horizontal width w0, centred on the column by default (ISO 32000-2 §9.7.4.3). Taking
@@ -553,9 +675,10 @@ impl<'a> Device<'a> for TextDevice {
             quad: corners.map(|p| [p.x as f32, p.y as f32]),
             direction: direction.map(|d| d as f32),
         };
+        // Joined inside a replacement too, so a redraw of it outside, joined, still matches it.
         match &mut self.actual {
-            Some((_, _, drawn)) => drawn.push((dir, direction, glyph)),
-            None => self.glyphs.push((dir, direction, glyph)),
+            Some((_, _, drawn)) => push_joining(drawn, &mut self.actual_font, font, (dir, direction, glyph)),
+            None => push_joining(&mut self.glyphs, &mut self.last_font, font, (dir, direction, glyph)),
         }
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
