@@ -56,72 +56,99 @@ pub(super) struct TextDevice {
 /// Follows the stroke pass of text in rendering modes 2 and 6. The interpreter fills a whole
 /// text-showing operation and then strokes it, so each stroked glyph repeats a filled one a whole
 /// run later, past the few glyphs line layout looks back for a redraw (#9881).
+///
+/// A pass that repeats, in order, the fills drawn before it up to the last one is a repeat. Its
+/// strokes stay among the glyphs until `TextDevice::finish` has matched the unmarked redraws of
+/// `/ActualText` replacements, which may take them, and are left out then. A pass that breaks
+/// off before the last fill is text of its own.
 struct StrokePass {
-    /// Whether the last glyph was not stroked, so a stroke now may begin such a pass.
+    /// Whether the last glyph was not stroked, so a stroke now may begin a pass.
     after_fill: bool,
-    /// Where the glyph the next stroke would repeat is, while a pass is followed.
-    next: Option<usize>,
+    /// The pass followed, if any.
+    pass: Option<Pass>,
     /// Where the glyphs painted after the page's last `/ActualText` replacement begin. The glyph
     /// standing for a replacement is not painted text, so no stroke repeats it.
     from: usize,
     /// What is left of [`MAX_STROKE_WORK`] for this page.
     budget: usize,
-    /// The strokes of the pass followed now that repeat a fill. A pass is a repeat only as a
-    /// whole: if a later stroke of it repeats nothing before the fills it repeats run out, these
-    /// are text too and are put back, so line layout and the `/ActualText` redraw check in
-    /// `TextDevice::finish` see the whole run.
-    held: Vec<Drawn>,
+    /// The strokes of each repeat among the page's glyphs (`TextDevice::glyphs`), in order.
+    page: Vec<std::ops::Range<usize>>,
+    /// The strokes of each repeat among the glyphs of the open `/ActualText` replacement.
+    span: Vec<std::ops::Range<usize>>,
+}
+
+/// A stroke pass, by index in the glyphs drawn to: where its strokes begin, the fill its first
+/// stroke repeats, the fill its next stroke would repeat, and the end of the fills before it.
+struct Pass {
+    strokes: usize,
+    first: usize,
+    next: usize,
+    end: usize,
 }
 
 impl StrokePass {
-    /// Takes stroked glyph `d`: held while its pass repeats glyphs in `drawn` at or after `from`,
-    /// otherwise added to `drawn`, after what the pass held unless the pass repeated the glyphs
-    /// drawn to the last one (the interpreter strokes a run right after filling it).
-    fn stroke(&mut self, drawn: &mut Vec<Drawn>, from: usize, d: Drawn) {
-        if self.after_fill {
-            self.held.clear();
-        }
-        let whole = !self.after_fill && self.next == Some(drawn.len());
-        if self.repeats(drawn, from, &d.2) {
-            self.held.push(d);
-            return;
-        }
-        if whole {
-            self.held.clear();
+    /// Adds stroked glyph `d` to `drawn`, the page's glyphs or (`span`) those of the open
+    /// replacement, following its pass among the glyphs at or after `from`.
+    fn stroke(&mut self, drawn: &mut Vec<Drawn>, from: usize, span: bool, d: Drawn) {
+        let follows = self.pass.as_ref().is_some_and(|p| p.next < p.end && drawn.get(p.next).is_some_and(|f| f.2 == d.2));
+        if follows {
+            if let Some(p) = &mut self.pass {
+                p.next = p.next.saturating_add(1);
+            }
         } else {
-            drawn.append(&mut self.held);
+            self.end(span);
+            // The first stroke after a fill looks back for its fill, where the run begins; the
+            // rest follow in order.
+            if std::mem::take(&mut self.after_fill)
+                && let Some(i) = self.find(drawn, from, &d.2)
+            {
+                self.pass = Some(Pass { strokes: drawn.len(), first: i, next: i.saturating_add(1), end: drawn.len() });
+            }
         }
         drawn.push(d);
     }
 
-    /// Ends the pass followed, as an `/ActualText` span opens or closes: the glyphs it is
-    /// compared with are no longer the ones drawn to.
-    fn end(&mut self) {
-        self.next = None;
-        self.held.clear();
+    /// Ends the pass followed, in the page's glyphs or (`span`) those of the open replacement: a
+    /// repeat if it got to the last fill before it.
+    fn end(&mut self, span: bool) {
+        if let Some(p) = self.pass.take()
+            && p.next == p.end
+        {
+            let strokes = p.strokes..p.strokes.saturating_add(p.end.saturating_sub(p.first));
+            if span { self.span.push(strokes) } else { self.page.push(strokes) }
+        }
     }
 
-    /// Whether the stroked `glyph` repeats one in `drawn` at or after `from`: the same text in
+    /// The last glyph in `drawn` at or after `from` that stroked `glyph` repeats: the same text in
     /// exactly the same box.
-    fn repeats(&mut self, drawn: &[Drawn], from: usize, glyph: &TextGlyph) -> bool {
-        let at = if std::mem::take(&mut self.after_fill) {
-            // The first stroke looks back for its fill, where the run begins; the rest follow in order.
-            let mut left = self.budget;
-            let at = drawn.iter().enumerate().skip(from).rev().find_map(|(i, d)| match left.checked_sub(1) {
-                Some(rest) => {
-                    left = rest;
-                    (d.2 == *glyph).then_some(Some(i))
-                }
-                None => Some(None),
-            });
-            self.budget = left;
-            at.flatten()
-        } else {
-            self.next.filter(|&i| i >= from && drawn.get(i).is_some_and(|d| d.2 == *glyph))
-        };
-        self.next = at.and_then(|i| i.checked_add(1));
-        at.is_some()
+    fn find(&mut self, drawn: &[Drawn], from: usize, glyph: &TextGlyph) -> Option<usize> {
+        let mut left = self.budget;
+        let at = drawn.iter().enumerate().skip(from).rev().find_map(|(i, d)| match left.checked_sub(1) {
+            Some(rest) => {
+                left = rest;
+                (d.2 == *glyph).then_some(Some(i))
+            }
+            None => Some(None),
+        });
+        self.budget = left;
+        at.flatten()
     }
+}
+
+/// Which of `len` glyphs are the strokes of a repeat, given as `repeats`.
+fn repeat_mask(len: usize, repeats: &[std::ops::Range<usize>]) -> Vec<bool> {
+    let mut mask = vec![false; len];
+    for r in repeats {
+        if let Some(m) = mask.get_mut(r.clone()) {
+            m.fill(true);
+        }
+    }
+    mask
+}
+
+/// `glyphs` without the strokes of repeats (`repeat`, from [`repeat_mask`]).
+fn without_repeats(glyphs: Vec<Drawn>, repeat: &[bool]) -> Vec<Drawn> {
+    glyphs.into_iter().zip(repeat.iter().copied().chain(std::iter::repeat(false))).filter_map(|(g, r)| (!r).then_some(g)).collect()
 }
 
 /// An `/ActualText` replacement: the glyph standing for it in `TextDevice::glyphs` (none for an
@@ -315,7 +342,7 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
-            strokes: StrokePass { after_fill: false, next: None, from: 0, budget: MAX_STROKE_WORK, held: Vec::new() },
+            strokes: StrokePass { after_fill: false, pass: None, from: 0, budget: MAX_STROKE_WORK, page: Vec::new(), span: Vec::new() },
         }
     }
 
@@ -330,8 +357,11 @@ impl TextDevice {
     /// that marks no glyph reads where it paints, as far as that can be seen: words drawn as
     /// outlines or pictures.
     fn end_actual_text(&mut self) {
-        let Some((_, text, mut drawn)) = self.actual.take() else { return };
-        self.strokes.end();
+        let Some((_, text, drawn)) = self.actual.take() else { return };
+        // The replacement stands for the glyphs it marks, and a stroked copy of them adds nothing.
+        self.strokes.end(true);
+        let repeat = repeat_mask(drawn.len(), &std::mem::take(&mut self.strokes.span));
+        let mut drawn = without_repeats(drawn, &repeat);
         let painted = self.painted.take();
         let paint_filtered = std::mem::take(&mut self.paint_filtered);
         let paint_cropped = std::mem::take(&mut self.paint_cropped);
@@ -400,10 +430,15 @@ impl TextDevice {
     /// Ends the page. Some producers draw text twice, the copy for an outline, shadow or
     /// glow, and mark only one drawing with `/ActualText` (Canva). The unmarked redraw of a
     /// replacement's glyphs (the same text at the same places, in content order) takes the same
-    /// replacement, so the two read alike and line layout drops the copy as a redraw.
+    /// replacement, so the two read alike and line layout drops the copy as a redraw. A stroked
+    /// copy of filled text (`StrokePass`) can be part of such a redraw, so it is left out only
+    /// after them.
     pub(super) fn finish(&mut self) {
         self.end_actual_text();
+        self.strokes.end(false);
+        let repeat = repeat_mask(self.glyphs.len(), &std::mem::take(&mut self.strokes.page));
         if self.replaced.is_empty() {
+            self.glyphs = without_repeats(std::mem::take(&mut self.glyphs), &repeat);
             return;
         }
         let mut taken = vec![false; self.glyphs.len()];
@@ -453,6 +488,7 @@ impl TextDevice {
             }
         }
         if redraws.is_empty() {
+            self.glyphs = without_repeats(std::mem::take(&mut self.glyphs), &repeat);
             return;
         }
         redraws.sort_by_key(|(range, _)| range.start);
@@ -460,9 +496,16 @@ impl TextDevice {
         let mut redraws = redraws.into_iter().peekable();
         let mut text_left = MAX_REDRAW_TEXT;
         let mut i = 0;
+        // A redraw that keeps its glyphs keeps them without the strokes of repeats.
+        let kept = |range: &std::ops::Range<usize>| {
+            let repeat = repeat.get(range.clone()).unwrap_or_default();
+            glyphs.get(range.clone()).unwrap_or_default().iter().zip(repeat).filter(|(_, r)| !**r).map(|(g, _)| g.clone()).collect::<Vec<_>>()
+        };
         while let Some(g) = glyphs.get(i) {
             let Some((range, k)) = redraws.next_if(|(range, _)| range.start == i) else {
-                self.glyphs.push(g.clone());
+                if !repeat.get(i).copied().unwrap_or(false) {
+                    self.glyphs.push(g.clone());
+                }
                 i += 1;
                 continue;
             };
@@ -471,7 +514,7 @@ impl TextDevice {
             // Each redraw takes its own copy of the replacement, and one long replacement can
             // have many redraws: past the budget a redraw keeps its glyphs, as past the work budget.
             let Some(left) = text_left.checked_sub(replacement.len()) else {
-                self.glyphs.extend_from_slice(run);
+                self.glyphs.extend(kept(&range));
                 i = range.end.max(i + 1);
                 continue;
             };
@@ -482,7 +525,7 @@ impl TextDevice {
             if !text.chars().all(char::is_control) {
                 match merge(run, text) {
                     Some(glyph) => self.glyphs.push(glyph),
-                    None => self.glyphs.extend_from_slice(run),
+                    None => self.glyphs.extend(kept(&range)),
                 }
             }
             i = range.end.max(i + 1);
@@ -633,10 +676,12 @@ impl<'a> Device<'a> for TextDevice {
             quad: corners.map(|p| [p.x as f32, p.y as f32]),
             direction: direction.map(|d| d as f32),
         };
+        let span = self.actual.is_some();
         let (drawn, from) = self.actual.as_mut().map_or((&mut self.glyphs, self.strokes.from), |(_, _, drawn)| (drawn, 0));
         if matches!(mode, GlyphDrawMode::Stroke(_)) {
-            self.strokes.stroke(drawn, from, (dir, direction, glyph));
+            self.strokes.stroke(drawn, from, span, (dir, direction, glyph));
         } else {
+            self.strokes.end(span);
             self.strokes.after_fill = true;
             drawn.push((dir, direction, glyph));
         }
@@ -678,7 +723,7 @@ impl<'a> Device<'a> for TextDevice {
                 return;
             }
             self.actual_budget -= charge;
-            self.strokes.end();
+            self.strokes.end(false);
             self.actual = Some((self.depth, text, Vec::new()));
         }
     }

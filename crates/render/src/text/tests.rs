@@ -643,6 +643,29 @@ fn a_whole_repeat_stays_out_when_stroked_text_follows() {
     assert_eq!(marked_text(&pdf, 0).plain_text(), "window other");
 }
 
+/// A stroke that repeats a fill is left out only after the /ActualText redraw check: here the
+/// stroked "a" repeats the filled "a" and also begins the unmarked redraw of "ab". Both redraws take
+/// their replacements, and no "a" or "b" is left over.
+#[test]
+fn a_stroke_that_repeats_a_fill_can_still_begin_a_redraw() {
+    let at = |x: u32, s: &str| format!("1 0 0 1 {x} 200 Tm ({s}) Tj");
+    let (c, a, b) = (at(30, "c"), at(40, "a"), at(50, "b"));
+    let pdf = marked_pages(&[&format!(
+        "/Span <</ActualText (X)>> BDC BT /F1 10 Tf {c} {a} ET EMC /Span <</ActualText (Y)>> BDC BT /F1 10 Tf {a} {b} ET EMC \
+         BT /F1 10 Tf {c} {a} ET BT /F1 10 Tf 1 Tr {a} {b} ET"
+    )]);
+    let text = marked_text(&pdf, 0).plain_text();
+    assert!(!text.contains(['a', 'b']), "{text:?}");
+}
+
+/// An /ActualText span filled and stroked, and its unmarked redraw filled and stroked too, read
+/// as the replacement once.
+#[test]
+fn a_filled_and_stroked_redraw_of_a_filled_and_stroked_span_reads_once() {
+    let pdf = marked_pages(&["/Span <</ActualText (X)>> BDC BT /F1 10 Tf 2 Tr 30 200 Td (ab) Tj ET EMC BT /F1 10 Tf 2 Tr 30 200 Td (ab) Tj ET"]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {
