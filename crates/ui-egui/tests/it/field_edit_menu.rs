@@ -123,3 +123,39 @@ fn the_menu_key_opens_the_text_menu_of_the_field_being_typed_in() {
     pick(&mut h, "Paste", "Grace");
     assert_eq!(typed(&h).as_deref(), Some("Grace"));
 }
+
+/// A field past the first page, with other pages on screen around it: what is picked reaches the field.
+#[test]
+fn the_menu_of_a_field_on_a_later_page_reaches_its_text() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 200] >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (later) /Rect [50 80 250 110] /P 4 0 R >>")
+        .build();
+    let (mut h, _) = clipboard_harness("later.pdf", pdf);
+    h.state_mut().set_option(&egui::Context::default(), "zoom", "50").unwrap();
+    h.run_steps(6);
+    let visible = |h: &Harness<'static, PdfCraftApp>| (0..3).filter(|p| h.state().views[0].page_xform(*p).is_some()).count();
+    assert_eq!(visible(&h), 3, "all three pages are on screen");
+    let later = {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let f = doc.form.iter().find(|f| f.name == "later").unwrap();
+        assert_eq!(f.widgets[0].page, Some(1), "the field is on page 2");
+        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).unwrap().center()
+    };
+    press(&mut h, later, PointerButton::Primary);
+    h.event(egui::Event::Text("Ada".into()));
+    h.run_steps(2);
+    press(&mut h, later, PointerButton::Secondary);
+    pick(&mut h, "Select all", "");
+    press(&mut h, later, PointerButton::Secondary);
+    pick(&mut h, "Cut", "");
+    assert_eq!(typed(&h).as_deref(), Some(""), "Select all, then Cut");
+    press(&mut h, later, PointerButton::Secondary);
+    pick(&mut h, "Paste", "Grace");
+    assert_eq!(typed(&h).as_deref(), Some("Grace"));
+}
