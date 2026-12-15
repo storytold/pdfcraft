@@ -315,11 +315,86 @@ fn a_tab_dropped_on_the_right_half_of_the_page_splits_right_with_it() {
     drag_tab(&mut h, "one.pdf", strip.center());
     assert!(h.state().panes.split.is_none());
     assert_eq!(places(&h), [Place::Main, Place::Main]);
-    // Let go outside the window, the strip keeps its order and nothing splits.
+    // Let go outside the window, the tab tears off into its own window: the strip keeps its
+    // order, nothing splits, and the tab is in neither strip until it comes back.
     let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
     drag_tab(&mut h, "two.pdf", egui::pos2(-200.0, 300.0));
     assert!(h.state().panes.split.is_none());
     assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[0], ids[1]]);
+    assert_eq!(h.state().views[index(&h, "two.pdf")].place(), Place::Detached, "torn off into its own window");
+    assert_eq!(h.query_all_by_role_and_label(Role::Tab, "two.pdf").count(), 0, "in no strip while torn off");
+    let two = index(&h, "two.pdf");
+    h.state_mut().attach_tab(two);
+    h.run_steps(3);
+    assert_eq!(h.state().views[two].place(), Place::Main, "attached back to the main strip");
+    assert_eq!(h.state().active, Some(two));
+}
+
+/// Split starts at an even half and half, and each pane's page sits inside its own pane —
+/// at the default fit and at a manual zoom alike. A manual zoom kept from the full-width
+/// window used to leave the first pane's page wider than the pane, clipped under the second.
+#[test]
+fn split_starts_even_and_each_pane_holds_its_page() {
+    // Each pane's front tab, its viewport and its placed pages, checked together.
+    fn fronts_hold_their_pages(h: &Harness<'static, PdfCraftApp>, what: &str) {
+        let state = h.state();
+        let main = state.pane_front(Place::Main).expect("main pane front");
+        let second = state.pane_front(Place::Second).expect("second pane front");
+        let (left, right) = (state.views[main].viewport_rect(), state.views[second].viewport_rect());
+        assert!((left.width() - right.width()).abs() <= 2.0, "{what}: even halves: {left:?} {right:?}");
+        assert!((right.left() - left.right()).abs() <= 2.0, "{what}: panes meet at the divider: {left:?} {right:?}");
+        for (i, room) in [(main, left), (second, right)] {
+            for (page, rect) in state.views[i].visible_page_rects() {
+                assert!(
+                    rect.left() >= room.left() - 1.0 && rect.right() <= room.right() + 1.0,
+                    "{what}: page {page} of pane {i} fits its pane's width: {rect:?} in {room:?}"
+                );
+            }
+        }
+    }
+    let mut h = harness(&["one.pdf", "two.pdf"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(6);
+    assert!(h.state().panes.split.is_some(), "split view is on");
+    fronts_hold_their_pages(&h, "at the default fit");
+    // Unsplit, zoom the document manually well past fit, then split again: still fitted inside.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    assert!(h.state().panes.split.is_none());
+    for _ in 0..6 {
+        assert!(h.execute("view.zoom.in"));
+        h.run_steps(1);
+    }
+    let active = h.state().active.expect("an active tab");
+    assert_eq!(h.state().views[active].fit(), pdfcraft_ui_egui::canvas::Fit::None, "manual zoom after zooming in");
+    let zoom_before_split = h.state().views[active].zoom();
+    let width_before_split = h.state().views[active].page_screen_rect(0).expect("page 0 on screen").width();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(6);
+    assert!(h.state().panes.split.is_some(), "split view is on again");
+    // A manual zoom keeps its size relative to its pane: halved with the pane, not kept at the
+    // full-width size (which clipped under the second pane) and not reset to a fit.
+    let main = h.state().pane_front(Place::Main).expect("main front");
+    let zoom_in_split = h.state().views[main].zoom();
+    assert!(
+        (zoom_in_split - zoom_before_split / 2.0).abs() / zoom_before_split < 0.02,
+        "split halves the manual zoom with the pane: {zoom_before_split} before, {zoom_in_split} in split"
+    );
+    let width_in_split = h.state().views[main].page_screen_rect(0).expect("page 0 in split").width();
+    assert!(
+        (width_in_split - width_before_split / 2.0).abs() / width_before_split < 0.1,
+        "the page is half as wide in the half pane: {width_before_split} before, {width_in_split} in split"
+    );
+    // Ending split gives the surviving front its full-window zoom back.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    assert!(h.state().panes.split.is_none(), "split ended");
+    let front = h.state().pane_front(Place::Main).expect("main front after unsplit");
+    let zoom_after = h.state().views[front].zoom();
+    assert!(
+        (zoom_after - zoom_before_split).abs() / zoom_before_split < 0.02,
+        "unsplit restores the manual zoom: {zoom_before_split} before split, {zoom_after} after"
+    );
 }
 
 /// Regression: closing the second pane's tab from its own strip, with the same document in both

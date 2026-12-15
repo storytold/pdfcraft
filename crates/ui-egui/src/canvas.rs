@@ -1820,6 +1820,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
+    // The window just regained OS focus (see `PdfCraftApp::refocus_canvas`): taken here, before
+    // the view borrow, so the first canvas shown this pass is the one that may take it back.
+    let refocus = std::mem::take(&mut app.refocus_canvas);
     let view = &mut app.views[index];
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
@@ -1999,8 +2002,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view.end_find_following();
     }
     // Full screen shows the page alone, so its keys are the page's: with nothing else holding the keyboard, the page
-    // view takes it, and the presenter's keys reach the running tool.
-    if presenting && ui.ctx().memory(|m| m.focused()).is_none() {
+    // view takes it, and the presenter's keys reach the running tool. The same after the window
+    // regains OS focus (`refocus_canvas`, taken at the top of this pass): coming back from
+    // another app gives the pages the keyboard again when nothing else holds it, so no click on
+    // the page is needed first; focus moves to app chrome only by interacting with it.
+    if (presenting || refocus) && ui.ctx().memory(|m| m.focused()).is_none() {
         focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
     }
     if let Some(action) = body_out.action.take() {

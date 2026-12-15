@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use craft::quit::CloseScope;
 use craft::ui::canvas::{PanePress, SplitAt, SplitLayout, SplitViews, TabDropTarget};
 use craft::ui::contract::Bind; // PLAN: assumed path of `Bind` through the facade
+use craft::ui::contract::Show as _;
 use pdfcraft_engine::DocId;
 
 use crate::PdfCraftApp;
@@ -34,6 +35,18 @@ pub enum Place {
     Main,
     /// The second pane of split view (right or bottom).
     Second,
+    /// Its own OS window, torn off the strip (`show_detached_windows`): in neither strip, and
+    /// back to `from` when that window closes or the tab is dropped on a strip again.
+    Detached,
+}
+
+/// A torn-off tab's window: the view key it shows, the pane it came from, and where on the
+/// desktop the drag let go (the window opens there; `None` lets the window manager place it).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DetachedWindow {
+    pub(crate) key: u64,
+    pub(crate) from: Place,
+    pub(crate) at: Option<egui::Pos2>,
 }
 
 /// A tab's place among the panes (`DocView::pane`).
@@ -83,6 +96,12 @@ pub struct Panes {
     focus: Place,
     /// The tab (by view key) whose context menu is open, and the strip it was opened on.
     pub(crate) tab_menu: Option<(Place, u64)>,
+    /// The tabs torn off into their own windows, in the order they were torn off.
+    pub(crate) detached: Vec<DetachedWindow>,
+    /// The split as last drawn — its direction, the first pane's fraction, and each pane's
+    /// front tab by view key — so a split starting, its divider moving, or split ending can
+    /// rescale the fronts' manual zooms by their panes' share changes (see `page_area`).
+    split_shown: Option<(bool, f32, Option<u64>, Option<u64>)>,
     /// Each open document's edit generation as last seen.
     generations: HashMap<DocId, u64>,
     /// The pane being drawn now (for what belongs to one pane only).
@@ -269,6 +288,7 @@ impl PdfCraftApp {
     fn drop_view(&mut self, index: usize) {
         let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return };
         let active = self.active_key();
+        self.panes.detached.retain(|window| window.key != key);
         self.views.remove(index);
         self.active = if active == Some(key) { self.views.iter().position(|v| v.id == id) } else { active.and_then(|k| self.tab_with_key(k)) };
     }
@@ -280,6 +300,11 @@ impl PdfCraftApp {
         self.settle_panes(ctx);
         let Some(place) = self.place_of(index) else { return };
         match place {
+            Place::Detached => {
+                // Split first puts the tab back where it was torn from, then splits it there.
+                self.attach_tab(index);
+                self.split_tab(ctx, index, down);
+            }
             Place::Second => {
                 if let Some(s) = self.panes.split.as_mut() {
                     s.down = down;
@@ -350,6 +375,10 @@ impl PdfCraftApp {
     /// keeps the view it has, and the moving one closes. Returns the tab's index afterwards.
     pub fn move_tab_to(&mut self, index: usize, place: Place) -> Option<usize> {
         let (id, key, from) = self.views.get(index).map(|v| (v.id, v.pane.key, v.pane.place))?;
+        if from == Place::Detached {
+            // Dropped on a pane: its window closes and the tab lives in that pane now.
+            self.panes.detached.retain(|window| window.key != key);
+        }
         if from == place {
             self.active = Some(index);
             return Some(index);
@@ -370,6 +399,62 @@ impl PdfCraftApp {
         self.active = Some(index);
         self.combine_tab.focused = false;
         Some(index)
+    }
+
+    /// Scale tab `key`'s manual zoom by `ratio`, when it has one: a fit (`Fit::Width`/`Page`)
+    /// refits itself from its pane's rect every pass, but a zoom set by hand keeps the size it
+    /// had in the full-width window — wider than the half pane split view gives it, clipped
+    /// under the second pane. Split view's start, divider moves and end call this with the
+    /// pane-share change, so the page keeps the size it had relative to its pane.
+    fn scale_front_zoom(&mut self, key: u64, ratio: f32) {
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return;
+        }
+        let Some(index) = self.tab_with_key(key) else { return };
+        let Some(view) = self.views.get_mut(index) else { return };
+        if view.fit() != crate::canvas::Fit::None {
+            return;
+        }
+        if let Some(mut canvas) = view.canvas_view() {
+            canvas.zoom *= f64::from(ratio);
+            view.apply_canvas_view(&canvas);
+        }
+    }
+
+    /// Tear tab `index` off into its own window, at `at` on the desktop when the drag gave a
+    /// place (`None` lets the window manager place it): the tab leaves its strip, and closing
+    /// the window — or dropping the tab on a strip again — puts it back where it came from.
+    /// Unlike split view, the tab shows in exactly one place: the new window.
+    pub fn detach_tab(&mut self, index: usize, at: Option<egui::Pos2>) {
+        let Some(view) = self.views.get(index) else { return };
+        let (key, from) = (view.pane.key, view.pane.place);
+        if from == Place::Detached {
+            self.active = Some(index);
+            return;
+        }
+        let was_active = self.active == Some(index);
+        if let Some(view) = self.views.get_mut(index) {
+            view.pane.place = Place::Detached;
+            view.pane.placed = true;
+        }
+        self.panes.detached.push(DetachedWindow { key, from, at });
+        if was_active {
+            self.active = self.pane_front(Place::Main).or_else(|| self.latest_in(Place::Main));
+        }
+    }
+
+    /// Bring a torn-off tab back to the pane it was torn from and make it active, as closing
+    /// its window or dropping it on that pane's strip does.
+    pub fn attach_tab(&mut self, index: usize) {
+        let Some(key) = self.views.get(index).map(|v| v.pane.key) else { return };
+        let from = self.panes.detached.iter().find(|window| window.key == key).map_or(Place::Main, |window| window.from);
+        self.panes.detached.retain(|window| window.key != key);
+        if let Some(view) = self.views.get_mut(index) {
+            view.pane.place = from;
+            view.pane.placed = true;
+        }
+        self.active = Some(index);
+        self.combine_tab.focused = false;
     }
 
     /// Quitting with unsaved documents: one tab per document first, so each document is asked
@@ -403,7 +488,7 @@ impl PdfCraftApp {
         tabs.iter().copied().find(|&i| i >= index).or_else(|| tabs.last().copied()).or_else(|| match place {
             Place::Main if self.panes.split.is_some() => self.latest_in(Place::Second),
             Place::Main => None,
-            Place::Second => self.latest_in(Place::Main),
+            Place::Second | Place::Detached => self.latest_in(Place::Main),
         })
     }
 
@@ -447,6 +532,7 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
 /// The page area: the main pane's tab (Home or Combine files while it has none, a comparison's
 /// two halves), or split view's two panes.
 pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let shown_before = app.panes.split_shown;
     app.panes.drawing = Place::Main;
     let main = app.pane_front(Place::Main);
     let split = app.panes.split.and_then(|s| Some((s, app.pane_front(Place::Second)?)));
@@ -480,7 +566,7 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             match (place, front) {
                 (Place::Main, _) => main_pane(app, front, &mut body_ui),
                 (Place::Second, Some(index)) => crate::canvas::document_area(app, index, &mut body_ui),
-                (Place::Second, None) => {}
+                (Place::Second, None) | (Place::Detached, _) => {}
             }
             app.panes.drawing = Place::Main;
         });
@@ -521,6 +607,41 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+    // Rescale manual zooms for the panes' new shares: split starting (each front by its
+    // share), the divider moving (each front by its share's change), and split ending (the
+    // surviving front by the inverse of the share it just left, when it is one of the two
+    // fronts that stood: a tab brought forward by the ending keeps its own zoom).
+    let front_key = |app: &PdfCraftApp, place: Place| app.pane_front(place).and_then(|i| app.views.get(i)).map(|v| v.pane.key);
+    let now = app.panes.split.map(|s| (s.down, s.fraction));
+    match (shown_before, now) {
+        (None, Some((_, f))) => {
+            if let Some(main) = front_key(app, Place::Main) {
+                app.scale_front_zoom(main, f);
+            }
+            if let Some(second) = front_key(app, Place::Second) {
+                app.scale_front_zoom(second, 1.0 - f);
+            }
+        }
+        (Some((_, f0, main0, second0)), Some((_, f1))) if (f1 - f0).abs() > 0.0005 => {
+            if let Some(main) = main0 {
+                app.scale_front_zoom(main, f1 / f0);
+            }
+            if let Some(second) = second0 {
+                app.scale_front_zoom(second, (1.0 - f1) / (1.0 - f0));
+            }
+        }
+        (Some((_, f0, main0, second0)), None) => {
+            if let Some(front) = front_key(app, Place::Main) {
+                if Some(front) == main0 {
+                    app.scale_front_zoom(front, 1.0 / f0);
+                } else if Some(front) == second0 {
+                    app.scale_front_zoom(front, 1.0 / (1.0 - f0));
+                }
+            }
+        }
+        _ => {}
+    }
+    app.panes.split_shown = now.map(|(down, f)| (down, f, front_key(app, Place::Main), front_key(app, Place::Second)));
 }
 
 /// What the main pane shows: tab `main`, or Home or Combine files while it has none.
@@ -532,5 +653,56 @@ fn main_pane(app: &mut PdfCraftApp, main: Option<usize>, ui: &mut egui::Ui) {
             Some((old, new)) => crate::compare_ui::compare_area(app, old, new, ui),
             None => crate::canvas::document_area(app, index, ui),
         },
+    }
+}
+
+/// The viewport a torn-off tab's window shows in, from its view key: stable across passes, so
+/// the window keeps its place and size while it stands.
+fn detached_viewport(key: u64) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("pdfcraft-detached-tab", key))
+}
+
+/// Every pass, the torn-off tabs' own windows: each shows its document with a way back (the
+/// Attach button, or closing the window, returns the tab to its strip). A window whose tab
+/// has gone is pruned. On the web there are no secondary windows: a tear-off there falls back
+/// to split view where it is handled, and nothing is ever detached.
+pub(crate) fn show_detached_windows(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, ctx);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let keys: Vec<u64> = app.panes.detached.iter().map(|window| window.key).collect();
+        for key in keys {
+            let Some(index) = app.tab_with_key(key) else {
+                app.panes.detached.retain(|window| window.key != key);
+                continue;
+            };
+            let title =
+                app.views.get(index).and_then(|view| app.session.get(view.id)).map_or_else(|| tl!("Document").to_string(), |doc| doc.name.clone());
+            let at = app.panes.detached.iter().find(|window| window.key == key).and_then(|window| window.at);
+            let mut builder = egui::ViewportBuilder::default().with_title(title).with_inner_size([880.0, 700.0]).with_min_inner_size([320.0, 240.0]);
+            if let Some(at) = at {
+                builder = builder.with_position(at);
+            }
+            let mut attach = false;
+            ctx.show_viewport_immediate(detached_viewport(key), builder, |ui, _class| {
+                ui.horizontal(|ui| {
+                    if craft::ui::buttons::Button::new(tl!("Attach to main window").to_string()).show(ui).clicked() {
+                        attach = true;
+                    }
+                });
+                crate::canvas::document_area(app, index, ui);
+                if ui.ctx().input(|input| input.viewport().close_requested()) {
+                    attach = true;
+                }
+            });
+            if attach {
+                app.attach_tab(index);
+                ctx.send_viewport_cmd_to(detached_viewport(key), egui::ViewportCommand::Close);
+            }
+        }
     }
 }

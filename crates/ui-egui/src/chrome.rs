@@ -14,7 +14,9 @@ use craft::ui::shell::{AppShell, Slot, TitleBar};
 use crate::panes::Place;
 use crate::{PdfCraftApp, side_panels};
 
+pub(crate) mod blank_page;
 pub(crate) mod doc_tabs;
+pub(crate) mod fullscreen_tool;
 mod mode_bar;
 pub(crate) mod view_rail;
 

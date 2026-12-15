@@ -433,6 +433,11 @@ impl PdfCraftApp {
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
+            floating_tools: false,
+            f11_active: false,
+            blank_page: Default::default(),
+            window_focused: true,
+            refocus_canvas: false,
             screen_mode_before_full_screen: Default::default(),
             host_save: None,
             host_dirty: None,
@@ -900,7 +905,15 @@ impl PdfCraftApp {
         self.poll_print();
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
-        let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
+        let focused_now = ctx.input(|i| i.focused);
+        if focused_now && !self.window_focused {
+            // Back from another app: the pages take the keyboard back when nothing holds it
+            // (see `refocus_canvas`), instead of making the reader click a page first. A modal
+            // or the palette keeps its own keys, so neither is refocused.
+            self.refocus_canvas = !self.modal_open() && !self.palette_open;
+        }
+        self.window_focused = focused_now;
+        let blocked = self.modal_open() || self.palette_open || !focused_now;
         for (index, view) in self.views.iter_mut().enumerate() {
             let shut = blocked || self.active != Some(index);
             view.session.objects.set_input_blocked(shut);
@@ -966,6 +979,14 @@ impl PdfCraftApp {
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
         chrome::shell(self, ui);
+        // F11's floating tool and the blank-page window ride over the page area, in and out of
+        // full screen alike; neither draws while a dialog covers the pages. Torn-off tabs'
+        // windows draw always: an open dialog in this window must not freeze theirs.
+        if !self.modal_open() && !self.palette_open {
+            crate::chrome::fullscreen_tool::show(self, ui);
+            crate::chrome::blank_page::show(self, ui);
+        }
+        panes::show_detached_windows(self, &ctx);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
         // its tools' keys; leaving full screen is followed in this same pass.
         self.shortcuts(&ctx);

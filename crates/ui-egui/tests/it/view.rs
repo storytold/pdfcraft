@@ -2206,6 +2206,37 @@ fn click_with(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2, modifiers:
     h.run_steps(1);
 }
 
+/// Coming back from another app (Alt-Tab away and back) gives the pages the keyboard again
+/// without a click on them: the window's focus loss surrenders the canvas focus, and regaining
+/// OS focus restores it to the canvas when nothing else holds it. Focus still moves to app
+/// chrome only by interacting with it.
+#[test]
+fn returning_from_another_app_gives_the_pages_their_focus_back() {
+    let mut h = harness(&[("layout", "continuous"), ("zoom", "50")]);
+    h.run_steps(4);
+    let r = rect(&h, 0).expect("page 1 on screen");
+    click_with(&mut h, r.center(), Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the click gave the canvas the focus");
+    // Alt-Tab away: the OS window loses focus, and with it the canvas focus (as the
+    // platform layer surrenders it while the window is unfocused).
+    h.input_mut().focused = false;
+    h.event(egui::Event::WindowFocused(false));
+    if let Some(id) = h.ctx.memory(|m| m.focused()) {
+        h.ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+    h.run_steps(2);
+    // Alt-Tab back: no click on the page, and PageDown already pages again.
+    h.input_mut().focused = true;
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(3);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "the canvas holds the focus again on return");
+    let before = h.state().views[0].current();
+    h.key_press(Key::PageDown);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() > before, "PageDown pages without clicking the page first");
+}
+
 /// Full screen is Acrobat's Full Screen Mode (#379, #1459): one page at a time, fitted to the
 /// screen, with no tools; a click, Space, Enter or → go forward a page and a ⇧-click, Backspace
 /// or ← back; Esc brings the display from before it back, at the page reached.

@@ -38,6 +38,9 @@ pub(crate) enum Action {
         tab: u64,
         down: bool,
     },
+    /// Open the tab's document in its own window, by its view key (closing that window
+    /// brings the tab back to its strip).
+    Detach(u64),
 }
 
 /// Reveal a local file without opening it or changing document/Recent state. The file manager call
@@ -128,6 +131,11 @@ impl crate::PdfCraftApp {
             Action::Split { tab, down } => {
                 if let Some(i) = self.tab_with_key(tab) {
                     self.split_tab(ctx, i, down);
+                }
+            }
+            Action::Detach(tab) => {
+                if let Some(i) = self.tab_with_key(tab) {
+                    self.detach_tab(i, None);
                 }
             }
             Action::Reopen => {

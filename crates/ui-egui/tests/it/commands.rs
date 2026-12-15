@@ -470,37 +470,82 @@ fn escape_leaves_full_screen(h: &mut Harness<'static, PdfCraftApp>, _c: &Control
     assert!(!h.state().full_screen(), "Escape leaves full screen");
 }
 
-/// F11 fills the screen with the window and keeps its menu bar and panels, and toggles back
-/// (#7954). Full screen mode (Ctrl+L) entered from there gives that window back on leaving, and
-/// F11 in full screen mode leaves it.
+/// F11 puts the page alone on the screen with the floating tool over it, and toggles back to a
+/// standard window. Full screen mode (Ctrl+L) has no floating tool; leaving it, or F11 in it,
+/// lands on the standard window either way.
 #[test]
-fn f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode() {
+fn f11_toggles_clean_full_screen_with_floating_tools() {
     use craft::ui::shell::ScreenMode;
     let mut h = harness();
     h.ctx.set_os(OperatingSystem::Windows);
     h.run_steps(2);
     h.key_press(Key::F11);
     h.run_steps(2);
-    assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "F11 fills the screen");
-    assert!(!h.state().full_screen(), "the tools stay: not full screen mode");
+    assert_eq!(h.state().screen_mode, ScreenMode::FullScreen, "F11 fills the screen with the page alone");
+    assert!(h.state().full_screen(), "F11 is full screen mode's body-only screen");
+    assert!(h.state().floating_tools_shown(), "F11's floating tool stands");
+    // The tool's hide toggle puts it away but stays in F11's full screen, with the show
+    // toggle standing at the corner to bring it back.
+    h.get_by_label("Hide tools").click();
+    h.run_steps(3);
+    assert!(h.state().full_screen(), "hiding the tool keeps the clean page");
+    assert!(!h.state().floating_tools_shown(), "the tool is put away");
+    h.get_by_label("Show tools").click();
+    h.run_steps(3);
+    assert!(h.state().floating_tools_shown(), "the show toggle brings the tool back");
     h.key_press(Key::F11);
     h.run_steps(2);
     assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 again gives the window back");
+    assert!(!h.state().floating_tools_shown(), "the floating tool goes with it");
 
     h.key_press(Key::F11);
     h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::Standard, "Ctrl+L in F11's full screen leaves it to the standard window");
+    assert!(!h.state().floating_tools_shown());
+
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
     h.run_steps(2);
     assert!(h.state().full_screen());
-    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
-    h.run_steps(2);
-    assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "leaving full screen mode keeps the full-screen window");
-
-    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
-    h.run_steps(2);
+    assert!(!h.state().floating_tools_shown(), "Ctrl+L full screen has no floating tool");
     h.key_press(Key::F11);
     h.run_steps(2);
     assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 leaves full screen mode");
+}
+
+/// The blank-page window floats over the document: drawing on it and choosing "Insert into
+/// document" puts a real blank page after the current one, carrying the drawing as ink, in one
+/// undo step — the page then lives in the document's tab.
+#[test]
+fn the_blank_page_window_inserts_a_drawn_blank_page_into_the_document() {
+    let mut h = harness();
+    h.run_steps(2);
+    assert!(h.execute("page.blank_window"), "the blank-page window command runs");
+    h.run_steps(3);
+    assert!(h.get_by_label("Insert into document").rect().is_positive(), "the floating blank page stands");
+    // Draw a stroke on the sheet, below its buttons.
+    let from = egui::pos2(180.0, 340.0);
+    let to = egui::pos2(260.0, 420.0);
+    h.event(egui::Event::PointerMoved(from));
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    let id = h.state().views[h.state().active.unwrap()].id;
+    let pages_before = h.state().session.get(id).unwrap().info.pages.len();
+    h.get_by_label("Insert into document").click();
+    h.run_steps(3);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), pages_before + 1, "one blank page inserted");
+    let ink = doc.info.annotations.iter().find(|a| a.subtype == "Ink").expect("the drawing rides along as ink");
+    assert_eq!(ink.page, 1, "the ink is on the inserted page (after the current one), not the drawing window's");
+    // One undo step takes both the page and its ink back.
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages_before, "one undo removes the inserted page");
 }
 
 /// Check that choosing Edit ▸ Pages ▸ Delete pages in the menu bar asks, and the confirmation

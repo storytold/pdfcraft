@@ -19,16 +19,32 @@ use crate::PdfCraftApp;
 /// nothing while the controls sit in the bar above the document (#5240).
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
     if !app.rail_controls_top {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui, false));
+        ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| controls(app, ui, Rail::Side));
     }
 }
 
 /// Shows the same controls in a row, for the bar above the document.
 pub(crate) fn show_top(app: &mut PdfCraftApp, ui: &mut Ui) {
-    controls(app, ui, true);
+    controls(app, ui, Rail::Top);
 }
 
-fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
+/// Shows the same controls in a row, for F11's floating tool: the top bar's row without its
+/// "controls in rail" opener, which makes no sense over a clean full screen.
+pub(crate) fn show_floating(app: &mut PdfCraftApp, ui: &mut Ui) {
+    controls(app, ui, Rail::Floating);
+}
+
+/// Where the rail's controls stand: its own column, the bar above the document, or F11's
+/// floating tool (the bar's row, minus the opener that sends them back to the column).
+#[derive(Clone, Copy, PartialEq)]
+enum Rail {
+    Side,
+    Top,
+    Floating,
+}
+
+fn controls(app: &mut PdfCraftApp, ui: &mut Ui, rail: Rail) {
+    let top = rail != Rail::Side;
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let page_count = doc.info.pages.len();
@@ -40,7 +56,7 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let Some(page) = doc.info.pages.get(current) else { return };
     let page_size = Size::new(f64::from(page.width.max(1.0)), f64::from(page.height.max(1.0)));
 
-    if top {
+    if rail == Rail::Top {
         // Keep the way back in the visible start of the row even at a narrow window width.
         let icon = if rail_on_right { "panel_right" } else { "panel_left" };
         IconButton::command(IconId::new(icon), "view.rail.in_rail").show(ui);
@@ -100,9 +116,10 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     IconButton::command(IconId::new("chevron_down"), "view.next_page").show(ui);
 
     // The percent suffix and three digits need the rail's full width, not an icon button's width.
-    // In a row the field takes a fixed width, not what is left.
+    // In a row the field takes a fixed width, not what is left. The box is taller than a control:
+    // at control height its text ("115.0%") filled it edge to edge with no breathing room.
     let zoom_width = if top { field_size.x * 1.75 } else { ui.available_width() };
-    let zoom_size = egui::vec2(zoom_width, field_size.y);
+    let zoom_size = egui::vec2(zoom_width, field_size.y * 1.6);
     let (zoom_rect, _) = ui.allocate_exact_size(zoom_size, egui::Sense::hover());
     let field = ZoomField::new("Zoom", view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect);
     if let Some(edited) = field.view.committed() {

@@ -175,6 +175,7 @@ const MODES: &[&str] = &["view.full_screen", "view.full_screen_with_menu_bar", "
 const PAGES: &[&str] = &[
     "page.organize",
     SEP,
+    "page.blank_window",
     "page.insert_blank",
     "page.insert",
     "page.replace",

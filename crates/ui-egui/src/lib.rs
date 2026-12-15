@@ -576,6 +576,23 @@ pub struct PdfCraftApp {
     pub unlock_prompt: Option<UnlockPrompt>,
     /// Standard, full screen with the menu bar, or full screen.
     pub screen_mode: craft::ui::shell::ScreenMode,
+    /// F11's floating tool shows: set entering full screen by F11 (`view.full_screen_with_menu_bar`),
+    /// cleared leaving it however that happens. Ctrl+L full screen has no floating tool.
+    pub(crate) floating_tools: bool,
+    /// Full screen was entered by F11, whether or not its tool is currently shown (the tool's
+    /// own hide toggle puts `floating_tools` down; this stays so the show toggle has a place to
+    /// stand, and F11 leaving decides both). Cleared with `floating_tools` on leaving.
+    pub(crate) f11_active: bool,
+    /// The blank-page window (`page.blank_window`): its open state and drawn strokes.
+    pub(crate) blank_page: crate::chrome::blank_page::BlankPage,
+    /// Whether the OS window held focus last logic pass: coming back from another app is a
+    /// false-to-true edge here, and the pages take the keyboard back then (see `refocus_canvas`).
+    pub(crate) window_focused: bool,
+    /// Set when the window just regained OS focus after losing it: the next document canvas
+    /// shown takes the keyboard focus if nothing else holds it, so returning from another app
+    /// never needs a click on the page first. Focus only moves to app chrome on interacting
+    /// with it, as egui's own surrender rule already does within the window.
+    pub(crate) refocus_canvas: bool,
     /// The mode full screen mode (⌘L) was entered from, given back on leaving it, so a window
     /// already full screen with its menu bar (F11) stays so.
     screen_mode_before_full_screen: craft::ui::shell::ScreenMode,

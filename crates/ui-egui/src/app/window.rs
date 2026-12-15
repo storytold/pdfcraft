@@ -51,11 +51,20 @@ impl PdfCraftApp {
         self.screen_mode.body_only()
     }
 
+    /// Whether F11's floating tool stands over the clean full screen.
+    pub fn floating_tools_shown(&self) -> bool {
+        self.floating_tools && self.screen_mode.body_only()
+    }
+
     /// The one entry point for a screen-mode change: the shell's commands, the window's own button
     /// and the app's commands all write the mode here. The shell sends the OS window action when
     /// the mode it follows changes.
     pub(crate) fn set_screen_mode(&mut self, mode: ScreenMode) {
         self.screen_mode = mode;
+        if mode != ScreenMode::FullScreen {
+            self.floating_tools = false;
+            self.f11_active = false;
+        }
     }
 
     /// Enter or leave full-screen reading (Acrobat: View ▸ Full Screen Mode, ⌘L). Leaving it goes
@@ -68,15 +77,17 @@ impl PdfCraftApp {
         self.set_screen_mode(mode);
     }
 
-    /// F11: the window fills the screen and keeps its menu bar and panels, or goes back to a
-    /// standard window (#7954). In full screen mode it leaves that mode instead.
+    /// F11: the page alone fills the screen — no menu bar, rails or panels — with one floating
+    /// tool holding their controls (`chrome::fullscreen_tool`), or back to a standard window.
+    /// In full screen mode (Ctrl+L) F11 leaves that mode instead; either way it starts from a
+    /// standard window, so leaving F11's full screen never lands in the old with-menu-bar mode.
+    /// The `view.full_screen_with_menu_bar` command id keeps working for saved toolbars.
     pub fn toggle_full_screen_with_menu_bar(&mut self) {
-        let mode = match self.screen_mode {
-            ScreenMode::Standard => ScreenMode::FullScreenWithMenuBar,
-            _ => ScreenMode::Standard,
-        };
+        let entering = self.screen_mode == ScreenMode::Standard;
+        self.f11_active = entering;
+        self.floating_tools = entering;
         self.screen_mode_before_full_screen = ScreenMode::Standard;
-        self.set_screen_mode(mode);
+        self.set_screen_mode(if entering { ScreenMode::FullScreen } else { ScreenMode::Standard });
     }
 
     /// Reacts to the screen mode as it stands after the shell's pass, whoever wrote it: every

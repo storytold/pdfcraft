@@ -735,6 +735,9 @@ impl PdfCraftApp {
                     self.apply_edit(ctx, Edit::InsertBlankPage { at: last + 1, width: w, height: h });
                 }
             }
+            "page.blank_window" => {
+                self.blank_page.open = !self.blank_page.open;
+            }
             "page.insert" => self.insert_from_file_dialog(),
             "page.replace" => self.replace_pages_dialog(),
             "page.copy" => self.copy_pages(ctx, false),

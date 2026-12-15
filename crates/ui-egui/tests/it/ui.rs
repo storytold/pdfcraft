@@ -3166,3 +3166,56 @@ fn shift_drops_the_snap_marker_when_it_moves_the_point_off_the_target() {
     h.run_steps(1);
     assert!(marked(&h, "Path"), "the point stays on its target");
 }
+
+/// The Edit Toolbar drawer's rows keep their icons while scrolling: rows that scroll into
+/// view paint their icon in the row's icon column, not bare text.
+#[test]
+fn edit_toolbar_drawer_rows_keep_their_icons_when_scrolled() {
+    use egui::accesskit::Role;
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "drawer.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+    });
+    h.get_by_role_and_label(Role::Button, "Edit toolbar").click();
+    h.run_steps(6);
+    // The popover group and its title label share the name; the drawer is the larger rect.
+    let drawer = h
+        .query_all_by_label("Edit Toolbar")
+        .map(|node| node.rect())
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("the Edit Toolbar drawer stands");
+    let icon_column_ink = |h: &mut Harness<'static, PdfCraftApp>| -> usize {
+        let image = h.render().expect("drawer renders");
+        let (iw, ih) = (image.width() as f32, image.height() as f32);
+        let left = (drawer.left() * iw / 1400.0).round() as u32;
+        let right = left + (28.0 * iw / 1400.0).round() as u32;
+        let top = (drawer.top() * ih / 900.0).round() as u32;
+        let bottom = (drawer.bottom() * ih / 900.0).round() as u32;
+        let mut ink = 0;
+        for y in top..bottom.min(image.height()) {
+            for x in left..right.min(image.width()) {
+                let [r, g, b, _] = image.get_pixel(x, y).0;
+                if u16::from(r) + u16::from(g) + u16::from(b) > 300 {
+                    ink += 1;
+                }
+            }
+        }
+        ink
+    };
+    let before = icon_column_ink(&mut h);
+    assert!(before > 100, "the drawer's first rows show icons: {before} ink pixels in the icon column");
+    h.hover_at(drawer.center());
+    h.run_steps(1);
+    for _ in 0..40 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(4);
+    let after = icon_column_ink(&mut h);
+    assert!(after > 100, "rows scrolled into view show icons too: {before} before, {after} after");
+}

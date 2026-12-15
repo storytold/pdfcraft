@@ -1129,8 +1129,8 @@ milestone = "M3"
 status = "shipped"
 commands = ["view.full_screen", "view.full_screen_with_menu_bar"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/commands.rs::f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode", "crates/ui-egui/tests/it/commands.rs::platform_split_chords_fire_their_commands", "crates/ui-egui/tests/it/view.rs::full_screen_shows_one_fitted_page_and_clicks_turn_it", "crates/ui-egui/tests/it/view.rs::full_screen_survives_a_reload_and_keeps_a_new_documents_own_view", "crates/ui-egui/tests/it/view.rs::full_screen_every_key_and_click_goes_where_it_says", "crates/ui-egui/tests/it/view.rs::full_screen_hides_a_still_pointer"]
-notes = "Acrobat's Full Screen Mode (#1459): the page on black and nothing else, one page at a time fitted to the screen (one spread when two-page view was on, #1353), from the current page; a click, Space, Enter, \u2192 or Page Down go forward, a shift-click, a right-click (no context menu in full screen), Shift+Enter, Backspace, \u2190 or Page Up back, Home/End to the ends; Esc or \u2318L bring the display from before back at the page reached. Links still open on click. The pointer hides after three still seconds. Transitions and display times: view.full-screen-presentation. Missing: loop after the last page, and full-screen preferences such as the background colour Separately, F11 (View ▸ Full screen mode with menu bar; unbound on macOS, which has its own ⌃⌘F) fills the screen with the window and keeps its menu bar and panels (#7954); in full screen mode F11 leaves that mode, and leaving full screen mode gives back the window it was entered from."
+evidence = ["crates/ui-egui/tests/it/commands.rs::f11_toggles_clean_full_screen_with_floating_tools", "crates/ui-egui/tests/it/commands.rs::platform_split_chords_fire_their_commands", "crates/ui-egui/tests/it/view.rs::full_screen_shows_one_fitted_page_and_clicks_turn_it", "crates/ui-egui/tests/it/view.rs::full_screen_survives_a_reload_and_keeps_a_new_documents_own_view", "crates/ui-egui/tests/it/view.rs::full_screen_every_key_and_click_goes_where_it_says", "crates/ui-egui/tests/it/view.rs::full_screen_hides_a_still_pointer"]
+notes = "Acrobat's Full Screen Mode (#1459): the page on black and nothing else, one page at a time fitted to the screen (one spread when two-page view was on, #1353), from the current page; a click, Space, Enter, \u2192 or Page Down go forward, a shift-click, a right-click (no context menu in full screen), Shift+Enter, Backspace, \u2190 or Page Up back, Home/End to the ends; Esc or \u2318L bring the display from before back at the page reached. Links still open on click. The pointer hides after three still seconds. Transitions and display times: view.full-screen-presentation. Missing: loop after the last page, and full-screen preferences such as the background colour Separately, F11 (View ▸ Full screen (floating tools); unbound on macOS, which has its own ⌃⌘F) puts the page alone on the screen with one floating, movable and resizable tool holding the bars' quick tools and view controls, replacing the menu bar and panels (the with-menu-bar window of #7954); closing the tool keeps the clean page, Esc or F11 leaves, and ⌘L full screen has no floating tool."
 
 [[feature]]
 id = "view.full-screen-presentation"
@@ -2791,10 +2791,10 @@ area = "D"
 tier = "P0"
 milestone = "M4"
 status = "shipped"
-commands = ["page.insert_blank"]
+commands = ["page.insert_blank", "page.blank_window"]
 tools = ["page_insert_blank"]
-evidence = ["crates/organize/src/tests.rs::inserts_blank_page", "crates/ui-egui/tests/it/editing.rs::insert_blank_page_after_selection", "crates/engine/src/tests.rs::insert_blank_between_pages_keeps_both_neighbours"]
-notes = "Inserts a page with an empty /Resources at the chosen position; the tool takes the neighbouring page's size by default (Letter for an empty file) and accepts 1 to 14,400 points on a side. The cited tests check page order and the neighbours."
+evidence = ["crates/organize/src/tests.rs::inserts_blank_page", "crates/ui-egui/tests/it/editing.rs::insert_blank_page_after_selection", "crates/engine/src/tests.rs::insert_blank_between_pages_keeps_both_neighbours", "crates/ui-egui/tests/it/commands.rs::the_blank_page_window_inserts_a_drawn_blank_page_into_the_document"]
+notes = "Inserts a page with an empty /Resources at the chosen position; the tool takes the neighbouring page's size by default (Letter for an empty file) and accepts 1 to 14,400 points on a side. The cited tests check page order and the neighbours. The blank-page window (page.blank_window) floats a blank sheet over the document to draw on freehand; inserting it puts the blank page after the current one carrying the drawing as ink, in one undo step."
 
 [[feature]]
 id = "organize.insert-from-file"

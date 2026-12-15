@@ -258,13 +258,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.column_select", "Column select", EDIT, None, Document, "text-select"),
     c("edit.snapshot", "Take a snapshot", EDIT, None, Copying, "camera"),
     c("view.full_screen", "Full screen mode", VIEW, Some(Shortcut::cmd("L")), Document, "maximize"),
-    // The window fills the screen and keeps its menu bar and panels (#7954): F11, as in browsers
-    // and most desktop apps. macOS keeps its own ⌃⌘F and green button, so F11 stays unbound there.
+    // F11: the page alone fills the screen, with one floating tool holding the bars' controls
+    // (the `view.full_screen_with_menu_bar` id is kept so saved shortcuts and toolbars keep working).
+    // macOS keeps its own ⌃⌘F and green button, so F11 stays unbound there.
     CommandSpec {
         shortcut_on_mac: false,
         ..c(
             "view.full_screen_with_menu_bar",
-            "Full screen mode with menu bar",
+            "Full screen (floating tools)",
             VIEW,
             Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "F11" }),
             Nothing,
@@ -454,6 +455,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("page.rotate_ccw", "Rotate pages counterclockwise", PAGES, None, Assembly, "rotate_ccw"),
     c("page.delete", "Delete pages", PAGES, None, Assembly, "trash-2"),
     c("page.insert_blank", "Insert blank page", PAGES, None, Assembly, "new_file"),
+    // The floating blank-page window: draw on a blank sheet over the document, then insert it.
+    // Needs no document — the window opens and draws regardless; inserting waits for one.
+    c("page.blank_window", "Blank page window", PAGES, None, Nothing, "new_file"),
     c("page.rotate_dialog", "Rotate pages…", PAGES, None, Assembly, "rotate_cw"),
     c("page.duplicate_before", "Duplicate & insert before", PAGES, None, Assembly, "copy-plus"),
     c("page.duplicate", "Duplicate & insert after", PAGES, None, Assembly, "copy-plus"),

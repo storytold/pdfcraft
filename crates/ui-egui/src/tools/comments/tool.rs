@@ -12,7 +12,7 @@ use egui::Pos2;
 
 use super::bridge::{self, PageMap};
 use super::state::{Composer, ComposerKind, PageCx};
-use super::{CommentPrefs, CommentTool, CommentView, DocInfo, Edit, MAX_LINE_WIDTH, QuickTool};
+use super::{CommentPrefs, CommentTool, CommentView, DocInfo, Edit, QuickTool};
 use crate::canvas::page_parts::{Owner, PagePress};
 use crate::canvas::{PageGeometry, PageSession};
 
@@ -182,8 +182,13 @@ fn set_page(annotate: &mut AnnotateTool, page: usize, map: &PageMap<'_>, quick: 
 
 /// The eraser's radius, in screen points, from its thickness setting (#3747): three points per point of
 /// thickness, so the default 2 pt keeps the 12-point eraser. A setting that is not a number is the default.
+/// The thickness setting is shared with ink lines, whose slider runs to `MAX_LINE_WIDTH`; at that end the
+/// radius would reach 300 points — a swath wider than a page, whose preview stroke broke into spikes across
+/// the window. The eraser's own thickness therefore stops at 20 pt (a 60-point radius, a 120-point swath):
+/// still the widest sensible eraser, and the setting past it changes nothing.
 fn eraser_radius(width: f64) -> f32 {
-    (3.0 * if width.is_finite() { width.clamp(0.5, MAX_LINE_WIDTH) } else { 2.0 }) as f32
+    const MAX_ERASER_WIDTH: f64 = 20.0;
+    (3.0 * if width.is_finite() { width.clamp(0.5, MAX_ERASER_WIDTH) } else { 2.0 }) as f32
 }
 
 /// A preference colour as straight RGB bytes.
@@ -537,5 +542,22 @@ pub(crate) fn page_after_text(cx: &PageCx<'_>, tool: QuickTool, finished: bool, 
             })
         });
         session.pending_edit = session.selection_marks_edit(edits.collect(), head);
+    }
+}
+
+#[cfg(test)]
+mod eraser_radius_tests {
+    use super::eraser_radius;
+
+    /// The shared line-thickness slider runs far past what an eraser can be: the radius stops growing well
+    /// before the slider's end, instead of reaching a whole-page swath.
+    #[test]
+    fn the_eraser_radius_is_capped_below_the_line_thickness_maximum() {
+        let at_max = eraser_radius(100.0);
+        assert!(at_max < 300.0 * 0.5, "the uncapped radius at the slider's end would be 300 points, got {at_max}");
+        assert_eq!(at_max, eraser_radius(20.0), "past the eraser's own maximum the radius stops growing");
+        assert!(eraser_radius(10.0) < at_max, "the eraser still grows up to its maximum");
+        assert!(eraser_radius(2.0) < eraser_radius(10.0), "the default eraser is smaller than a thick one");
+        assert_eq!(eraser_radius(f64::NAN), eraser_radius(2.0), "a setting that is not a number is the default");
     }
 }

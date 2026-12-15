@@ -66,6 +66,10 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             .can_close(move |key: &StripTab| entries_ref.iter().any(|entry| &entry.key == key && entry.closable))
             .reorder(ReorderRule::new())
             .drag_badge(false)
+            // Dragging a tab away from every strip tears it off into its own window
+            // (handled in `handle_strip_output`); dropping it on the reading-end half of
+            // the page area still splits, through `SplitViews::takes_tabs`.
+            .tear_off()
             .can_drag(|key: &StripTab| matches!(key, StripTab::View(_)))
             .accepts(move |drag: &ListDrag<StripTab>, _, insert| {
                 if has_combine && insert >= item_count {
@@ -387,6 +391,25 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
         select_strip_tab(app, picked);
     }
 
+    // A tab dragged away from every strip tears off into its own window, opened where the
+    // drag let go: the pointer is in this window's points, the new window's place is on the
+    // desktop, so the window's own outer corner goes on first. On the web there are no
+    // secondary windows: the grabbed tab splits instead, as a drop on the page area does.
+    if let Some(torn) = output.torn_off {
+        for key in &torn.keys {
+            let StripTab::View(key) = key else { continue };
+            let Some(i) = app.tab_with_key(*key) else { continue };
+            #[cfg(target_arch = "wasm32")]
+            app.split_tab(ui.ctx(), i, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let outer = ui.ctx().input(|input| input.viewport().outer_rect.map(|rect| rect.min));
+                let at = outer.map(|min| min + torn.pointer.to_vec2());
+                app.detach_tab(i, at);
+            }
+        }
+    }
+
     for closed in output.closed {
         match closed {
             StripTab::View(key) => app.tab_action(ui.ctx(), Action::Close(key)),
@@ -534,6 +557,9 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             chosen = Some(Action::Reopen);
         }
         ui.separator();
+        if MenuItem::new(tl!("Open in new window").to_string()).enabled(cfg!(not(target_arch = "wasm32"))).show(ui).ran {
+            chosen = Some(Action::Detach(tab));
+        }
         if MenuItem::new(tl!("Split right").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: false });
         }
