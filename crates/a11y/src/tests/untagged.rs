@@ -130,6 +130,20 @@ fn marked_content_nothing_claims_is_left_and_disclosed() {
     assert!(text.contains("/Span <</MCID 5>> BDC") && nests(text), "{text}");
 }
 
+/// A form whose only tagged part is an image with its own `/StructParent` is left as it is, and
+/// the note says why: the census counts `/StructParent` as tagged content, not only an MCID.
+#[test]
+fn a_form_holding_a_struct_parent_image_beside_untagged_content_is_disclosed() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent 1 /Length 1 >>\nstream\n0\nendstream".to_string();
+    let mixed = form("/Im Do 5 5 5 5 re f", "/Resources << /XObject << /Im 10 0 R >> >>");
+    let mut doc = tagged(&[&format!("{CLAIMED} /Fm Do 0 0 10 10 re f")], "/Fm 9 0 R", &[mixed, image]);
+    let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+    assert_eq!(done.items, 1, "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("/StructParent") && n.message().contains("beside unmarked content")), "{done:?}");
+    let (_, text) = &contents(&doc)[0];
+    assert!(text.find("/Artifact BMC") > text.find("/Fm Do"), "{text}");
+}
+
 #[test]
 fn a_form_holding_tagged_and_untagged_content_is_left_and_disclosed() {
     let mixed = form("/P <</MCID 1>> BDC 0 0 5 5 re f EMC 5 5 5 5 re f", "");
@@ -137,7 +151,7 @@ fn a_form_holding_tagged_and_untagged_content_is_left_and_disclosed() {
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     // Only the page's own rectangle: the form is not enclosed.
     assert_eq!(done.items, 1, "{done:?}");
-    assert!(done.notes.iter().any(|n| n.message().contains("marked with an MCID beside unmarked content")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("marked with an MCID") && n.message().contains("beside unmarked content")), "{done:?}");
     let (_, text) = &contents(&doc)[0];
     assert!(text.find("/Artifact BMC") > text.find("/Fm Do"), "{text}");
 }
