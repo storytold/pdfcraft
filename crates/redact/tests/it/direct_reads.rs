@@ -27,13 +27,22 @@ const RESOLVED_IN_CHAIN: &str = "resolved in the same chain before it is matched
 /// match arm, which the line scan doesn't read.
 const RESOLVED_IN_ARM: &str = "resolved in the match arm: not a direct read, the line scan doesn't read the arms";
 
+/// The reference is what is wanted: the code follows it, hop by hop, to the stream it names (a
+/// stream is never written in place).
+const CHAIN_START: &str = "the reference starts the chain followed to the stream, which is never written in place";
+
+/// `held.or_else(|| d.get(key))`: a value given by reference was resolved into `held` just above,
+/// and the closure gives the value in place only when it isn't one.
+const RESOLVED_WHEN_REFERENCE: &str = "resolved just above when it is a reference; the closure gives it only when written in place";
+
 /// The direct reads redaction still has: (file under `src/`, function, key, why).
-const DIRECT_READS: [Allowed; 105] = [
+const DIRECT_READS: [Allowed; 108] = [
     ("elsewhere.rs", "attachments", "Subtype", STAGE_3),
     ("elsewhere.rs", "comments", "Subtype", STAGE_3),
     ("globals.rs", "several_components", "N", STAGE_3),
     ("globals.rs", "readable", "Filter", RESOLVED_ABOVE),
     ("globals.rs", "without_dictionary", "Filter", RESOLVED_ABOVE),
+    ("globals.rs", "entry_names", "JBIG2Globals", CHAIN_START),
     ("image.rs", "components", "N", REMOVES_IMAGE),
     ("image.rs", "decode_and_clear", "Filter", REMOVES_IMAGE),
     ("image.rs", "decode_and_clear", "Width", REMOVES_IMAGE),
@@ -91,6 +100,7 @@ const DIRECT_READS: [Allowed; 105] = [
     ("sanitize.rs", "remove_counted", "PageMode", STAGE_3),
     ("sanitize.rs", "remove_counted", "OCGs", RESOLVED_IN_CHAIN),
     ("sanitize.rs", "remove_counted", "Configs", RESOLVED_IN_CHAIN),
+    ("tags.rs", "by_mcid", "Properties", RESOLVED_WHEN_REFERENCE),
     ("tags.rs", "by_mcid", "MCID", STAGE_3),
     ("tags.rs", "mcid_of", "Type", STAGE_3),
     ("tags.rs", "mcid_of", "Pg", STAGE_3),
@@ -99,6 +109,7 @@ const DIRECT_READS: [Allowed; 105] = [
     ("tags.rs", "clean_within", "StmOwn", STAGE_3),
     ("tags.rs", "inherited_page", "P", STAGE_3),
     ("tags.rs", "inherited_page", "Pg", STAGE_3),
+    ("tags.rs", "clear_ancestors", "P", STAGE_3),
     ("tags.rs", "refers_to", "Type", STAGE_3),
     ("tags.rs", "refers_to", "Obj", STAGE_3),
     ("type3.rs", "type3_code_to_glyph", "BaseEncoding", STAGE_3),

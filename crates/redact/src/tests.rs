@@ -7347,6 +7347,65 @@ fn a_listed_group_whose_type_is_past_the_reference_limit_is_evaluated_by_identit
     assert_eq!(shown, [true, false], "the block stays while its group is on and goes while it is off");
 }
 
+/// A membership dictionary's `/VE` is a reference to an expression array that `/OCProperties
+/// /OCGs` also lists. The renderer resolves the `/VE` value and evaluates the array, so the block
+/// hides while the group the array names is off: the listed object is no group to read by identity
+/// there. The off group stays in the configuration while kept content still names it.
+#[test]
+fn a_visibility_expression_that_is_a_listed_reference_is_evaluated_not_taken_as_a_group() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    // 7 is the group, off; 8 is the expression `[/And 7 0 R]`, listed too; 9's `/VE` is 8 0 R.
+    // With `kept`, a second block shows while 7 is off and so still names it after the cleanup.
+    for kept in [false, true] {
+        let content: &[u8] = if kept {
+            b"/OC /M BDC BT /F1 10 Tf 10 100 Td (SECRET) Tj ET EMC /OC /N BDC BT /F1 10 Tf 10 200 Td (SHOWN) Tj ET EMC"
+        } else {
+            b"/OC /M BDC BT /F1 10 Tf 10 100 Td (SECRET) Tj ET EMC"
+        };
+        let mut doc = one_page(
+            content,
+            "/Properties << /M 9 0 R /N 10 0 R >>",
+            vec![
+                b"<< /Type /OCG /Name (Off) >>".to_vec(),
+                b"[/And 7 0 R]".to_vec(),
+                b"<< /Type /OCMD /VE 8 0 R >>".to_vec(),
+                b"<< /Type /OCMD /VE [/Not 7 0 R] >>".to_vec(),
+            ],
+        );
+        let (group, expression) = (ObjRef::new(7, 0), ObjRef::new(8, 0));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |d| {
+            d.set(
+                b"OCProperties".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(group), Object::Ref(expression)])),
+                    (b"D".to_vec(), Object::Dict(Dict::from_iter([(b"OFF".to_vec(), Object::Array(vec![Object::Ref(group)]))]))),
+                ])),
+            );
+        })
+        .unwrap();
+        remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+        let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let lines = pdfcraft_edit::text_lines(&saved, 0).unwrap();
+        assert!(!lines.iter().any(|line| line.text.contains("SECRET")), "the block the renderer hides is removed (kept: {kept})");
+        // Is the group still listed, and still off, in the default configuration?
+        let root = doc.root().unwrap();
+        let catalog = doc.get(root);
+        let oc = catalog.as_dict().and_then(|d| d.get(b"OCProperties")).map(|o| doc.resolve(o));
+        let oc = oc.as_deref().and_then(Object::as_dict);
+        let names = |o: Option<&Object>| {
+            o.map(|o| doc.resolve(o)).as_deref().and_then(Object::as_array).is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(group)))
+        };
+        let listed = names(oc.and_then(|d| d.get(b"OCGs")));
+        let default = oc.and_then(|d| d.get(b"D")).map(|o| doc.resolve(o));
+        let off = names(default.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"OFF")));
+        if kept {
+            assert!(lines.iter().any(|line| line.text.contains("SHOWN")), "the block that shows stays");
+            assert!(listed && off, "a group kept content names stays listed and off (listed: {listed}, off: {off})");
+        }
+    }
+}
+
 /// An invisible OCR-style text layer drawn in a Type3 font (what the OCR output writes for
 /// characters beyond WinAnsi) is redacted like any other text: its glyphs are hit-tested by
 /// their real advances, removed, and the verifier passes.

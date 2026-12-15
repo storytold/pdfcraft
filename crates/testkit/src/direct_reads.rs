@@ -9,12 +9,20 @@
 //!
 //! This is a text scan, a tripwire for reviewers and not a proof. These pass it:
 //!
-//! - an alias, a macro, or a read split over statements;
+//! - an alias, a macro of the crate's own, or a read split over statements;
 //! - a key that isn't a literal: a resource looked up by its name (`xobjects.get(&name)`);
 //! - one step through a reference with `Document::get`, then a type check:
 //!   `let Object::Stream(s) = &*doc.get(r)` reads one reference where the renderer follows a chain.
 //!   This is the shape of #7791's own reproduction (`interp.rs` `xobject`, and `prune.rs`,
-//!   `type3.rs` the same way).
+//!   `type3.rs` the same way);
+//! - a method given a type (`.and_then::<&Dict, _>(Object::as_dict)`): the chain is read no
+//!   further than `::<`;
+//! - a closure over several lines, as rustfmt lays out a block or a `match` body
+//!   (`.and_then(|s| {` with `s.as_name()` on the next line);
+//! - matched forms other than `Some(Object::…) = d.get(..)`, `matches!(d.get(..), Some(Object::…))`
+//!   and `match d.get(..) {`: `Some(&Object::…) = d.get(..)`, `match d.get(..).cloned() {`, a
+//!   tuple `match (d.get(..), …)`, `matches!(d.get(..).cloned(), …)` and
+//!   `== Some(&Object::…)`.
 //!
 //! An exception names a (file, function, key), not a line, so a new read of a listed key in a
 //! listed function passes too.
@@ -152,20 +160,28 @@ fn indent(line: &str) -> usize {
 fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     let mut kept: Vec<(usize, Option<String>, String)> = Vec::new();
     let mut function: Option<String> = None;
-    let mut lines = source.lines().enumerate().map(|(n, line)| (n + 1, line));
+    let mut lines = source.lines().enumerate().map(|(n, line)| (n + 1, line)).peekable();
     while let Some((n, line)) = lines.next() {
         let trimmed = line.trim();
         if trimmed == "#[cfg(test)]" {
-            // The test item, and only it: up to a `;` before any brace opens, or to the line that
-            // closes every brace it opened.
+            // The test item, and only it: up to a `;` or `,` (a statement, a field, a variant, an
+            // arm) before any brace opens, or to the line that closes every brace it opened. A `}`
+            // that would close more than the item opened belongs to the code around it, and is
+            // left to it.
             let mut braces = Braces::default();
-            for (_, l) in lines.by_ref() {
+            while let Some(&(_, l)) = lines.peek() {
                 let l = l.trim();
+                let mut next = braces.clone();
+                next.count(l);
+                if next.closes_outside {
+                    break;
+                }
+                lines.next();
                 if !braces.opened && l.starts_with("#[") {
                     continue;
                 }
-                braces.count(l);
-                if braces.closed() || (!braces.opened && braces.string.is_none() && l.ends_with(';')) {
+                braces = next;
+                if braces.closed() || (!braces.opened && braces.at_rest() && (l.ends_with(';') || l.ends_with(','))) {
                     break;
                 }
             }
@@ -189,21 +205,35 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     kept
 }
 
-/// The braces an item opens and closes, read line by line: strings, character literals and line
+/// The braces an item opens and closes, read line by line: strings, character literals and
 /// comments left out.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Braces {
     depth: usize,
     /// Whether a brace has opened.
     opened: bool,
+    /// Parentheses and brackets open, for a `;` or `,` that ends the item only outside them.
+    nested: usize,
     /// In a string: whether it is raw, and how many `#` close it.
     string: Option<(bool, usize)>,
+    /// How many block comments are open (they nest).
+    comment: usize,
+    /// Whether a `}` closed more than the item opened.
+    closes_outside: bool,
 }
 
 impl Braces {
     fn count(&mut self, line: &str) {
         let mut chars = line.chars().peekable();
         while let Some(c) = chars.next() {
+            if self.comment > 0 {
+                match c {
+                    '*' if chars.next_if_eq(&'/').is_some() => self.comment -= 1,
+                    '/' if chars.next_if_eq(&'*').is_some() => self.comment += 1,
+                    _ => {}
+                }
+                continue;
+            }
             if let Some((raw, hashes)) = self.string {
                 match c {
                     '\\' if !raw => {
@@ -249,11 +279,15 @@ impl Braces {
                     }
                 }
                 '/' if chars.peek() == Some(&'/') => break,
+                '/' if chars.next_if_eq(&'*').is_some() => self.comment += 1,
                 '{' => {
                     self.depth += 1;
                     self.opened = true;
                 }
-                '}' => self.depth = self.depth.saturating_sub(1),
+                '}' if self.depth == 0 => self.closes_outside = true,
+                '}' => self.depth -= 1,
+                '(' | '[' => self.nested += 1,
+                ')' | ']' => self.nested = self.nested.saturating_sub(1),
                 _ => {}
             }
         }
@@ -261,7 +295,12 @@ impl Braces {
 
     /// Whether every brace opened has closed.
     fn closed(&self) -> bool {
-        self.opened && self.depth == 0 && self.string.is_none()
+        self.opened && self.depth == 0 && self.at_rest()
+    }
+
+    /// Outside any string, comment, parenthesis or bracket.
+    fn at_rest(&self) -> bool {
+        self.string.is_none() && self.comment == 0 && self.nested == 0
     }
 }
 
@@ -321,6 +360,17 @@ fn read_in_chain(after: &str) -> Option<&'static str> {
     }
 }
 
+/// What follows a closure whose whole body is this read, `(|d| d.get(b"P"))`: the chain the value
+/// returns into, which reads it as the read's own chain would
+/// (`.and_then(|d| d.get(b"P")).and_then(Object::as_ref)`).
+fn past_closure<'t>(before: &str, after: &'t str) -> Option<&'t str> {
+    let rest = after.strip_prefix(')')?;
+    let receiver = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let parameters = receiver.strip_suffix(' ')?.strip_suffix('|')?;
+    let open = parameters.rfind('|')?;
+    parameters[..open].ends_with('(').then_some(rest)
+}
+
 /// The direct reads on one line of code, as (key, form).
 fn reads_in(text: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
@@ -337,7 +387,7 @@ fn reads_in(text: &str) -> Vec<(String, String)> {
         let rest = &text[at + 7..];
         let Some((key, after)) = rest.split_once("\")") else { continue };
         let before = &text[..at];
-        let read = read_in_chain(after).map(|r| format!("get … {r}"));
+        let read = read_in_chain(past_closure(before, after).unwrap_or(after)).map(|r| format!("get … {r}"));
         let after = after.strip_prefix('?').unwrap_or(after);
         let matched = (before.rfind("Some(Object::").is_some_and(|v| before[v..].contains(" = ")))
             || (after.starts_with(", Some(Object::") && before.contains("matches!("))
@@ -534,5 +584,84 @@ fn fourth(d: &Dict) {
 "#,
         );
         assert_eq!(found, ["First", "Second", "Third", "Fourth"]);
+    }
+
+    #[test]
+    fn a_test_field_variant_or_arm_leaves_out_only_itself() {
+        // Items that end in `,` or at the `}` around them, and a block comment with a brace, each
+        // before production code that reads in place.
+        let found = keys(
+            r#"
+struct S {
+    #[cfg(test)]
+    count: u32,
+    other: u32,
+}
+
+impl S {
+    fn first(d: &Dict) {
+        let a = d.name(b"First");
+    }
+}
+
+enum E {
+    #[cfg(test)]
+    Probe,
+    Real,
+}
+
+fn second(d: &Dict) {
+    let a = d.name(b"Second");
+}
+
+fn third(d: &Dict, v: u8) {
+    match v {
+        #[cfg(test)]
+        0 => d.name(b"InTest"),
+        _ => d.name(b"Third"),
+    }
+}
+
+struct T {
+    #[cfg(test)]
+    last: u32
+}
+
+fn fourth(d: &Dict) {
+    let a = d.name(b"Fourth");
+}
+
+#[cfg(test)]
+fn commented() {
+    /* { */
+}
+
+fn fifth(d: &Dict) {
+    let a = d.name(b"Fifth");
+}
+
+#[cfg(test)]
+fn helper() { /* { /* nested */ */ }
+
+fn sixth(d: &Dict) {
+    let a = d.name(b"Sixth");
+}
+"#,
+        );
+        assert_eq!(found, ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"]);
+    }
+
+    #[test]
+    fn a_read_returned_from_a_closure_is_read_with_the_chain_after_it() {
+        let found = keys(
+            r#"
+fn f(doc: &Document, r: ObjRef) {
+    let a = doc.get(r).as_dict().and_then(|d| d.get(b"P")).and_then(Object::as_ref);
+    let b = doc.get(r).as_dict().and_then(|d| d.get(b"Pg")).map(|v| doc.resolve(v));
+}
+"#,
+        );
+        assert!(found.iter().any(|k| k == "P"), "a closure's read, read in place after it, is found: {found:?}");
+        assert!(!found.iter().any(|k| k == "Pg"), "a closure's read resolved after it is no direct read: {found:?}");
     }
 }

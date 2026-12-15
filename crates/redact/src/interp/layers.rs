@@ -98,7 +98,10 @@ impl<'a> Scope<'a> {
         *budget -= 1;
         let reference = expression.as_ref();
         // A listed group is that group, as the renderer reads it, whatever its `/Type` reads as.
-        if let Some(r) = reference
+        // Only an operand is: the renderer resolves the `/VE` value itself (depth 0) and evaluates
+        // what it names, even when `/OCGs` lists that object too.
+        if depth > 0
+            && let Some(r) = reference
             && self.listed_layers.contains(&r)
         {
             if self.hidden_layers.contains(&r) {
@@ -157,8 +160,11 @@ impl<'a> Scope<'a> {
         let reference = expression.as_ref();
         // A listed group is evaluated by its identity, as the renderer evaluates it: its `/Type` is
         // not read, so one the reader can't reach (a cycle, a chain past the limit) doesn't make an
-        // expression the renderer shows unreadable, and its block removed.
-        if let Some(r) = reference
+        // expression the renderer shows unreadable, and its block removed. Only an operand is
+        // judged so: the renderer resolves the `/VE` value itself (depth 0) and evaluates what it
+        // names, so `/VE 12 0 R` with 12 a listed `[/And 5 0 R]` is that array, not a group.
+        if depth > 0
+            && let Some(r) = reference
             && self.listed_layers.contains(&r)
         {
             return Some(!self.hidden_layers.contains(&r));
@@ -219,8 +225,9 @@ impl<'a> Scope<'a> {
             if self.hidden_layers.contains(&r) {
                 return true;
             }
-            // A listed group that is on, as `visibility_expression` reads it.
-            if self.listed_layers.contains(&r) {
+            // A listed operand that is on, as `visibility_expression` reads it (not the `/VE`
+            // value itself, which is resolved).
+            if depth > 0 && self.listed_layers.contains(&r) {
                 return false;
             }
             if matches!(*doc.get(r), Object::Ref(_)) {
