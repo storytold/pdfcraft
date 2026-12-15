@@ -2079,3 +2079,35 @@ fn shift_on_another_page_does_not_constrain_to_the_first_pages_points() {
     let first = *m.points.first().expect("a point on page 2");
     assert!((first[0] - 50.0).abs() < 1e-6 && (first[1] - 150.0).abs() < 1e-6, "on the endpoint, not held to page 1's point: {first:?}");
 }
+
+/// Shift can turn a snapped point off its target; the marker then no longer names it.
+#[test]
+fn shift_drops_the_snap_marker_when_it_moves_the_point_off_the_target() {
+    let mut h = harness(|app| {
+        app.open_bytes("plan.pdf", None, one_line_pdf()).unwrap();
+        app.set_option("zoom", "100").unwrap();
+        app.set_option("quick", "measure-distance").unwrap();
+    });
+    h.run_steps(4);
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0);
+    let marked = |h: &Harness<'static, PdfCraftApp>, name: &str| painted_text(h).iter().any(|(text, _, _)| text == name);
+    let first = at(60.0, 250.0);
+    h.hover_at(first);
+    h.run_steps(1);
+    h.drag_at(first); // press
+    h.drop_at(first); // release
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].measure.points.len(), 1);
+    h.hover_at(at(150.0, 150.0));
+    h.run_steps(2);
+    assert!(marked(&h, "Endpoint"), "snapped to the line's end");
+    // The nearest 45-degree ray from the first point misses that end.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.run_steps(2);
+    assert!(!marked(&h, "Endpoint"), "the point is off the end, so it isn't named");
+    // Straight below the first point, on the line: Shift leaves the point there, still named.
+    h.hover_at(at(60.0, 150.0));
+    h.run_steps(2);
+    assert!(marked(&h, "Path"), "the point stays on its target");
+}

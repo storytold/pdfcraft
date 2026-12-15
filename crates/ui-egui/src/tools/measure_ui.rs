@@ -269,7 +269,12 @@ pub(crate) fn page_input(
             && state.page == Some(page)
             && let Some(last) = state.points.last()
         {
-            point = measure::snap::constrain(*last, point);
+            let held = measure::snap::constrain(*last, point);
+            // Turned off what it snapped to, the point is no longer that target: don't name it.
+            if measure::distance(held, point) > 1e-6 {
+                snap = None;
+            }
+            point = held;
         }
         hover = Some(point);
         if clicks.single {
