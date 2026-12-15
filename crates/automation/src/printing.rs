@@ -474,7 +474,7 @@ impl Automation {
         // Text the fonts can't draw, a size or margins out of range, numbers past the largest,
         // no room to shrink into: refused before Will Print can change the document.
         if let Some(running) = running.as_ref().filter(|_| allows) {
-            self.session.check_header_footer(id, &settings.pages, running).map_err(failed)?;
+            self.session.check_header_footer(id, &settings.pages, running, settings.content).map_err(failed)?;
         }
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.

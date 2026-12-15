@@ -303,7 +303,7 @@ impl Session {
     /// Why [`Session::print_pdf_with`] would refuse to print `running` on `pages` (0-based):
     /// the header and footer drawn on a throwaway copy, so a caller can refuse before anything
     /// that changes the document (the Will Print actions) runs.
-    pub fn check_header_footer(&self, id: DocId, pages: &[usize], running: &crate::HeaderFooter) -> Result<(), EditError> {
+    pub fn check_header_footer(&self, id: DocId, pages: &[usize], running: &crate::HeaderFooter, content: print::Content) -> Result<(), EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let mut cos = match doc.editor.as_ref() {
             Some(e) => e.cos.clone(),
@@ -311,6 +311,10 @@ impl Session {
                 pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Write(e.to_string()))?
             }
         };
+        // As the print stamps them: on the fields alone when only the fields print.
+        if content == print::Content::FormFieldsOnly {
+            pdfcraft_print::keep_printed(&mut cos, content);
+        }
         let mut pages = pages.to_vec();
         pages.sort_unstable();
         pages.dedup();

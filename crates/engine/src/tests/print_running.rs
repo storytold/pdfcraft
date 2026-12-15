@@ -55,3 +55,18 @@ fn a_footer_prints_with_form_fields_only_and_printer_marks() {
     assert!(count([0, 255, 0]) > 5000, "the field prints");
     assert_eq!(count([0, 0, 255]), 0, "no page content");
 }
+
+/// The check before printing stamps the footer as the print does: with form fields only, on the
+/// fields alone, so page content too deeply marked to stamp over does not refuse that print.
+#[test]
+fn the_footer_check_follows_form_fields_only() {
+    let old = "0 0 1 rg 0 300 100 100 re f";
+    let deep = format!("{}{}", "/Span BMC\n".repeat(10_001), "EMC\n".repeat(10_001));
+    let pdf = String::from_utf8(print_content_pdf()).unwrap();
+    let pdf = pdf.replacen(&format!("/Length {} >> stream\n{old}", old.len()), &format!("/Length {} >> stream\n{deep}", deep.len()), 1);
+    let mut s = Session::new();
+    let id = s.open("deep.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let running = footer("Proof copy");
+    assert!(s.check_header_footer(id, &[0], &running, print::Content::Document).is_err(), "the page content is refused");
+    assert!(s.check_header_footer(id, &[0], &running, print::Content::FormFieldsOnly).is_ok(), "the fields alone are not");
+}
