@@ -86,7 +86,8 @@ impl Session {
             if !typed.is_empty() && doc.info.xfa.is_some() {
                 let mut datasets = None;
                 if let Err(e) = xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets) {
-                    eprintln!("syncing the XFA datasets after saving failed: {e}");
+                    // `eprintln!` panics on a broken stderr pipe, which would leave the document half rebased.
+                    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("syncing the XFA datasets after saving failed: {e}\n"));
                 }
             }
             editor.saved = bytes;
