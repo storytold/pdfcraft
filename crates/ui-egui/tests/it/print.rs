@@ -1986,3 +1986,39 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+fn texts_of(bytes: Arc<Vec<u8>>) -> Vec<String> {
+    let mut r = pdfcraft_render::PageRenderer::new(bytes, Default::default());
+    (0..r.page_count())
+        .map(|p| {
+            let ask = pdfcraft_render::RenderRequest { page: p, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
+            r.render(ask).text.map(|t| t.plain_text()).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The header and footer typed in the Print dialog are on the printed copy, with each page's
+/// number, and never on the document; they start empty when the dialog opens again.
+#[test]
+fn header_and_footer_print_on_the_copy_only() {
+    let mut h = harness_saving(None, 2);
+    h.open();
+    h.settle();
+    h.set("running_header", json!("Copy for review"));
+    h.set("running_footer", json!("Sheet <<1>> of <<n>>"));
+    h.pick(None);
+    h.ok();
+    assert!(!h.is_open());
+    let printed = texts_of(h.saved(0)).concat();
+    assert!(printed.contains("Copy for review") && printed.contains("Sheet 1 of 1"), "the lines are on the print: {printed}");
+    let id = h.state().views[0].id;
+    let document = texts_of(h.state().session.get(id).unwrap().bytes.clone()).concat();
+    assert!(!document.contains("Copy for review") && !document.contains("Sheet"), "the document is unchanged: {document}");
+
+    h.open();
+    h.settle();
+    assert!(h.state().print_draft.running_footer.is_empty(), "a reopened dialog starts without a footer");
+    h.set("running_footer", json!("x"));
+    h.set("as_image", json!(true));
+    assert!(h.has_note("note.running_refused"), "a footer can't print as a picture, and the dialog says so");
+}

@@ -112,6 +112,9 @@ impl PdfCraftApp {
             which,
             area: None,
             custom_new: None,
+            running_header: fresh.running_header,
+            running_footer: fresh.running_footer,
+            running_align: fresh.running_align,
             ..keep
         };
         if changed {
@@ -286,7 +289,7 @@ impl PdfCraftApp {
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok();
+        let settings_valid = settings_result.is_ok() && super::running::refusal(&self.print_draft).is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);

@@ -16,6 +16,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+mod running;
 mod setups;
 mod sheet;
 
@@ -550,7 +551,12 @@ impl PdfCraftApp {
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
-        let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        // The header and footer go on the print copy only (`print_pdf_with`), never on the document.
+        if let Some(why) = running::refusal(&self.print_draft) {
+            return Err(why);
+        }
+        let running = running::running(&self.print_draft);
+        let bytes = self.session.print_pdf_with(id, &settings, None, running.as_ref()).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]

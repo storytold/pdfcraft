@@ -1,0 +1,92 @@
+//! The Print dialog's Header & Footer section: a line of text at the top and at the bottom of
+//! each printed page, drawn on the print copy only (`Session::print_pdf_with`), never on the
+//! document. The lines are this print's: they start empty each time the dialog opens.
+
+use craft::print::ui::PrintSection;
+use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
+use pdfcraft_engine::HeaderFooter;
+
+use super::body::{lbl, note, row_label};
+use super::draft::PrintDraft;
+
+const HEADER: &str = "running_header";
+const FOOTER: &str = "running_footer";
+const ALIGN: &str = "running_align";
+const ALIGNS: [&str; 3] = ["left", "center", "right"];
+
+/// The section, folded while both lines are empty.
+pub(super) fn section(d: &PrintDraft) -> PrintSection {
+    let align = vec![(ALIGNS[0].to_owned(), lbl(tl!("Left"))), (ALIGNS[1].to_owned(), lbl(tl!("Center"))), (ALIGNS[2].to_owned(), lbl(tl!("Right")))];
+    let current = ALIGNS.get(d.running_align).copied().unwrap_or(ALIGNS[1]);
+    let mut params = vec![
+        Param::new(HEADER, row_label(tl!("Header:")), ParamKind::text(d.running_header.clone())),
+        Param::new(FOOTER, row_label(tl!("Footer:")), ParamKind::text(d.running_footer.clone())),
+        Param::new(ALIGN, row_label(tl!("Align:")), ParamKind::choice(align, Some(current.to_owned()))),
+        note(
+            "note.running",
+            tl!(
+                "Printed on this copy only; the document is not changed and the preview does not show it. <<1>> prints each page's number and <<n>> the page count."
+            ),
+        ),
+    ];
+    if let Some(why) = refusal(d) {
+        params.push(note("note.running_refused", why));
+    }
+    let any = !d.running_header.trim().is_empty() || !d.running_footer.trim().is_empty();
+    PrintSection::new(lbl(tl!("Header & Footer")), params).folded(any)
+}
+
+/// Why the lines can't print with this draft, when they can't: Print stays off meanwhile.
+pub(super) fn refusal(d: &PrintDraft) -> Option<String> {
+    let running = running(d)?;
+    if let Some(c) = running.first_undrawable() {
+        return Some(crate::content_ui::undrawable_message(c).to_string());
+    }
+    (d.as_image || d.black_only).then(|| {
+        tl!("A header or footer can't print with Print as image or Print colours as black. Turn those off, or clear the header and footer.")
+            .to_string()
+    })
+}
+
+/// The header and footer to print, `None` while both lines are empty.
+pub(super) fn running(d: &PrintDraft) -> Option<HeaderFooter> {
+    if d.running_header.trim().is_empty() && d.running_footer.trim().is_empty() {
+        return None;
+    }
+    let slot = d.running_align.min(2);
+    let mut hf = HeaderFooter::default();
+    if let Some(t) = hf.text.get_mut(slot) {
+        t.clone_from(&d.running_header);
+    }
+    if let Some(t) = hf.text.get_mut(3 + slot) {
+        t.clone_from(&d.running_footer);
+    }
+    Some(hf)
+}
+
+/// The draft's lines, for `fields_from_draft`.
+pub(super) fn fields(d: &PrintDraft, f: &mut DialogFields) {
+    f.set(HEADER, d.running_header.clone());
+    f.set(FOOTER, d.running_footer.clone());
+    f.set(ALIGN, ALIGNS.get(d.running_align).copied().unwrap_or(ALIGNS[1]));
+}
+
+/// The edited lines onto the draft.
+pub(super) fn apply(d: &mut PrintDraft, f: &DialogFields, edited: &[String]) {
+    let on = |key: &str| edited.iter().any(|e| e == key);
+    if on(HEADER)
+        && let Some(t) = f.text(HEADER)
+    {
+        d.running_header = t.to_owned();
+    }
+    if on(FOOTER)
+        && let Some(t) = f.text(FOOTER)
+    {
+        d.running_footer = t.to_owned();
+    }
+    if on(ALIGN)
+        && let Some(i) = f.text(ALIGN).and_then(|t| ALIGNS.iter().position(|a| *a == t))
+    {
+        d.running_align = i;
+    }
+}

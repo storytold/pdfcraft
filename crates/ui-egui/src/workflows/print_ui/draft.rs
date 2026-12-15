@@ -90,6 +90,11 @@ pub struct PrintDraft {
     /// The sheet shown in the preview (0-based).
     pub sheet: usize,
     pub current_page: usize,
+    /// The header and footer printed on this print's copy; empty each time the dialog opens.
+    pub running_header: String,
+    pub running_footer: String,
+    /// Where both lines sit: 0 left, 1 centre, 2 right.
+    pub running_align: usize,
     /// The printer driver's own options and the printer they were read for (Properties…, CUPS).
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
@@ -162,6 +167,9 @@ impl Default for PrintDraft {
             papers: default_papers(),
             sheet: 0,
             current_page: 0,
+            running_header: String::new(),
+            running_footer: String::new(),
+            running_align: 1,
             driver_options: None,
             driver_choices: Default::default(),
             show_driver_options: false,
