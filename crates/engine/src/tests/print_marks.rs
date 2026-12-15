@@ -85,3 +85,24 @@ fn printer_marks_print_with_form_fields_only() {
     let (with, without) = (inked(s.print_pdf_marked(id, &settings, Some(&marks)).unwrap()), inked(plain));
     assert!(with > without + 100, "trim and bleed marks print: {with} inked pixels, {without} without marks");
 }
+
+/// Print as Image keeps every page its own size when one page is too large to render at the
+/// asked resolution: all render at the lower one, so the small page does not print enlarged.
+#[test]
+fn print_as_image_keeps_page_sizes_when_one_page_lowers_the_resolution() {
+    let pdf = "%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >> endobj\n\
+        4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 8000 100] >> endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    let mut s = Session::new();
+    let id = s.open("sizes.pdf", None, Arc::new(pdf.as_bytes().to_vec()), None).unwrap();
+    let raster = print::Raster { dpi: 300.0, grayscale: false, black_only: false, colour: None };
+    let bytes = crate::print_raster::rasterize(s.get(id).unwrap(), &[0, 1], &raster, print::Content::Document).unwrap();
+    let cos = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    let sizes: Vec<(f64, f64)> = pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect();
+    for (got, want) in sizes.iter().zip([(200.0, 300.0), (8000.0, 100.0)]) {
+        assert!((got.0 - want.0).abs() < 2.0 && (got.1 - want.1).abs() < 2.0, "printed {sizes:?}, pages are {want:?}");
+    }
+}
