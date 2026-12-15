@@ -8,6 +8,19 @@ use craft::ui::canvas_controls::TaskBar;
 
 use super::{DocView, Rect, ViewAction};
 
+fn escape_id() -> egui::Id {
+    egui::Id::unique("pdfcraft-escape-in-frame")
+}
+
+/// Records whether the frame's raw input holds an Escape press, before the runtime and the find bar's field take it.
+pub(crate) fn note_escape(ctx: &egui::Context, pressed: bool) {
+    ctx.data_mut(|d| d.insert_temp(escape_id(), pressed));
+}
+
+fn escape_in_frame(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(escape_id())).unwrap_or(false)
+}
+
 /// The find bar (⌘F): query, matches across the document, current match.
 #[derive(Default)]
 pub struct Find {
@@ -188,6 +201,11 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
         find.bar_rect = None;
         return;
     }
+    // The query field clears itself on the first Escape and only passes the next one on. Esc
+    // takes the reader back to reading in one press, as in 0.22.0 (#9254), so an Escape that
+    // emptied a typed query closes the bar in the same pass.
+    let had_query = !find.query.is_empty();
+    let escape = escape_in_frame(ui.ctx());
     // One id per pane, so two panes' bars do not share a field id (and so the focus).
     let shown = ui
         .push_id(("find-bar", key), |ui| {
@@ -204,7 +222,8 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     find.bar_rect = Some(shown.response.rect);
     find.bar_pass = ui.ctx().cumulative_pass_nr();
     let Some(out) = shown.inner else { return };
-    if out.closed {
+    let cleared_by_escape = escape && had_query && view.find.as_ref().is_some_and(|f| f.query.is_empty());
+    if out.closed || cleared_by_escape {
         view.find = None;
         return;
     }

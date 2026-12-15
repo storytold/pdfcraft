@@ -2483,6 +2483,22 @@ fn full_screen_esc_closes_the_find_bar_before_leaving() {
     assert!(!h.state().full_screen(), "the next Esc leaves full screen");
 }
 
+/// One Esc closes the find bar while its field still holds a typed search, as in 0.22.0 (#9254):
+/// the field does not take the first Esc to clear itself first.
+#[test]
+fn one_esc_closes_the_find_bar_with_a_typed_search_in_the_field() {
+    let mut h = harness(&[]);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    let typed = h.state().views[0].find.as_ref().map(|f| f.query.clone());
+    assert_eq!(typed.as_deref(), Some("hello"), "the search term went into the focused field");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none(), "a single Esc closes the find bar");
+}
+
 /// A search open in the Search panel, as the panel shows it.
 fn search_in_the_panel(options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
     let mut h = harness(options);
