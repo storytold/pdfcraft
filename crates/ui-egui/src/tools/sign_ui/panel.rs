@@ -105,7 +105,7 @@ enum SigRow {
 }
 
 /// One line under an open head.
-enum Child {
+pub(super) enum Child {
     /// The unsigned field's "Sign this field…" button.
     Sign,
     /// Says an unsigned field is read-only, in place of the button.
@@ -125,7 +125,7 @@ enum Child {
 }
 
 /// The lines under the head of `s`, in the order they show.
-fn children(s: &SignatureInfo) -> Vec<Child> {
+pub(super) fn children(s: &SignatureInfo) -> Vec<Child> {
     if !s.signed {
         // The writer refuses a read-only field, so the panel does not offer to sign it, and says
         // why instead of showing an empty expansion.
@@ -143,7 +143,8 @@ fn children(s: &SignatureInfo) -> Vec<Child> {
         lines.push(Child::Pair("Location", l.clone()));
     }
     if let Some(d) = &s.date {
-        lines.push(Child::Pair("Signing time", sign::pdf::display_date(d)));
+        // A date that is not a real one is not shown as if it were: the time is unknown.
+        lines.push(Child::Pair("Signing time", sign::pdf::display_date_checked(d).unwrap_or_else(|| tl!("Unknown").to_string())));
     }
     if let Some(a) = &s.algorithm {
         lines.push(Child::Pair("Algorithm", a.clone()));

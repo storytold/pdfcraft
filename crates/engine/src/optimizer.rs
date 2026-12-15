@@ -66,6 +66,10 @@ pub struct OptimizeJob {
     unembed_fonts: bool,
     /// The document's permissions allow changes, which unembedding fonts is.
     may_modify: bool,
+    /// The pages shown, and the password the document was opened with: the copy must show them
+    /// all, or a page was lost on the way.
+    shown: usize,
+    password: Option<String>,
 }
 
 impl Session {
@@ -92,6 +96,8 @@ impl Session {
             },
             unembed_fonts: false,
             may_modify: doc.allows_modification(),
+            shown: doc.info.pages.len(),
+            password: doc.password.clone(),
         })
     }
 }
@@ -115,7 +121,7 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts, unembed_fonts, may_modify } = self;
+        let OptimizeJob { mut cos, settings, discard, opts, unembed_fonts, may_modify, shown, password } = self;
         if unembed_fonts && !may_modify {
             return Err(EditError::NotPermitted("changes to the document"));
         }
@@ -165,8 +171,20 @@ impl OptimizeJob {
         let all: Vec<pdfcraft_cos::ObjRef> = cos.object_numbers().into_iter().map(|n| pdfcraft_cos::ObjRef::new(n, cos.generation(n))).collect();
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
-        let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded, unembedded_fonts }))
+        let bytes = Arc::new(write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
+        // A damaged page tree can be rewritten so that it reads with a page fewer.
+        // A copy that doesn't read at all is a copy that can't be reopened; one that reads with
+        // another page count means the page tree is damaged.
+        match pdfcraft_render::page_count(bytes.clone(), password.as_deref()) {
+            Ok(pages) if pages == shown => {}
+            Ok(pages) => {
+                return Err(EditError::Invalid(format!(
+                    "this document's page tree is damaged: it shows {shown} page(s), but the optimized copy would show {pages}, so it can't be optimized (nothing was written)"
+                )));
+            }
+            Err(e) => return Err(EditError::Reopen(e.to_string())),
+        }
+        Ok((bytes, OptimizeReport { optimize: report, merged, discarded, unembedded_fonts }))
     }
 }
 
