@@ -2021,4 +2021,13 @@ fn header_and_footer_print_on_the_copy_only() {
     h.set("running_footer", json!("x"));
     h.set("as_image", json!(true));
     assert!(h.has_note("note.running_refused"), "a footer can't print as a picture, and the dialog says so");
+    h.ok();
+    assert!(h.is_open(), "Print stays held while the footer can't print");
+    h.set("as_image", json!(false));
+    assert!(!h.has_note("note.running_refused"));
+    h.set("black_only", json!(true));
+    assert!(h.has_note("note.running_refused"), "nor with colours printed as black");
+    h.set("black_only", json!(false));
+    h.set("running_footer", json!("\u{E000}"));
+    assert!(h.has_note("note.running_refused"), "nor with a character the print fonts can't draw");
 }

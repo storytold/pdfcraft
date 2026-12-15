@@ -7,7 +7,7 @@ use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use pdfcraft_engine::HeaderFooter;
 
 use super::body::{lbl, note, row_label};
-use super::draft::PrintDraft;
+use super::draft::{PrintDraft, Which};
 
 const HEADER: &str = "running_header";
 const FOOTER: &str = "running_footer";
@@ -25,7 +25,7 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
         note(
             "note.running",
             tl!(
-                "Printed on this copy only; the document is not changed and the preview does not show it. <<1>> prints each page's number and <<n>> the page count."
+                "Printed on this copy only; the document is not changed and the preview does not show it. For example, <<1>> prints each page's number and <<n>> the page count."
             ),
         ),
     ];
@@ -41,6 +41,9 @@ pub(super) fn refusal(d: &PrintDraft) -> Option<String> {
     let running = running(d)?;
     if let Some(c) = running.first_undrawable() {
         return Some(crate::content_ui::undrawable_message(c).to_string());
+    }
+    if d.which == Which::Area {
+        return Some(tl!("A header or footer can't print with a selected area. Print the whole page, or clear the header and footer.").to_string());
     }
     (d.as_image || d.black_only).then(|| {
         tl!("A header or footer can't print with Print as image or Print colours as black. Turn those off, or clear the header and footer.")
