@@ -344,6 +344,7 @@ type ChordRow = (&'static str, fn(&mut Harness<'static, PdfCraftApp>, &ControlCl
 const CHORDS: &[ChordRow] = &[
     ("Ctrl+M opens the comments panel and keeps it open (Windows)", ctrl_m_opens_comments_on_windows),
     ("Ctrl+M opens the comments panel and keeps it open (Linux)", ctrl_m_opens_comments_on_linux),
+    ("Ctrl+M on Home with a document open says to switch to its tab", ctrl_m_on_home_names_the_document_tab),
     ("Cmd+M is left to the OS for minimize (macOS)", mac_cmd_m_is_left_to_the_os),
     ("Cmd+W closes the clean document tab (macOS)", mac_cmd_w_closes_the_tab),
     ("Ctrl+Tab steps the tabs in order and wraps", ctrl_tab_steps_and_wraps),
@@ -377,6 +378,24 @@ fn ctrl_m_opens_comments(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClien
         h.run_steps(2);
         assert!(comments_panel_open(h, c), "{os:?}: opens rather than toggles");
     }
+}
+
+/// With a document open but Home in front there is no active document, so Ctrl+M can't open
+/// Comments. The notice names what to do: the document is open, in its tab (#8918). Back on that
+/// tab, Ctrl+M opens Comments.
+fn ctrl_m_on_home_names_the_document_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.state_mut().active = None;
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(h).as_deref(), Some("Switch to a document tab first"));
+    assert!(!comments_panel_open(h, c), "no document is in front to show comments for");
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    assert!(comments_panel_open(h, c), "on the document's tab Ctrl+M opens Comments");
 }
 
 fn mac_cmd_m_is_left_to_the_os(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
@@ -449,6 +468,39 @@ fn escape_leaves_full_screen(h: &mut Harness<'static, PdfCraftApp>, _c: &Control
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(!h.state().full_screen(), "Escape leaves full screen");
+}
+
+/// F11 fills the screen with the window and keeps its menu bar and panels, and toggles back
+/// (#7954). Full screen mode (Ctrl+L) entered from there gives that window back on leaving, and
+/// F11 in full screen mode leaves it.
+#[test]
+fn f11_toggles_full_screen_with_menu_bar_apart_from_full_screen_mode() {
+    use craft::ui::shell::ScreenMode;
+    let mut h = harness();
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.run_steps(2);
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "F11 fills the screen");
+    assert!(!h.state().full_screen(), "the tools stay: not full screen mode");
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 again gives the window back");
+
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    assert!(h.state().full_screen());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::FullScreenWithMenuBar, "leaving full screen mode keeps the full-screen window");
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(2);
+    h.key_press(Key::F11);
+    h.run_steps(2);
+    assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 leaves full screen mode");
 }
 
 /// Check that choosing Edit ▸ Pages ▸ Delete pages in the menu bar asks, and the confirmation
