@@ -1970,6 +1970,18 @@ fn multi_select_comma_option_does_not_shadow_a_plain_split() {
     assert_eq!(got, ["A", "B", "C"], "{r:?}");
 }
 
+/// A cell that is a run of the options in two ways (here also what an export of the other
+/// selection writes) isn't imported as either: it is split plainly and the field refused.
+#[test]
+fn multi_select_cell_with_two_readings_is_refused() {
+    let mut doc = one_field();
+    let options = ["A", "B, C", "A, B", "C"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let r = import(&mut doc, b"L\n\"A, B, C\"\n").unwrap();
+    assert_eq!(r.rejected, ["L"], "{r:?}");
+    assert!(fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value.is_empty());
+}
+
 /// Options with an export value apart from the display text ("Smith, John"): the cell holds
 /// display texts, and the reading against the options matches them too.
 #[test]

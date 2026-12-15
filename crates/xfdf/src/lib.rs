@@ -887,8 +887,8 @@ pub fn export_data(doc: &Document, format: Format) -> String {
 /// A multi-select list's cell split back into its choices. The cell is split at every ", " as
 /// before; if each piece is an option (export value or display text, as `set_value` accepts), that
 /// is the result. Otherwise an option can hold ", " itself ("Smith, John"), so the cell is read as
-/// a run of the field's options separated by ", "; a cell that isn't one is split at every ", "
-/// (and the unknown parts are refused).
+/// a run of the field's options separated by ", "; a cell that isn't one, or is one in more than
+/// one way, is split at every ", " (and the unknown parts are refused).
 fn split_choices(cell: &str, options: &[(String, String)]) -> Vec<String> {
     let is_option = |v: &str| options.iter().any(|(e, d)| e == v || d == v);
     let plain: Vec<String> = cell.split(", ").filter(|v| !v.is_empty()).map(str::to_string).collect();
@@ -905,32 +905,38 @@ fn split_choices(cell: &str, options: &[(String, String)]) -> Vec<String> {
     if cell.len() > longest_run {
         return plain;
     }
-    // prev[s] = the start of the choice that ends just before the ", " at s - 2; done = the
-    // start of the last choice, which ends the cell
-    let mut prev: Vec<Option<usize>> = vec![None; cell.len() + 1];
+    // prev[s] = the start of the choice that ends just before the ", " at s - 2, and whether
+    // more than one run of choices ends there; done = the same for the last choice, which ends
+    // the cell
+    let mut prev: Vec<Option<(usize, bool)>> = vec![None; cell.len() + 1];
     let mut done = None;
-    let mut s = 0;
-    while s < cell.len() && done.is_none() {
-        if s == 0 || prev.get(s).copied().flatten().is_some() {
-            for e in options.iter().flat_map(|(e, d)| [e, d]).filter(|e| !e.is_empty()) {
-                if !cell.get(s..).is_some_and(|rest| rest.starts_with(e.as_str())) {
-                    continue;
-                }
-                let end = s + e.len();
-                if end == cell.len() {
-                    done = Some(s);
-                    break;
-                }
-                if cell.get(end..).is_some_and(|rest| rest.starts_with(", "))
-                    && let Some(slot @ None) = prev.get_mut(end + 2)
-                {
-                    *slot = Some(s);
-                }
+    // Choices from two different starts that end at the same place are two readings.
+    let reach = |slot: &mut Option<(usize, bool)>, s: usize, twice: bool| match slot {
+        None => *slot = Some((s, twice)),
+        Some((from, again)) => *again |= *from != s,
+    };
+    for s in 0..cell.len() {
+        let twice = match prev.get(s).copied().flatten() {
+            Some((_, twice)) => twice,
+            None if s == 0 => false,
+            None => continue,
+        };
+        for e in options.iter().flat_map(|(e, d)| [e, d]).filter(|e| !e.is_empty()) {
+            if !cell.get(s..).is_some_and(|rest| rest.starts_with(e.as_str())) {
+                continue;
+            }
+            let end = s + e.len();
+            if end == cell.len() {
+                reach(&mut done, s, twice);
+            } else if cell.get(end..).is_some_and(|rest| rest.starts_with(", "))
+                && let Some(slot) = prev.get_mut(end + 2)
+            {
+                reach(slot, s, twice);
             }
         }
-        s += 1;
     }
-    let Some(mut start) = done else {
+    // A cell with two readings isn't guessed at.
+    let Some((mut start, false)) = done else {
         return plain;
     };
     let mut end = cell.len();
@@ -942,7 +948,7 @@ fn split_choices(cell: &str, options: &[(String, String)]) -> Vec<String> {
         }
         end = start.saturating_sub(2);
         match prev.get(start).copied().flatten() {
-            Some(p) => start = p,
+            Some((p, _)) => start = p,
             None => break,
         }
     }
