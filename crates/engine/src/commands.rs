@@ -568,6 +568,21 @@ mod tests {
         }
     }
 
+    // The other direction of the check above: a registered command should not be advertised as Coming soon
+    // (#9962: Cloud and Stamp). Provider tools are left out: one can be registered and still need a provider.
+    #[test]
+    fn no_planned_catalogue_item_is_a_registered_command() {
+        for g in crate::catalog::TOOL_GROUPS {
+            for s in g.sections {
+                for i in s.items {
+                    if let crate::catalog::Availability::Planned(m) = i.availability {
+                        assert!(command(i.command).is_none(), "catalogue item {} ({}) is registered but still Planned({m})", i.label, i.command);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn shortcut_labels_follow_platform_conventions() {
         let s = command("file.save_as").unwrap().shortcut.unwrap();
