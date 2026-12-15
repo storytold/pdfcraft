@@ -1991,6 +1991,9 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
     let target = expected.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(move |_| {
         let mut app = PiDFApp::new();
+        // The reveal checks the path on a worker; inline, its error is there for the next frame
+        // instead of racing the frames below (slower runners lost that race).
+        app.run_inline = true;
         app.set_option("language", "en").unwrap();
         for (name, path) in [("first.pdf", ".".to_owned()), ("target.pdf", target)] {
             app.recent.push(pidf_ui_egui::RecentFile { name: name.into(), path, pages: 1, size: 0 });
