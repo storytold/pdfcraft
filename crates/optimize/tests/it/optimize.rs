@@ -217,7 +217,8 @@ fn a_picture_with_a_one_bit_soft_mask_is_downsampled_with_it() {
     let report = optimize(&mut doc, &Settings::default()).unwrap();
     assert_eq!(report.images_resampled, 1, "{report:?}");
     let p = stream(&doc, picture);
-    let m = stream(&doc, mask);
+    // A resized picture gets a mask of its own (`a_soft_mask_shared_with_an_image_that_is_not_resized_stays_as_it_was`).
+    let m = stream(&doc, p.dict.reference(b"SMask").expect("the picture keeps a mask"));
     let size = |s: &Stream| (s.dict.int(b"Width").unwrap(), s.dict.int(b"Height").unwrap());
     assert!(size(&p).0 < i64::from(w), "the picture was downsampled");
     assert_eq!(size(&m), size(&p), "the mask follows its picture");
