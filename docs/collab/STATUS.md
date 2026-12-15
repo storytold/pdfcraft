@@ -7572,3 +7572,31 @@ upstream `crates/render` clippy) are not part of this gate.
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
 reloads; a duplicated tab shares the lease token).
+
+## Drift `origin/main` `11a8239ef` merged (2026-12-15)
+
+`origin/main` moved 39 commits ahead of the truth head `09ab70963` (merge base `e56494bf4`,
+29 files +983/−59): XFA non-interactive fields draw their data and refresh on script change
+(`crates/xfa`), text paragraphs do not join across different clipping paths and a heading stays
+apart from smaller body (`crates/edit`), DER UTCTime/GeneralizedTime rejects non-digits and
+`Tlv::time` accepts fractional seconds, the Windows Friendly Name is trimmed once and shown in
+the Digital ID picker and appearance preview (`crates/sign`, `crates/ui-egui/src/tools/sign_ui.rs`),
+start-up and update-failure notices in the app (`apps/pdfcraft`), parity/gaps docs. `git
+merge-tree` rc 0 on both branches, merged `--no-ff` as `47821f767` (truth `collab/integration`)
+and `274bab286` (`feat/collab-adapter-projection`), 0 behind; `.github` (fork base) unchanged and
+the `craft-live` pin `83724dbd` untouched. `Cargo.lock` takes upstream's one line (`schannel` in
+the windows dependencies of `crates/sign`); `metadata --locked` passes.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) on the merged tree: fmt and `metadata --locked` clean;
+`cargo xtask layers` 41 crates, no violations; xfa/sign/edit/engine/pdfcraft app tests and clippy
+`--all-targets --no-deps -D warnings` clean; ui-egui `--features collab` lib 523 passed (1
+ignored) + 1, `it` 1804/1804 (9 ignored), flatpak/page_shadows/perf/play passed; clippy
+ui-egui `--features collab` and adapter `--all-targets --no-deps -D warnings` clean; adapter
+138/138. `cargo xtask ci`: 9/11 steps, 10511 tests 10510 passed; the two failures are known:
+upstream `crates/render` clippy (`needless_borrows_for_generic_args`, stable 1.99.1) and the
+wall-clock sign bounded-time test (passed 5/5 isolated, 1 passed in 10.67s under rerun).
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
+reloads; a duplicated tab shares the lease token).
