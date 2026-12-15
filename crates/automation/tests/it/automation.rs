@@ -6739,6 +6739,22 @@ fn redacting_through_tools() {
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// #7893: an SSN typeset with en or em dashes is marked and removed like one with hyphens.
+#[test]
+fn redact_pattern_finds_numbers_typeset_with_dashes() {
+    let dir = workdir("redact-dashes");
+    std::fs::write(dir.join("memo.txt"), "Ref one 321-54-9876\nRef two 432\u{2013}65\u{2013}8765\nRef three 543\u{2014}76\u{2014}7654").unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "memo.txt" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "ssn" }));
+    assert_eq!(r["marked"].as_u64(), Some(3), "{r}");
+    ok(&mut a, "redact_apply", json!({ "doc": doc }));
+    let text = page_text(&mut a, doc)[0].clone();
+    // The memo has no digits outside the three numbers, so none may be left.
+    assert!(!text.chars().any(|c| c.is_ascii_digit()), "{text}");
+    assert!(text.contains("Ref one") && text.contains("Ref two") && text.contains("Ref three"), "{text}");
+}
+
 #[test]
 fn redact_apply_refuses_unreadable_annotations_then_recovers_through_tools() {
     for inline in [false, true] {
@@ -12404,6 +12420,47 @@ fn measurement_scale_ratio_takes_the_page_side_in_a_unit() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #7680: on a `/UserUnit 2` page one display point is half a user-space unit, so the factor a
+/// scale stores per user-space unit is twice the factor per point. The ratio text printed the
+/// stored one after "1 pt =": a 72-point line read 144 in beside "1 pt = 4 in".
+#[test]
+fn measurement_scale_ratio_is_worded_per_point_whatever_the_user_unit() {
+    let dir = workdir("measurement-user-unit");
+    let page = |attrs: &str| {
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            &format!("<< /Type /Page /Parent 2 0 R {attrs} >>"),
+        ])
+    };
+    std::fs::write(dir.join("unit-1.pdf"), page("/MediaBox [0 0 108 72]")).unwrap();
+    std::fs::write(dir.join("unit-2.pdf"), page("/MediaBox [0 0 108 72] /UserUnit 2")).unwrap();
+    // A page whose box doesn't start at the origin: a point is a third of a unit, and the
+    // difference of two shifted coordinates is not exactly that.
+    std::fs::write(dir.join("unit-3.pdf"), page("/MediaBox [1 0 109 72] /UserUnit 3")).unwrap();
+    let mut a = auto(&dir);
+    let line = json!([[24, 72], [96, 72]]);
+    for (file, factor) in [("unit-1.pdf", 2.0), ("unit-2.pdf", 4.0), ("unit-3.pdf", 6.0)] {
+        let doc = ok(&mut a, "doc_open", json!({"path":file}))["doc"].as_u64().unwrap();
+        // Without a scale the page measures true size: a point is 1/72 in on every page.
+        assert_eq!(ok(&mut a, "measure_scale", json!({"doc":doc,"page":1}))["scale"]["ratio"], format!("1 pt = {} in", 1.0 / 72.0), "{file}");
+        for args in [json!({"units_per_point":2}), json!({"points":line,"distance":144}), json!({"page_distance":1,"page_unit":"pt","distance":2})] {
+            let mut args = args;
+            args["doc"] = json!(doc);
+            args["page"] = json!(1);
+            args["unit"] = json!("in");
+            let set = ok(&mut a, "measure_scale", args.clone());
+            assert_eq!(set["scale"]["ratio"], "1 pt = 2 in", "{file} {args}");
+            assert!((set["scale"]["x"].as_f64().unwrap() - factor).abs() < 1e-9, "{file} {args}");
+            let read = ok(&mut a, "measure_info", json!({"doc":doc,"page":1,"points":line}));
+            assert!((read["reading"]["value"].as_f64().unwrap() - 144.0).abs() < 1e-9, "{file} {args}");
+            // The scale read back from the page words the same ratio as the one just set.
+            assert_eq!(read["scale"]["ratio"], "1 pt = 2 in", "{file} {args}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measurements_bad_arguments_leave_document_and_history_unchanged() {
     let dir = workdir("measurement-errors");
@@ -16918,6 +16975,30 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
 }
 
+/// A file with no cross-reference data whose catalog names a page tree that isn't there: opening
+/// it finds the page by scanning and keeps the rebuilt tree as a revision in memory, but the
+/// file on disk is still the damaged one. Its first save rewrites that file in full, so it is
+/// not reported as incremental; the next save appends to what was written, and is.
+#[test]
+fn a_save_of_a_repaired_file_reports_a_full_rewrite() {
+    const DAMAGED: &[u8] = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 9 0 R >>\nendobj\n2 0 obj\n<< /Type /Page /MediaBox [0 0 200 200] /Resources << >> /Contents 3 0 R >>\nendobj\n3 0 obj\n<< /Length 0 >>\nstream\n\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let dir = workdir("save-repaired-incremental");
+    std::fs::write(dir.join("damaged.pdf"), DAMAGED).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "damaged.pdf" }))["doc"].as_u64().unwrap();
+    let first = ok(&mut a, "doc_save", json!({ "doc": doc, "full": false }));
+    let written = std::fs::read(dir.join("damaged.pdf")).unwrap();
+    assert!(!written.starts_with(DAMAGED), "the repaired file is rewritten in full");
+    assert_eq!(first["incremental"], false, "{first}");
+    ok(&mut a, "page_rotate", json!({ "doc": doc, "pages": [1], "degrees": 90 }));
+    let second = ok(&mut a, "doc_save", json!({ "doc": doc, "full": false }));
+    let appended = std::fs::read(dir.join("damaged.pdf")).unwrap();
+    assert!(appended.len() > written.len() && appended.starts_with(&written), "the next save appends");
+    assert_eq!(second["incremental"], true, "{second}");
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "damaged.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": reopened }))["pages"][0]["rotation"], 90, "the rotation is in the file");
+}
+
 /// #7687: an oversized source CropBox must not expose hidden artwork or change fit.
 #[test]
 fn pdf_watermark_uses_visible_source_crop_through_tools() {
@@ -16975,6 +17056,58 @@ fn pdf_watermark_uses_visible_source_crop_through_tools() {
             rendered.push((w, rgba.as_ref().to_vec()));
         }
         assert_eq!(rendered[0], rendered[1], "same displayed source gives identical saved watermark at target rotation {rotation}");
+    }
+}
+
+#[test]
+fn editing_a_text_box_keeps_its_displayed_width_and_top_left() {
+    let dir = workdir("turned-text-box-refit");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 612, "height": 792, "pages": 5 }))["doc"].as_u64().unwrap();
+    let close = |actual: &[f64], expected: &[f64]| actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.01);
+    let listing = |a: &mut Automation, doc, page| ok(a, "comment_list", json!({ "doc": doc, "page": page }))["comments"][0].clone();
+    let rect = |comment: &Value| serde_json::from_value::<[f64; 4]>(comment["rect"].clone()).unwrap();
+    let placed = [100.0, 100.0, 280.0, 130.0];
+    let contents = "First\nSecond\nThird\nFourth\nFifth";
+
+    let mut expected = Vec::new();
+    for (page, degrees) in [(1, 0), (2, 90), (3, 180), (4, 270), (5, 90)] {
+        let rotate = |a: &mut Automation| ok(a, "page_rotate", json!({ "doc": doc, "pages": [page], "degrees": degrees }));
+        if degrees != 0 && page != 5 {
+            rotate(&mut a);
+        }
+        let added = ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": page, "type": "textbox", "rect": placed, "font_size": 12, "contents": "First" }),
+        )["comment"]
+            .clone();
+        // The last box was drawn before the page turned, so its own axes are still unrotated.
+        if page == 5 {
+            rotate(&mut a);
+        }
+        let before = rect(&listing(&mut a, doc, page));
+        if page != 5 {
+            assert!(close(&before, &placed), "rotation {degrees}: initial box {before:?}");
+        }
+
+        ok(&mut a, "comment_edit", json!({ "doc": doc, "page": page, "index": added["index"], "contents": contents }));
+        let after = rect(&listing(&mut a, doc, page));
+        if page == 5 {
+            assert!(close(&after[1..], &before[1..]) && after[0] < before[0], "box placed before rotation: {before:?} -> {after:?}");
+        } else {
+            assert!(close(&after[..3], &before[..3]), "rotation {degrees}: preserve the displayed top-left and width: {before:?} -> {after:?}");
+            assert!(after[3] > before[3], "rotation {degrees}: grow downward: {before:?} -> {after:?}");
+        }
+        expected.push((page, after));
+    }
+
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "edited.pdf" }))["doc"].as_u64().unwrap();
+    for (page, after) in expected {
+        let saved = listing(&mut a, reopened, page);
+        assert_eq!(saved["contents"], contents);
+        assert!(close(&rect(&saved), &after), "page {page}: the fitted rectangle survives reopen");
     }
 }
 

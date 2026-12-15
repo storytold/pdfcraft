@@ -101,6 +101,7 @@ impl Session {
                     }
                 }
             }
+            editor.file = bytes.clone();
             editor.saved = bytes;
             editor.saved_keys = keys;
             editor.unsaved_file = false;

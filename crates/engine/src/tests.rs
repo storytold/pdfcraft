@@ -947,6 +947,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         let id = s.open("broken.pdf", Some("/tmp/broken.pdf".into()), Arc::new(damaged.clone()), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")), "{name}: {:?}", doc.repair_log());
+        assert!(doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         assert!(!doc.dirty, "{name}: a repair is not an edit");
         let saved = s.save_bytes(id).unwrap();
@@ -957,6 +958,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         s.mark_saved(id, saved.clone(), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().is_empty(), "{name}: {:?}", doc.repair_log());
+        assert!(!doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         // Sound now: saving again without edits writes the same bytes.
         assert_eq!(s.save_bytes(id).unwrap(), saved, "{name}");
@@ -2023,6 +2025,22 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
+/// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
+#[test]
+fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
+    let level = pdfcraft_preflight::Level::A2b;
+    let (mut s, id) = session_with(1);
+    // The fixture has no XMP metadata, so it breaks 6.6.2.1 when it can be read.
+    let issues = s.get(id).unwrap().pdfa_verify(level).unwrap();
+    assert!(issues.iter().any(|i| i.clause == "6.6.2.1"), "{issues:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().pdfa_verify(level).unwrap_err().to_string();
+    assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.
@@ -2249,6 +2267,27 @@ fn unlocking_needs_the_permissions_password_not_the_open_password() {
     s.unlock(id, "anything").unwrap();
     let plain = s.open("p.pdf", None, Arc::new(fixture(1)), None).unwrap();
     s.unlock(plain, "anything").unwrap();
+}
+
+#[test]
+fn a_document_with_an_empty_owner_password_unlocks_with_no_password() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), Some("reader")).unwrap();
+    assert!(s.get(id).unwrap().can_unlock());
+    s.unlock(id, "").unwrap();
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+/// An empty owner password means the empty password authenticates as the owner. Opening with no
+/// password therefore yields an unrestricted document, and the permissions prompt is unreachable.
+#[test]
+fn a_document_with_an_empty_owner_password_opens_as_the_owner() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), None).unwrap();
+    assert!(!s.get(id).unwrap().can_unlock());
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
 }
 
 #[test]
