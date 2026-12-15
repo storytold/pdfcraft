@@ -188,13 +188,8 @@ fn regressions(dir: &Path, provider: Option<&dyn LayoutProvider>, strict: bool) 
                 failures += usize::from(strict);
                 continue;
             }
-            match audit_page(&mut renderer, provider, name, page, true, false) {
-                Ok(failed) => failures += if strict { failed } else { 0 },
-                Err(error) => {
-                    println!("page-error\t{name}\t{page}\t{error}");
-                    failures += 1;
-                }
-            }
+            let result = audit_page(&mut renderer, provider, name, page, true, false);
+            failures += page_failures(name, page, result, strict);
         }
     }
     if failures > 0 {
@@ -216,13 +211,8 @@ fn document(file: &Path, provider: Option<&dyn LayoutProvider>) -> Result<(), Bo
     let mut failed = 0;
     let emit_text = std::env::var_os("SELECTION_BENCH_TEXT").is_some();
     for page in 1..=pages {
-        match audit_page(&mut renderer, provider, name, page, false, emit_text) {
-            Ok(errors) => failed += errors,
-            Err(error) => {
-                println!("page-error\t{name}\t{page}\t{error}");
-                failed += 1;
-            }
-        }
+        let result = audit_page(&mut renderer, provider, name, page, false, emit_text);
+        failed += page_failures(name, page, result, true);
     }
     if failed > 0 { Err(format!("{failed} document check failures").into()) } else { Ok(()) }
 }
@@ -383,6 +373,17 @@ fn glyph_identity(layer: &PageText) -> (usize, u64) {
     (glyphs.len(), digest)
 }
 
+fn page_failures(name: &str, page: usize, result: Result<usize, Box<dyn Error>>, strict: bool) -> usize {
+    match result {
+        Ok(failed) if strict => failed,
+        Ok(_) => 0,
+        Err(error) => {
+            println!("page-error\t{name}\t{page}\t{error}");
+            1
+        }
+    }
+}
+
 fn audit_page(
     renderer: &mut PageRenderer,
     provider: Option<&dyn LayoutProvider>,
@@ -392,14 +393,12 @@ fn audit_page(
     emit_text: bool,
 ) -> Result<usize, Box<dyn Error>> {
     let start = Instant::now();
-    let (native, native_graph) = renderer.selection_page(page - 1, None)?;
+    let (mut layer, mut graph) = renderer.selection_page(page - 1, None)?;
     let millis_extract = millis(start.elapsed());
-    let native_identity = glyph_identity(&native);
-    let flows = native_graph.lines().iter().map(|line| line.flow).collect::<BTreeSet<_>>().len();
-    println!("graph\t{name}\t{page}\t{}\t{flows}\t{}", native_graph.regions().len(), native_graph.tables().len());
-    let mut failed = usize::from(native.truncated);
-    let mut layer = native;
-    let mut graph = native_graph;
+    let (glyphs, glyph_hash) = glyph_identity(&layer);
+    let flows = graph.lines().iter().map(|line| line.flow).collect::<BTreeSet<_>>().len();
+    println!("graph\t{name}\t{page}\t{}\t{flows}\t{}", graph.regions().len(), graph.tables().len());
+    let mut failed = usize::from(layer.truncated);
     // The viewer's scheduler runs the model only where layout evidence could change the page.
     let provider = provider.filter(|_| {
         let needed = graph.needs_layout_evidence(&layer);
@@ -436,8 +435,7 @@ fn audit_page(
                             millis(start.elapsed())
                         );
                         if fused_graph.preserves_native_tables(&fused, &graph, &layer) && fused.preserves_native_reading(&layer) {
-                            graph = fused_graph;
-                            layer = fused;
+                            (layer, graph) = (fused, fused_graph);
                         } else {
                             println!("vision-retained-native\t{name}\t{page}\treading-order-or-table-structure");
                         }
@@ -461,14 +459,12 @@ fn audit_page(
     failed += usize::from(!valid_graph(&layer, &graph));
     let plain = layer.plain_text();
     let lines: Vec<_> = plain.lines().collect();
-    let group = |line: &&str| line.chars().count() > 60;
-    let (glyphs, glyph_hash) = native_identity;
     let order_hash = hash(plain.bytes());
     println!(
         "page\t{name}\t{page}\t{glyphs}\t{}\t{order_hash:016x}\t{glyph_hash:016x}\t{millis_extract:.3}\t{}\t{}",
         lines.len(),
         layer.truncated,
-        lines.iter().copied().filter(group).count(),
+        lines.iter().filter(|line| line.chars().count() > 60).count(),
     );
     let start = Instant::now();
     let index = SelectionLayout::from_graph(&layer, graph);
@@ -513,28 +509,24 @@ fn inspect_layout(file: &Path, page: usize) -> Result<(), Box<dyn Error>> {
 fn inspect_tables(file: &Path, page: usize, provider: Option<&dyn LayoutProvider>) -> Result<(), Box<dyn Error>> {
     let index = page.checked_sub(1).ok_or("page numbers start at 1")?;
     let mut renderer = open(file)?;
-    let (native, native_graph) = renderer.selection_page(index, None)?;
-    if native.truncated {
+    let (mut layer, mut graph) = renderer.selection_page(index, None)?;
+    if layer.truncated {
         return Err("native extraction truncated".into());
     }
-    let (layer, graph) = if let Some(provider) = provider {
+    if let Some(provider) = provider {
         let vision = analyze(&mut renderer, index, provider)?;
         for (id, region) in vision.regions.iter().enumerate().filter(|(_, r)| r.class == pdfcraft_render::vision::LayoutClass::Table) {
             let grid = vision.tables.iter().find(|t| t.region == id).map(|t| (t.rows.len() - 1, t.columns.len() - 1, t.spans.len(), t.bounds()));
             println!("vision-table\t{id}\t{:.3}\t{grid:?}", region.confidence);
         }
-        let (fused, graph) = renderer.selection_page(index, Some(&vision))?;
-        if fused.truncated || !fused.has_same_glyphs(&native) {
+        let (fused, fused_graph) = renderer.selection_page(index, Some(&vision))?;
+        if fused.truncated || !fused.has_same_glyphs(&layer) {
             return Err("hybrid extraction does not preserve the native glyphs".into());
         }
-        if graph.preserves_native_tables(&fused, &native_graph, &native) && fused.preserves_native_reading(&native) {
-            (fused, graph)
-        } else {
-            (native, native_graph)
+        if fused_graph.preserves_native_tables(&fused, &graph, &layer) && fused.preserves_native_reading(&layer) {
+            (layer, graph) = (fused, fused_graph);
         }
-    } else {
-        (native, native_graph)
-    };
+    }
     for glyph in &layer.glyphs {
         println!("glyph\t{:?}\t{:?}", glyph.rect, glyph.text);
     }
@@ -590,15 +582,12 @@ fn annotated_rows(name: &str, page: usize, layer: &PageText, lines: &[&str]) -> 
         )];
     }
     if name == "simeiteisi12.4.pdf" {
-        let dated_rows: Vec<_> = lines
-            .iter()
-            .filter_map(|line| {
-                let mut fields = line.split_whitespace();
-                let n = fields.next()?.parse::<usize>().ok()?;
-                fields.next()?.contains('/').then_some(n)
-            })
-            .collect();
-        return vec![("list-labels-with-dates", dated_rows.into_iter().eq(1..=10))];
+        let dated_rows = lines.iter().filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let n = fields.next()?.parse::<usize>().ok()?;
+            fields.next()?.contains('/').then_some(n)
+        });
+        return vec![("list-labels-with-dates", dated_rows.eq(1..=10))];
     }
     if name == "issuedFilePDF.pdf" {
         if page == 1 {

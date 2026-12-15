@@ -298,6 +298,18 @@ fn a_double_click_drag_over_table_rows_selects_the_rows() {
     assert_eq!(text(&h).as_deref(), Some("Name\tQty\nApple\t12"));
 }
 
+fn shift_click(h: &mut Harness<'static, PdfCraftApp>, pos: Pos2, frames_before_release: usize) {
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
+    if frames_before_release > 0 {
+        h.run_steps(frames_before_release);
+    }
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(1);
+}
+
 #[test]
 fn word_drag_preserves_the_trailing_field_of_a_spanning_header() {
     let bytes = pdfcraft_testkit::Pdf::new()
@@ -341,13 +353,7 @@ fn word_drag_preserves_the_trailing_field_of_a_spanning_header() {
             assert_eq!(text(&h).as_deref(), Some("Name\tResults\t"));
             h.run_steps(60);
             let at = glyph(&h, 7);
-            h.event(Event::ModifiersChanged(Modifiers::SHIFT));
-            h.hover_at(at);
-            h.run_steps(1);
-            for pressed in [true, false] {
-                h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
-                h.run_steps(1);
-            }
+            shift_click(&mut h, at, 1);
             assert_eq!(text(&h).as_deref(), Some("Name\tResu"));
         }
     }
@@ -416,20 +422,34 @@ fn a_double_click_drag_back_across_the_columns_keeps_whole_words() {
     }
 }
 
+/// First glyph of each line in reading order, left column then right.
+fn line_starts(left: &[&str], right: &[&str]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut glyphs = 0;
+    for line in left.iter().chain(right) {
+        starts.push(glyphs);
+        glyphs += line.len();
+    }
+    starts
+}
+
+fn glyph_rect(h: &Harness<'static, PdfCraftApp>, g: usize) -> egui::Rect {
+    h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen")
+}
+
 /// Two columns of running text 9 pt apart, closer than a line is high, as a word processor's
 /// two-column layout sets them (#2387): five lines of 10 pt Courier each, 6 pt a glyph, the left
 /// column's fourth line a short one.
 fn narrow_columns() -> Vec<u8> {
-    narrow_columns_and("")
+    courier_columns(&NARROW_LEFT, &NARROW_RIGHT, 179, "")
 }
 
-/// [`narrow_columns`], then the content `more`.
-fn narrow_columns_and(more: &str) -> Vec<u8> {
+fn courier_columns(left: &[&str], right: &[&str], right_x: u32, more: &str) -> Vec<u8> {
     let column = |x: u32, lines: &[&str]| {
         let lines: String = lines.iter().map(|line| format!("({line}) Tj T* ")).collect();
         format!("BT /F1 10 Tf 12 TL {x} 250 Td {lines}ET ")
     };
-    courier_page(&format!("{}{}{more}", column(20, &NARROW_LEFT), column(179, &NARROW_RIGHT)))
+    courier_page(&format!("{}{}{more}", column(20, left), column(right_x, right)))
 }
 
 fn courier_page(content: &str) -> Vec<u8> {
@@ -490,23 +510,16 @@ const NARROW_RIGHT: [&str; 5] =
 #[test]
 fn a_drag_stays_in_its_column_until_the_pointer_crosses_a_narrow_gutter() {
     let mut h = opened("columns.pdf", narrow_columns());
-    // The first glyph of each line, in reading order: the left column's lines, then the right one's.
-    let mut starts = Vec::new();
-    let mut glyphs = 0;
-    for line in NARROW_LEFT.iter().chain(&NARROW_RIGHT) {
-        starts.push(glyphs);
-        glyphs += line.len();
-    }
-    let rect = |h: &Harness<'static, PdfCraftApp>, g: usize| h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen");
+    let starts = line_starts(&NARROW_LEFT, &NARROW_RIGHT);
     let from = glyph(&h, 0) - vec2(4.0, 0.0);
     // The gutter, from the end of the left column's first line to the start of the right one's.
-    let (g0, g1) = (rect(&h, starts[1] - 1).right(), rect(&h, starts[5]).left());
+    let (g0, g1) = (glyph_rect(&h, starts[1] - 1).right(), glyph_rect(&h, starts[5]).left());
     // Level with a row: a sixth of the gutter before the right column's line, and in the white
     // after the short fourth line, the gutter's width before the gutter.
     for (row, x) in [(2, g1 - (g1 - g0) / 6.0), (3, g1 - (g1 - g0) / 6.0), (3, g0 - (g1 - g0))] {
         h.key_press(egui::Key::Escape);
         h.run_steps(60);
-        let level = rect(&h, starts[5 + row]).center().y;
+        let level = glyph_rect(&h, starts[5 + row]).center().y;
         drag(&mut h, from, egui::pos2(x, level), Modifiers::NONE);
         assert_eq!(text(&h), Some(NARROW_LEFT[..=row].join("\n")), "beside line {} at {x}", row + 1);
     }
@@ -520,11 +533,10 @@ fn a_drag_stays_in_its_column_until_the_pointer_crosses_a_narrow_gutter() {
 #[test]
 fn crossing_and_returning_to_the_anchor_column_reverses_the_live_selection() {
     let mut h = opened("columns.pdf", narrow_columns());
-    let third_left = NARROW_LEFT[..2].iter().map(|line| line.len()).sum::<usize>();
-    let third_right = NARROW_LEFT.iter().chain(&NARROW_RIGHT[..2]).map(|line| line.len()).sum::<usize>();
+    let starts = line_starts(&NARROW_LEFT, &NARROW_RIGHT);
     let from = glyph(&h, 0);
-    let left = glyph(&h, third_left + NARROW_LEFT[2].len() - 1);
-    let right = glyph(&h, third_right);
+    let left = glyph(&h, starts[3] - 1);
+    let right = glyph(&h, starts[NARROW_LEFT.len() + 2]);
     let gap = egui::pos2((left.x + right.x) * 0.5, left.y);
     let left_text = NARROW_LEFT[..3].join("\n");
     let crossed = [NARROW_LEFT.join("\n"), NARROW_RIGHT[..2].join("\n"), "n".into()].join("\n");
@@ -549,7 +561,7 @@ const STAMP: &str = "Resubmit.";
 /// up the side of a paper's text: 12 pt Courier running up the page from below the columns' last
 /// lines to above their first, over the gutter and the edge of each column.
 fn stamped_columns() -> Vec<u8> {
-    narrow_columns_and(&format!("BT /F1 12 Tf 0 1 -1 0 180 196 Tm ({STAMP}) Tj ET "))
+    courier_columns(&NARROW_LEFT, &NARROW_RIGHT, 179, &format!("BT /F1 12 Tf 0 1 -1 0 180 196 Tm ({STAMP}) Tj ET "))
 }
 
 /// A drag down a column of a page with a stamp set up its gutter ends beside the pointer: between
@@ -566,15 +578,14 @@ fn a_drag_is_not_taken_by_a_stamp_set_up_the_gutter() {
     assert!(page.lines().any(|line| line == STAMP), "the stamp is a line of its own: {page:?}");
     let start = |line: &str| page.lines().take_while(|l| *l != line).map(str::len).sum::<usize>();
     let starts = NARROW_LEFT.map(start);
-    let rect = |h: &Harness<'static, PdfCraftApp>, g: usize| h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen");
     // From the start of the second line.
     let from = glyph(&h, starts[1]) - vec2(4.0, 0.0);
     // Under the eleventh glyph of the third line, in the white between it and the fourth.
-    let above = rect(&h, starts[2] + 10);
-    let between = egui::pos2(above.center().x, above.bottom() + (rect(&h, starts[3]).top() - above.bottom()) / 4.0);
+    let above = glyph_rect(&h, starts[2] + 10);
+    let between = egui::pos2(above.center().x, above.bottom() + (glyph_rect(&h, starts[3]).top() - above.bottom()) / 4.0);
     // In the middle of the gutter, over the stamp, level with the third line: from that line's end
     // to the right column's start.
-    let (g0, g1) = (rect(&h, starts[2] + NARROW_LEFT[2].len() - 1).right(), rect(&h, start(NARROW_RIGHT[0])).left());
+    let (g0, g1) = (glyph_rect(&h, starts[2] + NARROW_LEFT[2].len() - 1).right(), glyph_rect(&h, start(NARROW_RIGHT[0])).left());
     let gutter = egui::pos2((g0 + g1) / 2.0, above.center().y);
     for (to, selected, place) in
         [(between, [NARROW_LEFT[1], &NARROW_LEFT[2][..=10]], "between two lines"), (gutter, [NARROW_LEFT[1], NARROW_LEFT[2]], "over the stamp")]
@@ -590,22 +601,7 @@ fn a_drag_is_not_taken_by_a_stamp_set_up_the_gutter() {
 /// and third lines are short, and beside them the two columns look like the cells of a table's
 /// rows. Its longest line ends at x 188, and the right column starts at 197.
 fn ragged_columns() -> Vec<u8> {
-    let column = |x: u32, lines: &[&str]| {
-        let lines: String = lines.iter().map(|line| format!("({line}) Tj T* ")).collect();
-        format!("BT /F1 10 Tf 12 TL {x} 250 Td {lines}ET ")
-    };
-    let content = format!("{}{}", column(20, &RAGGED_LEFT), column(197, &RAGGED_RIGHT));
-    format!(
-        "%PDF-1.7\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
-4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
-5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF",
-        content.len()
-    )
-    .into_bytes()
+    courier_columns(&RAGGED_LEFT, &RAGGED_RIGHT, 197, "")
 }
 
 const RAGGED_LEFT: [&str; 5] = ["A left column set flush left", "two short", "lines next", "and then longer ones again", "the column, as text does"];
@@ -617,18 +613,12 @@ const RAGGED_RIGHT: [&str; 5] =
 #[test]
 fn a_drag_in_the_gutter_beside_a_ragged_column_takes_no_rows_across_it() {
     let mut h = opened("ragged.pdf", ragged_columns());
-    let rect = |h: &Harness<'static, PdfCraftApp>, g: usize| h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen");
-    let mut starts = Vec::new();
-    let mut glyphs = 0;
-    for line in RAGGED_LEFT.iter().chain(&RAGGED_RIGHT) {
-        starts.push(glyphs);
-        glyphs += line.len();
-    }
+    let starts = line_starts(&RAGGED_LEFT, &RAGGED_RIGHT);
     // The gutter, from the end of the left column's longest line to the right column's start.
-    let (g0, g1) = (rect(&h, starts[1] - 1).right(), rect(&h, starts[5]).left());
+    let (g0, g1) = (glyph_rect(&h, starts[1] - 1).right(), glyph_rect(&h, starts[5]).left());
     // From the start of the second line, down to the third.
     let from = glyph(&h, starts[1]) - vec2(4.0, 0.0);
-    let level = rect(&h, starts[7]).center().y;
+    let level = glyph_rect(&h, starts[7]).center().y;
     drag(&mut h, from, egui::pos2(g1 - (g1 - g0) / 6.0, level), Modifiers::NONE);
     assert_eq!(text(&h), Some(RAGGED_LEFT[1..3].join("\n")));
 }
@@ -637,22 +627,7 @@ fn a_drag_in_the_gutter_beside_a_ragged_column_takes_no_rows_across_it() {
 /// fourth lines are a list set in from its edge, the last of them short: beside them no line
 /// starts right after the gutter, and the two columns look like the cells of a table's rows.
 fn columns_beside_short_lines() -> Vec<u8> {
-    let column = |x: u32, lines: &[&str]| {
-        let lines: String = lines.iter().map(|line| format!("({line}) Tj T* ")).collect();
-        format!("BT /F1 10 Tf 12 TL {x} 250 Td {lines}ET ")
-    };
-    let content = format!("{}{}", column(20, &BESIDE_LEFT), column(190, &BESIDE_RIGHT));
-    format!(
-        "%PDF-1.7\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
-4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
-5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF",
-        content.len()
-    )
-    .into_bytes()
+    courier_columns(&BESIDE_LEFT, &BESIDE_RIGHT, 190, "")
 }
 
 const BESIDE_LEFT: [&str; 8] = [
@@ -682,18 +657,12 @@ const BESIDE_RIGHT: [&str; 8] = [
 #[test]
 fn a_drag_ending_in_the_gutter_takes_no_rows_from_the_next_column() {
     let mut h = opened("beside.pdf", columns_beside_short_lines());
-    let rect = |h: &Harness<'static, PdfCraftApp>, g: usize| h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen");
-    let mut starts = Vec::new();
-    let mut glyphs = 0;
-    for line in BESIDE_LEFT.iter().chain(&BESIDE_RIGHT) {
-        starts.push(glyphs);
-        glyphs += line.len();
-    }
+    let starts = line_starts(&BESIDE_LEFT, &BESIDE_RIGHT);
     // The gutter, from the end of the left column's first line to the start of the right one's.
-    let (g0, g1) = (rect(&h, starts[1] - 1).right(), rect(&h, starts[8]).left());
+    let (g0, g1) = (glyph_rect(&h, starts[1] - 1).right(), glyph_rect(&h, starts[8]).left());
     let from = glyph(&h, 0) - vec2(4.0, 0.0);
     // Level with the fourth line, nearer the left column than the right one.
-    let level = rect(&h, starts[3]).center().y;
+    let level = glyph_rect(&h, starts[3]).center().y;
     drag(&mut h, from, egui::pos2(g0 + (g1 - g0) * 0.35, level), Modifiers::NONE);
     assert_eq!(text(&h), Some(BESIDE_LEFT[..4].join("\n")));
 }
@@ -703,22 +672,7 @@ fn a_drag_ending_in_the_gutter_takes_no_rows_from_the_next_column() {
 /// there; those around the first entries do, and beside the entries the two columns look like the
 /// cells of a table's rows.
 fn columns_with_a_list() -> Vec<u8> {
-    let column = |x: u32, lines: &[&str]| {
-        let lines: String = lines.iter().map(|line| format!("({line}) Tj T* ")).collect();
-        format!("BT /F1 10 Tf 12 TL {x} 250 Td {lines}ET ")
-    };
-    let content = format!("{}{}", column(20, &LIST_LEFT), column(190, &LIST_RIGHT));
-    format!(
-        "%PDF-1.7\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
-4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
-5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj\n\
-trailer << /Root 1 0 R >>\n%%EOF",
-        content.len()
-    )
-    .into_bytes()
+    courier_columns(&LIST_LEFT, &LIST_RIGHT, 190, "")
 }
 
 const LIST_LEFT: [&str; 11] = [
@@ -755,18 +709,12 @@ const LIST_RIGHT: [&str; 11] = [
 #[test]
 fn a_drag_held_in_its_column_beside_a_list_takes_no_rows_across_the_gutter() {
     let mut h = opened("list.pdf", columns_with_a_list());
-    let rect = |h: &Harness<'static, PdfCraftApp>, g: usize| h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen");
-    let mut starts = Vec::new();
-    let mut glyphs = 0;
-    for line in LIST_LEFT.iter().chain(&LIST_RIGHT) {
-        starts.push(glyphs);
-        glyphs += line.len();
-    }
+    let starts = line_starts(&LIST_LEFT, &LIST_RIGHT);
     // The gutter, from the end of the left column's first line to the start of the right one's.
-    let (g0, g1) = (rect(&h, starts[1] - 1).right(), rect(&h, starts[11]).left());
+    let (g0, g1) = (glyph_rect(&h, starts[1] - 1).right(), glyph_rect(&h, starts[11]).left());
     // From the first entry down to the fifth, a sixth of the gutter before the right column.
     let from = glyph(&h, starts[4]) - vec2(4.0, 0.0);
-    let level = rect(&h, starts[8]).center().y;
+    let level = glyph_rect(&h, starts[8]).center().y;
     drag(&mut h, from, egui::pos2(g1 - (g1 - g0) / 6.0, level), Modifiers::NONE);
     assert_eq!(text(&h), Some(LIST_LEFT[4..=8].join("\n")));
 }
@@ -777,28 +725,16 @@ fn a_drag_held_in_its_column_beside_a_list_takes_no_rows_across_the_gutter() {
 #[test]
 fn a_shift_click_in_the_gutter_extends_to_the_nearest_text() {
     let mut h = opened("columns.pdf", narrow_columns());
-    let mut starts = Vec::new();
-    let mut glyphs = 0;
-    for line in NARROW_LEFT.iter().chain(&NARROW_RIGHT) {
-        starts.push(glyphs);
-        glyphs += line.len();
-    }
-    let rect = |h: &Harness<'static, PdfCraftApp>, g: usize| h.state().views[0].glyph_screen_rect(0, g).expect("glyph on screen");
+    let starts = line_starts(&NARROW_LEFT, &NARROW_RIGHT);
     // A selection in the left column, from the start of its fourth line into its last.
     let (from, to) = (glyph(&h, starts[3]) - vec2(4.0, 0.0), glyph(&h, starts[4] + 3));
     drag(&mut h, from, to, Modifiers::NONE);
     assert_eq!(text(&h), Some([NARROW_LEFT[3], &NARROW_LEFT[4][..=3]].join("\n")));
     h.run_steps(60);
     // In the gutter, a sixth of it before the right column's first line: that line is the nearest text.
-    let (g0, g1) = (rect(&h, starts[1] - 1).right(), rect(&h, starts[5]).left());
-    let at = egui::pos2(g1 - (g1 - g0) / 6.0, rect(&h, starts[5]).center().y);
-    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
-    h.hover_at(at);
-    h.run_steps(1);
-    for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
-    }
-    h.run_steps(1);
+    let (g0, g1) = (glyph_rect(&h, starts[1] - 1).right(), glyph_rect(&h, starts[5]).left());
+    let at = egui::pos2(g1 - (g1 - g0) / 6.0, glyph_rect(&h, starts[5]).center().y);
+    shift_click(&mut h, at, 0);
     h.event(Event::ModifiersChanged(Modifiers::NONE));
     h.run_steps(1);
     assert_eq!(text(&h), Some([NARROW_LEFT[3], NARROW_LEFT[4], &NARROW_RIGHT[0][..1]].join("\n")));

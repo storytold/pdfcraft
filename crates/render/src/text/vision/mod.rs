@@ -29,9 +29,21 @@ pub(crate) const MAX_REGIONS: usize = 300;
 /// table; body text, which parts nothing, keeps the model's own threshold.
 pub(crate) const STRUCTURAL_CONFIDENCE: f32 = 0.8;
 
-/// Region classes used by the layout graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LayoutClass {
+// A cache byte is the index in this list. Bump the codec version if the order changes.
+macro_rules! layout_classes {
+    ($($class:ident),+ $(,)?) => {
+        /// Region classes used by the layout graph.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum LayoutClass { $($class),+ }
+
+        impl LayoutClass {
+            const ALL: &'static [Self] = &[$(Self::$class),+];
+        }
+    };
+}
+
+layout_classes!(
     Abstract,
     Algorithm,
     AsideText,
@@ -57,38 +69,7 @@ pub enum LayoutClass {
     Text,
     VerticalText,
     VisionFootnote,
-}
-
-impl LayoutClass {
-    /// Every class, in the order of the cache codec.
-    pub(crate) const ALL: [Self; 25] = [
-        Self::Abstract,
-        Self::Algorithm,
-        Self::AsideText,
-        Self::Chart,
-        Self::Content,
-        Self::DisplayFormula,
-        Self::DocumentTitle,
-        Self::FigureTitle,
-        Self::Footer,
-        Self::FooterImage,
-        Self::Footnote,
-        Self::FormulaNumber,
-        Self::Header,
-        Self::HeaderImage,
-        Self::Image,
-        Self::InlineFormula,
-        Self::Number,
-        Self::ParagraphTitle,
-        Self::Reference,
-        Self::ReferenceContent,
-        Self::Seal,
-        Self::Table,
-        Self::Text,
-        Self::VerticalText,
-        Self::VisionFootnote,
-    ];
-}
+);
 
 /// Top-down, tightly packed 8-bit RGB raster on white.
 pub struct VisionImage<'a> {

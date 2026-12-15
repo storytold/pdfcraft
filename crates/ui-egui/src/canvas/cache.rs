@@ -129,33 +129,16 @@ mod semantic {
 
     fn model() -> Option<&'static PpDocLayoutM> {
         static MODEL: OnceLock<Option<PpDocLayoutM>> = OnceLock::new();
-        MODEL
-            .get_or_init(|| {
-                let path = model_path()?;
-                match PpDocLayoutM::load(path) {
-                    Ok(model) => Some(model),
-                    Err(error) => {
-                        log::warn!("layout model unavailable: {error}");
-                        None
-                    }
-                }
-            })
-            .as_ref()
+        MODEL.get_or_init(|| PpDocLayoutM::load(model_path()?).inspect_err(|e| log::warn!("layout model unavailable: {e}")).ok()).as_ref()
     }
 
-    /// The optional table structure model, named by `PDFCRAFT_TABLE_MODEL`; it reads the layout model's table regions.
+    /// The table recognizer reads the layout model's table regions.
     fn table_model() -> Option<&'static SlanetPlus> {
         static MODEL: OnceLock<Option<SlanetPlus>> = OnceLock::new();
         MODEL
             .get_or_init(|| {
                 let path = std::env::var_os("PDFCRAFT_TABLE_MODEL").filter(|p| !p.is_empty())?;
-                match SlanetPlus::load(Path::new(&path)) {
-                    Ok(model) => Some(model),
-                    Err(error) => {
-                        log::warn!("table model unavailable: {error}");
-                        None
-                    }
-                }
+                SlanetPlus::load(Path::new(&path)).inspect_err(|e| log::warn!("table model unavailable: {e}")).ok()
             })
             .as_ref()
     }

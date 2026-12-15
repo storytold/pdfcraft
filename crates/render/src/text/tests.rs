@@ -1886,13 +1886,7 @@ fn justified_columns_a_narrow_gutter_apart_keep_their_lines() {
     let mut expected = Vec::new();
     prose_columns(&mut v, &mut expected, "a", 100.0, 6, NARROW, None);
     let t = layout(v);
-    assert_eq!(
-        t.plain_text(),
-        expected.join(
-            "
-"
-        )
-    );
+    assert_eq!(t.plain_text(), expected.join("\n"));
     assert_eq!(t.line_rects(0..6 * expected[0].len()).len(), 6, "the left column's six lines are six highlights within it");
 }
 
@@ -1945,13 +1939,7 @@ fn narrow_gutter_articles_read_one_after_the_other() {
     let mut expected = Vec::new();
     prose_columns(&mut v, &mut expected, "a", 100.0, 4, NARROW, None);
     prose_columns(&mut v, &mut expected, "b", 170.0, 6, NARROW, None);
-    assert_eq!(
-        layout(v).plain_text(),
-        expected.join(
-            "
-"
-        )
-    );
+    assert_eq!(layout(v).plain_text(), expected.join("\n"));
 }
 
 /// An article of two wide columns above one of three narrow ones, its lines longer than theirs. Lines of the upper
@@ -1963,13 +1951,7 @@ fn wide_columns_above_narrow_ones_keep_their_own_gutter() {
     let mut expected = Vec::new();
     prose_columns(&mut v, &mut expected, "a", 100.0, 4, (&[40.0, 282.0], 236.0), None);
     prose_columns(&mut v, &mut expected, "b", 170.0, 6, NARROW, None);
-    assert_eq!(
-        layout(v).plain_text(),
-        expected.join(
-            "
-"
-        )
-    );
+    assert_eq!(layout(v).plain_text(), expected.join("\n"));
 }
 
 /// Two wide columns right above three narrow ones, one empty line apart: no gutter runs down the whole page and no
@@ -1980,13 +1962,7 @@ fn two_column_grids_a_line_apart_read_apart() {
     let mut expected = Vec::new();
     prose_columns(&mut v, &mut expected, "a", 100.0, 4, (&[40.0, 301.0], 251.0), None);
     prose_columns(&mut v, &mut expected, "b", 155.0, 6, NARROW, None);
-    assert_eq!(
-        layout(v).plain_text(),
-        expected.join(
-            "
-"
-        )
-    );
+    assert_eq!(layout(v).plain_text(), expected.join("\n"));
 }
 
 /// A pull quote in a larger size set across the first gutter, mostly over the second column: each column still reads
@@ -1996,13 +1972,7 @@ fn a_pull_quote_across_narrow_gutter_columns_keeps_them_apart() {
     let mut v = Vec::new();
     let mut expected = Vec::new();
     prose_columns(&mut v, &mut expected, "a", 100.0, 8, NARROW, Some((3, 13.0, 250.0)));
-    assert_eq!(
-        layout(v).plain_text(),
-        expected.join(
-            "
-"
-        )
-    );
+    assert_eq!(layout(v).plain_text(), expected.join("\n"));
 }
 
 /// A 7 pt caption set across the first gutter between the lines of narrow-gutter columns (a photo caption, an
@@ -5328,10 +5298,7 @@ fn tagged_table_recovers_cells_with_a_spanning_header_and_scoped_mcid() {
         assert_eq!(table.rows[1].cells[0].glyphs.len(), 2);
         let a = text.find("Alpha")[0].start;
         let b = text.find("Bravo")[0].end - 1;
-        let at = |i: usize| {
-            let [x0, y0, x1, y1] = text.glyphs[i].rect;
-            [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
-        };
+        let at = |i: usize| glyph_midpoint(&text.glyphs[i]);
         let index = selection::SelectionLayout::from_graph(&text, graph);
         let (_, forward) = index.drag(&text, a, at(b), None).unwrap();
         let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
@@ -5389,10 +5356,7 @@ fn closed_vector_rulings_recover_a_sparse_untagged_table() {
     assert!(table.rows.iter().all(|row| row.cells[1].glyphs.is_empty()));
     let a = text.find("Alpha")[0].start;
     let b = text.find("Foxtrot")[0].end - 1;
-    let at = |i: usize| {
-        let [x0, y0, x1, y1] = text.glyphs[i].rect;
-        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
-    };
+    let at = |i: usize| glyph_midpoint(&text.glyphs[i]);
     let index = selection::SelectionLayout::from_graph(&text, graph);
     let (_, forward) = index.drag(&text, a, at(b), None).unwrap();
     let (_, reverse) = index.drag(&text, b, at(a), None).unwrap();
@@ -5565,10 +5529,7 @@ fn a_recognized_grid_addresses_a_borderless_table() {
     assert!(table.rows[4].cells[1].glyphs.is_empty());
     let start = text.find("Name")[0].start;
     let end = text.find("22")[0].end - 1;
-    let at = |i: usize| {
-        let [x0, y0, x1, y1] = text.glyphs[i].rect;
-        [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
-    };
+    let at = |i: usize| glyph_midpoint(&text.glyphs[i]);
     let index = selection::SelectionLayout::from_graph(&text, graph);
     let (_, forward) = index.drag(&text, start, at(end), None).unwrap();
     let (_, reverse) = index.drag(&text, end, at(start), None).unwrap();
@@ -5795,4 +5756,9 @@ fn smaller_sidebar_text_stays_out_of_the_body_drag() {
     let index = selection::SelectionLayout::new(&t);
     let (_, selected) = index.drag(&t, t.find("Body")[0].start, [180., 29.], None).unwrap();
     assert_eq!(selected.text(&t), "Body\nBody\nBody");
+}
+
+fn glyph_midpoint(glyph: &TextGlyph) -> [f32; 2] {
+    let [x0, y0, x1, y1] = glyph.rect;
+    [(x0 + x1) / 2.0, (y0 + y1) / 2.0]
 }
