@@ -9186,6 +9186,153 @@ fn a_one_row_paragraph_at_the_left_margin_still_grows_to_the_right() {
     assert!(line.rect[2] <= 564.0 + 0.5, "and stops at the right margin: {:?}", line.rect);
 }
 
+/// One row drawn with `matrix` at `origin` on a page turned by `rotation`, after `text` replaced
+/// it when given, read back from the saved file.
+fn turned_row(rotation: i64, matrix: &str, origin: &str, row: &str, text: Option<&str>) -> Vec<text::TextLine> {
+    let mut doc = text_page(&format!("BT /F1 12 Tf {matrix} {origin} Tm ({row}) Tj ET"));
+    let page = pdfcraft_model::pages(&doc).remove(0);
+    doc.update_dict(page.obj, |p| p.set(b"Rotate".to_vec(), Object::Int(rotation))).unwrap();
+    if let Some(text) = text {
+        text::replace_block(&mut doc, 0, 0, text).unwrap();
+    }
+    text::text_lines(&reopen(&doc), 0).unwrap()
+}
+
+/// #10025: a one-row paragraph drawn turned on a turned page, so that it reads upright on screen
+/// (how AutoCAD plots a landscape title block on portrait paper), keeps its right edge on the
+/// displayed page as text is added or taken away, as the same row does on an upright page (#2582).
+/// A row's frame runs along its baseline, so on screen its `[0]` is the left edge and `[2]` the right.
+#[test]
+fn a_turned_row_on_the_displayed_right_margin_keeps_its_right_edge() {
+    // "15 October 2026" is 89.388 wide, and each row ends 36 pt before the displayed right edge.
+    // The left margin is 36 pt from the displayed left edge: the displayed page is 800 wide when
+    // turned a quarter, 600 when turned half.
+    for (rotation, matrix, origin, margin, left_margin) in [
+        (90, "0 1 -1 0", "300 674.612", 764.0, 36.0),
+        (180, "-1 0 0 -1", "125.388 400", -36.0, -564.0),
+        (270, "0 -1 1 0", "300 125.388", -36.0, -764.0),
+    ] {
+        let original = turned_row(rotation, matrix, origin, "15 October 2026", None).remove(0);
+        let before = original.frame_rect();
+        assert!((before[2] - margin).abs() < 0.01, "{rotation}: the row ends on the displayed right margin: {before:?}");
+
+        for (text, grows) in [("October", false), ("Friday 15 October 2026", true)] {
+            let line = turned_row(rotation, matrix, origin, "15 October 2026", Some(text)).remove(0);
+            assert_eq!(line.text, text);
+            assert!((line.rotation() - original.rotation()).abs() < 0.01, "{rotation}: {line:?}");
+            let after = line.frame_rect();
+            assert!((after[2] - before[2]).abs() < 0.5, "{rotation} {text}: right edge {} → {}", before[2], after[2]);
+            if grows {
+                assert!(after[0] < before[0] - 1.0, "{rotation}: longer text grows left: {after:?} vs {before:?}");
+            } else {
+                assert!(after[0] > before[0] + 1.0, "{rotation}: shorter text starts further right: {after:?} vs {before:?}");
+            }
+        }
+
+        // Once it no longer fits, every row ends at the same edge and none starts left of the
+        // displayed left margin.
+        let long = "15 October 2026 with many more words added so that this single row has to become much much longer than the page is wide, \
+                    even when the page is turned and shows its longer side across";
+        let lines = turned_row(rotation, matrix, origin, "15 October 2026", Some(long));
+        assert!(lines.len() > 1, "{rotation}: it has to wrap: {lines:?}");
+        for line in &lines {
+            let row = line.frame_rect();
+            assert!((row[2] - before[2]).abs() < 0.5, "{rotation}: row right edge {} → {}", before[2], row[2]);
+            assert!(row[0] >= left_margin - 0.5, "{rotation}: row runs off the displayed left margin: {row:?}");
+        }
+    }
+}
+
+/// #10025 as a plotter writes it: the turn and a scale in the content matrix (`cm`) rather than
+/// the text matrix, on a page whose crop box does not start at the origin.
+#[test]
+fn a_row_turned_by_the_content_matrix_on_a_cropped_page_keeps_its_right_edge() {
+    // Text space is halved and turned so it runs down the page: 24 pt text is 12 pt on the page,
+    // and "15 October 2026" 89.388 long. It ends at y = 76, 36 pt above the crop box's bottom edge
+    // at 40, which is the displayed right edge on a page turned 270°.
+    let row = |text: Option<&str>| {
+        let mut doc = text_page("q 0 -0.5 0.5 0 300 165.388 cm BT /F1 24 Tf 0 0 Td (15 October 2026) Tj ET Q");
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        doc.update_dict(page.obj, |p| {
+            p.set(b"Rotate".to_vec(), Object::Int(270));
+            p.set(b"CropBox".to_vec(), Object::Array([20, 40, 550, 690].map(Object::Int).to_vec()));
+        })
+        .unwrap();
+        if let Some(text) = text {
+            text::replace_block(&mut doc, 0, 0, text).unwrap();
+        }
+        text::text_lines(&reopen(&doc), 0).unwrap()
+    };
+    let before = row(None).remove(0).frame_rect();
+    assert!((before[2] + 76.0).abs() < 0.01, "the row ends on the displayed right margin: {before:?}");
+    for (text, grows) in [("October", false), ("Friday 15 October 2026", true)] {
+        let line = row(Some(text)).remove(0);
+        assert_eq!(line.text, text);
+        let after = line.frame_rect();
+        assert!((after[2] - before[2]).abs() < 0.5, "{text}: right edge {} → {}", before[2], after[2]);
+        if grows {
+            assert!(after[0] < before[0] - 1.0, "longer text grows left: {after:?} vs {before:?}");
+        } else {
+            assert!(after[0] > before[0] + 1.0, "shorter text starts further right: {after:?} vs {before:?}");
+        }
+    }
+}
+
+/// #10025: the other evidence of right alignment, on a turned page. Two turned rows end level on
+/// screen, away from the margin, and the edited one keeps that right edge.
+#[test]
+fn a_turned_row_level_with_other_right_edges_on_screen_keeps_its_right_edge() {
+    // On a page turned 270°, a row drawn downwards reads upright, and its right end is its lowest
+    // point. Both rows end at y = 200, 140 pt apart across their baselines.
+    let content = "BT /F1 12 Tf 0 -1 1 0 300 266.036 Tm (Chapter one) Tj ET \
+                   BT /F1 12 Tf 0 -1 1 0 160 248.024 Tm (Contents) Tj ET";
+    let turned = |text: Option<&str>| {
+        let mut doc = text_page(content);
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        doc.update_dict(page.obj, |p| p.set(b"Rotate".to_vec(), Object::Int(270))).unwrap();
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 2, "the two rows are separate paragraphs: {blocks:?}");
+        let chapter = blocks.iter().position(|b| b.text == "Chapter one").expect("the chapter row");
+        if let Some(text) = text {
+            text::replace_block(&mut doc, 0, chapter, text).unwrap();
+        }
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        lines.into_iter().find(|l| l.text.starts_with("Chapter")).expect("the chapter row").frame_rect()
+    };
+    let before = turned(None);
+    assert!((before[2] + 200.0).abs() < 0.01, "{before:?}");
+    let after = turned(Some("Chapter one and a good deal more besides"));
+    assert!((after[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], after[2]);
+    assert!(after[0] < before[0] - 1.0, "longer text grows left: {after:?} vs {before:?}");
+}
+
+/// The other half of #10025: a turned row at the displayed page's left margin, with nothing else
+/// on the page to line up with, keeps growing to the right from its left edge.
+#[test]
+fn a_turned_row_at_the_displayed_left_margin_still_grows_to_the_right() {
+    for (rotation, matrix, origin, margin) in
+        [(90, "0 1 -1 0", "300 36", 36.0), (180, "-1 0 0 -1", "564 400", -564.0), (270, "0 -1 1 0", "300 764", -764.0)]
+    {
+        let before = turned_row(rotation, matrix, origin, "Dear reader,", None).remove(0).frame_rect();
+        assert!((before[0] - margin).abs() < 0.01, "{rotation}: the row starts on the displayed left margin: {before:?}");
+        let line = turned_row(rotation, matrix, origin, "Dear reader,", Some("Dear reader, here is a longer salutation")).remove(0);
+        let after = line.frame_rect();
+        assert!((after[0] - before[0]).abs() < 0.5, "{rotation}: left edge {} → {}", before[0], after[0]);
+        assert!(after[2] > before[2] + 1.0, "{rotation}: longer text grows right: {after:?} vs {before:?}");
+    }
+}
+
+/// #10025 leaves a row that is still sideways on screen as it was: on an upright page, a row drawn
+/// a quarter turned and ending 36 pt from the page's edge along its baseline keeps its start.
+#[test]
+fn a_row_sideways_on_screen_keeps_its_start() {
+    // Up the 800 pt tall page: 674.612 + 89.388 = 764.
+    let before = turned_row(0, "0 1 -1 0", "300 674.612", "15 October 2026", None).remove(0).frame_rect();
+    assert!((before[2] - 764.0).abs() < 0.01, "{before:?}");
+    let after = turned_row(0, "0 1 -1 0", "300 674.612", "15 October 2026", Some("October")).remove(0).frame_rect();
+    assert!((after[0] - before[0]).abs() < 0.5, "start {} → {}", before[0], after[0]);
+}
+
 /// The tolerance that recognises a right-aligned row is a rounding tolerance, not the text size.
 /// A document states its own font size, and one claiming a large size must not be able to widen
 /// that tolerance until every row on the page looks right-aligned (#2582).
