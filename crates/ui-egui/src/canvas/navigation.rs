@@ -1,4 +1,5 @@
 use craft::behavior::kurbo::{Point, Rect};
+use craft::behavior::{MoveMods, NavMove};
 use craft::pages::Fit;
 use craft::pages::ui::view::GoTo;
 
@@ -277,6 +278,44 @@ impl DocView {
         self.end_find_following();
         self.remember_place(before);
         self.view.step(forward);
+    }
+
+    /// What an arrow does to the view while a link holds the focus, as it does with the page focused: Up and Down
+    /// scroll a key line, and turn the page at the edge of a view that shows one page at a time; Left and Right
+    /// scroll sideways while the page has more to show that way, else turn; with Ctrl (Cmd) they turn at once. Shift,
+    /// Alt and Ctrl with Up or Down do nothing.
+    pub(crate) fn link_arrow(&mut self, step: NavMove, mods: MoveMods, line: f32) {
+        const EDGE: f32 = 0.5;
+        if mods.extend || mods.fine {
+            return;
+        }
+        let view = self.viewport_rect();
+        let Some(page) = self.page_screen_rect(self.view.current) else { return };
+        // The row the current page is in: the pages that share its height, a spread's two pages.
+        let row =
+            self.session.placed.iter().filter(|p| p.rect.min.y < page.max.y && p.rect.max.y > page.min.y).fold(page, |row, p| row.union(p.rect));
+        let line = f64::from(line);
+        match step {
+            NavMove::Up | NavMove::Down if !mods.lead => {
+                let forward = step == NavMove::Down;
+                let at_edge = if forward { row.max.y <= view.max.y + EDGE } else { row.min.y >= view.min.y - EDGE };
+                if !self.view.continuous && at_edge {
+                    self.step_page(forward);
+                } else {
+                    self.view.offset.1 += if forward { line } else { -line };
+                }
+            }
+            NavMove::Back | NavMove::Forward => {
+                let forward = step == NavMove::Forward;
+                let at_edge = if forward { row.max.x <= view.max.x + EDGE } else { row.min.x >= view.min.x - EDGE };
+                if mods.lead || at_edge {
+                    self.step_page(forward);
+                } else {
+                    self.view.offset.0 += if forward { line } else { -line };
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Page-editor focus and drafts belong to a document, even while another tab is active.
