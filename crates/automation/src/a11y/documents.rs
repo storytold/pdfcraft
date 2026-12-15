@@ -250,10 +250,13 @@ impl Automation {
         let visual: Vec<Value> = shown.iter().flat_map(|p| p.regions.iter().map(|r| json!({ "page": p.page + 1, "rect": r2(r) }))).collect();
         let similarity: Vec<Value> =
             shown.iter().map(|p| json!({ "page": p.page + 1, "ssim": p.similarity.map(|v| (v * 10_000.0).round() / 10_000.0) })).collect();
+        // A document with no text (a scan) cannot be called identical by its text.
+        let no_text = self.session.textless(old, new, &c);
         Ok(json!({
             "visual": visual,
             "similarity": similarity,
-            "identical": c.identical(),
+            "no_text": no_text,
+            "identical": c.identical() && no_text.is_empty(),
             "replaced": c.count(Kind::Replaced),
             "inserted": c.count(Kind::Inserted),
             "deleted": c.count(Kind::Deleted),
