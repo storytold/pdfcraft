@@ -364,8 +364,8 @@ impl PdfCraftApp {
                 d.paper_overridden = true;
             }
             "paper.match" => {
-                if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
-                    d.paper = paper;
+                // A page of no listed size gets a custom paper of its own size.
+                if sizes.get(d.current_page).is_some_and(|&source| d.match_page(source, units)) {
                     d.paper_overridden = true;
                     // A paper picked outright: nothing for leaving Label to give back.
                     d.paper_before_label = None;

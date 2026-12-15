@@ -218,7 +218,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     buttons.push(("paper.setup", lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
     let source = sizes.get(d.current_page).copied();
     if let Some(source) = source {
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
+        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.can_match_page(source), None));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
 
