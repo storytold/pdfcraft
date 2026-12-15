@@ -150,3 +150,20 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A header and footer the engine would refuse (here a font size past its largest) fails the
+/// print before Will Print runs, so its field change isn't left behind by a print that fails.
+#[test]
+fn a_header_footer_the_engine_refuses_fails_before_will_print() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-footer-will-print-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("form.pdf"), form()).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let before = log(&mut a, doc);
+    let refused = a.call("doc_print", &json!({ "doc": doc, "header_footer": { "footer_center": "Proof", "font_size": 201 }, "path": "big.pdf" }));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(log(&mut a, doc), before, "Will Print didn't run");
+    assert!(!dir.join("big.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
