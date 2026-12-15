@@ -11,7 +11,7 @@ pub(super) enum Js {
     /// A string literal, its escapes undone.
     Str(String),
     Punct(char),
-    /// A number, a regular expression or a template literal.
+    /// A number, a regular expression, a plain template literal, or the closing chunk of a template literal (a chunk ending in `${` is emitted as `Punct('{')`).
     Other,
 }
 
@@ -32,6 +32,24 @@ enum Delimiter {
     Group,
     Condition,
     For { left: bool },
+    Template,
+}
+
+/// Scans template-literal text from `from` (past the opening `` ` `` or substitution `}`) to its
+/// closing `` ` `` (`false`) or the `${` of the next substitution (`true`).
+fn scan_template(js: &str, s: &[u8], mut j: usize) -> Option<(usize, bool)> {
+    loop {
+        match s.get(j) {
+            None => return None,
+            Some(b'\\') => {
+                let step = js.get(j + 1..).and_then(|r| r.chars().next()).map(char::len_utf8)?;
+                j += 1 + step;
+            }
+            Some(b'`') => return Some((j + 1, false)),
+            Some(b'$') if s.get(j + 1) == Some(&b'{') => return Some((j + 2, true)),
+            Some(_) => j += 1,
+        }
+    }
 }
 
 /// Whether a line ends at `s[j]`: JavaScript ends one at `\n`, `\r`, U+2028 and U+2029.
@@ -95,22 +113,15 @@ pub(super) fn js_tokens(js: &str) -> (Vec<Token>, Vec<Range<usize>>) {
                 Js::Str(text)
             }
             b'`' => {
-                let mut j = i + 1;
-                loop {
-                    match s.get(j) {
-                        None => break 'scan,
-                        Some(b'\\') => {
-                            let Some(step) = js.get(j + 1..).and_then(|r| r.chars().next()).map(char::len_utf8) else {
-                                break 'scan;
-                            };
-                            j += 1 + step;
-                        }
-                        Some(b'`') => break,
-                        Some(_) => j += 1,
-                    }
-                }
-                i = j + 1;
-                Js::Other
+                let Some((end, open)) = scan_template(js, s, i + 1) else { break 'scan };
+                i = end;
+                if open { Js::Punct('{') } else { Js::Other }
+            }
+            b'}' if matches!(delimiters.last(), Some(('}', Delimiter::Template))) => {
+                delimiters.pop();
+                let Some((end, open)) = scan_template(js, s, i + 1) else { break 'scan };
+                i = end;
+                if open { Js::Punct('{') } else { Js::Other }
             }
             b'/' if i >= divides_until && regex_may_follow(js, &out, after_condition, after_for_of) => {
                 // A regular expression ends at a `/` outside a class; a line break first means it
@@ -206,7 +217,10 @@ fn advance_context(js: &str, token: &Token, tokens: &[Token], delimiters: &mut V
     match token.1 {
         Js::Punct('(') => delimiters.push((')', opens_condition(js, tokens))),
         Js::Punct('[') => delimiters.push((']', Delimiter::Group)),
-        Js::Punct('{') => delimiters.push(('}', Delimiter::Group)),
+        Js::Punct('{') => {
+            let kind = if js.get(token.0.clone()).is_some_and(|t| t.ends_with("${")) { Delimiter::Template } else { Delimiter::Group };
+            delimiters.push(('}', kind));
+        }
         Js::Punct(close @ (')' | ']' | '}')) if delimiters.last().is_some_and(|(end, _)| *end == close) => {
             after_condition = matches!(delimiters.pop(), Some((_, Delimiter::Condition | Delimiter::For { .. })));
         }
@@ -445,6 +459,7 @@ impl Calculate {
         match self {
             Calculate::None => Vec::new(),
             Calculate::Simple { fields, .. } => unique(fields.iter().cloned()),
+            Calculate::Custom(js) => calculation_reads(js),
             Calculate::Notation(expr) => unique(notation_tokens(expr).into_iter().filter_map(|(_, token)| match token {
                 Notation::Name(name) => Some(name),
                 _ => None,
@@ -612,31 +627,36 @@ pub(super) fn eval_notation(src: &str, value_of: &dyn Fn(&str) -> f64) -> Option
     (i == toks.len() && v.is_finite()).then_some(v)
 }
 
+/// Most field values one `AFSimple_Calculate` list may expand to (a form has some thousands).
+const MAX_EXPANDED_VALUES: usize = 1 << 20;
+
 /// The Calculate event: the new value, given the current values of the other fields
 /// (`values(name)` returns every field named `name` or below it, for groups).
 pub fn calculate(c: &Calculate, values: &dyn Fn(&str) -> Vec<String>) -> Option<String> {
     let num = |s: &String| make_number(s).unwrap_or(0.0);
     match c {
-        Calculate::None => None,
+        // A custom script is the JavaScript engine's to run.
+        Calculate::None | Calculate::Custom(_) => None,
         // A product of no values is 0, as an empty sum, average, minimum or maximum is, not the
         // empty product 1: a blank quantity × price row reads 0, and a total over the rows
         // doesn't count it as 1. (The form's `values` leaves out a field that has no value.)
         Calculate::Simple { op: CalcOp::Product, fields } if fields.iter().all(|f| values(f).is_empty()) => Some("0".into()),
         Calculate::Simple { op, fields } => {
-            let xs: Vec<f64> = fields.iter().flat_map(|f| values(f)).map(|v| num(&v)).collect();
+            // The values are folded as they are read, never collected: a group name listed many
+            // times would otherwise be held once per listing. A list that expands past
+            // MAX_EXPANDED_VALUES is not calculated.
+            let mut n = 0usize;
+            let xs = fields.iter().flat_map(|f| values(f)).map(|v| num(&v)).inspect(|_| n += 1).take(MAX_EXPANDED_VALUES + 1);
             let v = match op {
-                CalcOp::Sum => xs.iter().sum(),
-                CalcOp::Product => xs.iter().product(),
-                CalcOp::Average => {
-                    if xs.is_empty() {
-                        0.0
-                    } else {
-                        xs.iter().sum::<f64>() / xs.len() as f64
-                    }
-                }
-                CalcOp::Minimum => xs.iter().copied().fold(f64::INFINITY, f64::min),
-                CalcOp::Maximum => xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                CalcOp::Sum | CalcOp::Average => xs.sum(),
+                CalcOp::Product => xs.product(),
+                CalcOp::Minimum => xs.fold(f64::INFINITY, f64::min),
+                CalcOp::Maximum => xs.fold(f64::NEG_INFINITY, f64::max),
             };
+            if n > MAX_EXPANDED_VALUES {
+                return None;
+            }
+            let v = if *op == CalcOp::Average { if n == 0 { 0.0 } else { v / n as f64 } } else { v };
             Some(if v.is_finite() { js_number(v) } else { "0".into() })
         }
         Calculate::Notation(expr) => {
@@ -673,5 +693,31 @@ mod tests {
             _ => Vec::new(),
         });
         assert_eq!(out.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn template_substitutions_read_and_rename_fields_without_breaking_outer_lexing() {
+        let js = r#"var skip = `getField("price") \${getField("price")}`; event.value = `${this.getField("price").value} + ${{ v: getField('tax').value }.v} + ${`nested ${getField("fee").value}`}`;"#;
+        assert_eq!(calculation_reads(js), vec!["price".to_owned(), "tax".to_owned(), "fee".to_owned()]);
+        assert!(!reads_built_names(js));
+        let renamed = rename_in_calculation(js, "price", "unit_price").unwrap();
+        assert!(renamed.contains(r#"`getField("price") \${getField("price")}`"#), "{renamed}");
+        assert!(renamed.contains(r#"${this.getField("unit_price").value}"#), "{renamed}");
+
+        let built = r#"event.value = `${getField("row" + i).value}`;"#;
+        assert!(reads_built_names(built));
+
+        // Nested quotes/backticks and regex vs division around `${...}` keep later calls intact.
+        let fmt_after_nested = "const q = `${\"`\"}`; AFPercent_Format(2, 1);";
+        assert_eq!(parse_format(fmt_after_nested), Some(Format::Percent { decimals: 2, sep: 1 }));
+        let regex_in_subst =
+            "const r = `${/AFPercent_Format(0, 0)/.test(x)}-${/AFPercent_Format(0, 0)/.test(y)}` / 2; AFPercent_Format(2, 1); var z = 1 / 2;";
+        assert_eq!(parse_format(regex_in_subst), Some(Format::Percent { decimals: 2, sep: 1 }));
+        let for_of_subst = "for (const [x = `${of / 2}`] of /AFPercent_Format(0, 0)/g) {} AFPercent_Format(2, 1);";
+        assert_eq!(parse_format(for_of_subst), Some(Format::Percent { decimals: 2, sep: 1 }));
+        let for_of_iterable = "for (const x of `${of / 2}`) /AFPercent_Format(0, 0)/.test(x); AFPercent_Format(2, 1);";
+        assert_eq!(parse_format(for_of_iterable), Some(Format::Percent { decimals: 2, sep: 1 }));
+        let unterminated_tail = "event.value = `${this.getField(\"a\").value} unterminated + this.getField(\"b\").value";
+        assert_eq!(calculation_reads(unterminated_tail), vec!["a".to_owned()]);
     }
 }

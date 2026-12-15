@@ -57,11 +57,12 @@ const CALLS_TOO_DEEP: &str = "functions are nested too deeply";
 const LOOPED_TOO_MUCH: &str = "the script looped too many times";
 const LIST_TOO_LONG: &str = "a list is too long";
 const STRING_TOO_LONG: &str = "a string is too long";
+const EVAL_TOO_LONG: &str = "the scripts given to Eval are too long";
 
 /// Whether `e` is a limit the run reached: those stop the script even where a fault is
 /// otherwise an answer (`Exists`).
 fn is_limit(e: &str) -> bool {
-    [RAN_TOO_LONG, TOO_DEEP, CALLS_TOO_DEEP, LOOPED_TOO_MUCH, LIST_TOO_LONG, STRING_TOO_LONG].contains(&e)
+    [RAN_TOO_LONG, TOO_DEEP, CALLS_TOO_DEEP, LOOPED_TOO_MUCH, LIST_TOO_LONG, STRING_TOO_LONG, EVAL_TOO_LONG].contains(&e)
 }
 
 /// Steps between looks at the clock.
@@ -91,6 +92,8 @@ struct Interp<'h> {
     funcs: HashMap<String, Rc<Func>>,
     event: XfaEvent,
     steps: u64,
+    /// Bytes of source `Eval` has read in this run, at most `MAX_SCRIPT_BYTES`.
+    evaluated: usize,
     loops_left: u64,
     depth: usize,
     max_depth: usize,
@@ -100,6 +103,9 @@ struct Interp<'h> {
     /// burning a core to the loop limit).
     #[cfg(not(target_arch = "wasm32"))]
     deadline: Option<std::time::Instant>,
+    /// `deadline` passed and stopped the script: the run reports as abandoned.
+    #[cfg(not(target_arch = "wasm32"))]
+    out_of_time: bool,
 }
 
 type R<T> = Result<T, String>;
@@ -109,7 +115,7 @@ type R<T> = Result<T, String>;
 /// Run a FormCalc `script` for `event` on the form `root`, as [`crate::xfa::run_xfa`] runs a
 /// JavaScript one.
 pub fn run_formcalc(script: &str, event: &XfaEvent, doc: &XfaDoc, root: &XfaNode, limits: Limits) -> XfaOutcome {
-    run_formcalc_at(script, event, doc, root.clone(), limits, None)
+    run_formcalc_at(script, event, doc, std::sync::Arc::new(root.clone()), false, limits, None)
 }
 
 /// [`run_formcalc`] on an owned form, giving up at `deadline` (the clock is read every
@@ -118,7 +124,8 @@ pub(crate) fn run_formcalc_at(
     script: &str,
     event: &XfaEvent,
     doc: &XfaDoc,
-    root: XfaNode,
+    root: std::sync::Arc<XfaNode>,
+    reuse: bool,
     limits: Limits,
     deadline: Option<std::time::Duration>,
 ) -> XfaOutcome {
@@ -133,7 +140,8 @@ pub(crate) fn run_formcalc_at(
         Ok(b) => b,
         Err(e) => return XfaOutcome { error: Some(e), ..Default::default() },
     };
-    let mut host = XHost::new(root, &event.target, doc);
+    let mut host = XHost::new(root, reuse, &event.target, doc);
+    host.answers = event.answers.clone();
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;
     let mut interp = Interp {
@@ -142,6 +150,7 @@ pub(crate) fn run_formcalc_at(
         funcs: HashMap::new(),
         event: event.clone(),
         steps: 0,
+        evaluated: 0,
         loops_left: limits.loop_iterations,
         depth: 0,
         // The JavaScript recursion limit, kept to 8..=128: statement nesting counts against it
@@ -150,6 +159,8 @@ pub(crate) fn run_formcalc_at(
         exited: false,
         #[cfg(not(target_arch = "wasm32"))]
         deadline: deadline.and_then(|d| std::time::Instant::now().checked_add(d)),
+        #[cfg(not(target_arch = "wasm32"))]
+        out_of_time: false,
     };
     let mut out = XfaOutcome::default();
     match interp.block(&body) {
@@ -164,9 +175,23 @@ pub(crate) fn run_formcalc_at(
         }
         Err(e) => out.error = Some(e),
     }
+    // The caller stops waiting at the same time limit, so which of the two notices first is
+    // down to the scheduler. The outcome must not depend on it: stopped by the clock, the run
+    // reports what an abandoned one does, the error and no changes. Keeping the changes made
+    // it a race: a loop adding rows until the clock stopped it left the form unchanged on one
+    // run and 1000 rows longer on the next (each laid out again, tens of seconds).
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (true, Some(d)) = (interp.out_of_time, deadline) {
+        return XfaOutcome {
+            error: Some(format!("the script ran longer than {:.1} s and was abandoned", d.as_secs_f64())),
+            abandoned: true,
+            ..Default::default()
+        };
+    }
     out.notes = host.notes();
     out.effects = host.effects;
     out.console = host.console;
+    out.messages = host.messages;
     clip_result(&mut out);
     out
 }
@@ -177,7 +202,7 @@ pub fn run_formcalc_within(script: &str, event: &XfaEvent, doc: &XfaDoc, root: X
     // FormCalc has no engine to start: its time (and its own deadline) begins at once.
     run_within("pdfcraft-formcalc", timeout, move |started| {
         started();
-        run_formcalc_at(&script, &event, &doc, root, limits, Some(timeout))
+        run_formcalc_at(&script, &event, &doc, std::sync::Arc::new(root), false, limits, Some(timeout))
     })
 }
 
