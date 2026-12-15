@@ -231,8 +231,6 @@ fn import_pages_mapped(
     }
     let mut existing = walk(dst)?;
     let root = pages_root(dst)?;
-    // What the destination held before, to tell the fields the copy made from ones it joined.
-    let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
     let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
     // Allocate every destination page first, so destinations between copied pages resolve.
     let targets: Vec<(ObjRef, ObjRef, Dict)> = src_pages
@@ -381,7 +379,7 @@ fn import_pages_mapped(
     }
     copier.fix_annotations(dst, &annot_pages)?;
     // Counted as copied and fixed up: a link to a page left behind is gone by now.
-    let actions_carried = actions::carried_actions(dst, &new_pages, annot_pages.keys().copied(), &before);
+    let actions_carried = actions::carried_actions(dst, &new_pages, annot_pages.keys().copied());
     let renamed_fields = match conflicts {
         FieldConflicts::Rename => resolve_field_conflicts(dst, &copier.fields)?,
         FieldConflicts::Merge => Vec::new(),

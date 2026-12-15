@@ -10,16 +10,43 @@ fn js(marker: &str) -> String {
 /// The page of #9785: a page-open script, a JavaScript link, a Launch link and a square comment
 /// with a page-visible script.
 fn scripted() -> Document {
-    let b: Vec<String> = vec![
+    scripted_with("", "", &[])
+}
+
+/// [`scripted`] with `square` added to the square comment's dictionary, `annots` to the page's
+/// annotations, and `objs` after the others (from 8 on).
+fn scripted_with(square: &str, annots: &str, objs: &[String]) -> Document {
+    let mut b: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /AA << /O {} >> /Annots [5 0 R 6 0 R 7 0 R] >>", js("PAGE")),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /AA << /O {} >> /Annots [5 0 R 6 0 R 7 0 R {annots}] >>",
+            js("PAGE")
+        ),
         body("S1"),
         format!("<< /Type /Annot /Subtype /Link /Rect [72 650 300 680] /Border [0 0 0] /A {} >>", js("LINK")),
         "<< /Type /Annot /Subtype /Link /Rect [72 600 300 630] /Border [0 0 0] /A << /S /Launch /F (LAUNCH.exe) >> >>".into(),
-        format!("<< /Type /Annot /Subtype /Square /Rect [350 600 450 680] /NM (sq) /AA << /PV {} >> >>", js("PV")),
+        format!("<< /Type /Annot /Subtype /Square /Rect [350 600 450 680] /NM (sq) /AA << /PV {} >> {square} >>", js("PV")),
     ];
+    b.extend(objs.iter().cloned());
     open(build(&b, "/Root 1 0 R"))
+}
+
+/// One page whose annotations are `annots`, with `objs` after it (from 4 on).
+fn page_with(annots: &str, objs: &[&str]) -> Document {
+    let mut b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{annots}] >>"),
+    ];
+    b.extend(objs.iter().map(|o| o.to_string()));
+    open(build(&b, "/Root 1 0 R"))
+}
+
+/// What inserting every page of `src` into a fresh document counted.
+fn carried_by(src: &Document) -> CarriedActions {
+    let mut dst = doc_b();
+    insert_file_pages(&mut dst, src, "src", &[0], 1, FieldConflicts::Rename).unwrap().actions_carried
 }
 
 /// Inserting the scripted page counts its three scripts and its Launch link; a file whose pages
@@ -55,4 +82,87 @@ fn combine_counts_carried_actions_per_source_through_fields_and_chains() {
     let [(title, carried)] = out.actions_carried.as_slice() else { panic!("one source carried actions: {:?}", out.actions_carried) };
     assert_eq!(title, "Form");
     assert_eq!((carried.javascript, carried.launch), (2, 1), "{carried:?}");
+}
+
+/// A comment's pop-up names the comment as its parent: that is no field above a widget, so the
+/// comment's script still counts once.
+#[test]
+fn a_comments_pop_up_does_not_count_its_script_again() {
+    let popup = "<< /Type /Annot /Subtype /Popup /Parent 7 0 R /Rect [450 600 550 680] >>".to_string();
+    let carried = carried_by(&scripted_with("/Popup 8 0 R", "8 0 R", &[popup]));
+    assert_eq!((carried.javascript, carried.launch), (3, 1), "{carried:?}");
+}
+
+/// A Rendition action that carries a script (`/JS`) runs it: it counts as JavaScript. One that
+/// only plays media does not count.
+#[test]
+fn a_rendition_script_counts_as_javascript() {
+    let carried = carried_by(&page_with(
+        "4 0 R 5 0 R",
+        &[
+            "<< /Type /Annot /Subtype /Screen /Rect [10 10 100 100] /A << /S /Rendition /OP 0 /JS (play;) >> >>",
+            "<< /Type /Annot /Subtype /Screen /Rect [10 110 100 200] /A << /S /Rendition /OP 0 >> >>",
+        ],
+    ));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+    assert_eq!(carried.total(), 1, "{carried:?}");
+}
+
+/// A chain that starts with a GoTo goes on to the actions after it: a comment's GoTo trigger
+/// followed by a script counts the script. A link's GoTo is rewritten for the copy without what
+/// followed it, so its chained script does not come along and is not counted.
+#[test]
+fn a_script_chained_after_a_goto_counts_when_the_copy_keeps_it() {
+    let carried = carried_by(&page_with(
+        "4 0 R 5 0 R",
+        &[
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 100 100] /AA << /PO << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript /JS (kept;) >> >> >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [10 110 100 200] /A << /S /GoTo /D [3 0 R /Fit] /Next << /S /JavaScript /JS (dropped;) >> >> >>",
+        ],
+    ));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+}
+
+/// Insert Pages counts a field's script above a widget the pages bring, as Combine does.
+#[test]
+fn inserted_pages_count_the_scripts_of_the_fields_above_their_widgets() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        format!("<< /FT /Tx /T (total) /Kids [5 0 R] /AA << /K {} /F {} >> >>", js("KEY"), js("FORMAT")),
+        "<< /Type /Annot /Subtype /Widget /Rect [10 10 100 30] /Parent 4 0 R >>".into(),
+    ];
+    let carried = carried_by(&open(build(&b, "/Root 1 0 R")));
+    assert_eq!(carried.javascript, 2, "{carried:?}");
+}
+
+/// An annotation listed through an object that holds only a reference to it still counts its
+/// actions.
+#[test]
+fn an_annotation_reached_through_an_alias_counts_its_actions() {
+    let carried = carried_by(&page_with(
+        "4 0 R",
+        &["5 0 R", "<< /Type /Annot /Subtype /Square /Rect [10 10 100 100] /AA << /PV << /S /JavaScript /JS (1;) >> >> >>"],
+    ));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+}
+
+/// One action stored once counts once, whether a trigger names it or names an object that holds
+/// only a reference to it.
+#[test]
+fn an_action_reached_directly_and_through_an_alias_counts_once() {
+    let carried = carried_by(&page_with(
+        "4 0 R",
+        &["<< /Type /Annot /Subtype /Square /Rect [10 10 100 100] /AA << /PV 5 0 R /PO 6 0 R >> >>", "6 0 R", "<< /S /JavaScript /JS (1;) >>"],
+    ));
+    assert_eq!(carried.javascript, 1, "{carried:?}");
+}
+
+/// An action whose type is given by reference is counted by the type it names.
+#[test]
+fn an_action_type_given_by_reference_counts() {
+    let carried =
+        carried_by(&page_with("4 0 R", &["<< /Type /Annot /Subtype /Link /Rect [10 10 100 100] /A << /S 5 0 R /F (run.exe) >> >>", "/Launch"]));
+    assert_eq!(carried.launch, 1, "{carried:?}");
 }

@@ -7,8 +7,14 @@ use super::{Document, HashSet, MAX_COPY_DEPTH, ObjRef, Object};
 /// The actions copied pages brought with them, by type: the pages' additional actions (`/AA`),
 /// each annotation's and widget's action and additional actions (`/A`, `/AA`) and the
 /// additional actions of the fields above a widget, with every action chained after one
-/// (`/Next`). Only the types that run code or reach outside the document are counted (ISO
-/// 32000-2 §12.6.4); a link to a page or a web address is not.
+/// (`/Next`). Counted are the types the issue names as running code or reaching outside the
+/// document (ISO 32000-2 §12.6.4): JavaScript, Launch, SubmitForm, ImportData, GoToR and GoToE,
+/// and a Rendition action's script (`/JS`), counted as JavaScript. A link to a page or a web
+/// address is not counted, nor are other types (such as rich media commands).
+///
+/// The unit is the stored action: an action stored as an object of its own (by reference) counts
+/// once however many triggers or chains name it; one written inline counts once per place it is
+/// written, so a page inserted twice brings its inline actions twice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CarriedActions {
     /// `JavaScript` actions.
@@ -62,10 +68,12 @@ impl CarriedActions {
         .collect()
     }
 
-    /// Count one action of type `s` (its `/S`), if it is a type counted.
-    fn count(&mut self, s: &[u8]) {
+    /// Count one action of type `s` (its `/S`), if it is a type counted; `scripted` when it
+    /// carries a script (`/JS`), which makes a Rendition action count as JavaScript.
+    fn count(&mut self, s: &[u8], scripted: bool) {
         let slot = match s {
             b"JavaScript" => &mut self.javascript,
+            b"Rendition" if scripted => &mut self.javascript,
             b"Launch" => &mut self.launch,
             b"SubmitForm" => &mut self.submit_form,
             b"ImportData" => &mut self.import_data,
@@ -77,30 +85,39 @@ impl CarriedActions {
     }
 }
 
-/// The actions `pages` of `doc` hold, just copied with their annotations (`annots`). The fields
-/// above a widget count only when the copy made them: a field the pages joined (one already in
-/// `doc`, numbered in `before`) did not come with them. An action object reached twice counts once.
-pub(super) fn carried_actions(doc: &Document, pages: &[ObjRef], annots: impl IntoIterator<Item = ObjRef>, before: &HashSet<u32>) -> CarriedActions {
+/// How many objects that hold nothing but a reference are followed to the object they lead to, as
+/// [`Document::resolve`] follows them.
+const MAX_ALIAS_HOPS: usize = 32;
+
+/// The actions `pages` of `doc` hold, just copied with their annotations (`annots`). An annotation
+/// or field listed through an object that holds only a reference to it (an alias) counts as itself.
+pub(super) fn carried_actions(doc: &Document, pages: &[ObjRef], annots: impl IntoIterator<Item = ObjRef>) -> CarriedActions {
     let mut c = Counter { doc, seen: HashSet::new(), out: CarriedActions::default() };
     for page in pages {
         if let Some(aa) = doc.get(*page).as_dict().and_then(|d| d.get(b"AA")) {
             c.additional(aa);
         }
     }
+    // The fields counted already: widgets of one field share it.
     let mut fields = HashSet::new();
     for a in annots {
-        let annot = doc.get(a);
+        let annot = doc.resolve(&Object::Ref(a));
         let Some(d) = annot.as_dict() else { continue };
         if let Some(action) = d.get(b"A") {
-            c.action(action, 0);
+            c.action(action);
         }
         if let Some(aa) = d.get(b"AA") {
             c.additional(aa);
         }
-        // Up the field tree, as deep as a copy goes, each field once.
+        // A widget's fields, up the field tree, as deep as a copy goes, each field once. Only a
+        // widget's: another annotation's `/Parent` (a pop-up's) is the annotation it belongs to,
+        // counted as an annotation already.
+        if d.name(b"Subtype") != Some(b"Widget") {
+            continue;
+        }
         let mut parent = d.reference(b"Parent");
         for _ in 0..MAX_COPY_DEPTH {
-            let Some(r) = parent.filter(|r| !before.contains(&r.num) && fields.insert(*r)) else { break };
+            let Some(r) = parent.map(|r| c.terminal(r)).filter(|r| fields.insert(*r)) else { break };
             let field = doc.get(r);
             let Some(f) = field.as_dict() else { break };
             if let Some(aa) = f.get(b"AA") {
@@ -114,42 +131,59 @@ pub(super) fn carried_actions(doc: &Document, pages: &[ObjRef], annots: impl Int
 
 struct Counter<'a> {
     doc: &'a Document,
-    /// Action objects counted already (two triggers may share one, or a chain loop back).
+    /// Action objects counted already, by the object a reference leads to (two triggers may share
+    /// one, an alias may name it, or a chain loop back).
     seen: HashSet<ObjRef>,
     out: CarriedActions,
 }
 
 impl Counter<'_> {
+    /// The object `r` leads to: `r`, or past the objects holding nothing but a reference.
+    fn terminal(&self, mut r: ObjRef) -> ObjRef {
+        for _ in 0..MAX_ALIAS_HOPS {
+            match &*self.doc.get(r) {
+                Object::Ref(next) => r = *next,
+                _ => break,
+            }
+        }
+        r
+    }
+
     /// An additional-actions dictionary: one action per trigger.
     fn additional(&mut self, aa: &Object) {
         let aa = self.doc.resolve(aa);
         for (_, action) in aa.as_dict().into_iter().flat_map(|d| d.iter()) {
-            self.action(action, 0);
+            self.action(action);
         }
     }
 
-    /// An action and those chained after it (`/Next`: one action or an array of them), as deep as
-    /// a copy goes.
-    fn action(&mut self, a: &Object, depth: usize) {
-        if depth >= MAX_COPY_DEPTH || a.as_ref().is_some_and(|r| !self.seen.insert(r)) {
-            return;
-        }
-        let resolved = self.doc.resolve(a);
-        match &*resolved {
-            Object::Dict(d) => {
-                if let Some(s) = d.name(b"S") {
-                    self.out.count(s);
-                }
-                if let Some(next) = d.get(b"Next") {
-                    self.action(next, depth + 1);
-                }
+    /// An action and those chained after it (`/Next`: one action or an array of them). Each action
+    /// object is visited once, so a chain that loops back ends; inline ones are trees. Walked with
+    /// a list rather than recursion, so a long chain neither overflows the stack nor is cut short.
+    fn action(&mut self, a: &Object) {
+        let mut todo = vec![a.clone()];
+        while let Some(a) = todo.pop() {
+            if let Some(r) = a.as_ref()
+                && !self.seen.insert(self.terminal(r))
+            {
+                continue;
             }
-            Object::Array(items) => {
-                for item in items {
-                    self.action(item, depth + 1);
+            let resolved = self.doc.resolve(&a);
+            match &*resolved {
+                Object::Dict(d) => {
+                    // The type may itself be given by reference.
+                    if let Some(s) = d.get(b"S").map(|s| self.doc.resolve(s))
+                        && let Some(s) = s.as_name()
+                    {
+                        self.out.count(s, d.contains(b"JS"));
+                    }
+                    if let Some(next) = d.get(b"Next") {
+                        todo.push(next.clone());
+                    }
                 }
+                Object::Array(items) => todo.extend(items.iter().cloned()),
+                _ => {}
             }
-            _ => {}
         }
     }
 }
