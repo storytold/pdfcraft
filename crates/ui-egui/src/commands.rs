@@ -112,6 +112,10 @@ impl PdfCraftApp {
         if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
             return;
         }
+        if let Some(panel) = crate::menus::panel(&fired.command) {
+            self.choose_right_panel(Some(panel));
+            return;
+        }
         if self.run_catalog_command(ctx, fired) {
             return;
         }
@@ -137,7 +141,10 @@ impl PdfCraftApp {
         // In Organize the clipboard rows and keys are the picked pages' (the catalog enables them as
         // `page.copy`, `page.cut` and `page.paste`); the registry's text Copy itself stays off there.
         let organize = self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.organize);
-        if !organize
+        // Copied pages are on PdfCraft's own page clipboard, not the system's: in Organize, Paste
+        // asks the system only for a focused text field, and otherwise pastes the pages whatever
+        // the system clipboard holds (#5406).
+        if (!organize || ctx.text_edit_focused())
             && !self.is_preparing()
             && id == crate::menus::PASTE
             && fired.pasted.is_none()
@@ -298,7 +305,6 @@ impl PdfCraftApp {
                     }
                 }
             }
-            crate::menus::PANEL => self.choose_right_panel(crate::menus::panel(&fired.command)),
             crate::menus::DOCUMENT => {
                 if let Some(i) = crate::menus::param_index(&fired.command).filter(|&i| i < self.views.len()) {
                     self.active = Some(i);

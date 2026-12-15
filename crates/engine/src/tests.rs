@@ -8337,6 +8337,44 @@ BT /F1 11 Tf 0 g 72 650 Td (Black body text that is long enough to be the body s
     assert!(blocks.iter().any(|b| b.text == "Annual Report" && b.color == [0.05, 0.23, 0.18]), "{blocks:?}");
 }
 
+/// A regular face whose letters the text matrix leans, a word processor's italic for a face
+/// without one, exports as italic.
+#[test]
+fn exporting_office_files_keeps_letters_the_matrix_leans_italic() {
+    let pdf = one_line_page(
+        "/Font << /F1 4 0 R >>",
+        "BT /F1 12 Tf 72 200 Td (Upright words) Tj ET BT /F1 12 Tf 1 0 0.2679 1 72 150 Tm (Leaning words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("slanted.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let pages = d.export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Upright words"), italic("Leaning words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap();
+    assert!(html.contains("<em>Leaning words</em>") && !html.contains("<em>Upright"), "{html}");
+}
+
+/// An upright face whose descriptor sets only the Italic flag (a THSarabunPSK subset with
+/// `/Flags 96` and `/ItalicAngle 0`) exports upright; a non-zero italic angle exports italic.
+#[test]
+fn exporting_office_files_takes_italic_from_the_angle_not_the_flag_alone() {
+    let font = |flags: u32, angle: i32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /THSarabunPSK /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /THSarabunPSK /Flags {flags} /ItalicAngle {angle} >> >>"
+        )
+    };
+    let pdf = one_line_page(
+        &format!("/Font << /F1 {} /F2 {} >>", font(96, 0), font(32, -12)),
+        "BT /F1 12 Tf 72 200 Td (Flagged words) Tj ET BT /F2 12 Tf 72 150 Td (Angled words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("flagged.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Flagged words"), italic("Angled words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+}
+
 #[test]
 fn office_export_positions_follow_the_displayed_crop_rotation_and_units() {
     use pdfcraft_cos::{Document as CosDocument, ObjRef, Object, SaveOptions, write_full};
@@ -12338,6 +12376,110 @@ fn a_signed_document_rebuilt_from_object_headers_refuses_edits() {
     assert!(!s.get(id).unwrap().dirty);
 }
 
+/// Whether the first page of document `id`, as displayed, shows the black cover of
+/// [`rebuilt_cover_file`] (at x 10-90, y 10-90 of a 200 pt page; the pixel rows run top down).
+fn shows_the_cover(s: &Session, id: DocId) -> bool {
+    let rgba = displayed_pixels(s, id);
+    rgba.get((150 * 200 + 50) * 4..(150 * 200 + 50) * 4 + 3).is_some_and(|p| p.iter().all(|&c| c < 40))
+}
+
+/// No usable cross-reference data, so the file is rebuilt from object headers. `4 0 obj` draws
+/// a black cover and a later `4 1 obj` something else; the page's `/Contents` is `contents`.
+fn rebuilt_cover_file(contents: &str) -> Vec<u8> {
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {contents} >>\nendobj\n",
+    );
+    for (generation, content) in [(0, "0 0 0 rg 10 10 80 80 re f"), (1, "1 0 0 rg 120 120 20 20 re f")] {
+        pdf.push_str(&format!("4 {generation} obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", content.len()));
+    }
+    pdf.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n");
+    pdf.into_bytes()
+}
+
+/// #6759: a rebuilt file whose page draws `4 0 R` alone signs as it is, and the signed file
+/// shows the cover the page showed: the later `4 1 obj` nothing reaches changes nothing.
+#[test]
+fn a_rebuilt_file_signs_the_object_its_page_draws() {
+    let (digital_id, _) = test_identity();
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("4 0 R")), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")));
+    assert!(shows_the_cover(&s, id), "the renderer draws 4 0 obj");
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+}
+
+/// #6759: a rebuilt page that draws both `4 0 R` and `4 1 R`, two generations of one number. The
+/// rebuilt graph holds one of them, so Sign refuses the unedited file until it is saved: from
+/// then on the page shows the rewrite that is signed, and the cover is still in it.
+#[test]
+fn a_rebuilt_file_reaching_two_generations_of_a_number_is_saved_before_it_is_signed() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("left out 1 objects")));
+    assert!(shows_the_cover(&s, id), "the renderer draws 4 0 obj");
+    let refused = s.sign(id, &digital_id, opts());
+    assert!(matches!(&refused, Err(EditError::Sign(m)) if m.contains("save it first")), "{refused:?}");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    assert!(shows_the_cover(&s, id), "the saved file keeps the cover the page drew");
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+}
+
+/// A timestamp authority that must not be asked: the refusal comes before any request.
+struct UnaskedTsa;
+
+impl pdfcraft_sign::TimestampAuthority for UnaskedTsa {
+    fn timestamp(&self, _request: &[u8]) -> Result<Vec<u8>, pdfcraft_sign::SignError> {
+        Err(pdfcraft_sign::SignError::Unsupported("the authority was asked".into()))
+    }
+}
+
+/// #9322 review: an edit doesn't lift the refusal. The signing step can make the first edit (a
+/// field typed while the save picker is open, a form script run before signing) with no redraw,
+/// so the page the signer saw is still the damaged file's. Signing with a timestamp and a document
+/// timestamp, which write the same rebuilt graph, refuse too; once the file is saved, all three go
+/// ahead.
+#[test]
+fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_or_stamped() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let refused = |r: Result<Arc<Vec<u8>>, EditError>| matches!(&r, Err(EditError::Sign(m)) if m.contains("save it first"));
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    s.apply(id, rect_comment(0, [150.0, 20.0, 190.0, 60.0])).unwrap();
+    assert!(s.get(id).unwrap().editor.as_ref().unwrap().cos.is_modified(), "the comment is an unsaved edit");
+    assert!(refused(s.sign(id, &digital_id, opts())), "an edit is not a save");
+    assert!(refused(s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa)), "signing with a timestamp");
+    assert!(refused(s.timestamp_document(id, &UnaskedTsa, String::new())), "a document timestamp");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+    // Saved, the timestamp paths go as far as asking the authority.
+    for stamped in [s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa), s.timestamp_document(id, &UnaskedTsa, String::new())] {
+        match stamped {
+            Err(e) => assert!(e.to_string().contains("the authority was asked"), "refused before asking: {e}"),
+            Ok(_) => panic!("the authority that refuses every request answered"),
+        }
+    }
+}
+
 /// A one-page document whose only signature field is signed and named with `len` bytes. The
 /// signature field walk reads names of up to 4096 bytes and passes longer ones over.
 fn signed_field_named(len: usize) -> Vec<u8> {
@@ -13982,6 +14124,57 @@ fn floating_fields_follow_their_data_whoever_writes_it() {
     assert!(after.contains("Edit: start") && !after.contains("Shared"), "reset: {after}");
     assert!(after.contains("Pick: A"), "a reset drop-down list: {after}");
     assert!(after.contains("Stamp:") && !after.contains("Paid"), "a reset page-area field with no widget: {after}");
+}
+
+/// A non-interactive field draws its data as text, with no widget to update, so the page
+/// shows a new value only once the form is laid out again: a calculation after an edit, a
+/// button's script (#8417), and an edit of a widget that shares its data (a field or a radio
+/// group inside an area, which data paths leave out).
+#[test]
+fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Qty" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>1</text></value></field>
+ <field name="Total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <calculate><script contentType="application/x-javascript">"Total " + (Qty.rawValue * 2)</script></calculate></field>
+ <field name="Note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Note before</text></value></field>
+ <field name="sign" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">Note.rawValue = "Note after";</script></event></field>
+ <area name="entry"><field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui></field></area>
+ <field name="Who" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <area name="pick"><exclGroup name="Size" layout="lr-tb">
+  <field name="s" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeS</text></items></field>
+  <field name="l" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeL</text></items></field>
+ </exclGroup></area>
+ <field name="Size" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Who>Who before</Who><Size>SizeS</Size></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("Total 2"), "the calculation's first value: {}", text(&s));
+    let qty = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("Qty")).map(|f| f.name.clone()).expect("the Qty field");
+    s.apply(id, Edit::SetFieldValue { name: qty, value: FieldValue::Text("21".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Total 42") && !after.contains("Total 2"), "the recalculated total is drawn: {after}");
+    let o = s.run_javascript(id, "", Some("sign")).expect("clicks");
+    assert_eq!(o.error, None, "{o:?}");
+    let after = text(&s);
+    assert!(after.contains("Note after") && !after.contains("Note before"), "a button's value is drawn: {after}");
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("Who after".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Who after") && !after.contains("Who before"), "an edited shared value is drawn: {after}");
+    let size = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Size")).map(|f| f.name.clone()).expect("the Size group");
+    s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
 }
 
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
