@@ -72,6 +72,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::MoveAnnotation { .. }
         | Edit::ReshapeAnnotation { .. }
         | Edit::SetAnnotationPopup { .. }
+        | Edit::SetMarkupRange { .. }
         | Edit::ResizeAnnotation { .. }
         | Edit::StyleAnnotation { .. }
         | Edit::FillAnnotation { .. }
@@ -103,10 +104,13 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::PasteContent { .. }
         | Edit::PasteObjects { .. }
         | Edit::AddHeaderFooter { .. }
+        | Edit::UpdateHeaderFooter { .. }
         | Edit::AddWatermark { .. }
         | Edit::AddBackground { .. }
         | Edit::RemoveMarks { .. }
+        | Edit::RemoveBates
         | Edit::ConvertColours { .. }
+        | Edit::ConvertSpotsToProcess { .. }
         | Edit::FixHairlines { .. }
         // Recognized text is an invisible text layer stamped on its page, with its font in the
         // page's resources (#6310): a full re-inspection made applying one word cost seconds on
@@ -131,6 +135,11 @@ pub(crate) struct Editor {
     /// The file as last opened or saved. Incremental saves append to it, and Revert opens it.
     /// Undo may restore a snapshot whose own base is an earlier revision; this does not follow it.
     pub(crate) saved: Arc<Vec<u8>>,
+    /// The file where the document belongs as it is on disk: as read when opened, then as last
+    /// saved. It is [`Self::saved`] except when opening appended a revision in memory (an XFA
+    /// form laid out, a page tree recovered by scanning): a save replaces this file, so an
+    /// incremental save is one that keeps it as its first bytes.
+    pub(crate) file: Arc<Vec<u8>>,
     /// Passwords that open [`Self::saved`].
     pub(crate) saved_keys: Keys,
     /// [`Self::saved`] was never written where the document belongs: a new document (combine,

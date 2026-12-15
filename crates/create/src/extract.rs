@@ -32,6 +32,16 @@ pub struct ImageExport {
 /// Images larger than this many pixels are skipped (memory).
 const MAX_PIXELS: u64 = 100_000_000;
 
+/// Resolves an integer entry from `d`, following indirect references.
+fn dict_int(doc: &Document, d: &Dict, key: &[u8]) -> Option<i64> {
+    d.get(key).and_then(|v| doc.resolve(v).as_int())
+}
+
+/// Resolves a name entry from `d`, following indirect references.
+fn dict_name(doc: &Document, d: &Dict, key: &[u8]) -> Option<Vec<u8>> {
+    d.get(key).and_then(|v| doc.resolve(v).as_name().map(<[u8]>::to_vec))
+}
+
 /// What one export may hold of the files it makes: they are all in memory until it ends, and a file
 /// of a few KB can make gigabytes of PNG. Images past it are left out, with the reason.
 const MAX_EXPORT_BYTES: usize = 2 << 30;
@@ -108,7 +118,7 @@ pub fn image_file_within(doc: &Document, image: ObjRef, budget: &mut ImageBudget
 /// same document.
 pub fn image_file_reusing(doc: &Document, image: ObjRef, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
     match &*doc.get(image) {
-        Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => self::image(doc, s, budget, masks),
+        Object::Stream(s) if dict_name(doc, &s.dict, b"Subtype").as_deref() == Some(b"Image") => self::image(doc, s, budget, masks),
         _ => Err("not an image".into()),
     }
 }
@@ -141,7 +151,7 @@ fn collect(doc: &Document, res: &Dict, depth: usize, forms: &mut HashSet<ObjRef>
         let Some(r) = v.as_ref() else { continue };
         let obj = doc.get(r);
         let Object::Stream(s) = &*obj else { continue };
-        match s.dict.name(b"Subtype") {
+        match dict_name(doc, &s.dict, b"Subtype").as_deref() {
             Some(b"Image") => out.push(r),
             Some(b"Form") if forms.insert(r) => {
                 if let Some(inner) = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
@@ -153,12 +163,36 @@ fn collect(doc: &Document, res: &Dict, depth: usize, forms: &mut HashSet<ObjRef>
     }
 }
 
-fn filters(s: &Stream) -> Vec<Vec<u8>> {
-    match s.dict.get(b"Filter") {
-        Some(Object::Name(n)) => vec![n.to_vec()],
-        Some(Object::Array(a)) => a.iter().filter_map(|f| f.as_name().map(<[u8]>::to_vec)).collect(),
-        _ => Vec::new(),
+/// Resolves the stream's `/Filter` entry into a list of filter names.
+fn filters(doc: &Document, s: &Stream) -> Result<Vec<Vec<u8>>, String> {
+    let invalid = || "/Filter is not a name or an array of names".to_string();
+    match s.dict.get(b"Filter").map(|f| doc.resolve(f)).as_deref() {
+        None | Some(Object::Null) => Ok(Vec::new()),
+        Some(Object::Name(n)) => Ok(vec![n.to_vec()]),
+        // Before anything is resolved or copied for each filter: no decoder takes a longer chain.
+        Some(Object::Array(a)) if a.len() > pdfcraft_filters::MAX_CHAIN => {
+            Err(format!("/Filter lists more than {} filters", pdfcraft_filters::MAX_CHAIN))
+        }
+        Some(Object::Array(a)) => a.iter().map(|f| doc.resolve(f).as_name().map(<[u8]>::to_vec)).collect::<Option<Vec<_>>>().ok_or_else(invalid),
+        Some(_) => Err(invalid()),
     }
+}
+
+/// Rewrites `s` with a direct `/Filter` and optional direct image dimension entries so shared
+/// decoders see resolved metadata instead of indirect references.
+fn normalized_stream(doc: &Document, s: &Stream, f: &[Vec<u8>], with_image_dims: bool) -> Stream {
+    let mut dict = s.dict.clone();
+    dict.set(b"Filter".to_vec(), Object::Array(f.iter().cloned().map(Object::Name).collect()));
+    if with_image_dims {
+        for k in [b"Width".as_slice(), b"Height", b"BitsPerComponent"] {
+            if let Some(v) = dict_int(doc, &s.dict, k) {
+                dict.set(k.to_vec(), Object::Int(v));
+            }
+        }
+    }
+    // `/DecodeParms` is left to `Document::with_direct_parms`, which the decoders go through and
+    // which copies only the few small values they read.
+    Stream { dict, raw: s.raw.clone() }
 }
 
 /// The samples of image `s`, decoded ([`ImageBudget::decode`]): through its filters, with a
@@ -167,8 +201,9 @@ fn filters(s: &Stream) -> Vec<Vec<u8>> {
 /// through its decoder too, behind other filters as well, a JBIG2 image with its `/JBIG2Globals`.
 /// A JBIG2 page has to be the image's size, which the caller checked against the export's limit,
 /// before the page is decoded.
-fn decoded(doc: &Document, s: &Stream, budget: &mut ImageBudget) -> Result<Vec<u8>, String> {
-    budget.decode(doc, s, MAX_DECODED).map_err(|e| e.to_string())
+fn decoded(doc: &Document, s: &Stream, f: &[Vec<u8>], budget: &mut ImageBudget) -> Result<Vec<u8>, String> {
+    let normalized = normalized_stream(doc, s, f, true);
+    budget.decode(doc, &normalized, MAX_DECODED).map_err(|e| e.to_string())
 }
 
 /// The file for one image: its JPEG data as is, or a PNG. An image with transparency (a soft
@@ -177,7 +212,7 @@ fn decoded(doc: &Document, s: &Stream, budget: &mut ImageBudget) -> Result<Vec<u
 fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
     let direct = sized(doc, s);
     let s: &Stream = &direct;
-    let f = filters(s);
+    let f = filters(doc, s)?;
     let jpeg = matches!(f.last().map(Vec::as_slice), Some(b"DCTDecode" | b"DCT"));
     if matches!(f.last().map(Vec::as_slice), Some(b"JPXDecode")) {
         return Err("JPEG 2000 images can't be exported yet".into());
@@ -185,7 +220,8 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
     // Decode only the stages before DCT, within the same work budget as other image filters.
     // The JPEG decoder and as-is export below both need the unwrapped JPEG bytes.
     let jpeg_data = if jpeg && f.len() > 1 {
-        let direct = doc.with_direct_parms(s);
+        let normalized = normalized_stream(doc, s, &f, false);
+        let direct = doc.with_direct_parms(&normalized);
         let chain = direct.filters();
         let Some(((pdfcraft_filters::Filter::Dct, _), prefix)) = chain.split_last() else {
             return Err("invalid JPEG filter chain".into());
@@ -195,7 +231,7 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
         std::borrow::Cow::Borrowed(s.raw.as_ref())
     };
     let as_is = || Ok(("jpg", jpeg_data.to_vec()));
-    let (w, h) = (s.dict.int(b"Width").unwrap_or(0), s.dict.int(b"Height").unwrap_or(0));
+    let (w, h) = (dict_int(doc, &s.dict, b"Width").unwrap_or(0), dict_int(doc, &s.dict, b"Height").unwrap_or(0));
     let Some((w, h)) = size(w, h) else {
         return match () {
             _ if jpeg => as_is(),
@@ -247,8 +283,8 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
         space = decoded;
         (samples, 8)
     } else {
-        let data = decoded(doc, s, budget)?;
-        let bpc = if mask { 1 } else { s.dict.int(b"BitsPerComponent").unwrap_or(8) };
+        let data = decoded(doc, s, &f, budget)?;
+        let bpc = if mask { 1 } else { dict_int(doc, &s.dict, b"BitsPerComponent").unwrap_or(8) };
         let bpc = match bpc {
             1 => 1,
             2 => 2,
@@ -512,8 +548,7 @@ fn keyed_alpha(samples: &[u8], n: usize, bpc: usize, key: &[(u32, u32)]) -> Opti
 /// The `/Matte` colour of the image's soft mask (11.6.5.3), for grey and RGB images: the colour
 /// the image samples were pre-blended with.
 fn matte(doc: &Document, s: &Stream, space: &Space) -> Option<Vec<u8>> {
-    let r = s.dict.get(b"SMask")?.as_ref()?;
-    let obj = doc.get(r);
+    let obj = doc.resolve(s.dict.get(b"SMask")?);
     let Object::Stream(m) = &*obj else { return None };
     let a = doc.resolve(m.dict.get(b"Matte")?);
     let v: Vec<u8> =
@@ -574,9 +609,9 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
             b"DeviceCMYK" | b"CMYK" => Ok(Space::Cmyk),
             other => unsupported(other),
         },
-        Object::Array(a) => match a.first().and_then(Object::as_name) {
+        Object::Array(a) => match a.first().and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec)).as_deref() {
             Some(b"ICCBased") => match a.get(1).map(|s| doc.resolve(s)).as_deref() {
-                Some(Object::Stream(icc)) => match icc.dict.int(b"N") {
+                Some(Object::Stream(icc)) => match dict_int(doc, &icc.dict, b"N") {
                     Some(1) => Ok(Space::Gray),
                     Some(3) => Ok(Space::Rgb),
                     Some(4) => Ok(Space::Cmyk),
@@ -590,7 +625,9 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
                 // Checked before recursing: Indexed is the only space that recurses, so refusing
                 // an Indexed base here also ends a cyclic base reference.
                 let nested = match a.get(1).map(|b| doc.resolve(b)).as_deref() {
-                    Some(Object::Array(b)) => matches!(b.first().and_then(Object::as_name), Some(b"Indexed" | b"I")),
+                    Some(Object::Array(b)) => {
+                        matches!(b.first().and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec)).as_deref(), Some(b"Indexed" | b"I"))
+                    }
                     Some(Object::Name(n)) => matches!(n.as_slice(), b"Indexed" | b"I"),
                     _ => false,
                 };
@@ -606,8 +643,12 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
                     Some(Object::String(s)) => s.bytes.clone(),
                     // Through its parameters given by reference too, as the image's samples.
                     Some(Object::Stream(t)) => {
+                        let Ok(tf) = filters(doc, t) else {
+                            return Err("an indexed colour space with an oversized or damaged lookup table".into());
+                        };
+                        let normalized = normalized_stream(doc, t, &tf, false);
                         let refused = budget.refused();
-                        match budget.decode_filters(doc, t, MAX_LOOKUP) {
+                        match budget.decode_filters(doc, &normalized, MAX_LOOKUP) {
                             Ok(table) => table,
                             Err(_) if budget.refused() > refused => return Err(FilterError::Spent.to_string()),
                             Err(_) => return Err("an indexed colour space with an oversized or damaged lookup table".into()),
@@ -692,9 +733,9 @@ fn with_mask<T>(doc: &Document, r: ObjRef, masks: &mut Masks, f: impl FnOnce(&St
 /// `w` × `h`. `None` when it can't be decoded (JPEG 2000 masks). `m` has a direct size
 /// ([`with_mask`]).
 fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
-    let (mw, mh) = size(m.dict.int(b"Width")?, m.dict.int(b"Height")?)?;
+    let (mw, mh) = size(dict_int(doc, &m.dict, b"Width")?, dict_int(doc, &m.dict, b"Height")?)?;
     let stencil = m.dict.get(b"ImageMask").is_some_and(|v| matches!(&*doc.resolve(v), Object::Bool(true)));
-    let f = filters(m);
+    let f = filters(doc, m).ok()?;
     let mut px = match f.last().map(Vec::as_slice) {
         Some(b"DCTDecode" | b"DCT") if f.len() == 1 => {
             // Past the allowance the image goes too: `image` sees this one refused.
@@ -718,7 +759,7 @@ fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut Image
         }
         Some(b"DCTDecode" | b"DCT" | b"JPXDecode") => return None,
         _ => {
-            let bpc = if stencil { 1 } else { m.dict.int(b"BitsPerComponent").unwrap_or(8) };
+            let bpc = if stencil { 1 } else { dict_int(doc, &m.dict, b"BitsPerComponent").unwrap_or(8) };
             let bpc = match bpc {
                 1 => 1,
                 2 => 2,
@@ -728,7 +769,7 @@ fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut Image
                 _ => return None,
             };
             let max = (1u32 << bpc.min(8)) - 1;
-            unpack(&decoded(doc, m, budget).ok()?, mw, mh, 1, bpc)?.into_iter().map(|v| (v as u32 * 255 / max) as u8).collect()
+            unpack(&decoded(doc, m, &f, budget).ok()?, mw, mh, 1, bpc)?.into_iter().map(|v| (v as u32 * 255 / max) as u8).collect()
         }
     };
     if let Some([lo, hi]) = decode(doc, m, 1).and_then(|pairs| pairs.first().copied()) {

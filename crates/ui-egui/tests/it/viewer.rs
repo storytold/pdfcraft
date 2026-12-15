@@ -414,6 +414,45 @@ fn a_search_flash_preserves_following_while_an_unrelated_drag_is_held() {
     );
 }
 
+/// #9001: the document thumb is visibly wide at rest and can be dragged from that width.
+#[test]
+fn document_scrollbar_is_wide_at_rest_and_draggable() {
+    fn painted_thumb(shape: &egui::Shape, bar: egui::Rect) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().find_map(|child| painted_thumb(child, bar)),
+            egui::Shape::Rect(paint)
+                if paint.fill.a() > 0
+                    && bar.expand(1.0).contains_rect(paint.rect)
+                    && paint.rect.width() >= bar.width() - 1.0
+                    && paint.rect.height() > paint.rect.width()
+                    && paint.rect.height() < bar.height() - 1.0 =>
+            {
+                Some(paint.rect)
+            }
+            _ => None,
+        }
+    }
+
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.run_steps(5);
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect();
+    assert!(bar.width() >= 14.0, "the document target is comfortably wide: {bar:?}");
+    let thumb = h.output().shapes.iter().find_map(|shape| painted_thumb(&shape.shape, bar)).expect("a full-width thumb is painted before hovering");
+    let start = egui::pos2(thumb.left() + 2.0, thumb.center().y);
+    let before = h.state().views[0].page_screen_rect(0).expect("first page visible").top();
+    h.hover_at(start);
+    h.run_steps(2);
+    h.drag_at(start);
+    h.run_steps(2);
+    h.hover_at(start + egui::vec2(0.0, bar.height() * 0.3));
+    h.run_steps(3);
+    h.drop_at(start + egui::vec2(0.0, bar.height() * 0.3));
+    h.run_steps(3);
+    let after = h.state().views[0].page_screen_rect(0).map(|r| r.top());
+    assert!(after.is_none_or(|top| top < before - 10.0), "dragging the visible thumb moves the document: {before} -> {after:?}");
+}
+
 /// The document scroll bar is its own scroll surface: a track click moves the offset with no
 /// pointer motion, and dragging from that press keeps moving it. Both are the reader scrolling,
 /// so automatic following ends. A global "any drag is scrolling" check would miss the click.
@@ -422,11 +461,9 @@ fn scroll_bar_track_click_and_drag_end_automatic_search_following() {
     let mut h = harness();
     let view = find_one_match_per_page(&mut h);
     h.run_steps(4);
-    let vp = h.state().views[view].viewport_rect();
-    // Floating bars sit in the outer few points of the document area (see theme). Aim 75% down
-    // the vertical track: below the handle at this scroll position, and clear of the corner
-    // where the horizontal bar's track overlaps.
-    let track = egui::pos2(vp.right() - 4.0, vp.top() + vp.height() * 0.75);
+    // Aim below the handle, clear of the horizontal bar and independent of the bar width.
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect();
+    let track = egui::pos2(bar.center().x, bar.top() + bar.height() * 0.75);
     let before = h.state().views[view].page_screen_rect(0).expect("page 1 is on screen").top();
     h.event(egui::Event::PointerMoved(track));
     h.run_steps(2);
@@ -440,7 +477,7 @@ fn scroll_bar_track_click_and_drag_end_automatic_search_following() {
     }
 
     // Keep dragging from the press: the scroll bar follows the pointer, still reader scrolling.
-    let dragged = egui::pos2(vp.right() - 4.0, vp.top() + vp.height() * 0.4);
+    let dragged = egui::pos2(bar.center().x, bar.top() + bar.height() * 0.4);
     h.event(egui::Event::PointerMoved(dragged));
     h.run_steps(2);
     assert!(late_match_leaves_current(&mut h, view), "the track drag is the reader scrolling");
@@ -1058,6 +1095,47 @@ trailer << /Root 1 0 R >>
     assert!(h.query_all_by_label("Repair log").next().is_some(), "the repair log shows");
 }
 
+/// A `/Perms` whose byte 8 disagrees with `/EncryptMetadata` is noted in the repair log, but
+/// nothing read changes, so the file is not said to have been repaired.
+#[test]
+fn a_perms_note_alone_does_not_say_the_file_was_repaired() {
+    use pdfcraft_cos::{Algorithm, NewEncryption, SaveOptions, write_full};
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf.to_vec())).unwrap();
+    let params = NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: false,
+        seed: [5; 32],
+    };
+    doc.set_encryption(&params).unwrap();
+    let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    // `/Perms` says F; the dictionary now says true, in as many bytes.
+    let at = saved.windows(21).position(|w| w == b"/EncryptMetadata fals").expect("/EncryptMetadata false");
+    let mut edited = saved.clone();
+    edited.splice(at..at + 22, b"/EncryptMetadata true ".iter().copied());
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "perms.pdf", None, edited.clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().repair_log().len(), 1, "the note is kept");
+    assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -1582,6 +1660,65 @@ fn optimizer_audits_space_usage() {
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit").get_by_label("OK").click();
     h.run_steps(2);
     assert_eq!(h.state().dialogs.open_dialogs().len(), 1, "back to the optimizer");
+}
+
+#[test]
+fn audit_space_usage_opens_the_space_audit_on_its_own() {
+    // #8993: All tools ▸ Compress a PDF ▸ Audit space usage was still Planned and did nothing.
+    let mut h = harness();
+    assert!(h.execute("optimize.audit"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit");
+    assert_eq!(h.state().dialogs.open_dialogs().len(), 1, "the audit opens without the optimizer");
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the measure finished"
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Total");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit").get_by_label("OK").click();
+    h.run_steps(2);
+    assert!(h.state().dialogs.open_dialogs().is_empty(), "OK closes it");
+}
+
+#[test]
+fn the_space_audit_measures_again_when_an_edit_lands_before_the_first_measure_finishes() {
+    // #9004 review: the first measure's result is stale after an edit and is dropped; the dialog must not stay on "Measuring…".
+    let mut h = harness();
+    assert!(h.execute("optimize.audit"));
+    {
+        let s = h.state_mut();
+        let id = s.views[s.active.unwrap()].id;
+        s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    }
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the audit of the edited document arrives"
+    );
+    assert!(h.query_by_label("Measuring…").is_none());
+}
+
+#[test]
+fn the_space_audit_never_shows_another_documents_figures() {
+    let rows = |h: &Harness<'static, PdfCraftApp>| h.state().space_audit.read().map(|r| r.clone()).unwrap_or_default();
+    let mut h = harness();
+    assert!(h.execute("optimize.audit"));
+    assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the first document's audit");
+    let first = rows(&h);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit").get_by_label("OK").click();
+    h.run_steps(2);
+    // The other document, which has fewer pages.
+    let other = 1 - h.state().active.unwrap();
+    h.state_mut().active = Some(other);
+    h.run_steps(2);
+    assert!(h.execute("optimize.audit"));
+    assert!(rows(&h).is_empty(), "the first document's figures are gone as soon as the other's measure starts");
+    h.run_steps(1);
+    if rows(&h).is_empty() {
+        h.get_by_label("Measuring…");
+    }
+    assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the other document's audit");
+    assert_ne!(rows(&h), first, "the audit is the active document's");
+    assert!(h.query_by_label("Measuring…").is_none());
 }
 
 #[test]
@@ -2280,8 +2417,14 @@ fn the_scroll_speed_preference_scales_mouse_wheel_notches() {
     let (slow, fast) = (scrolled(ScrollSpeed::Slow, line, 1.0), scrolled(ScrollSpeed::Fast, line, 1.0));
     assert!((slow * 2.0 - normal).abs() < 1.0 && (fast - normal * 2.0).abs() < 1.0, "slow {slow}, normal {normal}, fast {fast}");
     let point = egui::MouseWheelUnit::Point;
-    let (normal_points, fast_points) = (scrolled(ScrollSpeed::Normal, point, 30.0), scrolled(ScrollSpeed::Fast, point, 30.0));
-    assert!(normal_points > 0.0 && (normal_points - fast_points).abs() < 1.0, "trackpad: {normal_points} vs {fast_points}");
+    let (slow_points, fast_points) = (scrolled(ScrollSpeed::Slow, point, 30.0), scrolled(ScrollSpeed::Fast, point, 30.0));
+    assert!(slow_points > 0.0, "trackpad: {slow_points}");
+    // Linux touchpads (Wayland's raw finger distance) follow the choice (#1904); elsewhere the system's deltas stand.
+    if cfg!(target_os = "linux") {
+        assert!(fast_points > slow_points * 2.0, "trackpad: slow {slow_points}, fast {fast_points}");
+    } else {
+        assert!((slow_points - fast_points).abs() < 1.0, "trackpad: slow {slow_points}, fast {fast_points}");
+    }
     let mut app = crate::control::new_app();
     app.set_option(&egui::Context::default(), "scroll_speed", "fast").unwrap();
     assert!(app.set_option(&egui::Context::default(), "scroll_speed", "warp").unwrap_err().contains("slow, normal, or fast"));
@@ -2671,7 +2814,9 @@ fn selection_point_scroll_is_not_applied_twice() {
         let held = selection_wheel_delta(egui::MouseWheelUnit::Point, 30.0, true, animated);
         eprintln!("Point animated={animated}: released={normal}, held={held}");
         assert!(normal > 1.0, "point wheel must scroll: {normal}");
-        assert!((held - 30.0).abs() < 1.0, "animated={animated}: held precision motion={held}, normal={normal}");
+        // The touchpad gain (Linux, #1904) scales the delta once, in the runtime; the held drag must not scale it again.
+        let expected = 30.0 * pdfcraft_ui_egui::scroll_speed::ScrollSpeed::default().touchpad_gain();
+        assert!((held - expected).abs() < 1.0, "animated={animated}: held precision motion={held}, expected={expected}, normal={normal}");
     }
 }
 
@@ -2873,4 +3018,291 @@ fn the_accessible_window_has_the_window_title_as_its_name() {
     // Unsaved, so it carries the window title's mark too (#3640).
     assert_eq!(name(&h).as_deref(), Some("Quarterly report • — PdfCraft"));
     assert_eq!(name(&h), Some(h.state().window_title.clone()));
+}
+
+/// View ▸ Show/Hide ▸ Rulers (`view.rulers`, `Ctrl+R` / `⌘R`): toggles the top and left rulers,
+/// reports the state through the control channel, reserves `RULER_THICKNESS` so pages are not
+/// covered, and restores the full page area when turned off.
+#[test]
+fn rulers_toggle_reserves_space_and_reports_state() {
+    use pdfcraft_ui_egui::canvas::rulers::RULER_THICKNESS;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.attach_control(craft::automation::ControlChannel::new(rx), None);
+        app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(2)).unwrap();
+        app
+    });
+    h.run_steps(4);
+
+    let initial = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(initial["rulers"], false);
+    assert_eq!(initial["active"]["rulers"], false);
+    let before = h.state().views[0].viewport_rect();
+
+    // Toggle rulers on: state reports it and page viewport shrinks by RULER_THICKNESS on top and left.
+    assert!(h.execute("view.rulers"));
+    h.run_steps(3);
+    let shown = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(shown["rulers"], true);
+    assert_eq!(shown["active"]["rulers"], true);
+    let after = h.state().views[0].viewport_rect();
+    assert!((after.min.x - before.min.x - RULER_THICKNESS).abs() < 0.5, "left edge reserved: before={before:?} after={after:?}");
+    assert!((after.min.y - before.min.y - RULER_THICKNESS).abs() < 0.5, "top edge reserved: before={before:?} after={after:?}");
+    assert!((before.width() - after.width() - RULER_THICKNESS).abs() < 0.5, "width shrunk by ruler thickness");
+    assert!((before.height() - after.height() - RULER_THICKNESS).abs() < 0.5, "height shrunk by ruler thickness");
+
+    // Control option rejects invalid values with an error naming the allowed ones.
+    let err = h.set_option("rulers", "maybe").unwrap_err();
+    assert!(err.contains("on") && err.contains("off"), "unexpected error: {err}");
+
+    // Toggle rulers off: state reports false and viewport returns to its full area.
+    assert!(h.execute("view.rulers"));
+    h.run_steps(3);
+    let hidden = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(hidden["rulers"], false);
+    assert_eq!(hidden["active"]["rulers"], false);
+    let restored = h.state().views[0].viewport_rect();
+    assert!((restored.min.x - before.min.x).abs() < 0.5 && (restored.min.y - before.min.y).abs() < 0.5);
+    assert!((restored.width() - before.width()).abs() < 0.5 && (restored.height() - before.height()).abs() < 0.5);
+}
+
+/// The see-through fills painted inside `page` this frame, with their colour, groups of shapes included.
+fn fills_on(h: &Harness<'static, PdfCraftApp>, page: egui::Rect) -> Vec<(egui::Color32, egui::Rect)> {
+    fn walk(shape: &egui::Shape, page: egui::Rect, out: &mut Vec<(egui::Color32, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, page, out)),
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.fill.a() < 255 && page.contains_rect(r.rect) => out.push((r.fill, r.rect)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| walk(&s.shape, page, &mut out));
+    out
+}
+
+#[test]
+fn select_all_while_scrolling_continuously_paints_the_selection() {
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    assert!(h.state().views[0].continuous(), "the document scrolls continuously");
+    // Wait for page 1's text, then select all of it: its painted lines are what Select All must paint there.
+    let mut glyphs = 0;
+    for _ in 0..3000 {
+        h.run_steps(2);
+        glyphs = (0..64).take_while(|&g| h.state().views[0].glyph_screen_rect(0, g).is_some()).count();
+        if glyphs > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(glyphs > 0, "page 1's text is read");
+    let page = h.state().views[0].page_screen_rect(0).expect("page 1 is shown");
+    let before = fills_on(&h, page);
+    h.state_mut().views[0].select_text(0, 0, glyphs - 1);
+    h.run_steps(2);
+    let selected: Vec<_> = fills_on(&h, page).into_iter().filter(|fill| !before.contains(fill)).collect();
+    assert!(!selected.is_empty(), "a page's text selection is painted");
+    let color = selected[0].0;
+    assert!(before.iter().all(|(c, _)| *c != color), "nothing was painted selected before");
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
+    let painted: Vec<_> = fills_on(&h, page).into_iter().filter(|(c, _)| *c == color).map(|(_, r)| r).collect();
+    for (_, line) in &selected {
+        assert!(
+            painted.iter().any(|r| (r.min - line.min).length() < 1.0 && (r.max - line.max).length() < 1.0),
+            "page 1's line {line:?} is painted selected: {painted:?}"
+        );
+    }
+
+    // A press on the page ends it, and its marks go.
+    let at = page.center();
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    assert!(!h.state().views[0].all_text_active(), "a press on the page ends Select All");
+    // The press starts the Select tool's own selection under it; Select All's whole lines must be gone already.
+    let shown = fills_on(&h, page);
+    assert!(selected.iter().all(|line| !shown.contains(line)), "the press's own frame paints no line of Select All: {shown:?}");
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+    assert!(fills_on(&h, page).iter().all(|(c, _)| *c != color), "no selection is painted after the press");
+}
+
+/// Runs frames until page `page`'s text is read, or a few seconds pass; whether it was.
+fn text_read(h: &mut Harness<'static, PdfCraftApp>, page: usize) -> bool {
+    for _ in 0..1500 {
+        h.run_steps(2);
+        if h.state().views[0].glyph_screen_rect(page, 0).is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn select_all_under_the_hand_reads_its_text_and_escape_ends_it() {
+    // The Hand reads no page's text; Select All of the document paints the shown pages' text, so it must read it.
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::Hand;
+    h.run_steps(20);
+    assert!(h.state().views[0].glyph_screen_rect(0, 0).is_none(), "the Hand alone reads no text");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
+    assert!(text_read(&mut h, 0), "Select All under the Hand reads the shown page's text");
+    // The Hand takes no Escape: the window's Escape ends Select All under it too.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().views[0].all_text_active(), "Escape under the Hand ends Select All");
+}
+
+#[test]
+fn escape_and_full_screen_end_select_all() {
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    assert!(text_read(&mut h, 0), "page 1's text is read");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active(), "⌘A selects the whole document");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().views[0].all_text_active(), "Escape ends Select All");
+
+    // Full screen that keeps scrolling continuously (Fill screen off) drops it as it drops a text selection.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    assert!(h.state().views[0].all_text_active());
+    h.state_mut().views[0].enter_full_screen(false);
+    h.run_steps(2);
+    assert!(h.state().views[0].continuous(), "Fill screen off keeps scrolling continuously");
+    assert!(!h.state().views[0].all_text_active(), "full screen ends Select All");
+}
+
+/// #5141: ⌘F / Ctrl+F opens the find bar with the text selected in the document as the search,
+/// run at once; with nothing selected it opens with the last search, as before.
+#[test]
+fn find_shortcut_searches_the_selected_text() {
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.state_mut().views[0].view.continuous = false;
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state_mut().views[0].select_all() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some("Page 1 pages PAGE"));
+    assert!(h.state().views[0].find.is_none(), "no find bar yet");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline && h.state().views[0].find.as_ref().is_none_or(|f| f.matches.is_empty()) {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    {
+        let f = h.state().views[0].find.as_ref().expect("the find bar is open");
+        assert_eq!(f.query, "Page 1 pages PAGE", "the selection is the search");
+        assert_eq!(f.case_query, f.query, "and it has run");
+        assert_eq!(f.matches.len(), 1, "finding itself, once");
+    }
+    // Nothing selected: the bar comes up with the search it had.
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.state_mut().views[0].open_find();
+    h.state_mut().views[0].find.as_mut().unwrap().query = "pages".into();
+    h.state_mut().views[0].rerun_find();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].find.as_ref().unwrap().query, "pages", "no selection leaves the search alone");
+}
+
+/// A one-page PDF with three lines of text.
+fn three_lines() -> Vec<u8> {
+    let body = "BT /F1 18 Tf 20 200 Td (alpha beta) Tj 0 -30 Td (gamma delta) Tj 0 -30 Td (epsilon zeta) Tj ET";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #5141: a selection over three lines becomes one search phrase that the page's own search finds
+/// again (it reads a line break as a space), so the bar shows what was selected and finds it.
+#[test]
+fn find_shortcut_searches_a_selection_over_three_lines() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "lines.pdf", None, three_lines()).unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    h.state_mut().views[0].view.continuous = false;
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state_mut().views[0].select_all() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some("alpha beta\ngamma delta\nepsilon zeta"));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline && h.state().views[0].find.as_ref().is_none_or(|f| f.matches.is_empty()) {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let f = h.state().views[0].find.as_ref().expect("the find bar is open");
+    assert_eq!(f.query, "alpha beta gamma delta epsilon zeta", "the lines are one line of words");
+    assert_eq!(f.matches.len(), 1, "and the page's search finds them where they were selected");
+}
+
+/// #5141: Select All over the whole document is no search: the bar opens with what it had.
+#[test]
+fn find_shortcut_ignores_a_select_all_of_the_document() {
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.state_mut().views[0].view.continuous = true;
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state_mut().views[0].select_all() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(h.state().views[0].selected_text().is_some(), "the whole document is selected");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(2);
+    let f = h.state().views[0].find.as_ref().expect("the find bar is open");
+    assert_eq!(f.query, "", "nothing of it is taken as the search");
 }

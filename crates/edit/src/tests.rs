@@ -4,6 +4,8 @@ use pdfcraft_cos::{Document, SaveOptions, write_full, write_incremental};
 
 use super::*;
 
+#[path = "added_view_tests.rs"]
+mod added_view_tests;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
@@ -12,6 +14,10 @@ mod paragraph_grouping;
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
 fn fixture() -> Document {
+    fixture_with_content("2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET")
+}
+
+fn fixture_with_content(content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 600 800] /Resources 6 0 R >>".into(),
@@ -19,7 +25,7 @@ fn fixture() -> Document {
         "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents [7 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
         "<< /Font << /F1 8 0 R >> >>".into(),
-        "<< /Length 37 >>\nstream\n2 0 0 2 0 0 cm BT /F1 9 Tf (Hi) Tj ET\nendstream".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -302,6 +308,439 @@ fn replace_and_remove_restore_the_original_content() {
     assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
 }
 
+#[test]
+fn removing_bates_numbers_takes_their_shrink_and_leaves_other_headers() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    let mut plain = HeaderFooter::default();
+    plain.text[1] = "CONFIDENTIAL".into();
+    add_header_footer(&mut doc, &[0], &plain, false, &cx()).unwrap();
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0, "a header without a Bates token is not one");
+    add_header_footer(&mut doc, &[0], &shrinking("", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the Bates footer and its shrink, after a save");
+    let s = streams(&doc, 0);
+    assert!(s.iter().all(|x| !x.contains("X-000001")), "{s:?}");
+    assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the other header stays: {s:?}");
+    let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
+    assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn a_header_and_bates_numbers_with_shrink_on_a_page_with_an_unclosed_text_object_sit_at_the_margin() {
+    // The shrink wraps the page's content once: a second wrapping would put it round the header.
+    let mut doc = fixture_with_content("BT /F1 9 Tf (Hi) Tj");
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let s = streams(&reopen(&doc), 0);
+    let at = |needle: &str| s.iter().position(|x| x.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {s:?}"));
+    let wrapper = |open: bool| s.iter().position(|x| x.trim() == if open { "q %PdfCraft" } else { "Q %PdfCraft" });
+    let (open, close) = (wrapper(true).expect("a wrapper opens"), wrapper(false).expect("a wrapper closes"));
+    let shrink = s.iter().position(|x| x.contains(" cm") && !x.contains("/PCMark")).expect("a shrink");
+    assert!(open < shrink && shrink < close, "the shrink is inside the wrapper: {s:?}");
+    assert!(close < at("(CONFIDENTIAL)") && close < at("X-000001"), "the header and the numbers draw after it: {s:?}");
+    assert_eq!(s.iter().filter(|x| x.trim() == "q %PdfCraft").count(), 1, "the page is wrapped once: {s:?}");
+}
+
+#[test]
+fn one_call_mixing_bates_and_other_text_loses_only_the_bates_numbers() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the Bates footer and its shrink");
+    let s = streams(&doc, 0);
+    assert!(s.iter().all(|x| !x.contains("X-000001")), "{s:?}");
+    assert!(s.iter().any(|x| x.contains("(CONFIDENTIAL)")), "the header from the same call stays: {s:?}");
+    let shrinks = |s: &[String]| s.iter().filter(|x| x.contains(" cm") && !x.contains("/PCMark")).count();
+    assert_eq!(shrinks(&s), shrinks(&original), "no shrink is left: {s:?}");
+    let left = newest_header_footer(&doc, 0).flatten().expect("the header left records its settings");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false), "only what it still draws");
+    let mut changed = left.clone();
+    changed.text[1] = "DRAFT".into();
+    update_header_footer(&mut doc, &left, &[0], &changed, &cx()).unwrap();
+    let s = streams(&doc, 0);
+    assert!(s.iter().any(|x| x.contains("(DRAFT)")) && s.iter().all(|x| !x.contains("X-000001")), "Update brings no Bates back: {s:?}");
+    assert_eq!(shrinks(&s), shrinks(&original), "nor the shrink: {s:?}");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(streams(&reopen(&doc), 0), original, "back to exactly the original content");
+}
+
+#[test]
+fn removing_bates_from_one_page_leaves_a_stream_it_shares_with_another_alone() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let list = crate::place::content_list(&doc, &pages[0]);
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    let before = on(&doc, 1);
+    assert_eq!(before.len(), 1, "page 2 draws the same header: {before:?}");
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2);
+    assert_eq!(on(&doc, 1), before, "the page not chosen still records one header, unchanged");
+    let left = newest_header_footer(&doc, 0).flatten().expect("page 1 keeps its plain header");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
+}
+
+/// Both pages are chosen, but only the first draws the Bates stream: the plain stream they share
+/// keeps its settings on the second, whose Bates numbers weren't removed.
+#[test]
+fn a_chosen_page_without_the_bates_stream_keeps_the_settings_it_shares() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let list: Vec<Object> = crate::place::content_list(&doc, &pages[0]).into_iter().filter(|o| !crate::apply::is_bates(&doc, o)).collect();
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    let before = on(&doc, 1);
+    assert_eq!(before.len(), 1, "page 2 draws the plain stream: {before:?}");
+    assert_eq!(remove_bates(&mut doc, &[0, 1]).unwrap(), 2, "page 1's two Bates streams");
+    assert_eq!(on(&doc, 1), before, "page 2 had no Bates stream removed and records its header unchanged");
+    let left = newest_header_footer(&doc, 0).flatten().expect("page 1 keeps its plain header");
+    assert_eq!((left.text[1].as_str(), left.text[5].as_str(), left.shrink), ("CONFIDENTIAL", "", false));
+}
+
+/// Page 2 shares the first header's plain stream but has no Bates stream of
+/// it, only one of a second header. Removing the second header's Bates numbers there leaves the
+/// first header's settings on page 2 as they were.
+#[test]
+fn removing_one_headers_bates_leaves_a_shared_stream_of_another_header_alone() {
+    let mut doc = fixture();
+    let (a, b) = (shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), shrinking("SECRET", "<<Bates Number#6#1#Y-#>>"));
+    add_header_footer(&mut doc, &[0], &a, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[1], &b, false, &cx()).unwrap();
+    let pages = page_list(&doc);
+    let first = crate::place::content_list(&doc, &pages[0]);
+    let plain_a: Vec<Object> = first.into_iter().zip(streams(&doc, 0)).filter(|(_, s)| s.contains("(CONFIDENTIAL)")).map(|(o, _)| o).collect();
+    assert_eq!(plain_a.len(), 1, "the first header's plain stream");
+    let mut second = crate::place::content_list(&doc, &pages[1]);
+    second.extend(plain_a);
+    doc.update_dict(pages[1].obj, |d| d.set(b"Contents".to_vec(), Object::Array(second))).unwrap();
+    let mut doc = reopen(&doc);
+    let on =
+        |doc: &Document, page: usize| header_footers(doc).into_iter().filter(|m| m.pages.contains(&page)).map(|m| m.settings).collect::<Vec<_>>();
+    assert!(on(&doc, 1).contains(&a), "page 2 draws the first header too: {:?}", on(&doc, 1));
+    assert!(remove_bates(&mut doc, &[0, 1]).unwrap() >= 2);
+    assert!(on(&doc, 1).contains(&a), "page 2 had none of the first header's Bates removed: {:?}", on(&doc, 1));
+    assert!(!on(&doc, 0).contains(&a), "page 1's copy no longer records the Bates slots: {:?}", on(&doc, 0));
+}
+
+#[test]
+fn headers_without_the_bates_key_survive_remove_bates() {
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = contents(&mut doc, &page).unwrap();
+    let label = b"q
+BT /PCHelv 10 Tf 500 30 Td (X-000001) Tj ET
+Q
+";
+    // A header and footer written before Bates numbers were told apart, and another producer's.
+    let old = doc.add(Object::Stream(Stream::flate(tagged(MarkKind::HeaderFooter.tag()), label)));
+    let foreign = doc.add(Object::Stream(Stream::flate(Dict::new(), label)));
+    list.extend([Object::Ref(old), Object::Ref(foreign)]);
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(list))).unwrap();
+    let mut doc = reopen(&doc);
+    let before = streams(&doc, 0);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0);
+    assert_eq!(streams(&doc, 0), before, "neither stream is taken");
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1, "the old header goes with Remove header and footer");
+}
+
+#[test]
+fn remove_header_and_footer_takes_bates_numbers_too() {
+    let mut doc = fixture();
+    let mut hf = HeaderFooter::default();
+    hf.text[2] = "<<Bates Number#6#1#X-#>>".into();
+    add_header_footer(&mut doc, &[0], &hf, false, &cx()).unwrap();
+    assert_eq!(remove_marks(&mut doc, &[0], MarkKind::HeaderFooter).unwrap(), 1);
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 0);
+}
+
+fn with_text(text: &str) -> HeaderFooter {
+    let mut hf = HeaderFooter::default();
+    hf.text[1] = text.into();
+    hf
+}
+
+/// #5785: Update could only reach the newest header and footer, and took every other one on
+/// those pages with it.
+#[test]
+fn update_changes_one_header_and_footer_and_leaves_the_others() {
+    let mut doc = fixture();
+    let (header, footer) = (with_text("Héader <<1>>"), with_text("Footer"));
+    add_header_footer(&mut doc, &[0], &header, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0], &footer, false, &cx()).unwrap();
+    // Listed after a save too, in the document's own words: tokens unexpanded, accents kept.
+    let doc = &mut reopen(&doc);
+    let found = header_footers(doc);
+    assert_eq!(found.iter().map(|m| (&m.settings, &m.pages[..])).collect::<Vec<_>>(), [(&header, &[0][..]), (&footer, &[0][..])]);
+    // "Héader 1" is drawn with its é as an escape: what follows it is the old header's drawing.
+    assert!(streams(doc, 0).iter().any(|x| x.contains("ader 1)")), "{:?}", streams(doc, 0));
+
+    update_header_footer(doc, &found[0].settings, &[0], &with_text("New"), &cx()).unwrap();
+    let s = streams(doc, 0);
+    assert!(s.iter().any(|x| x.contains("(New)")) && s.iter().any(|x| x.contains("(Footer)")), "{s:?}");
+    assert!(!s.iter().any(|x| x.contains("ader 1)")), "the old header is gone: {s:?}");
+    assert_eq!(header_footers(doc).len(), 2);
+
+    let gone = update_header_footer(doc, &header, &[0], &with_text("Again"), &cx());
+    assert!(matches!(gone, Err(EditError::Invalid(_))), "{gone:?}");
+    assert!(streams(doc, 0).iter().any(|x| x.contains("(New)")), "a refused update changes nothing");
+}
+
+/// FredApps on #6352: an updated header and footer stays under the ones added after it, where
+/// they overlap, as before the update, and its shrink is never taken for its place.
+#[test]
+fn update_keeps_the_header_and_footer_in_its_place_among_the_others() {
+    let mut doc = fixture();
+    let (header, footer) = (HeaderFooter { shrink: true, ..with_text("Under") }, with_text("Over"));
+    add_header_footer(&mut doc, &[0], &header, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0, 1], &footer, false, &cx()).unwrap();
+    let at = |doc: &Document, page: usize, text: &str| streams(doc, page).iter().position(|x| x.contains(text));
+    update_header_footer(&mut doc, &header, &[0, 1], &with_text("New"), &cx()).unwrap();
+    let s = streams(&doc, 0);
+    assert!(at(&doc, 0, "(New)") < at(&doc, 0, "(Over)"), "still under the footer added after it: {s:?}");
+    assert!(!s.iter().any(|x| x.contains("(Under)") || x.trim_end().ends_with(" cm")), "the old one and its shrink are gone: {s:?}");
+    assert!(at(&doc, 1, "(New)") > at(&doc, 1, "(Over)"), "on a page it was not on, it goes on top");
+}
+
+/// A header and footer with Bates numbers is two streams; updated, both new streams take the old
+/// one's place among the page's marks, and Remove Bates numbering still finds the new numbers.
+#[test]
+fn update_puts_both_streams_of_a_bates_header_in_its_place() {
+    let mut doc = fixture();
+    let (old, over) = (shrinking("Under", "<<Bates Number#6#1#X-#>>"), with_text("Over"));
+    add_header_footer(&mut doc, &[0], &old, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0], &over, false, &cx()).unwrap();
+    let new = shrinking("New", "<<Bates Number#6#1#Y-#>>");
+    update_header_footer(&mut doc, &old, &[0], &new, &cx()).unwrap();
+    let mut doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    let at = |text: &str| s.iter().position(|x| x.contains(text));
+    assert!(at("(New)").is_some() && at("Y-000001").is_some(), "{s:?}");
+    assert!(at("(New)") < at("(Over)") && at("Y-000001") < at("(Over)"), "both under the header added after: {s:?}");
+    assert!(!s.iter().any(|x| x.contains("(Under)") || x.contains("X-000001")), "the old streams are gone: {s:?}");
+    let found: Vec<_> = header_footers(&doc).into_iter().map(|m| (m.settings, m.pages)).collect();
+    assert_eq!(found, [(new.clone(), vec![0]), (over.clone(), vec![0])], "its two streams list as one");
+    assert_eq!(remove_bates(&mut doc, &[0]).unwrap(), 2, "the new Bates footer and its shrink");
+    let s = streams(&doc, 0);
+    assert!(s.iter().any(|x| x.contains("(New)")) && s.iter().any(|x| x.contains("(Over)")), "{s:?}");
+}
+
+/// Update's preview draws its draft between the two: the page under the header and footer it
+/// replaces, and what is drawn over it.
+#[test]
+fn update_preview_layers_split_the_page_at_the_header_and_footer() {
+    let mut doc = fixture();
+    let (old, later) = (with_text("Old"), with_text("Later"));
+    add_header_footer(&mut doc, &[0], &old, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0, 1], &later, false, &cx()).unwrap();
+    let original = streams(&fixture(), 0);
+
+    let mut under = doc.clone();
+    assert!(under_header_footer(&mut under, &old).unwrap() > 0);
+    let s = streams(&under, 0);
+    assert!(!s.iter().any(|x| x.contains("(Old)") || x.contains("(Later)")), "{s:?}");
+    assert!(original.iter().all(|o| s.contains(o)), "the page's own content stays: {s:?}");
+    assert!(streams(&under, 1).iter().any(|x| x.contains("(Later)")), "a page without it is left as it is");
+
+    let mut over = doc.clone();
+    assert_eq!(over_header_footer(&mut over, &old).unwrap(), 1);
+    let s = streams(&over, 0);
+    assert!(s.iter().any(|x| x.contains("(Later)")) && !s.iter().any(|x| x.contains("(Old)")), "{s:?}");
+    assert!(!original.iter().any(|o| s.contains(o)), "nothing under it: {s:?}");
+    assert!(streams(&over, 1).is_empty(), "where it is not, the new one goes on top");
+    assert_eq!(over_header_footer(&mut doc.clone(), &later).unwrap(), 0, "nothing is over the newest");
+}
+
+#[test]
+fn updating_a_shrinking_header_takes_its_shrink_away_too() {
+    let mut doc = fixture();
+    let original = streams(&doc, 0);
+    let shrunk = HeaderFooter { shrink: true, ..with_text("Small") };
+    add_header_footer(&mut doc, &[0], &shrunk, false, &cx()).unwrap();
+    update_header_footer(&mut doc, &shrunk, &[0], &with_text("Plain"), &cx()).unwrap();
+    let s = streams(&doc, 0);
+    assert_eq!(s.iter().filter(|x| x.contains("/PCMark")).count(), 1);
+    assert!(original.iter().all(|o| s.contains(o)), "{s:?}");
+    assert_eq!(s.len(), original.len() + 3, "the original, one wrapper and the new mark: {s:?}");
+}
+
+/// A document with one header "Real" on page 1, and that header's stream.
+fn one_recorded_header() -> (Document, pdfcraft_cos::ObjRef) {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &with_text("Real"), false, &cx()).unwrap();
+    let page = crate::page_list(&doc).swap_remove(0);
+    let marks: Vec<_> = crate::contents(&mut doc, &page)
+        .unwrap()
+        .iter()
+        .filter_map(Object::as_ref)
+        .filter(|r| doc.get(*r).as_dict().is_some_and(|d| d.contains(b"PCHeaderFooter")))
+        .collect();
+    assert_eq!(marks.len(), 1);
+    (doc, marks[0])
+}
+
+/// A change made to recorded settings, for [`settings_a_file_makes_up_are_not_listed`].
+type Change = Box<dyn FnOnce(&mut Document, &mut Dict)>;
+
+/// The recorded settings of `with_text("Real")`, changed by `change`.
+fn real_settings_with(doc: &mut Document, change: impl FnOnce(&mut Document, &mut Dict)) -> Object {
+    let mut d = with_text("Real").to_object().as_dict().cloned().unwrap();
+    change(doc, &mut d);
+    Object::Dict(d)
+}
+
+#[test]
+fn settings_a_file_makes_up_are_not_listed() {
+    let texts = |entries: Vec<&[u8]>| Object::Array(entries.into_iter().map(|t| Object::String(pdfcraft_cos::PdfString::literal(t))).collect());
+    let long = vec![b'x'; 16 * 1024 + 1];
+    let cases: Vec<(&str, Change)> = vec![
+        ("not text", Box::new(|_, d| d.set(b"Text".to_vec(), Object::Array(vec![Object::Int(1); 6])))),
+        ("five boxes", Box::new(move |_, d| d.set(b"Text".to_vec(), texts(vec![&b"a"[..]; 5])))),
+        ("a million boxes", Box::new(|_, d| d.set(b"Text".to_vec(), Object::Array(vec![Object::Null; 1_000_000])))),
+        ("a box too long", Box::new(move |_, d| d.set(b"Text".to_vec(), texts(vec![&b""[..], &long[..], &b""[..], &b""[..], &b""[..], &b""[..]])))),
+        ("no text", Box::new(move |_, d| d.set(b"Text".to_vec(), texts(vec![&b""[..]; 6])))),
+        ("undrawable", Box::new(|_, d| d.set(b"Text".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::text("中")); 6])))),
+        ("size not a number", Box::new(|_, d| d.set(b"Size".to_vec(), Object::Real(f64::NAN)))),
+        ("size too big", Box::new(|_, d| d.set(b"Size".to_vec(), Object::Real(300.0)))),
+        ("a negative margin", Box::new(|_, d| d.set(b"Margins".to_vec(), Object::Array(vec![Object::Real(-1.0); 4])))),
+        ("three margins", Box::new(|_, d| d.set(b"Margins".to_vec(), Object::Array(vec![Object::Real(1.0); 3])))),
+        ("a colour out of range", Box::new(|_, d| d.set(b"Color".to_vec(), Object::Array(vec![Object::Real(2.0); 3])))),
+        ("an unknown face", Box::new(|_, d| d.set(b"Font".to_vec(), Object::name("Comic")))),
+        ("a negative start", Box::new(|_, d| d.set(b"Start".to_vec(), Object::Int(-1)))),
+    ];
+    for (what, change) in cases {
+        let (mut doc, mark) = one_recorded_header();
+        let hostile = real_settings_with(&mut doc, change);
+        doc.update_dict(mark, |d| d.set(b"PCHeaderFooter".to_vec(), hostile)).unwrap();
+        assert!(header_footers(&doc).is_empty(), "{what}");
+        assert_eq!(marks_present(&doc), [MarkKind::HeaderFooter], "{what}: still a mark: Remove and page-wide Update reach it");
+        assert_eq!(unrecorded_header_footer_pages(&doc), [0], "{what}");
+        assert_eq!(newest_header_footer(&doc, 0), Some(None), "{what}");
+    }
+}
+
+/// #6352 review: listing read a header's settings again for every stream that recorded them, so a
+/// file repeating one shared entry (or one stream) across its pages could make it slow. A scan now
+/// reads each stream and each settings entry given by reference once, and still finds every page.
+#[test]
+fn settings_shared_by_many_streams_are_read_once_in_a_scan() {
+    let (mut doc, mark) = one_recorded_header();
+    let settings = doc.get(mark).as_dict().unwrap().get(b"PCHeaderFooter").cloned().unwrap();
+    let shared = Object::Ref(doc.add(settings));
+    doc.update_dict(mark, |d| d.set(b"PCHeaderFooter".to_vec(), shared)).unwrap();
+    let Object::Stream(copy) = (*doc.get(mark)).clone() else { panic!("a stream") };
+    // Page 0 draws the header's own stream 500 times; page 1 has 200 streams of its own, each
+    // recording the same settings by reference.
+    let mut first = vec![Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))];
+    first.extend(std::iter::repeat_n(Object::Ref(mark), 500));
+    let mut second = vec![Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))];
+    second.extend((0..200).map(|_| Object::Ref(doc.add(Object::Stream(copy.clone())))));
+    doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |d| d.set(b"Contents".to_vec(), Object::Array(first))).unwrap();
+    doc.update_dict(pdfcraft_cos::ObjRef::new(4, 0), |d| d.set(b"Contents".to_vec(), Object::Array(second))).unwrap();
+    crate::marks::DECODED.with(|n| n.set(0));
+    let found = header_footers(&doc);
+    assert_eq!(crate::marks::DECODED.with(std::cell::Cell::get), 1, "the shared entry is read once");
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].pages.as_slice(), found[0].settings.text[1].as_str()), (&[0, 1][..], "Real"));
+    assert!(unrecorded_header_footer_pages(&doc).is_empty());
+}
+
+/// #6352 review: past the scan's text budget, settings went unread like a header that records
+/// none, so a header and footer listed itself on only the pages before that, and Update removed
+/// it from those alone. Update now refuses instead, and the unread ones are not offered as older.
+#[test]
+fn update_refuses_when_the_scan_cannot_find_every_page_of_a_header() {
+    let (mut doc, mark) = one_recorded_header();
+    let pages = crate::page_list(&doc);
+    let Object::Stream(real) = (*doc.get(mark)).clone() else { panic!("a stream") };
+    // Page 0: the real header, then 200 others recording 96 KiB of text each, past the budget.
+    let big = HeaderFooter { text: std::array::from_fn(|_| "x".repeat(16 * 1024)), ..HeaderFooter::default() };
+    let mut heavy = real.clone();
+    heavy.dict.set(b"PCHeaderFooter".to_vec(), big.to_object());
+    let mut first = crate::contents(&mut doc, &pages[0]).unwrap();
+    first.extend((0..200).map(|_| Object::Ref(doc.add(Object::Stream(heavy.clone())))));
+    // Page 1: the real header again, in a stream of its own, which the scan no longer reads.
+    let mut second = crate::contents(&mut doc, &pages[1]).unwrap();
+    second.push(Object::Ref(doc.add(Object::Stream(real))));
+    let page_refs: Vec<_> = pages.iter().map(|p| p.obj).collect();
+    doc.update_dict(page_refs[0], |d| d.set(b"Contents".to_vec(), Object::Array(first.clone()))).unwrap();
+    doc.update_dict(page_refs[1], |d| d.set(b"Contents".to_vec(), Object::Array(second.clone()))).unwrap();
+
+    let real = with_text("Real");
+    let listed = header_footers(&doc);
+    assert_eq!(listed.iter().find(|m| m.settings == real).map(|m| m.pages.as_slice()), Some(&[0][..]), "the scan stops short");
+    assert!(unrecorded_header_footer_pages(&doc).is_empty(), "settings it did not read are not offered as older ones");
+    assert!(matches!(remove_header_footer(&mut doc, &real), Err(EditError::Invalid(_))));
+    assert!(matches!(update_header_footer(&mut doc, &real, &[0], &with_text("New"), &cx()), Err(EditError::Invalid(_))));
+    assert_eq!(crate::contents(&mut doc, &pages[0]).unwrap(), first, "page 0 is as it was");
+    assert_eq!(crate::contents(&mut doc, &pages[1]).unwrap(), second, "and the header stays on page 1");
+}
+
+#[test]
+fn settings_a_rewriting_tool_made_indirect_are_still_listed() {
+    let (mut doc, mark) = one_recorded_header();
+    let indirect = real_settings_with(&mut doc, |doc, d| {
+        for key in [&b"Font"[..], b"Size", b"Start", b"Underline", b"Text"] {
+            let value = d.get(key).cloned().unwrap();
+            d.set(key.to_vec(), Object::Ref(doc.add(value)));
+        }
+        let half = Object::Ref(doc.add(Object::Real(0.5)));
+        d.set(b"Color".to_vec(), Object::Array(vec![half.clone(), half.clone(), half]));
+        let margins = Object::Array(vec![Object::Ref(doc.add(Object::Real(36.0))), Object::Real(36.0), Object::Real(72.0), Object::Real(72.0)]);
+        d.set(b"Margins".to_vec(), Object::Ref(doc.add(margins)));
+    });
+    doc.update_dict(mark, |d| d.set(b"PCHeaderFooter".to_vec(), indirect)).unwrap();
+    let found = header_footers(&doc);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].settings, HeaderFooter { color: [0.5; 3], ..with_text("Real") });
+    assert!(unrecorded_header_footer_pages(&doc).is_empty());
+}
+
+#[test]
+fn a_header_too_long_to_be_listed_is_not_added() {
+    // Every header add accepts is one the listing can name, so Update never has to fall back to
+    // replacing it page-wide.
+    let mut doc = fixture();
+    let too_long = with_text(&"x".repeat(16 * 1024 + 1));
+    assert!(matches!(add_header_footer(&mut doc, &[0], &too_long, false, &cx()), Err(EditError::Invalid(_))));
+    assert!(marks_present(&doc).is_empty(), "nothing drawn");
+    let longest = with_text(&"x".repeat(16 * 1024));
+    add_header_footer(&mut doc, &[0], &longest, false, &cx()).unwrap();
+    assert_eq!(header_footers(&doc).len(), 1, "the longest box add accepts is listed");
+}
+
+#[test]
+fn a_header_added_with_an_out_of_range_colour_can_be_updated() {
+    let mut doc = fixture();
+    let bright = HeaderFooter { color: [2.0, -1.0, 0.5], ..with_text("Bright") };
+    add_header_footer(&mut doc, &[0], &bright, false, &cx()).unwrap();
+    let found = header_footers(&doc);
+    assert_eq!(found.len(), 1, "listed with the colour it is drawn in");
+    assert_eq!(found[0].settings.color, [1.0, 0.0, 0.5]);
+    update_header_footer(&mut doc, &found[0].settings, &[0], &with_text("Calm"), &cx()).unwrap();
+    assert_eq!(header_footers(&doc).iter().map(|m| m.settings.text[1].as_str()).collect::<Vec<_>>(), ["Calm"]);
+}
+
+#[test]
+fn the_newest_header_on_a_page_is_the_one_added_last() {
+    let mut doc = fixture();
+    assert_eq!(newest_header_footer(&doc, 0), None);
+    let (first, second) = (HeaderFooter { shrink: true, ..with_text("First") }, HeaderFooter { shrink: true, ..with_text("Second") });
+    add_header_footer(&mut doc, &[0, 1], &first, false, &cx()).unwrap();
+    add_header_footer(&mut doc, &[0], &second, false, &cx()).unwrap();
+    // The second shrink goes in ahead of the first, so content order alone would say First.
+    assert_eq!(newest_header_footer(&doc, 0), Some(Some(second)));
+    assert_eq!(newest_header_footer(&doc, 1), Some(Some(first)));
+    assert_eq!(newest_header_footer(&doc, 9), None);
+}
+
 /// The six numbers of the first `… cm` in `content`.
 fn first_cm(content: &str) -> [f64; 6] {
     let line = content.lines().find(|l| l.ends_with(" cm")).unwrap_or_else(|| panic!("no cm in {content:?}"));
@@ -332,8 +771,8 @@ fn shrink_scales_the_original_content_into_the_band_between_header_and_footer() 
     add_header_footer(&mut doc, &[0], &shrinking("ACME", "<<Bates Number#6#1##>>"), false, &cx()).unwrap();
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
-    // q-wrapper, shrink, original, Q-wrapper, header/footer.
-    assert_eq!(s.len(), 5, "{s:?}");
+    // q-wrapper, shrink, original, Q-wrapper, header, Bates footer.
+    assert_eq!(s.len(), 6, "{s:?}");
     assert_eq!((s[0].as_str(), s[3].as_str()), ("q %PdfCraft\n", "\nQ %PdfCraft\n"));
     assert!(s[2].contains("(Hi) Tj"), "the original content follows the shrink: {s:?}");
     let m = first_cm(&s[1]);
@@ -342,7 +781,8 @@ fn shrink_scales_the_original_content_into_the_band_between_header_and_footer() 
     // The page's corners land on the band, centred across.
     assert!(near(map_point(m, 0.0, 0.0), ((600.0 - 600.0 * k) / 2.0, 46.4)), "{m:?}");
     assert!(near(map_point(m, 600.0, 800.0), ((600.0 + 600.0 * k) / 2.0, 800.0 - 48.0)), "{m:?}");
-    assert!(s[4].contains("(000001) Tj"), "{}", s[4]);
+    assert!(s[4].contains("(ACME) Tj") && !s[4].contains("000001"), "{}", s[4]);
+    assert!(s[5].contains("(000001) Tj"), "{}", s[5]);
 }
 
 #[test]
@@ -726,6 +1166,157 @@ fn flattening_fields_drops_the_ones_on_no_page() {
     let fields = doc.resolve(af.as_dict().unwrap().get(b"Fields").unwrap());
     let left: Vec<pdfcraft_cos::ObjRef> = fields.as_array().unwrap().iter().filter_map(|f| f.as_ref()).collect();
     assert_eq!(left, [pdfcraft_cos::ObjRef::new(7, 0)], "only the hidden field on the page stays");
+}
+
+/// A form whose `/AcroForm` is null, its fields known only from the widgets on the page (viewers
+/// fill them all the same). Flattening draws the shown widget and leaves the one that is not
+/// shown (`/F 32`, NoView): that one stays a field of the form, listed in `/Fields`, and its tree
+/// no longer holds the widget flattened away. With every widget flattened, no form is made.
+#[test]
+fn flattening_lists_the_field_of_a_widget_it_leaves_and_prunes_its_tree() {
+    let page = stream("", " ");
+    let objs = |hidden_flag: u32| {
+        vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm null >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [6 0 R 7 0 R] >>".into(),
+            page.clone(),
+            "<< /T (form1) /Kids [6 0 R 7 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (shown) /Parent 5 0 R /Rect [10 10 150 40] /F 4 /AP << /N 8 0 R >> >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (footer) /Parent 5 0 R /Rect [10 90 150 120] /F {hidden_flag} /AP << /N 8 0 R >> >>"
+            ),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>\nstream\n\nendstream".into(),
+        ]
+    };
+    let form = |doc: &Document| {
+        let root = doc.root().unwrap();
+        doc.get(root).as_dict().unwrap().get(b"AcroForm").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned())
+    };
+    let o = objs(96);
+    let mut doc = build(&o.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(flatten(&mut doc, &[0], false, true).unwrap(), 1, "only the shown widget is drawn");
+    let doc = reopen(&doc);
+    let af = form(&doc).expect("a form, to list the field left on the page");
+    let listed: Vec<pdfcraft_cos::ObjRef> = doc.resolve(af.get(b"Fields").unwrap()).as_array().unwrap().iter().filter_map(|f| f.as_ref()).collect();
+    assert_eq!(listed, [pdfcraft_cos::ObjRef::new(5, 0)], "the left widget's tree is in the form");
+    let kids = doc.get(pdfcraft_cos::ObjRef::new(5, 0)).as_dict().unwrap().get(b"Kids").cloned();
+    assert_eq!(kids, Some(Object::Array(vec![Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))])), "the flattened widget is out of its tree");
+    // Both widgets shown and flattened: no field is left, and no form is made for none.
+    let o = objs(4);
+    let mut doc = build(&o.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(flatten(&mut doc, &[0], false, true).unwrap(), 2);
+    assert!(form(&reopen(&doc)).is_none(), "no form dictionary appears");
+}
+
+/// Field trees `/Fields` does not list, in the shapes where adopting them would be wrong. Each
+/// document has two pages, and only the first is flattened.
+/// - A tree whose one widget is drawn: no widget of it is left on a page, so it is not listed,
+///   but its `/Kids` no longer holds the drawn widget.
+/// - A hidden widget whose `/Parent` does not list it in its `/Kids` (ISO 32000-2 Table 226):
+///   that parent is not its field, so the parent's tree is not listed.
+/// - A hidden widget whose climb ends at a broken `/Parent`: no top is reached, so the node
+///   below the break is not listed as a root field.
+#[test]
+fn flattening_lists_only_trees_it_reaches_from_a_widget_left_on_a_page() {
+    let doc_with = |annots: &str, extra: &[&str]| {
+        let mut o: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [{annots}] >>"),
+            stream("", " "),
+            "<< /T (form1) /Kids [6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (shown) /Parent 5 0 R /Rect [10 10 150 40] /F 4 /AP << /N 8 0 R >> >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (hidden) /Parent 10 0 R /Rect [10 90 150 120] /F 32 /AP << /N 8 0 R >> >>".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>
+stream
+
+endstream"
+                .into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+        ];
+        o.extend(extra.iter().map(|e| e.to_string()));
+        build(&o.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let listed = |doc: &Document| -> Vec<pdfcraft_cos::ObjRef> {
+        let root = doc.root().unwrap();
+        let af = doc.get(root).as_dict().unwrap().get(b"AcroForm").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).unwrap();
+        doc.resolve(af.get(b"Fields").unwrap()).as_array().unwrap().iter().filter_map(|f| f.as_ref()).collect()
+    };
+    let kids = |doc: &Document, n: u32| doc.get(pdfcraft_cos::ObjRef::new(n, 0)).as_dict().unwrap().get(b"Kids").cloned();
+
+    // The drawn widget's tree: pruned, not listed. Object 10 is a plain field the hidden widget
+    // is not on the page for.
+    let mut doc = doc_with("6 0 R", &["<< /T (other) /Kids [] >>"]);
+    assert_eq!(flatten(&mut doc, &[0], false, true).unwrap(), 1);
+    let doc = reopen(&doc);
+    assert_eq!(kids(&doc, 5), Some(Object::Array(vec![])), "the drawn widget is out of its tree");
+    assert!(listed(&doc).is_empty(), "a tree with no widget left is not listed");
+
+    // The hidden widget's /Parent (10) lists another field (11), not the widget.
+    let mut doc = doc_with("6 0 R 7 0 R", &["<< /T (unrelated_parent) /Kids [11 0 R] >>", "<< /FT /Tx /T (off_page) /Parent 10 0 R >>"]);
+    assert_eq!(flatten(&mut doc, &[0], false, true).unwrap(), 1);
+    assert!(listed(&reopen(&doc)).is_empty(), "a parent that does not list the widget is not its field");
+
+    // The hidden widget's parent (10) lists it, but its own /Parent (99) does not exist.
+    let mut doc = doc_with("6 0 R 7 0 R", &["<< /T (broken_up) /Kids [7 0 R] /Parent 99 0 R >>"]);
+    assert_eq!(flatten(&mut doc, &[0], false, true).unwrap(), 1);
+    assert!(listed(&reopen(&doc)).is_empty(), "a node with a /Parent is not a root field");
+}
+
+/// A malformed page tree whose `/Pages` node also lists a widget in its `/Kids`, the widget's
+/// `/Parent` naming that node. A `/Pages` node is not a field (ISO 32000-2 §7.7.3.2, Table 30;
+/// §12.7.4.1, Table 226), so flattening does not treat it as the widget's field tree: the page
+/// stays in the page tree.
+#[test]
+fn flattening_does_not_take_the_page_tree_for_a_field() {
+    let o = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [5 0 R] >>".into(),
+        stream("", " "),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (shown) /Parent 2 0 R /P 3 0 R /Rect [10 10 150 40] /F 4 /AP << /N 6 0 R >> >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>
+stream
+
+endstream"
+            .into(),
+    ];
+    let mut doc = build(&o.iter().map(String::as_str).collect::<Vec<_>>());
+    let count = page_list(&doc).len();
+    let all: Vec<usize> = (0..count).collect();
+    let _ = flatten(&mut doc, &all, false, true);
+    let doc = reopen(&doc);
+    let kids = doc.get(pdfcraft_cos::ObjRef::new(2, 0)).as_dict().unwrap().get(b"Kids").cloned().unwrap();
+    assert!(kids.as_array().unwrap().contains(&Object::Ref(pdfcraft_cos::ObjRef::new(3, 0))), "the page stays in /Kids: {kids:?}");
+    assert!(!page_list(&doc).is_empty());
+}
+
+/// A field `/Fields` does not list, whose `/Kids` holds a hidden widget left on the page and, a
+/// malformed sibling, the page-tree root. The widget's tree is adopted, and pruning it stops at
+/// the `/Pages` node, which is not a field (ISO 32000-2 §7.7.3.2, Table 30; §12.7.4.1, Table 226):
+/// flattening every page leaves the page in the page tree.
+#[test]
+fn flattening_an_adopted_field_keeps_a_page_tree_listed_in_its_kids() {
+    let o = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /Annots [6 0 R] >>".into(),
+        stream("", " "),
+        "<< /T (form1) /Kids [6 0 R 2 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (hidden) /Parent 5 0 R /Rect [10 90 150 120] /F 32 /AP << /N 7 0 R >> >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 140 30] /Length 0 >>
+stream
+
+endstream"
+            .into(),
+    ];
+    let mut doc = build(&o.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(flatten(&mut doc, &[0], false, true).unwrap(), 0, "the hidden widget is not drawn");
+    let doc = reopen(&doc);
+    let kids = doc.get(pdfcraft_cos::ObjRef::new(2, 0)).as_dict().unwrap().get(b"Kids").cloned().unwrap();
+    assert_eq!(kids, Object::Array(vec![Object::Ref(pdfcraft_cos::ObjRef::new(3, 0))]), "the page left the page tree");
+    assert_eq!(page_list(&doc).len(), 1);
 }
 
 /// #2670: flattening form fields drops removed fields from `/AcroForm /CO` (calculation order)
@@ -1278,6 +1869,125 @@ fn added_items_follow_the_page_user_unit() {
     legacy.set(on(2).obj, Object::Stream(s));
     let Content::Text(old) = &list_added(&legacy).into_iter().find(|a| a.page == 2).unwrap().content else { panic!() };
     assert_eq!((old.rect[0], old.rect[2], old.rect[3], old.size), (144.0, 600.0, 1400.0, 28.0), "scaled to points");
+}
+
+#[test]
+fn added_text_preserves_an_occupied_font_name() {
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[2].obj;
+    let original = Object::Ref(pdfcraft_cos::ObjRef::new(8, 0));
+    let mut fonts = Dict::new();
+    fonts.set(b"PCFHelvetica".to_vec(), original.clone());
+    fonts.set(b"PCFHelvetica1".to_vec(), original.clone());
+    let mut resources = Dict::new();
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /PCFHelvetica 12 Tf 72 700 Td (Original) Tj ET".to_vec())));
+    doc.update_dict(page, |d| {
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+        d.set(b"Contents".to_vec(), Object::Ref(content));
+    })
+    .unwrap();
+    let original_pixels = |doc: &Document| {
+        let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+        let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+        let page = renderer.render(pdfcraft_render::RenderRequest { page: 2, scale: 1.0, ..Default::default() });
+        page.rgba[..page.width as usize * 200 * 4].to_vec()
+    };
+    let before = original_pixels(&doc);
+    assert!(before.iter().any(|v| *v < 240), "the original text is visible");
+    let mut text = AddedText { text: "Added".into(), rect: [72.0, 500.0, 300.0, 550.0], ..Default::default() };
+    add_content(&mut doc, 2, &Content::Text(text.clone())).unwrap();
+    for replacement in ["Updated", "Again"] {
+        text.text = replacement.into();
+        update_content(&mut doc, 2, 0, &Content::Text(text.clone())).unwrap();
+        doc = reopen(&doc);
+        let p = &pdfcraft_model::pages(&doc)[2];
+        let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+        let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+        let fonts = fonts.as_dict().unwrap();
+        assert_eq!(fonts.get(b"PCFHelvetica"), Some(&original), "original text must keep its Courier font");
+        assert_eq!(fonts.get(b"PCFHelvetica1"), Some(&original));
+        assert_eq!(fonts.len(), 3, "repeated edits reuse the added font");
+        let lines = text::text_lines(&doc, 2).unwrap();
+        assert_eq!(lines[0].text, "Original");
+        assert!(streams(&doc, 2).join("\n").contains("/PCFHelvetica2 12 Tf"));
+        assert_eq!(original_pixels(&doc), before, "original text still renders identically");
+    }
+}
+
+/// A Helvetica on the page under our name, with another `/Encoding`, with none or with an entry more,
+/// is another font: it stays, and the added text takes a suffixed name.
+#[test]
+fn added_text_does_not_reuse_a_helvetica_that_differs() {
+    for (key, value) in [("Encoding", Some("MacRomanEncoding")), ("Encoding", None), ("Name", Some("F1"))] {
+        let mut doc = fixture();
+        let page = pdfcraft_model::pages(&doc)[2].obj;
+        let mut other = Dict::new();
+        for (key, value) in [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica"), ("Encoding", "WinAnsiEncoding")] {
+            other.set(key.as_bytes().to_vec(), Object::name(value));
+        }
+        match value {
+            Some(value) => other.set(key.as_bytes().to_vec(), Object::name(value)),
+            None => drop(other.remove(key.as_bytes())),
+        }
+        let other = Object::Dict(other);
+        let mut fonts = Dict::new();
+        fonts.set(b"PCFHelvetica".to_vec(), other.clone());
+        let mut resources = Dict::new();
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        let text = AddedText { text: "Added".into(), rect: [72.0, 500.0, 300.0, 550.0], ..Default::default() };
+        add_content(&mut doc, 2, &Content::Text(text)).unwrap();
+        doc = reopen(&doc);
+        let p = &pdfcraft_model::pages(&doc)[2];
+        let resources = doc.resolve(p.dict.get(b"Resources").unwrap());
+        let fonts = doc.resolve(resources.as_dict().unwrap().get(b"Font").unwrap());
+        assert_eq!(fonts.as_dict().unwrap().get(b"PCFHelvetica"), Some(&other), "{key} {value:?}: the page's font stays");
+        assert!(streams(&doc, 2).join("\n").contains("/PCFHelvetica1 12 Tf"), "{key} {value:?}: the added text has its own font");
+    }
+}
+
+#[test]
+fn added_text_reuses_an_indirect_matching_font() {
+    let entries = [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica"), ("Encoding", "WinAnsiEncoding")];
+    reuses_indirect_font(entries);
+}
+
+/// The entries of the page's font can come in any order.
+#[test]
+fn added_text_reuses_a_matching_font_whatever_its_key_order() {
+    let mut entries = [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica"), ("Encoding", "WinAnsiEncoding")];
+    entries.reverse();
+    reuses_indirect_font(entries);
+}
+
+fn reuses_indirect_font(entries: [(&str, &str); 4]) {
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[2].obj;
+    let mut matching = Dict::new();
+    for (key, value) in entries {
+        matching.set(key.as_bytes().to_vec(), Object::name(value));
+    }
+    let matching = Object::Ref(doc.add(Object::Dict(matching)));
+    let mut fonts = Dict::new();
+    fonts.set(b"PCFHelvetica".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(8, 0)));
+    fonts.set(b"PCFHelvetica1".to_vec(), matching.clone());
+    let mut resources = Dict::new();
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+    let mut text = AddedText { text: "Added".into(), rect: [72.0, 500.0, 300.0, 550.0], ..Default::default() };
+    add_content(&mut doc, 2, &Content::Text(text.clone())).unwrap();
+    for value in ["Updated", "Again"] {
+        text.text = value.into();
+        update_content(&mut doc, 2, 0, &Content::Text(text.clone())).unwrap();
+        doc = reopen(&doc);
+        let p = &pdfcraft_model::pages(&doc)[2];
+        let resources = doc.resolve(p.dict.get(b"Resources").unwrap());
+        let fonts = doc.resolve(resources.as_dict().unwrap().get(b"Font").unwrap());
+        assert_eq!(fonts.as_dict().unwrap().get(b"PCFHelvetica1"), Some(&matching));
+        assert_eq!(fonts.as_dict().unwrap().len(), 2);
+        assert!(streams(&doc, 2).join("\n").contains("/PCFHelvetica1 12 Tf"));
+    }
 }
 
 fn tagged_dictionary(tag: &str, added: Option<Object>) -> Dict {
@@ -1834,6 +2544,128 @@ fn added_hebrew_text_is_drawn_right_to_left_and_stays_searchable() {
     assert!(mapped.contains("<05E905"), "{mapped}");
 }
 
+/// #9016: Greek text is drawn with the bundled Inter face (embedded), not the WinAnsi
+/// standard font. Without the face, it's refused with a clear message.
+#[test]
+fn added_greek_text_is_drawn_with_the_embedded_face() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Καλημέρα".into(), size: 14.0, ..AddedText::default() };
+    if pdfcraft_fonts::document_latin_fonts(false).is_empty() {
+        eprintln!("skipping the Greek drawing checks: built without a craft-fonts Latin face (set CRAFT_FONTS_DIR)");
+        let err = add_content(&mut doc, 0, &Content::Text(text)).unwrap_err();
+        assert!(err.to_string().contains("U+039A"), "{err}");
+        assert!(!doc.is_modified(), "nothing is written when the font is missing");
+        return;
+    }
+    assert_eq!(first_undrawable(&text), None);
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let doc = reopen(&doc);
+    let added = list_added(&doc);
+    let Content::Text(t) = &added[0].content else { panic!() };
+    assert_eq!(t.text, "Καλημέρα", "the logical text is kept for editing");
+    // The Greek glyphs come from the embedded face, not the WinAnsi standard font. Select the
+    // added item's stream by its /PCMark /Added tag: the page's own "Hi" stream also has a Tj,
+    // so the first Tj stream is not the added one.
+    let item = added_stream(&doc, 0).expect("the added item's stream");
+    assert!(item.contains("PCFull"), "the Greek is drawn with the embedded face: {item}");
+    assert!(item.contains("Tf"), "the embedded face is set: {item}");
+    // The embedded face is a real embedded font (a FontFile in its descriptor) that maps its
+    // codes to Greek — not the WinAnsi standard font (Type 1).
+    let p = &pdfcraft_model::pages(&doc)[0];
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let font = fonts
+        .iter()
+        .find(|(k, _)| k.starts_with(b"PCFull"))
+        .map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone())
+        .expect("the embedded face is a resource");
+    assert_eq!(font.name(b"Subtype"), Some(&b"Type0"[..]), "the embedded face is a composite font, not WinAnsi");
+    assert!(font_has_font_file(&doc, &font), "the embedded face carries a FontFile");
+    let tounicode_bytes = stream_bytes(&doc, font.get(b"ToUnicode").unwrap()).unwrap();
+    let tounicode = String::from_utf8_lossy(&tounicode_bytes);
+    assert!(tounicode.contains("039A") || tounicode.contains("03B1"), "the face maps its codes to Greek: {tounicode}");
+}
+
+/// #9016: mixed Hebrew + Greek text is drawn with the Hebrew shaped face and the Greek with the
+/// bundled Inter face (embedded), not WinAnsi `?` (which the pre-fix code produced for the Greek).
+#[test]
+fn added_mixed_hebrew_greek_text_draws_greek_with_the_embedded_face() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "שלום Καλημέρα".into(), size: 14.0, ..AddedText::default() };
+    let hebrew = pdfcraft_fonts::document_hebrew_font(false).is_some();
+    let latin = !pdfcraft_fonts::document_latin_fonts(false).is_empty();
+    if !hebrew || !latin {
+        eprintln!("skipping the mixed Hebrew+Greek drawing checks: built without a Hebrew ({hebrew}) or Inter ({latin}) face");
+        return;
+    }
+    assert_eq!(first_undrawable(&text), None);
+    add_content(&mut doc, 0, &Content::Text(text.clone())).unwrap();
+    let doc = reopen(&doc);
+    let added = list_added(&doc);
+    let Content::Text(t) = &added[0].content else { panic!() };
+    assert_eq!(t.text, "שלום Καλημέρα", "the logical text is kept for editing");
+    // The Greek run is drawn with the embedded Inter face (PCFull), the Hebrew run with the
+    // shaped face (PCAr): both appear in the added item's stream.
+    let item = added_stream(&doc, 0).expect("the added item's stream");
+    assert!(item.contains("PCFull"), "the Greek is drawn with the embedded face: {item}");
+    assert!(item.contains("PCAr"), "the Hebrew is drawn with the shaped face: {item}");
+    assert!(!item.contains("(??????"), "the Greek is not WinAnsi placeholders: {item}");
+    // The embedded face maps its codes to Greek.
+    let p = &pdfcraft_model::pages(&doc)[0];
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let font = fonts
+        .iter()
+        .find(|(k, _)| k.starts_with(b"PCFull"))
+        .map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone())
+        .expect("the embedded face is a resource");
+    assert_eq!(font.name(b"Subtype"), Some(&b"Type0"[..]), "the embedded face is a composite font");
+    let tounicode_bytes = stream_bytes(&doc, font.get(b"ToUnicode").unwrap()).unwrap();
+    let tounicode = String::from_utf8_lossy(&tounicode_bytes);
+    assert!(tounicode.contains("039A") || tounicode.contains("03B1"), "the face maps its codes to Greek: {tounicode}");
+}
+
+/// The base font of each `PCFull*` resource on page 0, by resource name.
+fn embedded_faces_by_resource(doc: &Document) -> std::collections::BTreeMap<String, String> {
+    let p = &pdfcraft_model::pages(doc)[0];
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    fonts
+        .iter()
+        .filter(|(k, _)| k.starts_with(b"PCFull"))
+        .map(|(k, v)| {
+            let font = doc.resolve(v).as_dict().unwrap().clone();
+            (String::from_utf8_lossy(k).into_owned(), String::from_utf8_lossy(font.name(b"BaseFont").unwrap_or(b"")).into_owned())
+        })
+        .collect()
+}
+
+/// #9016 review: a second added item that needs the embedded face must not take the resource name
+/// of the first one's face and repoint it, so the first item keeps its own glyphs.
+#[test]
+fn a_second_greek_item_does_not_repoint_the_first_items_embedded_face() {
+    let mut doc = fixture();
+    if pdfcraft_fonts::document_latin_fonts(false).is_empty() {
+        eprintln!("skipping: built without a craft-fonts Latin face (set CRAFT_FONTS_DIR)");
+        return;
+    }
+    let first = AddedText { rect: [72.0, 600.0, 400.0, 700.0], text: "Καλημέρα".into(), size: 14.0, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(first)).unwrap();
+    let before = embedded_faces_by_resource(&reopen(&doc));
+    assert!(!before.is_empty(), "the first item embeds a face");
+    let second = AddedText { rect: [72.0, 400.0, 400.0, 500.0], text: "Привет".into(), size: 14.0, bold: true, ..AddedText::default() };
+    add_content(&mut doc, 0, &Content::Text(second)).unwrap();
+    let after = embedded_faces_by_resource(&reopen(&doc));
+    for (name, base) in &before {
+        assert_eq!(after.get(name), Some(base), "the first item's /{name} still resolves to its own face: {before:?} -> {after:?}");
+    }
+    let regular = pdfcraft_fonts::document_latin_fonts(false).into_iter().next().map(|f| f.bytes);
+    let bold = pdfcraft_fonts::document_latin_fonts(true).into_iter().next().map(|f| f.bytes);
+    if regular != bold {
+        assert_eq!(after.len(), before.len() + 1, "a different face gets its own resource: {before:?} -> {after:?}");
+    }
+}
+
 #[test]
 fn odd_hebrew_text_never_panics() {
     let mut doc = fixture();
@@ -1850,6 +2682,31 @@ fn arabic_font_names(doc: &Document, page: usize) -> Vec<String> {
     let Some(res) = p.dict.get(b"Resources").map(|r| doc.resolve(r)) else { return vec![] };
     let Some(fonts) = res.as_dict().and_then(|r| r.get(b"Font")).map(|f| doc.resolve(f)) else { return vec![] };
     fonts.as_dict().unwrap().iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).filter(|k| k.starts_with("PCAr")).collect()
+}
+
+/// The decoded content stream of the added item on `page` (by its `/PCMark /Added` tag), if any.
+/// The page's own content stream also has a `Tj`, so the added stream is found by tag, not by
+/// searching for `Tj`.
+fn added_stream(doc: &Document, page: usize) -> Option<String> {
+    let p = &pdfcraft_model::pages(doc)[page];
+    let c = p.dict.get(b"Contents").cloned()?;
+    let resolved = doc.resolve(&c);
+    let list = match resolved.as_ref() {
+        Object::Array(a) => a.clone(),
+        other => vec![other.clone()],
+    };
+    list.iter().find(|o| stream_tag(doc, o).as_deref() == Some("Added")).map(|o| String::from_utf8_lossy(&stream_bytes(doc, o).unwrap()).into_owned())
+}
+
+/// Whether a font's descriptor carries an embedded program (`FontFile2`/`FontFile3`).
+fn font_has_font_file(doc: &Document, font: &Dict) -> bool {
+    let Some(desc_ref) = font.get(b"DescendantFonts") else { return false };
+    let descendant = doc.resolve(desc_ref);
+    let Some(cid_ref) = descendant.as_array().and_then(|a| a.first()) else { return false };
+    let cid = doc.resolve(cid_ref);
+    let Some(desc_ref2) = cid.as_dict().and_then(|d| d.get(b"FontDescriptor")) else { return false };
+    let descriptor = doc.resolve(desc_ref2);
+    descriptor.as_dict().is_some_and(|d| d.get(b"FontFile2").is_some() || d.get(b"FontFile3").is_some())
 }
 
 #[test]
@@ -3353,6 +4210,83 @@ fn a_subset_keeps_its_font_for_glyphs_left_to_the_default_width() {
     assert!(text::replace_block(&mut doc, 0, 0, "Graz").unwrap().substituted.is_some());
 }
 
+/// Inter with the glyphs of `dropped` (Inter's glyph ids) left empty, as a subsetter leaves the
+/// glyphs it drops: their `loca` entries start where the next glyph does.
+fn inter_without(dropped: &[usize]) -> Vec<u8> {
+    let mut bytes = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let be16 = |b: &[u8], at: usize| usize::from(u16::from_be_bytes([b[at], b[at + 1]]));
+    let be32 = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+    let table = |b: &[u8], tag: &[u8]| (0..be16(b, 4)).map(|i| 12 + i * 16).find(|at| &b[*at..*at + 4] == tag).map(|at| be32(b, at + 8)).unwrap();
+    let (head, loca) = (table(&bytes, b"head"), table(&bytes, b"loca"));
+    assert_eq!(be16(&bytes, head + 50), 1, "long loca offsets");
+    for &gid in dropped {
+        let next = loca + (gid + 1) * 4;
+        let end: [u8; 4] = bytes[next..next + 4].try_into().unwrap();
+        bytes[loca + gid * 4..loca + gid * 4 + 4].copy_from_slice(&end);
+    }
+    bytes
+}
+
+/// A subset simple TrueType font whose `/Widths` gives every code from 32 to 126 a width, the
+/// dropped glyphs' too (#4038): only its program says which glyphs it kept.
+fn subset_with_full_widths_page() -> Document {
+    // Inter's glyph ids: w 984, e 614.
+    subset_page_with_program(&inter_without(&[984, 614]))
+}
+
+fn subset_page_with_program(program: &[u8]) -> Document {
+    let mut doc = text_page("BT /F3 20 Tf 72 700 Td (20) Tj ET");
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), program)));
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("TrueType")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+SampleSans")),
+        (b"FirstChar".to_vec(), Object::Int(32)),
+        (b"LastChar".to_vec(), Object::Int(126)),
+        (b"Widths".to_vec(), Object::Array(vec![Object::Int(600); 95])),
+        (b"Encoding".to_vec(), Object::name("WinAnsiEncoding")),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F3".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    doc
+}
+
+#[test]
+fn letters_a_subset_dropped_take_another_font_whatever_its_widths_say() {
+    let doc = subset_with_full_widths_page();
+    // Glyphs the subset has: the font stays.
+    let mut kept = doc.clone();
+    assert_eq!(text::replace_block(&mut kept, 0, 0, "2020").unwrap().substituted, None);
+    assert_eq!(text::text_lines(&reopen(&kept), 0).unwrap().iter().find(|l| l.text == "2020").unwrap().font, "F3");
+    // `w` and `e` have widths but no glyphs: written in the subset, they would draw as boxes.
+    let mut grown = doc.clone();
+    assert!(text::replace_block(&mut grown, 0, 0, "20wwewewe").unwrap().substituted.is_some(), "the new letters need another font");
+    let lines = text::text_lines(&reopen(&grown), 0).unwrap();
+    assert!(lines.iter().filter(|l| !l.text.trim().is_empty()).all(|l| l.font != "F3"), "{lines:?}");
+}
+
+#[test]
+fn a_subset_with_no_cmap_keeps_its_font_for_what_its_widths_cover() {
+    // The program says nothing about which codes it draws (the renderer finds the glyphs by
+    // other means), so `/Widths` decides, as before: the font stays.
+    let mut bytes = inter_without(&[984, 614]);
+    let tags = (0..usize::from(u16::from_be_bytes([bytes[4], bytes[5]]))).map(|i| 12 + i * 16);
+    let at = tags.into_iter().find(|at| &bytes[*at..*at + 4] == b"cmap").unwrap();
+    bytes[at..at + 4].copy_from_slice(b"xmap");
+    let mut doc = subset_page_with_program(&bytes);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "20wwewewe").unwrap().substituted, None);
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.iter().find(|l| l.text == "20wwewewe").unwrap().font, "F3", "{lines:?}");
+}
+
 #[test]
 fn spaces_in_another_subset_do_not_split_a_line() {
     let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello) Tj /F2 12 Tf ( ) Tj /F1 12 Tf (world) Tj ET");
@@ -3530,6 +4464,123 @@ fn a_five_letter_prefix_is_not_a_subset_tag() {
     ]);
     let lines = text::text_lines(&doc, 0).unwrap();
     assert_eq!(lines.len(), 3, "{:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
+}
+
+/// A page drawing `content` in two Chromium-style Type 3 subsets of one face, `/F1` and `/F2`
+/// (#5769): each encodes only its own glyphs, the first the space, `a` and `b`, the second `c` and
+/// `d`. `fillers` more resources for `/F1` are listed under names that sort first.
+fn two_type3_subsets(content: &str, fillers: usize) -> Document {
+    type3_subsets(content, fillers, &[&[(32, "space", 250), (97, "a", 500), (98, "b", 500)], &[(99, "c", 500), (100, "d", 500)]])
+}
+
+/// A page drawing `content` in Chromium-style Type 3 subsets of one face, `/F1`, `/F2` and so on,
+/// one per entry of `subsets`, each encoding only its own glyphs (code, glyph name, width).
+/// `fillers` more resources for `/F1` are listed under names that sort first.
+fn type3_subsets(content: &str, fillers: usize, subsets: &[&[(u32, &str, u32)]]) -> Document {
+    let (descriptor, proc) = (5 + subsets.len(), 6 + subsets.len());
+    let type3 = |glyphs: &[(u32, &str, u32)]| {
+        let (first, last) = (glyphs[0].0, glyphs[glyphs.len() - 1].0);
+        let widths: Vec<String> = (first..=last).map(|code| glyphs.iter().find(|g| g.0 == code).map_or(0, |g| g.2).to_string()).collect();
+        let names: Vec<String> = glyphs.iter().map(|(code, name, _)| format!("{code} /{name}")).collect();
+        let procs: Vec<String> = glyphs.iter().map(|(_, name, _)| format!("/{name} {proc} 0 R")).collect();
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar {first} /LastChar {last}              /Widths [{}] /Encoding << /Type /Encoding /Differences [{}] >> /CharProcs << {} >> /Resources << >> /FontDescriptor {descriptor} 0 R >>",
+            widths.join(" "),
+            names.join(" "),
+            procs.join(" "),
+        )
+    };
+    let fillers: String = (0..fillers).map(|i| format!("/A{i:04} 5 0 R ")).collect();
+    let names: String = (0..subsets.len()).map(|i| format!("/F{} {} 0 R ", i + 1, i + 5)).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << {fillers}{names}>> >> >>"),
+        stream("", content),
+    ];
+    objects.extend(subsets.iter().map(|glyphs| type3(glyphs)));
+    objects.push("<< /Type /FontDescriptor /FontName /AAAAAA+Inter /Flags 32 /FontBBox [0 0 1000 1000] /ItalicAngle 0 /Ascent 1000 /Descent 0 /CapHeight 700 /StemV 80 >>".to_owned());
+    objects.push(stream("", "500 0 d0"));
+    build(&objects.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// Edits the first word of `doc`'s two-row paragraph and returns the horizontal scales the
+/// rewrite sets, with the page's content.
+fn rewritten_scales(mut doc: Document) -> (Vec<String>, String) {
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let draft = blocks[0].editor_text.replacen("ab", "ba", 1);
+    assert!(draft.contains('\n'), "{draft:?}");
+    text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    (content.lines().filter(|l| l.ends_with(" Tz")).map(str::to_owned).collect(), content)
+}
+
+/// A line joined across two subsets of one font (#3661) is measured run by run, each in its own
+/// resource's widths. Measured in the first subset alone, the words only the second one can
+/// encode counted for nothing, the line seemed narrower than it is drawn, and a paragraph edit
+/// stretched every row to make up for it (`200 Tz` in the issue's file, #5769).
+#[test]
+fn a_paragraph_across_two_subsets_of_one_font_keeps_its_scale() {
+    let doc = two_type3_subsets("BT /F1 20 Tf 72 700 Td (ab ) Tj /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td (ba ) Tj /F2 20 Tf (dc) Tj ET", 0);
+    let (scales, content) = rewritten_scales(doc);
+    assert_eq!(scales, ["100 Tz"; 3], "{content}");
+    assert!(content.contains("(ba ) Tj") && content.contains("(cd) Tj"), "{content}");
+}
+
+/// The general case of the run-by-run measure: three subsets, the space only in the middle one.
+/// The edited row draws its first space as that subset's glyph, then joins its last word across a
+/// 5 pt gap, which reading turns into a space measured in the line's font. That subset has no
+/// space, so its face's space is used (the middle subset's 250 units), and the row, drawn exactly
+/// that wide, keeps `100 Tz`. Leaving the joined space out measured the row 5 pt short.
+#[test]
+fn a_space_joined_between_subsets_is_measured_in_the_face() {
+    let subsets: [&[(u32, &str, u32)]; 3] = [&[(97, "a", 500), (98, "b", 500)], &[(32, "space", 250)], &[(99, "c", 500), (100, "d", 500)]];
+    let content = "BT /F1 20 Tf 72 700 Td (ab) Tj /F2 20 Tf ( ) Tj /F3 20 Tf (cd) Tj /F1 20 Tf 50 0 Td (ba) Tj /F3 20 Tf -50 -24 Td (dc) Tj ET";
+    let doc = type3_subsets(content, 0, &subsets);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["ab cd ba", "dc"]);
+    let (scales, content) = rewritten_scales(doc);
+    assert_eq!(scales, ["100 Tz"; 4], "{content}");
+}
+
+/// The run-by-run measure reads every run's font, also one past the first 256 resources that are
+/// read for the paragraph up front: kerning the row is drawn with (here 10 pt after `ab `) is kept
+/// the same way wherever the second subset is listed (the edited row is 55 pt where its text
+/// measures 45 pt: `122.2222 Tz`).
+#[test]
+fn a_subset_past_the_first_256_fonts_is_measured_too() {
+    let content = "BT /F1 20 Tf 72 700 Td [(ab ) -500] TJ /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td [(ba ) -500] TJ /F2 20 Tf (dc) Tj ET";
+    let (near, _) = rewritten_scales(two_type3_subsets(content, 0));
+    assert_eq!(near, ["122.2222 Tz", "122.2222 Tz", "100 Tz"], "the kerning is calibrated");
+    let (far, content) = rewritten_scales(two_type3_subsets(content, 300));
+    assert_eq!(far, near, "{content}");
+}
+
+/// A row restyled into another face (here bold for the whole paragraph) keeps the runs it was read
+/// from, but it is written in the new face: it is still measured whole in that face, not run by run
+/// in the fonts it was drawn in, so the rewrite keeps the row's width.
+#[test]
+fn a_row_restyled_into_another_face_is_measured_in_that_face() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello world) Tj ET");
+    let before = text::text_lines(&doc, 0).unwrap()[0].rect;
+    // A coloured range sends the edit through the styled path; the bold applies to every row.
+    let range = text::RangeStyle {
+        range: 0..5,
+        family: None,
+        resource: None,
+        size: None,
+        color: Some([1.0, 0.0, 0.0]),
+        underline: None,
+        char_spacing: None,
+        scale: None,
+    };
+    let style = text::BlockStyle { bold: Some(true), ranges: vec![range], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Hello world"), &style).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let (left, right) = lines.iter().fold((f64::MAX, f64::MIN), |(l, r), line| (l.min(line.rect[0]), r.max(line.rect[2])));
+    assert!(lines.iter().all(|l| l.base_font == "Helvetica-Bold"), "{lines:?}");
+    assert!(((right - left) - (before[2] - before[0])).abs() < 0.5, "{left}..{right} against {before:?}");
 }
 
 #[test]
@@ -4786,6 +5837,81 @@ fn moving_an_image_moves_its_own_clip_too() {
     let mut doc = image_page_with(shared);
     images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(before, target))).unwrap();
     assert!(close(first_rect_in_user_space(&doc), [100.0, 100.0, 300.0, 200.0]));
+}
+
+/// Dark pixels of page 0 (an 800 pt page rendered at scale 1) inside user-space box `r`.
+fn ink_in(doc: &Document, r: [f64; 4]) -> usize {
+    let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
+    let page =
+        renderer.render(pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Pixels, scale: 1.0, ..Default::default() });
+    let mut dark = 0;
+    for y in (800.0 - r[3]) as u32..(800.0 - r[1]) as u32 {
+        for x in r[0] as u32..r[2] as u32 {
+            let i = ((y * page.width + x) * 4) as usize;
+            dark += usize::from(page.rgba.get(i..i + 4).is_some_and(|p| p[0] < 128 && p[3] > 0));
+        }
+    }
+    dark
+}
+
+/// #9276: report generators draw every field in a clip of its own (`q re W n BT … ET Q`). A
+/// paragraph moved out of its row takes that clip along, so it still shows where it was dropped,
+/// and so does its text after an edit. A clip that also holds text left behind stays put.
+#[test]
+fn moving_a_paragraph_moves_its_own_clip_too() {
+    let field = "q 40 590 300 20 re W n BT /F1 12 Tf 0 0 0 rg 50 595 Td (Mobile: 12345) Tj ET Q";
+    let content = format!("{field} BT /F1 12 Tf 50 700 Td (Heading) Tj ET");
+    let mut doc = text_page(&content);
+    let row = [40.0, 590.0, 340.0, 610.0];
+    let below = [40.0, 440.0, 340.0, 460.0];
+    assert!(ink_in(&doc, row) > 50);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Mobile: 12345")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let mut doc = reopen(&doc);
+    assert!(ink_in(&doc, below) > 50, "the moved text shows below");
+    assert_eq!(ink_in(&doc, row), 0, "and is gone from its row");
+    assert!(close(first_rect_in_user_space(&doc), below), "its clip moved with it: {:?}", first_rect_in_user_space(&doc));
+    assert!(ink_in(&doc, [40.0, 690.0, 340.0, 720.0]) > 50, "the text outside the clip stays");
+    // Edited where it now is, it still shows (the editor's draft looked right; the page did not).
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == "Mobile: 12345").unwrap();
+    text::replace_block(&mut doc, 0, block, "Mobile: 67890").unwrap();
+    let mut doc = reopen(&doc);
+    assert!(ink_in(&doc, below) > 50, "the edited text shows");
+    // Moved again, sideways this time, the clip follows once more.
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Mobile: 67890")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [200.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(first_rect_in_user_space(&doc), [240.0, 440.0, 540.0, 460.0]), "{:?}", first_rect_in_user_space(&doc));
+    assert!(ink_in(&doc, [240.0, 440.0, 540.0, 460.0]) > 50);
+
+    // Under a scaled page transform the move is still in user space.
+    let scaled = "q 0.5 0 0 0.5 0 0 cm q 80 1180 600 40 re W n BT /F1 24 Tf 100 1190 Td (Scaled) Tj ET Q Q";
+    let mut doc = text_page(scaled);
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(first_rect_in_user_space(&doc), below), "{:?}", first_rect_in_user_space(&doc));
+    assert!(ink_in(&doc, below) > 50);
+
+    // A clip that also holds a paragraph left behind stays where it is.
+    let shared = "q 40 560 300 60 re W n BT /F1 12 Tf 50 595 Td (Moved) Tj ET BT /F1 12 Tf 50 565 Td (Stays) Tj ET Q";
+    let mut doc = text_page(shared);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Moved")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(close(first_rect_in_user_space(&doc), [40.0, 560.0, 340.0, 620.0]));
+    assert!(ink_in(&doc, [40.0, 560.0, 340.0, 580.0]) > 30, "the text left behind still shows");
+
+    // A field clip nested in a clip shared with other drawing still moves, within that clip,
+    // which stays.
+    let nested = "q 40 400 300 220 re W n 0 0 1 rg 300 600 10 10 re f q 40 590 200 20 re W n BT /F1 12 Tf 0 0 0 rg 50 595 Td (Nested) Tj ET Q Q";
+    let mut doc = text_page(nested);
+    let index = editable_objects(&doc, 0).unwrap().iter().position(|o| o.text.as_deref() == Some("Nested")).unwrap();
+    move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index }], [0.0, -150.0]).unwrap();
+    let doc = reopen(&doc);
+    assert!(ink_in(&doc, [40.0, 440.0, 240.0, 460.0]) > 30, "the moved text shows inside the shared clip");
+    assert_eq!(ink_in(&doc, [40.0, 590.0, 240.0, 610.0]), 0, "and is gone from its row");
+    assert!(close(first_rect_in_user_space(&doc), [40.0, 400.0, 340.0, 620.0]), "the shared clip stays");
 }
 
 fn close(a: [f64; 4], b: [f64; 4]) -> bool {
@@ -6748,6 +7874,24 @@ fn page_with_form(dict: &[(&str, Object)], content: &[u8], prefix: &str, page_st
     (reopen(&doc), artwork)
 }
 
+/// #8903: a Form's `/BBox` may name any two opposite corners (ISO 32000-2 §7.9.5), so artwork
+/// whose box is written top first, or right to left, is listed where its box puts it.
+#[test]
+fn form_artwork_is_listed_whichever_corners_its_box_names() {
+    let content = b"0 0 1 rg 0 0 100 50 re f";
+    let (doc, _) = page_with_form(&[], content, "", None);
+    let expected = images::page_images(&doc, 0).unwrap();
+    assert_eq!(expected.len(), 2);
+    for corners in [[0, 50, 100, 0], [100, 0, 0, 50], [100, 50, 0, 0]] {
+        let (doc, _) = page_with_form(&[("BBox", Object::Array(corners.map(Object::Int).to_vec()))], content, "", None);
+        let listed = images::page_images(&doc, 0).unwrap();
+        assert_eq!(listed.len(), expected.len(), "{corners:?}: both placements are listed");
+        for (got, want) in listed.iter().zip(&expected) {
+            assert!(got.is_form && close(got.rect, want.rect), "{corners:?}: {:?} where {:?} was expected", got.rect, want.rect);
+        }
+    }
+}
+
 /// #2964 / #3005: Ungroup draws a form's content in place of one of its `Do`s, so its text is the
 /// page's own and edits like any other. Its fonts are merged under fresh names where the page's
 /// clash, the form object and the other placement stay as they were, and a page sharing the
@@ -7085,6 +8229,35 @@ fn a_one_row_title_keeps_its_centre_when_it_grows_and_when_it_wraps() {
     for i in &blocks[0].lines {
         let r = lines[*i].rect;
         assert!(((r[0] + r[2]) / 2.0 - centre).abs() < 2.0, "row {:?} stays centred on {centre}", lines[*i].text);
+    }
+}
+
+/// #9327: on a page where every row is centred and starts at its own left edge, no left edge is the page's, so
+/// editing a row (whatever others sit a few points from its own edge) keeps its centre, run after run.
+#[test]
+fn a_centred_row_on_an_all_centred_page_keeps_its_centre_when_it_grows() {
+    // Six one-row paragraphs in three pairs of nearly equal widths (an `i` is 2.664 pt wide at 12 pt), so each row has
+    // another whose left edge is under half its font size away; all are centred on x = 300.
+    let counts = [30usize, 32, 60, 62, 90, 92];
+    let rows: Vec<String> = counts.iter().map(|n| "i".repeat(*n)).collect();
+    let src: String = rows
+        .iter()
+        .enumerate()
+        .map(|(k, row)| format!("BT /F1 12 Tf 1 0 0 1 {:.3} {} Tm ({row}) Tj ET\n", 300.0 - row.len() as f64 * 1.332, 700 - 60 * k))
+        .collect();
+    for row in &rows {
+        let mut doc = text_page(&src);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let at = blocks.iter().position(|b| &b.text == row).expect("the row is a paragraph of its own");
+        let centre = (blocks[at].rect[0] + blocks[at].rect[2]) / 2.0;
+        assert!((centre - 300.0).abs() < 1.0, "the row is centred on the page: {centre}");
+        let grown = format!("{row} and some more words");
+        text::rewrite_block(&mut doc, 0, at, Some(&grown), &text::BlockStyle::default()).unwrap();
+        let doc = reopen(&doc);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let after = blocks.iter().find(|b| b.text == grown).expect("the grown row is a paragraph");
+        let now = (after.rect[0] + after.rect[2]) / 2.0;
+        assert!((now - centre).abs() < 1.0, "the grown row keeps its centre {centre}, it is {now}");
     }
 }
 
@@ -7926,6 +9099,117 @@ fn hebrew_edits_are_drawn_right_to_left_and_keep_their_right_edge() {
     assert!((line.rect[0] - before[0]).abs() < 0.5, "left-aligned: {:?} vs {before:?}", line.rect);
 }
 
+/// #2582: a one-row paragraph aligned to the right margin kept its left edge, so longer text ran
+/// past the edge it was aligned to and then wrapped into whatever column was left over.
+#[test]
+fn a_one_row_paragraph_aligned_to_the_right_margin_keeps_its_right_edge() {
+    // The page is 600 wide, so the right margin is at 564, and "15 October 2026" is 89.388 wide.
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[2] - 564.0).abs() < 0.01, "the row starts on the right margin: {before:?}");
+
+    // Shorter text stays at the old right edge, and starts further right.
+    let mut doc = text_page(row);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "October").unwrap().substituted, None);
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert_eq!(line.text, "October");
+    assert!((line.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], line.rect[2]);
+    assert!(line.rect[0] > before[0] + 1.0, "shorter text starts further right: {:?} vs {before:?}", line.rect);
+
+    // Longer text grows to the left; once it no longer fits, every row ends at the same edge and
+    // none of them starts left of the left margin.
+    let mut doc = text_page(row);
+    text::replace_block(
+        &mut doc,
+        0,
+        0,
+        "15 October 2026 with many more words added so that this single row has to become much much longer than the page is wide",
+    )
+    .unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[2] - before[2]).abs() < 0.5, "row right edge {} → {}", before[2], line.rect[2]);
+        assert!(line.rect[0] >= 36.0 - 0.5, "row runs off the left margin: {:?}", line.rect);
+    }
+}
+
+/// #2582: an alignment asked for on a detected right-aligned row is measured from the left edge,
+/// so it must not take the row's right-anchored box: the text would run off the page.
+#[test]
+fn an_alignment_asked_for_on_a_right_aligned_row_stays_on_the_page() {
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    for align in [Align::Center, Align::Left, Align::Justify] {
+        let mut doc = text_page(row);
+        let style = text::BlockStyle { align: Some(align), ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("15 October 2026 with many more words added to this row"), &style).unwrap();
+        for line in text::text_lines(&reopen(&doc), 0).unwrap() {
+            assert!(line.rect[2] <= 600.0, "{align:?} runs off the page: {:?}", line.rect);
+        }
+    }
+}
+
+/// #2582: the other evidence that a one-row paragraph is right-aligned — its right edge lines up
+/// with other text's right edge on the page, and its own left edge lines up with nothing.
+#[test]
+fn a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge() {
+    // Two paragraphs 140pt apart, so they are not one block: both end at x = 400.
+    let page = "BT /F1 12 Tf 333.964 740 Td (Chapter one) Tj ET \
+                BT /F1 12 Tf 351.976 600 Td (Contents) Tj ET";
+    let doc = text_page(page);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "the two rows are separate paragraphs: {blocks:?}");
+    let before = blocks[0].rect;
+    assert!((before[2] - 400.0).abs() < 0.01, "{before:?}");
+
+    let mut doc = text_page(page);
+    text::replace_block(&mut doc, 0, 0, "Chapter one and a good deal more besides").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let edited = lines.iter().find(|l| l.rect[1] > 700.0).expect("the edited row");
+    assert!((edited.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], edited.rect[2]);
+    assert!(edited.rect[0] < before[0] - 1.0, "longer text grows left: {:?} vs {before:?}", edited.rect);
+}
+
+/// The other half of #2582: a row with no evidence of right alignment keeps growing to the right
+/// from its left edge. Anchoring it on the wrong edge would move text in documents that are fine.
+#[test]
+fn a_one_row_paragraph_at_the_left_margin_still_grows_to_the_right() {
+    let row = "BT /F1 12 Tf 36 700 Td (Dear reader,) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[0] - 36.0).abs() < 0.01, "{before:?}");
+
+    let mut doc = text_page(row);
+    text::replace_block(&mut doc, 0, 0, "Dear reader, here is a much longer salutation that runs on").unwrap();
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert!((line.rect[0] - before[0]).abs() < 0.5, "left edge {} → {}", before[0], line.rect[0]);
+    assert!(line.rect[2] > before[2] + 1.0, "longer text grows right: {:?} vs {before:?}", line.rect);
+    assert!(line.rect[2] <= 564.0 + 0.5, "and stops at the right margin: {:?}", line.rect);
+}
+
+/// The tolerance that recognises a right-aligned row is a rounding tolerance, not the text size.
+/// A document states its own font size, and one claiming a large size must not be able to widen
+/// that tolerance until every row on the page looks right-aligned (#2582).
+#[test]
+fn an_oversized_font_does_not_make_every_row_look_right_aligned() {
+    // 60pt: "Dear reader," is 336.8 wide, so this row runs from 280 to 616.8 — within 53pt of the
+    // right margin at 564, which a tolerance taken from the font size (60) would swallow.
+    let row = "BT /F1 60 Tf 280 700 Td (Dear reader,) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[0] - 280.0).abs() < 0.01, "{before:?}");
+    assert!((before[2] - 616.8).abs() < 0.1, "{before:?}");
+    assert!((616.8_f64 - 564.0).abs() < 60.0, "the size alone would match the right margin");
+
+    // So it keeps its left edge: every row it wraps to starts at the old left edge, rather than
+    // ending at the old right one.
+    let mut doc = text_page(row);
+    text::replace_block(&mut doc, 0, 0, "Dear reader, and hello").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap to show the difference: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[0] - before[0]).abs() < 1.0, "row left edge {} → {}", before[0], line.rect[0]);
+    }
+}
+
 /// A generated Type 3 font numbers its glyphs from 1, so code 32 is a character, not the space:
 /// justified rows are stretched after each space, never with word spacing.
 #[test]
@@ -8225,6 +9509,51 @@ fn build(objs: &[&str]) -> Document {
 
 fn stream(dict: &str, data: &str) -> String {
     format!("<< {dict} /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+/// Word processors draw italic in a face that has none by leaning the letters through the text
+/// matrix (`1 0 0.2679 1 x y Tm`, 15 degrees) or the CTM, and the font's name says nothing of it.
+/// Reading for export takes such text as italic, whichever way its baseline turns. Text leaning
+/// left or barely, sheared past 45 degrees, or mirrored, stays upright, and editing reads the face
+/// as it is.
+#[test]
+fn reading_takes_letters_the_matrix_leans_as_italic() {
+    let content = [
+        "BT /F1 10 Tf 72 700 Td (Upright) Tj ET",
+        "BT /F1 10 Tf 1 0 0.2679 1 72 640 Tm (Leaning) Tj ET",
+        "q 1 0 0.2126 1 0 0 cm BT /F1 10 Tf 72 580 Td (Sheared) Tj ET Q",
+        "BT /F1 10 Tf 0 1 -1 0.2679 300 300 Tm (Turned) Tj ET",
+        "BT /F1 10 Tf 0 1 -1 0 400 300 Tm (Standing) Tj ET",
+        "BT /F1 10 Tf 1 0 -0.2679 1 72 520 Tm (Back) Tj ET",
+        "BT /F1 10 Tf 1 0 0.05 1 72 460 Tm (Barely) Tj ET",
+        "BT /F1 10 Tf 1 0 1.5 1 72 400 Tm (Flat) Tj ET",
+        "BT /F1 10 Tf -1 0 0.2679 1 300 240 Tm (Mirrored) Tj ET",
+        "BT /F1 10 Tf 1 0 0.2679 -1 72 340 Tm (Flipped) Tj ET",
+    ]
+    .join("\n");
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("", &content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]);
+    let read: Vec<(String, bool)> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| (b.text, b.italic)).collect();
+    for (word, italic) in [
+        ("Upright", false),
+        ("Leaning", true),
+        ("Sheared", true),
+        ("Turned", true),
+        ("Standing", false),
+        ("Back", false),
+        ("Barely", false),
+        ("Flat", false),
+        ("Mirrored", false),
+        ("Flipped", false),
+    ] {
+        assert!(read.contains(&(word.to_string(), italic)), "{word} should read italic: {italic}; {read:?}");
+    }
+    assert!(text::text_blocks(&doc, 0).unwrap().iter().all(|b| !b.italic), "editing reads the upright face it draws with");
 }
 
 /// #314: text and images drawn by (nested) form XObjects are read for export, placed through
@@ -10491,6 +11820,46 @@ fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
             "{to}: the source program draws it"
         );
     }
+}
+
+#[test]
+fn turned_paragraph_takes_a_document_font_in_its_displayed_writing_direction() {
+    let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+    for (rotation, matrix) in [(90, "0 1 -1 0"), (180, "-1 0 0 -1"), (270, "0 -1 1 0")] {
+        let mut doc = text_page(&format!("q 1 0 0 1 11 17 cm BT /F1 14 Tf {matrix} 240 360 Tm (Site survey) Tj ET Q"));
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        doc.update_dict(page.obj, |p| {
+            p.set(b"Rotate".to_vec(), Object::Int(rotation));
+            p.set(b"CropBox".to_vec(), Object::Array([20, 40, 550, 690].map(Object::Int).to_vec()));
+        })
+        .unwrap();
+        let original = text::text_lines(&doc, 0).unwrap().remove(0);
+        let resource = text::register_text_font(&mut doc, 0, inter).unwrap();
+        let style = text::BlockStyle { resource: Some(resource.clone()), ..Default::default() };
+        let draft = "Șoseaua nouă";
+        let preview = text::text_edit_layout(&doc, 0, 0, draft, &style).unwrap();
+        assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, original.text);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+        let saved = reopen(&doc);
+        let edited = text::text_lines(&saved, 0).unwrap().remove(0);
+        assert_eq!(edited.text, draft);
+        assert_eq!(edited.font, resource);
+        assert!((edited.rotation() - original.rotation()).abs() < 0.01);
+        let [x, y] = edited.baseline();
+        let [old_x, old_y] = original.baseline();
+        assert!((x - old_x).hypot(y - old_y) < 1.0, "{rotation}: {:?} vs {:?}", edited.baseline(), original.baseline());
+        let bounds = preview.draft_rect.unwrap();
+        assert!(bounds.iter().zip(edited.rect).all(|(a, b)| (a - b).abs() < 0.1));
+    }
+}
+
+#[test]
+fn a_document_font_for_text_still_sideways_on_screen_is_refused_before_mutation() {
+    let mut doc = text_page("BT /F1 12 Tf 0 1 -1 0 72 300 Tm (Sideways caption) Tj ET");
+    let style = text::BlockStyle { resource: Some("F4".into()), ..Default::default() };
+    let before = page_content_bytes(&doc, 0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap_err().to_string().contains("upright"));
+    assert_eq!(page_content_bytes(&doc, 0), before);
 }
 
 #[test]
@@ -14091,6 +15460,87 @@ fn styled_existing_justification_is_refused_instead_of_silently_left_aligning() 
     assert!(error.to_string().contains("justification"));
     assert_eq!(page_content_bytes(&doc, 0), before);
     assert_eq!(page_content_bytes(&reopen(&doc), 0), before);
+}
+
+/// Two table cells side by side on one baseline, each in its own clipping path, are two
+/// paragraphs: one rewritten at the first cell's `BT` would be clipped away.
+#[test]
+fn text_in_different_clips_is_not_one_block() {
+    let cells = "q 50 700 m 110 700 l 110 740 l 50 740 l h W* n BT /F1 12 Tf 0 0 1 rg 1 0 0 1 70 712 Tm (Note1) Tj ET Q\n\
+                 q 115 700 m 540 700 l 540 740 l 115 740 l h W* n BT /F1 22 Tf 0 g 1 0 0 1 120 712 Tm (Heading FAQ) Tj ET Q";
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    let mut doc = text_page(cells);
+    assert_eq!(texts(&doc), ["Note1", "Heading FAQ"]);
+    // Editing the heading rewrites it in its own cell, where its clip still shows it.
+    text::replace_block(&mut doc, 0, 1, "Changed FAQ").unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(texts(&doc), ["Note1", "Changed FAQ"]);
+    let heading = text::text_blocks(&doc, 0).unwrap()[1].rect;
+    assert!(heading[0] > 115.0 && heading[2] < 540.0, "{heading:?}");
+    // The same two runs under one clip still read as one paragraph.
+    let one = "q 50 700 490 40 re W n BT /F1 12 Tf 1 0 0 1 70 712 Tm (Note1) Tj ET BT /F1 12 Tf 1 0 0 1 110 712 Tm (Heading FAQ) Tj ET Q";
+    assert_eq!(texts(&text_page(one)), ["Note1 Heading FAQ"]);
+}
+
+/// Setting a clip that is already in force changes nothing, so text before and after it, in the
+/// same clip, stays one paragraph (two lines) and one line (two words).
+#[test]
+fn setting_the_same_clip_again_does_not_split_a_paragraph() {
+    let clip = "50 600 400 150 re W n";
+    let cases = [
+        // Nested, two lines.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (First line) Tj ET q {clip} BT /F1 12 Tf 1 0 0 1 72 686 Tm (Second line) Tj ET Q Q"), 1),
+        // Repeated without `q`/`Q`, two lines.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (First line) Tj ET {clip} BT /F1 12 Tf 1 0 0 1 72 686 Tm (Second line) Tj ET Q"), 1),
+        // Nested, two words on one baseline.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET q {clip} BT /F1 12 Tf 1 0 0 1 106 700 Tm (world) Tj ET Q Q"), 1),
+        // Repeated, two words on one baseline.
+        (format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET {clip} BT /F1 12 Tf 1 0 0 1 106 700 Tm (world) Tj ET Q"), 1),
+    ];
+    for (content, blocks) in cases {
+        let doc = text_page(&content);
+        let found = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+        assert_eq!(found.len(), blocks, "{content}: {found:?}");
+    }
+    let words = text::text_blocks(
+        &text_page(&format!("q {clip} BT /F1 12 Tf 1 0 0 1 72 700 Tm (Hello) Tj ET {clip} BT /F1 12 Tf 1 0 0 1 106 700 Tm (world) Tj ET Q")),
+        0,
+    )
+    .unwrap();
+    assert_eq!(words[0].text, "Hello world");
+}
+
+/// A signature row from a real report: a ":" between two clipped cells is not merged into either
+/// of them, so neither cell loses a letter at the join.
+#[test]
+fn a_mark_between_two_clipped_cells_joins_neither() {
+    let row = "q 92.9 700 66.9 20 re W n BT /F1 10 Tf 1 0 0 1 93 705 Tm (Approved by) Tj ET Q\n\
+               BT /F1 9 Tf 1 0 0 1 157.3 705 Tm (:) Tj ET\n\
+               q 163.4 700 123.5 20 re W n BT /F1 9 Tf 1 0 0 1 163.4 705 Tm (Dr. Smith) Tj ET Q";
+    let texts = text::text_blocks(&text_page(row), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert!(texts.iter().any(|t| t == "Approved by"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Dr. Smith"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == ":"), "{texts:?}");
+}
+
+/// Two clipping paths with the same bounding box can show different halves of a cell: text under
+/// them is never one paragraph. Each even-odd clip cuts one half out of the cell and shows the other,
+/// where its text sits.
+#[test]
+fn clips_with_equal_bounds_but_different_shapes_are_not_one_block() {
+    let halves = "q 50 700 60 40 re 80 700 30 40 re W* n BT /F1 12 Tf 1 0 0 1 52 712 Tm (Left) Tj ET Q\n\
+                  q 50 700 60 40 re 50 700 30 40 re W* n BT /F1 12 Tf 1 0 0 1 82 712 Tm (Right) Tj ET Q";
+    let texts = text::text_blocks(&text_page(halves), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["Left", "Right"]);
+}
+
+/// A curve and line segments through the same points are different clipping paths.
+#[test]
+fn a_curved_clip_and_a_straight_one_through_the_same_points_are_not_one_block() {
+    let cells = "q 50 700 m 80 700 110 700 110 740 c 50 740 l h W n BT /F1 12 Tf 1 0 0 1 52 712 Tm (Left) Tj ET Q\n\
+                 q 50 700 m 80 700 l 110 700 l 110 740 l 50 740 l h W n BT /F1 12 Tf 1 0 0 1 82 712 Tm (Right) Tj ET Q";
+    let texts = text::text_blocks(&text_page(cells), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert_eq!(texts, ["Left", "Right"]);
 }
 
 /// Ungroup renames every kind of resource a content stream names, where the page already uses

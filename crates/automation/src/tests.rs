@@ -469,7 +469,8 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     let before = summary(a.doc(&Args(&args)).unwrap());
     // The writer refuses as a storage whose flush fails does: nothing reaches the file.
     let result = a.doc_save_with(&Args(&args), |_, _| Err(failed("injected storage sync failure".to_string())));
-    assert!(result.is_err());
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("injected storage sync failure") && error.contains("Save As"), "the refusal says how to keep the work: {error}");
     let doc = a.doc(&Args(&args)).unwrap();
     assert!(doc.dirty);
     assert_eq!(summary(doc), before, "failed save must not reset history or saved state");
@@ -537,6 +538,16 @@ fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
         assert!(err.contains("input exceeds 512 MiB"), "{tool}: {err}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_match_text_is_clipped_at_a_character_boundary() {
+    use crate::pages::{FIND_MAX_MATCH_TEXT_BYTES, clip_match_text};
+    assert_eq!(clip_match_text("short".into()), ("short".into(), false));
+    // A multi-byte character straddling the limit is dropped whole.
+    let long = format!("{}é", "a".repeat(FIND_MAX_MATCH_TEXT_BYTES - 1));
+    let (clipped, cut) = clip_match_text(long);
+    assert!(cut && clipped.len() == FIND_MAX_MATCH_TEXT_BYTES - 1);
 }
 
 #[test]

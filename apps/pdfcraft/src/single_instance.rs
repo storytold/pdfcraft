@@ -63,8 +63,6 @@ pub enum Claim {
 /// [`Server::connect`]. The intake exists before the window does, so files that a launch hands
 /// over at once are kept until the UI takes them.
 pub struct Server {
-    /// Feeds `intake`; the socket thread keeps a clone.
-    sender: IntakeSender,
     /// The window's context, set by [`Server::connect`]; a batch that arrives earlier wakes nothing.
     ctx: Arc<OnceLock<egui::Context>>,
     /// Handed out once by [`Server::connect`].
@@ -72,8 +70,9 @@ pub struct Server {
 }
 
 impl Server {
+    /// The server and the sender that feeds its intake, for the socket thread.
     #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-    fn new() -> Self {
+    fn new() -> (Self, IntakeSender) {
         let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
         let woken = Arc::clone(&ctx);
         let wake = Wake::new(move || {
@@ -82,7 +81,7 @@ impl Server {
             }
         });
         let (intake, sender) = FileIntake::new(wake);
-        Self { sender, ctx, intake: Mutex::new(Some(intake)) }
+        (Self { ctx, intake: Mutex::new(Some(intake)) }, sender)
     }
 
     /// The intake the UI drains every frame. Files that arrived before the window existed are in
@@ -159,26 +158,29 @@ pub fn absolute(paths: &[String]) -> Vec<String> {
 /// Decide what this launch does. `files` are absolute ([`absolute`]); `may_hand_off` is false
 /// when the launch asked for anything besides opening (or, with `combine`, combining) files, so
 /// it gets its own window.
-pub fn claim(files: &[String], may_hand_off: bool, combine: bool) -> Claim {
+pub fn claim(files: &[String], may_hand_off: bool, combine: bool, profile_root: Option<&std::path::Path>) -> Claim {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     {
-        match socket_path() {
+        match socket_path(profile_root) {
             Some(path) => claim_at(&path, files, may_hand_off, combine),
             None => Claim::Alone,
         }
     }
     #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     {
-        let _ = (files, may_hand_off, combine);
+        let _ = (files, may_hand_off, combine, profile_root);
         Claim::Alone
     }
 }
 
-/// The socket in `%LOCALAPPDATA%\PdfCraft` (beside the crash-recovery folder); none when
-/// `%LOCALAPPDATA%` is unset.
+/// The socket in `%LOCALAPPDATA%\PdfCraft` (beside the crash-recovery folder), or inside the
+/// nightly profile's `single-instance` folder when running isolated; none when `%LOCALAPPDATA%` is unset.
 #[cfg(windows)]
-fn socket_path() -> Option<std::path::PathBuf> {
+fn socket_path(profile_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let name = socket_name(session_id(), std::env::var("SESSIONNAME").ok().as_deref());
+    if let Some(root) = profile_root {
+        return Some(root.join("single-instance").join(name));
+    }
     // %LOCALAPPDATA% is private to the user's sign-in, so other accounts can't receive this
     // user's file paths or send it files to open. A portable copy uses it too (#889), under its
     // own name so it never hands files to an installed copy (which keeps its settings elsewhere).
@@ -187,12 +189,15 @@ fn socket_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|d| std::path::PathBuf::from(d).join("PdfCraft").join(name))
 }
 
-/// The socket in `$XDG_RUNTIME_DIR/pdfcraft`; none when `$XDG_RUNTIME_DIR` is unset. Never `/tmp`
-/// instead: other accounts can create files there, and so could listen in this user's place.
+/// The socket in `$XDG_RUNTIME_DIR/pdfcraft`, or inside the nightly profile's `single-instance`
+/// folder when running isolated; none when `$XDG_RUNTIME_DIR` is unset.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn socket_path() -> Option<std::path::PathBuf> {
+fn socket_path(profile_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let name = display_socket_name(var("WAYLAND_DISPLAY").or_else(|| var("DISPLAY")).as_deref());
+    if let Some(root) = profile_root {
+        return Some(root.join("single-instance").join(name));
+    }
     // The XDG base directory spec makes it the user's own (mode 0700), so the folder inside it is
     // out of other accounts' reach whatever the umask.
     var("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("pdfcraft").join(name))
@@ -334,8 +339,7 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
 /// Accept launches on a background thread for as long as the process runs.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn serve(listener: UnixListener) -> Claim {
-    let server = Server::new();
-    let sender = server.sender.clone();
+    let (server, sender) = Server::new();
     let started = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         for stream in listener.incoming() {
             let result = stream.and_then(|s| receive(&s, &sender));
@@ -476,7 +480,7 @@ mod tests {
         let id = super::session_id();
         assert!(id.is_some(), "the access token names the session");
         let name = socket_name(id, None);
-        assert!(socket_path().is_none_or(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&name))), "{name}");
+        assert!(socket_path(None).is_none_or(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&name))), "{name}");
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -539,5 +543,13 @@ mod tests {
         // `symlink_metadata`, not `exists`, which follows the socket's reparse point and can fail.
         assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket file stays behind");
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn nightly_profile_root_isolates_the_single_instance_socket() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-si-nightly-{}", std::process::id()));
+        let path = socket_path(Some(&root)).unwrap();
+        assert_eq!(path.parent(), Some(root.join("single-instance").as_path()));
     }
 }
