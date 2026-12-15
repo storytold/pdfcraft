@@ -496,8 +496,9 @@ impl PdfCraftApp {
             return;
         }
         // A run the user asked for: after any edit, undo or reload the page numbers and positions no
-        // longer match, so the words would land on the wrong pages (or bring back removed text).
-        if auto.is_none() && self.session.get(doc).is_some_and(|d| d.content_generation() != generation) {
+        // longer match, so the words would land on the wrong pages (or bring back removed text). A
+        // failure is shown as it is: there are no words to discard.
+        if auto.is_none() && result.is_ok() && self.session.get(doc).is_some_and(|d| d.content_generation() != generation) {
             self.notify_tr("The document changed while text was being recognized, so the result was discarded. Run Recognize text again.");
             return;
         }
@@ -733,6 +734,27 @@ mod tests {
         assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Add image"), "its result was not applied");
         let toast = app.toast.clone().expect("toast").0;
         assert!(toast.contains("changed while text was being recognized"), "{toast}");
+    }
+
+    /// A failed run says why it failed, even when the document changed while it ran.
+    #[test]
+    fn a_failed_manual_run_shows_its_error_after_the_document_changed() {
+        let mut app = app_with(scan());
+        let id = app.active_ids().unwrap().1;
+        let generation = app.session.get(id).unwrap().content_generation();
+        let progress = Arc::new(Mutex::new(OcrProgress { done: 1, total: 1, result: Some(Err("the model file is damaged".into())), cancel: false }));
+        app.ocr_run = Some(OcrRun { doc: id, generation, progress, automatic: None });
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba([250, 250, 250, 255])))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        app.session
+            .apply(id, Edit::AddImage { page: 0, rect: Some([10.0, 10.0, 50.0, 50.0]), name: "p.png".into(), bytes: Arc::new(png.into_inner()) })
+            .unwrap();
+        app.poll_ocr();
+        assert!(app.ocr_run.is_none(), "the run is over");
+        let toast = app.toast.clone().expect("toast").0;
+        assert!(toast.contains("the model file is damaged") && !toast.contains("discarded"), "{toast}");
     }
 
     /// Saving, or changing how the pages are shown, leaves the pages as they were: the result of a run
